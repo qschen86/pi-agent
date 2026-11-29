@@ -3,12 +3,13 @@
  * 设置：独立页面，有自己的一条导航栏。自愈（基础组）是两级：#/settings/selfheal 板块列表，#/settings/selfheal/<板块> 板块详情。
  * 顶部先分「平台设置 / 应用设置」两栏（页内标签：扁平，只有选中项带液态玻璃，手机上左右滑也能切）：
  * - 平台设置目录按产品概念分三组，但没有单独的分组定位条：聚合后目录首屏就能看全，不再多占一行行高。
- *   - 智能球：会话及回复 / 记忆 / 能力增强（服务连接、技能）/ 通知及授权（设备能力、登录会话）。
- *   - 产物库：位置（导航里产物区的名称、顺序与置顶）/ 分类管理 / 可选应用（基础应用始终开启）。
- *   - 基础：运行时接入与设置 / 账户资源 / 网络及设备 / 深色模式 / 统计 / 自愈（含定时任务）/ 迭代升级。
+ *   - 智能球：会话及回复 / 记忆 / 能力增强（服务连接、技能）/ 通知（push 通知、通知服务、toast 通知）/ 授权（设备权限）。
+ *     登录会话从「通知及授权」里拆出来，单独放在基础组（退出登录要一直有入口）。
+ *   - 产物库：分类管理 / 可选应用（基础应用始终开启）。导航的名称、顺序与隐藏不在设置里，改在产物页卡片的长按菜单。
+ *   - 基础：运行时接入与设置 / 账户资源 / 登录会话 / 网络及设备 / 深色模式 / 统计 / 自愈（含定时任务）/ 迭代升级。
  *     服务连接是服务（GitHub、Cloudflare…）的连接账号；连接方式（CLI / MCP / API）只是标签，MCP 不单列。产品目前只有中文，没有语言项。
  * - 应用设置：各产物自己的设置，先列应用，再进单个应用。
- * 旧地址（#/settings/cache、auth、noticeservice、connections、login、errorstats、codexreset 等）由 app.js 重定向到合并后的页；
+ * 旧地址（#/settings/cache、capabilities、auth、noticeservice、connections、errorstats、codexreset 等）由 app.js 重定向到拆分后的页；
  * 调用记录是「能力增强」下的二级页；安装历史在 #/settings/appversion/installs。
  */
 (function () {
@@ -25,33 +26,53 @@
   // 每一项的说明都是详情页里的一个关键状态（通知/截图/连接/登录、缓存与回复、入口数、线上版本、记录开关），
   // 读不到状态时退回原来的静态描述，所以目录在脚本没加载完时也不会空着。
   // 单项组的条目名 = 组名；show 返回 false 的条目不进目录，地址也回到目录（平台 APP 版本只在 Android 客户端里有）。
-  // 目录每项左侧的图标（设计稿 A「分组列表」）：24×24 描边图形，颜色由 CSS 给。
+  // 目录每项左侧的图标（设计稿 A「分组列表」）：24×24 线性图形，不套底色方块，颜色由 CSS 给。
+  // 全部用圆角矩形 / 圆 / 圆弧构成（1.8 等粗、圆头圆角线帽），与底栏、笔记、产物库同一套画法：
+  // 旧画法里的尖角四宫格、分类图标的实心小点、记忆图标的双瓣曲线都和全局图标不是一套语言。
   const NAV_ICONS = {
-    reply: '<path d="M4 5h16v11H9l-5 4z"/>',
-    memory: '<path d="M9 4a3 3 0 0 0-3 3 3 3 0 0 0-2 5 3 3 0 0 0 3 4 3 3 0 0 0 5 1V5a2 2 0 0 0-3-1zM15 4a3 3 0 0 1 3 3 3 3 0 0 1 2 5 3 3 0 0 1-3 4 3 3 0 0 1-5 1"/>',
-    enhancement: '<path d="M9 3v4M15 3v4M7 7h10v5a5 5 0 0 1-10 0zM12 17v4"/>',
-    capabilities: '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4"/>',
-    navigation: '<path d="M12 21s-6-6-6-11a6 6 0 0 1 12 0c0 5-6 11-6 11z"/><circle cx="12" cy="10" r="2"/>',
-    collections: '<path d="M4 4h8l8 8-8 8-8-8z"/><circle cx="8.5" cy="8.5" r="1"/>',
-    apps: '<path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/>',
-    runtimes: '<path d="M7 7h10v10H7zM9 3v4M15 3v4M9 17v4M15 17v4M3 9h4M3 15h4M17 9h4M17 15h4"/>',
-    resources: '<path d="M4 7h14a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H4zM4 7l12-3v3M16 14h2"/>',
-    remote: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18"/>',
-    theme: '<path d="M20 14A8 8 0 0 1 10 4a8 8 0 1 0 10 10z"/>',
-    stats: '<path d="M4 20V4M4 20h16M8 16v-5M12 16V8M16 16v-3"/>',
-    selfheal: '<path d="M12 21s-8-5-8-11a4.5 4.5 0 0 1 8-2.5A4.5 4.5 0 0 1 20 10c0 6-8 11-8 11zM12 9v5M9.5 11.5h5"/>',
-    upgrades: '<path d="M4 8l8-4 8 4v8l-8 4-8-4zM4 8l8 4 8-4M12 12v8"/>',
+    // 会话及回复：圆角对话气泡 + 左下小尾巴
+    reply: '<rect x="3.6" y="5" width="16.8" height="11.6" rx="3.6"/><path d="M8.6 16.6 7.4 20.2l4-2.4"/>',
+    // 记忆：摊开的书（书脊在中间）
+    memory: '<path d="M12 7.1c-1.6-1.5-3.8-2.1-6.8-1.8a1.2 1.2 0 0 0-1.1 1.2v10.4a1.2 1.2 0 0 0 1.3 1.2c2.8-.3 4.8.2 6.6 1.6 1.8-1.4 3.8-1.9 6.6-1.6a1.2 1.2 0 0 0 1.3-1.2V6.5a1.2 1.2 0 0 0-1.1-1.2c-3-.3-5.2.3-6.8 1.8z"/><path d="M12 7.1v12.6"/>',
+    // 能力增强：圆角插头 + 两根圆头针脚
+    enhancement: '<rect x="6.4" y="7.2" width="11.2" height="9.8" rx="3.4"/><path d="M9.6 3.6v3.6M14.4 3.6v3.6M12 17v3.4"/>',
+    // 通知：圆肩铃铛 + 圆头铃舌
+    notifications: '<path d="M12 3.4a5.9 5.9 0 0 0-5.9 5.9v3.3L4.7 15.5a1 1 0 0 0 .9 1.4h12.8a1 1 0 0 0 .9-1.4l-1.4-2.9V9.3A5.9 5.9 0 0 0 12 3.4z"/><path d="M9.7 19.9a2.7 2.7 0 0 0 4.6 0"/>',
+    // 授权：圆角盾牌 + 对勾
+    permissions: '<path d="M12 3.6c1.8 1 3.7 1.5 5.8 1.6a1.2 1.2 0 0 1 1.2 1.2c0 6.6-3.4 10.6-7 12.2-3.6-1.6-7-5.6-7-12.2a1.2 1.2 0 0 1 1.2-1.2c2.1-.1 4-.6 5.8-1.6z"/><path d="M9.2 11.8l2 2 3.8-4"/>',
+    // 登录会话：圆头人像（谁在登录）
+    login: '<circle cx="11.8" cy="8.6" r="3.6"/><path d="M4.9 19.8a7 7 0 0 1 13.8 0"/>',
+    // 分类管理：圆角标签 + 圆孔（旧画法的菱形加实心小点既不是标签也不像分类）
+    collections: '<path d="M11.2 3.8H5.9A2.1 2.1 0 0 0 3.8 5.9v5.3a2.1 2.1 0 0 0 .6 1.5l7.6 7.6a2.1 2.1 0 0 0 3 0l5.3-5.3a2.1 2.1 0 0 0 0-3l-7.6-7.6a2.1 2.1 0 0 0-1.5-.6z"/><circle cx="8.1" cy="8.1" r="1.5"/>',
+    // 可选应用：四宫格圆角方块（与产物库「卡片」同一种圆角画法，不再用尖角）
+    apps: '<rect x="3.8" y="3.8" width="7" height="7" rx="2.2"/><rect x="13.2" y="3.8" width="7" height="7" rx="2.2"/><rect x="3.8" y="13.2" width="7" height="7" rx="2.2"/><rect x="13.2" y="13.2" width="7" height="7" rx="2.2"/>',
+    // 运行时接入与设置：圆角芯片 + 内芯 + 圆头引脚
+    runtimes: '<rect x="6.4" y="6.4" width="11.2" height="11.2" rx="3.2"/><rect x="10.2" y="10.2" width="3.6" height="3.6" rx="1.3"/><path d="M9.6 3.4v3M14.4 3.4v3M9.6 17.6v3M14.4 17.6v3M3.4 9.6h3M3.4 14.4h3M17.6 9.6h3M17.6 14.4h3"/>',
+    // 账户资源：圆角卡片 + 磁条
+    resources: '<rect x="3.6" y="5.8" width="16.8" height="12.4" rx="3.2"/><path d="M3.6 10.4h16.8"/><path d="M7 14.6h3.4"/>',
+    // 网络及设备：圆形地球（球面用圆弧，不画到圆外）
+    remote: '<circle cx="12" cy="12" r="8.4"/><path d="M3.6 12h16.8"/><path d="M12 3.6c2.4 2.4 2.4 14.4 0 16.8M12 3.6c-2.4 2.4-2.4 14.4 0 16.8"/>',
+    // 深色模式：月亮（与主题切换按钮同一个画法）
+    theme: '<path d="M20 14.4A8.2 8.2 0 1 1 9.6 4a6.6 6.6 0 0 0 10.4 10.4z"/>',
+    // 统计：圆头柱状图 + 基线
+    stats: '<path d="M4 20.2h16"/><rect x="5.4" y="11.4" width="3.4" height="6.2" rx="1.7"/><rect x="10.3" y="7.2" width="3.4" height="10.4" rx="1.7"/><rect x="15.2" y="13.6" width="3.4" height="4" rx="1.7"/>',
+    // 自愈：圆角心形 + 十字
+    selfheal: '<path d="M12 20.4S4.4 15.8 4.4 10.4a4.4 4.4 0 0 1 7.6-3 4.4 4.4 0 0 1 7.6 3c0 5.4-7.6 10-7.6 10z"/><path d="M12 9.2v4M10 11.2h4"/>',
+    // 迭代升级：圆角立方体
+    upgrades: '<path d="M12 3.6 19.8 8v8L12 20.4 4.2 16V8z"/><path d="M4.2 8 12 12.4 19.8 8M12 12.4v8"/>',
   };
   const SECTIONS = [
     { id: "reply", group: "orb", label: "会话及回复", hint: replyHint },
     { id: "memory", group: "orb", label: "记忆", hint: memoryHint },
     { id: "enhancement", group: "orb", label: "能力增强", hint: enhancementHint },
-    { id: "capabilities", group: "orb", label: "通知及授权", hint: capabilityHint },
-    { id: "navigation", group: "library", label: "位置", hint: navigationHint },
+    { id: "notifications", group: "orb", label: "通知", hint: notificationsHint },
+    { id: "permissions", group: "orb", label: "授权", hint: permissionsHint },
     { id: "collections", group: "library", label: "分类管理", hint: categoriesHint },
     { id: "apps", group: "library", label: "可选应用", hint: appsHint },
     { id: "runtimes", group: "base", label: "运行时接入与设置", hint: runtimesHint },
     { id: "resources", group: "base", label: "账户资源", hint: resourcesHint },
+    // 登录会话原来在「通知及授权」页底部；授权页只留设备权限，登录会话自己占一条。
+    { id: "login", group: "base", label: "登录会话", hint: loginHint },
     { id: "remote", group: "base", label: "网络及设备", hint: remoteHint },
     { id: "theme", group: "base", label: "深色模式", hint: themeHint },
     { id: "stats", group: "base", label: "统计", hint: () => "消耗、会话、部署的趋势与拆解", href: "#/stats" },
@@ -59,7 +80,7 @@
     { id: "upgrades", group: "base", label: "迭代升级", hint: runtimeUpdatesHint },
   ];
   // 旧分组 ID 兼容映射（除了 app.js 路由重定向，也保护直接设置 ui.settings.section 的场景）。
-  const SECTION_ALIAS = { cache: "reply", auth: "capabilities" };
+  const SECTION_ALIAS = { cache: "reply", auth: "login", capabilities: "notifications", noticeservice: "notifications" };
   // 二级页：不在目录里出现，只能从父页进入（返回也回到父页）。
   const SUBS = {
     connectionaudit: { parent: "enhancement", label: "调用记录" },
@@ -71,18 +92,30 @@
     if (Array.isArray(state().skills)) parts.push(skillsHint());
     return parts.length ? parts.join(" · ") : "服务连接与技能";
   }
-  // 通知及授权：设备能力开关与登录会话。
-  function capabilityHint() {
+  // 通知：push 是否开着、几个轻提示场景开着；通知服务场景数在详情页里管。
+  function notificationsHint() {
     const parts = [];
     const notifications = window.sessionNotifications;
+    if (typeof notifications?.supported === "function") parts.push(!notifications.supported() ? "push 不可用" : notifications.enabled?.() ? "push 已开" : "push 未开");
+    const scenes = window.piToastSettings?.scenes?.();
+    if (Array.isArray(scenes) && scenes.length) parts.push(`轻提示 ${scenes.filter((item) => item.enabled !== false).length}/${scenes.length}`);
+    return parts.length ? parts.join(" · ") : "push、通知服务与轻提示";
+  }
+  // 授权：设备权限开关与系统权限状态（登录会话自己一条，不在这一页）。
+  function permissionsHint() {
+    const parts = [];
     const clipboard = window.piClipboardImages;
-    if (typeof notifications?.supported === "function" && typeof clipboard?.supported === "function") {
-      parts.push(!notifications.supported() ? "通知不可用" : notifications.enabled?.() ? "通知已开" : "通知未开");
-      parts.push(!clipboard.supported() ? "截图不可用" : clipboard.enabled?.() ? "截图已开" : "截图未开");
-    }
+    if (typeof clipboard?.supported === "function") parts.push(!clipboard.supported() ? "截图不可用" : clipboard.enabled?.() ? "截图已开" : "截图未开");
+    // 相册授权只存在于 Android 客户端，和授权页里的那一行同条件，说明里不许多报。
+    const photos = window.piRecentPhotos;
+    if (window.piAndroidShell?.available && photos?.supported?.()) parts.push(photos.enabled() ? "相册已开" : "相册未开");
+    return parts.length ? parts.join(" · ") : "截图、相册与系统权限";
+  }
+  function loginHint() {
     const auth = state().auth;
-    if (auth && auth.enabled && auth.public) parts.push(`${(auth.sessions || []).filter((item) => item.active).length} 个登录`);
-    return parts.length ? parts.join(" · ") : "设备通知、系统权限与登录会话";
+    if (!auth || !auth.enabled || !auth.public) return "登录会话的吊销与退出";
+    const active = (auth.sessions || []).filter((item) => item.active).length;
+    return active ? `${active} 个登录` : "没有有效的登录";
   }
   // 会话及回复：合并会话缓存、回合汇总（本机开关）和 PC 用量栏置顶的状态。
   function replyHint() {
@@ -103,18 +136,6 @@
   }
   function categoriesHint() {
     return window.piArtifactCategoryBrowser ? "新建、改名、合并与排序" : "在产物页里整理分类";
-  }
-  // 产物区：说明报导航的入口数／位置。
-  function navigationHint() {
-    const nav = document.querySelector(".tabs");
-    if (!nav) return "名称、位置与顺序";
-    const shown = [...nav.querySelectorAll(":scope > .tab[data-view]:not([data-offline])")].filter((el) => !el.hidden).length;
-    if (!shown) return "名称、位置与顺序";
-    const total = document.querySelectorAll(".tab[data-view]:not([data-offline])").length;
-    const inMore = document.querySelectorAll("#nav-more .tab[data-view]:not([data-offline])").length;
-    const hiddenCount = Math.max(0, total - shown - inMore);
-    const place = phone.matches ? "底部标签" : "侧栏";
-    return `${shown} 个入口 · ${place}${hiddenCount ? ` · 隐藏 ${hiddenCount}` : ""}`;
   }
   // 外部资源：先报服务数量，再报有多少个服务的状态还没确认（凭据未验证、最近调用失败、额度读不到）。
   function resourcesHint() {
@@ -435,7 +456,7 @@
     s.noticesLoaded = true;
     try { s.noticesView = await api("/api/service-notifications/settings"); s.noticesError = ""; }
     catch (error) { s.noticesError = error?.message || "读取通知设置失败"; }
-    if (ui.view === "settings" && section() === "capabilities") renderMain();
+    if (ui.view === "settings" && section() === "notifications") renderMain();
   }
   async function toggleNoticeScene(scene, enabled) {
     const s = state();
@@ -445,7 +466,7 @@
       s.noticesView = await api(`/api/service-notifications/settings/${encodeURIComponent(scene.id)}`, { method: "PUT", body: JSON.stringify({ enabled }) });
       announce(enabled ? `已开启${scene.name}通知` : `已关闭${scene.name}通知`);
     } catch (error) { s.noticesError = error?.message || "保存失败，请重试"; }
-    finally { s.noticesBusy = ""; if (ui.view === "settings" && section() === "capabilities") renderMain(); }
+    finally { s.noticesBusy = ""; if (ui.view === "settings" && section() === "notifications") renderMain(); }
   }
   function noticeServiceSection() {
     const s = state();
@@ -460,9 +481,9 @@
       });
     });
     return [
-      h("div", { class: "settings-group-label" }, "通知场景"),
+      h("div", { class: "settings-group-label" }, "通知服务"),
       h("div", { class: "settings-page-intro", "data-notice-intro": "" },
-        h("p", { class: "settings-note" }, "选择哪些场景会记进会话列表里的「通知服务」。"),
+        h("p", { class: "settings-note" }, "这些场景会记进会话列表里的「通知服务」会话，一个场景一个开关。"),
         h("section", { class: "card settings-rows" },
           s.noticesError ? h("p", { class: "field-error", role: "alert" }, s.noticesError,
             h("button", { type: "button", class: "btn small", onclick: () => { s.noticesError = ""; void loadNotices(); } }, "重试")) : null,
@@ -542,23 +563,35 @@
     return typeof item.hint === "function" ? item.hint() : item.hint;
   }
   // 设置按钮上的红点（nav-settings.js 的 syncCapabilityAlert）= 这里列出的能力“设备支持但还没开”。
-  // 目录保留能力入口提示；详情页由开关直接表达状态。
-  function pendingCapabilities() {
+  // 目录保留能力入口提示；详情页由开关直接表达状态。push 通知归「通知」，设备权限归「授权」。
+  function pendingNotifications() {
+    const notifications = window.sessionNotifications;
+    return notifications?.supported?.() && !notifications.enabled?.() ? [{ id: "notifications", label: "本设备通知" }] : [];
+  }
+  function pendingPermissions() {
     const list = [];
-    const notifications = window.sessionNotifications, clipboard = window.piClipboardImages;
-    if (notifications?.supported?.() && !notifications.enabled?.()) list.push({ id: "notifications", label: "本设备通知" });
+    const clipboard = window.piClipboardImages;
     if (clipboard?.supported?.() && !clipboard.enabled?.()) list.push({ id: "clipboard", label: window.piAndroidShell?.available ? "App 剪贴板图片与链接识别" : "PC 剪贴板图片与链接识别" });
     if (window.piRecentPhotos?.supported?.() && !window.piRecentPhotos.enabled()) list.push({ id: 'photos', label: '相册新图片' });
     return list;
   }
+  const pendingCapabilities = () => [...pendingNotifications(), ...pendingPermissions()];
+  /** 目录里的红点：哪一条还有设备上支持但没开的能力。 */
+  function navHasAlert(item) {
+    if (item.id === "notifications") return pendingNotifications().length > 0;
+    if (item.id === "permissions") return pendingPermissions().length > 0;
+    if (item.id === "upgrades") return runtimeUpdatesAlerts().length > 0;
+    return false;
+  }
   /** 能力开关变化时就地刷新红点与目录项提示，不重绘整页（避免打断正在操作的开关）。 */
   function syncCapabilityMarks() {
-    const pending = pendingCapabilities();
-    const nav = document.querySelector('[data-settings-nav="capabilities"]');
-    if (nav) {
-      nav.classList.toggle("has-alert", pending.length > 0);
+    const pairs = [["notifications", pendingNotifications().length > 0, notificationsHint], ["permissions", pendingPermissions().length > 0, permissionsHint]];
+    for (const [id, pending, hintOfItem] of pairs) {
+      const nav = document.querySelector(`[data-settings-nav="${id}"]`);
+      if (!nav) continue;
+      nav.classList.toggle("has-alert", pending);
       const hint = nav.querySelector(".settings-nav-hint");
-      if (hint) hint.textContent = capabilityHint();
+      if (hint) hint.textContent = hintOfItem();
     }
   }
   window.addEventListener("pi-capabilities-change", syncCapabilityMarks);
@@ -838,7 +871,7 @@
   }
 
   function settingsNav() {
-    const current = section() === "home" && !phone.matches ? "navigation" : menuSection();
+    const current = menuSection();
     const groups = [];
     for (const item of visibleSections()) {
       let group = groups.at(-1);
@@ -849,7 +882,7 @@
       group.items.push(item);
     }
     const link = (item) => h("a", {
-      class: `settings-nav-item${item.id === current ? " on" : ""}${(item.id === "capabilities" && pendingCapabilities().length) || (item.id === "upgrades" && runtimeUpdatesAlerts().length) ? " has-alert" : ""}`,
+      class: `settings-nav-item${item.id === current ? " on" : ""}${navHasAlert(item) ? " has-alert" : ""}`,
       href: item.href || sectionHref(item.id),
       "data-settings-nav": item.id,
       ...(item.id === current ? { "aria-current": "page" } : {}),
@@ -858,7 +891,8 @@
       h("span", { class: "settings-nav-text" },
         h("span", { class: "settings-nav-head" },
           h("span", { class: "settings-nav-label" }, item.label),
-          item.id === "capabilities" ? h("span", { class: "settings-alert-dot", title: "有能力尚未开启", "aria-label": "有能力尚未开启" }) : null,
+          item.id === "notifications" ? h("span", { class: "settings-alert-dot", title: "push 通知尚未开启", "aria-label": "push 通知尚未开启" }) : null,
+          item.id === "permissions" ? h("span", { class: "settings-alert-dot", title: "有设备权限尚未开启", "aria-label": "有设备权限尚未开启" }) : null,
           item.id === "runtimeupdates" ? h("span", { class: "settings-alert-dot", title: "有 runtime 出了新稳定版", "aria-label": "有 runtime 出了新稳定版" }) : null,
           item.id === "upgrades" ? window.piNativeUpdate?.badge?.() ?? null : null),
         h("span", { class: "settings-nav-hint" }, hintOf(item))),
@@ -948,16 +982,23 @@
     if (focused) document.querySelector('[data-photo-settings] [role=switch]:not(:disabled)')?.focus();
   }
   window.addEventListener('pi-capabilities-change', refreshPhotos);
+  /** 通知权限状态变了（允许 / 拒绝 / 开启掉）就地重画那一行，不重绘整页。 */
+  function refreshNotificationPermission() {
+    const current = document.querySelector('[data-notification-permission]');
+    if (!current) return;
+    const row = notificationPermissionRow();
+    current.replaceWith(row);
+  }
+  window.addEventListener('pi-capabilities-change', refreshNotificationPermission);
   function orientationStatusIsRoutine(status) { return /^(已保持竖屏|已跟随系统方向|本次游戏已切换横屏)$/.test(status || ''); }
   function orientationSection() {
     const controller = window.piOrientation;
+    // 不再提供「进入全屏」重试按钮：App 内与多数浏览器上它都换不来方向锁定，只留失败文案（2026-12 去掉）。
     return h('div', { class: 'settings-capability-rows', 'data-orientation-settings': '' },
-      settingsRow('保持竖屏', '仅保存在本设备；游戏切横屏前会确认，退出游戏后恢复。部分浏览器需要全屏才能锁定。',
+      settingsRow('保持竖屏', '仅保存在本设备；游戏切横屏前会确认，退出游戏后恢复。部分浏览器不支持网页锁定方向时，请在系统里锁定竖屏。',
         h('input', { type: 'checkbox', role: 'switch', class: 'settings-switch', 'aria-label': '保持竖屏', checked: controller?.enabled() !== false, disabled: !controller,
           onchange: event => controller.setEnabled(event.currentTarget.checked) })),
-      h('p', { class: 'settings-note', role: 'status', hidden: orientationStatusIsRoutine(controller?.status()) }, controller?.status() || '方向设置正在加载，请刷新后重试。'),
-      settingsActionRow(h('button', { type: 'button', class: 'btn primary', 'data-orientation-activate': '', hidden: !controller?.canActivate(), disabled: !!controller?.activating(),
-        onclick: () => { void controller.requestPortrait(); } }, '进入全屏')));
+      h('p', { class: 'settings-note', role: 'status', hidden: orientationStatusIsRoutine(controller?.status()) }, controller?.status() || '方向设置正在加载，请刷新后重试。'));
   }
   window.addEventListener('pi-orientation-change', () => {
     const current = document.querySelector('[data-orientation-settings]');
@@ -967,8 +1008,6 @@
     if (checkbox) checkbox.checked = window.piOrientation.enabled();
     const status = current.querySelector('[role="status"]');
     status.textContent = window.piOrientation.status(); status.hidden = orientationStatusIsRoutine(status.textContent);
-    const activate = current.querySelector('[data-orientation-activate]');
-    if (activate) { activate.hidden = !window.piOrientation.canActivate(); activate.disabled = window.piOrientation.activating(); }
   });
   function turnSummaryEnabled() {
     if (typeof window.piTurnSummaryMode?.enabled === 'function') return !!window.piTurnSummaryMode.enabled();
@@ -1005,22 +1044,72 @@
     const checkbox = document.querySelector('[data-usage-top-settings] input[role="switch"]');
     if (checkbox) checkbox.checked = usageTopEnabled();
   });
-  // 通知及授权：本设备通知、通知场景、剪贴板/相册/方向能力，加上外部连接（含调用记录二级页入口）与登录会话。
-  // 通知及授权（设计稿 A）：本设备一卡（通知 + 剪贴板 + 相册 + 方向），通知场景一卡，登录单独一卡。
-  function capabilitiesSection() {
+  // 通知：push 通知（本设备的系统推送与发送场景）、通知服务（平台场景）、toast 通知（应用内轻提示）。
+  // 三个块各管自己的开关：push 是设备级推送，通知服务是记进会话列表的场景，toast 是页面内几秒消失的提示。
+  function notificationsSection() {
     const notificationPanel = window.sessionNotifications?.panel?.();
     return [
-      h("div", { class: "settings-group-label" }, "本设备"),
-      h("section", { class: "card settings-rows", "data-device-settings": "" },
-        notificationPanel || h("p", { class: "settings-note" }, "通知设置正在加载，请稍后重试。"),
+      h("div", { class: "settings-group-label" }, "push 通知"),
+      h("section", { class: "card settings-rows", "data-push-settings": "" },
+        notificationPanel || h("p", { class: "settings-note" }, "通知设置正在加载，请稍后重试。")),
+      h("p", { class: "settings-note" }, "锁屏与关页后的系统推送，只对当前浏览器或 App 生效，各设备分别设置。"),
+      noticeServiceSection(),
+      toastSceneSection(),
+    ].flat().filter(Boolean);
+  }
+
+  // toast 通知（应用内轻提示）：toast.js 里登记的场景，一个场景一个开关。
+  function toastSceneSection() {
+    const settings = window.piToastSettings;
+    const scenes = typeof settings?.scenes === "function" ? settings.scenes() : [];
+    return [
+      h("div", { class: "settings-group-label" }, "toast 通知"),
+      h("section", { class: "card settings-rows", "data-toast-scene-settings": "" },
+        !scenes.length ? h("p", { class: "settings-note" }, "轻提示设置还没有加载，请刷新后重试。") : null,
+        ...scenes.map((scene) => settingsRow(scene.name, scene.hint, h("input", {
+          type: "checkbox", role: "switch", class: "settings-switch", "aria-label": scene.name, checked: scene.enabled !== false,
+          onchange: (event) => {
+            const on = event.currentTarget.checked;
+            settings?.setEnabled?.(scene.id, on);
+            announce(`${on ? "已开启" : "已关闭"}${scene.name}提示`);
+          },
+        }), { attrs: { "data-toast-scene": scene.id } }))),
+      h("p", { class: "settings-note" }, "页面内几秒后自己消失的轻提示，关掉只影响这类提示，不影响系统推送和消息内容。"),
+    ].flat().filter(Boolean);
+  }
+
+  // 授权：本设备的系统权限与能力开关。登录会话不在这一页（它在基础组的「登录会话」）。
+  function permissionsSection() {
+    return [
+      h("div", { class: "settings-group-label" }, "设备权限"),
+      h("section", { class: "card settings-rows", "data-permission-settings": "" },
+        notificationPermissionRow(),
         clipboardSection(),
         photosSection(),
         orientationSection()),
-      h("p", { class: "settings-note" }, "以上只对当前浏览器或 App 生效，各设备分别设置。"),
-      noticeServiceSection(),
-      h("div", { class: "settings-group-label" }, "登录"),
-      loginSection(),
+      h("p", { class: "settings-note" }, "以上只对当前浏览器或 App 生效，各设备分别授权；系统设置里可以随时撤销。"),
     ].flat().filter(Boolean);
+  }
+
+  /** 通知权限的可读状态：能不能推送、系统权限是什么、下一步往哪里点。 */
+  function notificationPermissionState() {
+    const notifications = window.sessionNotifications;
+    if (!notifications?.supported?.()) return { id: "unsupported", granted: false, text: "不支持", desc: "当前浏览器不支持推送；iPhone 请从主屏幕应用打开，Android 请用 App。" };
+    if (notifications.enabled?.()) return { id: "granted", granted: true, text: "已允许", desc: "系统通知权限已允许，发送场景在「通知」里按场景开关。" };
+    const permission = typeof window.Notification?.permission === "string" ? window.Notification.permission : "";
+    if (permission === "denied") return { id: "denied", granted: false, text: "已拒绝", desc: "系统通知权限被拒绝，需要在系统或浏览器设置里重新允许。" };
+    return { id: "prompt", granted: false, text: "未允许", desc: "还没有允许通知，点右侧按钮去开启，或在系统设置里授权。" };
+  }
+  function notificationPermissionRow() {
+    const permissions = notificationPermissionState();
+    const native = !!window.piAndroidShell?.available;
+    const action = permissions.id === "unsupported" ? null : h("button", {
+      type: "button", class: "btn small", onclick: () => {
+        if (native) void window.piAndroidShell?.call?.("notifications.settings").catch(() => {});
+        else window.sessionNotifications?.open?.();
+      },
+    }, native ? "系统通知设置" : permissions.granted ? "通知设置" : "去开启");
+    return settingsRow("通知权限", `${permissions.text}：${permissions.desc}`, action, { attrs: { "data-notification-permission": permissions.id } });
   }
 
   // 运行时配置（连接检查、模型可选、工作目录与历史授权、用量、本机历史）：
@@ -1052,12 +1141,12 @@
     if (ui.view === "settings" && section() === "runtimes") renderMain();
   }
 
-  // 产物区：导航设置（名称、位置与顺序、置顶）。会话缓存是它旁边独立的一项。
-  function navigationSection() {
-    const panel = typeof window.navSettingsPanel === "function" ? window.navSettingsPanel() : h("section", { class: "card settings-card" },
-      h("h2", {}, "导航"),
-      h("p", { class: "muted small" }, "导航设置还没有加载。刷新页面后再试。"));
-    return [panel];
+  // 目录页在电脑上的右侧内容：导航的「位置」页删掉后不再默认塞一页设置进去，只说明去哪儿改。
+  function homeSection() {
+    return [h("section", { class: "card settings-card", "data-settings-home": "" },
+      h("h2", {}, "平台设置"),
+      h("p", { class: "muted small" }, "本机能力、运行时、账户与迭代升级都在左侧目录里，点一行进入。"),
+      h("p", { class: "muted small" }, "导航入口的名称、顺序与隐藏：到产物页长按应用卡片（电脑上右键）调整，卡片上的置顶按钮也在同一处。"))];
   }
 
   // 嵌入的页面脚本不在设置模块的依赖里（资源 / 记忆各是一个按需加载的模块）：
@@ -1143,7 +1232,7 @@
     };
     const when = (iso) => iso ? new Date(iso).toLocaleString("zh-CN", { hour12: false }) : "—";
     const head = h("div", { class: "settings-card-head" }, h("div", {},
-      h("h2", {}, "登录"),
+      h("h2", {}, "登录会话"),
       h("p", { class: "muted small" }, "每次登录一个服务端会话：30 天到期、7 天不用自动失效，可以单独吊销。")));
     const error = s.authError ? h("p", { class: "field-error", role: "alert" }, s.authError,
       h("button", { type: "button", class: "btn small", onclick: () => { s.authLoaded = false; s.authError = ""; renderMain(); } }, "重试")) : null;
@@ -1226,17 +1315,41 @@
     s.errorStatsStarting = false;
     await loadErrorStats();
   }
+  // 采集账：每一行日志的归宿（入库 / 无关 / 太早 / 噪音 / 重复 / 解析失败 / 认不出 runtime 丢掉），用来判断「有没有漏采」。
+  const COLLECT_SOURCE = { events: "会话事件", deploy: "部署日志", audit: "审计日志", flaky: "门禁复跑" };
+  const NOISE_REASON = { "user-stop": "用户中断", "no-output": "没有输出", "test-failure": "测试/类型检查失败" };
+  function coverageText(run) {
+    const cov = run.coverage;
+    if (!cov) return "";
+    return Object.keys(COLLECT_SOURCE).map((k) => {
+      const t = cov[k];
+      if (!t || !t.lines) return "";
+      const bits = [`入库 ${t.added}`];
+      const noise = Object.keys(t.noise || {}).map((r) => `${NOISE_REASON[r] || r} ${t.noise[r]}`);
+      if (t.noiseLines) bits.push(`噪音 ${t.noiseLines}${noise.length ? `（${noise.join("、")}）` : ""}`);
+      if (t.droppedUnknown) bits.push(`runtime 认不出丢掉 ${t.droppedUnknown}`);
+      if (t.malformed) bits.push(`解析失败 ${t.malformed}`);
+      if (t.tooOld) bits.push(`太早 ${t.tooOld}`);
+      if (t.duplicateLines) bits.push(`已计过 ${t.duplicateLines}`);
+      if (t.unrelated) bits.push(`无关 ${t.unrelated}`);
+      return `${COLLECT_SOURCE[k]} ${t.lines} 行 → ${bits.join(" · ")}`;
+    }).filter(Boolean).join("；");
+  }
   function runItem(run) {
     const s = state();
     const open = !!s.errorStatsOpen?.[run.id];
     const submitted = run.submitted ?? 0;
     const kinds = run.byKind || {};
+    const covAlerts = run.coverageAlerts || [];
+    const covText = coverageText(run);
     const title = `${RUN_TRIGGER[run.trigger] || "统计"} · 入库 ${run.added ?? 0} 条 · 投给自愈 ${submitted} 条`;
-    const meta = [beijing(run.startedAt), run.status === "running" ? "进行中" : runDuration(run), run.assessed ? `评估 ${run.assessed} 个` : "", run.costUsd ? `DeepSeek $${run.costUsd.toFixed(3)}` : ""].filter(Boolean).join(" · ");
+    const meta = [beijing(run.startedAt), run.status === "running" ? "进行中" : runDuration(run), run.assessed ? `评估 ${run.assessed} 个` : "", run.costUsd ? `DeepSeek $${run.costUsd.toFixed(3)}` : "", covAlerts.length ? "采集账有问题" : ""].filter(Boolean).join(" · ");
     const assessments = run.assessments || [];
     const VERDICT = { do: "值得做", skip: "不建议做", unsure: "拿不准" };
     const body = [
+      covAlerts.length ? h("p", { class: "settings-run-line settings-run-note", "data-coverage-alert": "" }, `采集账有问题：${covAlerts.join("；")}`) : null,
       h("p", { class: "settings-run-line" }, `入库：工具 ${kinds.tool ?? 0} · 部署 ${kinds.deploy ?? 0} · 记忆强约束 ${kinds.memory ?? 0} · 门禁不稳定 ${kinds.flaky ?? 0}；DeepSeek 归并 ${run.merged ?? 0} 个指纹`),
+      covText ? h("p", { class: "settings-run-line", "data-coverage": "" }, `采集账：${covText}`) : null,
       run.assessed ? h("p", { class: "settings-run-line" }, `AI 评估（DeepSeek 推理 high，带上下文）：评估 ${run.assessed} 个，值得做 ${run.worth ?? 0} 个，结论都投给自愈。`) : null,
       submitted
         ? h("p", { class: "settings-run-line" }, `投给自愈 ${submitted} 条结论：处置和人的决定都在「自愈」里。`)
@@ -1328,18 +1441,29 @@
   /** 与 apps/web/src/self-heal/flaky.ts 的 FLAKY_REPEAT_WINDOW_DAYS 保持一致（页面只做文案）。 */
   const FLAKY_REPEAT_DAYS = 14;
 
+  /** 待处理判定的一句话：与后端 pending 快照同口径（定时 / 手动都一样看它）。 */
+  function shPendingText(p) {
+    if (!p) return "";
+    const parts = [["链路分诊", p.triage], ["指纹评估", p.assess], ["缓存告警", p.cache], ["门禁 flaky", p.flaky]]
+      .filter(([, n]) => n > 0).map(([k, n]) => `${k} ${n}`);
+    return parts.length ? `待处理 ${p.total} 条（${parts.join(" / ")}）` : "没有未处理的新增";
+  }
   function selfHealHint() {
     const data = state().shOverview;
     if (!data) return "夜间检查、修复与历史";
     if (data.running) return "夜检进行中…";
     const open = (data.boards || []).reduce((n, b) => n + (b.open || 0), 0);
     const last = data.lastRunAt ? `上次 ${beijing(data.lastRunAt)}` : "还没有检查记录";
-    return open ? `${last} · ${open} 条待处理` : last;
+    if (open) return `${last} · ${open} 条待处理`;
+    if (data.pending && data.pending.total === 0) return `${last} · 没有未处理的新增`;
+    return last;
   }
   async function loadSelfHeal() {
     const s = state();
     try { s.shOverview = await api("/api/self-heal"); s.shError = ""; }
     catch (error) { s.shError = error?.message || "读取自愈状态失败"; }
+    // 现在确实有待处理了：上一次「仍然重跑」的追问就不用继续挂在那里
+    if (s.shForce && s.shOverview?.pending?.total > 0) { s.shForce = false; s.shMessage = ""; }
     clearTimeout(s.shPoll); s.shPoll = 0;
     // 夜检在跑：隔几秒再读一次，结果出来自动更新
     if (s.shOverview?.running && ui.view === "settings") s.shPoll = setTimeout(() => { if (ui.view === "settings" && section() === "selfheal") { void loadSelfHeal(); if (s.extra) void loadSelfHealBoard(s.extra); } }, 3000);
@@ -1356,13 +1480,22 @@
     const s = state();
     await Promise.all([loadSelfHeal(), s.extra ? loadSelfHealBoard(s.extra) : null]);
   }
-  async function runSelfHeal() {
+  /**
+   * 手动夜检：先按「有没有未处理的新增」试一下；待处理为空时后端返回 nothing-pending，
+   * 这里不直接跑，而是弹二次确认（“仍然重跑”），避免手滑烧一轮模型额度。
+   */
+  async function runSelfHeal(force = false) {
     const s = state();
     if (s.shStarting || s.shOverview?.running) return;
-    s.shStarting = true; s.shMessage = ""; renderMain();
-    try { await api("/api/self-heal/run", { method: "POST", body: "{}" }); }
+    s.shStarting = true; s.shMessage = ""; s.shForce = false; renderMain();
+    let result = null;
+    try { result = await api("/api/self-heal/run", { method: "POST", body: JSON.stringify(force ? { force: true } : {}) }); }
     catch (error) { s.shMessage = error?.message || "没能开始夜检，请重试"; }
     s.shStarting = false;
+    if (result && result.skipped === "nothing-pending") {
+      s.shForce = true;
+      s.shMessage = `${result.detail || "没有新增待处理的报错"}。仍要重跑一轮吗？`;
+    }
     await refreshSelfHeal();
   }
   async function shAct(key, request, done) {
@@ -1408,15 +1541,25 @@
     const data = s.shOverview;
     const running = !!data?.running || !!s.shStarting;
     const status = running ? "夜检进行中，跑完会自动更新下面的内容…" : data?.lastRunAt ? `上次夜检 ${beijing(data.lastRunAt)}（北京时间）` : "还没有夜检记录。";
+    // 跑不跑只看「有没有未处理的新增」：跳过也要在页面上说清原因（不发服务通知）
+    const skip = data?.lastSkip && (!data.lastRunAt || String(data.lastSkip.at) > String(data.lastRunAt)) ? data.lastSkip : null;
+    const gate = data ? [
+      data.pending ? `上次判定（${beijing(data.pending.at)}）：${shPendingText(data.pending)}` : "",
+      skip ? `；${beijing(skip.at)} 这一次没有跑：${skip.detail}` : "",
+      data.stalled ? "；上一轮还在跑（已超过时长上限，进程没退出）" : ""
+    ].filter(Boolean).join("") : "";
     return [
       h("section", { class: "card settings-card", "data-self-heal-intro": "" },
         h("div", { class: "settings-card-head" }, h("div", {},
           h("h2", {}, "自愈"),
-          h("p", { class: "muted small" }, `每天北京时间 ${data?.scheduleHour ?? 3}:${String(data?.scheduleMinute ?? 0).padStart(2, "0")} 汇总自动上传的前端异常现场和上次检查至今的报错，按基础板块分析并处置：无用户感知的小修直接修并自动部署；无感知的大改先让多个模型评估风险收益，合适就修、部署等你确认，不合适交给你；涉及用户可感知的改动只出方案，通知你审核。`))),
+          h("p", { class: "muted small" }, `每天北京时间 ${data?.scheduleHour ?? 3}:${String(data?.scheduleMinute ?? 0).padStart(2, "0")} 汇总自动上传的前端异常现场和上次检查至今的报错，按基础板块分析并处置：无用户感知的小修直接修并自动部署；无感知的大改先让多个模型评估风险收益，合适就修、部署等你确认，不合适交给你；涉及用户可感知的改动只出方案，通知你审核。没有未处理的新增时这一轮直接跳过（不发通知，原因看下面）。`))),
         h("div", { class: "settings-run-actions" },
-          h("button", { type: "button", class: "btn primary", "data-self-heal-run": "", disabled: running, "aria-busy": String(running), onclick: runSelfHeal }, running ? "夜检中…" : "立即夜检"),
+          h("button", { type: "button", class: "btn primary", "data-self-heal-run": "", disabled: running, "aria-busy": String(running), onclick: () => void runSelfHeal() }, running ? "夜检中…" : "立即夜检"),
+          s.shForce ? h("button", { type: "button", class: "btn small", "data-self-heal-force": "", disabled: running, onclick: () => void runSelfHeal(true) }, "仍然重跑") : null,
+          s.shForce ? h("button", { type: "button", class: "btn small", "data-self-heal-force-cancel": "", onclick: () => { const st = state(); st.shForce = false; st.shMessage = ""; renderMain(); } }, "取消") : null,
           h("span", { class: "muted small", role: "status" }, status)),
         s.shMessage ? h("p", { class: "settings-run-note small", role: "alert" }, s.shMessage) : null,
+        gate ? h("p", { class: "muted small", "data-self-heal-gate": "" }, gate) : null,
         data?.nextRunAt ? h("p", { class: "muted small" }, `下次夜检：北京时间 ${beijing(data.nextRunAt)} · 每晚最多自动开 ${data.maxAutoFixPerRun ?? 3} 个修复会话`) : null,
         data && !data.migratedAt ? h("div", { class: "settings-run-actions" },
           h("button", { type: "button", class: "btn small", "data-self-heal-migrate": "", disabled: !!s.shBusy, onclick: () => void shAct("migrate", () => api("/api/self-heal/migrate-debug", { method: "POST", body: "{}" }), "旧的 debug 待办已迁入自愈，原待办已删除（备份 JSON 已保存）") }, "迁入旧的 debug 待办（先备份、再删待办）"),
@@ -2195,6 +2338,7 @@
     { id: "codex", label: "Codex" },
     { id: "claude-code", label: "Claude Code" },
     { id: "pi", label: "Pi" },
+    { id: "antigravity", label: "Antigravity" },
   ];
   /** 版本页只留关键指标；耗时、成功率、趋势和月度热力图都去统计应用看。 */
   function statsLink() {
@@ -3587,8 +3731,9 @@
   const SECTION_VIEWS = {
     reply: replySection,
     memory: memorySection,
-    capabilities: capabilitiesSection,
-    navigation: navigationSection,
+    notifications: notificationsSection,
+    permissions: permissionsSection,
+    login: loginSection,
     collections: collectionsSection,
     apps: appsSection,
     runtimes: runtimesSection,
@@ -3609,13 +3754,15 @@
     if (section() === "application") return applicationSection();
     if (installsRoute()) return installsSection();
     const view = SECTION_VIEWS[section()];
-    return view ? view() : navigationSection();
+    return view ? view() : homeSection();
   }
 
   function render() {
     const curSec = section();
     if(curSec!=="connections"&&connectionsState.view==="wizard"){connectionSecret="";connectionsState.draft=null;connectionsState.view="home";}
     state().lastRenderedSection = curSec;
+    // 目录里的「登录会话」要报登录数：目录页打开时顺手读一次（每次进设置只读一次）。
+    if (rootSection() && !state().authLoaded) void loadAuth();
     if (curSec !== "runtimeupdates") void loadRuntimeUpdatesSummary();
     // 回到这一页（含从详情返回）时隔一会儿重新读一次，进度和安排不会停在旧状态
     else if (Date.now() - (state().ruLoadedAt || 0) > 20_000) { state().ruLoadedAt = Date.now(); void loadRuntimeUpdates(); }

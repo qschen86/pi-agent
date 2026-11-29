@@ -27,6 +27,7 @@ import * as sdk from "@anthropic-ai/claude-agent-sdk";
 import type { Options, PermissionResult, Query, SDKMessage, SDKUserMessage, SessionMessage } from "@anthropic-ai/claude-agent-sdk";
 import { allowlistedEnv } from "./codex-client.js";
 import { cap, DriverStageError } from "./driver.js";
+import { claudeCapabilityMcp, capabilityHttpEnv } from "./mcp-access.js";
 import type { DriverEvent, HistoryItem, HistoryRead, ProbeOutcome, RuntimeDriver, StartTurnArgs, TurnHandle, TurnResult, TurnSink } from "./driver.js";
 import { underRoots } from "./codex.js";
 import { bounded, LIMITS, maskEmail, stringifyInput } from "./redact.js";
@@ -132,8 +133,14 @@ export class ClaudeDriver implements RuntimeDriver {
   }
 
   /** platformSessionId：会话里的命令据此知道自己是哪个平台会话（scripts/deploy-gui.sh --when-idle 用它回发部署结果） */
-  private env(platformSessionId?: string): Record<string, string> {
-    return allowlistedEnv({ CLAUDE_AGENT_SDK_CLIENT_APP: "pi-agent/2.8", ...(platformSessionId ? { PI_AGENT_RUNTIME_SESSION_ID: platformSessionId } : {}) });
+  private env(platformSessionId?: string, capabilityGateway?: {http?: {url: string; token: string; expiresAt: string}}): Record<string, string> {
+    return allowlistedEnv({
+      CLAUDE_AGENT_SDK_CLIENT_APP: "pi-agent/2.8",
+      ...(platformSessionId ? { PI_AGENT_RUNTIME_SESSION_ID: platformSessionId } : {}),
+      // Claude Code 每次查询起一个进程，所以会话级令牌可以经 env 注入：
+      // 配置里只写 ${PI_PLATFORM_MCP_TOKEN}，令牌不出现在命令行、不落盘。
+      ...(capabilityGateway?.http ? capabilityHttpEnv(capabilityGateway) : {})
+    });
   }
 
   /* ------------------------------ 探测 ------------------------------ */
@@ -249,7 +256,7 @@ export class ClaudeDriver implements RuntimeDriver {
     const options: Options = {
       cwd: args.workspace, ...(args.model ? { model: args.model } : {}),
       ...(args.effort ? { effort: args.effort as Options["effort"] } : {}),
-      permissionMode: mode as Options["permissionMode"], ...(mode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}), env: boundary ? { ...boundary.env, CLAUDE_AGENT_SDK_CLIENT_APP: "pi-agent/3.1" } : this.env(args.platformSessionId), includePartialMessages: true,
+      permissionMode: mode as Options["permissionMode"], ...(mode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}), env: boundary ? { ...boundary.env, CLAUDE_AGENT_SDK_CLIENT_APP: "pi-agent/3.1" } : this.env(args.platformSessionId, args.capabilityGateway), includePartialMessages: true,
       settingSources: boundary ? [] : ["user", "project", "local"],
       ...(boundary ? { strictMcpConfig: true, mcpServers: {}, plugins: [], tools: [...CLAUDE_EVALUATION_TOOLS], spawnClaudeCodeProcess: (o) => {
         if (!o.command || o.command.startsWith("-")) throw new Error("Invalid Claude process command");
@@ -263,7 +270,7 @@ export class ClaudeDriver implements RuntimeDriver {
       }]}]}}:{}),
       ...(!boundary && !args.readOnlyRoom && (args.platformBrowser||args.capabilityGateway)?{mcpServers:{
         ...(args.platformBrowser?{platform_browser:{command:process.execPath,args:[args.platformBrowser.bridgePath,args.platformBrowser.socketPath]}}:{}),
-        ...(args.capabilityGateway&&args.permissionMode!=="plan"?{capability_gateway:{command:process.execPath,args:[args.capabilityGateway.bridgePath,args.capabilityGateway.socketPath]}}:{})
+        ...(args.capabilityGateway&&args.permissionMode!=="plan"?claudeCapabilityMcp(args.capabilityGateway):{})
       }}:{}),
       // V3.0 角色：保留 Claude Code 默认系统提示，只附加角色指令（替换基础提示需另做兼容验证）
       ...(args.roleInstructions ? { systemPrompt: { type: "preset", preset: "claude_code", append: args.roleInstructions } } : {}),

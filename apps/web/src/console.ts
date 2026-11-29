@@ -32,6 +32,7 @@ import { piModelPort } from "@pi-agent/model-port";
 import type { ModelInvocationPort } from "@pi-agent/model-port";
 import { BALANCE_ADAPTERS, BALANCE_AUTO_REFRESH_MS, BALANCE_MIN_REFRESH_MS, BalanceCache, ProviderCallLog, WebResearchProviderSettings, balanceViewOf, credentialView, isWebResearchProviderPreference, serviceStatus } from "./resources.js";
 import type { BalanceView, ResourceProvider, ServiceStatus, WebResearchProviderOption, WebResearchResource } from "./resources.js";
+import { BANDWAGON_SERVICE, BandwagonConfigStore, bandwagonServiceStatus, isDateOnly, readBandwagon } from "./vps-resources.js";
 import { pickFolderNative } from "./pick-folder.js";
 import { appData } from "./app-data.js";
 import { DeepSeekUsageLedger, DeepSeekUsageTracker, readLegacyDeepSeekUsage, recordDeepSeekPort } from "./deepseek-usage.js";
@@ -245,6 +246,8 @@ export class ConsoleService extends EventEmitter {
   /** 北京时间口径的统计（「今日费用」按平台日历日；上面那个跟随服务进程的本机时区）；用到时才创建。 */
   private deepseekPlatformTracker: DeepSeekUsageTracker | undefined;
   private readonly balances: BalanceCache;
+  /** 基础设施资源（自购 VPS）：凭据本机 0600 文件，只读服务商接口 */
+  private readonly bandwagon: BandwagonConfigStore;
   /** 平台默认联网供应商的手动选择（数据目录持久化；默认 auto） */
   private readonly webProviderSettings: WebResearchProviderSettings;
   /** 运行时页面触发的余额读取：同一服务同时只发一个 */
@@ -273,6 +276,7 @@ export class ConsoleService extends EventEmitter {
     this.noteKinds = new NoteKinds(this.notes, kindPort, () => this.emit("update", { sessionId: "", kind: "notes" }));
     this.noteIterations = new NoteIterations(appData(options.dataDir, "notes").path("note-iterations.json"), this.notes, classificationPort, () => this.emit("update", { sessionId: "", kind: "notes" }), { ...(options.noteClassification?.iterationDebounceMs !== undefined ? { debounceMs: options.noteClassification.iterationDebounceMs } : {}) });
     this.balances = new BalanceCache(appData(options.dataDir, "resources").path("resource-balances.json"));
+    this.bandwagon = new BandwagonConfigStore(appData(options.dataDir, "resources").path("bandwagon.json"));
     this.webProviderSettings = new WebResearchProviderSettings(appData(options.dataDir, "resources").path("web-research-provider.json"));
   }
 
@@ -860,7 +864,7 @@ export class ConsoleService extends EventEmitter {
       ...(this.options.runtimeConfigs?.home ? { home: this.options.runtimeConfigs.home } : {}),
       now
     });
-    return { generatedAt: new Date(now).toISOString(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, scope: "本机记录（本控制台数据目录）", services: [...models, ...web, ...extra], webResearch, runtimeConfigs };
+    return { generatedAt: new Date(now).toISOString(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone, scope: "本机记录（本控制台数据目录）", services: [...models, ...web, ...extra, this.bandwagonStatus(now)], webResearch, runtimeConfigs };
   }
 
   /**
@@ -904,10 +908,33 @@ export class ConsoleService extends EventEmitter {
   }
 
   /**
+   * 基础设施一行（搬瓦工）：凭据在就列出来，没读过就标「未读取」；到期日是本机登记值，服务商接口不提供。
+   * 只回可公开标识，密钥不出服务端。
+   */
+  private bandwagonStatus(now: number): ServiceStatus {
+    const config = this.bandwagon.read();
+    return bandwagonServiceStatus({
+      config, ...(config ? { filePerm: this.bandwagon.permissions() } : {}),
+      ...(this.balances.all()[BANDWAGON_SERVICE] ? { cached: this.balances.all()[BANDWAGON_SERVICE] } : {}),
+      now
+    });
+  }
+
+  /** 人工登记到期日（YYYY-MM-DD 或空值清除）：服务商接口读不到账单日期，只能本机记。 */
+  setBandwagonNextDue(nextDue: unknown): ServiceStatus {
+    if (nextDue !== undefined && nextDue !== null && nextDue !== "" && !isDateOnly(nextDue)) throw new ConsoleError("到期日要写成 YYYY-MM-DD");
+    if (!this.bandwagon.read()) throw new ConsoleError("还没有搬瓦工的凭据文件，先写入 VEID 与 API Key");
+    this.bandwagon.setNextDue(nextDue === "" || nextDue === null || nextDue === undefined ? undefined : String(nextDue));
+    this.emit("update", { kind: "resources" });
+    return this.bandwagonStatus(Date.now());
+  }
+
+  /**
    * 手动刷新某个服务的余额——只调用登记过的只读接口（服务端发起，密钥不出服务端），
    * 限时 8 秒、同一服务 60 秒内不重复请求；失败保留上次成功值并标为非实时。
    */
   async refreshBalance(service: string): Promise<BalanceView> {
+    if (service === BANDWAGON_SERVICE) return this.refreshBandwagon();
     const adapter = BALANCE_ADAPTERS[service] ?? this.options.resourceProviders?.map((provider) => provider.balance?.[service]).find(Boolean);
     if (!adapter) throw new ConsoleError(`没有这个服务：${service}`);
     if ("unsupported" in adapter) return { status: "unavailable", reason: adapter.unsupported, consoleUrl: adapter.consoleUrl };
@@ -930,6 +957,25 @@ export class ConsoleService extends EventEmitter {
     this.balances.put(service, view);
     this.emit("update", { kind: "balances", service });
     return this.resources().services.find((s) => s.service === service)?.balance ?? view;
+  }
+
+  /** 搬瓦工：凭据两段（VEID + API Key），参数走查询串；同一服务 60 秒内不重复请求。 */
+  private async refreshBandwagon(): Promise<BalanceView> {
+    const prev = this.balances.all()[BANDWAGON_SERVICE];
+    if (prev?.fetchedAt && Date.now() - Date.parse(prev.fetchedAt) < BALANCE_MIN_REFRESH_MS) {
+      throw new ConsoleConflict(`刚刚刷新过（${prev.fetchedAt}），${BALANCE_MIN_REFRESH_MS / 1000} 秒内不重复请求服务商`);
+    }
+    const config = this.bandwagon.read();
+    const fetchedAt = new Date().toISOString();
+    let view: BalanceView;
+    if (!config) view = { status: "unavailable", reason: "本机没有配置凭据（data/apps/resources/bandwagon.json）", fetchedAt };
+    else {
+      try { view = { ...(await readBandwagon(config, this.options.fetch ?? fetch, 8000)), fetchedAt }; }
+      catch (e) { view = { status: "unavailable", reason: (e as Error).name === "AbortError" ? "请求超时（8 秒）" : "请求失败（网络或服务商错误）", fetchedAt }; }
+    }
+    this.balances.put(BANDWAGON_SERVICE, view);
+    this.emit("update", { kind: "balances", service: BANDWAGON_SERVICE });
+    return this.bandwagonStatus(Date.now()).balance;
   }
 }
 

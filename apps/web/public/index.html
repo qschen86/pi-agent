@@ -14,13 +14,13 @@
 <meta name="apple-mobile-web-app-title" content="heji">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <link rel="stylesheet" href="/splash.css?v=82e753141399">
-<link rel="stylesheet" href="/styles.css?v=79bf6ad9f9a0">
+<link rel="stylesheet" href="/styles.css?v=376e3e539845">
 <script src="/theme.js?v=1a357af733ef"></script>
 <script src="/splash.js?v=c7b3db1fc4a8"></script>
 <script src="/telemetry.js?v=6a71d1ab31e3"></script>
-<script src="/toast.js?v=a9b3c6963484" defer></script>
-<script src="/pwa.js?v=fcc5697b820e" defer></script>
-<script src="/orientation.js?v=e0c8a3beb3f1" defer></script>
+<script src="/toast.js?v=ab95191c4754" defer></script>
+<script src="/pwa.js?v=809812856dc3" defer></script>
+<script src="/orientation.js?v=91332f1998b7" defer></script>
 <script src="/keyboard.js?v=11b9e20ae92a" defer></script>
 <script src="/overlay-history.js?v=45723a107fd6" defer></script>
 <script src="/seg-indicator.js?v=05de633988fd" defer></script>
@@ -60,23 +60,23 @@
   <main id="main" class="main"></main>
 </div>
 <template id="route-modules">
-  <script data-route-module="rt-list" data-route-soft-dependencies="notes" src="/runtime-directory.js?v=0ecd8d1bdd1e"></script>
+  <script data-route-module="rt-list" data-route-soft-dependencies="notes" src="/runtime-directory.js?v=3930be1b0eac"></script>
   <script data-route-module="rt-transcript" data-route-kind="shared" src="/runtime-transcript.js?v=3099b94e23f8"></script>
-  <script data-route-module="rt-detail" data-route-dependencies="rt-list rt-transcript" src="/runtime-detail.js?v=d61d6852713f"></script>
+  <script data-route-module="rt-detail" data-route-dependencies="rt-list rt-transcript" src="/runtime-detail.js?v=3c1104bbb916"></script>
   <script data-route-module="rt-compare" data-route-dependencies="rt-list rt-transcript" src="/runtime-compare-page.js?v=782b82efc2b1"></script>
   <script data-route-dependencies="rt-list" data-route-module="rt-new" src="/runtime-new.js?v=7656eef1aa7c"></script>
   <script data-route-module="runtimes" src="/runtime-settings.js?v=7017a2820dd7"></script>
   <script data-route-dependencies="rt-list" data-route-module="room" src="/room-page.js?v=ce3d1831b88f"></script>
   <script data-route-module="note-relation-graph" data-route-kind="shared" src="/note-relation-graph.js?v=b426835a0fc5"></script>
   <script data-route-module="note-relations" data-route-dependencies="notes note-relation-graph" src="/note-relations.js?v=5da828ed409c"></script>
-  <script data-route-module="notes" src="/notes.js?v=c461c62ce127"></script>
+  <script data-route-module="notes" src="/notes.js?v=0f9bac706314"></script>
   <script data-route-module="memory-architecture" data-route-kind="shared" src="/memory-architecture.js?v=20c72089b045"></script>
   <script data-route-module="memory" data-route-dependencies="memory-architecture" src="/memory-public.js?v=f6d0071c9275"></script>
   <script data-route-module="stats" src="/stats.js?v=33bd16d0d3ad"></script>
-  <script data-route-module="resources" src="/resources.js?v=3baec27d829c"></script>
+  <script data-route-module="resources" src="/resources.js?v=0ccf5ca3a7ba"></script>
   <script data-route-module="share-image-renderer" data-route-kind="shared" src="/share-image-renderer.js?v=e630893d0fe0"></script>
-  <script data-route-module="version-share" data-route-kind="shared" src="/version-share.js?v=b6be26ededfb"></script>
-  <script data-route-dependencies="runtimes" data-route-module="settings" src="/settings.js?v=073c6bd459f1"></script>
+  <script data-route-module="version-share" data-route-kind="shared" src="/version-share.js?v=e9f70bfbe558"></script>
+  <script data-route-dependencies="runtimes" data-route-module="settings" src="/settings.js?v=ae28cc5fa4b4"></script>
 </template>
 <!--
   页面骨架由 CSS 画出来就能出首帧，脚本只负责接管：全部 defer，避免手机弱网下
@@ -88,12 +88,12 @@
 <script src="/session-persistence.js?v=e5074b44bd30" defer></script>
 <script src="/local-first.js?v=752a83b5bb7b" defer></script>
 <script src="/session-sync.js?v=2e72006f389c" defer></script>
-<script src="/app.js?v=d6b163f43c7b" defer></script>
-<script src="/element-remodel.js?v=c6cdca6ccba6" defer></script>
+<script src="/app.js?v=2f9a829f2a0f" defer></script>
+<script src="/element-remodel.js?v=f0b26ca28bae" defer></script>
 <script src="/image-zoom.js?v=b50a3942f707" defer></script>
 <script src="/host-stats.js?v=4172d658cde2" defer></script>
 <script src="/app-swipe.js?v=1c060a563d2a" defer></script>
-<script src="/nav-settings.js?v=cadaed790478" defer></script>
+<script src="/nav-settings.js?v=c8ce7f160ffa" defer></script>
 <script src="/session-drawer.js?v=2df124cedee9" defer></script>
 
 <script src="/notes-shared.js?v=162fd65067cd" defer></script>
@@ -107,13 +107,13 @@
 <script src="/session-island.js?v=57c8468934b9" defer></script>
 <script src="/runtime-compare.js?v=fcbea54a675c" defer></script>
 <script src="/room.js?v=a8d85ffb4e60" defer></script>
-<script src="/artifact-collections.js?v=316a111a6f0f" defer></script>
-<script src="/artifacts.js?v=cedb68074a14" defer></script>
+<script src="/artifact-collections.js?v=6a54c5e4435a" defer></script>
+<script src="/artifacts.js?v=d132d9c4aaa5" defer></script>
 <script src="/artifacts-eval.js?v=494f64e5cfb3" defer></script>
 <script src="/image-intake-store.js?v=16995480d2f6" defer></script>
 <script src="/clipboard-history.js?v=120ba09ed26a" defer></script>
 <script src="/clipboard-images.js?v=4887c85ecbc1" defer></script>
-<script src="/image-intake.js?v=05916eeb25c0" defer></script>
-<script src="/image-intake-bubble.js?v=f446e13d6971" defer></script>
+<script src="/image-intake.js?v=be2094657a7f" defer></script>
+<script src="/image-intake-bubble.js?v=0106b44be2b0" defer></script>
 </body>
 </html>

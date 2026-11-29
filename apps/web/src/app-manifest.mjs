@@ -74,7 +74,7 @@ export const APPS = [
     id: 'resources', name: '外部资源与用量', tier: 'core',
     api: ['resources', 'stats', 'capabilities'], pages: [], views: ['resources'], routeModules: ['resources', 'stats'],
     assets: ['resources.js', 'stats.js'], sources: ['capability-*'],
-    data: ['capability-gateway/', 'resource-balances.json', 'web-research-provider.json', 'deepseek-usage.jsonl', 'deepseek-usage.jsonl.legacy-imported'],
+    data: ['capability-gateway/', 'resource-balances.json', 'bandwagon.json', 'web-research-provider.json', 'deepseek-usage.jsonl', 'deepseek-usage.jsonl.legacy-imported'],
     dataReads: ['runtime-sessions:runtime', 'notes:note-categories.json', 'notes:note-iterations.json', 'shell:runtime-billing.json', 'shell:fx-rates.json']
   },
   {

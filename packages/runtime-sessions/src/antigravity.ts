@@ -27,6 +27,7 @@ import type { DriverApproval, DriverEvent, HistoryItem, HistoryRead, NativeFinge
 import { defaultPermissionMode, permissionOption, permissionOptions } from "./permissions.js";
 import { elicitationForm, questionsText } from "./questions.js";
 import { bounded, LIMITS, stringifyInput } from "./redact.js";
+import { antigravityCapabilityMcp } from "./mcp-access.js";
 import type { Capability, CapabilityName, ModelOption, UsageRecord } from "./types.js";
 import { CAPABILITIES } from "./types.js";
 
@@ -317,12 +318,16 @@ export class AntigravityDriver implements RuntimeDriver {
     const meta = args.roleInstructions ? { _meta: { antigravity: { systemPrompt: { append: args.roleInstructions } } } } : {};
     // agy 在同一 worker 内 session/resume 时，若同名 MCP 的 args 变化会额外注册 platform_browser_<hash> 工具，
     // 导致每回合顶部工具声明变化、Gemini 前缀缓存 0% 命中并泄漏 MCP 子进程；传按会话固定的 pointerPath，调用时再解析本轮 socket。
-    const mcpServers = args.platformBrowser && !args.readOnlyRoom ? [{
-      name: "platform_browser",
-      command: process.execPath,
-      args: [args.platformBrowser.bridgePath, args.platformBrowser.pointerPath ?? args.platformBrowser.socketPath],
-      env: [],
-    }] : [];
+    const mcpServers = [
+      ...(args.platformBrowser && !args.readOnlyRoom ? [{
+        name: "platform_browser",
+        command: process.execPath,
+        args: [args.platformBrowser.bridgePath, args.platformBrowser.pointerPath ?? args.platformBrowser.socketPath],
+        env: [],
+      }] : []),
+      // 能力网关同样传 pointer：argv 固定，桥接每次调用再解析本轮 socket。
+      ...(args.capabilityGateway && !args.readOnlyRoom && args.platformSessionId ? [antigravityCapabilityMcp(args.capabilityGateway, args.platformSessionId)] : []),
+    ];
     let sessionId = args.nativeSessionId;
     let opened: Json;
     try {

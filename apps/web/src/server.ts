@@ -586,7 +586,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
       try { return c.json(await action() as object); }
       catch (error) { return c.json({ error: String((error as Error).message).split('\n')[0]?.slice(0, 400) }, 409); }
     };
-    app.get('/api/open-source-release', c => releaseRequest(c, () => openSourceRelease.inspect()));
+    app.get('/api/open-source-release', c => releaseRequest(c, () => openSourceRelease.status()));
     app.post('/api/open-source-release/analyze', c => releaseRequest(c, () => openSourceRelease.inspect(true)));
     app.post('/api/open-source-release/publish', c => releaseRequest(c, async () => {
       const body = await c.req.json<{ id?: string; selected?: unknown }>();
@@ -993,6 +993,15 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     return runtimes.length ? { ...withLocalClis, services: [...base.services, ...runtimes] } : withLocalClis;
   }));
   app.post("/api/resources/:service/refresh", (c) => handle(c, async () => svc.refreshBalance(c.req.param("service"))));
+  // 基础设施（自购 VPS）的到期日只能人工登记：服务商接口不返回账单字段，所以单独一个只写日期的入口。
+  app.post("/api/resources/bandwagon/next-due", (c) => {
+    const settings = options.runtime?.settings();
+    if (isPublic(c) && !settings?.publicControl) return c.json({ error: "对外入口未启用 runtime 控制，不能修改到期日", code: "RESOURCE_FORBIDDEN" }, 403);
+    return handle(c, async () => {
+      const body = await c.req.json<{ date?: unknown }>().catch(() => ({} as { date?: unknown }));
+      return svc.setBandwagonNextDue(body.date);
+    });
+  });
   // 平台默认联网供应商：手动切换（auto/brave/deepseek）。对外入口沿用 runtime 控制授权。
   app.post("/api/resources/web-research/provider", (c) => {
     if (isPublic(c)) {

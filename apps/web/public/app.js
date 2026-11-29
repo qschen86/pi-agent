@@ -81,7 +81,8 @@ async function api(path, options = {}) {
   if (result?.deploymentQueued && /^[a-f0-9]{64}$/.test(result.ticket || '')) {
     const ticket = result.ticket;
     options.onDeploymentWait?.();
-    announce("消息已排队，部署完成后自动发送");
+    // 设置 → 通知 → toast 通知里关掉「部署与发送排队」时不再播报（排队状态在输入区一直可见）。
+    if (window.piToastSettings?.enabled?.("deploy") !== false) announce("消息已排队，部署完成后自动发送");
     // Only poll an accepted durable ticket. Never blindly retry an uncertain POST.
     while (result?.deploymentQueued) {
       await new Promise(resolve => setTimeout(resolve, 1500));
@@ -875,9 +876,9 @@ function route() {
   else if (hash === "#/runtimes") { ui.view = "runtimes"; ui.rt.settingsDraft = null; }
   else if (settingsRoute) {
     const raw = settingsRoute[1] || "home", extra = settingsRoute[2] || null;
-    // 旧地址按能力归组：设备与登录 → 通知及授权，外部连接 / 技能 → 能力增强，夜间任务 → 自愈。
+    // 旧地址按能力归组：通知 / 通知服务 → 通知，登录会话 → 登录会话，外部连接 / 技能 → 能力增强，夜间任务 → 自愈。
     // 安装历史挪到「平台 APP 版本」下面。
-    const alias = { errorstats: "scheduled", codexreset: "scheduled", cache: "reply", noticeservice: "capabilities", connections: "enhancement", mcp: "enhancement", login: "capabilities", auth: "capabilities" }[raw];
+    const alias = { errorstats: "scheduled", codexreset: "scheduled", cache: "reply", noticeservice: "notifications", capabilities: "notifications", connections: "enhancement", mcp: "enhancement", auth: "login" }[raw];
     if (alias) { location.replace(`#/settings/${alias}`); return; }
     const managementAlias = { skills: "enhancement/skills", scheduled: "selfheal/scheduled", runtimeupdates: "upgrades", appversion: "upgrades/app", version: "upgrades/frontend" }[raw];
     if (managementAlias && !extra) { location.replace(`#/settings/${managementAlias}`); return; }
@@ -886,7 +887,7 @@ function route() {
     const extraOk = !extra || (raw === "enhancement" && extra === "skills") || (raw === "upgrades" && ["runtime", "app", "frontend"].includes(extra)) || (raw === "version" && extra === "all") || (raw === "appversion" && extra === "installs") || (raw === "runtimeupdates" && ["pi", "claude-code", "codex", "antigravity"].includes(extra)) || raw === "selfheal" || (raw === "application" && /^[a-z][a-z0-9-]*$/.test(extra));
     // 旧的「MCP 服务」子页已经并入服务连接；跳到旧地址时回到服务连接页，而不是空白路由。
     if (raw === "enhancement" && extra === "mcp") { location.replace("#/settings/enhancement"); return; }
-    if (!["home", "enhancement", "upgrades", "reply", "capabilities", "connectionaudit", "memory", "navigation", "collections", "apps", "runtimes", "skills", "resources", "remote", "theme", "stats", "selfheal", "scheduled", "runtimeupdates", "version", "appversion", "application"].includes(raw) || !extraOk) { location.replace("#/settings"); return; }
+    if (!["home", "enhancement", "upgrades", "reply", "notifications", "permissions", "login", "connectionaudit", "memory", "collections", "apps", "runtimes", "skills", "resources", "remote", "theme", "stats", "selfheal", "scheduled", "runtimeupdates", "version", "appversion", "application"].includes(raw) || !extraOk) { location.replace("#/settings"); return; }
     const wanted = raw;
     if (previousView !== "settings") {
       ui.settings.returnHash = previousHash || "#/rt";

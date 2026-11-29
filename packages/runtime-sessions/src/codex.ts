@@ -25,6 +25,7 @@ import type { CodexClientOptions, NotificationMsg, ServerRequestMsg } from "./co
 import { cap, DriverStageError, iso } from "./driver.js";
 import type { DriverApproval, DriverEvent, HistoryItem, HistoryRead, ProbeOutcome, RuntimeDriver, StartTurnArgs, TurnHandle, TurnResult, TurnSink } from "./driver.js";
 import { bounded, LIMITS, maskEmail, stringifyInput } from "./redact.js";
+import { codexCapabilityMcp } from "./mcp-access.js";
 import type { Capability, CapabilityName, SessionStatus, TurnStatus, UsageRecord } from "./types.js";
 
 const run = promisify(execFile);
@@ -414,7 +415,7 @@ export class CodexDriver implements RuntimeDriver {
     let browserConfig:Record<string,unknown>|undefined;
     try {browserConfig=args.platformBrowser?await codexBrowserConfig(client,args.platformBrowser,cwd):undefined;}
     catch(error){throw new DriverStageError(`平台截图工具资格检查失败：${(error as Error).message}`,"create",args.nativeSessionId,true);}
-    if(args.capabilityGateway&&!evaluation&&!args.readOnlyRoom&&args.permissionMode!=="read-only")browserConfig={...browserConfig,'mcp_servers.capability_gateway':{command:process.execPath,args:[args.capabilityGateway.bridgePath,args.capabilityGateway.socketPath],startup_timeout_sec:15,tool_timeout_sec:900}};
+    if(args.capabilityGateway&&!evaluation&&!args.readOnlyRoom&&args.permissionMode!=="read-only")browserConfig={...browserConfig,...codexCapabilityMcp(args.capabilityGateway)};
     let threadId = args.nativeSessionId;
     const resumeParams = (id: string) => ({threadId: id, cwd, ...(args.model ? {model: args.model} : {}), ...permissions, excludeTurns: true,
       ...(evaluation ? {config: evaluatorThreadConfig(cwd), runtimeWorkspaceRoots: [cwd]} : browserConfig ? {config:browserConfig} : {}),

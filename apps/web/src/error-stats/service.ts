@@ -1,6 +1,6 @@
 /**
  * 每晚错误统计（docs/requirements/error-stats-nightly）：
- * 1. 增量入库：工具报错（三个 runtime 的会话事件）、部署失败、记忆强约束重试用尽；
+ * 1. 增量入库：工具报错（Pi / Claude Code / Codex / Antigravity 四个 runtime 的会话事件）、部署失败、记忆强约束重试用尽；
  * 2. DeepSeek（推理 high）把文案不同的同一根因归并成一个指纹；
  * 3. 触发待办（平台 / debug，由人决定修不修）：
  *    - 工具 / 部署：近 30 天内同一指纹出现在 ≥2 个 runtime，且每个 runtime 至少 2 次（过滤偶发）；不要求日期连续；
@@ -19,7 +19,7 @@ import { isPeak, nextOffPeak } from "../deepseek-peak.js";
 import { beijingDateKey, beijingStamp, nextBeijingRunAt } from "../platform-time.js";
 import { registerPlatformScheduledTask, dailyBeijingSchedule } from "../platform-scheduled-tasks.js";
 import { catchUpWait } from "../diagnostics/scheduler.js";
-import { collectDeploys, collectEnforcementExhausted, collectFlaky, collectToolFailures, type CollectOptions } from "./collect.js";
+import { auditCollect, collectDeploys, collectEnforcementExhausted, collectFlaky, collectToolFailures, createCollectStats, describeCollect, type CollectOptions } from "./collect.js";
 import { GATE_FLAKY_MIN_7D, GATE_FLAKY_WINDOW_DAYS, readQuarantine } from "./flaky.js";
 import { runMerge } from "./merge.js";
 import { assess, needsAssessment, worthDoing } from "./assess.js";
@@ -39,7 +39,7 @@ export const MAX_NEW_TODOS_PER_RUN = 8;
 export const MAX_ASSESS_PER_RUN = 12;
 export const ASSESS_BUDGET_USD = 0.5;
 const DAY_MS = 86_400_000;
-const RUNTIME_NAME: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex", pi: "Pi", unknown: "未知" };
+const RUNTIME_NAME: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex", pi: "Pi", antigravity: "Antigravity", unknown: "未知" };
 
 export type Trigger = "cross-runtime" | "memory-single" | "gate-flaky";
 /** recent7：门禁 flaky 要看近 7 天的次数（统计窗口是 30 天），其余类型不用。 */
@@ -84,6 +84,8 @@ export interface ErrorStatsOptions {
   assessBudgetUsd?: number;
   now?: () => Date;
   log?: (m: string) => void;
+  /** 采集账对不上时发服务通知（不依赖自愈，人能直接看到） */
+  notify?: (n: { id: string; title: string; body: string }) => void;
   onFinished?: (run: RunRecord) => void;
   /** 自动发起的时刻（北京时间）；默认 23:50。自愈夜检接管后传 03:00，页面说明和待办文案跟着变 */
   schedule?: { hour: number; minute: number };
@@ -109,7 +111,7 @@ export class ErrorStatsService {
     const map = new Map<string, { runtime: StatsRuntime; title?: string }>();
     try {
       const file = join(this.options.runtimeDir, "bindings.json");
-      if (existsSync(file)) for (const [id, b] of Object.entries(JSON.parse(readFileSync(file, "utf8")) as Record<string, { runtimeKind?: string; title?: string }>)) if (b.runtimeKind === "pi" || b.runtimeKind === "claude-code" || b.runtimeKind === "codex") map.set(id, { runtime: b.runtimeKind, ...(b.title ? { title: b.title } : {}) });
+      if (existsSync(file)) for (const [id, b] of Object.entries(JSON.parse(readFileSync(file, "utf8")) as Record<string, { runtimeKind?: string; title?: string }>)) if (b.runtimeKind === "pi" || b.runtimeKind === "claude-code" || b.runtimeKind === "codex" || b.runtimeKind === "antigravity") map.set(id, { runtime: b.runtimeKind, ...(b.title ? { title: b.title } : {}) });
     } catch { /* 读不到就只靠日志里自带的 runtime */ }
     return { runtimeOf: (id) => map.get(id)?.runtime ?? "unknown", titleOf: (id) => map.get(id)?.title };
   }
@@ -141,6 +143,35 @@ export class ErrorStatsService {
 
   isRunning(): boolean { return this.running !== null; }
 
+  /**
+   * 待处理预演（只读、不调模型）：先在**状态的副本**上跑一次增量采集（游标、去重键都不落到真数据），
+   * 再按与 applyIntake 一致的口径算「有多少道指纹需要（重新）评估」，顺便给出这段时间新出现多少条报错。
+   * 没有这步预演，昨晚之后新出现的报错还只存于事件日志，闸门永远看不到。
+   */
+  async pendingPreview(now: Date = this.now()): Promise<{ assess: number; fresh: number }> {
+    const store = this.store.fork();
+    const co: CollectOptions = {
+      store, runtimeDir: this.options.runtimeDir, guiRoot: this.options.guiRoot ?? process.env["PI_AGENT_GUI_ROOT"] ?? join(homedir(), ".pi-agent-gui"),
+      sinceMs: now.getTime() - WINDOW_DAYS * DAY_MS, runtimeOfSession: this.bindings().runtimeOf, stats: createCollectStats()
+    };
+    let fresh = 0;
+    try {
+      fresh += await collectToolFailures(co);
+      fresh += await collectDeploys(co);
+      fresh += await collectEnforcementExhausted(co);
+      fresh += await collectFlaky(co);
+    } catch (e) { this.options.log?.(`待处理预演采集失败：${(e as Error).message}`); }
+    const stats = store.stats();
+    const recent = store.stats({ days: GATE_FLAKY_WINDOW_DAYS });
+    let assess = 0;
+    for (const s of stats.values()) {
+      if (s.kind === "flaky") continue;
+      if (!triggerOf(s, recent.get(s.fingerprint)?.total)) continue;
+      if (needsAssessment(store.state.assessments[s.fingerprint], s.total, Object.keys(s.runtimes).length, now)) assess++;
+    }
+    return { assess, fresh };
+  }
+
   /** 最近一次成功跑完的开始时间（补跑判断用；失败、中断的不算）。 */
   lastFinishedAt(): number { const r = [...this.store.state.runs].reverse().find((x) => x.status === "ok"); return r ? Date.parse(r.startedAt) : 0; }
 
@@ -163,9 +194,10 @@ export class ErrorStatsService {
       // 一路失败仍分析另一来源，失败状态保留，重启可重试。
       let diagnosticFailure = false;
       const bound = this.bindings();
+      const coverage = createCollectStats();
       const co: CollectOptions = {
         store, runtimeDir: this.options.runtimeDir, guiRoot: this.options.guiRoot ?? process.env["PI_AGENT_GUI_ROOT"] ?? join(homedir(), ".pi-agent-gui"),
-        sinceMs: now.getTime() - WINDOW_DAYS * DAY_MS, runtimeOfSession: bound.runtimeOf
+        sinceMs: now.getTime() - WINDOW_DAYS * DAY_MS, runtimeOfSession: bound.runtimeOf, stats: coverage
       };
       let collectionError: unknown;
       try {
@@ -177,6 +209,9 @@ export class ErrorStatsService {
       if (!store.state.backfilledAt) store.state.backfilledAt = now.toISOString();
       store.prune(); store.save();
       } catch (e) { collectionError = e; }
+      // 采集账：读到的东西必须都有归宿；账不平、认不出 runtime、解析失败都要说出来
+      run.coverage = coverage;
+      this.checkCoverage(run);
       try { await this.options.analyzeDiagnostics?.(run); }
       catch (e) { diagnosticFailure = true; run.note = `链路分诊失败：${(e as Error).message}`; }
       if (collectionError) throw collectionError;
@@ -185,6 +220,8 @@ export class ErrorStatsService {
       if (merge.ok) run.merged = merge.merged; else run.note = [run.note, `归并失败：${merge.error}`].filter(Boolean).join("；");
       store.save();
       await this.applyIntake(run);
+      // 采集账结论放在最后追加：中间几路会覆盖 run.note，前面写了也会被冲掉
+      if (run.coverageAlerts?.length) run.note = [run.note, `采集账有问题：${run.coverageAlerts.join("；")}`].filter(Boolean).join("；").slice(0, 500);
       run.status = diagnosticFailure ? "failed" : "ok";
       this.options.log?.(`错误统计（${run.trigger}）：入库 ${run.added} 条，投给自愈 ${run.submitted ?? 0} 条${merge.ok ? `，归并 ${merge.merged} 个指纹` : `（${run.note}）`}`);
     } catch (e) {
@@ -197,6 +234,19 @@ export class ErrorStatsService {
       try { store.save(); } catch { /* 下次重试 */ }
     }
     return run;
+  }
+
+  /** 覆盖自检：把这一轮的采集账算成结论，有问题就写进运行记录并发服务通知（不进自愈，人能直接看到）。 */
+  private checkCoverage(run: RunRecord): void {
+    const coverage = run.coverage;
+    if (!coverage) return;
+    const audit = auditCollect(coverage);
+    run.coverageAlerts = audit.alerts;
+    this.options.log?.(`采集账：${describeCollect(audit, coverage)}`);
+    if (!audit.alerts.length) return;
+    const body = `${audit.alerts.join("；")}。${describeCollect(audit, coverage)}`;
+    try { this.options.notify?.({ id: `error-stats:coverage:${run.id}`, title: "报错采集对不上账", body: body.slice(0, 400) }); }
+    catch (e) { this.options.log?.(`采集告警写入失败：${(e as Error).message}`); }
   }
 
   /**

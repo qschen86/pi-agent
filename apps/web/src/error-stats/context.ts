@@ -22,9 +22,9 @@ export interface AssessmentContext { text: string; ids: Set<string> }
 const DAY_MS = 86_400_000;
 const MAX_CHARS = 24_000;
 const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n)}…` : t);
-const RUNTIME_NAME: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex", pi: "Pi", unknown: "未知" };
+const RUNTIME_NAME: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex", pi: "Pi", antigravity: "Antigravity", unknown: "未知" };
 
-const BACKGROUND = `pi-agent 是用户自己的 AI 编码代理平台：同一个 Web 控制台里可以开 Claude Code、Codex、Pi 三种 runtime 的会话，会话里 AI 通过工具（shell、改文件、搜索等）改本项目的代码，改完走「部署门禁」（跑测试、自动合并 main、切换线上槽位）上线。用户是产品经理，一个人使用，希望少出重复的无谓失败。
+const BACKGROUND = `pi-agent 是用户自己的 AI 编码代理平台：同一个 Web 控制台里可以开 Claude Code、Codex、Pi、Antigravity 四种 runtime 的会话，会话里 AI 通过工具（shell、改文件、搜索等）改本项目的代码，改完走「部署门禁」（跑测试、自动合并 main、切换线上槽位）上线。用户是产品经理，一个人使用，希望少出重复的无谓失败。
 这里的「报错」是：工具调用失败（status=failed）、部署失败（门禁测试红 / 自动合并冲突等）、记忆强约束自动反馈 2 次后仍未通过。用户已经把「用户拒绝 / 中断、没有输出、测试或类型检查红灯」排除在统计之外。`;
 
 function git(repoRoot: string | undefined, args: string[]): string | null {

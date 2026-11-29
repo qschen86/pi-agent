@@ -6,7 +6,7 @@
   let keep = true;
   try { keep = localStorage.getItem(KEY) !== '0'; } catch { /* default remains on */ }
   let route = location.hash, landscape = false, revision = 0, running = null, gameEpoch = 0, ownFullscreen = false;
-  let prompt = null, notice = '', storageNotice = '', failure = '', activating = false, portraitFullscreen = false;
+  let prompt = null, notice = '', storageNotice = '', failure = '';
   const inGame = () => GAME.test(location.hash);
   const supported = () => typeof screen.orientation?.lock === 'function';
   const fallback = '当前浏览器未能锁定方向，请使用系统的竖屏锁定。';
@@ -41,9 +41,7 @@
     gameEpoch++;
     prompt?.cancel();
     landscape = false;
-    const exit = (ownFullscreen && !portraitFullscreen) || (portraitFullscreen && !keep);
-    if (exit && document.fullscreenElement) void document.exitFullscreen().catch(() => {});
-    if (!keep) portraitFullscreen = false;
+    if (ownFullscreen && document.fullscreenElement) void document.exitFullscreen().catch(() => {});
     ownFullscreen = false;
     void apply();
   }
@@ -58,32 +56,8 @@
   }
 
   // Some Android browsers reject script orientation locks outside actual fullscreen,
-  // even when launched from a home-screen shortcut. This must start in a user click.
-  async function requestPortrait() {
-    if (!mobile || !keep || !supported() || activating) return false;
-    activating = true; publish();
-    const epoch = gameEpoch;
-    let entered = false;
-    try {
-      if (!document.fullscreenElement) {
-        await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
-        entered = true;
-        portraitFullscreen = true;
-      }
-      if (!keep || epoch !== gameEpoch) {
-        if (entered && document.fullscreenElement) void document.exitFullscreen().catch(() => {});
-        if (entered) portraitFullscreen = false;
-        return false;
-      }
-      landscape = false;
-      await apply();
-      return !failure && keep;
-    } catch (error) {
-      failure = error?.name || 'Error'; notice = fallback;
-      return false;
-    } finally { activating = false; publish(); }
-  }
-
+  // even when launched from a home-screen shortcut. Games enter fullscreen inside the
+  // confirm click (requestLandscape); there is no page-level retry entry any more.
   function requestLandscape() {
     if (!inGame() || !mobile) return Promise.resolve(false);
     if (prompt) return prompt.result;
@@ -114,14 +88,14 @@
         }
       } catch { /* lock itself determines whether the environment permits it */ }
       if (location.hash !== from || epoch !== gameEpoch || !inGame()) {
-        if (ownFullscreen && !portraitFullscreen && document.fullscreenElement) void document.exitFullscreen().catch(() => {});
+        if (ownFullscreen && document.fullscreenElement) void document.exitFullscreen().catch(() => {});
         ownFullscreen = false;
         resolve(false); return;
       }
       landscape = true;
       await apply();
       if (notice === fallback) {
-        window.piToast('未能切换横屏，当前设备或浏览器不支持。可检查系统方向锁定后重试。', { ms: 6000 });
+        window.piToast('未能切换横屏，当前设备或浏览器不支持。可检查系统方向锁定后重试。', { scene: 'action', ms: 6000 });
       }
       resolve(landscape && inGame());
     };
@@ -130,10 +104,8 @@
   }
 
   window.piOrientation = {
-    enabled: () => keep, mobile: () => mobile, inGame, setEnabled, requestLandscape, requestPortrait, restorePortrait,
-    canActivate: () => mobile && keep && supported() && !!failure,
-    activating: () => activating,
-    status: () => [mobile ? (failure ? `尚未锁定方向（${failure}）。${supported() && keep ? '可点下方按钮进入全屏重试；若仍失败，请使用系统竖屏锁定。' : '请使用系统的屏幕方向设置。'}` : notice || '正在尝试锁定方向…') : '仅在手机和平板上应用方向设置。', storageNotice].filter(Boolean).join(' '),
+    enabled: () => keep, mobile: () => mobile, inGame, setEnabled, requestLandscape, restorePortrait,
+    status: () => [mobile ? (failure ? `尚未锁定方向（${failure}）。请在系统里锁定竖屏。` : notice || '正在尝试锁定方向…') : '仅在手机和平板上应用方向设置。', storageNotice].filter(Boolean).join(' '),
   };
   window.addEventListener('hashchange', () => {
     if (route === location.hash) return;
@@ -142,7 +114,7 @@
   });
   document.addEventListener('fullscreenchange', () => {
     // Leaving fullscreen can revoke an OS lock. Return to the saved preference.
-    if (!document.fullscreenElement) { landscape = false; ownFullscreen = false; portraitFullscreen = false; }
+    if (!document.fullscreenElement) { landscape = false; ownFullscreen = false; }
     void apply();
   });
   document.addEventListener('visibilitychange', () => { if (!document.hidden) void apply(); });

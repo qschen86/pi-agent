@@ -12,7 +12,7 @@ import { dirname } from "node:path";
 import type { RateLimitSnapshot, RuntimeProfile } from "@pi-agent/runtime-sessions";
 import type { WebResearchProviderId, WebResearchProviderPreference } from "@pi-agent/web-research";
 
-export type ServiceKind = "model" | "search" | "fetch" | "voice";
+export type ServiceKind = "model" | "search" | "fetch" | "voice" | "infra";
 
 /** 平台默认联网供应商的两套完整配置：前端按这个列表分组显示并切换。 */
 export interface WebResearchProviderOption {
@@ -261,6 +261,17 @@ export interface ServiceStatus {
   balance: BalanceView;
   /** 订阅额度（Claude / OpenAI 等运行时账号）：模型账号按账户窗口计，没有现金余额 */
   quota?: ServiceQuota;
+  /**
+   * 基础设施（自购 VPS）：服务商接口读不到账单日期，到期日只能人工登记，所以单独列出。
+   * 只放可公开的标识（VEID、机房、套餐），不含任何凭据。
+   */
+  infra?: {
+    veid: string;
+    nextDue?: string;
+    nextDueUnverified?: boolean;
+    note?: string;
+    consoleUrl: string;
+  };
 }
 
 /** 运行时读取到的账户额度窗口（「新建会话」里的账户额度是同一份快照） */

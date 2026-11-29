@@ -34,6 +34,9 @@ export const TRIAGE_CONFIG: RoleModelConfig = {
   promptVersion: "diagnostic-triage@1", schemaVersion: "diagnostic-triage@1", timeoutMs: 90_000, maxAttempts: 2
 };
 
+/** 「拿不准」的重评冷却：同类报错天天有，每晚重新问只会得到同一个「拿不准」（线上一条指纹被问过 12 次）。 */
+export const REEVAL_COOLDOWN_MS = 7 * 86_400_000;
+
 export type TriageSettings = {
   enabled: boolean; instant: boolean; maxPerNight: number; maxInputChars: number; nightlyBudgetUsd: number;
   /** 北京时间 hour:minute（平台统一口径，不看宿主机时区） */
@@ -118,7 +121,11 @@ export class DiagnosticTriage {
       if (!this.settings.enabled) { skipped = "disabled"; return { triaged, skipped, submitted }; }
       if (!this.port) { skipped = "no-model"; return { triaged, skipped, submitted }; }
       const { candidates, through } = await this.candidates();
-      for (const c of candidates.slice(0, this.settings.maxPerNight)) {
+      // 名额 / 预算用满都算「这一轮没做完」：水位不推进，剩下的明晚接着办。
+      // 以前名额用满不记 skipped、水位照推，第 11 条起的候选会被水位吞掉，再也不会被分析。
+      const picked = candidates.slice(0, this.settings.maxPerNight);
+      if (candidates.length > picked.length) skipped = "quota";
+      for (const c of picked) {
         if (this.findings.spentToday(date) + cost >= this.settings.nightlyBudgetUsd) { skipped = "budget"; break; }
         const r = await this.triageCandidate(c);
         cost += r.costUsd; triaged++;
@@ -135,8 +142,11 @@ export class DiagnosticTriage {
     }
   }
 
-  /** 读新证据包，按指纹归并成候选（V1.4 §6.1 第 1–4 步）。 */
-  async candidates(): Promise<{ candidates: Candidate[]; through: string | null }> {
+  /**
+   * 读新证据包，按指纹归并成候选（V1.4 §6.1 第 1–4 步）。
+   * dryRun：只算候选数、不写回（页面与启动前的「有没有新增」判定用）。
+   */
+  async candidates(opts: { dryRun?: boolean } = {}): Promise<{ candidates: Candidate[]; through: string | null }> {
     const since = Date.parse(this.findings.watermark ?? "") || this.now().getTime() - 86_400_000;
     const fresh: Bundle[] = [];
     let through: string | null = null;
@@ -162,10 +172,13 @@ export class DiagnosticTriage {
       const newRelease = latest && s ? s.releases.some((r) => !latest.releases.includes(r)) : false;
       let reason = "新问题";
       if (latest) {
-        if (latest.status === "ignored" && latest.ignoredUntil && Date.parse(latest.ignoredUntil) > this.now().getTime() && occurrences < 2 * (latest.triagedOccurrences ?? latest.occurrences)) { this.refresh(latest, s, bundles); continue; }
+        if (latest.status === "ignored" && latest.ignoredUntil && Date.parse(latest.ignoredUntil) > this.now().getTime() && occurrences < 2 * (latest.triagedOccurrences ?? latest.occurrences)) { if (!opts.dryRun) this.refresh(latest, s, bundles); continue; }
         const worsened = occurrences >= 2 * Math.max(1, latest.triagedOccurrences ?? latest.occurrences) || newRelease;
-        if (ACTIVE.has(latest.status) && latest.status !== "triage_failed" && latest.status !== "pending_triage") { this.refresh(latest, s, bundles); continue; }
-        if (latest.status === "no_fix" && !worsened) { this.refresh(latest, s, bundles); continue; }
+        // 「拿不准」不按活跃处理（要能再利用新证据重评），但也不每晚重问：只在明显恶化 / 新版本，
+        // 或距上次评估超过 7 天时再送来。注意这条要放在 ACTIVE 判断之前：uncertain 不在 ACTIVE 里。
+        if (latest.status === "uncertain" && !worsened && this.now().getTime() - Date.parse(latest.triage?.at ?? "") < REEVAL_COOLDOWN_MS) { if (!opts.dryRun) this.refresh(latest, s, bundles); continue; }
+        if (ACTIVE.has(latest.status) && latest.status !== "triage_failed" && latest.status !== "pending_triage") { if (!opts.dryRun) this.refresh(latest, s, bundles); continue; }
+        if (latest.status === "no_fix" && !worsened) { if (!opts.dryRun) this.refresh(latest, s, bundles); continue; }
         reason = latest.status === "verified" || latest.status === "note_deleted" || latest.status === "ignored" ? `${STATUS_LABEL[latest.status]}后再次出现` : worsened ? (newRelease ? "出现在新版本" : "明显恶化") : latest.status === "triage_failed" ? "上次分诊失败，重试" : "有新证据";
       }
       out.push({ fingerprint: fp, bundles: bundles.sort((a, b) => String(b["created_at"]).localeCompare(String(a["created_at"]))), reason, priority: Math.min(...bundles.map(PRIORITY)), ...(latest ? { finding: latest } : {}) });
@@ -178,6 +191,11 @@ export class DiagnosticTriage {
     }
     out.sort((a, b) => a.priority - b.priority || b.bundles.length - a.bundles.length);
     return { candidates: out, through };
+  }
+
+  /** 待处理判定：水位之后还有几个候选（只读，不写回）。 */
+  async pendingCandidates(): Promise<number> {
+    return (await this.candidates({ dryRun: true })).candidates.length;
   }
 
   /** 预期内的状态或外部原因：不送分诊 */

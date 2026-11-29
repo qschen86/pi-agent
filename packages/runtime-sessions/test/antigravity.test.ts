@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { AntigravityDriver, antigravityQuotaNotice, antigravityUsage, parseAntigravityQuota, parseModels, readStepsFingerprint, stepsFingerprint, toolEvent } from "../src/antigravity.js";
+import { capabilityPointerPath } from "../src/mcp-access.js";
 import { COMPARE_WORKTREE_PERMISSION_MODES, defaultPermissionMode, effectivePermissionMode, permissionOptions } from "../src/permissions.js";
 import { screenshotReportProblems, startPlatformBrowser, verifyScreenshotReceipt } from "../src/platform-browser.js";
 
@@ -449,6 +450,34 @@ describe("antigravity driver (fake agy over ACP)", () => {
     expect(third).toMatchObject({
       method: "session/resume", params: { sessionId: "sess-0", mcpServers: [{ name: "platform_browser", command: process.execPath, args: ["/host/bridge.mjs", "/fallback.sock"], env: [] }] },
     });
+  });
+
+  it("能力网关按会话固定 pointer 接入：两轮 mcpServers 一字不差，pointer 指向本轮 socket", async () => {
+    const { driver, dir } = setup("record-mcp");
+    const { sink } = sinkOf();
+    const pointer = capabilityPointerPath("ps-capability");
+    const start = {
+      workspace: dir, prompt: "read my calendar", clientMessageId: "cap-first", platformSessionId: "ps-capability",
+      capabilityGateway: { socketPath: "/turn-1.sock", bridgePath: "/host/capability-mcp.mjs" },
+    };
+    expect((await (await driver.startTurn(start, sink)).done).status).toBe("completed");
+    expect(readFileSync(pointer, "utf8").trim()).toBe("/turn-1.sock");
+    const next = {
+      ...start, clientMessageId: "cap-second", nativeSessionId: "sess-0",
+      capabilityGateway: { ...start.capabilityGateway, socketPath: "/turn-2.sock" },
+    };
+    expect((await (await driver.startTurn(next, sink)).done).status).toBe("completed");
+    expect(readFileSync(pointer, "utf8").trim()).toBe("/turn-2.sock");
+    const [created, resumed] = readFileSync(join(dir, "mcp-requests"), "utf8").trim().split("\n").map(line => JSON.parse(line));
+    const server = { name: "capability_gateway", command: process.execPath, args: ["/host/capability-mcp.mjs", pointer], env: [] };
+    expect(created).toMatchObject({ method: "session/new", params: { mcpServers: [server] } });
+    // 同一会话续聊：args 不变，Gemini 前缀缓存不会因为 MCP 声明变化而失效。
+    expect(resumed).toMatchObject({ method: "session/resume", params: { sessionId: "sess-0", mcpServers: [server] } });
+    // 只读群聊成员不接任何 MCP
+    const readOnly = sinkOf(true);
+    expect((await (await driver.startTurn({ ...next, readOnlyRoom: true, clientMessageId: "cap-ro" }, readOnly.sink)).done).status).toBe("completed");
+    const third = JSON.parse(readFileSync(join(dir, "mcp-requests"), "utf8").trim().split("\n")[2]!);
+    expect(third.params.mcpServers).toEqual([]);
   });
 
   it("固定 agy ACP 进程启动 cwd 为 stateDir，不继承宿主蓝绿槽目录导致切槽缓存失效", async () => {

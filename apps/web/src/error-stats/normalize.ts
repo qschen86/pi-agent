@@ -2,7 +2,7 @@
  * 报错指纹的规则归一化（每晚错误统计，docs/requirements/error-stats-nightly）。
  *
  * 四类错误各自一套：
- * - 工具报错：`tool|<归一化工具名>|<主命令>|<退出码>|<错误签名>`，工具名先跨 runtime 对齐（Bash / bash / 命令 → shell），
+ * - 工具报错：`tool|<归一化工具名>|<主命令>|<退出码>|<错误签名>`，工具名先跨 runtime 对齐（Bash / bash / 命令 → shell；Pi / Claude Code / Codex / Antigravity），
  *   签名里的路径、数字、id、网址抹成占位符；
  * - 部署报错：`deploy|<失败类别>|<归一化原因>`，自动合并冲突按冲突文件拆开，一个文件一个指纹；
  * - 记忆强约束重试用尽：`memory|<ruleId>`；
@@ -11,8 +11,12 @@
  */
 import { parseDeployHistoryLine } from "../deploy-history.js";
 
-export type StatsRuntime = "pi" | "claude-code" | "codex";
-export const RUNTIMES: readonly StatsRuntime[] = ["pi", "claude-code", "codex"];
+export type StatsRuntime = "pi" | "claude-code" | "codex" | "antigravity";
+export const RUNTIMES: readonly StatsRuntime[] = ["pi", "claude-code", "codex", "antigravity"];
+/** parserVersion 前缀 → runtime；认不出的（新 runtime 上线）会被采集账点名告警，不再静默丢弃。 */
+export const PARSER_PREFIXES: ReadonlyArray<readonly [string, StatsRuntime]> = [
+  ["pi-rpc", "pi"], ["claude-agent-sdk", "claude-code"], ["codex-app-server", "codex"], ["antigravity", "antigravity"]
+];
 export type ErrorKind = "tool" | "deploy" | "memory" | "flaky";
 
 export interface Occurrence {
@@ -29,9 +33,7 @@ export interface Occurrence {
 
 export function runtimeOfParser(parserVersion: unknown): StatsRuntime | "unknown" {
   const p = String(parserVersion ?? "");
-  if (p.startsWith("pi-rpc")) return "pi";
-  if (p.startsWith("claude-agent-sdk")) return "claude-code";
-  if (p.startsWith("codex-app-server")) return "codex";
+  for (const [prefix, runtime] of PARSER_PREFIXES) if (p.startsWith(prefix)) return runtime;
   return "unknown";
 }
 
@@ -142,13 +144,21 @@ const USER_STOP = /user (?:rejected|denied|declined|interrupted|cancel)|interrup
 /** 测试 / 类型检查 / 构建失败是开发过程里的正常反馈（红了再改），不是工具本身的报错。 */
 const TEST_FAILURE = /Test Files\s+\d+ failed|Tests\s+\d+ failed|Failed Suites|❯ \S+ \(\d+ tests?|^\s*FAIL\s+\S+|AssertionError|ℹ fail [1-9]|error TS\d{4}|\d+ failed[,|]|✖ failing/m;
 
-export function isNoiseTool(tool: { name: string; input?: string; output?: string; exitCode?: unknown }): boolean {
+export type NoiseReason = "user-stop" | "no-output" | "test-failure";
+export const NOISE_LABEL: Record<NoiseReason, string> = { "user-stop": "用户中断", "no-output": "没有输出", "test-failure": "测试 / 类型检查失败" };
+
+/** 噪音原因（采集账要按原因分，不能只用一个布尔）。 */
+export function noiseReason(tool: { name: string; input?: string; output?: string; exitCode?: unknown }): NoiseReason | undefined {
   const output = String(tool.output ?? "");
-  if (USER_STOP.test(output)) return true;
+  if (USER_STOP.test(output)) return "user-stop";
   // 没有任何输出：看不出出了什么错，没法判断是不是同一个问题，不统计
-  if (bodyOf(output) === "") return true;
-  if (TEST_FAILURE.test(output)) return true;
-  return false;
+  if (bodyOf(output) === "") return "no-output";
+  if (TEST_FAILURE.test(output)) return "test-failure";
+  return undefined;
+}
+
+export function isNoiseTool(tool: { name: string; input?: string; output?: string; exitCode?: unknown }): boolean {
+  return noiseReason(tool) !== undefined;
 }
 
 /* ------------------------------ 三类指纹 ------------------------------ */

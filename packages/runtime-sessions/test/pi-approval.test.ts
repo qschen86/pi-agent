@@ -43,7 +43,8 @@ const oldMode=process.env.PI_CHAT_PERMISSION_MODE,oldToken=process.env.PI_CHAT_G
 afterEach(()=>{vi.unstubAllEnvs();if(oldMode===undefined)delete process.env.PI_CHAT_PERMISSION_MODE;else process.env.PI_CHAT_PERMISSION_MODE=oldMode;if(oldToken===undefined)delete process.env.PI_CHAT_GATE_TOKEN;else process.env.PI_CHAT_GATE_TOKEN=oldToken;});
 it("attests actual registered builtin sources and active tools through the original native Pi API",()=>{
  // 本用例不关心平台浏览器：宿主（pi 会话）带着 PI_PLATFORM_BROWSER_SOCKET 时也必须得到同样的结果。
- vi.stubEnv("PI_PLATFORM_BROWSER_SOCKET","");
+ // 这两个 env 由宿主（pi 会话）注入，测试进程会继承；用例里必须同时清掉，否则先命中能力网关的断言。
+ vi.stubEnv("PI_PLATFORM_BROWSER_SOCKET","");vi.stubEnv("PI_CAPABILITY_SOCKET","");
  process.env.PI_CHAT_PERMISSION_MODE="pi-evaluation";process.env.PI_CHAT_GATE_TOKEN="host-startup-nonce";
  const callbacks:Record<string,any>={},messages:string[]=[];
  install({on:(name:string,callback:any)=>{callbacks[name]=callback;},getActiveTools:()=>["read","write"],getAllTools:()=>[{name:"read",sourceInfo:{source:"builtin"}},{name:"write",sourceInfo:{source:"builtin"}}]});
@@ -53,6 +54,7 @@ it("attests actual registered builtin sources and active tools through the origi
 });
 it("session start fails closed when the platform browser socket is set but the browser tool is not active", () => {
   vi.stubEnv("PI_PLATFORM_BROWSER_SOCKET", "/tmp/platform-browser.sock");
+  vi.stubEnv("PI_CAPABILITY_SOCKET", "");
   const callbacks: Record<string, any> = {};
   install({ on: (name: string, callback: any) => { callbacks[name] = callback; }, getActiveTools: () => ["read"], getAllTools: () => [] });
   expect(() => callbacks.session_start({}, { ui: { notify: () => {} } })).toThrow("Platform browser tool missing from active Pi inventory");

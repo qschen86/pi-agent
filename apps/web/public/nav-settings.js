@@ -336,101 +336,8 @@ function initNavSettings() {
   };
   const BOTTOM_TAB_MIN = 56;
   const BOTTOM_TAB_MAX = 5;   // 手机底栏最多 5 个图标（最近项与「全部产物」各算一个）
-  const GROUPS = [['main','置顶','常驻产物区；手机放不下的收在「更多」里'],['more','不置顶','平时不出现；打开后临时出现在产物区（最近 1 个），手机底栏在最左、竖线左边'],['hidden','隐藏','不出现在导航里，随时可以放回来']];
-  const SHORT = {main:'置顶',more:'不置顶',hidden:'隐藏'};
-  const historyKey = 'navSettingsPage';
-  let activeSettings = null;
-
-  /**
-   * 导航设置编辑器：设置页里的「导航」和旧的独立弹窗共用同一份控件。
-   * onSaved 在保存成功后调用；onChange 在草稿变化时调用（清掉「已保存」提示）。
-   */
-  function createEditor({ onSaved, onChange } = {}) {
-    let draft = structuredClone(saved), dragId = null;
-    const error = h('p',{class:'field-error nav-settings-error',role:'alert'});
-    const list = h('div',{class:'nav-settings-list'});
-    const saveBtn = h('button',{type:'button',class:'btn primary'},'保存');
-    const resetBtn = h('button',{type:'button',class:'btn nav-settings-reset'},'恢复默认');
-    // 和已保存的原样比：超长等不合法的名称也算改动，保存时再提示原因
-    const dirty = () => JSON.stringify(draft) !== JSON.stringify(saved);
-    const sync = () => { saveBtn.disabled = !dirty(); onChange?.(); };
-    // 移到某组的某个位置（beforeId 为空 = 放到组末尾）
-    const place = (id, position, beforeId) => {
-      const from = draft.findIndex(x=>x.id===id); if (from < 0 || id === beforeId) return;
-      const [item] = draft.splice(from,1); item.position = position;
-      const at = beforeId ? draft.findIndex(x=>x.id===beforeId) : -1;
-      if (at >= 0) draft.splice(at,0,item);
-      else { let last = -1; draft.forEach((x,j)=>{ if (x.position===position) last=j; }); draft.splice(last+1,0,item); }
-      draw();
-    };
-    const move = (id, direction) => {
-      const item = draft.find(x=>x.id===id), peers = draft.filter(x=>x.position===item.position), i = peers.indexOf(item), target = peers[i+direction];
-      if (!target) return;
-      const a = draft.indexOf(item), b = draft.indexOf(target); [draft[a],draft[b]] = [draft[b],draft[a]];
-      draw(); list.querySelector(`[data-nav-id="${id}"] [data-dir="${direction}"]`)?.focus();
-    };
-    const iconOf = (e) => { const svg = e.el.querySelector('svg'); return svg ? svg.cloneNode(true) : h('span'); };
-    function row(item, position, index, count) {
-      const e = entries.find(e=>e.id===item.id), gone = !e.available, off = gone || item.id === 'rt' || item.id === 'artifacts';
-      return h('div',{'data-nav-id':item.id,class:`nav-settings-row${off?' off':''}`,draggable:off?false:'true',
-          ondragstart:ev=>{dragId=item.id;ev.dataTransfer.effectAllowed='move';ev.currentTarget.classList.add('dragging');},
-          ondragend:ev=>{dragId=null;ev.currentTarget.classList.remove('dragging');},
-          ondragover:ev=>{if(dragId&&dragId!==item.id){ev.preventDefault();ev.currentTarget.classList.add('drop-before');}},
-          ondragleave:ev=>ev.currentTarget.classList.remove('drop-before'),
-          ondrop:ev=>{ev.preventDefault();ev.stopPropagation();ev.currentTarget.classList.remove('drop-before');if(dragId)place(dragId,position,item.id);}},
-        h('span',{class:'nav-settings-grip','aria-hidden':'true',title:off?'':'拖动排序'},'⋮⋮'),
-        h('span',{class:'nav-settings-icon','aria-hidden':'true'},iconOf(e)),
-        h('label',{class:'nav-settings-name'},
-          h('span',{class:'sr-only'},`${e.name}名称`),
-          h('input',{type:'text',value:item.label,placeholder:e.name,maxlength:'24','aria-label':`${e.name}名称`,disabled:gone,oninput:ev=>{item.label=ev.target.value;sync();}}),
-          off?h('span',{class:'muted small nav-settings-note'},gone?'暂无内容，不可调整':item.id==='rt'?'固定在会话区':'固定在产物区最后一位'):null),
-        h('div',{class:'nav-settings-seg inpage-tabs',role:'radiogroup','aria-label':`${e.name}展示位置`},
-          GROUPS.map(([v])=>h('label',{class:`nav-settings-seg-opt${v===position?' on':''}`},
-            h('input',{type:'radio',name:`nav-pos-${item.id}`,value:v,checked:v===position,disabled:off,'aria-label':`${e.name}：${SHORT[v]}`,onchange:()=>place(item.id,v,null)}),SHORT[v]))),
-        h('span',{class:'nav-settings-order'},
-          h('button',{type:'button',class:'nav-settings-arrow','data-dir':'-1','aria-label':`${e.name}上移`,title:'上移',disabled:off||index===0,onclick:()=>move(item.id,-1)},'↑'),
-          h('button',{type:'button',class:'nav-settings-arrow','data-dir':'1','aria-label':`${e.name}下移`,title:'下移',disabled:off||index===count-1,onclick:()=>move(item.id,1)},'↓')));
-    }
-    function draw(){
-      list.replaceChildren(...GROUPS.map(([position,title,hint])=>{
-        const items = draft.filter(x=>x.position===position);
-        return h('section',{class:'nav-settings-group','data-group':position,
-            ondragover:ev=>{if(dragId){ev.preventDefault();ev.currentTarget.classList.add('drop-in');}},
-            ondragleave:ev=>{if(!ev.currentTarget.contains(ev.relatedTarget))ev.currentTarget.classList.remove('drop-in');},
-            ondrop:ev=>{ev.preventDefault();ev.currentTarget.classList.remove('drop-in');if(dragId)place(dragId,position,null);}},
-          h('h3',{},title,h('span',{class:'nav-settings-count'},String(items.length)),h('span',{class:'muted small nav-settings-hint'},hint)),
-          items.length ? items.map((item,i)=>row(item,position,i,items.length)) : h('p',{class:'nav-settings-empty muted small'},'拖到这里，或在右侧选「',SHORT[position],'」'));
-      }));
-      sync();
-    }
-    const reset = () => { draft=defaults(); error.textContent=''; draw(); };
-    const save = () => {
-      if(draft.some(x=>/[\r\n]/.test(x.label)||[...x.label.trim()].length>12)){error.textContent='名称最多 12 个字符，且不能换行';return false;}
-      const next=normalize({version:1,items:draft});
-      const doc={version:1,items:next,pinned:pinnedGames};
-      try{localStorage.setItem(key,JSON.stringify(doc));}catch{error.textContent='保存失败：浏览器存储不可用，请重试';return false;}
-      saved=next;
-      // 一级页的底栏由页面框架决定，先同步框架再排布。
-      if(typeof rtSyncChrome==='function')rtSyncChrome();
-      apply();
-      error.textContent='';
-      sync();
-      onSaved?.();
-      // 先本机生效，再写服务端：断网时页面照常可用，联网后自动补传。
-      pending=false;writePending(false);localEpoch++;
-      clientSaving++;
-      void writeServer(doc).then(() => { error.textContent=''; }).catch(() => {
-        pending=true;writePending(true);
-        error.textContent='已保存在本机，但同步到服务端失败；联网后会自动重试';
-        if(typeof announce==='function')announce('导航已保存在本机，服务端同步失败，联网后自动重试');
-      }).finally(() => { clientSaving = Math.max(0, clientSaving - 1); });
-      return true;
-    };
-    saveBtn.addEventListener('click', save);
-    resetBtn.addEventListener('click', reset);
-    draw();
-    return { list, error, saveBtn, resetBtn };
-  }
+  // 「位置」设置页已经删掉：导航里的名称、顺序、隐藏都在产物页卡片的菜单里改（长按卡片，电脑上右键）。
+  // 这里只留读写接口（window.piNav），产物页和回归测试都走这一份。
 
   // 与其它导航项同款：线条图标（22px）＋下方短名；齿轮占满画布，缩到 80% 与其它图标的留白一致（线宽相应加粗）
   const gear = document.createElement('template');
@@ -490,89 +397,11 @@ function initNavSettings() {
   if (conn) conn.before(settings); else nav.after(settings);
 
   window.piOpenSettings = () => openSettings();
-  /** 打开平台设置；没有新版设置路由时退回旧的全屏导航设置（兼容单独加载此脚本的场景）。 */
+  /** 打开平台设置：设置按钮只负责进设置目录（导航设置已并进产物页卡片菜单）。 */
   function openSettings() {
-    if (typeof window.piRouteModules?.has === 'function' && window.piRouteModules.has('settings')) {
-      more.hidden = true;
-      location.hash = '#/settings';
-      return;
-    }
-    open();
-  }
-
-  window.addEventListener('popstate', () => {
-    if (history.state?.[historyKey]) { if (!activeSettings) open(true); }
-    else activeSettings?.();
-  });
-  window.addEventListener('hashchange', () => activeSettings?.());
-
-  // 设置页 → 导航：直接嵌入同一个编辑器。旧弹窗仍保留给未加载设置路由的场景。
-  window.navSettingsPanel = ({ onSaved } = {}) => {
-    const status = h('p',{class:'muted small nav-settings-saved',role:'status'});
-    const editor = createEditor({ onSaved: () => { status.textContent='已保存'; onSaved?.(); }, onChange: () => { status.textContent=''; } });
-    return h('section',{class:'card settings-card nav-settings-embedded','aria-labelledby':'settings-nav-title'},
-      h('div',{class:'settings-card-head'},
-        h('div',{},h('h2',{id:'settings-nav-title'},'导航'),
-          h('p',{class:'muted small'},'改名称、选「置顶」或「不置顶」，拖动或用 ↑↓ 调整顺序。置顶的应用常驻产物区，保存到平台账号，登录的其它设备会同步。'))),
-      h('div',{class:'nav-settings-content'},
-        editor.list,
-        // 导航的保存 / 恢复默认紧跟配置列表；本机正文缓存已从这个页面移出，成为设置里与「导航」并列的「会话缓存」。
-        h('footer',{class:'nav-settings-actions'},
-          editor.resetBtn,
-          editor.error,
-          status,
-          editor.saveBtn)));
-  };
-
-  function open(fromHistory = false) {
-    if (activeSettings) return;
-    const pageMode = isPhone();
-    const background = [];
-    const dismiss = () => {
-      if (!dialog.isConnected) return;
-      if (!pageMode) dialog.close();
-      dialog.remove();
-      background.forEach(([el, inert]) => { el.inert = inert; });
-      document.body.classList.remove('nav-settings-open');
-      window.removeEventListener('keydown', escapePage);
-      activeSettings = null;
-      const trigger = isPhone() ? moreBtn : settings;
-      trigger.focus({preventScroll:true});
-    };
-    const close = () => {
-      dismiss();
-      if (pageMode && history.state?.[historyKey]) history.back();
-    };
-    const escapePage = event => { if (pageMode && event.key === 'Escape') { event.preventDefault(); close(); } };
-    const editor = createEditor({ onSaved: close });
-    const dialog = h(pageMode ? 'section' : 'dialog',{class:`nav-settings-dialog${pageMode?' nav-settings-page':''}`,'aria-labelledby':'nav-settings-title',...(pageMode?{role:'region',tabindex:'-1'}:{})},
-      h('header',{class:'nav-settings-head'},
-        pageMode ? h('button',{type:'button',class:'nav-settings-back','aria-label':'返回',onclick:close},'‹') : null,
-        h('div',{},h(pageMode?'h1':'h2',{id:'nav-settings-title'},'导航设置'),pageMode?null:h('p',{class:'muted small'},'改名称、选「置顶」或「不置顶」，拖动或用 ↑↓ 调整顺序。置顶的应用常驻产物区，保存到平台账号，登录的其它设备会同步。')),
-        pageMode ? editor.saveBtn : h('button',{type:'button',class:'nav-settings-x','aria-label':'关闭',title:'关闭（Esc）',onclick:close},'×')),
-      h('div',{class:'nav-settings-content'},
-        pageMode ? h('p',{class:'muted nav-settings-intro'},'按你的习惯安排导航。导航调整保存在服务端，登录的其它设备会同步。') : null,
-        editor.list,
-        pageMode ? h('p',{class:'muted small nav-settings-footnote'},'产物固定在产物区最后一位；置顶的应用放不下时，手机上从「全部产物」进入。用 ↑↓ 调整同组顺序。') : null),
-      h('footer',{class:'nav-settings-actions'},
-        editor.resetBtn,
-        editor.error,
-        h('button',{type:'button',class:'btn',onclick:close},'取消'),
-        pageMode ? null : editor.saveBtn));
-    dialog.addEventListener('cancel',e=>{e.preventDefault();close();});
-    if (pageMode) {
-      more.hidden = true;
-      for (const el of document.body.children) {
-        if (['SCRIPT','STYLE','LINK'].includes(el.tagName)) continue;
-        background.push([el, el.inert]); el.inert = true;
-      }
-      document.body.classList.add('nav-settings-open');
-      if (fromHistory !== true) history.pushState({...history.state,[historyKey]:true},'');
-    }
-    document.body.append(dialog);
-    activeSettings = dismiss;
-    if (pageMode) { dialog.querySelector('.nav-settings-back').focus({preventScroll:true}); window.addEventListener('keydown', escapePage); }
-    else dialog.showModal();
+    more.hidden = true;
+    if (location.hash === '#/settings') { if (typeof renderMain === 'function') renderMain(); return; }
+    location.hash = '#/settings';
   }
 
   // 新建会话：会话区按钮与「双击 Ctrl」共用；流程与会话列表上的「＋ 新建会话」一致。
@@ -625,25 +454,90 @@ function initNavSettings() {
     void writeServer(localDocument()).catch(() => { pending = true; writePending(true); })
       .finally(() => { clientSaving = Math.max(0, clientSaving - 1); });
   };
-  // 产物页用：列出内置应用、读写置顶。
+  // 产物页用：卡片的菜单里改名、调顺序、隐藏 / 置顶；仍走同一套本机缓存 + 服务端同步。
+  const appItem = id => saved.find(x => x.id === id);
+  const cleanLabel = value => {
+    const label = typeof value === 'string' ? value.trim() : '';
+    return /[\r\n]/.test(label) || [...label].length > 12 ? null : label;
+  };
+  // 组内换位：只在本组（置顶 / 不置顶 / 隐藏）里动；置顶组的顺序决定手机底栏先给谁留位置。
+  const moveWithin = (item, dir) => {
+    const peers = saved.filter(x => x.position === item.position);
+    const at = peers.indexOf(item);
+    const target = peers[at + dir];
+    if (!target) return false;
+    const a = saved.indexOf(item), b = saved.indexOf(target);
+    [saved[a], saved[b]] = [saved[b], saved[a]];
+    return true;
+  };
   window.piNav = {
-    apps: () => entries.filter(e => e.app && e.available).map(e => { const it = saved.find(x => x.id === e.id); return { id: e.id, name: it?.label || e.name, title: e.desc, icon: e.el.querySelector('svg')?.cloneNode(true) || null, pinned: it?.position === 'main' }; }),
+    apps: () => entries.filter(e => e.app && e.available).map(e => {
+      const it = saved.find(x => x.id === e.id), position = it?.position || 'more';
+      const peers = saved.filter(x => x.position === position && entries.find(entry => entry.id === x.id)?.app);
+      return {
+        id: e.id, name: it?.label || e.name, defaultName: e.name, title: e.desc,
+        icon: e.el.querySelector('svg')?.cloneNode(true) || null,
+        pinned: position === 'main', hidden: position === 'hidden', position,
+        order: peers.indexOf(it)
+      };
+    }),
     setAppPinned: (id, on) => {
-      const i = saved.findIndex(x => x.id === id); if (i < 0) return;
+      const i = saved.findIndex(x => x.id === id); if (i < 0) return false;
       const [item] = saved.splice(i, 1); item.position = on ? 'main' : 'more';
       if (on) { let last = -1; saved.forEach((x, j) => { if (x.position === 'main') last = j; }); saved.splice(last + 1, 0, item); }
       else saved.splice(i, 0, item);
       if (on && recent?.kind === 'app' && recent.id === id) { recent = null; saveRecent(); }
       persist();
+      return true;
     },
+    /** 隐藏 / 取消隐藏：隐藏的入口不出现在导航里，随时可以放回「不置顶」。 */
+    setAppHidden: (id, on) => {
+      const item = appItem(id); if (!item) return false;
+      item.position = on ? 'hidden' : 'more';
+      if (on && recent?.kind === 'app' && recent.id === id) { recent = null; saveRecent(); }
+      persist();
+      return true;
+    },
+    /** 改名：最多 12 个字符、不能换行；空字符串恢复默认名称。名字格式不对返回 false，不写盘。 */
+    setAppLabel: (id, value) => {
+      const item = appItem(id); if (!item) return false;
+      const label = cleanLabel(value);
+      if (label === null) return false;
+      item.label = label;
+      persist();
+      return true;
+    },
+    /** 同组内上移 / 下移（dir = -1 / 1）；到边界返回 false。 */
+    moveApp: (id, dir) => {
+      const item = appItem(id); if (!item || !moveWithin(item, dir)) return false;
+      persist();
+      return true;
+    },
+    /** 置顶的小游戏等产物：按产物区里的顺序。 */
+    games: () => pinnedGames.map((g, i) => ({ id: g.id, category: g.category, name: g.name, emoji: g.emoji, order: i })),
     gamePinned: id => pinnedGames.some(g => g.id === id),
     setGamePinned: (item, on) => {
       pinnedGames = pinnedGames.filter(g => g.id !== item.id);
       if (on) pinnedGames = cleanPinned([...pinnedGames, { id: item.id, category: item.category, name: item.name, emoji: item.emoji || '' }]);
       if (on && recent?.kind === 'game' && recent.id === item.id) { recent = null; saveRecent(); }
       persist();
+      return true;
+    },
+    moveGame: (id, dir) => {
+      const at = pinnedGames.findIndex(g => g.id === id), to = at + dir;
+      if (at < 0 || to < 0 || to >= pinnedGames.length) return false;
+      const [game] = pinnedGames.splice(at, 1);
+      pinnedGames.splice(to, 0, game);
+      persist();
+      return true;
     },
     pinnedCount: () => pinnedGames.length + saved.filter(x => entries.find(e => e.id === x.id)?.app && x.position === 'main').length,
+    /** 恢复默认导航：内置入口回到默认位置与默认名，产物置顶清空。 */
+    resetNav: () => {
+      saved = defaults(); pinnedGames = []; recent = null; saveRecent();
+      persist();
+      return true;
+    },
     onChange: fn => { changeListeners.add(fn); return () => changeListeners.delete(fn); }
   };
   window.setNavAvailability = (id, available) => { const e=entries.find(e=>e.id===id);if(e&&e.available!==available){e.available=available;apply();} };
@@ -691,6 +585,5 @@ function initNavSettings() {
   });
   apply();
   void syncWithServer();
-  if (history.state?.[historyKey]) open(true);
 }
 initNavSettings();

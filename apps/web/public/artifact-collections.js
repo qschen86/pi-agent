@@ -32,7 +32,7 @@
 
   function toast(text) {
     const fn = window.piToast || window.announce;
-    if (typeof fn === "function") fn(text);
+    if (typeof fn === "function") fn(text, window.piToast ? { scene: "action" } : undefined);
   }
 
   function emit() {

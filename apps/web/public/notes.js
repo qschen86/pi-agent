@@ -2834,7 +2834,7 @@ function noteBeginEdit(note, focus) {
  * 置顶确认弹窗：和系统 confirm 区分开，使用应用自己的卡片样式；手机从底部拉起，PC 居中。
  * 返回 Promise<boolean>：确认 / 取消 / Esc / 点遮罩都会结束。
  */
-function notePinConfirm(note) {
+function notePinConfirm(note, card) {
   return new Promise((resolve) => {
     const label = NOTE_KIND_LABEL[noteDisplayKind(note)], pinned = !!note.pinned;
     const title = pinned ? `取消置顶这条${label}？` : `置顶这条${label}？`;
@@ -2872,12 +2872,22 @@ function notePinConfirm(note) {
       }
     }, pinned ? "取消置顶" : "置顶");
     const cancel = h("button", { type: "button", class: "btn notes-pin-confirm-cancel", "data-key": "notes-pin-confirm-cancel", onclick: () => { if (!working) settle(false); } }, "取消");
+    // 长按这条卡片本来就是菜单：顺手给一个「改造」，圈出卡片哪里要改
+    const remodel = h("button", {
+      type: "button", class: "btn notes-pin-confirm-remodel", "data-key": "notes-pin-confirm-remodel",
+      onclick: () => {
+        if (working || settled) return;
+        settle(false);
+        if (typeof window.piElementRemodel?.start !== "function") { if (typeof announce === "function") announce("改造还没就绪，请稍后再试"); return; }
+        window.piElementRemodel.start(card, { label: NOTE_KIND_LABEL[noteDisplayKind(note)] || "待办" });
+      }
+    }, "改造");
     const dialog = h("dialog", { class: `notes-pin-confirm${pinned ? " is-unpin" : ""}`, "aria-labelledby": "notes-pin-confirm-title", "aria-describedby": "notes-pin-confirm-detail" },
       h("div", { class: "notes-pin-confirm-body" },
         h("div", { class: "notes-pin-confirm-icon", "aria-hidden": "true" }, notePinIcon("notes-pin-confirm-pin")),
         h("h2", { id: "notes-pin-confirm-title" }, title),
         detail,
-        h("div", { class: "notes-pin-confirm-actions" }, cancel, ok)));
+        h("div", { class: "notes-pin-confirm-actions" }, cancel, remodel, ok)));
     dialog.addEventListener("cancel", (ev) => { ev.preventDefault(); if (!working) settle(false); });
     // 点弹窗外（dialog 自身区域）取消；进行中不允许关闭，避免操作结果更新到已经关掉的弹窗。
     dialog.addEventListener("click", (ev) => { if (!working && ev.target === dialog) settle(false); });
@@ -2894,7 +2904,7 @@ function notePinConfirm(note) {
  */
 const NOTE_LONG_PRESS_MS = 500;
 const NOTE_LONG_PRESS_MOVE_PX = 10;
-function noteEntryLongPress(note, row) {
+function noteEntryLongPress(note, row, card) {
   let state = null;
   const selectionActive = () => { try { return !window.getSelection()?.isCollapsed; } catch { return false; } };
   const clear = () => {
@@ -2921,7 +2931,7 @@ function noteEntryLongPress(note, row) {
       try { window.getSelection()?.removeAllRanges(); } catch { /* 老浏览器没有 Selection API */ }
       ui.noteLongPressAt = Date.now();
       noteCancelPendingExpand(note.id);
-      void notePinConfirm(note);
+      void notePinConfirm(note, card || row);
     }, NOTE_LONG_PRESS_MS);
     document.addEventListener("selectionchange", watchSelection);
     state = current;
@@ -4869,7 +4879,7 @@ function noteEntry(note) {
       more));
   li.append(row);
   noteEntryDoubleClick(note, row);
-  noteEntryLongPress(note, row);
+  noteEntryLongPress(note, row, li);
   return li;
 }
 

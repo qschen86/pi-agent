@@ -802,12 +802,17 @@ async function rtArchive(e, archived, btn) {
   }
 }
 function rtArchiveFlash() {
-  const f = ui.rt.archiveFlash;
+  const source = ui.rt.archiveFlash;
   // One notice at a time: concurrent completions must not add a second row.
   // 归档 / 恢复成功不再出文案，条上只留撤销入口（compact，只有撤销与关闭）。
+  if (!source) { rtFlashShownFor = null; rtFlashMeasure(null); return null; }
+  // 设置 → 通知 → toast 通知里关掉「归档与恢复」：成功条只保留撤销入口（没有撤销就整条不出），
+  // 失败与阻止照旧说话——那些是必须知道的异常，不是一个可静音的确认。
+  const quiet = !source.error && !window.piToastSettings?.enabled?.('archive');
+  const f = quiet ? (source.undo ? { ...source, text: "", note: "" } : null) : source;
   if (!f) { rtFlashShownFor = null; rtFlashMeasure(null); return null; }
-  const fresh = rtFlashShownFor !== f;
-  rtFlashShownFor = f;
+  const fresh = rtFlashShownFor !== source;
+  rtFlashShownFor = source;
   const dismiss = () => rtFlashDismiss(f);
   const body = f.text || f.note ? h("span", { class: "rt-flash-body", title: [f.text, f.note].filter(Boolean).join("\n") },
     f.text ? h("span", { class: "rt-flash-text" }, f.text) : null,
@@ -1012,14 +1017,30 @@ function rtSwipeCloseRow(li, item) {
   if (ui.rt.swipeOpen === li.dataset.id) ui.rt.swipeOpen = null;
 }
 
+/** 手指按在归档 / 恢复入口上，按下到抬起的位移超过这个值就算滑动，不当作点按 */
+const RT_ACT_TAP_SLOP = 10;
+/** 抬手之后等这么久再替浏览器补点入口：原生 click 一般先到，这里只是兜底 */
+const RT_ACT_TAP_FALLBACK_MS = 260;
+/** 拖动结束补发的 click 拦掉之后，拖动标记留这么久：键盘 / 读屏点入口没有 pointerdown，标记卡住会吞掉那次点击 */
+const RT_DRAG_CLICK_GUARD_MS = 800;
+
 /**
  * 触屏会话行的左滑（Apple 式）：向左滑跟手露出右侧归档 / 恢复按钮，滑过一半松手就停住，点行内其它地方收起。
  * 竖直方向的滑动仍然交给列表滚动；滑开之后抬手补发的 click 要拦掉，否则会顺手打开这个会话。
  * 只对触摸指针接管，鼠标设备仍用 hover 小按钮。当前滑开的行记在 ui.rt.swipeOpen，列表重绘后仍是滑开的。
+ * 按在归档 / 恢复入口上的点按不接管滑动：抬手即算一次点按（onActEnd），不把「能不能归档」交给浏览器是否补发 click。
  */
 function rtSwipeRow(li, item) {
   let pid = null, startX = 0, startY = 0, base = 0, cur = 0, axis = "", dragged = false, touching = false, dragger = null;
+  // 这一次按在归档 / 恢复入口上（不是滑动）；actFallback 是替浏览器补点的那次定时，dragGuard 收回拖动标记
+  let actPress = null, actFallback = 0, dragGuard = 0, actGuard = 0;
+  const detachAct = () => {
+    clearTimeout(actGuard);
+    document.removeEventListener("pointerup", onActEnd, true);
+    document.removeEventListener("pointercancel", onActCancel, true);
+  };
   const isOpen = () => li.classList.contains("swipe-open");
+  const actOf = (target) => target instanceof Element ? target.closest(".rt-item-act") : null;
   const restoreDrag = () => { if (dragger) { dragger.setAttribute("draggable", "true"); dragger = null; } };
   const reset = () => { pid = null; axis = ""; li.classList.remove("swiping"); restoreDrag(); rtRowPress(false); };
   const shift = (value) => { cur = Math.max(-RT_SWIPE_W, Math.min(0, value)); item.style.transform = cur ? `translateX(${cur}px)` : ""; };
@@ -1029,19 +1050,62 @@ function rtSwipeRow(li, item) {
     else if (ui.rt.swipeOpen === li.dataset.id) ui.rt.swipeOpen = null;
     if (open) { try { navigator.vibrate?.(10); } catch { /* 不支持震动 */ } }
   };
+  /**
+   * 入口上的一次点按，抬手就收尾：浏览器有时不补发 click（点一下只是停住列表惯性、按住期间列表重绘换掉了节点、
+   * iOS 的双击缩放判定），只等 click 会让人点第二次。原生 click 先到就取消这次补点，正常点击不重复。
+   */
+  const onActEnd = (ev) => {
+    const press = actPress;
+    if (!press || ev.pointerId !== press.id) return;
+    actPress = null;
+    detachAct();
+    rtRowPress(false);
+    if (ev.type === "pointercancel") return;
+    // 手指在入口上滑开了：不算点按，也不拦这次手势
+    if (Math.abs(ev.clientX - press.x) > RT_ACT_TAP_SLOP || Math.abs(ev.clientY - press.y) > RT_ACT_TAP_SLOP) return;
+    clearTimeout(actFallback);
+    actFallback = setTimeout(() => {
+      actFallback = 0;
+      // 按住的这一下被列表重绘换掉了节点：按行 id 找回现在这颗入口再点
+      const el = press.el.isConnected ? press.el
+        : document.querySelector(`.rt-li[data-id="${CSS.escape(String(li.dataset.id || ""))}"] .rt-item-act`);
+      if (el && el.isConnected && !el.disabled) el.click();
+    }, RT_ACT_TAP_FALLBACK_MS);
+  };
+  const onActCancel = (ev) => {
+    if (!actPress || (ev && ev.pointerId !== actPress.id)) return;
+    actPress = null;
+    detachAct();
+    rtRowPress(false);
+  };
   li.addEventListener("pointerdown", (ev) => {
     dragged = false;
-    // 仅从会话内容区起手才接管滑动；按钮点按中的轻微移动不能变成行滑动。
-    if (!(ev.target instanceof Node) || !item.contains(ev.target)) return;
     const touch = ev.pointerType === "touch";
-    touching = touch;
     // 不看 isPrimary：三指截图等系统手势吞掉抬起事件后它会一直是 false，改成「别的手指也按着就不算滑动」
     if (touch && window.piOtherTouchDown?.(ev)) return;
+    // 新的一按从头开始：上一次的抬起被系统吞掉（三指截图 / 系统返回手势 / 通知栏）时 pid、拖动标记会留在旧值上，
+    // 同一个指针号再用上来就会被当成上一手势的移动——行跟着跳一下、这次点击被吞掉，看起来就是要按两次。
+    reset();
+    // 按在归档 / 恢复入口上：这是点按，不接管滑动；按住期间也别让列表重绘把这颗按钮换掉
+    const act = actOf(ev.target);
+    if (act) {
+      touching = touch;
+      actPress = { el: act, id: ev.pointerId, x: ev.clientX, y: ev.clientY };
+      rtRowPress(true);
+      document.addEventListener("pointerup", onActEnd, true);
+      document.addEventListener("pointercancel", onActCancel, true);
+      // 抬起被系统吞掉时，别让这两条监听留在 document 上
+      clearTimeout(actGuard);
+      actGuard = setTimeout(() => onActCancel(null), 5000);
+      return;
+    }
+    // 仅从会话内容区起手才接管滑动；按钮点按中的轻微移动不能变成行滑动。
+    if (!(ev.target instanceof Node) || !item.contains(ev.target)) return;
+    touching = touch;
     // 只有左滑布局的行（手机 / 触屏）接管横向手势；宽屏鼠标设备仍然用 hover 小按钮
     if (!touch && !li.classList.contains("rt-swipeable")) return;
     // 触屏上也可能先是鼠标、之后才用手指：第一次触摸时补上左滑布局
     li.classList.add("rt-swipeable");
-    reset();
     pid = ev.pointerId; startX = ev.clientX; startY = ev.clientY; axis = "";
     base = cur = isOpen() ? -RT_SWIPE_W : 0;
     // 同时只留一行滑开
@@ -1069,16 +1133,23 @@ function rtSwipeRow(li, item) {
     if (ev.pointerId !== pid) return;
     const horizontal = axis === "x";
     reset();
-    if (horizontal) settle(cur < -RT_SWIPE_W / 2);
+    if (!horizontal) return;
+    settle(cur < -RT_SWIPE_W / 2);
+    // 拖动结束浏览器补发的 click 要拦掉；但标记不能一直留着，否则键盘 / 读屏点入口会被它吞掉
+    clearTimeout(dragGuard);
+    dragGuard = setTimeout(() => { dragged = false; }, RT_DRAG_CLICK_GUARD_MS);
   };
   li.addEventListener("pointerup", end);
   li.addEventListener("pointercancel", end);
   li.addEventListener("click", (ev) => {
-    // 拖动结束浏览器还会补一次 click：拦掉它，别顺手打开会话
+    const act = actOf(ev.target);
+    // 原生 click 到了：替浏览器补点的那次定时取消，这次点击照常交给入口按钮
+    if (act) { clearTimeout(actFallback); actFallback = 0; }
+    // 拖动结束浏览器还会补一次 click：拦掉它，别顺手打开会话、也别顺手归档
     if (dragged) { dragged = false; ev.preventDefault(); ev.stopPropagation(); return; }
     if (!isOpen()) return;
     // 归档 / 恢复按钮自己处理这次点击
-    if (ev.target instanceof Element && ev.target.closest(".rt-item-act")) return;
+    if (act) return;
     ev.preventDefault(); ev.stopPropagation();
     settle(false);
   }, true);
@@ -1100,16 +1171,25 @@ function rtQuoteSessionToNew(entry) {
   const quoted = draft && typeof rtSessionReferenceDraft === "function" && rtSessionReferenceDraft(draft.text || "").references.some(ref => ref.entry.id === entry.id);
   rtStartNewSession(quoted ? "" : rtSessionReference(entry), null);
 }
-function rtRowMenuOpen(entry, at) {
+function rtRowMenuOpen(entry, at, li) {
   document.querySelectorAll("dialog.rt-row-menu").forEach(el => el.remove());
   const opened = Date.now();
   const close = () => { try { dialog.close(); } catch { /* 已经关了 */ } dialog.remove(); };
   const quote = h("button", { type: "button", class: "rt-row-menu-item", role: at ? "menuitem" : null, "data-key": "rt-row-menu-quote", onclick: () => { close(); rtQuoteSessionToNew(entry); } }, "引用发起新会话");
+  const remodel = h("button", {
+    type: "button", class: "rt-row-menu-item", role: at ? "menuitem" : null, "data-key": "rt-row-menu-remodel",
+    onclick: () => {
+      close();
+      if (typeof window.piElementRemodel?.start !== "function") { if (typeof announce === "function") announce("改造还没就绪，请稍后再试"); return; }
+      window.piElementRemodel.start(li, { label: entry.title || entry.id });
+    }
+  }, "改造");
   // 电脑右键：贴着鼠标的小菜单，只有菜单项；触屏长按：底部半屏，带标题和取消
   const dialog = h("dialog", { class: `rt-row-menu${at ? " at-point" : ""}`, "aria-label": `会话操作：${entry.title || entry.id}` },
     h("div", { class: "rt-row-menu-body", role: at ? "menu" : null },
       at ? null : h("p", { class: "rt-row-menu-title" }, entry.title || entry.id),
       quote,
+      remodel,
       at ? null : h("button", { type: "button", class: "rt-row-menu-item cancel", onclick: close }, "取消")));
   dialog.addEventListener("cancel", (ev) => { ev.preventDefault(); close(); });
   // 触屏长按的手指刚抬起时不算点空白处（右键菜单没有这个问题）
@@ -1139,7 +1219,7 @@ function rtRowLongPress(li, entry) {
     fired = Date.now();
     try { navigator.vibrate?.(12); } catch { /* 不支持震动 */ }
     try { window.getSelection()?.removeAllRanges(); } catch { /* 老浏览器没有 Selection API */ }
-    rtRowMenuOpen(entry);
+    rtRowMenuOpen(entry, undefined, li);
   };
   li.addEventListener("pointerdown", (ev) => {
     fired = 0; lastType = ev.pointerType;
@@ -1177,7 +1257,7 @@ function rtRowLongPress(li, entry) {
     if (!li.isConnected) return;
     // 键盘菜单键没有鼠标位置（坐标为 0）：贴在这一行左上
     const box = li.getBoundingClientRect(), keyboard = !ev.clientX && !ev.clientY;
-    rtRowMenuOpen(entry, { x: keyboard ? box.left + 16 : ev.clientX, y: keyboard ? box.bottom - 8 : ev.clientY });
+    rtRowMenuOpen(entry, { x: keyboard ? box.left + 16 : ev.clientX, y: keyboard ? box.bottom - 8 : ev.clientY }, li);
   });
 }
 

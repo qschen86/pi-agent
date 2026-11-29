@@ -20,7 +20,16 @@
   const selectionActive = () => { try { return !window.getSelection()?.isCollapsed; } catch { return false; } };
   const isEditable = (node) => node instanceof Element && !!node.closest(EDITABLE);
   const accent = () => getComputedStyle(document.documentElement).getPropertyValue("--accent").trim() || "#534ab7";
-  const pageBg = () => getComputedStyle(document.body).backgroundColor || "#f5f4fa";
+  /** 页面底色：body 常常是透明的（颜色挂在 html / --bg 上），透明时不能拿它铺底，否则成图有透明洞。 */
+  const pageBg = () => {
+    const solid = (color) => !!color && color !== "transparent" && !/rgba?\([^)]*,\s*0(?:\.0+)?\s*\)$/.test(color);
+    const body = getComputedStyle(document.body).backgroundColor;
+    if (solid(body)) return body;
+    const root = getComputedStyle(document.documentElement);
+    if (solid(root.backgroundColor)) return root.backgroundColor;
+    const token = root.getPropertyValue("--bg").trim();
+    return solid(token) ? token : "#ffffff";
+  };
 
   /* ---------------------------- 元素与页面的名字 ---------------------------- */
 
@@ -72,6 +81,42 @@
 
   let press = null, firedAt = 0, firedEl = null;
 
+  /** 手指下真有字吗：取字符位置后还要落在某一行文字的矩形里，空白处（卡片留白、行尾）都算没有。 */
+  function textAtPoint(x, y) {
+    let node = null;
+    try {
+      const caret = document.caretPositionFromPoint?.(x, y);
+      const range = caret ? null : document.caretRangeFromPoint?.(x, y);
+      node = caret?.offsetNode || range?.startContainer || null;
+    } catch { return false; }
+    if (!node || node.nodeType !== 3 || !node.nodeValue?.trim()) return false;
+    try {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return [...range.getClientRects()].some(r => x >= r.left - 1 && x <= r.right + 1 && y >= r.top - 1 && y <= r.bottom + 1);
+    } catch { return false; }
+  }
+
+  // 空白处长按：浏览器会就近选词（选中旁边的文字）。按住期间挡掉选字，松手再放开；
+  // 按在字上的仍然交给系统，长按选字不受影响。
+  let guarding = false;
+  const stopSelect = (ev) => ev.preventDefault();
+  const dropSelection = () => { try { const sel = window.getSelection(); if (sel && !sel.isCollapsed) sel.removeAllRanges(); } catch { /* 老浏览器没有 Selection API */ } };
+  function guardOn() {
+    if (guarding) return;
+    guarding = true;
+    document.documentElement.classList.add("pi-remodel-guarding");
+    document.addEventListener("selectstart", stopSelect, true);
+    document.addEventListener("selectionchange", dropSelection, true);
+  }
+  function guardOff() {
+    if (!guarding) return;
+    guarding = false;
+    document.documentElement.classList.remove("pi-remodel-guarding");
+    document.removeEventListener("selectstart", stopSelect, true);
+    document.removeEventListener("selectionchange", dropSelection, true);
+  }
+
   function clearPress() {
     if (!press) return;
     clearTimeout(press.timer);
@@ -103,7 +148,9 @@
     const el = piRemodelPickElement(target);
     if (!el) return;
     clearPress();
-    press = { pointerId: ev.pointerId, pointerType: ev.pointerType, x: ev.clientX, y: ev.clientY, el, timer: setTimeout(fire, LONG_PRESS_MS) };
+    const blank = !textAtPoint(ev.clientX, ev.clientY) && !selectionActive();
+    if (blank) guardOn();
+    press = { pointerId: ev.pointerId, pointerType: ev.pointerType, x: ev.clientX, y: ev.clientY, el, blank, timer: setTimeout(fire, LONG_PRESS_MS) };
     document.addEventListener("selectionchange", watchSelection, true);
     window.addEventListener("scroll", clearPress, true);
   }, true);
@@ -112,8 +159,8 @@
     if (!press || ev.pointerId !== press.pointerId) return;
     if (Math.abs(ev.clientX - press.x) > MOVE_PX || Math.abs(ev.clientY - press.y) > MOVE_PX) clearPress();
   }, true);
-  document.addEventListener("pointerup", clearPress, true);
-  document.addEventListener("pointercancel", clearPress, true);
+  document.addEventListener("pointerup", () => { clearPress(); guardOff(); }, true);
+  document.addEventListener("pointercancel", () => { clearPress(); guardOff(); }, true);
   document.addEventListener("pointerdown", (ev) => { if (press && ev.pointerId !== press.pointerId && ev.pointerType === "touch") clearPress(); }, true);
 
   // 长按松手后浏览器补发的那次 click：只拦按下的元素自己，别顺手触发按钮
@@ -182,15 +229,6 @@
     return null;
   }
 
-  /** 元素自己或祖先里有 fixed / sticky：截图平移后位置会和视觉位置对不上。 */
-  function piRemodelPositionKind(el) {
-    for (let node = el; node && node !== document.body; node = node.parentElement) {
-      const position = getComputedStyle(node).position;
-      if (position === "fixed" || position === "sticky") return position;
-    }
-    return "";
-  }
-
   /** 只往当前路径里加一段圆角矩形；beginPath 由调用方负责（压暗时要和整块画布组成 evenodd 洞）。 */
   function roundRect(g, x, y, w, hgt, r) {
     const radius = Math.max(0, Math.min(r, w / 2, hgt / 2));
@@ -236,72 +274,127 @@
   }
 
   /**
-   * 截当前可视区域：先把元素滚进视野，再截它所在的滚动容器（没有就整页）。
-   * 元素矩形换算成图片坐标后压暗其余部分。截图失败时降级成只截元素本身。
-   * @returns {Promise<{canvas: HTMLCanvasElement, hole: {x:number,y:number,w:number,h:number}}>}
+   * 截「屏幕上看到的那一页」：主图是元素所在滚动容器的整段内容，再按当前滚动位置裁出可视区；
+   * 顶栏 / 底栏 / 输入区这些固定在屏幕上的小条单独截一张贴回原位。
+   * 不往克隆上做位移，避免滚动内容被画两遍（固定容器最容易重影）。
    */
-  async function piRemodelCapture(el) {
+  async function piRemodelCapture(el, options = {}) {
     const htmlToImage = await loadCapture();
     if (!el.isConnected) throw new Error("这个元素已经不在页面上了，请重新长按");
     const view = el.getBoundingClientRect();
-    if (view.top < 8 || view.bottom > window.innerHeight - 8 || view.left < 0 || view.right > window.innerWidth) {
+    if (options.scroll !== false && (view.top < 8 || view.bottom > window.innerHeight - 8 || view.left < 0 || view.right > window.innerWidth)) {
       el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
       await nextFrame();
     }
     if (!el.isConnected) throw new Error("这个元素已经不在页面上了，请重新长按");
     const rect = el.getBoundingClientRect();
     if (!rect.width || !rect.height) throw new Error("这个元素现在不可见，换个地方长按试试");
-    const positioned = piRemodelPositionKind(el);
-    // 固定定位的元素跟着视口走，按它所在的滚动容器截反而会把它裁掉
-    const box = positioned === "fixed" ? null : piRemodelScrollBox(el);
-    const node = box || document.documentElement;
-    // 整页滚动时用视口尺寸：root 的 clientHeight 会跟着内容高度变，不是可视高度
-    const width = box ? box.clientWidth : window.innerWidth;
-    const height = box ? box.clientHeight : window.innerHeight;
-    const offsetX = box ? box.scrollLeft : (window.scrollX || 0);
-    const offsetY = box ? box.scrollTop : (window.scrollY || 0);
+
+    // 手机上按物理像素截，图在相册 / 模型眼里才不糊；上限 2 倍，别把大页面撑爆
+    const ratio = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    const box = piRemodelScrollBox(el);
+    const root = box || document.documentElement;
+    // 画布就是屏幕，滚动容器只决定「从哪段内容里裁」——顶栏 / 底栏才能一起进图
+    const canvasW = window.innerWidth, canvasH = window.innerHeight;
+    const viewW = box ? box.clientWidth : window.innerWidth;
+    const viewH = box ? box.clientHeight : window.innerHeight;
+    const scrollX = box ? box.scrollLeft : (window.scrollX || 0);
+    const scrollY = box ? box.scrollTop : (window.scrollY || 0);
+    const rootRect = box ? box.getBoundingClientRect() : { left: 0, top: 0 };
+    // 整段内容一次截下来再裁：html-to-image 读不到滚动位置，只能自己裁。
+    // 固定容器在图里仍以它自己的视口位置起画（top / left），裁剪起点要带上这段偏移；普通容器从 0 起画。
+    const anchored = !!box && /fixed|sticky/.test(getComputedStyle(box).position);
+    const padTop = anchored ? Math.max(0, rootRect.top) : 0;
+    const padLeft = anchored ? Math.max(0, rootRect.left) : 0;
+    const fullW = Math.max(viewW + padLeft, (root.scrollWidth || viewW) + padLeft);
+    // 只需要画到「当前滚动位置 + 一屏」，下面的内容不进图，长列表才不会把画布撑爆
+    const needH = padTop + scrollY + viewH;
+    const capH = Math.min(14000, Math.floor(16e6 / Math.max(1, fullW * ratio * ratio)));
+    const fullH = Math.max(viewH + padTop, Math.min(capH, Math.max(needH, viewH + padTop)));
+    const clipX = Math.max(0, Math.min(padLeft + scrollX, fullW - viewW));
+    const clipY = Math.max(0, Math.min(padTop + scrollY, fullH - viewH));
     let base = null;
     try {
-      base = await htmlToImage.toCanvas(node, {
-        width, height, pixelRatio: 1, skipFonts: true, fontEmbedCSS: "", skipAutoScale: true,
+      base = await htmlToImage.toCanvas(root, {
+        width: fullW, height: fullH, pixelRatio: ratio, skipFonts: true, fontEmbedCSS: "", skipAutoScale: true,
         backgroundColor: pageBg(),
-        style: { transform: `translate(${-offsetX}px, ${-offsetY}px)`, transformOrigin: "top left" },
         filter: (n) => !(n instanceof Element && n.matches(SKIP_CAPTURE))
       });
     } catch { base = null; }
+
     const canvas = document.createElement("canvas");
+    const g = canvas.getContext("2d");
+    // 画布就是屏幕：元素矩形直接用视口坐标，压暗的洞不会跑偏
+    const hole = {
+      x: Math.max(0, Math.min(canvasW, rect.left)),
+      y: Math.max(0, Math.min(canvasH, rect.top)),
+      w: Math.min(rect.width, canvasW - Math.max(0, rect.left)),
+      h: Math.min(rect.height, canvasH - Math.max(0, rect.top))
+    };
     if (base && base.width && base.height) {
-      canvas.width = base.width; canvas.height = base.height;
-      const g = canvas.getContext("2d");
-      g.drawImage(base, 0, 0);
-      const origin = box ? box.getBoundingClientRect() : { left: 0, top: 0 };
-      const hole = {
-        x: rect.left - origin.left - (box ? box.clientLeft : 0),
-        y: rect.top - origin.top - (box ? box.clientTop : 0),
-        w: rect.width, h: rect.height
-      };
-      // 固定 / 吸附定位的元素在截图里会跟着内容平移（克隆上加了 transform），位置对不上：
-      // 把它单独截一张，按元素当前的真实位置贴回去。
-      if (positioned) {
+      const bs = base.width / fullW;
+      canvas.width = Math.round(canvasW * ratio); canvas.height = Math.round(canvasH * ratio);
+      g.fillStyle = "#ffffff"; g.fillRect(0, 0, canvas.width, canvas.height);
+      g.fillStyle = pageBg(); g.fillRect(0, 0, canvas.width, canvas.height);
+      g.drawImage(base, clipX * bs, clipY * bs, viewW * bs, viewH * bs,
+        Math.round(rootRect.left * ratio), Math.round(rootRect.top * ratio), viewW * ratio, viewH * ratio);
+      for (const node of piRemodelChrome(el)) {
         try {
-          const patch = await htmlToImage.toCanvas(el, { pixelRatio: 1, skipFonts: true, fontEmbedCSS: "", skipAutoScale: true, backgroundColor: "transparent" });
-          if (patch?.width && patch?.height) g.drawImage(patch, hole.x, hole.y, hole.w, hole.h);
-        } catch { /* 贴不回去也只是位置差一点，不挡主流程 */ }
+          const r = node.getBoundingClientRect();
+          const shot = await htmlToImage.toCanvas(node, { pixelRatio: ratio, skipFonts: true, fontEmbedCSS: "", skipAutoScale: true });
+          if (shot?.width && shot?.height) g.drawImage(shot, r.left * ratio, r.top * ratio, r.width * ratio, r.height * ratio);
+        } catch { /* 贴不上就少这一条，不挡主流程 */ }
       }
-      piRemodelHighlight(g, canvas, hole);
-      return { canvas, hole };
+      if (options.mask !== false) piRemodelHighlight(g, canvas, { x: hole.x * ratio, y: hole.y * ratio, w: hole.w * ratio, h: hole.h * ratio });
+      return { canvas, hole, scale: ratio };
     }
+
     // 降级：这个页面截不了整屏（跨域图 / 画布 / 超长 DOM），就只把元素本身放到页面底色上
     const only = await htmlToImage.toCanvas(el, { pixelRatio: 1, skipFonts: true, fontEmbedCSS: "", skipAutoScale: true, backgroundColor: pageBg() });
     if (!only || !only.width || !only.height) throw new Error("这个页面暂时截不了图，请稍后再试");
     const pad = 24, maxW = 900, scale = Math.min(1, (maxW - pad * 2) / only.width);
     const w = Math.max(1, Math.round(only.width * scale)), hgt = Math.max(1, Math.round(only.height * scale));
     canvas.width = w + pad * 2; canvas.height = hgt + pad * 2;
-    const g = canvas.getContext("2d");
+    g.fillStyle = "#ffffff"; g.fillRect(0, 0, canvas.width, canvas.height);
     g.fillStyle = pageBg(); g.fillRect(0, 0, canvas.width, canvas.height);
     g.drawImage(only, pad, pad, w, hgt);
     piRemodelHighlight(g, canvas, { x: pad, y: pad, w, h: hgt });
-    return { canvas, hole: { x: pad, y: pad, w, h: hgt }, degraded: true };
+    return { canvas, hole: { x: pad, y: pad, w, h: hgt }, scale: 1, degraded: true };
+  }
+
+  /** 主图之外还在屏幕上的小条：顶栏 / 底栏 / 输入区。只贴真正小、自己不再滚动的，避免把整块内容画两遍。 */
+  function piRemodelChrome(el) {
+    const vw = window.innerWidth, vh = window.innerHeight;
+    const root = piRemodelScrollBox(el) || document.documentElement;
+    const found = [];
+    for (const node of document.querySelectorAll("body *")) {
+      if (node === el || node.contains(el) || el.contains(node)) continue;
+      const style = getComputedStyle(node);
+      const fixed = style.position === "fixed";
+      const sticky = style.position === "sticky";
+      if (fixed || sticky) {
+        if (node.contains(root)) continue;
+        // 别处的吸附条位置依赖它自己的滚动容器，贴不准就不贴
+        const scroller = sticky ? piRemodelScrollBox(node) : null;
+        if (scroller && scroller !== root) continue;
+      } else {
+        // 普通小块：已经在主图里、或者是主图的祖先（画了会整页重影）都跳过
+        if (root.contains(node) || node.contains(root)) continue;
+        if (piRemodelScrollBox(node)) continue;
+      }
+      if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) continue;
+      if (node.closest(SKIP_CAPTURE)) continue;
+      const r = node.getBoundingClientRect();
+      if (r.width < 8 || r.height < 8) continue;
+      if (r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) continue;
+      if (r.width * r.height > vw * vh * 0.45) continue;
+      if (node.scrollHeight > node.clientHeight + 4) continue;
+      if (node.parentElement && getComputedStyle(node.parentElement).position === "fixed") continue;
+      found.push({ node, z: Number(style.zIndex) || 0, order: fixed ? 0 : sticky ? 1 : 2 });
+      if (found.length >= 12) break;
+    }
+    found.sort((a, b) => a.order - b.order || a.z - b.z);
+    return found.slice(0, 8).map((item) => item.node);
   }
 
   /* html-to-image 不在首屏包里（只有分享图用）：改造时先按路由清单把分享图模块拉起来，
@@ -336,14 +429,9 @@
     return { close: () => { try { dialog.close(); } catch { /* 已经关了 */ } dialog.remove(); } };
   }
 
-  async function piRemodelStart(el) {
+  async function piRemodelStart(el, options = {}) {
     if (!el || !el.isConnected) { if (typeof announce === "function") announce("这个元素已经不在页面上了，请重新长按"); return; }
-    const busy = piRemodelBusyOpen();
-    let shot;
-    try { shot = await piRemodelCapture(el); }
-    catch (error) { busy.close(); if (typeof announce === "function") announce(error?.message || "截图失败，请重试"); return; }
-    busy.close();
-    piRemodelEditor(el, shot);
+    piRemodelEditor(el, options);
   }
 
   /* ------------------------------ 标注编辑器 ------------------------------ */
@@ -364,15 +452,15 @@
     return lines.slice(0, 6);
   }
 
-  function drawStroke(g, action) {
+  function drawStroke(g, action, k = 1) {
     const points = action.points;
     if (!points.length) return;
     g.strokeStyle = action.color || PEN;
-    g.lineWidth = action.width || 3.5;
+    g.lineWidth = (action.width || 3.5) * k;
     g.lineCap = "round"; g.lineJoin = "round";
     if (points.length === 1) {
       g.fillStyle = action.color || PEN;
-      g.beginPath(); g.arc(points[0].x, points[0].y, (action.width || 3.5) / 2, 0, Math.PI * 2); g.fill();
+      g.beginPath(); g.arc(points[0].x, points[0].y, ((action.width || 3.5) * k) / 2, 0, Math.PI * 2); g.fill();
       return;
     }
     g.beginPath();
@@ -381,11 +469,11 @@
     g.stroke();
   }
 
-  function drawNote(g, action, canvas) {
-    const padX = 8, padY = 5, lineH = 18;
+  function drawNote(g, action, canvas, k = 1) {
+    const padX = 8 * k, padY = 5 * k, lineH = 18 * k;
     g.save();
-    g.font = '600 13px -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif';
-    const maxW = Math.min(260, Math.max(120, canvas.width - action.x - 12));
+    g.font = `600 ${13 * k}px -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif`;
+    const maxW = Math.min(260 * k, Math.max(120 * k, canvas.width - action.x - 12 * k));
     const lines = wrapText(g, action.text, maxW - padX * 2);
     const width = Math.min(maxW, Math.max(...lines.map((line) => g.measureText(line).width)) + padX * 2);
     const height = lines.length * lineH + padY * 2;
@@ -393,75 +481,173 @@
     const y = Math.max(4, Math.min(action.y, canvas.height - height - 4));
     g.fillStyle = "rgba(26, 22, 58, .94)";
     g.beginPath();
-    roundRect(g, x, y, width, height, 8); g.fill();
-    g.strokeStyle = "rgba(255, 255, 255, .3)"; g.lineWidth = 1; g.stroke();
+    roundRect(g, x, y, width, height, 8 * k); g.fill();
+    g.strokeStyle = "rgba(255, 255, 255, .3)"; g.lineWidth = k; g.stroke();
     g.fillStyle = "#fff"; g.textBaseline = "top";
     lines.forEach((line, i) => g.fillText(line, x + padX, y + padY + i * lineH));
     g.restore();
   }
 
-  /** 全屏标注：划线 / 备注 / 撤销 / 清空，确认后把合成好的 PNG 带进新建会话。 */
-  function piRemodelEditor(el, shot) {
-    const label = piRemodelElementLabel(el);
-    const page = piRemodelPageLabel();
-    const base = shot.canvas;
+  /** 全屏标注：先把整块屏幕压暗、高亮选中元素，直接在活页面上划线和写备注；
+   *  确认时才截一次图，把蒙层与标注一起合进 PNG 带去新建会话。 */
+  function piRemodelEditor(el, options = {}) {
+    const label = options.label || piRemodelElementLabel(el);
+    const page = options.page || piRemodelPageLabel();
+    const ratio = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
     const actions = [];
-    let tool = "pen", stroke = null, noteAt = null;
+    let stroke = null, noteAt = null, noteTimer = 0, pressAt = null;
 
-    const canvas = h("canvas", { class: "pi-remodel-canvas", width: base.width, height: base.height, "aria-label": `${label} 的截图，可以划线或写备注` });
+    const canvas = h("canvas", { class: "pi-remodel-canvas", "data-live": "", width: Math.round(window.innerWidth * ratio), height: Math.round(window.innerHeight * ratio), "aria-label": `${label} 的位置，可以划线或写备注` });
     const g = canvas.getContext("2d");
     const input = h("input", { type: "text", class: "pi-remodel-note-input", placeholder: "写备注，回车确认", "aria-label": "备注内容", maxlength: "80", autocomplete: "off" });
     input.hidden = true;
-    const stage = h("div", { class: "pi-remodel-stage" }, canvas, input);
+    const regionBox = h("div", { class: "pi-remodel-region", "aria-hidden": "true" });
+    const handle = (dir, cls, text, aria) => h("button", {
+      type: "button", class: `pi-remodel-handle ${cls}`, "data-dir": dir, "aria-label": aria, tabindex: "-1", title: aria
+    }, text);
+    const handles = h("div", { class: "pi-remodel-handles" },
+      regionBox,
+      handle("nw", "is-nw", "", "调整高亮范围"),
+      handle("n", "is-n", "", "调整高亮范围"),
+      handle("ne", "is-ne", "", "调整高亮范围"),
+      handle("e", "is-e", "", "调整高亮范围"),
+      handle("se", "is-se", "", "调整高亮范围"),
+      handle("s", "is-s", "", "调整高亮范围"),
+      handle("sw", "is-sw", "", "调整高亮范围"),
+      handle("w", "is-w", "", "调整高亮范围"));
+    for (const node of handles.querySelectorAll(".pi-remodel-handle")) node.hidden = true;
+    const stage = h("div", { class: "pi-remodel-stage" }, canvas, input, handles);
 
-    const penButton = h("button", { type: "button", class: "pi-remodel-tool", "data-tool": "pen", "aria-pressed": "true", onclick: () => setTool("pen") }, "划线");
-    const noteButton = h("button", { type: "button", class: "pi-remodel-tool", "data-tool": "note", "aria-pressed": "false", onclick: () => setTool("note") }, "备注");
-    const undoButton = h("button", { type: "button", class: "pi-remodel-tool", "data-act": "undo", disabled: true, onclick: undo }, "撤销");
-    const clearButton = h("button", { type: "button", class: "pi-remodel-tool", "data-act": "clear", disabled: true, onclick: clearAll }, "清空");
-    const tools = h("div", { class: "pi-remodel-tools", role: "toolbar", "aria-label": "标注工具" }, penButton, noteButton, undoButton, clearButton);
+    const undoButton = h("button", { type: "button", class: "pi-remodel-undo", "data-act": "undo", hidden: true, onclick: undo }, "撤销");
 
     const top = h("div", { class: "pi-remodel-top" },
-      h("button", { type: "button", class: "pi-remodel-close", "aria-label": "关闭改造", onclick: () => close() }, "×"),
       h("div", { class: "pi-remodel-head-text" },
-        h("p", { class: "pi-remodel-title" }, `改造：${label}`),
-        h("p", { class: "pi-remodel-sub" }, `${page}${shot.degraded ? " · 这张只截到元素本身" : ""}`)),
-      tools);
+        h("p", { class: "pi-remodel-title" }, `改造：${label}`)),
+      h("button", {
+        type: "button", class: "pi-remodel-close", "data-key": "pi-remodel-cancel", "aria-label": "取消改造",
+        // 手指按下就关：输入框还在聚焦、键盘正在收起时，iOS 的第一下点按常常只用来收键盘
+        onpointerdown: (ev) => { ev.preventDefault(); close(); },
+        onclick: () => close()
+      }, "×"));
 
     const actionsBar = h("div", { class: "pi-remodel-actions" },
-      h("button", { type: "button", class: "btn", "data-key": "pi-remodel-cancel", onclick: () => close() }, "取消"),
-      h("button", { type: "button", class: "btn primary", "data-key": "pi-remodel-confirm", onclick: () => void confirm() }, "确认，去新建会话"));
+      h("button", { type: "button", class: "btn primary", "data-key": "pi-remodel-confirm", onclick: () => void confirm() }, "确认"));
 
-    const dialog = h("dialog", { class: "pi-remodel-editor", "aria-label": `改造：${label}` }, top, stage, actionsBar);
+    const dialog = h("dialog", { class: "pi-remodel-editor", "data-live": "", "aria-label": `改造：${label}` }, top, stage, undoButton, actionsBar);
     document.body.append(dialog);
     document.body.classList.add("pi-remodel-open");
     try { dialog.showModal(); } catch { /* 极老浏览器直接显示 */ }
 
+    let hole = measureHole();
     redraw();
     dialog.addEventListener("cancel", (ev) => { ev.preventDefault(); close(); });
     dialog.addEventListener("close", teardown);
+    window.addEventListener("resize", syncViewport);
+    window.visualViewport?.addEventListener?.("resize", syncViewport);
+    window.visualViewport?.addEventListener?.("scroll", syncViewport);
 
-    /* --- 状态与按钮 --- */
+    /* --- 蒙层：压暗全屏、挖出元素，再描一圈 --- */
+    function measureHole() {
+      const rect = el.isConnected ? el.getBoundingClientRect() : { left: 0, top: 0, width: 0, height: 0 };
+      const x = Math.max(0, Math.min(window.innerWidth, rect.left));
+      const y = Math.max(0, Math.min(window.innerHeight, rect.top));
+      return {
+        x: x * ratio, y: y * ratio,
+        w: Math.max(0, Math.min(rect.width, window.innerWidth - x)) * ratio,
+        h: Math.max(0, Math.min(rect.height, window.innerHeight - y)) * ratio
+      };
+    }
+    function syncViewport() {
+      const w = Math.round(window.innerWidth * ratio), hgt = Math.round(window.innerHeight * ratio);
+      if (canvas.width === w && canvas.height === hgt) return;
+      canvas.width = w; canvas.height = hgt;
+      hole = measureHole();
+      redraw();
+    }
     function redraw() {
       g.clearRect(0, 0, canvas.width, canvas.height);
-      g.drawImage(base, 0, 0);
-      for (const action of actions) action.type === "stroke" ? drawStroke(g, action) : drawNote(g, action, canvas);
+      if (hole.w > 0 && hole.h > 0) piRemodelHighlight(g, canvas, hole);
+      else { g.fillStyle = "rgba(10, 8, 32, .55)"; g.fillRect(0, 0, canvas.width, canvas.height); }
+      for (const action of actions) action.type === "stroke" ? drawStroke(g, action, ratio) : drawNote(g, action, canvas, ratio);
       syncTools();
+      syncHandles();
     }
     function syncTools() {
-      undoButton.disabled = !actions.length;
-      clearButton.disabled = !actions.length;
+      // 有了标记才出现撤销，没东西可撤时不占位置
+      undoButton.hidden = !actions.length;
     }
-    function setTool(next) {
-      tool = next;
-      if (next !== "note") commitNote();
-      penButton.setAttribute("aria-pressed", String(next === "pen"));
-      noteButton.setAttribute("aria-pressed", String(next === "note"));
-      if (next === "note") input.placeholder = "点图上的位置写备注";
+
+    /* --- 高亮范围：按住边缘才出现小圆点并直接拖，平时不占视线，也不进图 --- */
+    function holeCss() { return { x: hole.x / ratio, y: hole.y / ratio, w: hole.w / ratio, h: hole.h / ratio }; }
+    function syncHandles() {
+      const box = holeCss();
+      regionBox.style.cssText = `left:${box.x}px;top:${box.y}px;width:${box.w}px;height:${box.h}px`;
+      for (const node of handles.querySelectorAll(".pi-remodel-handle")) {
+        const dir = node.dataset.dir;
+        const x = dir.includes("w") ? box.x : dir.includes("e") ? box.x + box.w : box.x + box.w / 2;
+        const y = dir.includes("n") ? box.y : dir.includes("s") ? box.y + box.h : box.y + box.h / 2;
+        node.style.left = `${x}px`;
+        node.style.top = `${y}px`;
+      }
+    }
+    let regionDrag = null, handlesTimer = 0;
+    function showHandles(on) {
+      clearTimeout(handlesTimer);
+      if (on) { for (const node of handles.querySelectorAll(".pi-remodel-handle")) node.hidden = false; return; }
+      // 手指抬起后留一小会儿，能看清刚拖到哪儿
+      handlesTimer = setTimeout(() => { for (const node of handles.querySelectorAll(".pi-remodel-handle")) node.hidden = true; }, 700);
+    }
+    /** 按点离高亮块哪条边最近（14px 以内才算）：返回 nw / n / ne / e / se / s / sw / w。 */
+    function regionEdgeAt(ev) {
+      const box = holeCss(), band = 14;
+      const x = ev.clientX, y = ev.clientY;
+      if (x < box.x - band || x > box.x + box.w + band || y < box.y - band || y > box.y + box.h + band) return "";
+      const dl = Math.abs(x - box.x), dr = Math.abs(x - box.x - box.w);
+      const dt = Math.abs(y - box.y), db = Math.abs(y - box.y - box.h);
+      if (Math.min(dl, dr, dt, db) > band) return "";
+      let dir = "";
+      if (dl <= band) dir += "w"; else if (dr <= band) dir += "e";
+      if (dt <= band) dir += "n"; else if (db <= band) dir += "s";
+      return dir;
+    }
+    function startRegionDrag(ev, dir) {
+      ev.preventDefault();
+      commitNote();
+      try { canvas.setPointerCapture(ev.pointerId); } catch { /* 不支持指针捕获 */ }
+      regionDrag = { id: ev.pointerId, dir, x: ev.clientX, y: ev.clientY, start: holeCss() };
+      showHandles(true);
+      holdControls(true);
+    }
+    function moveRegionDrag(ev) {
+      if (!regionDrag || ev.pointerId !== regionDrag.id) return;
+      ev.preventDefault();
+      applyRegion(regionDrag.dir, regionDrag.start, ev.clientX - regionDrag.x, ev.clientY - regionDrag.y);
+    }
+    function endRegionDrag(ev) {
+      if (!regionDrag || ev.pointerId !== regionDrag.id) return;
+      regionDrag = null;
+      showHandles(false);
+      holdControls(false);
+    }
+    function applyRegion(dir, start, dx, dy) {
+      const W = window.innerWidth, H = window.innerHeight, MIN = 44;
+      let l = start.x, r = start.x + start.w, t = start.y, b = start.y + start.h;
+      if (dir.includes("w")) l += dx;
+      if (dir.includes("e")) r += dx;
+      if (dir.includes("n")) t += dy;
+      if (dir.includes("s")) b += dy;
+      if (r - l < MIN) { if (dir.includes("w")) l = r - MIN; else r = l + MIN; }
+      if (b - t < MIN) { if (dir.includes("n")) t = b - MIN; else b = t + MIN; }
+      l = Math.max(0, Math.min(W - MIN, l)); r = Math.max(MIN, Math.min(W, r));
+      t = Math.max(0, Math.min(H - MIN, t)); b = Math.max(MIN, Math.min(H, b));
+      if (r - l < MIN) { if (dir.includes("w")) l = r - MIN; else r = l + MIN; }
+      if (b - t < MIN) { if (dir.includes("n")) t = b - MIN; else b = t + MIN; }
+      hole = { x: l * ratio, y: t * ratio, w: (r - l) * ratio, h: (b - t) * ratio };
+      redraw();
     }
     function undo() { commitNote(); if (actions.pop()) redraw(); }
-    function clearAll() { commitNote(); actions.length = 0; redraw(); }
 
-    /* --- 坐标换算：显示尺寸与图片尺寸可能不同 --- */
+    /* --- 坐标换算：显示尺寸与画布尺寸可能不同 --- */
     function pointIn(event) {
       const box = canvas.getBoundingClientRect();
       const x = (event.clientX - box.left) * canvas.width / box.width;
@@ -472,25 +658,55 @@
     /* --- 划线 --- */
     canvas.addEventListener("pointerdown", (event) => {
       if (event.button !== undefined && event.button !== 0) return;
-      if (tool === "note") { openNote(event); return; }
+      const edge = regionEdgeAt(event);
+      if (edge) { startRegionDrag(event, edge); return; }
       event.preventDefault();
       commitNote();
       try { canvas.setPointerCapture(event.pointerId); } catch { /* 不支持指针捕获 */ }
-      stroke = { type: "stroke", color: PEN, width: 3.5, points: [pointIn(event)] };
+      stroke = { type: "stroke", color: PEN, width: 3.5 * ratio, points: [pointIn(event)] };
       actions.push(stroke);
       syncTools();
-      drawStroke(g, stroke);
+      holdControls(true);
+      drawStroke(g, stroke, ratio);
+      // 按住不动 0.6 秒：这一笔撤销，原地写备注
+      pressAt = { clientX: event.clientX, clientY: event.clientY };
+      noteTimer = setTimeout(() => {
+        if (!pressAt) return;
+        const at = pressAt; pressAt = null;
+        if (stroke) { const i = actions.indexOf(stroke); if (i >= 0) actions.splice(i, 1); stroke = null; }
+        redraw();
+        openNote({ preventDefault() {}, clientX: at.clientX, clientY: at.clientY });
+        holdControls(false);
+      }, 600);
     });
     canvas.addEventListener("pointermove", (event) => {
+      moveRegionDrag(event);
+      if (pressAt && Math.hypot(event.clientX - pressAt.clientX, event.clientY - pressAt.clientY) > 6) {
+        clearTimeout(noteTimer); pressAt = null;
+      }
       if (!stroke) return;
       const point = pointIn(event), last = stroke.points[stroke.points.length - 1];
       if (Math.abs(point.x - last.x) + Math.abs(point.y - last.y) < 0.7) return;
-      // 只补画新的一段：整张重画在大截图上会跟手不跟手
+      // 只补画新的一段：整张重画在手机上会跟手不跟手
       g.strokeStyle = stroke.color; g.lineWidth = stroke.width; g.lineCap = "round"; g.lineJoin = "round";
       g.beginPath(); g.moveTo(last.x, last.y); g.lineTo(point.x, point.y); g.stroke();
       stroke.points.push(point);
     });
-    const endStroke = () => { stroke = null; };
+    let controlsTimer = 0;
+    /* 落笔时才让出事件；抬手立即恢复可点，只让它们淡着，避免刚划完点不到「×」 */
+    function holdControls(holding) {
+      clearTimeout(controlsTimer);
+      if (holding) { dialog.classList.remove("is-faded"); dialog.classList.add("is-drawing"); return; }
+      dialog.classList.remove("is-drawing");
+      dialog.classList.add("is-faded");
+      controlsTimer = setTimeout(() => dialog.classList.remove("is-faded"), 400);
+    }
+    const endStroke = (event) => {
+      clearTimeout(noteTimer); pressAt = null;
+      endRegionDrag(event);
+      stroke = null;
+      holdControls(false);
+    };
     canvas.addEventListener("pointerup", endStroke);
     canvas.addEventListener("pointercancel", endStroke);
     canvas.addEventListener("pointerleave", endStroke);
@@ -525,13 +741,18 @@
       else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); noteAt = null; input.hidden = true; input.value = ""; }
     });
     input.addEventListener("blur", commitNote);
-    // 键盘弹起时输入框留在可视区：滚到输入框位置，别被键盘盖住
     input.addEventListener("focus", () => setTimeout(() => input.scrollIntoView({ block: "center", behavior: "smooth" }), 120));
 
-    /* --- 确认 / 取消 --- */
+    /* --- 确认：这时才截一次图，把页面、蒙层、标注合成一张 --- */
     async function confirm() {
       commitNote();
-      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
+      const busy = piRemodelBusyOpen();
+      let base = null;
+      try { base = await piRemodelCapture(el, { mask: false, scroll: false }); }
+      catch (error) { base = null; }
+      busy.close();
+      const out = compose(base);
+      const blob = await new Promise((resolve) => out.toBlob(resolve, "image/png"));
       if (!blob) { if (typeof announce === "function") announce("生成图片失败，请重试"); return; }
       const file = new File([blob], `改造-${renameFile(label)}.png`, { type: "image/png" });
       const context = `改造对象：${page} · ${label}`;
@@ -541,9 +762,39 @@
       if (typeof rtAddImages === "function") await rtAddImages("new", [file]);
       else if (typeof announce === "function") announce("附件组件还没就绪，请手动把截图加进来");
     }
+
+    /** 页面截不到时至少把元素本体放进洞里，蒙层与标注照常保留。 */
+    function compose(base) {
+      if (base && !base.degraded) {
+        const out = document.createElement("canvas");
+        out.width = base.canvas.width; out.height = base.canvas.height;
+        const og = out.getContext("2d");
+        og.drawImage(base.canvas, 0, 0);
+        og.drawImage(canvas, 0, 0, out.width, out.height);
+        return out;
+      }
+      const out = document.createElement("canvas");
+      out.width = canvas.width; out.height = canvas.height;
+      const og = out.getContext("2d");
+      og.fillStyle = pageBg(); og.fillRect(0, 0, out.width, out.height);
+      if (base?.canvas && hole.w > 0 && hole.h > 0) {
+        const scale = Math.min(hole.w / base.canvas.width, hole.h / base.canvas.height);
+        const w = base.canvas.width * scale, hgt = base.canvas.height * scale;
+        og.drawImage(base.canvas, hole.x + (hole.w - w) / 2, hole.y + (hole.h - hgt) / 2, w, hgt);
+      }
+      og.drawImage(canvas, 0, 0);
+      return out;
+    }
+
     function close() { try { dialog.close(); } catch { /* 已经关了 */ } teardown(); }
     function teardown() {
       if (!dialog.isConnected) return;
+      clearTimeout(controlsTimer);
+      clearTimeout(handlesTimer);
+      clearTimeout(noteTimer);
+      window.removeEventListener("resize", syncViewport);
+      window.visualViewport?.removeEventListener?.("resize", syncViewport);
+      window.visualViewport?.removeEventListener?.("scroll", syncViewport);
       document.body.classList.remove("pi-remodel-open");
       dialog.remove();
     }

@@ -9,6 +9,7 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { beijingDateKey } from "../platform-time.js";
+import type { CollectStats } from "./collect.js";
 import type { ErrorKind, Occurrence, StatsRuntime } from "./normalize.js";
 
 export const WINDOW_DAYS = 30;
@@ -51,6 +52,10 @@ export interface RunRecord {
   /** 本轮 DeepSeek 评估：评估了几个、值得做几个，以及没建待办的原因（历史页展开可看） */
   assessed?: number; worth?: number;
   assessments?: Array<{ title: string; verdict: Assessment["verdict"]; confidence: Assessment["confidence"]; reason: string; noteId?: string }>;
+  /** 采集账：读到多少行、入库多少条、各自去哪儿了（覆盖自检用） */
+  coverage?: CollectStats;
+  /** 采集账的结论（账不平 / 丢事件 / 解析失败）；空表示干净 */
+  coverageAlerts?: string[];
   note?: string;
 }
 export interface State {
@@ -104,6 +109,16 @@ export class ErrorStatsStore {
       state.runs = (state.runs ?? []).map(normalizeRun);
       return state;
     } catch { return empty(); }
+  }
+
+  /**
+   * 状态的独立副本：给只读预演用（采集会改游标和计数，不能污染真实数据）。
+   * 不读文件、不写文件；副本上的 save() 不会影响已加载的状态。
+   */
+  fork(): ErrorStatsStore {
+    const clone = Object.create(ErrorStatsStore.prototype) as ErrorStatsStore;
+    Object.assign(clone, { file: this.file, now: this.now, state: structuredClone(this.state) });
+    return clone;
   }
 
   save(): void {

@@ -82,7 +82,7 @@
   const bubbleShown = () => !!document.querySelector('.image-intake-bubble:not([hidden])');
   // 与手机浮动「＋」使用同一断点；检测可能早于气泡脚本 / 页面按钮就绪。
   const phoneLayout = window.matchMedia('(max-width: 760px)');
-  function status(text, tone) { notice = text; if (typeof announce === 'function') announce(text); if (tone && bubbleShown()) window.piToast?.(text, { tone }); paint(); }
+  function status(text, tone) { notice = text; if (typeof announce === 'function') announce(text); if (tone && bubbleShown()) window.piToast?.(text, { scene: 'image', tone }); paint(); }
   function button(label, action) {
     const el = document.createElement('button'); el.type = 'button'; el.className = 'btn small'; el.textContent = label;
     el.disabled = importing; el.addEventListener('click', () => { void Promise.resolve().then(action).catch(error => status(error.message || '图片导入失败，请重试')); }); return el;
@@ -290,7 +290,7 @@
           if (!item) { if (pending?.imageSource === 'album') { cancelDismiss(); pending = null; paint(); } return; }
           if (pending?.source === 'share') return false;
           cancelDismiss(); notice = ''; pending = { ...item, source: 'clipboard', imageSource: 'album' }; hidden = false; paint();
-        }, onUnavailable: text => { window.piToast?.(text, { tone: 'warn' }); } });
+        }, onUnavailable: text => { window.piToast?.(text, { scene: 'image', tone: 'warn' }); } });
         const owner = await authorize(); if (epoch !== generation) return;
         if (binding && binding !== owner) { await invalidate({ remote: true }); return; }
         binding = owner; lastBinding = owner;
@@ -401,7 +401,7 @@
       await rtAddImages(key, [file], { intakeId: item.intakeId, isCurrent: () => epoch === generation, signal: controller.signal, cancel: () => controller.abort() });
     } catch (error) {
       const message = error.message || '图片导入失败，请重试';
-      window.piToast?.(message, { tone: 'warn' }); status(message);
+      window.piToast?.(message, { scene: 'image', tone: 'warn' }); status(message);
     }
     finally { sessionUploads.delete(controller); importing = false; paint(); }
   }

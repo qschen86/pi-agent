@@ -69,23 +69,56 @@ export interface Check {
   startedAt: string;
   finishedAt?: string;
   status: "running" | "ok" | "failed";
-  /** 本次检查覆盖的报错条数（上次检查至今） */
+  /** 本次检查覆盖的报错条数（上次检查至今，含已知重复） */
   scanned: number;
   /** 被屏蔽规则过滤掉的结论数 */
   ignored: number;
   summary: string;
   findingIds: string[];
   costUsd: number;
+  /** 本轮新建的结论条数 */
+  newItems?: number;
+  /** 被已有结论吸收的条数（已知同类的重复报错） */
+  absorbed?: number;
+}
+
+/** 最近一次「这轮要不要跑」的判定：没跑的时候页面要能看到原因和依据。 */
+export interface PendingSummary {
+  at: string;
+  /** 四类合计：只有它大于 0 才开跑 */
+  total: number;
+  /** 链路分诊候选（水位之后的新证据包） */
+  triage: number;
+  /** 需要（重新）评估的指纹：新指纹 / 次数翻倍 / 新 runtime / 非「值得做」满 14 天复评 */
+  assess: number;
+  cache: number;
+  flaky: number;
+  /** 上次检查之后新出现多少条报错（预演采集得到的真实条数，只用于文案） */
+  errorsSinceLastRun: number;
+}
+
+/** 一次没跑成的记录：为什么跳过。 */
+export interface SkipRecord {
+  at: string;
+  trigger: "schedule" | "catch-up" | "manual";
+  reason: "nothing-pending" | "already-running" | "not-serving" | "stalled";
+  detail: string;
 }
 
 export interface IgnoreRule { id: string; board: BoardId; match: string; reason: string; createdAt: string }
 export interface BoardSettings { model?: string; effort?: string }
 export interface Settings { boards: Partial<Record<BoardId, BoardSettings>>; ignore: IgnoreRule[] }
 
-export interface State { version: 1; settings: Settings; checks: Check[]; findings: Finding[]; lastRunAt?: string; /** 旧 debug 待办迁移完成时刻 */ migratedAt?: string }
+export interface State {
+  version: 1; settings: Settings; checks: Check[]; findings: Finding[]; lastRunAt?: string;
+  /** 旧 debug 待办迁移完成时刻 */ migratedAt?: string;
+  /** 最近几次「没跑」的原因（只留最近 20 条） */ skips?: SkipRecord[];
+  /** 最近一次待处理判定快照（页面显示「这次要不要跑」） */ lastPending?: PendingSummary;
+}
 
 const KEEP_CHECK_DAYS = 90;
 const DAY_MS = 86_400_000;
+const KEEP_SKIPS = 20;
 const empty = (): State => ({ version: 1, settings: { boards: {}, ignore: [] }, checks: [], findings: [] });
 
 export class SelfHealStore {
@@ -164,6 +197,27 @@ export class SelfHealStore {
   ignoredBy(board: BoardId, key: string, title: string): IgnoreRule | undefined {
     this.refresh();
     return this.state.settings.ignore.find((r) => r.board === board && (key.includes(r.match) || title.includes(r.match)));
+  }
+
+  /* ------------------------------ 触发与闸门 ------------------------------ */
+
+  /** 记一次「没跑」：跳过也必须留痕，页面上要能说清为什么。 */
+  recordSkip(skip: Omit<SkipRecord, "at"> & { at?: string }): SkipRecord {
+    const rec: SkipRecord = { at: skip.at ?? this.now().toISOString(), trigger: skip.trigger, reason: skip.reason, detail: skip.detail };
+    return this.mutate((s) => {
+      s.skips = [...(s.skips ?? []), rec].slice(-KEEP_SKIPS);
+      return rec;
+    });
+  }
+
+  /** 最近一次跳过（比最近一次运行还新的时候页面才提示）。 */
+  lastSkip(): SkipRecord | undefined {
+    this.refresh();
+    return this.state.skips?.at(-1);
+  }
+
+  setPending(p: PendingSummary): void {
+    this.mutate((s) => { s.lastPending = p; });
   }
 
   /* ------------------------------ 检查 / 结论 ------------------------------ */

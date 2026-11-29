@@ -137,7 +137,7 @@
     recoveryPhase = phase;
     clearTimeout(recoveryNotice?._toastTimer);
     recoveryNotice?.remove();
-    recoveryNotice = text ? window.piToast(text, { ms: phase === 'ready' ? 4000 : 2147483647, tone: phase === 'failed' || phase === 'blocked' ? 'warn' : '', attrs: { 'data-connection-recovery': phase } }) : null;
+    recoveryNotice = text ? window.piToast(text, { scene: 'connection', ms: phase === 'ready' ? 4000 : 2147483647, tone: phase === 'failed' || phase === 'blocked' ? 'warn' : '', attrs: { 'data-connection-recovery': phase } }) : null;
     if (phase === 'failed' && recoveryNotice) {
       const retry = document.createElement('button'); retry.type = 'button'; retry.className = 'btn small'; retry.textContent = '重试连接';
       retry.addEventListener('click', () => void recoverConnection());
@@ -228,7 +228,7 @@
     // 同一条提示一分钟内不重复：定期检查每次都会走到这里，别把提示刷成噪音。
     if (text === lastTip && Date.now() - lastTipAt < 60000) return;
     lastTip = text; lastTipAt = Date.now();
-    window.piToast(text, { tone });
+    window.piToast(text, { scene: 'update', tone });
   }
   // 当前页面已经在用的文件（内容地址相同）不用再下：只有真正变化的文件才需要下载并核对。
   const downloaded = m => !!m && m.assets.every(u => ownAssets.has(u) || verifiedAssets.has(u));
@@ -671,7 +671,7 @@
     try { record = JSON.parse(sessionStorage.getItem(UPDATED_KEY) || 'null'); sessionStorage.removeItem(UPDATED_KEY); } catch { return; }
     if (!record || !(Date.now() - record.at < 120000) || !valid(record.from)) return;
     const updated = current !== record.from;
-    window.piToast(updated ? '已更新到新版本' : '页面已刷新，但仍是原来的版本，稍后会再次检查', { tone: updated ? '' : 'warn' });
+    window.piToast(updated ? '已更新到新版本' : '页面已刷新，但仍是原来的版本，稍后会再次检查', { scene: 'update', tone: updated ? '' : 'warn' });
     if (!updated) lastCheck = 0;
   }
 

@@ -1,9 +1,43 @@
 /* 轻提示栈：所有「几秒后自己消失」的提示都进同一个栈，样式和位置与会话列表顶部的「已归档」条一致。
    多条同时出现时从上往下排：同文案只保留一条（刷新计时）；最多同时 3 条，再来新的就挤掉最早的；
    每条都有自己的 × 可单独关闭。「已归档」条在栈的上面，栈自动让到它下面。
-   桌面端有会话列表栏时，栈锚定在列表栏内（宽度跟随列表），不横跨详情页；其余页面和手机端居中。 */
+   桌面端有会话列表栏时，栈锚定在列表栏内（宽度跟随列表），不横跨详情页；其余页面和手机端居中。
+   每个提示带一个场景（scene）：设置 → 通知 → toast 通知里按场景单独开关，关掉的场景不再出提示。
+   场景默认全开；偏好在 localStorage 里按场景记 false，只影响轻提示，不影响系统推送与会话内容。 */
 (function () {
   const MAX = 3;
+  // 场景清单即设置页的开关行；新增场景在这里登记，调用处传同一个 id。
+  const SCENES = [
+    { id: 'connection', name: '连接中断与恢复', hint: '断线、重连与新页面版本核对、局域网直连切换' },
+    { id: 'update', name: '版本更新', hint: '新版本已就绪、页面已刷新、已是最新版本' },
+    { id: 'deploy', name: '部署与发送排队', hint: '部署期间排队发送、离开会话后的部署结果' },
+    { id: 'image', name: '上传与拍照', hint: '图片导入的进度、完成与失败' },
+    { id: 'archive', name: '归档与恢复', hint: '会话、群聊、产物分组的归档确认条' },
+    { id: 'action', name: '操作结果', hint: '保存、更新、方向锁定、产物更新与收藏等一次操作的确认' },
+  ];
+  const KEY = 'pi-agent.toast-scenes.v1';
+  const sceneIds = SCENES.map((scene) => scene.id);
+  const readPrefs = () => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(KEY) || 'null');
+      if (!saved || typeof saved !== 'object') return {};
+      return Object.fromEntries(sceneIds.filter((id) => saved[id] === false).map((id) => [id, false]));
+    } catch { return {}; }
+  };
+  let prefs = readPrefs();
+  const sceneEnabled = (id) => prefs[id] !== false;
+  const sceneList = () => SCENES.map((scene) => ({ ...scene, enabled: sceneEnabled(scene.id) }));
+  function setSceneEnabled(id, on) {
+    if (!sceneIds.includes(id)) return sceneList();
+    if (on) delete prefs[id]; else prefs[id] = false;
+    try {
+      if (Object.keys(prefs).length) localStorage.setItem(KEY, JSON.stringify(prefs)); else localStorage.removeItem(KEY);
+    } catch { /* 存储不可用：本次会话内仍然生效 */ }
+    window.dispatchEvent(new CustomEvent('pi-toast-scenes-change', { detail: { id, enabled: !!on, scenes: sceneList() } }));
+    return sceneList();
+  }
+  window.piToastSettings = { scenes: sceneList, enabled: sceneEnabled, setEnabled: setSceneEnabled };
+
   let stack = null;
   const ensure = () => {
     if (stack && stack.isConnected) return stack;
@@ -28,9 +62,11 @@
   }
   window.addEventListener('resize', layout);
   const drop = (el) => { clearTimeout(el._toastTimer); el.remove(); if (stack && !stack.children.length) stack.remove(); };
-  /** piToast(text, { tone: 'warn', ms: 4000, attrs: { 'data-x': '' } }) → 提示元素 */
+  /** piToast(text, { scene: 'connection', tone: 'warn', ms: 4000, attrs: { 'data-x': '' } }) → 提示元素（场景关掉时返回 null） */
   function piToast(text, options) {
     const opts = options || {};
+    // 场景关掉：不出提示，返回 null（调用处都用可选链，拿不到元素也不报错）。
+    if (opts.scene && !sceneEnabled(opts.scene)) return null;
     const root = ensure();
     const message = String(text);
     let el = [...root.children].find((child) => child.dataset.toastText === message);

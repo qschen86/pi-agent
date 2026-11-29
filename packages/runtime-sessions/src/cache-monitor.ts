@@ -68,7 +68,7 @@ export function computePrefixFingerprint(input: {
   runtimeKind: RuntimeKind;
   roleInstructions?: string;
   platformBrowser?: BrowserAccess;
-  capabilityGateway?: {bridgePath:string};
+  capabilityGateway?: {bridgePath:string;pointerPath?:string};
   readOnlyRoom?: boolean;
   model?: string;
   platformSha?: string;
@@ -83,7 +83,9 @@ export function computePrefixFingerprint(input: {
     const arg = input.runtimeKind === "antigravity" ? (pb.pointerPath ?? pb.socketPath) : pb.bridgePath;
     mcpSummary = `${pb.bridgePath}|${arg}`;
   }
-  if(input.capabilityGateway&&!input.readOnlyRoom)mcpSummary+=`|capability:${input.capabilityGateway.bridgePath}`;
+  if(input.capabilityGateway&&!input.readOnlyRoom){const cg=input.capabilityGateway;
+   // Antigravity 传会话固定的 pointer，socket 本身每回合变，不能进指纹。
+   mcpSummary+=`|capability:${cg.bridgePath}|${input.runtimeKind === "antigravity" ? (cg.pointerPath ?? cg.bridgePath) : cg.bridgePath}`;}
   const mcpHash = sha(mcpSummary, 12);
   const combined = sha(`${roleHash}|${mcpHash}`, 16);
   return {

@@ -235,7 +235,7 @@
   const closePanel = () => { panel.hidePopover?.(); if (!panel.showPopover) panel.hidden = true; };
 
   function toast(text) {
-    window.piToast(text);
+    window.piToast(text, { scene: "action" });
   }
 
   function syncTrigger() {
@@ -343,6 +343,124 @@
   function pinButton(pinned, name, onToggle) {
     return h("button", { class: "btn small artifact-pin" + (pinned ? " on" : ""), type: "button", "aria-pressed": String(pinned), title: pinned ? "取消置顶（从导航产物区移除）" : "置顶到导航产物区", "aria-label": (pinned ? "取消置顶 " : "置顶 ") + name, onclick: onToggle }, pinned ? "已置顶" : "置顶");
   }
+  /* ---------------------- 导航菜单：名称、顺序、隐藏 ----------------------
+   * 原来设置里有一页「位置」；现在导航入口的名字、顺序和隐藏都在产物页的这张卡片上：
+   * 长按卡片（电脑上右键）打开菜单。卡片上的「置顶」按钮读写的是同一份配置，两处不会打架。
+   * 置顶组的顺序决定手机底栏先给谁留位置（底栏最多 5 格），所以上移 / 下移只对已置顶的项有效。 */
+  const NAV_HOLD_MS = 500, NAV_HOLD_MOVE_PX = 10;
+  let navHoldAt = 0;
+  const navApps = () => { try { return window.piNav?.apps?.() || []; } catch { return []; } };
+  const navApp = (id) => navApps().find((app) => app.id === id) || null;
+  const navMenuState = (spec) => {
+    if (spec.kind === "app") {
+      const app = navApp(spec.id);
+      if (!app) return null;
+      return { name: app.name, defaultName: app.defaultName, position: app.position, order: app.order, pinned: app.pinned, hidden: app.hidden, count: navApps().filter((a) => a.position === "main").length };
+    }
+    const games = (() => { try { return window.piNav?.games?.() || []; } catch { return []; } })();
+    const at = games.findIndex((g) => g.id === spec.id);
+    return { name: spec.item.name, defaultName: spec.item.name, position: at >= 0 ? "main" : "more", order: at, pinned: at >= 0, hidden: false, count: games.length };
+  };
+  const navPlaceText = (state) => state.hidden ? "隐藏 · 不在导航里显示"
+    : state.pinned ? `置顶 · 产物区第 ${state.order + 1} 个`
+      : "不置顶 · 打开后临时出现在产物区";
+  function navRenameRow(spec, state, redraw) {
+    // 不设 maxlength：粘过来一长串要能看见「最多 12 个字符」的提示，而不是被悄悄截断。
+    const input = h("input", { type: "text", value: state.name === state.defaultName ? "" : state.name, placeholder: state.defaultName, "aria-label": "导航里的名称" });
+    const error = h("p", { class: "field-error", role: "alert" });
+    const save = () => {
+      if (!window.piNav?.setAppLabel?.(spec.id, input.value)) { error.textContent = "名称最多 12 个字符，且不能换行"; return; }
+      error.textContent = "";
+      redraw();
+    };
+    input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); save(); } });
+    return h("div", { class: "artifact-nav-menu__rename" },
+      h("label", { class: "artifact-nav-menu__label" }, "导航里的名称"),
+      h("div", { class: "artifact-nav-menu__rename-line" }, input,
+        h("button", { class: "btn primary", type: "button", onclick: save }, "保存名称"),
+        h("button", { class: "btn", type: "button", onclick: () => { input.value = ""; save(); } }, "用默认名")),
+      h("p", { class: "muted small" }, `默认名称：${state.defaultName}；最多 12 个字符，留空就是默认名。`),
+      error);
+  }
+  const moveNav = (spec, dir) => spec.kind === "app" ? window.piNav?.moveApp?.(spec.id, dir) : window.piNav?.moveGame?.(spec.id, dir);
+  function navMenuRows(spec, state, redraw, close) {
+    const rows = [h("p", { class: "artifact-nav-menu__state muted small" }, navPlaceText(state))];
+    if (spec.kind === "app") rows.push(navRenameRow(spec, state, redraw));
+    if (state.pinned) rows.push(h("div", { class: "artifact-nav-menu__order", role: "group", "aria-label": "调整顺序" },
+      h("button", { class: "btn", type: "button", disabled: state.order <= 0, onclick: () => { moveNav(spec, -1); redraw(); } }, "↑ 上移"),
+      h("button", { class: "btn", type: "button", disabled: state.order >= state.count - 1, onclick: () => { moveNav(spec, 1); redraw(); } }, "↓ 下移")));
+    rows.push(h("button", { class: "btn artifact-nav-menu__action", type: "button", onclick: () => {
+      if (spec.kind === "app") window.piNav?.setAppPinned?.(spec.id, !state.pinned);
+      else window.piNav?.setGamePinned?.(spec.item, !state.pinned);
+      redraw();
+    } }, state.pinned ? "取消置顶（从导航移除）" : "置顶到导航"));
+    if (spec.kind === "app") rows.push(h("button", { class: "btn artifact-nav-menu__action", type: "button", onclick: () => { window.piNav?.setAppHidden?.(spec.id, !state.hidden); redraw(); } }, state.hidden ? "取消隐藏（放回导航）" : "隐藏（不在导航里显示）"));
+    const reset = h("button", { class: "btn artifact-nav-menu__reset", type: "button" }, "恢复默认导航");
+    let armed = false;
+    reset.addEventListener("click", () => {
+      if (!armed) { armed = true; reset.textContent = "再点一次：恢复全部默认"; return; }
+      window.piNav?.resetNav?.();
+      close();
+    });
+    rows.push(h("footer", { class: "artifact-nav-menu__foot" }, reset, h("button", { class: "btn", type: "button", onclick: close }, "关闭")));
+    return rows;
+  }
+  /** 长按卡片弹出的导航菜单：名称、顺序、隐藏 / 置顶和恢复默认都在这一处。 */
+  function openNavMenu(spec) {
+    if (document.querySelector("dialog[open]")) return;   // 长按同时触发浏览器菜单时，只留一份
+    const body = h("div", { class: "artifact-nav-menu__body" });
+    const dialog = h("dialog", { class: "artifact-nav-menu", "aria-label": "导航设置：" + (spec.kind === "app" ? (navApp(spec.id)?.name || "应用") : spec.item.name) });
+    const close = () => dialog.close();
+    dialog.addEventListener("click", (ev) => { if (ev.target === dialog) close(); });
+    dialog.addEventListener("close", () => dialog.remove());
+    const redraw = () => {
+      const state = navMenuState(spec);
+      if (!state) { close(); return; }
+      if (!dialog.open) return;
+      body.replaceChildren(...navMenuRows(spec, state, redraw, close));
+    };
+    dialog.append(h("header", { class: "artifact-nav-menu__head" },
+      h("div", {}, h("h2", {}, spec.kind === "app" ? (navApp(spec.id)?.name || "应用") : spec.item.name), h("p", { class: "muted small" }, "导航里的名字、位置与顺序（和卡片上的置顶按钮是同一份配置）"))), body);
+    document.body.append(dialog);
+    dialog.showModal();
+    redraw();
+  }
+  function attachNavHold(card, spec) {
+    let press = null;
+    const clear = () => { if (press) { clearTimeout(press.timer); press = null; } };
+    card.addEventListener("pointerdown", (ev) => {
+      if (ev.button !== undefined && ev.button !== 0) return;
+      if (ev.target instanceof Element && ev.target.closest("button, a, input, textarea, select")) return;
+      clear();
+      const current = { x: ev.clientX, y: ev.clientY, timer: 0 };
+      current.timer = setTimeout(() => {
+        if (press !== current) return;
+        clear();
+        if (!card.isConnected) return;
+        navHoldAt = Date.now();
+        try { navigator.vibrate?.(12); } catch { /* 没有振动 API 就算了 */ }
+        openNavMenu(spec);
+      }, NAV_HOLD_MS);
+      press = current;
+    });
+    card.addEventListener("pointermove", (ev) => {
+      if (press && (Math.abs(ev.clientX - press.x) > NAV_HOLD_MOVE_PX || Math.abs(ev.clientY - press.y) > NAV_HOLD_MOVE_PX)) clear();
+    });
+    card.addEventListener("pointerup", clear);
+    card.addEventListener("pointercancel", clear);
+    card.addEventListener("pointerleave", (ev) => { if (ev.pointerType === "mouse") clear(); });
+    // 电脑上右键就是同一个菜单；长按刚弹出来的那一下浏览器菜单也挡掉，免得两层叠在一起。
+    card.addEventListener("contextmenu", (ev) => { ev.preventDefault(); openNavMenu(spec); });
+    // 键盘也能打开：菜单键或 Shift+F10 是系统里「右键」的标准按键，没有它们键盘用户就改不了导航。
+    card.addEventListener("keydown", (ev) => {
+      if (ev.key !== "ContextMenu" && !(ev.shiftKey && ev.key === "F10")) return;
+      ev.preventDefault();
+      openNavMenu(spec);
+    });
+  }
+  // 长按松手后浏览器补的那次 click 不再打开产物（和笔记卡片同一套判断）。
+  const afterNavHold = () => Date.now() - navHoldAt < 800;
+
   function renderApps() {
     const nav = window.piNav;
     const apps = orderItems((nav ? nav.apps() : []).filter((app) => matchesSearch(app.name, app.title)), "app");
@@ -350,18 +468,22 @@
      * 不单开页签、也不单开「工具」分组，直接跟待办 / 通讯录 / 股票排在同一张网格里。 */
     const tools = orderItems(items().filter((item) => item.category === "apps" && !apps.some((app) => app.id === item.id) && matchesSearch(item.name, item.summary, ...(item.tags || []))), "game");
     const empty = LIBRARY.query ? "没有找到匹配的应用，试试其他关键词。" : "暂时没有可用的应用。";
-    const appCards = apps.map((app) => h("div", { class: "card artifact-card artifact-app-card", "data-app-id": app.id },
-      h("button", { class: "artifact-card__open", type: "button", "aria-label": "打开 " + app.name, onclick: () => openApp(app) },
-        h("span", { class: "artifact-card__emoji artifact-app-icon", "aria-hidden": "true" }, app.icon || ""),
-        h("span", { class: "artifact-card__name" }, app.name),
-        h("span", { class: "artifact-card__summary muted small" }, app.title)),
-      h("span", { class: "artifact-card__foot" },
-        h("span", { class: "artifact-card__actions" },
-          h("button", { class: "btn small primary", type: "button", onclick: () => openApp(app) }, "打开"),
-          pinButton(app.pinned, app.name, () => nav.setAppPinned(app.id, !app.pinned))))));
+    const appCards = apps.map((app) => {
+      const card = h("div", { class: "card artifact-card artifact-app-card", "data-app-id": app.id },
+        h("button", { class: "artifact-card__open", type: "button", "aria-label": "打开 " + app.name, onclick: () => { if (!afterNavHold()) openApp(app); } },
+          h("span", { class: "artifact-card__emoji artifact-app-icon", "aria-hidden": "true" }, app.icon || ""),
+          h("span", { class: "artifact-card__name" }, app.name),
+          h("span", { class: "artifact-card__summary muted small" }, app.title)),
+        h("span", { class: "artifact-card__foot" },
+          h("span", { class: "artifact-card__actions" },
+            h("button", { class: "btn small primary", type: "button", onclick: () => openApp(app) }, "打开"),
+            pinButton(app.pinned, app.name, () => nav.setAppPinned(app.id, !app.pinned)))));
+      attachNavHold(card, { kind: "app", id: app.id });
+      return card;
+    });
     return h("section", { class: "artifact-section", "aria-label": "应用", role: "tabpanel", id: "artifact-panel" },
       h("div", { class: "artifact-section__head" },
-        h("span", { class: "muted small" }, "常用应用可以置顶到导航，随时打开。")),
+        h("span", { class: "muted small" }, "常用应用可以置顶到导航，随时打开；长按卡片（电脑上右键）改名字、顺序或隐藏。")),
       appCards.length || tools.length
         ? h("div", { class: "artifact-grid artifact-app-grid" }, [...appCards, ...tools.map(renderCard)])
         : h("p", { class: "card muted small", role: "status" }, empty));
@@ -374,8 +496,8 @@
     // 工具型产物（category "apps"）住在「应用」页：按钮说「打开」，不说「全屏玩」
     const tool = item.category === "apps";
     const action = tool ? "打开" : "▶ 全屏玩";
-    return h("div", { class: "card artifact-card" },
-      h("button", { class: "artifact-card__open", type: "button", "aria-label": (tool ? "打开 " : "全屏打开 ") + item.name, onclick: () => enterGame(item) },
+    const card = h("div", { class: "card artifact-card" },
+      h("button", { class: "artifact-card__open", type: "button", "aria-label": (tool ? "打开 " : "全屏打开 ") + item.name, onclick: () => { if (!afterNavHold()) enterGame(item); } },
         h("span", { class: "artifact-card__emoji", "aria-hidden": "true" }, item.emoji),
         h("span", { class: "artifact-card__name" }, item.name),
         h("span", { class: "artifact-card__summary muted small" }, item.summary),
@@ -389,6 +511,8 @@
           // 带孩子隐私数据的产物（错题本）不提供分享
           item.private ? null : h("button", { class: "btn small", type: "button", onclick: () => openShareDialog(item) }, "分享"),
           h("a", { class: "btn small", href: artifactEntry(item), target: "_blank", rel: "noopener" }, "新窗口"))));
+    attachNavHold(card, { kind: "game", id: item.id, item });
+    return card;
   }
 
   /* 应用型产物的 iframe 跟着内容长高：外层页面就是它自己的滚动条（和待办一样），

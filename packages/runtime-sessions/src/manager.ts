@@ -1,5 +1,8 @@
 import {startCapabilityAccess} from './capability-access.js';
-import type {CapabilityGateway} from '@pi-agent/capability-gateway';
+import type {CapabilityHttpAccess} from './capability-access.js';
+import {capabilityPointerPath} from './mcp-access.js';
+import {startSessionCapabilityMcp} from '@pi-agent/capability-gateway';
+import type {CapabilityGateway, SessionCapabilityMcp} from '@pi-agent/capability-gateway';
 import {startPlatformBrowser, verifyScreenshotReceipt, screenshotReportProblems} from "./platform-browser.js";
 import {SCREENSHOT_INSTRUCTIONS} from "../../pi-runtime/src/screenshot-policy.mjs";
 import {LINK_READ_INSTRUCTIONS} from "./public-link-reader.js";
@@ -434,6 +437,8 @@ export function mergeSampledRateLimit(prev: SampledRateLimit | undefined, s: Sam
 
 export class RuntimeSessionManager extends EventEmitter {
   private capabilityGateway?: ()=>CapabilityGateway;
+  /** 会话级 HTTP 端点：一个会话一个地址 + 稳定令牌，能进子进程 env；回合身份由 setTurn 切换。 */
+  private capabilityHttp = new Map<string, SessionCapabilityMcp>();
   setCapabilityGateway(gateway:CapabilityGateway|(()=>CapabilityGateway)):void {this.capabilityGateway=typeof gateway==='function'?gateway:()=>gateway;}
   private recordAccessProvider?: (binding: SessionBinding, turnId: string) => {contextFile:string;clientPath:string};
   setRecordAccessProvider(provider: (binding:SessionBinding,turnId:string)=>{contextFile:string;clientPath:string}): void {this.recordAccessProvider=provider;}
@@ -2215,10 +2220,14 @@ export class RuntimeSessionManager extends EventEmitter {
         run.closeBrowser=platformBrowser.dispose;
         roleInstructions=[roleInstructions,SCREENSHOT_INSTRUCTIONS,LINK_READ_INSTRUCTIONS,PROCESS_CLEANUP_INSTRUCTIONS].filter(Boolean).join("\n\n");
       }
-      if (b.capabilityGateway && this.capabilityGateway && !b.evaluation && !b.roomRef && b.permissionMode !== readOnlyPermissionMode(b.runtimeKind) && b.permissionMode !== 'plan' && b.runtimeKind !== 'antigravity') {
-        capabilityAccess=await startCapabilityAccess(this.capabilityGateway(),{sessionId:pid,turnId:turn.clientMessageId,approve:async (req,signal)=>{
+      if (b.capabilityGateway && this.capabilityGateway && !b.evaluation && !b.roomRef && b.permissionMode !== readOnlyPermissionMode(b.runtimeKind) && b.permissionMode !== 'plan') {
+        const approve=async (req:{id:string;title:string;action:string;scope:string;params?:unknown},signal?:AbortSignal)=>{
           const result=await sink.approval({nativeRequestId:req.id,kind:'tool',title:req.title,action:req.action,scope:req.scope,source:'外部能力网关',params:req.params,requiresExplicitApproval:true},signal);return result.approve;
-        }});
+        };
+        const capabilityHttp=await this.capabilityHttpFor(pid);
+        capabilityAccess=await startCapabilityAccess(this.capabilityGateway(),{sessionId:pid,turnId:turn.clientMessageId,approve},{http:capabilityHttp});
+        // 令牌绑会话、不绑回合；身份靠这里把「当前活动回合」换进来，模型改不了。
+        this.capabilityHttp.get(pid)?.setTurn({sessionId:pid,turnId:turn.clientMessageId,approve});
         const closeBrowser=run.closeBrowser;run.closeBrowser=async()=>{await capabilityAccess?.dispose();await closeBrowser?.();};
       }
       if (!b.evaluation) {
@@ -2241,7 +2250,7 @@ export class RuntimeSessionManager extends EventEmitter {
             runtimeKind: b.runtimeKind,
             ...(roleInstructions ? { roleInstructions } : {}),
             ...(platformBrowser ? { platformBrowser: platformBrowser.access } : {}),
-            ...(capabilityAccess ? {capabilityGateway:capabilityAccess.access}:{}),
+            ...(capabilityAccess ? {capabilityGateway:{...capabilityAccess.access,...(b.runtimeKind === 'antigravity' ? {pointerPath: capabilityPointerPath(pid)} : {})}}:{}),
             readOnlyRoom,
             ...(selectedModel ?? b.effectiveModel ?? b.requestedModel ? { model: selectedModel ?? b.effectiveModel ?? b.requestedModel } : {}),
             platformSha: this.platformSha,
@@ -2272,6 +2281,7 @@ export class RuntimeSessionManager extends EventEmitter {
         ...(priorRequestCount !== undefined ? { priorRequestCount } : {})
       }, sink);
     } catch (e) {
+      this.capabilityHttp.get(pid)?.setTurn(undefined);
       await capabilityAccess?.dispose();
       await platformBrowser?.dispose();
       this.running.delete(pid);
@@ -2322,6 +2332,7 @@ export class RuntimeSessionManager extends EventEmitter {
     if (run.stopRequested) void handle.interrupt().catch(() => {});
     const result = await handle.done;
     const closeBrowser = async () => {
+      this.capabilityHttp.get(pid)?.setTurn(undefined);
       await capabilityAccess?.dispose();
       await platformBrowser?.dispose();
       if(platformBrowser?.receipts.length){
@@ -4272,6 +4283,30 @@ export class RuntimeSessionManager extends EventEmitter {
     }, undefined, { bump: false });
   }
 
+  /**
+   * 会话级 HTTP 端点：进程内稳定（令牌不再每回合变），所以能放进子进程 env；
+   * 端口起不来只是没有 HTTP 通道，本机 stdio 主通道照常。
+   */
+  private async capabilityHttpFor(sessionId: string): Promise<CapabilityHttpAccess | undefined> {
+    const gateway = this.capabilityGateway?.();
+    if (!gateway) return undefined;
+    const existing = this.capabilityHttp.get(sessionId);
+    if (existing && Date.parse(existing.expiresAt) > Date.now() + 60_000) return {url: existing.url, token: existing.token, expiresAt: existing.expiresAt};
+    if (existing) { this.capabilityHttp.delete(sessionId); await existing.close().catch(() => undefined); }
+    const started = await startSessionCapabilityMcp({gateway, sessionId}).catch(() => undefined);
+    if (!started) return undefined;
+    this.capabilityHttp.set(sessionId, started);
+    return {url: started.url, token: started.token, expiresAt: started.expiresAt};
+  }
+
+  private async closeCapabilityHttp(sessionId: string): Promise<void> {
+    const endpoint = this.capabilityHttp.get(sessionId);
+    if (!endpoint) return;
+    this.capabilityHttp.delete(sessionId);
+    endpoint.setTurn(undefined);
+    await endpoint.close().catch(() => undefined);
+  }
+
   /** 会话页「提交并在空闲时部署」：记审计；会话 worktree 的提交与 main 的快进由 Web 服务的部署队列完成 */
   noteDeployRequest(platformSessionId: string, actor: string, r: { request: { id: string; sha: string }; committed?: string; rebased?: boolean }, auto = false): void {
     this.store.audit({ type: "deploy-request", platformSessionId, actor, requestId: r.request.id, sha: r.request.sha, ...(auto ? { auto: true } : {}), ...(r.committed ? { committed: r.committed } : {}), ...(r.rebased ? { rebased: true } : {}) });
@@ -4291,6 +4326,7 @@ export class RuntimeSessionManager extends EventEmitter {
     if (this.running.has(b.platformSessionId)) throw new RuntimeError("运行中的会话不能删除", 409, "RT_BUSY");
     this.store.deleteBinding(platformSessionId);
     this.attachments.removeSession(platformSessionId);
+    void this.closeCapabilityHttp(platformSessionId);
     // 对比组里的通道：一并删掉它的 worktree（其余通道不受影响）
     const g = b.comparisonRef ? this.store.comparison(b.comparisonRef.groupId) : undefined;
     const lane = g?.lanes.find((l) => l.laneNo === b.comparisonRef?.laneNo);
@@ -4585,6 +4621,8 @@ export class RuntimeSessionManager extends EventEmitter {
     this.emit("shutdown");
     if (this.shuttingDown) return;
     this.shuttingDown = true;
+    // 会话级 MCP 端点的令牌随进程失效：关机即关端口，不等最后一条连接超时。
+    for (const sessionId of [...this.capabilityHttp.keys()]) void this.closeCapabilityHttp(sessionId);
     for (const timer of this.reservationTimers.values()) clearTimeout(timer);
     this.reservationTimers.clear();
     this.titleWorker?.stop();

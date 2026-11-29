@@ -2,7 +2,7 @@
  * 自愈的 HTTP 接入（设置 → 自愈）：
  * - GET  /api/self-heal                         板块总览（最近一次检查、待处理数、下次夜检时间）
  * - GET  /api/self-heal/boards/:id              板块详情：策略、屏蔽规则、检查历史（含结论与结果状态）、归到这个板块的夜间任务
- * - POST /api/self-heal/run                     手动夜检（不受「20 小时内已跑过」限制）
+ * - POST /api/self-heal/run                     手动夜检（待处理为空时返回 nothing-pending，页面二次确认后带 force）
  * - PUT  /api/self-heal/boards/:id/settings     这个板块的分析模型与推理强度
  * - POST /api/self-heal/boards/:id/ignore、DELETE /api/self-heal/ignore/:id   屏蔽 / 恢复一类报错
  * - POST /api/self-heal/findings/:id/decision   待人类审核的结论：批准修复 / 不修复
@@ -31,12 +31,14 @@ export function mountSelfHealRoutes(app: Hono, diagnostics: ServerDiagnostics | 
   };
   const body = async (c: Context): Promise<Record<string, unknown>> => { const b = await c.req.json().catch(() => ({})); return b && typeof b === "object" ? b as Record<string, unknown> : {}; };
 
-  app.get("/api/self-heal", (c) => {
+  app.get("/api/self-heal", async (c) => {
     c.header("Cache-Control", "private, no-store");
     const s = service(); if (!s) return off(c);
-    const overview = s.overview() as { boards: Array<{ id: string }> };
+    const overview = s.overview() as { boards: Array<{ id: string }>; pending?: unknown };
+    // 页面入口带上「现在有没有要处理的」（只读、缓存 60 秒）；正在跑时用上次判定的快照，不增负担
+    const pending = s.isRunning() ? null : await s.pending().catch(() => null);
     const tasks = scheduledTasks();
-    return c.json({ ...overview, boards: overview.boards.map((b) => ({ ...b, taskCount: tasks.filter((t) => boardOfTask(t.id) === b.id).length })) });
+    return c.json({ ...overview, pending: pending ?? overview.pending ?? null, boards: overview.boards.map((b) => ({ ...b, taskCount: tasks.filter((t) => boardOfTask(t.id) === b.id).length })) });
   });
   app.get("/api/self-heal/boards/:id", (c) => {
     c.header("Cache-Control", "private, no-store");
@@ -45,11 +47,17 @@ export function mountSelfHealRoutes(app: Hono, diagnostics: ServerDiagnostics | 
     if (!isBoardId(id)) return c.json({ error: "没有这个板块", code: "BOARD_NOT_FOUND" }, 404);
     return c.json({ ...s.boardDetail(id), running: s.isRunning(), tasks: tasksOfBoard(id) });
   });
-  app.post("/api/self-heal/run", (c) => {
+  app.post("/api/self-heal/run", async (c) => {
     c.header("Cache-Control", "private, no-store");
     const s = service(); if (!s) return off(c);
-    const r = s.start("manual", true);
-    if ("skipped" in r) return c.json({ error: "已经有一轮夜检在跑，等它跑完再点", code: "SELF_HEAL_RUNNING" }, 409);
+    const b = await body(c);
+    // force：页面已经告知「没有新增待处理」、用户仍然要重跑
+    const r = await s.start("manual", b["force"] === true ? { force: true } : {});
+    if ("skipped" in r) {
+      return r.skipped === "nothing-pending"
+        ? c.json({ ok: false, skipped: r.skipped, detail: r.detail, pending: r.pending ?? null })
+        : c.json({ error: r.detail, code: "SELF_HEAL_RUNNING" }, 409);
+    }
     void r.done.catch((e) => diagnostics?.store.noteError(e));
     return c.json({ ok: true, started: true, runId: r.id }, 202);
   });

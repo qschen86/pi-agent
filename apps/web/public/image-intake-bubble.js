@@ -159,14 +159,14 @@
     if (dir) { menu.options[dir].classList.add('is-active'); buzz(8); }
   }
   async function run(action) {
-    try { await window.imageIntake?.act?.(action); } catch (error) { window.piToast?.(error?.message || '图片导入失败，请重试', { tone: 'warn' }); }
+    try { await window.imageIntake?.act?.(action); } catch (error) { window.piToast?.(error?.message || '图片导入失败，请重试', { scene: 'image', tone: 'warn' }); }
     schedule();
   }
   function onDown(ev) {
     if (ev.pointerType === 'mouse' && ev.button !== 0) return;
     closeMenu();
     if (window.piOtherTouchDown?.(ev)) return; // 多指（三指截图）不是长按
-    if (bubble.classList.contains('is-busy')) { buzz(8); window.piToast?.('上一张图片还在导入，请稍候', { tone: 'warn' }); return; }
+    if (bubble.classList.contains('is-busy')) { buzz(8); window.piToast?.('上一张图片还在导入，请稍候', { scene: 'image', tone: 'warn' }); return; }
     const startX = ev.clientX, startY = ev.clientY, pointerId = ev.pointerId;
     let holding = false, timer = 0;
     const finish = () => {

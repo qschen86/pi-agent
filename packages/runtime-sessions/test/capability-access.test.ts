@@ -50,3 +50,33 @@ it('host single-operation approval cannot use a session-wide grant and revocatio
  expect(()=>manager.decideApproval(id,approval.approvalId,{approve:true,paramsDigest:approval.paramsDigest,turnNo:approval.turnNo,scope:'session'},'test')).toThrow();
  manager.decideApproval(id,approval.approvalId,{approve:true,paramsDigest:approval.paramsDigest,turnNo:approval.turnNo},'test');expect(await result).toMatchObject({ok:false,code:'POLICY_DENIED'});driver.turns[0].finish({status:'completed'});
 });
+it.each(['claude-code','codex','antigravity'] as const)('%s sessions mount the same gateway access (antigravity included)',async kind=>{
+ const t=setup(),driver=new FakeDriver(kind),manager=new RuntimeSessionManager({dataDir:join(t.root,'sessions'),drivers:{[kind]:driver} as never,skipRecovery:true});cleanup.push(async()=>{manager.shutdown();await tick(30);});manager.setCapabilityGateway(t.gateway);manager.updateSettings({workspaceRoots:[t.workspace]},'test');await manager.probe(kind);
+ const created=await manager.create({runtimeKind:kind,workspace:t.workspace,prompt:'hello',idempotencyKey:'mcp-mount-'+kind,confirmedProfileVersion:manager.profile(kind)!.checkedAt,capabilityGateway:true},'test');await until(()=>driver.turns.length===1);
+ const id=created.session.platformSessionId,mounted=driver.turns[0].args.capabilityGateway;
+ expect(mounted?.bridgePath).toMatch(/capability-mcp\.mjs$/);
+ expect(mounted?.socketPath).toBeTruthy();
+ // HTTP 通道与 stdio 同一套身份：令牌可列出同样的三个工具、也能调。
+ const {token,url}=mounted!.http!;
+ const post=(body:unknown)=>fetch(url,{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${token}`},body:JSON.stringify(body)});
+ const list=await post({jsonrpc:'2.0',id:1,method:'tools/list'});
+ expect((await list.json() as any).result.tools).toHaveLength(3);
+ const call=await post({jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'capability_search',arguments:{}}});
+ expect(JSON.parse(((await call.json() as any).result.content[0].text))).toEqual({ok:true,result:[]});
+ driver.turns[0].finish({status:'completed'});await until(()=>manager.store.binding(id)?.status==='idle');
+ // 回合结束后端点还活着（令牌要能继续放在子进程 env 里），但身份没了：调用被拒，不会拿上一轮回退。
+ const idle=await post({jsonrpc:'2.0',id:3,method:'tools/call',params:{name:'capability_search',arguments:{}}});
+ expect((await idle.json() as any).error).toMatchObject({code:-32002,message:'NO_ACTIVE_TURN'});
+ // 下一回合换身份不换令牌：env 不用重发。
+ await manager.sendTurn(id,{idempotencyKey:'mcp-mount-second',prompt:'again',expectedRevision:manager.store.binding(id)!.bindingRevision},'test');await until(()=>driver.turns.length===2);
+ const second=driver.turns[1].args.capabilityGateway!;
+ expect(second.http?.token).toBe(token);
+ expect(second.http?.url).toBe(url);
+ const resumed=await post({jsonrpc:'2.0',id:4,method:'tools/call',params:{name:'capability_search',arguments:{}}});
+ expect(JSON.parse(((await resumed.json() as any).result.content[0].text))).toEqual({ok:true,result:[]});
+ driver.turns[1].finish({status:'completed'});await until(()=>manager.store.binding(id)?.status==='idle');
+ // 会话删除：端口关掉，令牌立即作废。
+ manager.deletePlatformData(id,'test');
+ await tick(120);
+ await expect(post({jsonrpc:'2.0',id:5,method:'tools/list'})).rejects.toThrow();
+});
