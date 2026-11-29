@@ -16,7 +16,6 @@ export interface ContextDeps {
   now: Date;
   sessionTitle?: ((id: string) => string | undefined) | undefined;
   ruleInfo?: ((ruleId: string) => { title: string; scope: string; criteria: string; feedback: string } | undefined) | undefined;
-  todoState?: ((noteId: string) => "open" | "done" | "deleted") | undefined;
 }
 export interface AssessmentContext { text: string; ids: Set<string> }
 
@@ -125,15 +124,10 @@ export function buildAssessmentContext(stat: FingerprintStat, deps: ContextDeps)
     }
   }
 
-  // H1 已有的待办：评估时要避免重复（同一根因 / 同一套机制改动已经有待办覆盖了就不要再建议）
-  const past = Object.entries(store.state.todos).filter(([fp]) => fp !== stat.fingerprint).slice(-14).map(([fp, t]) => {
-    const a = store.state.assessments[fp];
-    const state = t.closedAt ? "已被你关闭" : deps.todoState?.(t.noteId) === "open" ? "待办还开着" : "已处理";
-    return `- ${clip(fp, 90)}：${state}${a ? `｜AI 评估 ${a.verdict}：「${clip(a.title, 40)}」根因假设：${clip(a.rootCause, 110)}` : ""}`;
-  });
-  const own = store.state.todos[stat.fingerprint];
-  if (own?.closedAt) past.unshift(`- （同一个错误）上一条待办已被你在 ${beijingStamp(own.closedAt)}（北京时间）关闭，之后又出现了新的证据`);
-  if (past.length) add("H1", `已有的错误统计待办与处理情况：\n${past.join("\n")}`);
+  // H1 已经评估过的错误：评估时要避免重复建议（同一根因 / 同一套机制改动已经有结论覆盖了就不要再建议）
+  const past = Object.entries(store.state.assessments).filter(([fp]) => fp !== stat.fingerprint).slice(-14).map(([fp, a]) =>
+    `- ${clip(fp, 90)}：AI 评估 ${a.verdict}（把握 ${a.confidence}）：「${clip(a.title, 40)}」根因假设：${clip(a.rootCause, 110)}`);
+  if (past.length) add("H1", `已经评估过的错误（结论在自愈里，人的处理不在这里体现）：\n${past.join("\n")}`);
 
   // 总长度控制：超了从后面的块开始截
   let used = BACKGROUND.length, body = "";

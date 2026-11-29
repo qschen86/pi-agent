@@ -23,6 +23,9 @@ import { ACTIVE, STATUS_LABEL, type Finding, type FindingStore, type Triage } fr
 import { describe, parseLines, type Row } from "./query.js";
 import { eventFingerprint } from "./redact.js";
 import { jointPrompt, validateCoveredBy, type JointIssue } from "./joint-context.js";
+import { boardOfTrace } from "../self-heal/boards.js";
+import { transportClusterKey, transportLabel } from "../self-heal/cluster.js";
+import type { IntakeItem, IntakeSink } from "../self-heal/intake.js";
 import { beijingDateKey } from "../platform-time.js";
 
 export const TRIAGE_CONFIG: RoleModelConfig = {
@@ -49,15 +52,6 @@ export function triageSettings(env: NodeJS.ProcessEnv = process.env): TriageSett
   };
 }
 
-/** 待办的读写由 Web 进程里的 ConsoleService 提供（只有一个写者，见 notes-adapter.ts）。 */
-export interface DiagnosticNotes {
-  create(text: string, analysis: NoteAnalysis): string;
-  /** 崩溃恢复：since 之后建的、正文含 marker（证据包链接）的待办 */
-  find(marker: string, since: string): string | null;
-  rewrite(noteId: string, text: string, analysis: NoteAnalysis): void;
-  state(noteId: string): "open" | "done" | "deleted";
-}
-export type NoteAnalysis = { title: string; summary: string; acceptance: string[]; value?: "high" | "medium" | "low" | "unknown"; valueBasis?: string };
 
 type Bundle = Record<string, any>;
 type Candidate = { fingerprint: string; bundles: Bundle[]; reason: string; priority: number; finding?: Finding };
@@ -82,7 +76,7 @@ export class DiagnosticTriage {
   private store: DiagnosticsStore;
   private findings: FindingStore;
   private port: ModelInvocationPort | undefined;
-  private notes: DiagnosticNotes;
+  private intake: IntakeSink | undefined;
   private repoRoot: string;
   readonly settings: TriageSettings;
   private now: () => Date;
@@ -92,9 +86,9 @@ export class DiagnosticTriage {
   jointIssues: () => JointIssue[] = () => [];
   jointEvidence: () => string = () => "";
 
-  constructor(options: { store: DiagnosticsStore; findings: FindingStore; port?: ModelInvocationPort | undefined; notes: DiagnosticNotes; repoRoot: string; settings?: Partial<TriageSettings>; now?: () => Date; git?: (args: string[]) => string | null; deployLog?: string }) {
+  constructor(options: { store: DiagnosticsStore; findings: FindingStore; port?: ModelInvocationPort | undefined; /** 结论候选投给自愈（唯一入口，不再建待办） */ intake?: IntakeSink; repoRoot: string; settings?: Partial<TriageSettings>; now?: () => Date; git?: (args: string[]) => string | null; deployLog?: string }) {
     this.deployLog = options.deployLog ?? join(process.env["PI_AGENT_GUI_ROOT"] ?? join(homedir(), ".pi-agent-gui"), "deploys.log");
-    this.store = options.store; this.findings = options.findings; this.port = options.port; this.notes = options.notes; this.repoRoot = options.repoRoot;
+    this.store = options.store; this.findings = options.findings; this.port = options.port; this.intake = options.intake; this.repoRoot = options.repoRoot;
     this.settings = { ...triageSettings(), ...options.settings };
     this.now = options.now ?? (() => new Date());
     this.git = options.git ?? ((args) => { try { return execFileSync("git", ["-C", this.repoRoot, ...args], { encoding: "utf8", timeout: 5_000, maxBuffer: 4 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"] }); } catch { return null; } });
@@ -103,37 +97,36 @@ export class DiagnosticTriage {
   /* ------------------------------ 每晚 ------------------------------ */
 
   /** 每晚一次（同一天只跑一次；两个进程同时在线时靠锁里的运行记录去重）。 */
-  async runNightly(force = false): Promise<{ triaged: number; skipped?: string; created: string[] }> {
-    if (this.running) return { triaged: 0, skipped: "already-running", created: [] };
+  async runNightly(force = false): Promise<{ triaged: number; skipped?: string; submitted: number }> {
+    if (this.running) return { triaged: 0, skipped: "already-running", submitted: 0 };
     const date = day(this.now());
     const started = this.findings.withLock((f) => {
       if (!force && f.runs().some((r) => r.date === date && r.finishedAt && !r.skipped)) return false;
       f.addRun({ date, startedAt: this.now().toISOString(), triaged: 0, costUsd: 0 });
       return true;
     });
-    if (!started) return { triaged: 0, skipped: "done-today", created: [] };
+    if (!started) return { triaged: 0, skipped: "done-today", submitted: 0 };
     const work = this.nightly(date);
     this.running = work.then(() => { this.running = null; }, () => { this.running = null; });
     return work;
   }
 
-  private async nightly(date: string): Promise<{ triaged: number; skipped?: string; created: string[] }> {
-    const created: string[] = [];
+  private async nightly(date: string): Promise<{ triaged: number; skipped?: string; submitted: number }> {
+    let submitted = 0;
     let triaged = 0, cost = 0, skipped: string | undefined;
     try {
-      this.reconcileNotes();
-      if (!this.settings.enabled) { skipped = "disabled"; return { triaged, skipped, created }; }
-      if (!this.port) { skipped = "no-model"; return { triaged, skipped, created }; }
+      if (!this.settings.enabled) { skipped = "disabled"; return { triaged, skipped, submitted }; }
+      if (!this.port) { skipped = "no-model"; return { triaged, skipped, submitted }; }
       const { candidates, through } = await this.candidates();
       for (const c of candidates.slice(0, this.settings.maxPerNight)) {
         if (this.findings.spentToday(date) + cost >= this.settings.nightlyBudgetUsd) { skipped = "budget"; break; }
         const r = await this.triageCandidate(c);
         cost += r.costUsd; triaged++;
-        if (r.noteId) created.push(r.noteId);
+        if (r.submitted) submitted++;
       }
       // 水位只在本轮候选都处理完（没因预算提前停）后推进；没处理完的明晚再看
       if (!skipped && through) this.findings.withLock((f) => f.setWatermark(through));
-      return { triaged, created, ...(skipped ? { skipped } : {}) };
+      return { triaged, submitted, ...(skipped ? { skipped } : {}) };
     } finally {
       this.findings.withLock((f) => {
         const run = [...f.runs()].reverse().find((r) => r.date === date && !r.finishedAt);
@@ -153,7 +146,8 @@ export class DiagnosticTriage {
       const at = Date.parse(String(b["created_at"]));
       if (!(at > since)) continue;
       if (!through || b["created_at"] > through) through = b["created_at"];
-      if (b["trigger"]?.kind === "manual") continue; // 用户上报走即时分诊（或它自己的 finding 补跑）
+      // 兼容旧页面留在本机的手动包：尚未即时处理的也交给夜检，已处理的不重复分析。
+      if (b["trigger"]?.kind === "manual" && this.findings.all().some(f => f.bundleIds.includes(String(b["bundle_id"])))) continue;
       if (this.isNoise(b)) continue;
       fresh.push(b);
     }
@@ -231,21 +225,9 @@ export class DiagnosticTriage {
     });
   }
 
-  /** 待办被完成 / 删除：只记录，不改结论、不抑制（V1.4 §7.3）。删除的标成 note_deleted，之后有新发生会另起 episode。 */
-  reconcileNotes(): void {
-    this.findings.withLock((store) => {
-      for (const f of store.all()) {
-        if (!f.noteId) continue;
-        const st = this.notes.state(f.noteId);
-        if (st === "deleted" && f.status !== "note_deleted" && f.status !== "verified") store.setStatus(f, "note_deleted", "待办已删除（不抑制）");
-        if (st === "done" && !f.noteDone) f.noteDone = { at: this.now().toISOString(), by: "unknown" };
-      }
-    });
-  }
-
   /* ------------------------------ 单个候选 ------------------------------ */
 
-  private async triageCandidate(c: Candidate): Promise<{ costUsd: number; noteId?: string }> {
+  private async triageCandidate(c: Candidate): Promise<{ costUsd: number; submitted?: boolean }> {
     const stats = (await this.weekStats()).get(c.fingerprint);
     const first = c.bundles[0]!;
     const manual = first["trigger"]?.kind === "manual";
@@ -260,7 +242,7 @@ export class DiagnosticTriage {
       return store.create({
         key: manual ? `report:${first["bundle_id"]}` : `scan:v1:${c.fingerprint}:${episode}`, source: manual ? "report" : "scan",
         fingerprint: c.fingerprint, episode, bundleIds: c.bundles.map((b) => String(b["bundle_id"])).slice(0, 20),
-        component: first["trigger"]?.component_id ?? (first["source"] === "server" ? "server" : undefined), errorType: first["trigger"]?.error_type ?? undefined,
+        component: first["trigger"]?.component_id ?? (first["source"] === "server" ? "server" : "frontend"), errorType: first["trigger"]?.error_type ?? undefined,
         occurrences: stats?.occurrences ?? c.bundles.length, sessions: stats?.sessions ?? 1, releases: stats?.releases ?? [],
         firstSeen: stats?.firstSeen ?? at, lastSeen: stats?.lastSeen ?? at, reason: c.reason
       });
@@ -272,8 +254,8 @@ export class DiagnosticTriage {
     return this.apply(finding, result, input, inputHash, manual);
   }
 
-  /** 用户「刚才卡住了」：立即分诊这个包；不论结论都建待办（分诊关闭或失败时写「待分析」）。 */
-  async triageReport(bundleId: string): Promise<{ noteId: string | null; findingId: string }> {
+  /** 用户「刚才卡住了」：立即分诊这个包；不论结论都投给自愈（分诊关闭或失败时按「待分析」投）。 */
+  async triageReport(bundleId: string): Promise<{ submitted: boolean; findingId: string }> {
     const b = this.store.readBundle(bundleId) as Bundle | null;
     if (!b) throw new Error("证据包不存在");
     const key = `report:${bundleId}`;
@@ -282,20 +264,33 @@ export class DiagnosticTriage {
       occurrences: 1, sessions: 1, releases: b["client"]?.page_release ? [String(b["client"].page_release).slice(0, 12)] : [], firstSeen: String(b["created_at"]), lastSeen: String(b["created_at"]), reason: "用户上报"
     }));
     if (!this.settings.enabled || !this.settings.instant || !this.port) {
-      const noteId = this.ensureNote(finding, this.placeholderText(b), { title: "用户上报：页面卡住（待分析）", summary: this.placeholderText(b), acceptance: ["查明上报时页面卡住的原因并修复，或说明不需要修复的理由"] });
-      return { noteId, findingId: finding.id };
+      this.intake?.submit(this.placeholderItem(finding, b));
+      return { submitted: !!this.intake, findingId: finding.id };
     }
     const input = this.buildInput(finding, [b], undefined, "用户上报");
     const inputHash = createHash("sha256").update(input.text).digest("hex").slice(0, 16);
     const result = await this.callModel(input);
     const r = await this.apply(finding, result, input, inputHash, true);
     finding = this.findings.byId(finding.id) ?? finding;
-    if (!r.noteId) {
-      // 分诊失败：仍然建待办（用户明确上报的），之后每晚补分析
-      const noteId = this.ensureNote(finding, this.placeholderText(b), { title: "用户上报：页面卡住（待分析）", summary: this.placeholderText(b), acceptance: ["查明上报时页面卡住的原因并修复，或说明不需要修复的理由"] });
-      return { noteId, findingId: finding.id };
+    if (!r.submitted) {
+      // 分诊失败：仍然投给自愈（用户明确上报的），之后每晚补分析
+      this.intake?.submit(this.placeholderItem(finding, b));
+      return { submitted: !!this.intake, findingId: finding.id };
     }
-    return { noteId: r.noteId, findingId: finding.id };
+    return { submitted: true, findingId: finding.id };
+  }
+
+  /** 用户上报但还没分析的包：按「拿不准」投给自愈，正文说明可以直接发起修复会话排查。 */
+  private placeholderItem(f: Finding, b: Bundle): IntakeItem {
+    const route = b["client"]?.route_template ?? "未知页面";
+    const text = this.placeholderText(b);
+    return {
+      board: boardOfTrace(f.component, f.errorType, undefined), source: "report", key: f.fingerprint || f.key,
+      title: `用户上报：页面卡住（${route}）`.slice(0, 60), verdict: "unsure", confidence: "low", reason: "用户明确上报，但 AI 分析还没完成（分诊关闭、模型暂时不可用，或今晚补做）",
+      plan: { title: `用户上报：页面卡住（${route}）`.slice(0, 40), rootCause: "待排查（AI 分析还没完成）", impact: "用户当场卡住，需要用证据包排查", proposal: ["读证据包，按现象定位并修复；确认不需要修复就说明理由"], benefit: "同类卡住不再发生", cost: "未评估", risk: "", acceptance: ["查明上报时页面卡住的原因并修复，或说明不需要修复的理由"] },
+      analysis: text.split("\n"),
+      refs: [{ type: "notice", label: `证据包 ${b["bundle_id"]}`, href: `/api/diagnostics/bundles/${b["bundle_id"]}` }]
+    };
   }
 
   private placeholderText(b: Bundle): string {
@@ -414,7 +409,7 @@ export class DiagnosticTriage {
     return { ok: true, value: result.value!, costUsd, ...(model ? { model } : {}), usage: { input: u.input, output: u.output, cacheRead: u.cacheRead ?? 0, costUsd } };
   }
 
-  private async apply(finding: Finding, result: Awaited<ReturnType<DiagnosticTriage["callModel"]>>, input: { bundleIds: string[] }, inputHash: string, manual: boolean): Promise<{ costUsd: number; noteId?: string }> {
+  private async apply(finding: Finding, result: Awaited<ReturnType<DiagnosticTriage["callModel"]>>, input: { bundleIds: string[] }, inputHash: string, manual: boolean): Promise<{ costUsd: number; submitted?: boolean }> {
     if (!result.ok) {
       this.findings.withLock((store) => { const f = store.byId(finding.id); if (!f) return; f.triageAttempts = (f.triageAttempts ?? 0) + 1; store.setStatus(f, "triage_failed", result.error); });
       return { costUsd: result.costUsd };
@@ -431,61 +426,42 @@ export class DiagnosticTriage {
     });
     if (!fresh) return { costUsd: result.costUsd };
     if (verdict !== "fix" && !manual) return { costUsd: result.costUsd };
-    if (t.coveredBy && this.jointIssues().some(i => i.noteId === t.coveredBy)) {
-      this.findings.withLock(store => { const f = store.byId(fresh.id); if (f) { f.noteId = t.coveredBy; store.touch(f); } });
-      return { costUsd: result.costUsd };
-    }
-    const text = noteText(fresh, t, verdict, input.bundleIds);
-    const analysis: NoteAnalysis = { title: t.title.slice(0, 40), summary: [t.symptom, `可能原因（假设）：${t.likelyCause}`, `建议方案：${t.solution.join("；")}`].join("\n"), acceptance: t.acceptance.slice(0, 5),
-      value: verdict === "fix" ? (t.confidence === "high" ? "high" : "medium") : "low", valueBasis: t.benefit };
-    const noteId = this.ensureNote(fresh, text, analysis, true);
-    return { costUsd: result.costUsd, ...(noteId ? { noteId } : {}) };
-  }
-
-  /**
-   * createDiagnosticNote（V1.4 §7.1）：锁内「查映射 → 建待办 → 写人工开发判定 → 归到 debug → 写映射」。
-   * 回执丢失、重启、并发都只会有一条待办。rewrite=true 时，已有的「待分析」待办换成分析结果。
-   */
-  ensureNote(finding: Finding, text: string, analysis: NoteAnalysis, rewrite = false): string | null {
-    return this.findings.withLock((store) => {
-      const f = store.byId(finding.id) ?? store.byKey(finding.key);
-      if (!f) return null;
-      if (f.noteId && this.notes.state(f.noteId) !== "deleted") {
-        if (rewrite && f.noteRewritable) { this.notes.rewrite(f.noteId, text, analysis); delete f.noteRewritable; }
-        return f.noteId;
-      }
-      // 上次建到一半（待办已建、映射没写上）：按这个 finding 的证据包链接认领
-      const marker = `/api/diagnostics/bundles/${f.bundleIds[0] ?? ""}`;
-      const adopted = f.notePending && f.bundleIds.length ? this.notes.find(marker, f.notePending) : null;
-      if (adopted) { f.noteId = adopted; delete f.notePending; return adopted; }
-      f.notePending = this.now().toISOString(); store.persist();
-      f.noteId = this.notes.create(text.includes(marker) ? text : `${text}\n证据包：${marker}`, analysis);
-      delete f.notePending;
-      // 只有「待分析」占位待办允许之后被分析结果替换一次
-      if (!rewrite) f.noteRewritable = true;
-      store.touch(f);
-      return f.noteId;
-    });
+    // 另一路来源已经覆盖这个根因：投递时带上去重键，自愈会挂到那条结论下面
+    const covered = t.coveredBy && this.jointIssues().some((i) => i.noteId === t.coveredBy);
+    this.intake?.submit(traceItemOf(fresh, t, verdict, input.bundleIds, covered ? t.coveredBy : undefined));
+    return { costUsd: result.costUsd, submitted: true };
   }
 }
 
-function noteText(f: Finding, t: Triage, verdict: string, bundleIds: string[]): string {
-  const conf = { high: "高", medium: "中", low: "低" }[t.confidence];
-  const head = f.source === "report" ? `[故障诊断 · 用户上报 · DeepSeek 分诊 · 把握：${conf}${verdict === "fix" ? "" : ` · ${verdict === "no_fix" ? "AI 认为不需要修复" : "AI 不确定"}`}] ${t.title}` : `[故障诊断 · DeepSeek 分诊 · 把握：${conf}] ${t.title}`;
-  return [
-    head,
-    `现象：${t.symptom}`,
-    `影响：${t.impact}（最近 7 天 ${f.occurrences} 次 / ${f.sessions} 个浏览会话；页面版本 ${f.releases.slice(-3).join(", ") || "-"}；${f.firstSeen.slice(0, 16).replace("T", " ")}–${f.lastSeen.slice(0, 16).replace("T", " ")} UTC）`,
-    `可能原因（假设，待修复会话核实）：${t.likelyCause}`,
-    `建议方案：\n${t.solution.map((x, i) => `${i + 1}. ${x}`).join("\n")}`,
-    `收益：${t.benefit}`,
-    `风险：${t.risk}`,
-    `验收：\n${t.acceptance.map((x) => `- ${x}`).join("\n")}`,
-    t.noiseReason ? `说明：${t.noiseReason}` : null,
-    `证据包：${bundleIds.map((id) => `/api/diagnostics/bundles/${id}`).join("  ")}`,
-    `修复：从这条待办发起会话，证据包会复制到工作目录 .diagnostics/${f.id}/；消息里写 /故障诊断修复 可载入修复流程。`,
-    `（自动生成：AI 只看了截取的代码片段，结论是建议。发起会话后请先核实再修改。）`
-  ].filter(Boolean).join("\n");
+/** 链路分诊的一条 finding → 自愈的结论候选（人的决策只在自愈里做）。
+ * 传输层报错（读取超时 / 网络断开 / 接口 5xx）用固定簇键投递：一次部署切换会打在很多路由和页面上，
+ * 按指纹投就是几十条同根因结论（见 self-heal/cluster.ts）。原始指纹放进 members，定位信息写在分析过程里。
+ */
+export function traceItemOf(f: Finding, t: Triage, verdict: string, bundleIds: string[], coveredBy?: string): IntakeItem {
+  const bundles = bundleIds.map((id) => `/api/diagnostics/bundles/${id}`);
+  const cluster = transportClusterKey(f.errorType);
+  return {
+    board: boardOfTrace(f.component, f.errorType, t.title), source: f.source === "report" ? "report" : "trace", key: cluster ?? f.fingerprint,
+    title: cluster ? `${transportLabel(f.errorType)}集中出现（含 ${f.occurrences} 次）` : t.title.slice(0, 60),
+    verdict: verdict === "fix" ? "do" : verdict === "no_fix" ? "skip" : "unsure", confidence: t.confidence, reason: t.likelyCause,
+    plan: { title: t.title, rootCause: t.likelyCause, impact: t.impact, proposal: t.solution, benefit: t.benefit, cost: "未评估", risk: t.risk, acceptance: t.acceptance },
+    analysis: [
+      ...(f.source === "report" ? ["来源：用户上报（在页面上点「刚才卡住了」提交的现场）"] : []),
+      `链路指纹：${f.fingerprint}${cluster ? `（按簇键 ${cluster} 归并，不再按路由 / 页面拆开）` : ""}`,
+      ...(f.component || f.errorType ? [`组件 / 错误类型：${f.component ?? "-"} / ${f.errorType ?? "-"}`] : []),
+      `现象：${t.symptom}`, `影响：${t.impact}`,
+      `规模：最近 7 天 ${f.occurrences} 次 / ${f.sessions} 个浏览会话；页面版本 ${f.releases.slice(-3).join(", ") || "-"}；${f.firstSeen.slice(0, 16).replace("T", " ")}–${f.lastSeen.slice(0, 16).replace("T", " ")} UTC`,
+      `可能原因（假设，待修复会话核实）：${t.likelyCause}`,
+      ...(t.solution.length ? [`建议方案：${t.solution.map((x, i) => `${i + 1}. ${x}`).join("；")}`] : []),
+      `收益：${t.benefit}`, `风险：${t.risk}`,
+      ...(t.acceptance.length ? [`验收：${t.acceptance.join("；")}`] : []),
+      ...(t.noiseReason ? [`说明：${t.noiseReason}`] : []),
+      ...(coveredBy ? [`另一路来源已经覆盖同一根因：${coveredBy}`] : [])
+    ],
+    ...(bundles.length ? { refs: [{ type: "notice" as const, label: `证据包 ${bundleIds.join("、")}`, href: bundles[0]! }] } : {}),
+    ...(cluster ? { members: [f.fingerprint] } : {}),
+    ...(coveredBy ? { coveredBy } : {})
+  };
 }
 
 const TRIAGE_SYSTEM = [

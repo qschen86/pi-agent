@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { validatePayload } from '../apps/homebrew/src/payload.mjs';
+import { verifyLocalFlows } from '../apps/homebrew/src/acceptance.mjs';
 
 // Offline package smoke: synthetic credential, no model completion and no production directories.
 const source = resolve(process.argv[2]);
@@ -42,6 +43,9 @@ try {
   assert.equal(process.env.CODEX_HOME, join(root, 'credentials/codex'));
   assert.equal(process.env.CLAUDE_CONFIG_DIR, join(root, 'credentials/claude'));
   assert.equal((await core.fetch(new Request('http://127.0.0.1:45124/api/ledger'))).status, 404);
+  await verifyLocalFlows((path, method = 'GET', body) => core.fetch(new Request('http://127.0.0.1:45124' + path, {
+    method, headers: { 'content-type': 'application/json' }, ...(body === undefined ? {} : { body: JSON.stringify(body) })
+  })));
   // 数据目录只有公开版发布的应用的条目，没有私有应用或未发布应用的数据。
   assert.deepEqual(core.strayData(), [], '数据目录出现了不属于公开版的条目');
   const invalidRecord = await core.fetch(new Request('http://127.0.0.1:45124/api/runtime-sessions/rt-synthetic/records', { method: 'POST', headers: { 'content-type': 'application/json', 'x-pi-record-capability': 'invalid' }, body: '{}' }));
