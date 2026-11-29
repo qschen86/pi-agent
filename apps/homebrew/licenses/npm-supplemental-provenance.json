@@ -26,5 +26,13 @@
     "url": "https://raw.githubusercontent.com/sigstore/sigstore-js/main/LICENSE",
     "file": "sigstore-verify-LICENSE",
     "sha256": "16363085adac3ff7b915886d95009f52bb5ee4d31f058de62763fc6babc8de60"
+  },
+  {
+    "name": "@node-datachannel/darwin-arm64",
+    "version": "0.33.6",
+    "url": "https://registry.npmjs.org/node-datachannel/-/node-datachannel-0.33.6.tgz",
+    "upstreamFile": "package/LICENSE",
+    "file": "node-datachannel-0.33.6-LICENSE",
+    "sha256": "1f256ecad192880510e84ad60474eab7589218784b9a50bc7ceee34c2b91f1d5"
   }
 ]

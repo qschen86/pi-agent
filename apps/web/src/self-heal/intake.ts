@@ -1,0 +1,91 @@
+/**
+ * 自愈的统一入口（docs/requirements/self-heal）：
+ * 报错来源不再各自建「平台 / debug」待办，而是把一条「结论候选」投给自愈，由自愈按板块归类、按策略处置，
+ * 人的决策（批准修复 / 不修复 / 以后忽略这类）也只在自愈里做。
+ *
+ * 投递是内存队列：生产方（错误统计、链路分诊）在自愈夜检里同步投递，缓存监控 / 门禁 flaky 由自愈发问时生成。
+ * 去重键沿用各来源自己的指纹，保证同一根因不会因为来源不同而开两条结论。
+ */
+import type { Assessment } from "../error-stats/store.js";
+import { boardOfFingerprint, type BoardId } from "./boards.js";
+import type { Plan } from "./policy.js";
+import type { TaskRef } from "./store.js";
+
+export type IntakeSource = "stats" | "trace" | "report" | "cache" | "flaky";
+
+/** 一条结论候选：谁发现的、属于哪个板块、去重键、方案与证据。 */
+export interface IntakeItem {
+  board: BoardId;
+  source: IntakeSource;
+  /** 去重键：错误统计指纹 / 链路 finding 指纹（传输层报错用固定簇键，见 cluster.ts）/ 缓存告警 dedupKey / 测试文件 */
+  key: string;
+  /** 用簇键合并时，这条候选背后的原始指纹（传输层报错按路由拆开的那些），用来保留定位信息 */
+  members?: string[];
+  title: string;
+  verdict: "do" | "skip" | "unsure";
+  confidence: "high" | "medium" | "low";
+  reason: string;
+  plan: Plan;
+  /** 分析过程：默认折叠，点开才看 */
+  analysis: string[];
+  /** 只读引用（证据包、测试文件、会话），不再指向待办 */
+  refs?: Array<Omit<TaskRef, "id" | "at">>;
+  /** 另一路来源已经覆盖这个根因时，填那条结论的去重键，不再另起一条 */
+  coveredBy?: string;
+}
+
+export interface IntakeSink {
+  submit(items: IntakeItem | IntakeItem[]): void;
+}
+
+export interface IntakeQueue extends IntakeSink {
+  /** 取走并清空这一轮投递的条目（同一来源 + 去重键只留最后一条）。 */
+  drain(): IntakeItem[];
+  size(): number;
+}
+
+/** 内存队列：只在一轮夜检内有效，夜检结束后清空。 */
+export function createIntakeQueue(): IntakeQueue {
+  const buffer = new Map<string, IntakeItem>();
+  const id = (i: IntakeItem) => `${i.source}\u0001${i.key}`;
+  return {
+    submit(items) {
+      for (const item of Array.isArray(items) ? items : [items]) {
+        const key = id(item);
+        const prev = buffer.get(key);
+        if (!prev) { buffer.set(key, item); continue; }
+        // 簇键候选：同一个键只留一条，但成员（原始指纹）要并起来，否则成员会丢；
+        // 其他来源沿用原语义（同一个键后到覆盖）。
+        const members = [...new Set([...(prev.members ?? []), ...(item.members ?? [])])];
+        buffer.set(key, members.length ? { ...item, members } : item);
+      }
+    },
+    drain() {
+      const out = [...buffer.values()];
+      buffer.clear();
+      return out;
+    },
+    size: () => buffer.size
+  };
+}
+
+/** 掉一条投递（生产方用不到模型 / 被屏蔽时），只是语义更清楚的别名。 */
+export const toItems = (item: IntakeItem | undefined): IntakeItem[] => (item ? [item] : []);
+
+/** 错误统计的评估 → 自愈候选（夜检投递和旧待办迁移共用）。 */
+export function statsItem(fingerprint: string, a: Assessment, rule?: string): IntakeItem {
+  return {
+    board: boardOfFingerprint(fingerprint), source: "stats", key: fingerprint,
+    title: a.title.slice(0, 60), verdict: a.verdict, confidence: a.confidence, reason: a.reason,
+    plan: { title: a.title, rootCause: a.rootCause, impact: a.impact, proposal: a.proposal, benefit: a.benefit, cost: a.cost, risk: a.risk, acceptance: a.acceptance },
+    analysis: [
+      `指纹：${fingerprint}${rule ? `（${rule}）` : ""}`,
+      `AI 评估：${a.verdict === "do" ? "值得修" : a.verdict === "skip" ? "不需要修" : "拿不准"}（把握 ${a.confidence}）— ${a.reason}`,
+      `根因（假设）：${a.rootCause}`, `影响：${a.impact}`,
+      ...(a.proposal.length ? [`方案：${a.proposal.join("；")}`] : []),
+      ...(a.benefit ? [`收益：${a.benefit}`] : []), `成本：${a.cost}`, ...(a.risk ? [`风险：${a.risk}`] : []),
+      `评估模型：${a.model ?? "deepseek-flash"}，当时 ${a.total} 次 / ${a.runtimes} 个 runtime`
+    ],
+    ...(a.coveredBy ? { coveredBy: a.coveredBy } : {})
+  };
+}

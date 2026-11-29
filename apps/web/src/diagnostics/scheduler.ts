@@ -49,7 +49,7 @@ export function startTriageScheduler(options: {
       // D 期：先核对修复上线与验证，复发的问题本轮分诊就能另起 episode
       try { await options.before?.(); } catch (e) { options.log?.(`修复验证失败：${(e as Error).message}`); }
       const r = await options.triage.runNightly();
-      if (r.triaged || r.created.length) options.log?.(`分诊：处理 ${r.triaged} 个问题，新建待办 ${r.created.length} 条${r.skipped ? `（${r.skipped}）` : ""}`);
+      if (r.triaged || r.submitted) options.log?.(`分诊：处理 ${r.triaged} 个问题，投给自愈 ${r.submitted} 条${r.skipped ? `（${r.skipped}）` : ""}`);
     } catch (e) { options.log?.(`分诊失败：${(e as Error).message}`); }
   };
   const schedule = () => {

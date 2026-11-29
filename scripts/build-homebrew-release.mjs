@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { assertSafeTree } from '../apps/homebrew/src/release-safety.mjs';
 import { validatePayload } from '../apps/homebrew/src/payload.mjs';
 import { renderFormula } from '../apps/homebrew/src/formula.mjs';
 
@@ -19,7 +20,7 @@ function copySourcesFromManifest(destination) {
   const listing = exporter.publicSourceFiles(repo);
   const { findings } = exporter.scanPublicSource(repo);
   if (findings.length) {
-    const lines = findings.slice(0, 20).map(f => `  ${f.file}:${f.line} [${f.label}] ${f.text}`);
+    const lines = findings.slice(0, 20).map(f => `  ${f.file}:${f.line} [${f.label}] [REDACTED]`);
     throw Error(`公开前扫描发现 ${findings.length} 处个人信息，已中止发行：\n${lines.join('\n')}`);
   }
   for (const [kind, files] of [['copy', listing.copy], ['stub', listing.stub], ['html', listing.html]]) {
@@ -36,7 +37,8 @@ function copySourcesFromManifest(destination) {
 export function copySources(destination) {
   if (exporter) {
     copySourcesFromManifest(destination);
-    cpSync(join(repo, 'apps/homebrew/README.md'), join(destination, 'README.md'));
+    writeFileSync(join(destination, 'README.md'), exporter.anonymize(readFileSync(join(repo, 'apps/homebrew/README.md'), 'utf8')));
+    assertSafeTree(destination);
     return;
   }
   const copy = path => cpSync(join(repo, path), join(destination, path), { recursive: true, dereference: false, filter: file => {
@@ -50,17 +52,20 @@ export function copySources(destination) {
   // Keep workspace manifests so npm ci can reproduce the root lockfile.
   for (const name of readdirSync(join(repo, 'apps'))) if (existsSync(join(repo, 'apps', name, 'package.json'))) copy(`apps/${name}/package.json`);
   for (const path of ['scripts/build-homebrew-release.mjs', 'scripts/build-homebrew-payload.mjs', 'scripts/check-homebrew-payload.mjs', 'scripts/prepare-homebrew-image-sources.py', 'scripts/runtime-record.mjs', 'scripts/prepare-dependencies.mjs']) copy(path);
-  for (const path of ['scripts/deploy-when-idle.mjs', 'scripts/deploy-when-idle.d.mts', 'scripts/deployment-actions.mjs', 'scripts/deployment-actions.d.mts', 'scripts/lib/public-transform.mjs']) {
+  for (const path of ['scripts/deploy-failure-policy.mjs', 'scripts/deploy-failure-policy.d.mts', 'scripts/deploy-when-idle.mjs', 'scripts/deploy-when-idle.d.mts', 'scripts/deployment-actions.mjs', 'scripts/deployment-actions.d.mts', 'scripts/lib/public-transform.mjs']) {
     if (existsSync(join(repo, path))) copy(path);
   }
   cpSync(join(repo, 'apps/homebrew/README.md'), join(destination, 'README.md'));
+  assertSafeTree(destination);
 }
 export function buildRelease({ payload, imageSources, output, repository }) {
   const manifest = validatePayload(payload);
+  assertSafeTree(payload);
   renderFormula({ repository, version: manifest.version, sha256: '0'.repeat(64) });
   output = resolve(output);
   if (existsSync(output)) throw Error('发行输出目录已存在，拒绝覆盖');
   if (!imageSources) throw Error('需要图像库对应源码 --image-sources');
+  assertSafeTree(imageSources);
   for (const directory of [payload, imageSources, join(repo, 'apps'), join(repo, 'packages')]) {
     const rel = relative(resolve(directory), output);
     if (!rel || (!rel.startsWith(`..${sep}`) && rel !== '..')) throw Error('发行输出目录必须与载荷、源码及对应源码分离');

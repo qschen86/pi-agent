@@ -6,6 +6,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { CORE_COMPONENTS } from '../apps/homebrew/src/initialization.mjs';
+import { assertSafeTree } from '../apps/homebrew/src/release-safety.mjs';
 import { validatePayload } from '../apps/homebrew/src/payload.mjs';
 import { omittedAssetPattern, omittedSourcePattern } from '../apps/web/src/app-manifest.mjs';
 import { ARTIFACTS_STUB as artifactsStub, stubExports as stubSource, transformIndexHtml } from './lib/public-transform.mjs';
@@ -79,6 +80,7 @@ try {
     // Workspace packages must be compiled; external npm dependencies are copied below.
     alias: Object.fromEntries(readdirSync(join(repo, 'packages')).filter(name => existsSync(join(repo, 'packages', name, 'package.json'))).map(name => [JSON.parse(readFileSync(join(repo, 'packages', name, 'package.json'), 'utf8')).name, join(repo, 'packages', name, 'src/index.ts')]))
   });
+  writeFileSync(join(output, 'bundle/core.mjs'), anonymize(readFileSync(join(output, 'bundle/core.mjs'), 'utf8')));
   const external = new Set(Object.values(result.metafile.outputs).flatMap(o => o.imports.filter(i => i.external && !isBuiltin(i.path) && !i.path.startsWith('.')).map(i => i.path.startsWith('@') ? i.path.split('/').slice(0, 2).join('/') : i.path.split('/')[0])));
   external.add('tsx');
   for (const name of external) copyDependency(packageRoot(name, repo));
@@ -103,12 +105,12 @@ try {
     }
   }
   recordNpmTree(npmDestination);
-  for (const name of ['pi-runtime', 'adapter-pi', 'domain', 'runtime-contracts', 'runtime-memory', 'runtime-sessions', 'web-research', 'schemas']) {
+  for (const name of readdirSync(join(repo, 'packages')).filter(name => existsSync(join(repo, 'packages', name, 'package.json')))) {
     const source = join(repo, 'packages', name); const destination = join(output, 'layout/packages', name);
     for (const dir of ['src', 'schemas', 'config']) if (existsSync(join(source, dir))) cpSync(join(source, dir), join(destination, dir), { recursive: true, filter: path => !/\.(?:map|md)$/.test(path) });
   }
   // Runtime resource sources use direct relative workspace imports, never global workspace links.
-  const rewrite = dir => { for (const entry of readdirSync(dir, { withFileTypes: true })) { const path = join(dir, entry.name); if (entry.isDirectory()) rewrite(path); else if (/\.[cm]?[jt]s$/.test(entry.name)) { let source = readFileSync(path, 'utf8'); source = source.replace(/(["'])@pi-agent\/([a-z-]+)\1/g, (_all, quote, name) => { let rel = relative(dirname(path), join(output, 'layout/packages', name, 'src/index.js')).split(sep).join('/'); if (!rel.startsWith('.')) rel = './' + rel; return quote + rel + quote; }); writeFileSync(path, source); } } };
+  const rewrite = dir => { for (const entry of readdirSync(dir, { withFileTypes: true })) { const path = join(dir, entry.name); if (entry.isDirectory()) rewrite(path); else if (/\.[cm]?[jt]s$/.test(entry.name)) { let source = readFileSync(path, 'utf8'); source = source.replace(/(["'])@pi-agent\/([a-z-]+)\1/g, (_all, quote, name) => { let rel = relative(dirname(path), join(output, 'layout/packages', name, 'src/index.js')).split(sep).join('/'); if (!rel.startsWith('.')) rel = './' + rel; return quote + rel + quote; }); writeFileSync(path, anonymize(source)); } } };
   rewrite(join(output, 'layout/packages'));
   // The installed runtime lives inside the user's Applications folder, which Seatbelt otherwise
   // treats as private HOME content. Grant the shipped code and Node executable read access only.
@@ -185,6 +187,14 @@ try {
       cpSync(join(packageRoot('esbuild', repo), 'LICENSE.md'), join(destination, 'LICENSE.md'));
       licenses.push(relative(output, join(destination, 'LICENSE.md')));
     }
+    // The platform tarball ships only its native binary. Use the license from the
+    // matching upstream npm release; a version/license change requires fresh review.
+    if (!licenses.length && pkg.name === '@node-datachannel/darwin-arm64' && pkg.version === '0.33.6' && pkg.license === 'MPL 2.0') {
+      const receipt = JSON.parse(readFileSync(join(output, 'licenses/npm-supplemental-provenance.json'), 'utf8'))
+        .find(item => item.name === pkg.name && item.version === pkg.version);
+      if (!receipt || createHash('sha256').update(readFileSync(join(output, 'licenses', receipt.file))).digest('hex') !== receipt.sha256) throw Error(`依赖补充许可校验失败：${pkg.name}@${pkg.version}`);
+      licenses.push('licenses/' + receipt.file);
+    }
     if (!licenses.length && supplemental(pkg.name)) licenses.push('licenses/' + supplemental(pkg.name));
     if (!licenses.length) throw Error(`依赖缺少许可正文：${pkg.name}@${pkg.version}`);
     inventory.push({ name: pkg.name, version: pkg.version, license: pkg.license, repository: pkg.repository, path: relative(output, destination), licenseFiles: licenses });
@@ -192,6 +202,20 @@ try {
   inventory.sort((a, b) => a.name.localeCompare(b.name));
   writeFileSync(join(output, 'third-party-packages.json'), JSON.stringify({ schema: 1, packages: inventory }, null, 2) + '\n');
   writeFileSync(join(output, 'THIRD-PARTY-NOTICES.md'), '# Third-party notices\n\npi-agent 自有代码采用 MIT。第三方代码保持各自许可，MIT 不覆盖整个安装包。\n\nNode 由 Homebrew 单独提供，许可随其配方分发。npm 依赖版本、来源和许可路径见 third-party-packages.json；完整补充许可及上游来源见 licenses/。网页图标及 html-to-image 的原始声明保留在 layout/apps/web/public/。\n\n图像共享库含 LGPLv3 / MPL2.0 组件。版本见 licenses/sharp-libvips-1.2.4-versions.properties；各库版权及许可见 licenses/image-library/。未修改的对应源码、补丁和构建配方必须与发行包在同一 GitHub Release 提供，附件名 pi-agent-VERSION-image-library-sources.tar.gz。核对各源码 SHA256 见 licenses/image-library-source-receipt.json。\n\n允许按 LGPL 条款修改、替换和调试相关库，不对这些行为施加额外限制。库位于 node_modules/@img/sharp-libvips-darwin-arm64/lib/；修改后需重新构建。构建配方见 licenses/sharp-libvips-build/。\n');
+  assertSafeTree(output);
+  if (existsSync(exporterPath)) {
+    const { scanContents } = await import(exporterPath.href);
+    const contents = {};
+    const collect = (dir, prefix = '') => { for (const name of readdirSync(dir)) { const file = prefix + name, path = join(dir, name); if (file.startsWith('node_modules/') || file.startsWith('licenses/')) continue; if (lstatSync(path).isDirectory()) collect(path, file + '/'); else if (/\.(?:mjs|ts|js|json|html|css|md)$/.test(file)) contents[file] = readFileSync(path, 'utf8'); } };
+    collect(output);
+    // Only exact RFC address literals and a key-format validation marker are benign.
+    const allow = {};
+    for (const file of Object.keys(contents)) {
+      for (const address of [[10, 0, 0, 0], [172, 16, 0, 0], [192, 168, 0, 0]].map(parts => parts.join('.'))) allow[`${file}::private-lan-ip::${address}`] = 'RFC network boundary';
+      allow[`${file}::secret::${['-----BEGIN', 'PRIVATE KEY-----'].join(' ')}`] = 'Key format validation marker';
+    }
+    if (scanContents(contents, allow).length) throw Error('最终载荷隐私检查失败（敏感值已隐藏）');
+  }
   const files = {};
   const walk = dir => { for (const name of readdirSync(dir)) { const path = join(dir, name); if (lstatSync(path).isDirectory()) walk(path); else files[relative(output, path).split(sep).join('/')] = createHash('sha256').update(readFileSync(path)).digest('hex'); } };
   walk(output);
