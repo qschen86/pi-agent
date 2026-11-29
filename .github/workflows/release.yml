@@ -7,7 +7,7 @@ permissions:
 jobs:
   candidate:
     runs-on: macos-15
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
         with:
@@ -16,6 +16,14 @@ jobs:
         with:
           node-version: '24'
           cache: npm
+      - name: Require dedicated model acceptance credential
+        env:
+          PI_RELEASE_MODEL_API_KEY: ${{ secrets.PI_RELEASE_MODEL_API_KEY }}
+        run: |
+          if [ -z "$PI_RELEASE_MODEL_API_KEY" ]; then
+            echo "Release blocked: configure PI_RELEASE_MODEL_API_KEY for real model/tool acceptance."
+            exit 1
+          fi
       - name: Install dependencies and run Homebrew tests
         run: |
           test "$(uname -m)" = arm64
@@ -34,8 +42,14 @@ jobs:
           (cd "$RUNNER_TEMP/npm" && npm pack "npm@$npm_version" --silent && tar -xzf "npm-$npm_version.tgz")
           python3 scripts/prepare-homebrew-image-sources.py --output "$RUNNER_TEMP/image-sources"
           node scripts/build-homebrew-release.mjs --pi-source "$RUNNER_TEMP/pi/node_modules/$pi_name" --npm-source "$RUNNER_TEMP/npm/package" --image-sources "$RUNNER_TEMP/image-sources" --repository "$GITHUB_REPOSITORY" --output "$RUNNER_TEMP/release"
+      - name: Security, integrity, source rebuild and payload smoke gates
+        run: |
+          pi_name="$(node -p "require('./apps/homebrew/build-inputs.json').pi.name")"
+          node scripts/public-release/verify-release-integrity.mjs --release "$RUNNER_TEMP/release" --pi-source "$RUNNER_TEMP/pi/node_modules/$pi_name" --npm-source "$RUNNER_TEMP/npm/package" --image-sources "$RUNNER_TEMP/image-sources" --evidence "$RUNNER_TEMP/evidence"
       - name: Install exact candidate on a clean runner and test over HTTP
         shell: bash
+        env:
+          PI_RELEASE_MODEL_API_KEY: ${{ secrets.PI_RELEASE_MODEL_API_KEY }}
         run: |
           set -euo pipefail
           (cd "$RUNNER_TEMP/release" && shasum -a 256 -c SHA256SUMS)
