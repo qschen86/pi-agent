@@ -44,6 +44,8 @@ export interface RunRecord {
   merged: number; costUsd: number;
   /** 本次新建的待办（id 与标题）；created 只留 id，兼容早先的记录 */
   created: string[]; createdTodos: Array<{ noteId: string; title: string }>;
+  /** 这一轮投给自愈的结论候选数 */
+  submitted?: number;
   /** 满足条件但因每晚上限顺延的候选数（含还没评估的） */
   deferred: number;
   /** 本轮 DeepSeek 评估：评估了几个、值得做几个，以及没建待办的原因（历史页展开可看） */
@@ -74,7 +76,7 @@ export function normalizeRun(r: Partial<RunRecord> & { startedAt: string; date: 
     trigger: r.trigger ?? "catch-up",
     status: r.status ?? (!r.finishedAt ? "interrupted" : String(r.note ?? "").startsWith("失败") ? "failed" : "ok"),
     added: r.added ?? 0, byKind: { tool: 0, deploy: 0, memory: 0, flaky: 0, ...r.byKind }, merged: r.merged ?? 0, costUsd: r.costUsd ?? 0,
-    created, createdTodos: r.createdTodos ?? created.map((noteId) => ({ noteId, title: "（旧记录，没有标题）" })), deferred: r.deferred ?? 0
+    created, createdTodos: r.createdTodos ?? created.map((noteId) => ({ noteId, title: "（旧记录，没有标题）" })), deferred: r.deferred ?? 0, ...(r.submitted !== undefined ? { submitted: r.submitted } : {})
   };
 }
 const empty = (): State => ({ version: 1, cursors: { events: {}, deploy: { offset: 0 }, audit: { offset: 0 } }, buckets: {}, seen: {}, merges: {}, reviewed: {}, mergeLog: [], assessments: {}, todos: {}, runs: [] });

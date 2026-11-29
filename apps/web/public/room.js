@@ -97,7 +97,7 @@ async function roomArchive(g, archived) {
     await api(`/api/rooms/${g.id}/archive`, { method: "POST", body: JSON.stringify({ archived }) });
     rtArchiveInvalidate();
     announce(archived ? `已归档群聊：${g.title}` : `已恢复群聊：${g.title}`);
-    ui.rt.archiveFlash = { text: `${archived ? "已归档" : "已恢复"}群聊「${g.title}」` };
+    // 成功不弹顶部提示（群聊归档没有撤销入口），只保留失败提示。
     if (ui.room.id === g.id && ui.room.view) ui.room.view.room.archived = archived;
     await rtLoadDir(); renderMain();
   } catch (err) { ui.rt.archiveFlash = { text: `${archived ? "归档" : "恢复"}失败：${err.message}`, error: true }; announce(`${archived ? "归档" : "恢复"}失败：${err.message}`); rtRenderListOnly(); }

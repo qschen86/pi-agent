@@ -7,7 +7,7 @@ permissions:
 jobs:
   candidate:
     runs-on: macos-15
-    timeout-minutes: 35
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v6
         with:
@@ -34,6 +34,10 @@ jobs:
           (cd "$RUNNER_TEMP/npm" && npm pack "npm@$npm_version" --silent && tar -xzf "npm-$npm_version.tgz")
           python3 scripts/prepare-homebrew-image-sources.py --output "$RUNNER_TEMP/image-sources"
           node scripts/build-homebrew-release.mjs --pi-source "$RUNNER_TEMP/pi/node_modules/$pi_name" --npm-source "$RUNNER_TEMP/npm/package" --image-sources "$RUNNER_TEMP/image-sources" --repository "$GITHUB_REPOSITORY" --output "$RUNNER_TEMP/release"
+      - name: Security, integrity, source rebuild and payload smoke gates
+        run: |
+          pi_name="$(node -p "require('./apps/homebrew/build-inputs.json').pi.name")"
+          node scripts/public-release/verify-release-integrity.mjs --release "$RUNNER_TEMP/release" --pi-source "$RUNNER_TEMP/pi/node_modules/$pi_name" --npm-source "$RUNNER_TEMP/npm/package" --image-sources "$RUNNER_TEMP/image-sources" --evidence "$RUNNER_TEMP/evidence"
       - name: Install exact candidate on a clean runner and test over HTTP
         shell: bash
         run: |

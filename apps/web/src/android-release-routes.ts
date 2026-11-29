@@ -5,6 +5,7 @@ import { Readable } from 'node:stream';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import type { ServiceNotifications } from './service-notifications.js';
 interface Release { applicationId:string;versionCode:number;versionName:string;sha256:string;minSdk:number;notes?:string[] }
 /** 每一版的一句话更新点：打包时写入 release.json / notes.json，页面据 versionCode 对上。 */
 export const NOTE_MAX_CHARS=60, NOTES_PER_VERSION=5, NOTES_VERSIONS_MAX=400, NOTES_FILE_MAX_BYTES=32768;
@@ -24,7 +25,7 @@ export function forwardedHost(value:string|undefined):string|undefined {
  const first=value?.split(',')[0]?.trim().toLowerCase();
  return first&&/^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:\d{1,5})?$/.test(first)?first:undefined;
 }
-export function mountAndroidReleaseRoutes(app:Hono,options:{dir?:string;canRead:(c:Context)=>boolean;isPublic?:(c:Context)=>boolean}):void {
+export function mountAndroidReleaseRoutes(app:Hono,options:{dir?:string;canRead:(c:Context)=>boolean;isPublic?:(c:Context)=>boolean;serviceNotifications?:ServiceNotifications}):void {
  const metadata=async():Promise<Release|undefined>=>{
   if(!options.dir)return;
   const file=join(options.dir,'release.json');if((await stat(file)).size>16384)throw Error('manifest');
@@ -51,6 +52,25 @@ export function mountAndroidReleaseRoutes(app:Hono,options:{dir?:string;canRead:
   return out;
  };
  const guard=(c:Context)=>{c.header('Cache-Control','private, no-store');return options.canRead(c)?undefined:c.json({error:'请先登录并启用会话读取权限'},401);};
+ // 客户端只报告检测到的版本号；通知内容和跳转由已校验的发布信息生成，不能借此伪造任意消息。
+ app.post('/api/android/release-notification',async c=>{
+  const rejected=guard(c);if(rejected)return rejected;
+  let body:{versionCode?:unknown};
+  try{body=await c.req.json();}catch{return c.json({error:'请求不是合法的 JSON'},400);}
+  if(!body||!Number.isSafeInteger(body.versionCode)||Number(body.versionCode)<1)return c.json({error:'版本号无效'},400);
+  try{
+   const release=await metadata();
+   if(!release||release.versionCode!==body.versionCode)return c.json({skipped:true,reason:'release-changed'});
+   if(!options.serviceNotifications)return c.json({error:'通知服务不可用'},503);
+   const notice=options.serviceNotifications.publish({
+    id:`app-update:${release.applicationId}:${release.versionCode}`,app:'APP',scene:'app-update',
+    title:`发现 APP 新版本 ${release.versionName}`,
+    body:[`新版本：${release.versionName}（${release.versionCode}）`,'更新内容：',...(release.notes??['本版本暂未提供更新说明。'])].join('\n'),
+    href:'#/settings/upgrades/app'
+   });
+   return c.json(notice?{notified:true}:{skipped:true,reason:'scene-disabled'});
+  }catch{return c.json({error:'新版通知暂时不可用'},503);}
+ });
  app.get('/api/android/release',async c=>{
   const rejected=guard(c);if(rejected)return rejected;
   try{

@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { chromium } from 'playwright';
+import { verifyCandidateFlows } from '../apps/homebrew/src/acceptance.mjs';
 
 const [release, evidence] = process.argv.slice(2);
 const { version } = JSON.parse(readFileSync('package.json', 'utf8'));
@@ -16,6 +17,14 @@ assert.match(baseline, /^v\d+\.\d+\.\d+$/);
 assert.match(process.env.GITHUB_REPOSITORY, /^[\w.-]+\/[\w.-]+$/);
 const archive = join(release, `pi-agent-${version}-macos-arm64.tar.gz`);
 const archiveHash = createHash('sha256').update(readFileSync(archive)).digest('hex');
+const integrity = JSON.parse(readFileSync(join(evidence, 'integrity.json'), 'utf8'));
+assert.ok(['security', 'packageIntegrity', 'sourceRebuild', 'payloadSmoke'].every(key => integrity[key] === true) && integrity.archiveHash === archiveHash && integrity.version === version, 'Missing or mismatched integrity evidence');
+// 发布物是源码包，模型 key 由使用者安装后自己填：CI 不持有凭据也能验收到位，
+// 只有维护者显式提供 PI_RELEASE_MODEL_API_KEY 时才额外跑真实模型/工具任务。
+const modelApiKey = process.env.PI_RELEASE_MODEL_API_KEY?.trim() || undefined;
+// 占位凭据只用于让隔离实例能完成初始化；本次验收不会拿它调模型。
+const INSTANCE_MODEL_KEY = modelApiKey ?? 'release-check-placeholder-not-a-real-key';
+delete process.env.PI_RELEASE_MODEL_API_KEY; // Do not pass the test credential to Homebrew or other child processes.
 const root = mkdtempSync(join(tmpdir(), 'pi-homebrew-candidate-'));
 const fresh = join(root, 'fresh');
 const existing = join(root, 'existing');
@@ -48,12 +57,12 @@ async function initialize(base) {
   mkdirSync(base, { mode: 0o700 });
   initializeInstallation({
     root: join(base, 'instance'), password, passwordConfirmation: password,
-    environment: { eligible: true }, model: { provider: 'deepseek', id: 'deepseek-flash', apiKey: 'synthetic-not-real' }
+    environment: { eligible: true }, model: { provider: 'deepseek', id: 'deepseek-flash', apiKey: INSTANCE_MODEL_KEY }
   });
 }
 
 async function start(base) {
-  service = spawn(cli, ['serve', '--data-parent', base], { stdio: ['ignore', 'inherit', 'inherit'] });
+  service = spawn(cli, ['serve', '--data-parent', base], { stdio: ['ignore', 'ignore', 'ignore'] });
   for (let attempt = 0; attempt < 60; attempt++) {
     if (service.exitCode !== null) throw Error('Candidate service exited');
     const status = JSON.parse(command('status', '--json', '--data-parent', base));
@@ -144,6 +153,9 @@ try {
   assert.equal((await newClient.call('/api/communications')).status, 404);
   assert.equal((await newClient.call('/api/ledger')).status, 404);
 
+  const workspace = (await (await newClient.call('/api/runtime-settings')).json()).workspaceRoots[0];
+  const flows = await verifyCandidateFlows(newClient.call, workspace, { modelApiKey });
+  assert.ok(!existsSync(join(fresh, 'instance/data/apps/android')), 'Android data directory polluted the public edition');
   mkdirSync(evidence, { recursive: true });
   browser = await chromium.launch();
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 } });
@@ -166,12 +178,20 @@ try {
   const restarted = await start(fresh);
   assert.equal(restarted.version, version);
   assert.notEqual(restarted.pid, first.pid);
+  const restartedClient = await client(restarted.origin);
+  assert.ok((await (await restartedClient.call('/api/notes')).text()).includes(flows.label));
+  assert.ok((await (await restartedClient.call('/api/artifact-collections')).text()).includes(flows.label + ' updated'));
+  assert.equal((await (await restartedClient.call('/api/memory/public')).json()).settings.injectEnabled, false);
+  assert.ok(!existsSync(join(fresh, 'instance/data/apps/android')));
   await stop();
 
   writeFileSync(join(evidence, 'result.json'), JSON.stringify({
     status: 'passed', sha: process.env.GITHUB_SHA, version, archiveHash, baseline, screenshotHash,
     brewInstall: true, brewTest: true, isolatedInstance: true, http: true, browser: true, restart: true,
-    dataUpgrade: true, preserved: ['notes', 'runtime workspace roots'], modelTask: 'not-run'
+    ...integrity, ...flows, cleanData: true,
+    dataUpgrade: true, preserved: ['notes', 'runtime workspace roots'],
+    modelConfigured: modelApiKey ? 'user-supplied' : 'placeholder',
+    limitations: [...(flows.limitations ?? []), 'Optional runtimes require their own installation and user login; external account integrations are not exercised']
   }, null, 2));
 } finally {
   await browser?.close();
