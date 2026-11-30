@@ -93,6 +93,7 @@ export function cacheAlertItem(bundle: CacheAlertBundle): IntakeItem {
   const title = `缓存监控：${bundle.runtimeLabel} ${REASON_TITLE[bundle.reason]}（首调 ${hitStr}，基线 ${baseStr}）`;
   return {
     board: "runtime", source: "cache", key: `cache:${bundle.dedupKey}`, title: title.slice(0, 60),
+    impact: { occurrences: bundle.count },
     verdict: "do", confidence: bundle.reason === "degraded-streak" ? "medium" : "high",
     reason: `${bundle.runtimeLabel}（${bundle.model}）在 ${Math.round(bundle.warmWindowMs / 60_000)} 分钟热窗内续聊，跨回合首调命中率掉至 ${hitStr}（基线 ${baseStr}），已累计触发 ${bundle.count} 次。${prefixLine}`,
     plan: {

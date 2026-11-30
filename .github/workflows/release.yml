@@ -56,3 +56,30 @@ jobs:
           path: ${{ runner.temp }}/evidence/
           if-no-files-found: error
           retention-days: 14
+  # 附件由构建机直传 GitHub Release（草稿）：200MB 级产物不必回下载到维护者电脑再上传。
+  # 图像库对应源码按库版本固定 Release，库版本不变就不再重复放一份。
+  attach:
+    needs: candidate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Fetch the verified candidate assets
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/release"
+          gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n homebrew-candidate -D "$RUNNER_TEMP/release"
+      - name: Re-check the assets before they leave the runner
+        run: cd "$RUNNER_TEMP/release" && sha256sum -c SHA256SUMS
+      - name: Attach the assets to the draft release
+        run: |
+          set -euo pipefail
+          version="$(node -p "require('./package.json').version")"
+          node scripts/attach-release-assets.mjs --repository "$GITHUB_REPOSITORY" --tag "v$version" \
+            --version "$version" --commit "$GITHUB_SHA" --assets "$RUNNER_TEMP/release"

@@ -876,11 +876,11 @@ function route() {
   else if (hash === "#/runtimes") { ui.view = "runtimes"; ui.rt.settingsDraft = null; }
   else if (settingsRoute) {
     const raw = settingsRoute[1] || "home", extra = settingsRoute[2] || null;
-    // 旧地址按能力归组：通知 / 通知服务 → 通知，登录会话 → 登录会话，外部连接 / 技能 → 能力增强，夜间任务 → 自愈。
+    // 旧地址按能力归组：通知 / 通知服务 → 通知，登录会话 → 登录会话，外部连接 / 技能 → 能力增强，定时任务 / 错误统计 / Codex reset → 自愈。
     // 安装历史挪到「平台 APP 版本」下面。
-    const alias = { errorstats: "scheduled", codexreset: "scheduled", cache: "reply", noticeservice: "notifications", capabilities: "notifications", connections: "enhancement", mcp: "enhancement", auth: "login" }[raw];
+    const alias = { errorstats: "selfheal", codexreset: "selfheal", scheduled: "selfheal", cache: "reply", noticeservice: "notifications", capabilities: "notifications", connections: "enhancement", mcp: "enhancement", auth: "login" }[raw];
     if (alias) { location.replace(`#/settings/${alias}`); return; }
-    const managementAlias = { skills: "enhancement/skills", scheduled: "selfheal/scheduled", runtimeupdates: "upgrades", appversion: "upgrades/app", version: "upgrades/frontend" }[raw];
+    const managementAlias = { skills: "enhancement/skills", runtimeupdates: "upgrades", appversion: "upgrades/app", version: "upgrades/frontend" }[raw];
     if (managementAlias && !extra) { location.replace(`#/settings/${managementAlias}`); return; }
     if (raw === "version" && extra === "installs") { location.replace("#/settings/appversion/installs"); return; }
     // 平台设置（三组）与应用设置（每个应用一页）；extra 只对运行时详情、安装历史、部署历史和具体应用放行。

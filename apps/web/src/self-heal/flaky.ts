@@ -58,6 +58,7 @@ export function flakyBoard(guiRoot: string, stats: Iterable<FingerprintStat>, no
     const label = flakyLabel(file);
     items.push({
       board: "ci-deploy", source: "flaky", key: s.fingerprint, title: `自动检查不稳定（反复隔离）：${label}`.slice(0, 60),
+      impact: { occurrences: times },
       verdict: "do", confidence: "medium",
       reason: `近 ${FLAKY_REPEAT_WINDOW_DAYS} 天被门禁自动隔离 ${times} 次，说明放宽等待时间只是拖延，得改测试本身`,
       plan: {

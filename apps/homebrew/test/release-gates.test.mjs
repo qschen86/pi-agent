@@ -47,13 +47,29 @@ test('promotion requires every gate, honest model/tool status, and exact candida
   for (const key of ['sha', 'version', 'baseline', 'assetManifestHash']) assert.throws(() => assertReleaseEvidence({ ...report, [key]: 'mismatch' }, expected), /禁止发布/);
 });
 
-test('候选构建不向维护者要模型凭据：发布的是源码包，key 由使用者自己填', () => {
+const workflowSource = () => {
   // 维护仓里工作流源文件在 scripts/public-release/，导出后的公开源码包里它是 .github/workflows/release.yml。
-  const workflowPath = ['../../../.github/workflows/release.yml', '../../../scripts/public-release/candidate.yml']
-    .map(path => new URL(path, import.meta.url)).find(url => existsSync(url));
-  assert.ok(workflowPath, '找不到候选构建工作流（维护仓 scripts/public-release/candidate.yml 或公开包 .github/workflows/release.yml）');
-  const workflow = readFileSync(workflowPath, 'utf8');
+  const path = ['../../../.github/workflows/release.yml', '../../../scripts/public-release/candidate.yml']
+    .map(candidate => new URL(candidate, import.meta.url)).find(url => existsSync(url));
+  assert.ok(path, '找不到候选构建工作流（维护仓 scripts/public-release/candidate.yml 或公开包 .github/workflows/release.yml）');
+  return readFileSync(path, 'utf8');
+};
+
+test('候选构建不向维护者要模型凭据：发布的是源码包，key 由使用者自己填', () => {
+  const workflow = workflowSource();
   assert.ok(!workflow.includes('secrets.PI_RELEASE_MODEL_API_KEY'), '工作流不该再从仓库 secret 取模型凭据');
   assert.ok(!/Release blocked/.test(workflow), '缺少模型凭据不该让候选构建直接失败');
   assert.ok(workflow.includes('verify-release-candidate.mjs'), '干净机器上的安装验收仍要跑');
+});
+
+test('附件由构建机直传草稿 Release：200MB 级产物不回下载到维护者电脑再上传', () => {
+  const workflow = workflowSource();
+  assert.match(workflow, /^\s+attach:/m, '缺少把附件放到 Release 的任务');
+  const attach = workflow.slice(workflow.search(/^\s+attach:/m));
+  assert.match(attach, /contents:\s*write/, '上传附件需要写权限，且只给这一步');
+  assert.ok(attach.includes('gh run download'), '附件要从本次构建产物里取，不能重新打包');
+  assert.ok(attach.includes('sha256sum -c SHA256SUMS'), '上传前要再核一次候选附件');
+  assert.ok(attach.includes('scripts/attach-release-assets.mjs'), '与维护者本机用同一份附件放置逻辑');
+  assert.ok(attach.includes('--commit "$GITHUB_SHA"'), '草稿 Release 要指向本次候选提交');
+  assert.ok(!/--draft=false/.test(attach), '构建机只建草稿，公开由维护者确认');
 });

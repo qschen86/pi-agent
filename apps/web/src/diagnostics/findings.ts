@@ -26,6 +26,8 @@ export type Triage = {
   coveredBy?: string;
   at: string; inputHash: string; verdict: "fix" | "no_fix" | "uncertain"; confidence: "high" | "medium" | "low";
   title: string; symptom: string; impact: string; likelyCause: string; evidence: string[];
+  /** 涉及模块（页面 / 接口 / 工具，短词）：自愈按它归板块，认不出来就掉进「其他」 */
+  area?: string;
   solution: string[]; benefit: string; risk: string; acceptance: string[]; noiseReason?: string;
   usage?: { input: number; output: number; cacheRead: number; costUsd: number }; model?: string;
 };

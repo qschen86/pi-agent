@@ -592,6 +592,10 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
       const body = await c.req.json<{ id?: string; selected?: unknown }>();
       return openSourceRelease.approve(body.id, body.selected);
     }));
+    app.post('/api/open-source-release/cancel', c => releaseRequest(c, async () => {
+      const body = await c.req.json<{ id?: string }>();
+      return openSourceRelease.cancel(body.id);
+    }));
     app.post('/api/open-source-release/dismiss', c => releaseRequest(c, async () => {
       const body = await c.req.json<{ id?: string }>();
       return openSourceRelease.dismiss(body.id);

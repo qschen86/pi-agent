@@ -307,7 +307,9 @@ export function startErrorStatsScheduler(options: {
 }): () => void {
   const now = options.now ?? (() => new Date());
   registerPlatformScheduledTask({
-    id: "error-stats-nightly", schedule: dailyBeijingSchedule(SCHEDULE_HOUR, SCHEDULE_MINUTE), source: "apps/web/src/error-stats/service.ts"
+    id: "error-stats-nightly", app: "平台", scene: "自愈", name: "错误统计夜检",
+    schedule: dailyBeijingSchedule(SCHEDULE_HOUR, SCHEDULE_MINUTE), source: "apps/web/src/error-stats/service.ts",
+    description: "每晚统计工具、部署和记忆强约束的报错，评估后把结论投给自愈"
   });
   let timer: NodeJS.Timeout | undefined, catchUp: NodeJS.Timeout | undefined, stopped = false;
   const fire = async (trigger: RunTrigger) => {

@@ -1,6 +1,6 @@
 /**
  * 自愈的 HTTP 接入（设置 → 自愈）：
- * - GET  /api/self-heal                         板块总览（最近一次检查、待处理数、下次夜检时间）
+ * - GET  /api/self-heal                         板块总览（最近一次检查、待处理数、下次夜检时间）+ 定时任务清单
  * - GET  /api/self-heal/boards/:id              板块详情：策略、屏蔽规则、检查历史（含结论与结果状态）、归到这个板块的夜间任务
  * - POST /api/self-heal/run                     手动夜检（待处理为空时返回 nothing-pending，页面二次确认后带 force）
  * - PUT  /api/self-heal/boards/:id/settings     这个板块的分析模型与推理强度
@@ -14,13 +14,25 @@ import type { Context, Hono } from "hono";
 import { catalogModel, effortProblem } from "@pi-agent/schemas";
 import { scanAgentScheduledTasks } from "../agent-calendar.js";
 import type { ServerDiagnostics } from "../diagnostics/server-diagnostics.js";
-import { boardOfTask, isBoardId } from "./boards.js";
+import { boardById, boardOfTask, isBoardId } from "./boards.js";
 import { SelfHealError } from "./service.js";
 
 /** 归到某个板块的夜间任务（来源与 Agent 日历是同一份清单）。 */
 const scheduledTasks = () => { try { return scanAgentScheduledTasks().tasks; } catch { return []; } };
 export const tasksOfBoard = (board: string) => scheduledTasks().filter((t) => boardOfTask(t.id) === board)
   .map((t) => ({ id: t.id, name: t.name, schedule: t.schedule, status: t.status, description: t.description }));
+
+/**
+ * 页面上「定时任务」一栏用的清单：定时任务、它归的板块、频率，三者一次给全。
+ * 自愈是唯一入口（原来是单独一页），所以归属板块也一起下发，页面不用再猜。
+ */
+const taskList = () => scheduledTasks().map((t) => {
+  const board = boardOfTask(t.id);
+  return {
+    id: t.id, app: t.app, scene: t.scene, name: t.name, schedule: t.schedule, status: t.status,
+    description: t.description, board, boardName: boardById(board)?.name ?? board
+  };
+});
 
 export function mountSelfHealRoutes(app: Hono, diagnostics: ServerDiagnostics | undefined): void {
   const service = () => diagnostics?.selfHeal;
@@ -37,8 +49,13 @@ export function mountSelfHealRoutes(app: Hono, diagnostics: ServerDiagnostics | 
     const overview = s.overview() as { boards: Array<{ id: string }>; pending?: unknown };
     // 页面入口带上「现在有没有要处理的」（只读、缓存 60 秒）；正在跑时用上次判定的快照，不增负担
     const pending = s.isRunning() ? null : await s.pending().catch(() => null);
-    const tasks = scheduledTasks();
-    return c.json({ ...overview, pending: pending ?? overview.pending ?? null, boards: overview.boards.map((b) => ({ ...b, taskCount: tasks.filter((t) => boardOfTask(t.id) === b.id).length })) });
+    const tasks = taskList();
+    return c.json({
+      ...overview,
+      pending: pending ?? overview.pending ?? null,
+      boards: overview.boards.map((b) => ({ ...b, taskCount: tasks.filter((t) => boardOfTask(t.id) === b.id).length })),
+      tasks
+    });
   });
   app.get("/api/self-heal/boards/:id", (c) => {
     c.header("Cache-Control", "private, no-store");

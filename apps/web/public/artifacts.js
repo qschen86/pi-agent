@@ -536,6 +536,14 @@
     });
   }
 
+  /* 产物在 iframe 里，父页的下拉手势接不到；同源就把 iframe 文档里的下拉桥接回会话抽屉（内容在顶部继续下拉 = 进智力球）。 */
+  function bindDrawerGesture(frame) {
+    const attach = () => window.piSessionDrawer?.bindFrame?.(frame);
+    frame.addEventListener("load", attach);
+    attach();
+    return frame;
+  }
+
   function renderPlayer(item) {
     const src = artifactEntry(item);
     window.navNoteGame?.(item);   // 没置顶的小游戏：作为「最近打开」临时出现在导航产物区
@@ -554,7 +562,7 @@
     if (isInlineArtifact(item)) {
       // 「应用」里的产物：不铺满屏幕、不盖住底栏。页面高度跟着 iframe 内容走，
       // 外层就是滚动容器；底栏跟待办一样：往下滑收起、往上滑回来。
-      const frame = h("iframe", { class: "artifact-frame", src, title: item.name, allow, loading: "eager" });
+      const frame = bindDrawerGesture(h("iframe", { class: "artifact-frame", src, title: item.name, allow, loading: "eager" }));
       const section = h("section", { class: "artifact-player artifact-player--inline", "aria-label": item.name },
         h("div", { class: "artifact-inline-bar" },
           h("button", { class: "btn small", type: "button", onclick: exitGame }, "← 返回应用"),
@@ -567,7 +575,7 @@
 
     // 沉浸式播放层：铺满整个视口，盖住控制台顶栏和底部导航
     const player = h("section", { class: "artifact-player artifact-player--immersive", "aria-label": item.name },
-      h("iframe", { class: "artifact-frame", src, title: item.name, allow, loading: "eager" }),
+      h("iframe", { class: "artifact-frame", src, title: item.name, allow, loading: "eager", onload: (ev) => window.piSessionDrawer?.bindFrame?.(ev.currentTarget) }),
       // 兜底退出：旧版本游戏（缓存里还没有"退出"按钮）时才显示；新版游戏加载后会通知这里收起
       h("button", { class: "artifact-exit", type: "button", "aria-label": "退出全屏", onclick: exitGame }, "✕ 退出"));
     livePlayer = { src, section: player };

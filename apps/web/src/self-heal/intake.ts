@@ -7,6 +7,7 @@
  * 去重键沿用各来源自己的指纹，保证同一根因不会因为来源不同而开两条结论。
  */
 import type { Assessment } from "../error-stats/store.js";
+import type { Impact } from "./store.js";
 import { boardOfFingerprint, type BoardId } from "./boards.js";
 import type { Plan } from "./policy.js";
 import type { TaskRef } from "./store.js";
@@ -22,6 +23,8 @@ export interface IntakeItem {
   /** 用簇键合并时，这条候选背后的原始指纹（传输层报错按路由拆开的那些），用来保留定位信息 */
   members?: string[];
   title: string;
+  /** 影响面（频次 / 会话数 / runtime 数）：结论要能按影响排序，不能只有标题 */
+  impact?: Impact;
   verdict: "do" | "skip" | "unsure";
   confidence: "high" | "medium" | "low";
   reason: string;
@@ -76,7 +79,7 @@ export const toItems = (item: IntakeItem | undefined): IntakeItem[] => (item ? [
 export function statsItem(fingerprint: string, a: Assessment, rule?: string): IntakeItem {
   return {
     board: boardOfFingerprint(fingerprint), source: "stats", key: fingerprint,
-    title: a.title.slice(0, 60), verdict: a.verdict, confidence: a.confidence, reason: a.reason,
+    title: a.title.slice(0, 60), impact: { occurrences: a.total, runtimeCount: a.runtimes }, verdict: a.verdict, confidence: a.confidence, reason: a.reason,
     plan: { title: a.title, rootCause: a.rootCause, impact: a.impact, proposal: a.proposal, benefit: a.benefit, cost: a.cost, risk: a.risk, acceptance: a.acceptance },
     analysis: [
       `指纹：${fingerprint}${rule ? `（${rule}）` : ""}`,

@@ -331,13 +331,15 @@ function periodsOf(snapshot: StatsSnapshot, timeZone?: string, runtime?: DeployR
   const periods: DeployPeriods = { today: emptyPeriod(), last7: emptyPeriod(), last30: emptyPeriod(), all: emptyPeriod() };
   const { counts } = snapshot;
   periods.all = { total: snapshot.total, ok: counts.ok, failed: counts.failed, other: snapshot.total - counts.ok - counts.failed };
-  if (runtime) periods.all = { ...snapshot.runtimeStats[runtime] };
+  if (runtime) periods.all = { ...(snapshot.runtimeStats[runtime] ?? emptyPeriod()) };
   const today = dayKeyOffset(0, timeZone), start7 = dayKeyOffset(6, timeZone), start30 = dayKeyOffset(29, timeZone);
   const add = (period: DeployPeriodStats, day: Pick<DayBucket, "total" | "ok" | "failed">) => {
     period.total += day.total; period.ok += day.ok; period.failed += day.failed; period.other += day.total - day.ok - day.failed;
   };
   for (const [date, bucket] of Object.entries(snapshot.days)) {
-    const day = runtime ? bucket.runtimeStats[runtime] : bucket;
+    // 分桶可能是「这种 runtime 还不存在」那几天写的（当时没有这个 key）：跳过，不要当成 undefined 去累加
+    const day = runtime ? bucket.runtimeStats?.[runtime] : bucket;
+    if (!day) continue;
     if (date === today) add(periods.today, day);
     if (date >= start7 && date <= today) add(periods.last7, day);
     if (date >= start30 && date <= today) add(periods.last30, day);

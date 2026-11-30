@@ -662,7 +662,7 @@ export class PipelineService {
   /** 每日 03:30（北京时间）跑一次；开关关着就只续排不运行。服务在计划时刻之后才启动、且上次成功运行已超过一天，则 5 分钟后补跑（避开峰时）。 */
   startScheduler(): () => void {
     this.migrateRetiredModules();
-    registerPlatformScheduledTask({ id: 'public-memory-pipeline', schedule: dailyBeijingSchedule(PIPELINE_HOUR, PIPELINE_MINUTE), source: 'apps/web/src/memory/public/pipeline/service.ts' });
+    registerPlatformScheduledTask({ id: 'public-memory-pipeline', app: '平台', scene: '记忆', name: '公共记忆提焋', schedule: dailyBeijingSchedule(PIPELINE_HOUR, PIPELINE_MINUTE), source: 'apps/web/src/memory/public/pipeline/service.ts' });
     const fire = (): void => { if (!this.stopped && this.opts.enabled()) void this.run('schedule'); };
     const schedule = (): void => {
       if (this.stopped) return;

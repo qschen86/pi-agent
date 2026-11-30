@@ -21,6 +21,7 @@ import { deepSeekCostUsd } from "../deepseek-usage.js";
 import type { DiagnosticsStore } from "./store.js";
 import { ACTIVE, STATUS_LABEL, type Finding, type FindingStore, type Triage } from "./findings.js";
 import { describe, parseLines, type Row } from "./query.js";
+import { isBundleTrigger } from "./events.js";
 import { eventFingerprint } from "./redact.js";
 import { jointPrompt, validateCoveredBy, type JointIssue } from "./joint-context.js";
 import { boardOfTrace } from "../self-heal/boards.js";
@@ -31,7 +32,7 @@ import { beijingDateKey } from "../platform-time.js";
 export const TRIAGE_CONFIG: RoleModelConfig = {
   // 角色名已登记在 packages/model-port（ModelRole）；worktree 里类型解析到主仓库旧包，这里显式收窄
   role: "diagnosticTriage" as RoleModelConfig["role"], provider: "deepseek", model: "deepseek-flash", thinking: "off",
-  promptVersion: "diagnostic-triage@1", schemaVersion: "diagnostic-triage@1", timeoutMs: 90_000, maxAttempts: 2
+  promptVersion: "diagnostic-triage@2", schemaVersion: "diagnostic-triage@2", timeoutMs: 90_000, maxAttempts: 2
 };
 
 /** 「拿不准」的重评冷却：同类报错天天有，每晚重新问只会得到同一个「拿不准」（线上一条指纹被问过 12 次）。 */
@@ -193,6 +194,9 @@ export class DiagnosticTriage {
     return { candidates: out, through };
   }
 
+  /** 上一轮周统计里被当成噪音跳过的事件数（测试环境 / 离线 / 4xx / 外部脚本），写进分诊输入让人知道口径 */
+  private noiseRows = 0;
+
   /** 待处理判定：水位之后还有几个候选（只读，不写回）。 */
   async pendingCandidates(): Promise<number> {
     return (await this.candidates({ dryRun: true })).candidates.length;
@@ -211,13 +215,18 @@ export class DiagnosticTriage {
 
   /** 7 天内每个指纹的次数、浏览会话、release、首次 / 最近发生 */
   private async weekStats(): Promise<Map<string, { occurrences: number; sessions: number; releases: string[]; firstSeen: string; lastSeen: string }>> {
+    this.noiseRows = 0;
     const out = new Map<string, { occurrences: number; sessionSet: Set<string>; releaseSet: Set<string>; firstSeen: string; lastSeen: string }>();
     for (let i = 6; i >= 0; i--) {
       const d = day(new Date(this.now().getTime() - i * 86_400_000));
       const rows = [...parseLines(await this.store.readDay("client", d)), ...parseLines(await this.store.readDay("server", d)).filter((r) => r.event_name === "server_error" || r.event_name === "process_error")];
       const seen = new Set<string>();
       for (const r of rows) {
-        if (!/^(js_error|unhandled_rejection|resource_error|request_failed|op_failure|op_timeout|server_error|process_error)$/.test(String(r.event_name))) continue;
+        const name = String(r.event_name);
+        if (!/^(js_error|unhandled_rejection|resource_error|request_failed|op_failure|op_timeout|server_error|process_error)$/.test(name)) continue;
+        // 噪音不过账：测试环境 / 离线 / 4xx / 鉴权 / 外部脚本 —— 用和「会不会打包证据包」同一条判定，
+        // 否则一个离线期间的 request_failed 能把某条结论的次数撑到上千，收益档跟着虚高
+        if (name !== "server_error" && name !== "process_error" && !isBundleTrigger(r)) { this.noiseRows++; continue; }
         if (r.event_id) { if (seen.has(String(r.event_id))) continue; seen.add(String(r.event_id)); }
         const fp = eventFingerprint(r);
         const at = String(r["occurred_at"] ?? r.at);
@@ -327,7 +336,7 @@ export class DiagnosticTriage {
     const joint = this.jointEvidence();
     if (joint) { ids.add("J1"); parts.push(`## J1 其他来源的报错统计（数据；关联不能仅凭时间或症状）：\n${joint.slice(0, 6000)}`); }
     parts.push(`## 问题\n指纹 ${f.fingerprint}（${reason}）；组件 ${f.component ?? "-"}；错误类型 ${f.errorType ?? "-"}`);
-    if (stats) parts.push(`最近 7 天：发生 ${stats.occurrences} 次，浏览会话 ${stats.sessions} 个（≈设备上的独立打开次数，不是用户数），涉及页面版本 ${stats.releases.join(", ") || "-"}，首次 ${stats.firstSeen}，最近 ${stats.lastSeen}`);
+    if (stats) parts.push(`最近 7 天：发生 ${stats.occurrences} 次，浏览会话 ${stats.sessions} 个（≈设备上的独立打开次数，不是用户数），涉及页面版本 ${stats.releases.join(", ") || "-"}，首次 ${stats.firstSeen}，最近 ${stats.lastSeen}${this.noiseRows ? `（已排除 ${this.noiseRows} 条噪音：测试环境 / 离线 / 4xx / 鉴权失效 / 外部脚本）` : ""}`);
     const used = bundles.slice(0, 3);
     let n = 0, s = 0;
     for (const [i, b] of used.entries()) {
@@ -459,14 +468,16 @@ export function traceItemOf(f: Finding, t: Triage, verdict: string, bundleIds: s
   const bundles = bundleIds.map((id) => `/api/diagnostics/bundles/${id}`);
   const cluster = transportClusterKey(f.errorType);
   return {
-    board: boardOfTrace(f.component, f.errorType, t.title), source: f.source === "report" ? "report" : "trace", key: cluster ?? f.fingerprint,
+    board: boardOfTrace(f.component, f.errorType, t.title, t.area), source: f.source === "report" ? "report" : "trace", key: cluster ?? f.fingerprint,
     title: cluster ? `${transportLabel(f.errorType)}集中出现（含 ${f.occurrences} 次）` : t.title.slice(0, 60),
+    impact: { occurrences: f.occurrences, sessions: f.sessions, ...(f.firstSeen ? { firstSeen: f.firstSeen } : {}), ...(f.lastSeen ? { lastSeen: f.lastSeen } : {}) },
     verdict: verdict === "fix" ? "do" : verdict === "no_fix" ? "skip" : "unsure", confidence: t.confidence, reason: t.likelyCause,
     plan: { title: t.title, rootCause: t.likelyCause, impact: t.impact, proposal: t.solution, benefit: t.benefit, cost: "未评估", risk: t.risk, acceptance: t.acceptance },
     analysis: [
       ...(f.source === "report" ? ["来源：用户上报（在页面上点「刚才卡住了」提交的现场）"] : []),
       `链路指纹：${f.fingerprint}${cluster ? `（按簇键 ${cluster} 归并，不再按路由 / 页面拆开）` : ""}`,
       ...(f.component || f.errorType ? [`组件 / 错误类型：${f.component ?? "-"} / ${f.errorType ?? "-"}`] : []),
+      ...(t.area ? [`涉及模块：${t.area}`] : []),
       `现象：${t.symptom}`, `影响：${t.impact}`,
       `规模：最近 7 天 ${f.occurrences} 次 / ${f.sessions} 个浏览会话；页面版本 ${f.releases.slice(-3).join(", ") || "-"}；${f.firstSeen.slice(0, 16).replace("T", " ")}–${f.lastSeen.slice(0, 16).replace("T", " ")} UTC`,
       `可能原因（假设，待修复会话核实）：${t.likelyCause}`,
@@ -491,7 +502,7 @@ const TRIAGE_SYSTEM = [
   "读取超时、网络断开集中出现在部署记录前后（部署门禁跑测试、切换槽位）时，先说明这一点：这是部署对线上服务的影响，不是业务代码的错，方案应针对部署过程（例如门禁测试限流、切换时的请求保持），没有更多证据时用 uncertain；",
   "solution 写到具体文件 / 函数的修改步骤（只能依据给出的代码片段，看不到的代码写成「需要核实」）；benefit 写修复后对使用者的好处；risk 写修改可能带来的副作用；acceptance 写 1–5 条可检查的验收条件；title 不超过 30 个字。"
 ].join("\n");
-const TRIAGE_OUTPUT = '只输出 JSON：{"verdict":"fix|no_fix|uncertain","confidence":"high|medium|low","title":"","symptom":"","impact":"","likelyCause":"","evidence":["B1","E3"],"solution":[""],"benefit":"","risk":"","acceptance":[""],"noiseReason":""}。所有字段都要有；没有内容的数组填 []，noiseReason 可以是空字符串。';
+const TRIAGE_OUTPUT = '只输出 JSON：{"verdict":"fix|no_fix|uncertain","confidence":"high|medium|low","title":"","area":"","symptom":"","impact":"","likelyCause":"","evidence":["B1","E3"],"solution":[""],"benefit":"","risk":"","acceptance":[""],"noiseReason":""}。所有字段都要有；没有内容的数组填 []，noiseReason 可以是空字符串。area 写涉及的页面 / 接口 / 工具（如「待办列表」「browser 工具」「部署门禁」），不要写「前端」「后端」这种没用的词。';
 
 export function validateTriage(v: unknown, ids: Set<string>): string[] {
   const t = v as Triage, errors: string[] = [];
@@ -513,5 +524,6 @@ export function validateTriage(v: unknown, ids: Set<string>): string[] {
   }
   if (typeof t.risk !== "string" || typeof t.likelyCause !== "string" || typeof t.benefit !== "string") errors.push("risk、likelyCause、benefit 必须是字符串");
   if (t.noiseReason !== undefined && typeof t.noiseReason !== "string") errors.push("noiseReason 必须是字符串");
+  if (t.area !== undefined && (typeof t.area !== "string" || t.area.length > 40)) errors.push("area 必须是 40 字以内的字符串");
   return errors;
 }

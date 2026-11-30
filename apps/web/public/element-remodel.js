@@ -520,20 +520,20 @@
 
     const undoButton = h("button", { type: "button", class: "pi-remodel-undo", "data-act": "undo", hidden: true, onclick: undo }, "撤销");
 
-    const top = h("div", { class: "pi-remodel-top" },
-      h("div", { class: "pi-remodel-head-text" },
-        h("p", { class: "pi-remodel-title" }, `改造：${label}`)),
-      h("button", {
-        type: "button", class: "pi-remodel-close", "data-key": "pi-remodel-cancel", "aria-label": "取消改造",
-        // 手指按下就关：输入框还在聚焦、键盘正在收起时，iOS 的第一下点按常常只用来收键盘
-        onpointerdown: (ev) => { ev.preventDefault(); close(); },
-        onclick: () => close()
-      }, "×"));
+    // 蒙层上不再写「改造：元素名」那行字：元素名保留在 dialog 的 aria-label、截图文件名与
+    // 「改造对象：页面 · 元素」里，视觉上只留右上角的关闭钮。
+    // 关闭键单独 fixed 定位、直接挂在 dialog 上：不依赖顶栏的 pointer-events，
+    // 手指按下就关（输入法收键盘时 iOS 的第一下点按常被吞），同时保留 click 给键盘用户。
+    const closeButton = h("button", {
+      type: "button", class: "pi-remodel-close", "data-key": "pi-remodel-cancel", "aria-label": "取消改造",
+      onpointerdown: (ev) => { ev.preventDefault(); ev.stopPropagation(); close({ keepHit: true }); },
+      onclick: (ev) => { ev.preventDefault(); close(); }
+    }, "×");
 
     const actionsBar = h("div", { class: "pi-remodel-actions" },
       h("button", { type: "button", class: "btn primary", "data-key": "pi-remodel-confirm", onclick: () => void confirm() }, "确认"));
 
-    const dialog = h("dialog", { class: "pi-remodel-editor", "data-live": "", "aria-label": `改造：${label}` }, top, stage, undoButton, actionsBar);
+    const dialog = h("dialog", { class: "pi-remodel-editor", "data-live": "", "aria-label": `改造：${label}` }, closeButton, stage, undoButton, actionsBar);
     document.body.append(dialog);
     document.body.classList.add("pi-remodel-open");
     try { dialog.showModal(); } catch { /* 极老浏览器直接显示 */ }
@@ -786,7 +786,35 @@
       return out;
     }
 
-    function close() { try { dialog.close(); } catch { /* 已经关了 */ } teardown(); }
+    /* 关蒙层不能把这一下手指漏给下面的页面：按下就移除 dialog 的话，浏览器会把
+       随后的 click 按同一坐标逆给底下的按钮（用户反馈「关闭的同时把下面的按钮也点了」）。
+       所以按下时只把画面淡掉，dialog 留在原位继续吃这一下的 pointerup / click，
+       等这轮手势过去再真正移除；确认 / Esc 这类已过完手势的关闭直接收。 */
+    let closing = false, closeTimer = 0, releaseTimer = 0;
+    function close(options = {}) {
+      if (closing) return;
+      closing = true;
+      if (!options.keepHit) { finishClose(); return; }
+      dialog.classList.add("is-closing");
+      window.addEventListener("click", onCloseGesture, true);
+      window.addEventListener("pointerup", onCloseRelease, true);
+      window.addEventListener("pointercancel", onCloseGesture, true);
+      closeTimer = setTimeout(finishClose, 2600); // 拿不到 click 也不要留一层看不见的蒙层
+    }
+    function onCloseGesture() { finishClose(); }
+    function onCloseRelease() {
+      clearTimeout(releaseTimer);
+      releaseTimer = setTimeout(finishClose, 320); // click 一般紧跟 pointerup；没有就自己收
+    }
+    function finishClose() {
+      clearTimeout(closeTimer);
+      clearTimeout(releaseTimer);
+      window.removeEventListener("click", onCloseGesture, true);
+      window.removeEventListener("pointerup", onCloseRelease, true);
+      window.removeEventListener("pointercancel", onCloseGesture, true);
+      try { dialog.close(); } catch { /* 已经关了 */ }
+      teardown();
+    }
     function teardown() {
       if (!dialog.isConnected) return;
       clearTimeout(controlsTimer);

@@ -1559,7 +1559,13 @@ function rtSyncChrome() {
   const inlineApp = ui.view === "artifacts" && !!ui.artifactGame && ui.artifactGame.category === "apps";
   // 开源发布也是底栏 / 「全部产物」里的一级应用：不给它一级页身份就会落进二级页外壳，
   // 全局顶栏和底栏都消失，页头直接压到系统状态栏下面。
-  const home = rtPhone.matches && (listing || notes || ui.view === "resources" || ui.view === "ledger" || ui.view === "position-guard" || ui.view === "communications" || ui.view === "web-x" || ui.view === "open-source-release" || (ui.view === "memory" && !location.hash.startsWith("#/memory/")) || (ui.view === "artifacts" && !ui.artifactEval && (!ui.artifactGame || inlineApp)));
+  // 但它自己的四步向导与某次发布详情是二级页（地址不变、状态在模块里），由模块用
+  // body.dataset.appSubpage 声明；地址多一段的子页（通讯录的联系人详情等）同理。
+  // 两种都交给 phone-subpage.js 判定：判定成立就收起底栏、右上角换统一关闭胶囊。
+  const subpage = window.piPhoneSubpage
+    ? window.piPhoneSubpage.resolve({ hash: location.hash, view: ui.view, declared: document.body.dataset.appSubpage || "", phone: rtPhone.matches })
+    : false;
+  const home = rtPhone.matches && !subpage && (listing || notes || ui.view === "resources" || ui.view === "ledger" || ui.view === "position-guard" || ui.view === "communications" || ui.view === "web-x" || ui.view === "open-source-release" || (ui.view === "memory" && !location.hash.startsWith("#/memory/")) || (ui.view === "artifacts" && !ui.artifactEval && (!ui.artifactGame || inlineApp)));
   const homeChanged = document.body.classList.contains("primary-phone") !== home;
   document.body.classList.toggle("primary-phone", home);
   // 手机一级页的入口是底部标签栏，最右「更多」收其余入口与设置。

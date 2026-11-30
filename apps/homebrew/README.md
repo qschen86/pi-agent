@@ -81,7 +81,7 @@ node scripts/build-homebrew-release.mjs \
 
 - `pi-agent-VERSION-macos-arm64.tar.gz`：可审查的程序载荷，不含用户数据。
 - `pi-agent-VERSION-source.tar.gz`：本项目对应源码与固定锁文件。
-- `pi-agent-VERSION-image-library-sources.tar.gz`：图像库对应源码、补丁、构建配方及收据。
+- `pi-agent-VERSION-image-library-sources.tar.gz`：图像库对应源码、补丁、构建配方及收据。库版本（见 `source-receipt.json`）不变时，它放在按库版本固定的对应源码 Release 里供各版本共用，发行说明给出固定链接。
 - `pi-agent.rb`：使用实际载荷 SHA256、固定版本 Release URL 的 Formula。
 - `INSTALL.md`、`SHA256SUMS`。
 
@@ -97,4 +97,4 @@ node scripts/build-homebrew-release.mjs \
 
 ## 来源与许可证
 
-向导、本机服务和核心打包适配源自会话 rt-141635bd18a644d5 的 macOS 本机原型，迁移后由本目录维护；应用打包与磁盘映像逻辑不纳入本渠道。自有代码沿用该原型的 MIT LICENSE，第三方依赖保持各自许可。图像库的对应源码附件与载荷必须一并发布。
+向导、本机服务和核心打包适配源自会话 rt-141635bd18a644d5 的 macOS 本机原型，迁移后由本目录维护；应用打包与磁盘映像逻辑不纳入本渠道。自有代码沿用该原型的 MIT LICENSE，第三方依赖保持各自许可。图像库的对应源码必须与载荷在同一仓库的发行渠道免费提供：随发行放进同一 Release，或放进按库版本固定的对应源码 Release 并在发行说明里给出链接。

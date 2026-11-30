@@ -38,8 +38,9 @@ export function startTriageScheduler(options: {
   const { hour, minute } = options.triage.settings;
   // 登记到平台定时任务清单：时间以实际设置为准（设置里改过就按新的画），Agent 日历不用改代码就会跟上。
   registerPlatformScheduledTask({
-    id: "diagnostics-triage",
+    id: "diagnostics-triage", app: "平台", scene: "故障诊断", name: "链路分诊",
     schedule: dailyBeijingSchedule(hour, minute),
+    description: "每晚汇总上次分诊至今的前后端报错证据，按问题分诊后投给自愈",
     source: "apps/web/src/diagnostics/scheduler.ts"
   });
   let timer: NodeJS.Timeout | undefined, catchUp: NodeJS.Timeout | undefined, stopped = false;

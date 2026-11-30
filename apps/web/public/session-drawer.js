@@ -3,7 +3,8 @@
  * 手机上的「会话应用」不占底栏，像微信的「最近使用小程序」那样是盖在所有应用上方的一层：
  *   · 在其他一级应用里，随时从顶部光晕 / 页头下拉，或正文在顶部时继续下拉（有阻尼）→ 过阈值震动一下 → 松手，会话层落下；没过阈值松手则回弹。
  *   · 在会话列表里，滚到最底后继续往上推 → 过阈值震动一下 → 松手，会话层收回上方，回到下拉前的应用。
- * 会话详情（二级页）不参与：它保持原来的返回方式。
+ * 会话应用自己的页面（会话详情 / 新建、设置与设置子页）不参与：它们已经是主应用内部的层级，
+ * 返回用页头自己的返回键，下拉不会把人送回会话列表。
  *
  * 「之前的入口」：每次从某个一级应用进入会话（下拉、悬浮提醒、链接都算）就记下它；冷启动直接落在会话时没有记录，回到底栏第一个应用。
  * 切换动画是一张从上方（或下方）落下的「帘子」带着页面一起走，路由在帘子完全盖住屏幕时换页，再淡出帘子，不露出换页的空白。
@@ -54,11 +55,20 @@
   function returnTarget() {
     const view = appHome(origin)?.view;
     if (view && tabFor(view)) return { hash: origin, view };
+    // 二级页（设置、统计、记忆子页…）按下拉时记的是整条地址：原路回到那一页，不是回它所在应用的一级页
+    if (origin && !inSession(origin) && origin !== "#" && origin !== "#/") return { hash: origin, view: "", label: pageLabel(origin) };
     // 底栏最右是「全部产物」，它是所有产物的入口，没记住来源时回这里
     const home = tabFor("artifacts") || document.querySelector("#phone-bottom-nav .tabs > .tab[data-view]:not([hidden]):not([data-offline])");
     return home ? { hash: `#/${home.dataset.view}`, view: home.dataset.view } : { hash: "#/notes", view: "notes" };
   }
   const labelOf = (view) => (document.querySelector(`.tab[data-view="${view}"] .tab-label`)?.textContent || "").trim();
+  /** 二级页没有底栏标签，用页面自己的标题（没有就按模块给一个通用名字） */
+  const PAGE_LABELS = [[/^#\/settings/, "设置"], [/^#\/stats/, "统计"], [/^#\/memory/, "记忆"], [/^#\/notes\/widget/, "笔记"], [/^#\/artifacts\/evals/, "评测"]];
+  function pageLabel(hash) {
+    const shown = (headerBar()?.querySelector("h1, h2")?.textContent || "").trim();
+    const view = appHome(hash)?.view;
+    return (view && labelOf(view)) || shown || (PAGE_LABELS.find(([re]) => re.test(hash || ""))?.[1] || "");
+  }
   /** 列表底部的提示文字走 CSS 变量，列表重绘不会把它冲掉 */
   function syncHint() {
     const label = labelOf(returnTarget().view).replace(/["\\\n]/g, "");
@@ -67,9 +77,9 @@
   window.addEventListener("hashchange", () => {
     const prev = lastHash; lastHash = location.hash;
     if (inSession(lastHash) && !inSession(prev)) {
-      const home = appHome(prev);
-      if (home) {
-        origin = home.hash;
+      // 记下整条来路（含二级页），出来时原路回这一页
+      if (prev && prev !== "#" && prev !== "#/") {
+        origin = prev;
         try { sessionStorage.setItem(ORIGIN_KEY, origin); } catch { /* 忽略 */ }
       }
     }
@@ -82,6 +92,7 @@
     const b = document.body;
     if (!b.classList.contains("nav-bottom") || !b.classList.contains("rt-phone-list")) return;
     const view = pendingExitView || returnTarget().view;
+    if (!view) return; // 来自二级页：底栏上没有它，保持路由写好的选中态
     for (const t of document.querySelectorAll("#phone-bottom-nav .tabs > .tab[data-view]")) t.classList.toggle("active", t.dataset.view === view);
   }
   let wasSessionList = document.body.classList.contains("nav-bottom") && document.body.classList.contains("rt-phone-list");
@@ -101,11 +112,20 @@
 
   /* -------------------------------- 手势 -------------------------------- */
   const body = () => document.body;
-  /** enter：在其他一级应用里下拉进会话；exit：在会话列表里上推回入口；其余页面都不参与 */
+  /** 会话应用自己内部的页面：会话列表、会话详情 / 新建、设置（含设置子页）。
+   *  会话应用是主应用，这些页面都在它里面——下拉回会话列表等于绕开页头的返回键，
+   *  用户明确不要这个入口，所以只有真正在「别的应用」时下拉才当成进会话。 */
+  function mainAppPage() {
+    const b = body().classList;
+    if (b.contains("rt-phone-list") || b.contains("rt-phone-detail") || b.contains("rt-phone-new")) return true;
+    if (b.contains("settings-mode") || /^#\/settings(?:\/|$)/.test(location.hash || "")) return true;
+    return inSession(location.hash);
+  }
+  /** 下拉在别的应用里表示「想进智力球」：一级页、其它应用的二级页都一样；
+   *  智力球自己那一层（会话列表）反过来用上推退出；会话应用内部的二级页两个方向都不参与。 */
   function mode() {
-    const b = body();
-    if (!b.classList.contains("nav-bottom") || b.classList.contains("settings-mode") || b.classList.contains("stats-mode")) return null;
-    return b.classList.contains("rt-phone-list") ? "exit" : "enter";
+    if (body().classList.contains("rt-phone-list")) return "exit";
+    return mainAppPage() ? "" : "enter";
   }
   const scrollsY = (el) => /(auto|scroll)/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 1;
   const parentOf = el => el.parentElement || el.getRootNode()?.host || null;
@@ -354,12 +374,57 @@
     document.addEventListener("touchcancel", onCancel);
   }, { passive: true });
 
+  /* ---------------------------- iframe 里的下拉 --------------------------
+   * 小应用 / 小游戏住在同源 iframe 里，触摸事件不会冒到父页，父页的抽屉收不到。
+   * 由父页直接给 iframe 文档挂一份监听：语义和外面完全一样——内容在顶部继续下拉 = 想进智力球。
+   * 事件不抢：横滑（留给游戏自己的手势）、已滚动的中间位置、输入控件都让路。 */
+  function bindFrame(frame) {
+    if (!frame) return false;
+    let doc = null;
+    try { doc = frame.contentDocument; } catch { return false; }
+    if (!doc) { frame.addEventListener("load", () => bindFrame(frame), { once: true }); return false; }
+    // 首次导航会换掉整份文档（srcdoc / 换页）：自己挂一个 load，换完重新挂手势，不依赖调用方
+    if (!frame.__piDrawerLoadBound) {
+      frame.__piDrawerLoadBound = true;
+      frame.addEventListener("load", () => bindFrame(frame));
+    }
+    // srcdoc / 首次导航会把文档整个换掉，上一份监听跟着消失：按「这份文档本身」记，换了就重挂
+    if (frame.__piDrawerDoc === doc) return false;
+    frame.__piDrawerDoc = doc;
+    let startX = 0, startY = 0, tracking = false;
+    doc.addEventListener("touchstart", (ev) => {
+      tracking = false;
+      if (ev.touches.length !== 1) return;
+      const target = ev.target;
+      if (target instanceof Element && target.closest(IGNORE)) return;
+      const t = ev.touches[0];
+      if (t.clientX < EDGE || t.clientX > (frame.clientWidth || window.innerWidth) - EDGE) return;
+      tracking = true; startX = t.clientX; startY = t.clientY;
+    }, { passive: true });
+    doc.addEventListener("touchmove", (ev) => {
+      if (!tracking || ev.touches.length !== 1) return;
+      const t = ev.touches[0], dy = t.clientY - startY, dx = t.clientX - startX;
+      if (Math.abs(dx) > Math.abs(dy)) { tracking = false; return; }
+      if (dy < THRESHOLD / DAMP) return;
+      const scroller = doc.scrollingElement || doc.documentElement;
+      if (scroller && scroller.scrollTop > 1) return;
+      if ((doc.body?.scrollTop || 0) > 1) return;
+      tracking = false;
+      run("enter");
+    }, { passive: true });
+    doc.addEventListener("touchend", () => { tracking = false; }, { passive: true });
+    doc.addEventListener("touchcancel", () => { tracking = false; }, { passive: true });
+    return true;
+  }
+
   /** 不经过手指拖动直接进入 / 退出（悬浮提醒、点按底栏任意入口）：帘子与光印联动迁移，再换页 */
   function run(kind, target) {
     if (busy || gesture) return false;
     cancelAnimationFrame(momentum); momentum = 0;
     if (kind === "enter" && Date.now() < suppressEnterUntil) return false;
-    if (kind === "enter" ? inSession(location.hash) : !inSession(location.hash)) return false;
+    // 会话列表自己那一层用上推退出；会话应用内部（详情 / 设置）两个方向都不参与，其它页面下拉都进会话
+    if (kind === "enter" && mode() !== "enter") return false;
+    if (kind === "exit" && !inSession(location.hash)) return false;
     const g = { kind, dragging: true, ready: true, movers: null, curtain: null, target: kind === "exit" ? target : null };
     // 点是底栏上某个具体应用：选中态立刻切到它，退出动画里也不会先退回「来路」那颗圆点
     if (kind === "exit") { pendingExitView = resolveExitTarget(target).view || null; syncOriginActive(); }
@@ -391,6 +456,7 @@
   window.piSessionDrawer = {
     enter: () => run("enter"),
     exit: (target) => run("exit", target),
+    bindFrame,
     origin: () => returnTarget().hash,
     originView: () => returnTarget().view,
     refresh: () => { syncHint(); syncOriginActive(); }, // 导航排布 / 名称变了（nav-settings.js 调用）

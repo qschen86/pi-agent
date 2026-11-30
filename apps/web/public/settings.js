@@ -1,12 +1,12 @@
 "use strict";
 /*
- * 设置：独立页面，有自己的一条导航栏。自愈（基础组）是两级：#/settings/selfheal 板块列表，#/settings/selfheal/<板块> 板块详情。
+ * 设置：独立页面，有自己的一条导航栏。自愈（基础组）是两级：#/settings/selfheal 板块列表 + 定时任务，#/settings/selfheal/<板块> 板块详情。
  * 顶部先分「平台设置 / 应用设置」两栏（页内标签：扁平，只有选中项带液态玻璃，手机上左右滑也能切）：
  * - 平台设置目录按产品概念分三组，但没有单独的分组定位条：聚合后目录首屏就能看全，不再多占一行行高。
  *   - 智能球：会话及回复 / 记忆 / 能力增强（服务连接、技能）/ 通知（push 通知、通知服务、toast 通知）/ 授权（设备权限）。
  *     登录会话从「通知及授权」里拆出来，单独放在基础组（退出登录要一直有入口）。
  *   - 产物库：分类管理 / 可选应用（基础应用始终开启）。导航的名称、顺序与隐藏不在设置里，改在产物页卡片的长按菜单。
- *   - 基础：运行时接入与设置 / 账户资源 / 登录会话 / 网络及设备 / 深色模式 / 统计 / 自愈（含定时任务）/ 迭代升级。
+ *   - 基础：运行时接入与设置 / 账户资源 / 登录会话 / 网络及设备 / 深色模式 / 统计 / 自愈（含定时任务与自迭代）/ 迭代升级。
  *     服务连接是服务（GitHub、Cloudflare…）的连接账号；连接方式（CLI / MCP / API）只是标签，MCP 不单列。产品目前只有中文，没有语言项。
  * - 应用设置：各产物自己的设置，先列应用，再进单个应用。
  * 旧地址（#/settings/cache、capabilities、auth、noticeservice、connections、errorstats、codexreset 等）由 app.js 重定向到拆分后的页；
@@ -80,7 +80,7 @@
     { id: "upgrades", group: "base", label: "迭代升级", hint: runtimeUpdatesHint },
   ];
   // 旧分组 ID 兼容映射（除了 app.js 路由重定向，也保护直接设置 ui.settings.section 的场景）。
-  const SECTION_ALIAS = { cache: "reply", auth: "login", capabilities: "notifications", noticeservice: "notifications" };
+  const SECTION_ALIAS = { scheduled: "selfheal", cache: "reply", auth: "login", capabilities: "notifications", noticeservice: "notifications" };
   // 二级页：不在目录里出现，只能从父页进入（返回也回到父页）。
   const SUBS = {
     connectionaudit: { parent: "enhancement", label: "调用记录" },
@@ -149,10 +149,6 @@
   function memoryHint() {
     if (typeof window.piMemoryHint !== "function") return "公共记忆、提炼与注入";
     try { return window.piMemoryHint(); } catch { return "公共记忆、提炼与注入"; }
-  }
-  // 定时任务：每晚两个任务合并成一页，说明一条给统计、一条给 Codex 重置卡。
-  function scheduledHint() {
-    return `错误统计：${errorStatsHint()} · Codex：${codexResetHint()}`;
   }
   // 应用：先报有多少个可选应用开着；还没读到时退回静态说明，目录不会空着。
   function appsHint() {
@@ -546,18 +542,18 @@
   }
   function errorStatsHint() {
     const data = state().errorStats;
-    if (!data) return "手动统计与运行历史";
+    if (!data) return "";
     if (data.running) return "统计中…";
     const last = (data.runs || []).find((r) => r.status === "ok" || r.status === "failed");
-    return last ? `上次 ${beijing(last.startedAt)} · 新建待办 ${(last.created || []).length} 条` : "还没有统计记录";
+    return last ? `上次 ${beijing(last.startedAt)}` : "还没有统计记录";
   }
-  // Codex reset 卡：每晚北京时间 23:30 自动扫一次，这里显示可用张数与近 7 天用掉的张数。
+  // Codex reset 卡：每晚北京时间 23:30 自动扫一次，这里只说上次扫到什么时候。
   function codexResetHint() {
     const data = state().codexReset;
-    if (!data) return "每晚扫一次可用与使用情况";
+    if (!data) return "";
     if (data.running) return "扫描中…";
     if (!data.auth?.ok) return "没读到 Codex 登录态";
-    return `${data.availableCount ?? 0} 张可用 · 近 7 天用 ${data.stats?.used7d ?? 0} 张`;
+    return data.lastScanAt ? `上次 ${beijing(data.lastScanAt)}` : "还没有扫描记录";
   }
   function hintOf(item) {
     return typeof item.hint === "function" ? item.hint() : item.hint;
@@ -627,8 +623,7 @@
     // 内容仍复用原管理面板，路由负责选择聚合菜单和标签。
     if (wanted === "enhancement") return state().extra === "skills" ? "skills" : "connections";
     if (wanted === "upgrades") return state().extra === "app" ? "appversion" : state().extra === "frontend" ? "version" : "runtimeupdates";
-    if (wanted === "selfheal" && state().extra === "scheduled") return "scheduled";
-    if (["skills", "connections", "scheduled", "runtimeupdates", "version", "appversion"].includes(wanted)) return wanted;
+    if (["skills", "connections", "runtimeupdates", "version", "appversion"].includes(wanted)) return wanted;
     if (wanted === "home" || wanted === "application" || SUBS[wanted]) return wanted;
     return visibleSections().some((x) => x.id === wanted && !x.href) ? wanted : "home";
   }
@@ -638,14 +633,13 @@
     const current = section();
     if (["skills", "connections", "connectionaudit"].includes(current)) return "enhancement";
     if (["runtimeupdates", "version", "appversion"].includes(current)) return "upgrades";
-    return current === "scheduled" ? "selfheal" : current;
+    return current;
   }
   function sectionHref(id) { return `#/settings/${id}`; }
   function managementTabs() {
     if (installsRoute() || ruDetailRoute() || shBoardRoute() || section() === "connectionaudit") return null;
     const groups = {
       enhancement: [["connections", "服务连接", "enhancement"], ["skills", "技能", "enhancement/skills"]],
-      selfheal: [["selfheal", "自愈", "selfheal"], ["scheduled", "自迭代 / 定时任务", "selfheal/scheduled"]],
       upgrades: [["runtimeupdates", "运行时", "upgrades"], ["appversion", "APP", "upgrades/app"], ["version", "平台前端", "upgrades/frontend"]],
     };
     const items = groups[menuSection()];
@@ -797,7 +791,7 @@
   }
   /** #/settings/selfheal/<板块>：自愈的板块详情二级页。板块清单没读到之前先按地址里的 id 显示。 */
   function shBoardRoute() {
-    if (state().section !== "selfheal" || !state().extra || state().extra === "scheduled") return null;
+    if (state().section !== "selfheal" || !state().extra) return null;
     const known = (state().shOverview?.boards || []).find((b) => b.id === state().extra);
     return known || { id: state().extra, name: "板块" };
   }
@@ -821,11 +815,17 @@
     const backTarget = subRoute ? "#/settings/upgrades/app" : ru ? "#/settings/upgrades" : sh ? "#/settings/selfheal" : sub ? `#/settings/${sub.parent}` : detail ? (scope === "apps" ? "#/settings/application" : "#/settings") : backHref();
     const backLabel = subRoute ? "返回迭代升级" : ru ? "返回迭代升级" : sh ? "返回自愈" : sub ? `返回${SECTIONS.find((x) => x.id === sub.parent)?.label || "上一页"}` : scope === "apps" ? "返回应用设置" : "返回设置";
     const title = subRoute ? "安装历史" : ru ? ru.label.replace(/（.*?）/g, "") : sh ? sh.name : appId ? (app?.name || "应用设置") : (phone.matches && !root) ? (sub?.label || item?.label || "系统设置") : "系统设置";
+    // 自愈一级页的标题栏右侧：架构图入口（弹层，不占路由）。二级板块页不重复出现。
+    const arch = section() === "selfheal" && !state().extra && !sh && !subRoute
+      ? h("button", { type: "button", class: "settings-head-action", "data-self-heal-arch": "", "aria-haspopup": "dialog", "aria-label": "自愈架构图：流程图与分层职责", title: "架构图", onclick: () => openSelfHealArch() },
+        shArchIcon(), h("span", { class: "settings-head-action-text" }, "架构"))
+      : null;
     return h("header", { class: "settings-app-head page-navigation-head" },
       h("div", { class: "settings-head-row" },
         // 返回只留一个图标（不再带「返回」文字），标题紧跟其后左对齐。
         (!root || phone.matches) ? h("a", { class: "settings-back", href: backTarget, "aria-label": root ? "返回上一页" : backLabel, title: "返回" }, backIcon()) : null,
-        h("div", { class: "settings-app-title" }, h("h1", {}, title))),
+        h("div", { class: "settings-app-title" }, h("h1", {}, title)),
+        arch),
       // 手机进入具体设置页后，顶部只留返回图标和标题；范围标签属于设置首页，不在详情页重复出现。
       detail ? null : scopeTabs());
   }
@@ -1200,11 +1200,6 @@
     return [h("div", { class: "settings-embedded settings-embedded-memory", "data-settings-embed": "memory" }, window.renderPublicMemoryEmbedded())];
   }
 
-  // 定时任务：每晚的错误统计与 Codex Reset 扫描合并为一页，各保留自己的卡片和运行历史。
-  function scheduledSection() {
-    return [h("div", { class: "settings-scheduled" }, errorStatsSection(), codexResetSection())];
-  }
-
   // 登录：服务端登录会话列表、吊销、退出其他登录、退出登录。原来是「运行时」配置页底部的「登录会话」，现在归到系统设置。
   async function loadAuth() {
     const s = state();
@@ -1282,7 +1277,7 @@
     s.errorStatsLoading = false;
     clearTimeout(s.errorStatsPoll); s.errorStatsPoll = 0;
     // 有一轮在跑：隔几秒再读一次，跑完自动出现在历史里
-    if (s.errorStats?.running && ui.view === "settings") s.errorStatsPoll = setTimeout(() => { if (ui.view === "settings" && section() === "scheduled") void loadErrorStats(); }, 2500);
+    if (s.errorStats?.running && ui.view === "settings") s.errorStatsPoll = setTimeout(() => { if (ui.view === "settings" && section() === "selfheal") void loadErrorStats(); }, 2500);
     if (ui.view === "settings") renderMain();
   }
   // Codex reset：可用张数、近 7 / 30 天用掉的张数、扫描历史。数据都在服务端台账里，页面只读。
@@ -1294,7 +1289,7 @@
     catch (error) { s.codexResetError = error?.message || "读取 Codex reset 失败"; }
     s.codexResetLoading = false;
     clearTimeout(s.codexResetPoll); s.codexResetPoll = 0;
-    if (s.codexReset?.running && ui.view === "settings") s.codexResetPoll = setTimeout(() => { if (ui.view === "settings" && section() === "scheduled") void loadCodexReset(); }, 2500);
+    if (s.codexReset?.running && ui.view === "settings") s.codexResetPoll = setTimeout(() => { if (ui.view === "settings" && section() === "selfheal") void loadCodexReset(); }, 2500);
     if (ui.view === "settings") renderMain();
   }
   async function runCodexResetScan() {
@@ -1381,9 +1376,9 @@
       h("span", { class: "settings-run-verdict" }, pill),
       h("span", { class: "settings-run-assess-title" }, flakyLabel(file)),
       h("span", { class: "settings-run-assess-reason" }, reason));
-    return h("section", { class: "card settings-card", "data-error-stats-flaky": "" },
-      h("div", { class: "settings-card-head" }, h("div", {}, h("h2", {}, "门禁自动隔离"),
-        h("p", { class: "muted small" }, `部署前的自动检查，近 ${flaky.windowDays ?? 7} 天有 ${flaky.threshold ?? 3} 次「第一次没过、重跑才过」，会被自动隔离：照常运行，但红了不再拦住上线，14 天后到期恢复拦截。全程自动，不需要你操作。`))),
+    return h("div", { class: "settings-flaky-block", "data-error-stats-flaky": "" },
+      h("h3", { class: "settings-task-sub" }, "门禁自动隔离"),
+      h("p", { class: "muted small" }, `部署前的自动检查，近 ${flaky.windowDays ?? 7} 天有 ${flaky.threshold ?? 3} 次「第一次没过、重跑才过」，会被自动隔离：照常运行，但红了不再拦住上线，14 天后到期恢复拦截。全程自动，不需要你操作。`),
       entries.length
         ? h("ul", { class: "settings-run-assess" }, entries.map((e) => item("verdict-unsure", "已隔离", e.file, `北京时间 ${beijing(e.expiresAt)} 到期${e.runs ? ` · 隔离期间跑了 ${e.runs} 次，${e.red} 次红` : ""}`)))
         : h("p", { class: "muted small", role: "status" }, "目前没有被隔离的自动检查。"),
@@ -1392,9 +1387,9 @@
           h("ul", { class: "settings-run-assess" }, released.map((r) => item(r.suspectedRegression ? "verdict-bad" : "verdict-do", r.suspectedRegression ? "疑似真问题" : "已恢复", r.file, `北京时间 ${beijing(r.at)} · ${FLAKY_RELEASE[r.reason] || r.reason}`))))
         : null);
   }
-  function errorStatsSection() {
+  /** 自迭代（错误统计夜检）：展开在自愈首页的定时任务下面，不再单独占一页。 */
+  function errorStatsPanel() {
     const s = state();
-    if (!s.errorStatsLoaded) { s.errorStatsLoaded = true; void loadErrorStats(); }
     const data = s.errorStats;
     const running = !!data?.running || !!s.errorStatsStarting;
     const runs = data?.runs || [];
@@ -1404,29 +1399,27 @@
     const list = !data
       ? [s.errorStatsError ? h("div", { class: "settings-run-empty", role: "status" }, s.errorStatsError) : skeletonRows(3)]
       : runs.length ? runs.map(runItem) : [h("div", { class: "settings-run-empty" }, "还没有统计记录。点上面的「立即统计」跑第一轮。")];
-    return h("div", { class: "settings-errorstats" },
-      h("section", { class: "card settings-card" },
-        h("div", { class: "settings-card-head" },
-          h("div", {},
-            h("h2", {}, "错误统计"),
-            h("p", { class: "muted small" }, `每晚北京时间 ${data?.scheduleHour ?? 23}:${String(data?.scheduleMinute ?? 50).padStart(2, "0")} 自动统计工具、部署和记忆强约束的报错（增量入库）。近 ${data?.windowDays ?? 30} 天内同一个错误在 ${data?.minRuntimes ?? 2} 个及以上 runtime 各出现 ${data?.minPerRuntime ?? 2} 次，先由 DeepSeek（推理 high）带上下文评估值不值得做，评估结论作为「结论候选」投给自愈，由自愈按板块处置、需要你决定的也在自愈里；记忆强约束用尽重试的，出现 1 次就评估。`))),
-        h("div", { class: "settings-run-actions" },
-          h("button", { type: "button", class: "btn primary", "data-error-stats-run": "", disabled: running, "aria-busy": String(running), onclick: runErrorStats }, running ? "统计中…" : "立即统计"),
-          h("span", { class: "muted small", role: "status", "data-error-stats-status": "" }, status)),
-        s.errorStatsMessage ? h("p", { class: "settings-run-note small", role: "alert" }, s.errorStatsMessage) : null,
-        data?.nextRunAt ? h("p", { class: "muted small" }, `下次自动统计：北京时间 ${beijing(data.nextRunAt)}`) : null),
+    return h("div", { class: "settings-errorstats settings-task-panel" },
+      h("p", { class: "muted small" }, `每晚北京时间 ${data?.scheduleHour ?? 23}:${String(data?.scheduleMinute ?? 50).padStart(2, "0")} 自动统计工具、部署和记忆强约束的报错（增量入库）。近 ${data?.windowDays ?? 30} 天内同一个错误在 ${data?.minRuntimes ?? 2} 个及以上 runtime 各出现 ${data?.minPerRuntime ?? 2} 次，先由 DeepSeek（推理 high）带上下文评估值不值得做，评估结论作为「结论候选」投给自愈，由自愈按板块处置、需要你决定的也在自愈里；记忆强约束用尽重试的，出现 1 次就评估。`),
+      h("div", { class: "settings-run-actions" },
+        h("button", { type: "button", class: "btn primary", "data-error-stats-run": "", disabled: running, "aria-busy": String(running), onclick: runErrorStats }, running ? "统计中…" : "立即统计"),
+        h("span", { class: "muted small", role: "status", "data-error-stats-status": "" }, status)),
+      s.errorStatsMessage ? h("p", { class: "settings-run-note small", role: "alert" }, s.errorStatsMessage) : null,
+      data?.nextRunAt ? h("p", { class: "muted small" }, `下次自动统计：北京时间 ${beijing(data.nextRunAt)}`) : null,
       flakyCard(data?.flaky),
-      h("section", { class: "card settings-card" },
-        h("div", { class: "settings-card-head" }, h("div", {}, h("h2", {}, "统计历史"), h("p", { class: "muted small" }, "时间均为北京时间；点一轮查看明细和投给自愈的结论。"))),
-        h("div", { class: "settings-run-list", "data-error-stats-history": "" }, list)));
+      h("h3", { class: "settings-task-sub" }, "统计历史"),
+      h("p", { class: "muted small" }, "时间均为北京时间；点一轮查看明细和投给自愈的结论。"),
+      h("div", { class: "settings-run-list", "data-error-stats-history": "" }, list));
   }
 
   /* ------------------------------ 自愈 ------------------------------ */
   /*
    * 两级（docs/requirements/self-heal）：
-   * - 一级 #/settings/selfheal：每个基础板块一行，回答「最近一次检查怎么样、有没有等我审核的」；
-   * - 二级 #/settings/selfheal/<板块>：检查策略、屏蔽规则、归到这个板块的夜间任务、检查历史。
+   * - 一级 #/settings/selfheal：夜检状态、定时任务（含自迭代的错误统计与 Codex reset 扫描，展开就地看历史）、板块列表；
+   *   板块列表每个基础板块一行，回答「最近一次检查怎么样、有没有等我审核的」。
+   * - 二级 #/settings/selfheal/<板块>：检查策略、屏蔽规则、归到这个板块的定时任务、检查历史。
    *   检查历史先看分析结论和结果状态；点「分析过程」才展开过程；点结果状态看执行历史与任务。
+   * 定时任务 / 自迭代原来是自愈下面的第二个页内标签（#/settings/selfheal/scheduled），现全部并进一级页。
    */
   const SH_RESULT = {
     fixed: ["已修复", "ok"], "no-fix": ["不修复", ""], "awaiting-human": ["待人类审核", "warn"], fixing: ["修复中", ""], evaluating: ["评估中", ""], failed: ["处理失败", "bad"],
@@ -1441,6 +1434,94 @@
   /** 与 apps/web/src/self-heal/flaky.ts 的 FLAKY_REPEAT_WINDOW_DAYS 保持一致（页面只做文案）。 */
   const FLAKY_REPEAT_DAYS = 14;
 
+  /* ------------------------------ 自愈架构图 ------------------------------ */
+  /*
+   * 入口在自愈一级页标题栏右侧（.settings-head-action），点开是弹层：不新增路由、不改板块详情。
+   * 内容两段——上半「一轮夜检的流程」（今晚这条线怎么走、在哪分叉），下半「分层职责」（每层只管一件事）。
+   * 文案口径与 docs/requirements/self-heal 一致；数字取代码常量（5 个名额 / 失败 2 次 / 60 分钟看门狗 / 5 分钟对账）。
+   */
+  const SH_ARCH_FLOW = [
+    { id: "trigger", title: "触发", lead: "03:00 定时 / 启动补跑 / 手动「立即夜检」", points: ["补跑只看「今天 03:00 那次的跑没跑过」，不拿距上次多少小时猜", "看门狗：一轮超过 60 分钟记失败并释放 running，失败 30 分钟后重试一次"] },
+    { id: "gate", title: "闸门 · 先探一眼", lead: "只读探路：数四类待处理（证据包 / 待评估指纹 / 缓存告警 / flaky）", points: ["在状态副本上预演同一批增量采集：不调模型、不开会话、不落库"], branch: { label: "为空", text: "记一条 skips，本轮结束，不发通知" } },
+    { id: "ingest", title: "采集与分诊", lead: "增量采集 → 模型评估 → 候选", points: ["四类采集：工具失败 / 部署 / 约束耗尽 / flaky；游标和去重键在这推进", "名额用满算这一轮没做完：写「明晚接着排」，水位不推进"] },
+    { id: "merge", title: "归并", lead: "同一件事只留一条结论", points: ["去重复用 / 传输层簇键 / 事故时间窗 / 同类合并 / 领域归并，原始指纹留在成员里"] },
+    { id: "board", title: "归板块", lead: "9 个基础板块 + 其他", points: ["板块决定检查策略：分析模型、推理强度、屏蔽规则、夜间任务"] },
+    { id: "policy", title: "处置 · 三路", lead: "按「用户能不能感知」和「改动多大」分流", split: [
+      { title: "有感知", text: "只出方案，等你决定：批准修复 / 不修复 / 以后忽略这类" },
+      { title: "无感知 · 小修", text: "直接开修复会话，过门禁后自动部署，再发通知" },
+      { title: "无感知 · 大改", text: "DeepSeek Flash + GLM-5.3 Flash 双评，都认可且收益大于风险才修；修完不自动部署" },
+    ], points: ["硬规则：碰部署 / 鉴权 / 存储 / 会话核心、预计超过 3 个文件、成本评估为大 → 一律按大改", "名额：每轮最多 5 个自动修复会话，按 ROI 从高到低排"] },
+    { id: "fix", title: "修复会话", lead: "Claude Code · 独立 worktree · 免审批（夜里没人批）", points: ["内部会话不进会话列表，只从结论里的链接进"], branch: { label: "启动失败", text: "下一轮复用同一条结论重试；连续 2 次转人工，你批准后计数归零" } },
+    { id: "reconcile", title: "对账 · 每 5 分钟", lead: "只看 git 事实，不看模型自述", split: [
+      { title: "已合入 main", text: "已修复（自动部署的再核对一次）" },
+      { title: "有提交未合入", text: "待人类审核" },
+      { title: "没有提交", text: "不修复 / 处理失败" },
+    ], points: ["人在会话里自己部署、合进 main 之后，结论也会被收尾，不会停在「等你确认部署」"] },
+    { id: "output", title: "出口", lead: "服务通知（自愈场景）+ 设置 → 自愈", points: ["板块列表 → 板块详情（策略 / 屏蔽规则 / 夜间任务 / 检查历史）→ 结论"] },
+  ];
+  const SH_ARCH_LAYERS = [
+    ["0 上游", "报错当场被 runtime、前端与 CI 写成事件日志和证据包"],
+    ["1 触发", "03:00 定时、启动补跑、手动夜检、看门狗"],
+    ["2 闸门", "只读探路：四类待处理为空就跳过并留痕"],
+    ["3 采集与分诊", "增量采集加模型评估，投递成候选"],
+    ["4 归并", "去重复用、簇键、事故时间窗、同类与领域归并"],
+    ["5 板块", "9 个基础板块 + 其他"],
+    ["6 处置", "交人 / 小修自动 / 大改双评，硬规则升格，ROI 分名额"],
+    ["7 修复会话", "Claude Code、独立 worktree、内部会话"],
+    ["8 对账", "每 5 分钟按 git 事实判定结果"],
+    ["9 落盘与出口", "state.json、服务通知、自愈页面"],
+  ];
+  /** 标题栏按钮里的分层图标：三条不等宽横条，和目录图标的线条语言一致。 */
+  function shArchIcon() {
+    const box = document.createElement("span");
+    box.className = "settings-head-action-icon";
+    box.setAttribute("aria-hidden", "true");
+    box.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.8" y="4.2" width="16.4" height="3.8" rx="1.9"/><rect x="3.8" y="10.1" width="16.4" height="3.8" rx="1.9"/><rect x="3.8" y="16" width="10" height="3.8" rx="1.9"/></svg>';
+    return box;
+  }
+  function shArchStep(step, index) {
+    return h("section", { class: "sh-step", "data-sh-step": step.id },
+      h("span", { class: "sh-step-no", "aria-hidden": "true" }, String(index + 1)),
+      h("div", { class: "sh-step-card" },
+        h("h4", {}, step.title),
+        h("p", { class: "sh-step-lead" }, step.lead),
+        step.points?.length ? h("ul", { class: "sh-points" }, step.points.map((p) => h("li", {}, p))) : null,
+        step.split?.length ? h("div", { class: "sh-split" }, step.split.map((s) => h("div", { class: "sh-split-item" }, h("b", {}, s.title), h("span", {}, s.text)))) : null,
+        step.branch ? h("p", { class: "sh-branch" }, h("b", {}, step.branch.label), h("span", {}, step.branch.text)) : null));
+  }
+  function selfHealArchDialog() {
+    const dialog = h("dialog", { class: "sh-arch-dialog", "aria-labelledby": "sh-arch-title" });
+    const close = () => dialog.close();
+    dialog.append(
+      h("div", { class: "sh-arch-panel" },
+        h("div", { class: "sh-arch-head" },
+          h("div", { class: "sh-arch-heading" }, h("h2", { id: "sh-arch-title" }, "自愈架构"), h("p", {}, "每晚一轮：从报错到「已修复 / 交给你」。结果只认 git 事实。")),
+          h("button", { type: "button", class: "btn small sh-arch-close", "data-sh-arch-close": "", "aria-label": "关闭架构图", onclick: close }, "关闭")),
+        h("div", { class: "sh-arch-body" },
+          h("section", { class: "sh-arch-block", "data-sh-arch-flow": "" },
+            h("h3", {}, "一轮夜检的流程"),
+            h("div", { class: "sh-flow" }, SH_ARCH_FLOW.flatMap((step, i) => [
+              i ? h("div", { class: "sh-arrow", "aria-hidden": "true" }) : null,
+              shArchStep(step, i),
+            ]))),
+          h("section", { class: "sh-arch-block", "data-sh-arch-layers": "" },
+            h("h3", {}, "分层职责"),
+            h("dl", { class: "sh-layers" }, SH_ARCH_LAYERS.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]))))));
+    // 点背景关闭（点卡片不关）；关闭后把焦点还给入口按钮，键盘用户不会掉到页面顶上。
+    dialog.addEventListener("click", (ev) => { if (ev.target === dialog) close(); });
+    dialog.addEventListener("close", () => document.querySelector("[data-self-heal-arch]")?.focus());
+    return dialog;
+  }
+  function openSelfHealArch() {
+    const open = document.querySelector("dialog.sh-arch-dialog");
+    if (open) { open.close(); return; }
+    const dialog = selfHealArchDialog();
+    document.body.append(dialog);
+    dialog.showModal();
+    // 上一条已经退出的弹层不要留在 DOM 里
+    dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  }
+
   /** 待处理判定的一句话：与后端 pending 快照同口径（定时 / 手动都一样看它）。 */
   function shPendingText(p) {
     if (!p) return "";
@@ -1450,13 +1531,17 @@
   }
   function selfHealHint() {
     const data = state().shOverview;
-    if (!data) return "夜间检查、修复与历史";
+    if (!data) return "夜间检查、定时任务、修复与历史";
     if (data.running) return "夜检进行中…";
     const open = (data.boards || []).reduce((n, b) => n + (b.open || 0), 0);
+    // 定时任务也在这一页：launchd 里没装上的任务能直接从入口看出异常。
+    const unknown = (data.tasks || []).filter((t) => t.status === "unknown").length;
     const last = data.lastRunAt ? `上次 ${beijing(data.lastRunAt)}` : "还没有检查记录";
-    if (open) return `${last} · ${open} 条待处理`;
-    if (data.pending && data.pending.total === 0) return `${last} · 没有未处理的新增`;
-    return last;
+    const parts = [last];
+    if (open) parts.push(`${open} 条待处理`);
+    else if (data.pending && data.pending.total === 0) parts.push("没有未处理的新增");
+    if (unknown) parts.push(`${unknown} 个定时任务未确认`);
+    return parts.join(" · ");
   }
   async function loadSelfHeal() {
     const s = state();
@@ -1536,9 +1621,59 @@
       h("span", { class: "ru-row-main" }, h("b", {}, b.name), h("small", {}, b.description), h("small", {}, sub)),
       pill, h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›"));
   }
+  /**
+   * 一级：夜检状态 + 定时任务（含自迭代的错误统计与 Codex reset 扫描）+ 板块列表。
+   * 定时任务原来单独占一个页内标签（#/settings/selfheal/scheduled），现在并进这一页：
+   * 前三个任务就地展开运行历史，其余任务点一行进它归的板块。
+   */
+  const SH_TASK_PANELS = { "error-stats-nightly": "errorStats", "codex-reset-nightly": "codexReset" };
+  const SH_TASK_FIRST = ["self-heal-nightly", "error-stats-nightly", "codex-reset-nightly"];
+  const shTaskKey = (t) => String(t.id || "").replace(/^pi-agent:/, "");
+  function shTaskLast(t) {
+    const s = state();
+    const key = shTaskKey(t);
+    if (key === "self-heal-nightly") return s.shOverview?.lastRunAt ? `上次 ${beijing(s.shOverview.lastRunAt)}` : "还没有夜检记录";
+    if (key === "error-stats-nightly") return errorStatsHint();
+    if (key === "codex-reset-nightly") return codexResetHint();
+    return "";
+  }
+  function shTaskRow(t) {
+    const s = state();
+    const key = shTaskKey(t);
+    const panel = SH_TASK_PANELS[key];
+    const open = !!s.shTaskOpen?.[key];
+    const meta = [t.boardName || "其他", shScheduleText(t.schedule), shTaskLast(t), t.status === "unknown" ? "未确认" : ""].filter(Boolean).join(" · ");
+    const main = h("span", { class: "settings-run-main" },
+      h("span", { class: "settings-run-title" }, t.name || key),
+      h("span", { class: "settings-run-meta" }, meta));
+    // 没有运行历史的任务不另造详情页：一行点进它归的板块。
+    if (!panel) return h("a", { class: "settings-run-row", href: `#/settings/selfheal/${t.board}`, "data-sh-task": key, title: t.description || "" },
+      main, h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›"));
+    const toggle = () => {
+      const st = state();
+      st.shTaskOpen = { ...(st.shTaskOpen || {}), [key]: !open };
+      renderMain();
+    };
+    return h("div", { class: `settings-run-item${open ? " open" : ""}`, "data-sh-task": key },
+      h("button", { type: "button", class: "settings-run-row", "aria-expanded": String(open), title: t.description || "", onclick: toggle },
+        main, h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›")),
+      open ? h("div", { class: "settings-run-detail" }, panel === "errorStats" ? errorStatsPanel() : codexResetPanel()) : null);
+  }
+  /** 一级页的定时任务清单：一行一个任务，有历史的就地展开。 */
+  function shTaskListCard(tasks) {
+    return h("section", { class: "card settings-card", "data-self-heal-tasks": "" },
+      h("div", { class: "settings-card-head" }, h("div", {},
+        h("h2", {}, "定时任务"),
+        h("p", { class: "muted small" }, "平台自己跑的定时任务与自迭代（错误统计夜检）：跑出来的结论、修复会话和人的决定都在自愈里。点一行看运行历史，没有历史的点进它归的板块；和 Agent 日历是同一份清单。"))),
+      tasks.length ? h("div", { class: "settings-run-list settings-task-list" }, tasks.map(shTaskRow))
+        : h("p", { class: "muted small" }, "还没有登记平台定时任务。"));
+  }
   function selfHealHome() {
     const s = state();
     const data = s.shOverview;
+    // 定时任务那一栏要先能报「上次什么时候跑的」：两个快照随首页一起读（只读、轻量），不展开也会显示。
+    if (!s.errorStatsLoaded) { s.errorStatsLoaded = true; void loadErrorStats(); }
+    if (!s.codexResetLoaded) { s.codexResetLoaded = true; void loadCodexReset(); }
     const running = !!data?.running || !!s.shStarting;
     const status = running ? "夜检进行中，跑完会自动更新下面的内容…" : data?.lastRunAt ? `上次夜检 ${beijing(data.lastRunAt)}（北京时间）` : "还没有夜检记录。";
     // 跑不跑只看「有没有未处理的新增」：跳过也要在页面上说清原因（不发服务通知）
@@ -1548,6 +1683,12 @@
       skip ? `；${beijing(skip.at)} 这一次没有跑：${skip.detail}` : "",
       data.stalled ? "；上一轮还在跑（已超过时长上限，进程没退出）" : ""
     ].filter(Boolean).join("") : "";
+    // 同一个任务可能在 launchd 里有多条规则：页面上一个任务只占一行，自愈相关的三件排在最前。
+    const seen = new Set();
+    const rank = (t) => { const i = SH_TASK_FIRST.indexOf(shTaskKey(t)); return i < 0 ? 99 : i; };
+    const tasks = [...(data?.tasks || [])]
+      .filter((t) => { const key = shTaskKey(t); if (seen.has(key)) return false; seen.add(key); return true; })
+      .sort((a, b) => rank(a) - rank(b) || shTaskKey(a).localeCompare(shTaskKey(b)));
     return [
       h("section", { class: "card settings-card", "data-self-heal-intro": "" },
         h("div", { class: "settings-card-head" }, h("div", {},
@@ -1560,14 +1701,14 @@
           h("span", { class: "muted small", role: "status" }, status)),
         s.shMessage ? h("p", { class: "settings-run-note small", role: "alert" }, s.shMessage) : null,
         gate ? h("p", { class: "muted small", "data-self-heal-gate": "" }, gate) : null,
-        data?.nextRunAt ? h("p", { class: "muted small" }, `下次夜检：北京时间 ${beijing(data.nextRunAt)} · 每晚最多自动开 ${data.maxAutoFixPerRun ?? 3} 个修复会话`) : null,
+        data?.nextRunAt ? h("p", { class: "muted small" }, `下次夜检：北京时间 ${beijing(data.nextRunAt)} · 每晚最多自动开 ${data.maxAutoFixPerRun ?? 5} 个修复会话，名额按分析账 ROI（收益 ÷ 投入）从高到低排`) : null,
         data && !data.migratedAt ? h("div", { class: "settings-run-actions" },
-          h("button", { type: "button", class: "btn small", "data-self-heal-migrate": "", disabled: !!s.shBusy, onclick: () => void shAct("migrate", () => api("/api/self-heal/migrate-debug", { method: "POST", body: "{}" }), "旧的 debug 待办已迁入自愈，原待办已删除（备份 JSON 已保存）") }, "迁入旧的 debug 待办（先备份、再删待办）"),
-          h("span", { class: "muted small" }, "一次性：把旧「平台 / debug」待办里还能用的线索转成自愈结论，然后删掉那些待办。")) : data?.migratedAt ? h("p", { class: "muted small" }, `旧 debug 待办已迁入：北京时间 ${beijing(data.migratedAt)}`) : null),
+          h("button", { type: "button", class: "btn small", "data-self-heal-migrate": "", disabled: !!s.shBusy, onclick: () => void shAct("migrate", () => api("/api/self-heal/migrate-debug", { method: "POST", body: "{}" }), "旧的 debug 待办已迁入自愈，原待办已删除（备份 JSON 已保存）") }, "迁入旧 debug 待办"),
+          h("span", { class: "muted small" }, "一次性：先备份、再删待办；把旧「平台 / debug」待办里还能用的线索转成自愈结论。")) : data?.migratedAt ? h("p", { class: "muted small" }, `旧 debug 待办已迁入：北京时间 ${beijing(data.migratedAt)}`) : null),
       !data
         ? (s.shError ? h("div", { class: "settings-run-empty", role: "status" }, s.shError) : skeletonRows(5, "正在读取自愈板块…"))
-        : h("div", { class: "ru-rows", "data-self-heal-boards": "" }, data.boards.map(shBoardRow)),
-    ];
+        : [shTaskListCard(tasks), h("div", { class: "ru-rows", "data-self-heal-boards": "" }, data.boards.map(shBoardRow))],
+    ].flat();
   }
 
   /** 二级：板块详情。 */
@@ -1611,14 +1752,37 @@
         h("button", { type: "button", class: "btn small", disabled: !!s.shBusy, onclick: () => void shAct("ignore", () => api(`/api/self-heal/ignore/${encodeURIComponent(r.id)}`, { method: "DELETE" }), "已恢复这类报错的检查") }, "恢复")))) : h("p", { class: "muted small" }, "还没有屏蔽任何报错。"),
       h("div", { class: "sh-ignore-add" }, input, h("button", { type: "button", class: "btn small", disabled: !!s.shBusy, onclick: add }, "屏蔽")));
   }
+  /** 板块详情里的夜间任务：清单统一在自愈首页，这里只留归属说明和入口。 */
   function shTasksCard(d) {
     const tasks = d.tasks || [];
     return h("section", { class: "card settings-card", "data-sh-tasks": "" },
-      h("div", { class: "settings-card-head" }, h("div", {}, h("h2", {}, "夜间任务"), h("p", { class: "muted small" }, "归到这个板块的定时任务，和 Agent 日历是同一份清单。"))),
-      tasks.length ? h("ul", { class: "sh-tasks" }, tasks.map((t) => h("li", {},
-        h("span", { class: "sh-task-main" }, h("b", {}, t.name), h("small", { class: "muted" }, t.description)),
-        h("span", { class: "sh-task-when" }, shScheduleText(t.schedule), t.status === "unknown" ? h("small", { class: "muted" }, "未确认") : null)))) : h("p", { class: "muted small" }, "没有夜间任务归到这个板块。"));
+      h("div", { class: "settings-card-head" }, h("div", {}, h("h2", {}, "夜间任务"),
+        h("p", { class: "muted small" }, tasks.length
+          ? `这个板块有 ${tasks.length} 个定时任务（${tasks.map((t) => `${t.name} ${shScheduleText(t.schedule)}`).join("、")}）。运行历史和状态在自愈首页的「定时任务」里看。`
+          : "没有定时任务归到这个板块。"))),
+      h("a", { class: "btn small", href: "#/settings/selfheal" }, "看全部定时任务"));
   }
+  /** 影响面一句话：人决定「先修哪条」时最需要这个（以前只写在分析过程的文字里）。 */
+  function shImpactText(f) {
+    const i = f.impact;
+    if (!i || !i.occurrences) return "";
+    const bits = [`出现 ${i.occurrences} 次`];
+    if (i.sessions) bits.push(`${i.sessions} 个浏览会话`);
+    if (i.runtimeCount) bits.push(`${i.runtimeCount} 个 runtime`);
+    if (i.firstSeen) bits.push(`${String(i.firstSeen).slice(5, 10)} 起`);
+    return `影响：${bits.join("，")}`;
+  }
+
+  /** 分析账一句话：收益（次数 × 单次损耗档）÷ 投入档 = ROI，名额按它排。 */
+  function shRoiText(f) {
+    const r = f.roi;
+    if (!r) return "";
+    const benefit = `收益 ${r.benefit}（${r.occurrences} 次 × 损耗档 ${r.lossTier}）`;
+    if (r.costTier === undefined || r.roi === undefined) return `分析账：${benefit}，还没判投入`;
+    const costName = { 1: "小", 2: "中", 4: "大" }[r.costTier] || String(r.costTier);
+    return `分析账：${benefit}÷ 投入 ${r.costTier}（${costName}${r.costReason ? `：${r.costReason}` : ""}）= ROI ${r.roi}`;
+  }
+
   function shFinding(f, boardId) {
     const s = state();
     const [label, tone] = SH_RESULT[f.result] || [f.result, ""];
@@ -1633,6 +1797,8 @@
         h("span", { class: "sh-finding-title" }, f.title),
         h("button", { type: "button", class: `ru2-pill sh-result-btn${tone ? ` ${tone}` : ""}`, "data-sh-result-btn": "", "aria-expanded": String(resultOpen), onclick: () => shToggle(`r:${f.id}`) }, label, h("span", { class: "sh-chev", "aria-hidden": "true" }, "›"))),
       h("p", { class: "sh-conclusion" }, f.resultReason || f.conclusion),
+      shImpactText(f) ? h("p", { class: "muted small", "data-sh-impact": "" }, shImpactText(f)) : null,
+      shRoiText(f) ? h("p", { class: "muted small", "data-sh-roi": "" }, shRoiText(f)) : null,
       kids.length ? h("div", { class: "sh-kids" },
         h("button", { type: "button", class: "sh-link", "data-sh-kids-btn": "", "aria-expanded": String(kidsOpen), onclick: () => shToggle(`k:${f.id}`) },
           `同类 ${kids.length} 条已并入${kidsOpen ? "（收起）" : "，展开看原条目"}`),
@@ -2088,9 +2254,9 @@
     return kind ? runtimeUpdatesDetail(kind, data) : runtimeUpdatesList(data);
   }
   const CODEX_TRIGGER = { schedule: "定时", "catch-up": "补扫", manual: "手动" };
-  function codexResetSection() {
+  /** Codex reset 夜间扫描：同样展开在自愈首页的定时任务下面。 */
+  function codexResetPanel() {
     const s = state();
-    if (!s.codexResetLoaded) { s.codexResetLoaded = true; void loadCodexReset(); }
     const data = s.codexReset;
     const running = !!data?.running || !!s.codexResetStarting;
     const stats = data?.stats || {};
@@ -2117,29 +2283,25 @@
         h("p", { class: "settings-run-line" }, `${CODEX_TRIGGER[scan.trigger] || "扫描"} · ${scan.status === "ok" ? "成功" : scan.status === "running" ? "进行中" : "失败"} · 可用 ${scan.availableCount ?? "—"} 张`),
         h("p", { class: "settings-run-line muted" }, [beijing(scan.finishedAt || scan.startedAt), scan.newGranted?.length ? `新发放 ${scan.newGranted.length} 张` : "", scan.newUsed?.length ? `新使用 ${scan.newUsed.length} 张` : "", scan.error || ""].filter(Boolean).join(" · "))))
       : h("div", { class: "settings-run-empty" }, "还没有扫描记录。点上面的「立即扫描」跑第一轮。");
-    return h("div", { class: "settings-codexreset" },
-      h("section", { class: "card settings-card" },
-        h("div", { class: "settings-card-head" },
-          h("div", {},
-            h("h2", {}, "Codex Reset"),
-            h("p", { class: "muted small" }, `每晚北京时间 ${data?.scheduleHour ?? 23}:${String(data?.scheduleMinute ?? 30).padStart(2, "0")} 自动扫一次 Codex 的 reset 卡：现在有几张可用、过去 7 天用掉几张。数据来自 Codex 自己的用量接口（只读），不打开、不点击客户端。`))),
-        h("div", { class: "settings-run-actions" },
-          h("button", { type: "button", class: "btn primary", "data-codex-reset-run": "", disabled: running, "aria-busy": String(running), onclick: runCodexResetScan }, running ? "扫描中…" : "立即扫描"),
-          h("span", { class: "muted small", role: "status", "data-codex-reset-status": "" }, status)),
-        s.codexResetMessage ? h("p", { class: "settings-run-note small", role: "alert" }, s.codexResetMessage) : null,
-        data?.nextRunAt ? h("p", { class: "muted small" }, `下次自动扫描：北京时间 ${beijing(data.nextRunAt)}`) : null),
-      h("section", { class: "card settings-card" },
-        h("div", { class: "settings-card-head" }, h("div", {}, h("h2", {}, "重置卡用量"), h("p", { class: "muted small" }, "时间均为北京时间；本地台账会一直累积，不受 Codex 只保留 30 天流水的限制。"))),
-        h("div", { class: "settings-deploy-metrics" },
-          metric("可用", data?.availableCount ?? 0, "张", auth?.ok ? null : h("span", {}, "没读到登录态")),
-          metric("近 7 天用掉", stats.used7d ?? 0, "张", stats.lastUsedAt ? h("span", {}, `最近 ${beijing(stats.lastUsedAt)}`) : h("span", {}, "没有记录")),
-          metric("累计用掉", stats.usedTotal ?? 0, "张", h("span", {}, `近 30 天 ${stats.used30d ?? 0} 张`))),
-        h("div", { class: "codex-reset-block" },
-          h("p", { class: "muted small" }, "当前可用："),
-          creditList)),
-      h("section", { class: "card settings-card" },
-        h("div", { class: "settings-card-head" }, h("div", {}, h("h2", {}, "扫描历史"), h("p", { class: "muted small" }, "最近 12 轮；点「立即扫描」可手动补一次。"))),
-        h("div", { class: "settings-run-list", "data-codex-reset-history": "" }, scanList)));
+    return h("div", { class: "settings-codexreset settings-task-panel" },
+      h("p", { class: "muted small" }, `每晚北京时间 ${data?.scheduleHour ?? 23}:${String(data?.scheduleMinute ?? 30).padStart(2, "0")} 自动扫一次 Codex 的 reset 卡：现在有几张可用、过去 7 天用掉几张。数据来自 Codex 自己的用量接口（只读），不打开、不点击客户端。`),
+      h("div", { class: "settings-run-actions" },
+        h("button", { type: "button", class: "btn primary", "data-codex-reset-run": "", disabled: running, "aria-busy": String(running), onclick: runCodexResetScan }, running ? "扫描中…" : "立即扫描"),
+        h("span", { class: "muted small", role: "status", "data-codex-reset-status": "" }, status)),
+      s.codexResetMessage ? h("p", { class: "settings-run-note small", role: "alert" }, s.codexResetMessage) : null,
+      data?.nextRunAt ? h("p", { class: "muted small" }, `下次自动扫描：北京时间 ${beijing(data.nextRunAt)}`) : null,
+      h("h3", { class: "settings-task-sub" }, "重置卡用量"),
+      h("p", { class: "muted small" }, "时间均为北京时间；本地台账会一直累积，不受 Codex 只保留 30 天流水的限制。"),
+      h("div", { class: "settings-deploy-metrics" },
+        metric("可用", data?.availableCount ?? 0, "张", auth?.ok ? null : h("span", {}, "没读到登录态")),
+        metric("近 7 天用掉", stats.used7d ?? 0, "张", stats.lastUsedAt ? h("span", {}, `最近 ${beijing(stats.lastUsedAt)}`) : h("span", {}, "没有记录")),
+        metric("累计用掉", stats.usedTotal ?? 0, "张", h("span", {}, `近 30 天 ${stats.used30d ?? 0} 张`))),
+      h("div", { class: "codex-reset-block" },
+        h("p", { class: "muted small" }, "当前可用："),
+        creditList),
+      h("h3", { class: "settings-task-sub" }, "扫描历史"),
+      h("p", { class: "muted small" }, "最近 12 轮；点「立即扫描」可手动补一次。"),
+      h("div", { class: "settings-run-list", "data-codex-reset-history": "" }, scanList));
   }
 
   function deploySummary(data) {
@@ -3743,7 +3905,6 @@
     remote: remoteSection,
     theme: themeSection,
     selfheal: selfHealSection,
-    scheduled: scheduledSection,
     runtimeupdates: runtimeUpdatesSection,
     version: versionSection,
     appversion: appVersionSection,

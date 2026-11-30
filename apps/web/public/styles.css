@@ -5062,6 +5062,54 @@ button.settings-row { width: 100%; border-left: 0; border-right: 0; border-botto
 .sh-task-type { display: inline-block; padding: 0 6px; border-radius: var(--r-pill); background: var(--surface); border: 1px solid var(--border); font-size: var(--fs-xs); color: var(--muted); }
 .sh-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
 .sh-actions .btn { white-space: nowrap; min-height: 36px; }
+/* 自愈架构图：标题栏右侧入口（手机 44 触控）+ 弹层（手机全屏、PC 居中大卡）。
+   内容是一轮夜检的流程图 + 分层职责；两者都是单列纵向，页面不出现横向滚动。 */
+.settings-head-action { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 40px; padding: 0 12px 0 10px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); color: var(--text); font: inherit; font-size: var(--fs-sm); font-weight: 600; cursor: pointer; white-space: nowrap; }
+.settings-head-action:hover { background: var(--surface-2); }
+.settings-head-action:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.settings-head-action-icon { display: grid; place-items: center; color: var(--muted); }
+.settings-head-action:hover .settings-head-action-icon { color: var(--accent); }
+.settings-head-action-icon svg { display: block; width: 18px; height: 18px; }
+.sh-arch-dialog { width: min(720px, calc(100vw - 48px)); max-width: 100vw; height: min(86dvh, 880px); max-height: 100dvh; padding: 0; border: 1px solid var(--border); border-radius: var(--r-xl); background: var(--surface); color: var(--text); overflow: hidden; box-shadow: var(--shadow-sheet); }
+.sh-arch-dialog::backdrop { background: var(--scrim); }
+.sh-arch-panel { display: flex; flex-direction: column; height: 100%; min-width: 0; }
+.sh-arch-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 16px 20px 10px; border-bottom: 1px solid var(--border); }
+.sh-arch-heading { min-width: 0; }
+.sh-arch-heading h2 { margin: 0; font-size: var(--fs-h1); font-weight: 600; }
+.sh-arch-heading p { margin: 2px 0 0; color: var(--muted); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.sh-arch-close { flex: none; min-height: 36px; }
+.sh-arch-body { flex: 1 1 auto; min-width: 0; overflow: auto; overscroll-behavior: contain; padding: 14px 20px max(18px, var(--safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 20px; }
+.sh-arch-block > h3 { margin: 0 0 10px; font-size: var(--fs-md); font-weight: 600; }
+.sh-flow { display: flex; flex-direction: column; min-width: 0; }
+.sh-step { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 10px; min-width: 0; }
+.sh-step-no { grid-column: 1; display: grid; place-items: center; width: 22px; height: 22px; margin: 10px 0 0; border-radius: 50%; border: 1px solid var(--border); background: var(--surface); color: var(--muted); font-size: 11px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.sh-step-card { min-width: 0; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface-2); }
+.sh-step-card h4 { margin: 0; font-size: var(--fs-md); font-weight: 600; }
+.sh-step-lead { margin: 3px 0 0; font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.sh-points { margin: 6px 0 0; padding-left: 16px; color: var(--muted); font-size: var(--fs-xs); display: flex; flex-direction: column; gap: 3px; }
+.sh-points li { overflow-wrap: anywhere; }
+.sh-split { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px; margin-top: 8px; }
+.sh-split-item { min-width: 0; padding: 7px 9px; border: 1px solid var(--border); border-radius: var(--r-sm); background: var(--surface); }
+.sh-split-item b { display: block; font-size: var(--fs-xs); font-weight: 600; color: var(--accent); }
+.sh-split-item span { display: block; margin-top: 2px; font-size: var(--fs-xs); color: var(--muted); overflow-wrap: anywhere; }
+.sh-branch { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; margin: 8px 0 0; padding: 6px 9px; border-radius: var(--r-sm); background: color-mix(in srgb, var(--warn) 12%, var(--surface)); font-size: var(--fs-xs); overflow-wrap: anywhere; }
+.sh-branch b { color: var(--warn); font-weight: 600; }
+.sh-branch span { color: var(--text); }
+.sh-arrow { display: flex; align-items: center; height: 18px; padding-left: 5px; color: var(--muted); font-size: 12px; }
+.sh-arrow::before { content: "↓"; }
+.sh-layers { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 7px 12px; margin: 0; font-size: var(--fs-sm); }
+.sh-layers dt { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sh-layers dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .settings-head-action { min-height: 44px; }
+  .sh-arch-dialog { position: fixed; inset: 0; margin: 0; width: 100vw; height: 100dvh; max-height: 100dvh; border: 0; border-radius: 0; }
+  .sh-arch-head { padding: max(10px, var(--safe-area-inset-top)) 14px 10px; }
+  .sh-arch-body { padding: 12px 14px max(16px, var(--safe-area-inset-bottom)); }
+  .sh-arch-close { min-height: 44px; }
+  .sh-layers { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .sh-layers dt { font-weight: 600; }
+  .sh-layers dd { margin-bottom: 8px; }
+}
 .ru2-reassure { margin: 10px 0 0; padding: 8px 10px; border-radius: var(--r-md); background: var(--surface-2); font-size: var(--fs-sm); color: var(--muted); }
 .ru-auto-status h3 .ru2-pill, .ru-auto-card h3 .ru2-pill { font-weight: 600; }
 .ru-auto-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
@@ -5151,6 +5199,16 @@ a.settings-deploy-row:hover, a.settings-deploy-row:focus-visible { background: v
 .settings-run-state.running { color: var(--accent); background: var(--accent-soft); }
 .settings-run-state.interrupted { color: var(--warn); background: var(--warn-soft); }
 .settings-run-detail { display: flex; flex-direction: column; gap: 6px; padding: 0 14px 14px; font-size: var(--fs-md); min-width: 0; }
+/* 自愈首页的定时任务：一行一个任务，有历史的就地展开；没历史的整行进归属板块。 */
+.settings-task-list { min-height: 0; }
+.settings-task-list .settings-run-row { grid-template-columns: minmax(0, 1fr) auto; color: inherit; text-decoration: none; }
+.settings-task-list .settings-run-row .settings-run-chev { margin-left: 4px; }
+.settings-task-panel { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.settings-task-panel .settings-run-actions { margin-bottom: 0; }
+.settings-task-panel .settings-deploy-metrics { margin: 2px 0 4px; }
+.settings-task-sub { margin: 12px 0 2px; font-size: var(--fs-md); font-weight: 600; }
+.settings-task-panel .settings-run-list { min-height: 0; }
+.settings-flaky-block { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .settings-run-line { margin: 0; overflow-wrap: anywhere; }
 .settings-run-todos { margin: 4px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
 .settings-run-todos li { overflow-wrap: anywhere; }
@@ -11525,10 +11583,6 @@ html[data-android-edge] .session-halo:not(.at-bottom) .session-halo-logo { top: 
 .pi-remodel-editor { position: fixed; inset: 0; width: 100vw; max-width: none; height: 100dvh; max-height: 100dvh; margin: 0; padding: 0; border: 0; border-radius: 0; background: var(--bg); color: var(--text); display: none; flex-direction: column; }
 .pi-remodel-editor[open] { display: flex; }
 .pi-remodel-editor::backdrop { background: rgba(0, 0, 0, .5); }
-.pi-remodel-top { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: calc(6px + var(--safe-area-inset-top)) 10px 6px; background: var(--surface); border-bottom: 1px solid var(--border); }
-.pi-remodel-head-text { flex: 1 1 120px; min-width: 0; }
-.pi-remodel-title { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 600; }
-.pi-remodel-sub { margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 11px; }
 .pi-remodel-close { flex: none; width: 32px; height: 32px; border: 0; border-radius: 50%; background: var(--surface-2); color: var(--text); font-size: 20px; line-height: 1; cursor: pointer; }
 .pi-remodel-stage { position: relative; flex: 1 1 auto; min-height: 0; overflow-x: hidden; overflow-y: auto; padding: 12px; -webkit-overflow-scrolling: touch; }
 .pi-remodel-canvas { display: block; width: 100%; max-width: 860px; height: auto; margin: 0 auto; border-radius: 10px; background: #fff; box-shadow: var(--shadow-1); touch-action: none; }
@@ -11538,19 +11592,26 @@ html[data-android-edge] .session-halo:not(.at-bottom) .session-halo-logo { top: 
 
 /* 改造：蒙层与标注直接盖在活页面上（截图后置），画布就是整块屏幕。
    工具都收成浮在蒙层上的小胶囊，不占画布空间，也不挡要标注的位置。 */
-.pi-remodel-editor[data-live] { background: transparent; }
+.pi-remodel-editor[data-live] {
+  background: transparent;
+  /* 顶部浮层离屏幕顶边的距离：状态栏（安全区）以下再留 20px，且离顶边至少 60px。
+     贴得太近会落进系统状态栏 / 顶部下拉手势区，看得见但手指按不到（真机反馈）。 */
+  --rm-top: max(60px, calc(var(--safe-area-inset-top, env(safe-area-inset-top, 0px)) + 20px));
+}
 .pi-remodel-editor[data-live]::backdrop { background: transparent; }
+/* 点 × 时画面先淡掉，但 dialog 仍留在原位吃掉这一下的 click，不让它落到下面的页面上 */
+.pi-remodel-editor.is-closing { opacity: 0; transition: opacity .12s ease; pointer-events: auto; }
+.pi-remodel-editor.is-closing::backdrop { background: transparent; }
 .pi-remodel-editor[data-live] .pi-remodel-stage { position: fixed; inset: 0; padding: 0; overflow: hidden; }
 .pi-remodel-editor[data-live] .pi-remodel-canvas { width: 100%; max-width: none; height: 100%; border-radius: 0; background: transparent; box-shadow: none; }
-.pi-remodel-editor[data-live] .pi-remodel-top {
-  position: fixed; z-index: 3; inset: 0 0 auto 0; display: flex; align-items: center; gap: 6px;
-  padding: calc(8px + env(safe-area-inset-top)) 10px 0; background: transparent; border: 0; pointer-events: none;
+.pi-remodel-editor[data-live] .pi-remodel-close {
+  /* 自己 fixed 到右上角，不挂在顶栏里：顶栏是 pointer-events:none 的容器 */
+  position: fixed; z-index: 5; top: var(--rm-top); right: max(12px, var(--safe-area-inset-right, env(safe-area-inset-right, 0px)));
+  width: 48px; height: 48px; font-size: 26px; border-radius: 50%;
+  background: rgba(18, 16, 38, .6); border: 1px solid rgba(255, 255, 255, .24); color: #fff;
+  display: grid; place-items: center; padding: 0; cursor: pointer; pointer-events: auto; touch-action: manipulation;
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
 }
-.pi-remodel-editor[data-live] .pi-remodel-top > * { pointer-events: auto; }
-.pi-remodel-editor[data-live] .pi-remodel-head-text { flex: 1 1 auto; min-width: 0; pointer-events: none; }
-.pi-remodel-editor[data-live] .pi-remodel-title { max-width: 100%; color: #fff; text-shadow: 0 1px 4px rgba(0, 0, 0, .55); }
-.pi-remodel-editor[data-live] .pi-remodel-sub { display: none; }
-.pi-remodel-editor[data-live] .pi-remodel-close { width: 36px; height: 36px; font-size: 22px; background: rgba(18, 16, 38, .55); border: 1px solid rgba(255, 255, 255, .22); color: #fff; -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); }
 /* 工具与操作都是浮在蒙层之上的一层：浅色卡面 + 投影，跟底下的暗色分得开 */
 .pi-remodel-editor[data-live] .pi-remodel-undo {
   position: fixed; z-index: 3; left: 10px; bottom: calc(10px + env(safe-area-inset-bottom));
@@ -11587,14 +11648,51 @@ html[data-android-edge] .session-halo:not(.at-bottom) .session-halo-logo { top: 
 .pi-remodel-handle.is-n, .pi-remodel-handle.is-s { cursor: ns-resize; }
 .pi-remodel-handle.is-e, .pi-remodel-handle.is-w { cursor: ew-resize; }
 /* 一落笔就把工具淡下去，蒙层上哪儿都能写；抬手后自己回来 */
-.pi-remodel-editor.is-drawing .pi-remodel-top, .pi-remodel-editor.is-drawing .pi-remodel-actions, .pi-remodel-editor.is-drawing .pi-remodel-undo { opacity: .12; pointer-events: none; }
+.pi-remodel-editor.is-drawing .pi-remodel-actions, .pi-remodel-editor.is-drawing .pi-remodel-undo { opacity: .12; pointer-events: none; }
 /* 抬手后只是淡着，仍然点得到（不用等 0.5 秒才恢复） */
-.pi-remodel-editor.is-faded .pi-remodel-top, .pi-remodel-editor.is-faded .pi-remodel-actions, .pi-remodel-editor.is-faded .pi-remodel-undo { opacity: .12; }
-.pi-remodel-editor[data-live] .pi-remodel-top, .pi-remodel-editor[data-live] .pi-remodel-actions, .pi-remodel-editor[data-live] .pi-remodel-undo { transition: opacity .18s ease; }
-.pi-remodel-editor[data-live] .pi-remodel-close { z-index: 1; }
+.pi-remodel-editor.is-faded .pi-remodel-actions, .pi-remodel-editor.is-faded .pi-remodel-undo { opacity: .12; }
+.pi-remodel-editor[data-live] .pi-remodel-actions, .pi-remodel-editor[data-live] .pi-remodel-undo { transition: opacity .18s ease; }
 @media (max-width: 359px) {
   .pi-remodel-editor[data-live] .pi-remodel-actions .btn { padding: 0 10px; font-size: 12px; }
 }
 body.pi-remodel-open { overflow: hidden; }
 /* 长按空白处时（不是按在字上）：整页先关掉选字，免得浏览器就近选中旁边的文字 */
 html.pi-remodel-guarding, html.pi-remodel-guarding * { -webkit-user-select: none !important; user-select: none !important; -webkit-touch-callout: none !important; }
+
+/* ===================== 手机二级页右上角的统一关闭胶囊 =====================
+   任何应用进到二级页（没有底栏）后，右上角固定一颗 ✕ 胶囊：位置、尺寸、质感全平台一致，
+   只有配色随主题。视觉与底部导航 / 弹层同一套玻璃；右侧留白由各页头自己让位
+   （.settings-app-head / .stats-head / 页面操作组），所以胶囊不会压住页头自己的按钮。 */
+.pi-close-capsule {
+  position: fixed;
+  z-index: 8;
+  top: calc(10px + var(--safe-area-inset-top));
+  right: max(12px, var(--safe-area-inset-right));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 32px;
+  padding: 0;
+  border: 1px solid var(--glass-bubble-ring, var(--border));
+  border-radius: 16px;
+  background: var(--glass-bubble, var(--surface));
+  -webkit-backdrop-filter: blur(18px) saturate(1.6);
+  backdrop-filter: blur(18px) saturate(1.6);
+  box-shadow: 0 2px 10px rgb(0 0 0 / .12);
+  color: var(--text);
+  cursor: pointer;
+  transition: transform .12s var(--ease, ease-out), background-color var(--dur, .18s);
+}
+.pi-close-capsule[hidden] { display: none !important; }
+.pi-close-capsule svg { width: 15px; height: 15px; }
+.pi-close-capsule:hover { background: var(--accent-soft); color: var(--accent); }
+.pi-close-capsule:active { transform: scale(.94); }
+.pi-close-capsule:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+@media (prefers-reduced-motion: reduce) { .pi-close-capsule { transition: none; } .pi-close-capsule:active { transform: none; } }
+/* 页头给胶囊让位：只在手机上、只在这颗胶囊出现时 */
+@media (max-width: 760px) {
+  body.has-close-capsule .settings-app-head,
+  body.has-close-capsule .stats-head { padding-right: max(64px, calc(var(--safe-area-inset-right) + 52px)); }
+  body.has-close-capsule .page-navigation-actions { margin-right: 44px; }
+}

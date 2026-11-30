@@ -9,7 +9,10 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { BOARDS, type BoardId } from "./boards.js";
+import type { BoardId } from "./boards.js";
+import { BOARDS } from "./boards.js";
+import type { Plan } from "./policy.js";
+import type { RoiEntry } from "./roi.js";
 
 /** 结果状态：每次检查最终都要落到其中一个。 */
 export type Result = "fixed" | "no-fix" | "awaiting-human" | "fixing" | "evaluating" | "failed";
@@ -33,6 +36,18 @@ export interface TaskRef {
   status?: string;
 }
 
+/** 影响面：这条结论对应多少真实损耗（判断收益、ROI 排序、页面排序都用它，不再只写在分析文字里）。 */
+export interface Impact {
+  /** 窗口内出现次数 */
+  occurrences: number;
+  /** 浏览会话数（前端报错才有） */
+  sessions?: number;
+  /** 涉及几个 runtime（错误统计才有） */
+  runtimeCount?: number;
+  firstSeen?: string;
+  lastSeen?: string;
+}
+
 export interface Finding {
   id: string;
   board: BoardId;
@@ -49,6 +64,12 @@ export interface Finding {
   analysis: string[];
   verdict: "do" | "skip" | "unsure";
   confidence: "high" | "medium" | "low";
+  /** 影响面：人在页面上要能按「影响多大」排序，光有标题不够 */
+  impact?: Impact;
+  /** 修复方案：创建时落库，人批准时直接用（cache / flaky / 用户上报这类回不到上游捞方案） */
+  plan?: Plan;
+  /** 分析账：收益档 / 投入档 / ROI。每晚名额按它排序，已分析的不重复花钱，频次翻倍或满 14 天才重算 */
+  roi?: RoiEntry;
   fixClass: FixClass;
   result: Result;
   resultReason: string;
@@ -76,6 +97,8 @@ export interface Check {
   summary: string;
   findingIds: string[];
   costUsd: number;
+  /** 分析账：本轮判了几条收益（新判 / 复用）、几条值得做、几条因收益太小丢掉、几条排队等名额 */
+  roi?: { judged: number; fresh: number; worthDoing: number; dropped: number; deferred: number };
   /** 本轮新建的结论条数 */
   newItems?: number;
   /** 被已有结论吸收的条数（已知同类的重复报错） */
@@ -224,11 +247,39 @@ export class SelfHealStore {
 
   finding(id: string): Finding | undefined { this.refresh(); return this.state.findings.find((f) => f.id === id); }
 
-  /** 同一个问题还在处理中（或近期刚判过不修）就复用，不另起一条。已并入别人的子项不再复用。 */
+  /**
+   * 同一个问题还在处理中（或近期刚判过不修 / 刚失败过）就复用，不另起一条。已并入别人的子项不再复用。
+   * 「失败」也算复用：以前失败不在复用范围，同一个问题每晚新建一条，待处理里越积越多。
+   */
+  /**
+   * 能接住这条候选的结论：板块 + 去重键完全相同；或者这条键已经是别人的成员（跨板块同源的事故结论
+   * 把各板块的簇键都记在 members 里，后来的报错要挂回同一条，不能再另起一条）。
+   */
   reusable(board: BoardId, key: string, now: Date): Finding | undefined {
     this.refresh();
-    return [...this.state.findings].reverse().find((f) => f.board === board && f.key === key && !f.parentId
-      && (OPEN_RESULTS.has(f.result) || (f.result === "no-fix" && now.getTime() - Date.parse(f.updatedAt) < 14 * DAY_MS)));
+    const recent = (f: Finding) => now.getTime() - Date.parse(f.updatedAt) < 14 * DAY_MS;
+    const open = (f: Finding) => OPEN_RESULTS.has(f.result) || ((f.result === "no-fix" || f.result === "failed") && recent(f));
+    const list = this.state.findings;
+    return [...list].reverse().find((f) => !f.parentId && open(f) && f.board === board && f.key === key)
+      ?? [...list].reverse().find((f) => !f.parentId && open(f) && (f.members ?? []).includes(key));
+  }
+
+  /** 影响面：次数 / 会话数取本轮算出来的最新值（频次会变，ROI 要每天重算），首末次取极值。 */
+  touchImpact(f: Finding, impact: Impact | undefined): boolean {
+    if (!impact) return false;
+    const cur = f.impact;
+    const earliest = (a?: string, b?: string) => (!a ? b : !b ? a : a <= b ? a : b);
+    const latest = (a?: string, b?: string) => (!a ? b : !b ? a : a >= b ? a : b);
+    const next: Impact = {
+      occurrences: impact.occurrences > 0 ? impact.occurrences : cur?.occurrences ?? 0,
+      ...(impact.sessions ?? cur?.sessions) !== undefined ? { sessions: Math.max(impact.sessions ?? 0, cur?.sessions ?? 0) } : {},
+      ...(impact.runtimeCount ?? cur?.runtimeCount) !== undefined ? { runtimeCount: impact.runtimeCount ?? cur?.runtimeCount } : {},
+      ...(earliest(impact.firstSeen, cur?.firstSeen) ? { firstSeen: earliest(impact.firstSeen, cur?.firstSeen) } : {}),
+      ...(latest(impact.lastSeen, cur?.lastSeen) ? { lastSeen: latest(impact.lastSeen, cur?.lastSeen) } : {})
+    };
+    const changed = JSON.stringify(cur ?? null) !== JSON.stringify(next);
+    f.impact = next;
+    return changed;
   }
 
   /** 记下这一轮又出现了哪些原始指纹（簇键合并用）：去重追加，不刷状态。 */

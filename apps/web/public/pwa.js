@@ -133,6 +133,9 @@
   // update: finish checking and applying in this page, without waiting for another tap.
   const RECOVERY_DELAYS = [1500, 3000, 6000, 12000];
   let recovering = false, recoveryBusy = false, recoveryStep = 0, recoveryTimer, recoveryNotice, recoveryPhase = '';
+  // 真假恢复：只有确实断开过（浏览器报过 offline、上一次恢复还没收尾）才算「连接恢复」，才播提示；
+  // 回到前台、页面重载、线路角标变化触发的只是常规版本核对，核对成功就静默。
+  let offlineSeen = typeof navigator !== 'undefined' && navigator.onLine === false;
   function recoveryStatus(phase, text) {
     recoveryPhase = phase;
     clearTimeout(recoveryNotice?._toastTimer);
@@ -140,7 +143,7 @@
     recoveryNotice = text ? window.piToast(text, { scene: 'connection', ms: phase === 'ready' ? 4000 : 2147483647, tone: phase === 'failed' || phase === 'blocked' ? 'warn' : '', attrs: { 'data-connection-recovery': phase } }) : null;
     if (phase === 'failed' && recoveryNotice) {
       const retry = document.createElement('button'); retry.type = 'button'; retry.className = 'btn small'; retry.textContent = '重试连接';
-      retry.addEventListener('click', () => void recoverConnection());
+      retry.addEventListener('click', () => void recoverConnection(true, 'recover'));
       recoveryNotice.insertBefore(retry, recoveryNotice.lastElementChild);
     }
   }
@@ -153,9 +156,16 @@
     }
     recoveryTimer = setTimeout(() => { recoveryTimer = null; void recoverConnection(false); }, RECOVERY_DELAYS[recoveryStep++]);
   }
-  async function recoverConnection(reset = true) {
+  // mode: 'recover' 明确按真实恢复处理；'verify' 明确只做常规核对；auto 由是否断过来判断。
+  async function recoverConnection(reset = true, mode = 'auto') {
     if (!silent || recoveryBusy || applying || document.visibilityState === 'hidden') return false;
     if (reset) { clearTimeout(recoveryTimer); recoveryTimer = null; recoveryStep = 0; }
+    // 常规核对：只静默问一次服务器版本（有新版本仍交给后台静默下载、切页面时生效），不弹任何「恢复」提示。
+    if (mode !== 'recover' && (mode === 'verify' || !(offlineSeen || recovering || recoveryPhase === 'failed'))) {
+      const sequence = metadataSequence;
+      await check(true);
+      return metadataSequence !== sequence;
+    }
     recovering = true; recoveryBusy = true;
     recoveryStatus('checking', '正在恢复连接并核对页面版本…');
     try {
@@ -456,6 +466,7 @@
     if (m.schema !== 1 || !valid(m.release) || (m.previousRelease !== null && !valid(m.previousRelease)) || !Array.isArray(m.assets) || !m.assets.length || m.assets.length > 96 || new Set(m.assets).size !== m.assets.length || m.assets.some(u => !/^\/assets\/[a-f0-9]{64}\/[a-z][a-z0-9-]*\.(js|css)$/.test(u))) throw new Error('invalid release');
     latest = { m, at: Date.now(), fresh: !!latest?.fresh && latest.m.release === m.release };
     metadataSequence++;
+    offlineSeen = false; // 服务器答上了：连接是通的，下次触发又回到静默核对。
     return m;
   }
   // 下载时边读边数字节，进度条和剩余时间都按真实字节走；同时记下实测速度。
@@ -692,7 +703,10 @@
     try { channel = new BroadcastChannel('pi-pwa-release-v1'); channel.onmessage = e => {
       if (e.data?.type === 'release-ready' && valid(e.data.release) && e.data.release !== current) void check();
     }; } catch {}
-    window.addEventListener('online', () => { if (silent) void recoverConnection(); else void check(true); });
+    // online 只会在浏览器真的报过 offline 之后才来，所以它本身就是一次真实恢复；
+    // 回到前台和线路角标变化只做静默核对：我们网络一直连着，界面不该反复说「连接已恢复」。
+    window.addEventListener('offline', () => { offlineSeen = true; });
+    window.addEventListener('online', () => { if (silent) void recoverConnection(true, 'recover'); else void check(true); });
     window.addEventListener('pi-native-resume', () => { if (native) void recoverConnection(); else { void check(true); applyOnNextModule(); } });
     window.addEventListener('pi-network-change', () => { if (native) void recoverConnection(); });
     // 「下次刷新对应的前端模块」就是切路由：那一下直接用新版本重新载入，位置和草稿都还在。
@@ -707,7 +721,9 @@
       if (recovering && recoveryPhase === 'blocked' && !protection()) retryRecovery();
     }, 1000);
     window.addEventListener('pagehide', e => { if (!e.persisted) { clearTimeout(recoveryTimer); clearTimeout(deferredCheck); clearInterval(poll); clearInterval(guardTimer); channel?.close(); } });
-    if (new URL(location.href).searchParams.has('__heji_connection') || document.documentElement.dataset.piShell) void recoverConnection();
+    // 线路/入口换过（__heji_connection）要立刻核对并换上当前版本；只是从壳的缓存里启动（data-pi-shell）就静默核对。
+    if (new URL(location.href).searchParams.has('__heji_connection')) void recoverConnection(true, 'recover');
+    else if (document.documentElement.dataset.piShell) void recoverConnection(true, 'verify');
     else setTimeout(() => void check(), 5000);
   }
   window.piPwa = { current, check, apply, inspect, recoverConnection, protection, blockers, state: () => ({ recovery: recoveryPhase, recoveryBusy, downloaded: downloaded(candidate), checking, applying, inspecting, upToDate, native, candidate: candidate?.release ?? null, latest: latest?.m.release ?? null, percent: job?.percent ?? null }) };

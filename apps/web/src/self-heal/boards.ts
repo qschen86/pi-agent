@@ -48,13 +48,38 @@ export function boardOfComponent(component: string | undefined, errorType?: stri
 }
 
 /**
- * 链路结论的板块：先看出错的组件 / 接口；认不出来（链路指纹常常没有组件名）再看分诊起的标题——
+ * 分诊给出的「涉及模块」（area）：链路指纹常常没有组件名，标题里的关键词也认不出来，
+ * 结论就会掉进「其他」板块——而「其他」不参与自动修复，等于没人认领。所以让模型直接说这是哪一块。
+ */
+export function boardOfArea(area: string | undefined): BoardId | undefined {
+  const t = (area ?? "").toLowerCase().trim();
+  if (!t) return undefined;
+  if (/self-?heal|diagnostic|error-stats|triage/.test(t)) return "self-heal";
+  if (/deploy|gate|ci-|-ci|release|部署|门禁/.test(t)) return "ci-deploy";
+  if (/mcp|skill|capabilit|connection/.test(t)) return "mcp-skill";
+  if (/relay|tunnel|frp|proxy|remote|device|login|auth|远程|登录/.test(t)) return "remote-access";
+  if (/stats|usage|统计/.test(t)) return "stats";
+  if (/open-?source|开源/.test(t)) return "open-source";
+  // 设计板块：前端现场（渲染、资源、PWA、浏览器工具）——放在会话前面，「页面里的待办列表」归设计
+  if (/browser|playwright|pwa|frontend|render|asset|resource|\.js\b|\.css\b|design|ui|页面渲染|前端/.test(t)) return "design";
+  if (/note|todo|待办|session|会话|新建|续聊|归档|message|list|feed/.test(t)) return "session";
+  return undefined;
+}
+
+/**
+ * 链路结论的板块：先看出错的组件 / 接口；认不出来（链路指纹常常没有组件名）再看分诊说的模块，
+ * 最后看标题——
  * 标题直接点名部署 / 门禁的，归 CI 部署（只看标题，不看原因假设：很多读取超时的原因假设里会顺带提到部署窗口）。
  */
-export function boardOfTrace(component: string | undefined, errorType: string | undefined, title: string | undefined): BoardId {
+export function boardOfTrace(component: string | undefined, errorType: string | undefined, title: string | undefined, area?: string): BoardId {
+  const byArea = boardOfArea(area);
   const byComponent = boardOfComponent(component, errorType);
-  if (byComponent !== "other" && component !== "frontend") return byComponent;
-  return /部署|门禁|deploy|gate|\bCI\b/i.test(title ?? "") ? "ci-deploy" : byComponent;
+  // 组件是「frontend / server」这种泛称时，模型说的模块比错误类型准（js 错误不一定在设计板块）
+  const generic = !component || component === "frontend" || component === "server";
+  const deployish = /部署|门禁|deploy|gate|\bCI\b/i.test(title ?? "") ? "ci-deploy" as const : undefined;
+  if (generic) return byArea ?? deployish ?? byComponent;
+  if (byComponent !== "other") return byComponent;
+  return deployish ?? byArea ?? byComponent;
 }
 
 /** 定时任务 → 板块；没登记过的任务归「其他」。 */
