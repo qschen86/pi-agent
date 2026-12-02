@@ -83,3 +83,50 @@ it('keeps a stable per-session pointerPath and slot alias so a long-lived MCP br
   }finally{await s2.dispose();}
  }finally{child.kill();await s1.dispose();rmSync(dir,{recursive:true,force:true});}
 });
+describe('platform browser action diagnostics',()=>{
+ it('maps input/keyboard aliases and lists supported actions for unknown ones',async()=>{
+  const calls:string[]=[];
+  const loc={fill:async(v:string)=>{calls.push('fill:'+v);},press:async(v:string)=>{calls.push('press:'+v);}};
+  const page={locator:()=>loc,url:()=> 'http://localhost:8780/'};
+  const browser={newContext:async()=>({setDefaultTimeout(){},newPage:async()=>page}),close:async()=>{}} as unknown as Browser;
+  const dir=mkdtempSync(join(tmpdir(),'browser-alias-'));
+  const tool=await startPlatformBrowser({sessionId:'a',turnId:'t',workspace:dir,outputDir:dir,event:()=>{},launch:async()=>browser});
+  const call=(args:unknown)=>new Promise<any>((yes,no)=>{const s=createConnection(tool.access.socketPath);let d='';s.on('connect',()=>s.write(JSON.stringify(args)+'\n'));s.on('data',c=>d+=c);s.on('end',()=>yes(JSON.parse(d)));s.on('error',no);});
+  try{
+   expect((await call({action:'input',selector:'#a',value:'hi'})).ok).toBe(true);
+   expect((await call({action:'keyboard',selector:'#a',value:'Enter'})).ok).toBe(true);
+   expect(calls).toEqual(['fill:hi','press:Enter']);
+   const bad=await call({action:'evaluate',value:'1'});
+   expect(bad.ok).toBe(false);expect(bad.error).toContain('"evaluate"');expect(bad.error).toContain('press');expect(bad.error).toContain('inspect');
+  }finally{await tool.dispose();rmSync(dir,{recursive:true,force:true});}
+ });
+});
+it('gives structured diagnostics instead of a bare timeout, queries read-only, and rejects bad params fast',async()=>{
+ const {createServer}=await import('node:http');
+ const server=createServer((_req,res)=>{res.setHeader('content-type','text/html; charset=utf-8');res.end('<!doctype html><html><body><header><button aria-label="管理分类（3）">管理分类</button></header><div class="artifact-app-grid"><a data-app-id="communications" href="#">通讯</a></div><button style="display:none" id="h">Hidden</button></body></html>');});
+ await new Promise<void>(yes=>server.listen(0,'127.0.0.1',yes));
+ const dir=mkdtempSync(join(tmpdir(),'browser-diag-'));
+ const tool=await startPlatformBrowser({sessionId:'diag',turnId:'t',workspace:dir,outputDir:dir,event:()=>{}});
+ const call=(args:unknown)=>new Promise<any>((yes,no)=>{const s=createConnection(tool.access.socketPath);let data='';s.on('connect',()=>s.write(JSON.stringify(args)+'\n'));s.on('data',c=>data+=c);s.on('end',()=>yes(JSON.parse(data)));s.on('error',no);});
+ try{
+  await call({action:'open',url:`http://127.0.0.1:${(server.address() as {port:number}).port}`});
+  // E1：selector 命中 0 个，返回含「管理分类」的候选按钮，而不是只有 Timeout
+  let t=Date.now();const e1=await call({action:'click',selector:'header button:has-text("管理分类 设置")',waitMs:300});
+  expect(e1.ok).toBe(false);expect(e1.error).toContain('0 个元素命中');expect(e1.error).toContain('管理分类');expect(e1.error).toContain('"tag":"button"');expect(Date.now()-t).toBeLessThan(5000);
+  // 不存在的标签名：立即参数错误
+  t=Date.now();const bad=await call({action:'click',selector:'banner button:has-text("x")'});
+  expect(bad.ok).toBe(false);expect(bad.error).toContain('参数错误');expect(Date.now()-t).toBeLessThan(1000);
+  // E4：query 只读，返回元素与可见性，不等待
+  t=Date.now();const q=await call({action:'query',selector:'.artifact-app-grid [data-app-id="communications"]'});
+  expect(q.ok).toBe(true);expect(q.count).toBe(1);expect(q.elements[0]).toMatchObject({tag:'a',visible:true,enabled:true,covered:false});expect(Date.now()-t).toBeLessThan(2000);
+  expect((await call({action:'query',selector:'#h'})).elements[0].visible).toBe(false);
+  // press 非键名：立即参数错误
+  t=Date.now();const press=await call({action:'press',selector:'.artifact-app-grid',value:'700'});
+  expect(press.ok).toBe(false);expect(press.error).toContain('参数错误');expect(Date.now()-t).toBeLessThan(1000);
+  // role/name 与带动态数字的正则 aria-label
+  expect((await call({action:'query',label:'管理分类（\\d+）',pattern:true})).count).toBe(1);
+  expect((await call({action:'click',role:'button',name:'管理分类（\\d+）',pattern:true,waitMs:1000})).ok).toBe(true);
+  expect((await call({action:'click',selector:'#h',waitMs:200})).error).toContain('"visible":false');
+  expect((await call({action:'click',selector:'a',waitMs:99999})).error).toContain('参数错误');
+ }finally{await tool.dispose();await new Promise<void>(yes=>server.close(()=>yes()));rmSync(dir,{recursive:true,force:true});}
+});

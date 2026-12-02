@@ -26,11 +26,12 @@
   capsule.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6.4 6.4l11.2 11.2M17.6 6.4L6.4 17.6"/></svg>';
   document.body.append(capsule);
 
-  /** 二级页：手机上不是一级页，也不是智力球自己的会话层 / 会话详情 */
+  /** 二级页：手机上主应用的二级及更深页面（不含会话列表/详情/新建、不含小程序——小程序自带右上角圆点胶囊） */
   function secondary() {
     if (!phone.matches) return false;
     const b = document.body.classList;
     if (b.contains("rt-phone-list") || b.contains("rt-phone-detail") || b.contains("rt-phone-new")) return false;
+    if (b.contains("miniapp-active") || window.piRouter?.isMiniAppHash?.(location.hash)) return false;
     if (document.querySelector(".artifact-player--immersive")) return false;
     return b.contains("primary-phone-subpage") || b.contains("settings-mode") || b.contains("stats-mode");
   }
@@ -80,6 +81,10 @@
     const button = backButton();
     if (button) { button.click(); return; }
     const target = closeTarget();
+    if (window.piRouter?.back) {
+      window.piRouter.back(target);
+      return;
+    }
     if (location.hash === target) history.back();
     else location.hash = target;
   });

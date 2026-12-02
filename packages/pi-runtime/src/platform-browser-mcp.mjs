@@ -7,7 +7,7 @@ const initialSocketPath=process.argv[2];
 const linkOnly=process.argv.includes('--link-only')||process.argv.includes('--share-only');
 const linkDescription='仅在 runtime 自有工具未能读取公开链接正文时补读，action 传 read_link，url 传原链接。';
 const linkParameters={type:'object',required:['action','url'],additionalProperties:false,properties:{action:{type:'string',enum:['read_link','read_chatgpt_share']},url:{type:'string'}}};
-const parameters={type:'object',required:['action'],additionalProperties:false,properties:{action:{type:'string',enum:['open','inspect','click','fill','select','press','upload','viewport','theme','screenshot','close','read_link','read_chatgpt_share']},url:{type:'string'},selector:{type:'string'},value:{type:'string'},path:{type:'string'},width:{type:'integer',minimum:320,maximum:2560},height:{type:'integer',minimum:320,maximum:2560},theme:{type:'string',enum:['light','dark']},fullPage:{type:'boolean'}}};
+const parameters={type:'object',required:['action'],additionalProperties:false,properties:{action:{type:'string',enum:['open','inspect','click','fill','select','press','upload','query','viewport','theme','screenshot','close','read_link','read_chatgpt_share']},url:{type:'string'},selector:{type:'string'},role:{type:'string'},name:{type:'string'},text:{type:'string'},label:{type:'string'},pattern:{type:'boolean'},waitMs:{type:'integer',minimum:100,maximum:30000},value:{type:'string'},path:{type:'string'},width:{type:'integer',minimum:320,maximum:2560},height:{type:'integer',minimum:320,maximum:2560},theme:{type:'string',enum:['light','dark']},fullPage:{type:'boolean'}}};
 function resolveSocketPath(){
  try{
   const st=statSync(initialSocketPath);
@@ -23,7 +23,7 @@ const send=x=>process.stdout.write(JSON.stringify(x)+'\n');
 for await(const line of createInterface({input:process.stdin})) {let r;try{r=JSON.parse(line);if(r.id===undefined)continue;let result;
  if(r.method==='initialize')result={protocolVersion:r.params?.protocolVersion??'2024-11-05',capabilities:{tools:{}},serverInfo:{name:'platform_browser',version:'1.0.0'}};
  else if(r.method==='ping')result={};
- else if(r.method==='tools/list')result={tools:[{name:'browser',description:linkOnly?linkDescription:'平台浏览器：打开页面、检查 DOM、点击/输入/上传、切换尺寸和主题、真实截图。截图返回可校验 receiptId。截图需使用本工具。'+linkDescription,inputSchema:linkOnly?linkParameters:parameters}]};
+ else if(r.method==='tools/list')result={tools:[{name:'browser',description:linkOnly?linkDescription:'平台浏览器：打开页面、检查 DOM、点击/输入/上传、切换尺寸和主题、真实截图。截图返回可校验 receiptId。截图需使用本工具。fill/press/select 需 selector+value（或 role/text/label 定位），click 需定位；不支持 evaluate（任意脚本），请用 inspect。推荐流程：先 action=query（只读，返回命中数与可见性）确认目标，再 click/fill；selector 之外可用 role(+name)/text/label 定位，pattern=true 按正则匹配含动态数字的文案；waitMs 调整定位等待（默认 4000ms）；失败会返回命中数与候选。'+linkDescription,inputSchema:linkOnly?linkParameters:parameters}]};
  else if(r.method==='tools/call'&&r.params?.name==='browser'){const out=await call(r.params.arguments);result={content:[{type:'text',text:JSON.stringify(out)}],isError:!out.ok};}
  else {send({jsonrpc:'2.0',id:r.id,error:{code:-32601,message:'Unsupported method'}});continue;}
  send({jsonrpc:'2.0',id:r.id,result});

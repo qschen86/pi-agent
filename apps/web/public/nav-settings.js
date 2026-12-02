@@ -1,9 +1,26 @@
 "use strict";
 /* Navigation preferences never change routes or feature eligibility. */
+/* 临时诊断（设置点不动时定位用）：只在点击菜单/设置相关路径时上报一条 op_failure 事件，
+   extra.phase 说明走到了哪一步。诊断定位完成后删掉这一段与所有 navDiag 调用。 */
+function navDiag(phase, extra) {
+  try {
+    const bytes = new Uint8Array(10);
+    window.crypto?.getRandomValues?.(bytes);
+    const id = [...bytes].map(n => n.toString(36)).join("").replace(/[^A-Za-z0-9_-]/g, "").slice(0, 22) || String(Date.now());
+    const events = [{ schema: "client-event@1", event_id: id, occurred_at: new Date().toISOString(),
+      event_name: "op_failure", telemetry_session_id: "navtapdiagnostic01", page_instance_id: "navtapdiagnostic01",
+      component_id: "app", route_template: location.hash || "#/", result: "failure", error_type: "unknown", reason: "nav-tap",
+      extra: { phase, ...extra } }];
+    fetch("/api/client-events", { method: "POST", keepalive: true, cache: "no-store", credentials: "same-origin",
+      headers: { "content-type": "application/json", "X-Requested-With": "XMLHttpRequest" }, body: JSON.stringify({ events }) }).catch(() => {});
+  } catch { /* 诊断本身出错不影响使用 */ }
+}
+window.piNavDiag = navDiag;
 function initNavSettings() {
   const nav = document.querySelector('.tabs'), more = document.getElementById('nav-more'), moreBtn = document.getElementById('nav-more-btn');
-  if (!nav || !more || nav.dataset.customized) return;
+  if (!nav || !more || nav.dataset.customized) { navDiag('nav-init-skip', { tabs: !!nav, more: !!more, customized: nav?.dataset.customized || '' }); return; }
   nav.dataset.customized = 'true';
+  navDiag('nav-init', { tabs: true, more: true });
   const key = 'pi-agent:nav:v1';
   const serverPath = '/api/navigation';
   const pendingKey = 'pi-agent:nav:v1:pending';
@@ -65,17 +82,27 @@ function initNavSettings() {
   const bottomBar = h('div', {class:'phone-bottom-nav', id:'phone-bottom-nav', hidden:true});
   document.body.append(bottomBar);
   const isBottom = () => isPhone() && document.body.classList.contains('nav-bottom');
+  // 手机端已隐藏底部导航栏：#nav-more（夜间 / 设置 / 连接状态）始终直接挂在 body 上浮出，避免被隐藏底栏吞掉。
+  const menuFloats = bottom => !!bottom;
+  let lastBottom = null;
   // 底部模式把导航本体搬进底栏（不带 pi logo）；其他模式放回顶栏原位，按钮与事件都是同一份。
   const placeChrome = bottom => {
+    const floating = menuFloats(bottom);
     if (bottom && nav.parentElement !== bottomBar) bottomBar.append(nav);
     if (!bottom && nav.parentElement !== topbar) topbar.querySelector('.zone-sessions')?.after(nav);
-    // Android 的 .tabs 有图标裁切；菜单必须与它同级，否则展开后仍被裁掉。
-    // 迁移同一个节点以保留按钮监听器、展开状态及连接信息。
-    if (bottom && more.parentElement !== bottomBar) bottomBar.append(more);
-    if (!bottom && more.parentElement !== nav) nav.append(more);
-    // 切换布局时「更多」一律先收起。
-    if (bottom === bottomBar.hidden) more.hidden = true;
-    bottomBar.hidden = !bottom;
+    if (floating) {
+      if (more.parentElement !== document.body) document.body.append(more);
+      more.classList.add('nav-more-floating');
+    } else {
+      more.classList.remove('nav-more-floating');
+      if (bottom && more.parentElement !== bottomBar) bottomBar.append(more);
+      if (!bottom && more.parentElement !== nav) nav.append(more);
+    }
+    // 切换布局时「更多」一律先收起（用 lastBottom 判断真实切换，不能拿已固定隐藏的 bottomBar.hidden 比）。
+    if (lastBottom !== null && bottom !== lastBottom) more.hidden = true;
+    lastBottom = bottom;
+    // 手机上不展示底部导航栏，直接隐藏
+    bottomBar.hidden = true;
   };
   // 底栏「选中气泡」：一颗独立的玻璃气泡，切换标签时滑到新位置。这里只量出当前选中项的位置写成 CSS 变量，
   // 动画写在样式里（第一次定位不做动画，之后才加 ind-ready）。选中项靠 .active 类标记，换页时 app.js 会改它。
@@ -342,7 +369,7 @@ function initNavSettings() {
   // 与其它导航项同款：线条图标（22px）＋下方短名；齿轮占满画布，缩到 80% 与其它图标的留白一致（线宽相应加粗）
   const gear = document.createElement('template');
   gear.innerHTML = '<svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g transform="translate(2.4 2.4) scale(.8)" stroke-width="2.25"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></g></svg>';
-  const settings = h('button', {type:'button',class:'tab-more nav-settings-button',title:'全局设置：本设备能力、导航、版本与故障上报','aria-label':'设置',onclick:openSettings}, gear.content.firstChild, h('span',{class:'tab-label'},'设置'));
+  const settings = h('button', {type:'button',class:'tab-more nav-settings-button',title:'全局设置：本设备能力、导航、版本与故障上报','aria-label':'设置',onclick:ev => { navDiag('nav-settings-click', {target: ev?.target?.className || '', menuHidden: !!more.hidden}); openSettings(); }}, gear.content.firstChild, h('span',{class:'tab-label'},'设置'));
   // runtime 有新稳定版（设置 → 运行时更新）：和「能力未开启」共用设置按钮上的红点；半小时内不重复读，读失败（未登录等）当作没有
   let runtimeUpdateCount = 0, runtimeUpdateAt = 0, runtimeUpdateBusy = false;
   const syncRuntimeUpdateAlert = async () => {
@@ -399,6 +426,7 @@ function initNavSettings() {
   window.piOpenSettings = () => openSettings();
   /** 打开平台设置：设置按钮只负责进设置目录（导航设置已并进产物页卡片菜单）。 */
   function openSettings() {
+    navDiag('nav-open-settings', {hash: location.hash || '', renderMain: typeof renderMain});
     more.hidden = true;
     if (location.hash === '#/settings') { if (typeof renderMain === 'function') renderMain(); return; }
     location.hash = '#/settings';
@@ -544,10 +572,106 @@ function initNavSettings() {
   const closeMore = () => {
     more.hidden = true; if (typeof syncNavMore === 'function') syncNavMore();
   };
+  /* 菜单里的每一项（夜间 / 设置 / 连接状态）在 Android WebView 上会「有按下态、但什么都没打开」：
+     菜单在手机上是 <fixed> 到页头下方的一层，原生 click 在这两种情况下会消失——
+     ① 按下期间元素被重排，click 派发到共同祖先；② 手指微动被浏览器当成滚动（pointercancel），不再合成 click。
+     两者都表现为菜单也不收起、页面也不跳。这里按「抬手即算一次点按」兜底，而且不依赖事件目标：
+     坐标落在菜单矩形内的那一行就认那一个按钮（Event 命中错位也能对上），位移不到 10px 才算点按；
+     等一小会儿，原生 click 真的没落到这个按钮上就补一次。 */
+  let navTapPending = null, navTapTimer = 0;
+  const navTapClear = () => { clearTimeout(navTapTimer); navTapTimer = 0; navTapPending = null; };
+  /** 菜单里落在 (x, y) 上的那一行按钮；命中错位（拿到的 target 不在菜单里）时也按视觉位置对得上。 */
+  const navMenuButtonAt = (x, y) => {
+    if (more.hidden || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+    const menu = more.getBoundingClientRect();
+    if (!menu.width || x < menu.left || x > menu.right || y < menu.top || y > menu.bottom) return null;
+    for (const button of more.querySelectorAll('button')) {
+      if (button.hidden || button.disabled) continue;
+      const rect = button.getBoundingClientRect();
+      if (rect.width && x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) return button;
+    }
+    return null;
+  };
+  const navTapWatch = event => {
+    const target = event.target instanceof Element ? event.target.closest('button') : null;
+    const button = target && more.contains(target) ? target : navMenuButtonAt(event.clientX, event.clientY);
+    return button && Number.isFinite(event.clientX) && Number.isFinite(event.clientY) ? { button, x: event.clientX, y: event.clientY } : null;
+  };
+  /** 抬手（或触摸被接管）后挂补点；原生 click 到同一个按钮就取消。 */
+  const navTapArm = pending => {
+    clearTimeout(navTapTimer);
+    navTapTimer = setTimeout(() => {
+      const button = navTapPending?.button;
+      navTapClear();
+      if (button && button.isConnected && !button.disabled) { navDiag('nav-fallback-click', { cls: button.className, text: (button.textContent || '').trim().slice(0, 8) }); button.click(); }
+    }, 400);
+  };
+  document.addEventListener('pointerdown', event => {
+    navTapClear();
+    if (event.pointerType === 'mouse' && event.button > 0) return;
+    navTapPending = navTapWatch(event);
+    if (navTapPending) navDiag('nav-menu-press', { cls: navTapPending.button.className, via: event.pointerType || '' });
+  }, true);
+  document.addEventListener('pointerup', event => {
+    const pending = navTapPending; if (!pending) return;
+    if (Math.hypot(event.clientX - pending.x, event.clientY - pending.y) > 10) { navTapClear(); return; }
+    navTapArm(pending);
+  }, true);
+  // 触摸被滚动 / 双击缩放接管时只剩 pointercancel，坐标也不可靠：用最后一条 touch 的坐标判位移。
+  document.addEventListener('touchend', event => {
+    const pending = navTapPending, touch = event.changedTouches?.[0];
+    if (!pending || !touch) return;
+    if (Math.hypot(touch.clientX - pending.x, touch.clientY - pending.y) > 10) { navTapClear(); return; }
+    navTapArm(pending);
+  }, { capture: true, passive: true });
+  document.addEventListener('pointercancel', event => {
+    const pending = navTapPending; if (!pending) return;
+    const known = Number.isFinite(event.clientX) && Number.isFinite(event.clientY) && (event.clientX || event.clientY);
+    if (known && Math.hypot(event.clientX - pending.x, event.clientY - pending.y) > 10) { navTapClear(); return; }
+    if (known) navTapArm(pending);
+  }, true);
+  // 原生 click 正常落到这个按钮上（目标或它的子节点、或同一行的视觉位置）就取消补点，避免一次点按执行两遍。
+  document.addEventListener('click', event => {
+    if (!navTapPending) return;
+    const button = event.target instanceof Element ? event.target.closest('button') : null;
+    if (button === navTapPending.button || navMenuButtonAt(event.clientX, event.clientY) === navTapPending.button) navTapClear();
+  }, true);
   more.addEventListener('click', event => { if (isPhone() && event.target.closest('button')) closeMore(); });
   document.addEventListener('click', event => { if (isPhone() && !more.contains(event.target) && !moreBtn.contains(event.target) && !event.target.closest?.('[data-nav-more-trigger]')) closeMore(); });
+  /* 状态菜单贴着打开它的那颗按钮展开：顶栏在「下拉进产物」这一层多出一条快捷栏（日程 / 待办 / 笔记），
+     按整条顶栏的底边定位就要再让开一整行，齿轮和菜单之间空出一块，看着像两处不相干的东西。
+     这里按触发按钮（[data-nav-more-trigger]，也就是会话页头部那颗齿轮旁边）的实际位置量一次：
+     落在按钮下方 MENU_GAP，右边缘对齐那一行最右的图标；下方放不下就整体上移，始终留在屏幕里。
+     没有这颗按钮（底栏「更多」、宽屏竖栏）时清掉内联定位，交回样式表。 */
+  const MENU_GAP = 6, MENU_EDGE = 12, MENU_EDGE_MIN = 8;
+  const clearMenuPlace = () => { more.style.removeProperty('top'); more.style.removeProperty('right'); more.style.removeProperty('bottom'); more.style.removeProperty('max-height'); };
+  const placeMenu = () => {
+    if (more.hidden) { clearMenuPlace(); return; }
+    const trigger = document.querySelector('[data-nav-more-trigger]');
+    const rect = trigger?.getBoundingClientRect();
+    // display:none（宽屏 / 别的页面）时宽高为 0：这一层没有触发按钮，按样式表摆
+    if (!trigger || !rect.width || !rect.height) { clearMenuPlace(); return; }
+    // 右边缘对齐触发按钮所在那一行最右的图标（齿轮比状态按钮更靠右）
+    const row = trigger.parentElement?.getBoundingClientRect();
+    const vw = document.documentElement.clientWidth, vh = window.innerHeight;
+    // 先按样式表算出的高度量一次（宽度不变），再决定往下放还是往上收
+    const height = more.getBoundingClientRect().height;
+    const top = Math.round(Math.max(MENU_EDGE, Math.min(rect.bottom + MENU_GAP, vh - MENU_EDGE - height)));
+    const edgeRight = Math.max(rect.right, row?.width ? row.right : 0);
+    more.style.top = `${top}px`;
+    more.style.bottom = 'auto';
+    more.style.right = `${Math.round(Math.max(MENU_EDGE_MIN, vw - edgeRight))}px`;
+    more.style.maxHeight = `${Math.max(120, vh - top - MENU_EDGE)}px`;
+  };
+  // 菜单可能由好几处代码打开（页头齿轮、兜底补点、菜单按钮）：只盯 hidden 这一个属性，开合都跟着重新摆。
+  new MutationObserver(placeMenu).observe(more, { attributes: true, attributeFilter: ['hidden'] });
+  window.addEventListener('resize', placeMenu);
+  window.addEventListener('pi-nav-mode-change', placeMenu);
   // 会话页头部的「状态」按钮：开关同一份菜单（夜间 / 设置 / 连接状态）
-  window.navToggleStatus = () => { more.hidden = !more.hidden; if (typeof syncNavMore === 'function') syncNavMore(); };
+  window.navToggleStatus = () => {
+    navDiag('nav-toggle-status', {menuHidden: !!more.hidden});
+    navTapClear(); more.hidden = !more.hidden; if (typeof syncNavMore === 'function') syncNavMore();
+  };
   window.navStatusIcon = () => { const icon = settings.querySelector('svg')?.cloneNode(true); icon?.classList.remove('tab-icon'); return icon || null; };
   document.addEventListener('keydown', event => {
     if (isPhone() && event.key === 'Escape' && !more.hidden) { closeMore(); moreBtn.focus(); }
@@ -584,6 +708,8 @@ function initNavSettings() {
     apply(); notifyChange();
   });
   apply();
+  // 导航模式（上拉 / 下拉进产物）切换后这一层有没有底栏就变了：菜单要跟着重新安置。
+  window.addEventListener('pi-nav-mode-change', () => apply());
   void syncWithServer();
 }
 initNavSettings();

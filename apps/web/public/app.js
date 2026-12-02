@@ -799,24 +799,11 @@ function tabRestorable() {
     return TAB_RESTORE_VIEWS.includes(tab) ? `#/${tab}` : '';
   } catch { return ''; }
 }
-/** 冷启动时若地址没有 hash，回到上一次切到后台前的页面（没有就回到上次的 tab）。普通刷新与首次进入保持原行为。 */
+/** 冷启动时若地址没有 hash：主页固定为会话列表（#/rt）；仅处理分享入站等显式深链。 */
 function restoreLaunchRoute() {
   if (/^[a-f0-9]{32}$/.test(new URLSearchParams(location.search).get("shareId") || "") || new URLSearchParams(location.search).has("shareError")) { location.hash = "#/notes"; return; }
-  const standalone = routeStandalone();
-  // 桌面 PWA 与 Android 客户端是「App」；浏览器标签页以地址栏为准。
-  if (!standalone && !window.piAndroidShell?.available) return;
   if (location.hash && location.hash !== '#' && location.hash !== '#/') return;
-  let navigationType = '';
-  try { navigationType = performance.getEntriesByType?.('navigation')?.[0]?.type || ''; } catch { /* 老浏览器没有 Navigation Timing */ }
-  // 刷新会保留原来的 hash；能从 reload 辨别时不要用更旧的记录覆盖它。
-  if (navigationType === 'reload') return;
-  let saved = null;
-  try { saved = JSON.parse(localStorage.getItem(ROUTE_RESTORE_KEY) || 'null'); } catch { /* 记录损坏：只用上次的 tab */ }
-  const deep = standalone && saved && saved.hidden === true && routeRestorable(saved.hash) && Date.now() - Number(saved.at) < ROUTE_RESTORE_TTL;
-  const target = deep ? saved.hash : tabRestorable();
-  if (!target) return;
-  try { history.replaceState(null, '', target); } catch { location.replace(target); }
-  if (deep) routeSave(false);
+  try { history.replaceState(null, '', '#/rt'); } catch { location.replace('#/rt'); }
 }
 document.addEventListener('visibilitychange', () => routeRemember(document.visibilityState === 'hidden'));
 window.addEventListener('pagehide', () => routeSave(routeRememberHidden));
@@ -833,6 +820,8 @@ const HOME_ROUTE = "#/rt";
 function route() {
   // 换地址会触发 hashchange，再走一次路由
   if (!location.hash || location.hash === "#" || location.hash === "#/") { location.replace(HOME_ROUTE); return; }
+  // 统一路由栈与小程序保活恢复：如果重新打开了已挂起小程序且未指定子页，这里会直接恢复上次状态并重定向
+  if (window.piRouter?.syncBeforeRoute?.(location.hash)) return;
   const hash = location.hash;
   const relationRoute = hash.match(/^#\/notes\/relations\/(.+)$/);
   const previousHash = ui.currentHash && ui.currentHash !== hash ? ui.currentHash : null;
@@ -861,7 +850,8 @@ function route() {
   const notesManagement = hash.match(/^#\/notes\/categories(?:\/(add|update|merge))?$/);
   const artifactEval = hash.match(/^#\/artifacts\/evals\/([a-z][a-z0-9-]*)\/([a-z][a-z0-9-]*)(?:\/compare\/([a-z0-9][a-z0-9-]*(?:\+[a-z0-9][a-z0-9-]*){0,3}))?$/);
   const artifact = hash.match(/^#\/artifacts(?:\/([a-z][a-z0-9-]*)\/([a-z][a-z0-9-]*))?$/);
-  const settingsRoute = hash.match(/^#\/settings(?:\/([a-z-]+))?(?:\/([a-z-]+))?$/);
+  // extra 允许数字：自愈的「这一轮」用 #/settings/selfheal/round-<runId>（runId 是 8 位十六进制）。
+  const settingsRoute = hash.match(/^#\/settings(?:\/([a-z-]+))?(?:\/([a-z0-9-]+))?$/);
   if (previousView === "notes" && !previousNotesManagement && notesManagement && typeof noteRememberManagementPosition === "function") noteRememberManagementPosition();
   ui.notesManagement = notesManagement ? (notesManagement[1] || "home") : null;
   ui.notesKeepPagesOnReturn = !!(previousNotesManagement && hash === "#/notes");
@@ -878,7 +868,7 @@ function route() {
     const raw = settingsRoute[1] || "home", extra = settingsRoute[2] || null;
     // 旧地址按能力归组：通知 / 通知服务 → 通知，登录会话 → 登录会话，外部连接 / 技能 → 能力增强，定时任务 / 错误统计 / Codex reset → 自愈。
     // 安装历史挪到「平台 APP 版本」下面。
-    const alias = { errorstats: "selfheal", codexreset: "selfheal", scheduled: "selfheal", cache: "reply", noticeservice: "notifications", capabilities: "notifications", connections: "enhancement", mcp: "enhancement", auth: "login" }[raw];
+    const alias = { errorstats: "selfheal", codexreset: "selfheal", scheduled: "selfheal", cache: "reply", navmode: "reply", sessionlist: "reply", noticeservice: "notifications", capabilities: "notifications", connections: "enhancement", mcp: "enhancement", auth: "login" }[raw];
     if (alias) { location.replace(`#/settings/${alias}`); return; }
     const managementAlias = { skills: "enhancement/skills", runtimeupdates: "upgrades", appversion: "upgrades/app", version: "upgrades/frontend" }[raw];
     if (managementAlias && !extra) { location.replace(`#/settings/${managementAlias}`); return; }
@@ -887,7 +877,7 @@ function route() {
     const extraOk = !extra || (raw === "enhancement" && extra === "skills") || (raw === "upgrades" && ["runtime", "app", "frontend"].includes(extra)) || (raw === "version" && extra === "all") || (raw === "appversion" && extra === "installs") || (raw === "runtimeupdates" && ["pi", "claude-code", "codex", "antigravity"].includes(extra)) || raw === "selfheal" || (raw === "application" && /^[a-z][a-z0-9-]*$/.test(extra));
     // 旧的「MCP 服务」子页已经并入服务连接；跳到旧地址时回到服务连接页，而不是空白路由。
     if (raw === "enhancement" && extra === "mcp") { location.replace("#/settings/enhancement"); return; }
-    if (!["home", "enhancement", "upgrades", "reply", "notifications", "permissions", "login", "connectionaudit", "memory", "collections", "apps", "runtimes", "skills", "resources", "remote", "theme", "stats", "selfheal", "scheduled", "runtimeupdates", "version", "appversion", "application"].includes(raw) || !extraOk) { location.replace("#/settings"); return; }
+    if (!["home", "enhancement", "upgrades", "reply", "notifications", "permissions", "login", "connectionaudit", "memory", "collections", "apps", "runtimes", "skills", "resources", "remote", "theme", "stats", "selfheal", "scheduled", "runtimeupdates", "version", "appversion", "application", "pages"].includes(raw) || !extraOk) { location.replace("#/settings"); return; }
     const wanted = raw;
     if (previousView !== "settings") {
       ui.settings.returnHash = previousHash || "#/rt";
@@ -906,6 +896,7 @@ function route() {
       ui.settings.deployMoreError = "";
       ui.settings.deployLoadingMore = false;
       ui.settings.deploySentinel = null;
+      ui.settings.shRouteKey = "";
     }
     ui.view = "settings";
     ui.settings.section = wanted;
@@ -923,8 +914,8 @@ function route() {
   else if (hash === "#/artifacts/apps/position-guard") { location.replace("#/position-guard"); return; }
   else if (hash === "#/position-guard") { ui.view = "position-guard"; }
   else if (hash === "#/ledger") { ui.view = "ledger"; }
-  else if (hash === "#/open-source-release" && window.piRouteModules?.has("open-source-release")) { ui.view = "open-source-release"; }
-  else if (hash === "#/web-x") { ui.view = "web-x"; }
+  else if (/^#\/open-source-release(?:\/(?:flow|detail\/[^/?#]+))?$/.test(hash) && window.piRouteModules?.has("open-source-release")) { ui.view = "open-source-release"; }
+  else if (/^#\/web-x(?:\/(?:settings|records))?$/.test(hash)) { ui.view = "web-x"; }
   else if (artifactEval) { ui.view = "artifacts"; ui.artifactGame = null; ui.artifactEval = { suite: artifactEval[1], case: artifactEval[2], compare: artifactEval[3] ? artifactEval[3].split("+") : null }; }
   // 记忆设置已合并进设置页（#/settings/memory）：旧地址转过去。#/memory 本身保留，会话里的记忆出处链接和架构页还用它。
   else if (hash === "#/memory/settings") { location.replace("#/settings/memory"); return; }
@@ -1098,7 +1089,9 @@ function onServerUpdate(ev) {
     return;
   }
   if (u.kind === "notes") {
-    invalidateReads(key => key === "/api/notes" || key.startsWith("/api/notes?") || key === "/api/note-categories");
+    invalidateReads(key => key === "/api/notes" || key.startsWith("/api/notes?") || key === "/api/notes/badges" || key === "/api/note-categories");
+    // 会话列表顶部快捷栏上的两个数字（置顶待办 / 今天的日程）跟着笔记变
+    if (typeof window.piNavMode?.invalidateBadges === "function") window.piNavMode.invalidateBadges();
     // A notification can precede deferred code. Coalesce it into the route's
     // existing load, and keep failed code retries explicitly user-driven.
     if (ui.view === "notes" && window.piRouteModules?.has("notes") && window.piRouteModules.state("notes") !== "ready") {
@@ -1486,12 +1479,25 @@ function connect() {
 }
 
 document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => {
-  // PC 恢复对话应用上次页面；手机一级入口始终进入应用主页。
-  if (t.dataset.view === "rt" && typeof rtMarkDetailEntry === "function") rtMarkDetailEntry("nav");
-  location.hash = t.dataset.view === "rt" && !rtPhone.matches
+  const view = t.dataset.view;
+  if (!view) return;
+  if (view === "rt" && typeof rtMarkDetailEntry === "function") rtMarkDetailEntry("nav");
+  if (window.piRouter) {
+    if (window.piRouter.BUILTIN_MINIAPPS?.has(view)) {
+      window.piRouter.openMiniApp(view);
+      return;
+    }
+    const dest = view === "rt" && !rtPhone.matches
+      ? (ui.rt?.lastChatHash || (ui.rt && ui.rt.id ? `#/rt/${ui.rt.id}` : "#/rt"))
+      : `#/${view}`;
+    window.piRouter.navigate(dest);
+    return;
+  }
+  location.hash = view === "rt" && !rtPhone.matches
     ? (ui.rt?.lastChatHash || (ui.rt && ui.rt.id ? `#/rt/${ui.rt.id}` : "#/rt"))
-    : `#/${t.dataset.view}`;
+    : `#/${view}`;
 }));
+window.route = route;
 // 「更多」：默认收起；收起时若当前页在里面，按钮本身高亮，让人知道在哪
 function syncNavMore() {
   const btn = document.getElementById("nav-more-btn"), box = document.getElementById("nav-more");

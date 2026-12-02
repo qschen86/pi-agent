@@ -180,14 +180,12 @@ export function isNoteAutomation(value: unknown): value is NoteAutomation {
     && typeof a.needsHuman === "boolean";
 }
 
-/** 旧回归脚本没有写来源：只认标题和专用脚本路径共同出现的记录。 */
-export function noteAutomation(note: Pick<Note, "text" | "automation">): NoteAutomation | undefined {
-  if (isNoteAutomation(note.automation)) return note.automation;
-  if (/^【每日完整回归(?:失败|未按时完成)】/.test(note.text)
-    && note.text.includes("node ~/.pi-agent-gui/control/nightly-regression.mjs run")) {
-    return { taskId: "nightly-regression", needsHuman: /需人工处理|^【每日完整回归未按时完成】/.test(note.text) };
-  }
-  return undefined;
+/**
+ * 只认结构化字段：定时任务已改为把失败投给自愈，不再建待办，
+ * 旧的「从标题和脚本路径描出来源」兜底一并去掉（2026-11-30）。
+ */
+export function noteAutomation(note: Pick<Note, "automation">): NoteAutomation | undefined {
+  return isNoteAutomation(note.automation) ? note.automation : undefined;
 }
 /** 页面看到的三类：日程由「待办 + 时间」派生，不单独存。 */
 export type NoteDisplayKind = "note" | "todo" | "event";

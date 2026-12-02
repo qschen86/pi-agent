@@ -15,11 +15,20 @@
  */
 (function () {
   if (window.piSessionDrawer) return;
-  const THRESHOLD = 72;     // 阻尼后的位移达到它 = 过阈值（震动一次，松手生效）
-  const MAX = 150;          // 阻尼后的最大位移
-  const DAMP = 0.6;         // 手指位移 → 页面位移
-  const LOCK = 6;           // 位移超过它才判定方向（越小越早拦下浏览器自带的整页下拉刷新）
-  const EDGE = 24;          // 屏幕左右边缘，留给系统返回手势
+  const EXIT_THRESHOLD = 72;  // 上推退出：阻尼后的位移达到它 = 过阈值（震动一次，松手生效）
+  const EXIT_DAMP = 0.6;      // 上推退出：手指位移 → 页面位移
+  const EXIT_LOCK = 6;        // 上推退出：位移超过它才判定方向
+  const PULL_THRESHOLD = 90;  // 下拉（进会话 / 进产物区）：阻尼后的位移达到它 = 过阈值（扣掉起始死区后手指约拉 192px）
+  const PULL_DAMP = 0.5;      // 下拉：手指位移 → 页面位移（偏重阻尼，避免顶部轻滑误触发）
+  const PULL_LOCK = 12;       // 下拉：位移超过它才判定方向并进入拖动，同时作为起始死区
+  const PULL_SLOPE = 1.5;     // 下拉：纵向位移至少是横向的 1.5 倍才接管，防顶部斜滑切页误触发
+  const PULL_TRIGGER = PULL_LOCK + PULL_THRESHOLD / PULL_DAMP; // iframe 下拉同样走约 192px 的手指触发距离
+  const MAX = 150;            // 阻尼后的最大位移
+  const EDGE = 24;            // 屏幕左右边缘，留给系统返回手势
+  const isExit = (kind) => kind === "exit";
+  const thresholdOf = (kind) => (isExit(kind) ? EXIT_THRESHOLD : PULL_THRESHOLD);
+  const dampOf = (kind) => (isExit(kind) ? EXIT_DAMP : PULL_DAMP);
+  const lockOf = (kind) => (isExit(kind) ? EXIT_LOCK : PULL_LOCK);
   const SETTLE_MS = 200;    // 帘子盖满 / 页面滑出的时长
   const FADE_MS = 200;      // 帘子淡出的时长
   const FLIGHT_MS = 340;    // 智能球光印从底升顶 / 从顶落底的跨屏迁移时长
@@ -121,11 +130,17 @@
     if (b.contains("settings-mode") || /^#\/settings(?:\/|$)/.test(location.hash || "")) return true;
     return inSession(location.hash);
   }
-  /** 下拉在别的应用里表示「想进智力球」：一级页、其它应用的二级页都一样；
-   *  智力球自己那一层（会话列表）反过来用上推退出；会话应用内部的二级页两个方向都不参与。 */
+  /**
+   * 统一架构后的下拉手势：
+   *   · 会话列表主页（#/rt）顶部下拉 → 进入产物库（#/artifacts）；
+   *   · 产物库主页（#/artifacts）顶部下拉 → 回到会话列表主页（#/rt）；
+   *   · 小程序（6 个内置小程序 + 独立 iframe 小程序）与二级页（会话详情 / 设置 / 统计等）不参与下拉跳转，
+   *     避免绕过返回栈或小程序圆点离开按钮造成串台。
+   */
   function mode() {
-    if (body().classList.contains("rt-phone-list")) return "exit";
-    return mainAppPage() ? "" : "enter";
+    if (body().classList.contains("rt-phone-list")) return "artifacts";
+    if (location.hash === "#/artifacts" && !window.piRouter?.isMiniAppHash?.(location.hash)) return "enter";
+    return "";
   }
   const scrollsY = (el) => /(auto|scroll)/.test(getComputedStyle(el).overflowY) && el.scrollHeight > el.clientHeight + 1;
   const parentOf = el => el.parentElement || el.getRootNode()?.host || null;
@@ -175,7 +190,13 @@
   }
 
   let gesture = null, busy = false, suppressEnterUntil = 0;
-  const movers = () => { const main = mainEl(), bar = headerBar(); return main ? [main, ...(bar ? [...bar.children] : [])] : []; };
+  // 跟手一起动的：正文 + 顶栏里的标题行 + 下拉进产物那层的快捷栏。
+  // 快捷栏是 .topbar 直接的孩子（不在 #rt-mobile-header 里），漏掉它就会「整页都下拉了，就日程 / 待办 / 笔记那一行不动」。
+  const quickNav = () => document.getElementById("phone-quick-nav");
+  const movers = () => {
+    const main = mainEl(), bar = headerBar(), quick = quickNav();
+    return main ? [main, ...(bar ? [...bar.children] : []), ...(quick ? [quick] : [])] : [];
+  };
 
   function resolveExitTarget(override) {
     if (!override) return returnTarget();
@@ -197,30 +218,34 @@
       el.innerHTML = '<div class="session-curtain-body"><span class="session-curtain-icon"></span><span class="session-curtain-text"></span></div>';
       document.body.append(el);
     }
-    const target = kind === "enter" ? { view: "rt" } : resolveExitTarget(targetInfo);
+    const target = kind === "enter" ? { view: "rt" } : kind === "artifacts" ? { view: "artifacts" } : resolveExitTarget(targetInfo);
     const icon = target.view ? document.querySelector(`.tab[data-view="${target.view}"] .tab-icon`) : null;
     const slot = el.querySelector(".session-curtain-icon");
     slot.replaceChildren(...(icon ? [icon.cloneNode(true)] : []));
     el.dataset.kind = kind;
-    el.dataset.label = kind === "enter" ? "会话" : target.label || labelOf(target.view) || "之前的应用";
+    el.dataset.label = kind === "enter" ? "会话" : kind === "artifacts" ? labelOf("artifacts") || "全部产物" : target.label || labelOf(target.view) || "之前的应用";
     return el;
   }
   function hint(el, ready) {
     const label = el.dataset.label;
     el.querySelector(".session-curtain-text").textContent = el.dataset.kind === "enter"
       ? (ready ? "松手进入会话" : "下拉进入会话")
-      : (ready ? `松手回到「${label}」` : `继续上推，回到「${label}」`);
+      : el.dataset.kind === "artifacts"
+        ? (ready ? `松手进入「${label}」` : "下拉进入产物区")
+        : (ready ? `松手回到「${label}」` : `继续上推，回到「${label}」`);
     el.classList.toggle("ready", !!ready);
   }
   function place(g, offset, syncFx = true) {
-    const sign = g.kind === "enter" ? 1 : -1, h = window.innerHeight;
-    const progress = Math.min(1, Math.max(0, offset / THRESHOLD));
+    // 进会话、进产物区都是「帘子从上面落下」（手指往下拉，整页往下走、上方露出空当）；只有退回应用是往上推。
+    const sign = g.kind === "exit" ? -1 : 1, h = window.innerHeight;
+    const threshold = thresholdOf(g.kind);
+    const progress = Math.min(1, Math.max(0, offset / threshold));
     for (const el of g.movers) el.style.transform = offset ? `translateY(${sign * offset}px)` : "";
-    g.curtain.style.transform = `translateY(${g.kind === "enter" ? offset - h : h - offset}px)`;
+    g.curtain.style.transform = `translateY(${g.kind === "exit" ? h - offset : offset - h}px)`;
     g.curtain.style.setProperty("--reveal", String(Math.min(1, offset / 40)));
     if (syncFx) {
       root.style.setProperty("--nav-drag", String(progress));
-      window.piSessionIsland?.flightMove?.(g.kind, offset, offset >= THRESHOLD);
+      window.piSessionIsland?.flightMove?.(g.kind, offset, offset >= threshold, threshold);
     }
   }
   function transition(g, value) { for (const el of [...g.movers, g.curtain]) el.style.transition = value; }
@@ -236,7 +261,7 @@
   }
   let emergeTimer = 0;
   function cleanup(g) {
-    for (const el of [...(g?.movers || movers()), ...(headerBar() ? [...headerBar().children] : [])]) { el.style.transition = ""; el.style.transform = ""; }
+    for (const el of [...(g?.movers || movers()), ...(headerBar() ? [...headerBar().children] : []), ...(quickNav() ? [quickNav()] : [])]) { el.style.transition = ""; el.style.transform = ""; }
     const c = document.getElementById("session-curtain");
     if (c) { c.hidden = true; c.style.transition = ""; c.style.transform = ""; c.style.opacity = ""; c.classList.remove("ready"); }
     root.classList.remove("session-drawer-dragging", "session-drawer-committing");
@@ -275,7 +300,7 @@
   }
   /** 帘子盖满、页面滑走、光印跨屏迁移 → 换路由 → 内容换好后揭幕与底栏归位 */
   function commit(g) {
-    const target = g.kind === "enter" ? "#/rt" : resolveExitTarget(g.target).hash;
+    const target = g.kind === "enter" ? "#/rt" : g.kind === "artifacts" ? "#/artifacts" : resolveExitTarget(g.target).hash;
     busy = true;
     root.classList.remove("session-drawer-dragging");
     root.classList.add("session-drawer-committing");
@@ -299,10 +324,21 @@
       };
       if (main && typeof MutationObserver === "function") { observer = new MutationObserver(reveal); observer.observe(main, { childList: true }); }
       timer = setTimeout(reveal, 500); // 内容迟迟不换（路由没变 / 模块还在加载）：兜底收尾
-      if (location.hash === target) reveal(); else location.hash = target;
+      if (location.hash === target) {
+        reveal();
+      } else if (g.kind === "enter" && window.piRouter?.back) {
+        const snap = window.piRouter.snapshot?.();
+        const prev = snap?.mainStack?.[snap.mainStack.length - 2];
+        if (prev === "#/rt") window.piRouter.back("#/rt");
+        else window.piRouter.navigate("#/rt");
+      } else if (window.piRouter?.navigate) {
+        window.piRouter.navigate(target);
+      } else {
+        location.hash = target;
+      }
     };
     if (reduced()) { go(); return; }
-    const sign = g.kind === "enter" ? 1 : -1, h = window.innerHeight;
+    const sign = g.kind === "exit" ? -1 : 1, h = window.innerHeight;
     transition(g, `transform ${SETTLE_MS}ms cubic-bezier(.2,.7,.3,1)`);
     for (const el of g.movers) el.style.transform = `translateY(${sign * h}px)`;
     g.curtain.style.transform = "translateY(0)";
@@ -319,12 +355,14 @@
     if (!g) return;
     if (ev.touches.length !== 1) { onCancel(); return; }
     const t = ev.touches[0], dx = t.clientX - g.x, dy = t.clientY - g.y;
-    let along = g.kind === "enter" ? dy : -dy;
+    const exit = isExit(g.kind);
+    let along = exit ? -dy : dy;
     if (!g.dragging) {
-      if (!g.scrolling && Math.max(Math.abs(dx), Math.abs(dy)) < LOCK) return;
-      // 方向不对（往回滑 / 横滑）：这次手势还给页面自己的滚动和左右切换
-      if (!g.scrolling && (along <= 0 || Math.abs(dx) > Math.abs(dy))) { detach(); gesture = null; return; }
-      if (g.kind === "exit") {
+      if (!g.scrolling && Math.max(Math.abs(dx), Math.abs(dy)) < lockOf(g.kind)) return;
+      // 方向不对（往回滑 / 横滑 / 下拉时偏斜）：这次手势还给页面自己的滚动和左右切换
+      const wrongDir = exit ? (along <= 0 || Math.abs(dx) > Math.abs(dy)) : (along <= 0 || along < Math.abs(dx) * PULL_SLOPE);
+      if (!g.scrolling && wrongDir) { detach(); gesture = null; return; }
+      if (exit) {
         if (!ev.cancelable) { onCancel(); return; }
         ev.preventDefault();
         const delta = g.lastY - t.clientY, now = performance.now();
@@ -340,9 +378,10 @@
     }
     // 拦下浏览器的整页下拉刷新 / 橡皮筋，只由这一层处理
     if (ev.cancelable) ev.preventDefault();
-    const offset = Math.max(0, Math.min(MAX, along * DAMP));
+    const effective = exit ? along : Math.max(0, along - PULL_LOCK);
+    const offset = Math.max(0, Math.min(MAX, effective * dampOf(g.kind)));
     place(g, offset);
-    const ready = offset >= THRESHOLD;
+    const ready = offset >= thresholdOf(g.kind);
     if (ready !== g.ready) { g.ready = ready; hint(g.curtain, ready); if (ready) buzz(14); }
   }
   function onEnd() {
@@ -361,60 +400,22 @@
     const path = ev.composedPath().filter(node => node instanceof Element);
     const kind = mode(), target = path[0], main = mainEl();
     if (!kind || !(target instanceof Element) || !main) return;
-    if (!path.some(el => el.matches("#main, #rt-mobile-header, #session-halo"))) return;
+    if (!path.some(el => el.matches("#main, #rt-mobile-header, #session-halo, #phone-quick-nav"))) return;
     const t = ev.touches[0];
     if (t.clientX < EDGE || t.clientX > window.innerWidth - EDGE) return;
     if (path.some(el => el.matches(IGNORE)) || document.querySelector(OVERLAYS) || claimed(target)) return;
     // 光晕所在的固定页头始终是会话入口；正文只有回到顶部才接下拉，保留正常浏览滚动。
-    const fromHeader = path.some(el => el.matches("#rt-mobile-header, #session-halo"));
-    if (kind === "enter" && !fromHeader && !pinned(target, "top")) return;
+    const fromHeader = path.some(el => el.matches("#rt-mobile-header, #session-halo, #phone-quick-nav"));
+    if (kind !== "exit" && !fromHeader && !pinned(target, "top")) return;
     gesture = { kind, x: t.clientX, y: t.clientY, lastY: t.clientY, time: performance.now(), speed: 0, chain: kind === "exit" ? scrollChain(target) : [], scrolling: false, dragging: false, ready: false, movers: null, curtain: null };
     document.addEventListener("touchmove", onMove, { passive: false });
     document.addEventListener("touchend", onEnd);
     document.addEventListener("touchcancel", onCancel);
   }, { passive: true });
 
-  /* ---------------------------- iframe 里的下拉 --------------------------
-   * 小应用 / 小游戏住在同源 iframe 里，触摸事件不会冒到父页，父页的抽屉收不到。
-   * 由父页直接给 iframe 文档挂一份监听：语义和外面完全一样——内容在顶部继续下拉 = 想进智力球。
-   * 事件不抢：横滑（留给游戏自己的手势）、已滚动的中间位置、输入控件都让路。 */
-  function bindFrame(frame) {
-    if (!frame) return false;
-    let doc = null;
-    try { doc = frame.contentDocument; } catch { return false; }
-    if (!doc) { frame.addEventListener("load", () => bindFrame(frame), { once: true }); return false; }
-    // 首次导航会换掉整份文档（srcdoc / 换页）：自己挂一个 load，换完重新挂手势，不依赖调用方
-    if (!frame.__piDrawerLoadBound) {
-      frame.__piDrawerLoadBound = true;
-      frame.addEventListener("load", () => bindFrame(frame));
-    }
-    // srcdoc / 首次导航会把文档整个换掉，上一份监听跟着消失：按「这份文档本身」记，换了就重挂
-    if (frame.__piDrawerDoc === doc) return false;
-    frame.__piDrawerDoc = doc;
-    let startX = 0, startY = 0, tracking = false;
-    doc.addEventListener("touchstart", (ev) => {
-      tracking = false;
-      if (ev.touches.length !== 1) return;
-      const target = ev.target;
-      if (target instanceof Element && target.closest(IGNORE)) return;
-      const t = ev.touches[0];
-      if (t.clientX < EDGE || t.clientX > (frame.clientWidth || window.innerWidth) - EDGE) return;
-      tracking = true; startX = t.clientX; startY = t.clientY;
-    }, { passive: true });
-    doc.addEventListener("touchmove", (ev) => {
-      if (!tracking || ev.touches.length !== 1) return;
-      const t = ev.touches[0], dy = t.clientY - startY, dx = t.clientX - startX;
-      if (Math.abs(dx) > Math.abs(dy)) { tracking = false; return; }
-      if (dy < THRESHOLD / DAMP) return;
-      const scroller = doc.scrollingElement || doc.documentElement;
-      if (scroller && scroller.scrollTop > 1) return;
-      if ((doc.body?.scrollTop || 0) > 1) return;
-      tracking = false;
-      run("enter");
-    }, { passive: true });
-    doc.addEventListener("touchend", () => { tracking = false; }, { passive: true });
-    doc.addEventListener("touchcancel", () => { tracking = false; }, { passive: true });
-    return true;
+  /* 小程序统一通过右上角圆点 ◉ 挂起离开，不在 iframe 内劫持顶部下拉跳回会话。 */
+  function bindFrame() {
+    return false;
   }
 
   /** 不经过手指拖动直接进入 / 退出（悬浮提醒、点按底栏任意入口）：帘子与光印联动迁移，再换页 */
@@ -424,6 +425,7 @@
     if (kind === "enter" && Date.now() < suppressEnterUntil) return false;
     // 会话列表自己那一层用上推退出；会话应用内部（详情 / 设置）两个方向都不参与，其它页面下拉都进会话
     if (kind === "enter" && mode() !== "enter") return false;
+    if (kind === "artifacts" && !body().classList.contains("rt-phone-list")) return false;
     if (kind === "exit" && !inSession(location.hash)) return false;
     const g = { kind, dragging: true, ready: true, movers: null, curtain: null, target: kind === "exit" ? target : null };
     // 点是底栏上某个具体应用：选中态立刻切到它，退出动画里也不会先退回「来路」那颗圆点

@@ -85,6 +85,20 @@ export interface PipelineServiceOptions {
   concurrency?: number;
   /** 状态写盘之后回调（用来刷新按需索引文件）。回调出错不影响运行结果。 */
   onChange?: () => void;
+  /** 一轮运行 / 整理落盘后回调：给出此刻的「待决策」条数（冲突 + 归属待判定），用来投通知服务。 */
+  onSettled?: (counts: PendingCounts) => void;
+}
+
+/** 需要人来裁决的条数：冲突要裁决新旧说法，归属待判定要选给谁用。newest 是这批里最新一条的时间，用来给通知去重。 */
+export interface PendingCounts { conflicts: number; pendingScopes: number; newest: string; trigger: RunRecord['trigger'] | 'review' }
+
+/** 从一份状态里算「待决策」（冲突 + 归属待判定）：通知服务一条只记一次，数字和那次通知里的最新时间都从这里来。 */
+export function pendingCountsOf(state: PipelineState): Omit<PendingCounts, 'trigger'> {
+  return {
+    conflicts: Object.values(state.topics).filter(t => t.pending).length,
+    pendingScopes: Object.keys(state.pendingObservations ?? {}).length,
+    newest: [...Object.values(state.topics).flatMap(t => (t.pending && typeof t.pending.at === 'string' ? [t.pending.at] : [])), ...Object.values(state.pendingObservations ?? {}).flatMap(p => (typeof p.addedAt === 'string' ? [p.addedAt] : []))].sort().at(-1) ?? ''
+  };
 }
 
 /** 公共记忆 v2 流水线的服务：持久化、单飞、每日增量调度、状态与主题视图。 */
@@ -104,6 +118,10 @@ export class PipelineService {
   private reviewDraft: { id: string; basis: string } | null = null;
   constructor(private readonly opts: PipelineServiceOptions) { this.store = new PipelineStore(opts.root); }
   private now(): Date { return (this.opts.now ?? (() => new Date()))(); }
+  /** 把这一刻的待决策条数交给调用方（通知服务）。回调出错不影响运行结果。 */
+  private settle(state: PipelineState, trigger: PendingCounts['trigger']): void {
+    try { this.opts.onSettled?.({ ...pendingCountsOf(state), trigger }); } catch { /* 通知失败不影响运行 */ }
+  }
 
   isRunning(): boolean { return this.running !== null; }
 
@@ -159,6 +177,7 @@ export class PipelineService {
       this.store.write(next);
       review.phase = 'applied'; this.reviewDraft = null;
       try { this.opts.onChange?.(); } catch { /* 下次读取刷新索引 */ }
+      this.settle(next, 'review');
       return review;
     } finally { release(); }
   }
@@ -175,6 +194,7 @@ export class PipelineService {
           const r = await runPipeline(prev, { dataDir: this.opts.dataDir, port: this.opts.port, now: this.now(), trigger, manualMarks: this.store.manualMarks(), ...(onlySessions ? { onlySessions } : {}), ...(this.opts.log ? { log: this.opts.log } : {}), ...(this.opts.resolveTitle ? { resolveTitle: this.opts.resolveTitle } : {}), ...(this.opts.concurrency ? { concurrency: this.opts.concurrency } : {}) });
           this.store.write(r.state);
           try { this.opts.onChange?.(); } catch { /* 索引下次读取时会重新生成 */ }
+          this.settle(r.state, trigger);
           return r.run;
         } catch (e) {
           const run: RunRecord = { at: this.now().toISOString(), durationMs: 0, trigger, sessions: 0, changedSessions: 0, distillCalls: 0, observationsAdded: 0, observationsRemoved: 0, attachCalls: 0, statementCalls: 0, modelFailures: 0, topicsPublic: 0, topicsMaterial: 0, error: (e as Error).message };
@@ -662,7 +682,7 @@ export class PipelineService {
   /** 每日 03:30（北京时间）跑一次；开关关着就只续排不运行。服务在计划时刻之后才启动、且上次成功运行已超过一天，则 5 分钟后补跑（避开峰时）。 */
   startScheduler(): () => void {
     this.migrateRetiredModules();
-    registerPlatformScheduledTask({ id: 'public-memory-pipeline', app: '平台', scene: '记忆', name: '公共记忆提焋', schedule: dailyBeijingSchedule(PIPELINE_HOUR, PIPELINE_MINUTE), source: 'apps/web/src/memory/public/pipeline/service.ts' });
+    registerPlatformScheduledTask({ id: 'public-memory-pipeline', app: '平台', scene: '记忆', name: '公共记忆提炼', schedule: dailyBeijingSchedule(PIPELINE_HOUR, PIPELINE_MINUTE), source: 'apps/web/src/memory/public/pipeline/service.ts' });
     const fire = (): void => { if (!this.stopped && this.opts.enabled()) void this.run('schedule'); };
     const schedule = (): void => {
       if (this.stopped) return;

@@ -6,17 +6,39 @@
 /* 手机键盘弹起后页面按可视高度收（styles.css 的 html.kb-open）：新建页的输入区往往比剩下的
    高度还高，一屏高的页面里只有整块输入区能滚。滚动位置贴到底部，输入框和发送按钮才都露在
    键盘上方；放得下时不滚，和之前一模一样。 */
+const rtNewMaxHeightByWidth = new Map();
+function rtNewSyncCompact() {
+  const phone = window.matchMedia("(max-width: 760px)").matches;
+  const page = document.querySelector(".rt-new-session");
+  if (!phone) {
+    if (page) page.classList.remove("rt-new-kb-compact");
+    return false;
+  }
+  const w = Math.round(window.innerWidth), h = Math.round(window.innerHeight);
+  const maxH = Math.max(rtNewMaxHeightByWidth.get(w) || 0, h);
+  rtNewMaxHeightByWidth.set(w, maxH);
+  // 超高屏安卓原生壳弹键盘（imePadding 缩短整个 WebView）后可能仍高于 620px：按同宽最大高度的缩减量判定键盘弹起
+  const shrunk = !document.documentElement.classList.contains("kb-open") && (maxH - h >= 120);
+  if (page) page.classList.toggle("rt-new-kb-compact", shrunk);
+  return shrunk;
+}
 function rtNewPinComposer() {
-  // Android 壳弹键盘是缩短整个 WebView，kb-open 不会置上：窗口矮到 560px 以下（styles.css 同一口径）也算
-  if (!document.documentElement.classList.contains("kb-open") && !(window.innerHeight <= 560 && window.matchMedia("(max-width: 760px)").matches)) return;
+  const shrunk = rtNewSyncCompact();
+  // Android 壳弹键盘是缩短整个 WebView，kb-open 不会置上：窗口矮到 620px 以下或高度明显收缩（styles.css 同一口径）也算
+  if (!document.documentElement.classList.contains("kb-open") && !(window.matchMedia("(max-width: 760px)").matches && (window.innerHeight <= 620 || shrunk))) return;
   requestAnimationFrame(() => {
     const center = document.querySelector(".rt-new-center");
     if (center && center.scrollHeight > center.clientHeight + 1) center.scrollTop = center.scrollHeight;
+    if (typeof rtSyncNewPrompts === "function") rtSyncNewPrompts();
   });
 }
-document.addEventListener("pi-keyboard", (ev) => { if (ev.detail && ev.detail.inset) rtNewPinComposer(); });
-// WebView 被缩短时没有 pi-keyboard 事件，只有窗口 resize：输入框聚焦着就再贴一次底
+document.addEventListener("pi-keyboard", (ev) => {
+  rtNewSyncCompact();
+  if (ev.detail && ev.detail.inset) rtNewPinComposer();
+});
+// WebView 被缩短时没有 pi-keyboard 事件，只有窗口 resize：同步紧凑态并按需贴底
 window.addEventListener("resize", () => {
+  rtNewSyncCompact();
   if (document.activeElement instanceof Element && document.activeElement.matches(".rt-new-center .rt-new-prompt")) rtNewPinComposer();
 });
 // 整页重绘（添加 / 移除图片、刷新额度）会重置滚动位置：重新点回输入框时再贴一次底
@@ -85,7 +107,9 @@ function rtOpenLaunchCreated(launch) {
   if (!launch?.createdId) return;
   ui.rt.launch = null;
   if (typeof rtPrepareDetailOrigin === "function") rtPrepareDetailOrigin(launch.createdId, launch.origin || null);
-  location.hash = `#/rt/${encodeURIComponent(launch.createdId)}`;
+  const target = `#/rt/${encodeURIComponent(launch.createdId)}`;
+  if (window.piRouter?.replace) window.piRouter.replace(target);
+  else location.hash = target;
 }
 function rtLaunchSubText(f) {
   return [rtModelShort(f.model) || "默认模型", RT_KIND[f.runtimeKind], (f.workspace || "").trim(), f.worktree ? "独立 worktree" : ""].filter(Boolean).join(" · ");
@@ -99,7 +123,7 @@ function rtLaunchHead(launch) {
     const openInfo = () => { rtToggleMore(false); rtSetInfoOpen(true); };
     return h("header", { class: "rt-head rt-head-phone", "aria-busy": String(!launch.error && !launch.createdId) },
       h("div", { class: "rt-head-nav" },
-        h("button", { type: "button", class: "btn small rt-list-toggle rt-back", "aria-label": "返回会话列表", onclick: () => { location.hash = "#/rt"; } }, "‹"),
+        h("button", { type: "button", class: "btn small rt-list-toggle rt-back", "aria-label": "返回会话列表", onclick: () => { if (window.piRouter?.back) window.piRouter.back("#/rt"); else location.hash = "#/rt"; } }, "‹"),
         h("span", { class: "rt-head-logo" }, rtAvatar(f.runtimeKind, f.model, "lg")),
         h("div", { class: "rt-title-line" }, h("h1", { class: "rt-title" }, h("span", { class: "rt-title-text" }, title))),
         h("div", { class: `rt-more${ui.rt.moreOpen ? " open" : ""}` },

@@ -197,9 +197,8 @@
       onclick: () => { close(); void piRemodelStart(el); }
     }, "改造");
     const dialog = h("dialog", { class: `pi-remodel-menu${at ? " at-point" : ""}`, "aria-label": `元素操作：${label}` },
+      // 弹层里只留动作本身：标题和说明会盖住元素、也拖慢一眼决策（元素名放在 aria-label 里）。
       h("div", { class: "pi-remodel-menu-body", role: at ? "menu" : null },
-        h("p", { class: "pi-remodel-menu-title" }, `改造：${label}`),
-        h("p", { class: "pi-remodel-menu-hint" }, "截图这个元素，划线或写备注后带去新建会话"),
         start,
         at ? null : h("button", { type: "button", class: "pi-remodel-menu-item cancel", onclick: close }, "取消")));
     dialog.addEventListener("cancel", (ev) => { ev.preventDefault(); close(); });
@@ -575,6 +574,45 @@
     function syncTools() {
       // 有了标记才出现撤销，没东西可撤时不占位置
       undoButton.hidden = !actions.length;
+      placeUndo();
+    }
+
+    /* 撤销跟着标注走：钉在屏幕左下角时，刚落笔的位置在右半边，要横跨大半屏才点得到
+       （用户反馈「撤销的位置太远了，要放在相关的标注附近」）。锚点取最后一笔的笔尖 /
+       最后一条备注的位置，撤销就贴在那儿，退一步也跟着回到上一笔旁边。 */
+    function undoAnchorCss() {
+      const last = actions[actions.length - 1];
+      if (!last) return null;
+      if (last.type === "note") return { x: last.x / ratio, y: last.y / ratio };
+      const points = last.points || [];
+      const tip = points[points.length - 1] || points[0];
+      return tip ? { x: tip.x / ratio, y: tip.y / ratio } : null;
+    }
+    function placeUndo() {
+      if (undoButton.hidden) return;
+      const anchor = undoAnchorCss();
+      if (!anchor) return;
+      const w = undoButton.offsetWidth, hgt = undoButton.offsetHeight;
+      if (!w || !hgt) return;
+      const pad = 8, gap = 12;
+      const vw = window.innerWidth, vh = window.innerHeight;
+      // 顶边留出安全区：贴着状态栏的位置看得见却按不到
+      const topLimit = Math.max(pad, parseFloat(getComputedStyle(dialog).getPropertyValue("--rm-top")) || pad);
+      let left = Math.max(pad, Math.min(vw - w - pad, anchor.x - w / 2));
+      // 默认在标注上方（不压住刚画的那一笔）；上方没地方就翻到下面，再夹回屏幕内
+      let top = anchor.y - hgt - gap;
+      if (top < topLimit) top = anchor.y + gap;
+      top = Math.max(topLimit, Math.min(vh - pad - hgt, top));
+      // 别盖住右下角的「确认」：先往左让开，左边让不出位置就整块上移
+      const bar = actionsBar.getBoundingClientRect();
+      const hitsBar = left < bar.right + pad && left + w > bar.left - pad && top < bar.bottom + pad && top + hgt > bar.top - pad;
+      if (hitsBar) {
+        const beside = bar.left - w - pad;
+        if (beside >= pad) left = beside;
+        else top = Math.max(topLimit, bar.top - hgt - pad);
+      }
+      undoButton.style.left = `${Math.round(left)}px`;
+      undoButton.style.top = `${Math.round(top)}px`;
     }
 
     /* --- 高亮范围：按住边缘才出现小圆点并直接拖，平时不占视线，也不进图 --- */
@@ -590,12 +628,20 @@
         node.style.top = `${y}px`;
       }
     }
-    let regionDrag = null, handlesTimer = 0;
+    let regionDrag = null, handlesTimer = 0, handlesHover = false, handlesLinger = false;
+    /** 三个来源任一成立就露小圆点：正在拖、电脑鼠标悬在高亮框上、松手后的一小会儿（能看清刚拖到哪儿）。 */
+    function paintHandles() {
+      const on = !!regionDrag || handlesHover || handlesLinger;
+      for (const node of handles.querySelectorAll(".pi-remodel-handle")) node.hidden = !on;
+    }
     function showHandles(on) {
       clearTimeout(handlesTimer);
-      if (on) { for (const node of handles.querySelectorAll(".pi-remodel-handle")) node.hidden = false; return; }
-      // 手指抬起后留一小会儿，能看清刚拖到哪儿
-      handlesTimer = setTimeout(() => { for (const node of handles.querySelectorAll(".pi-remodel-handle")) node.hidden = true; }, 700);
+      handlesLinger = false;
+      if (!on) {
+        handlesLinger = true;
+        handlesTimer = setTimeout(() => { handlesLinger = false; paintHandles(); }, 700);
+      }
+      paintHandles();
     }
     /** 按点离高亮块哪条边最近（14px 以内才算）：返回 nw / n / ne / e / se / s / sw / w。 */
     function regionEdgeAt(ev) {
@@ -610,10 +656,22 @@
       if (dt <= band) dir += "n"; else if (db <= band) dir += "s";
       return dir;
     }
+    const RESIZE_CURSOR = { nw: "nwse-resize", se: "nwse-resize", ne: "nesw-resize", sw: "nesw-resize", n: "ns-resize", s: "ns-resize", e: "ew-resize", w: "ew-resize" };
+    /** 鼠标在高亮框里（框外 8px 也算）：露小圆点做「这里能按住拖」的指引，并在边上换成拉伸光标。 */
+    function hoverRegion(ev) {
+      if (ev.pointerType !== "mouse" || stroke || regionDrag || noteAt !== null) return;
+      const box = holeCss(), out = 8;
+      const dir = regionEdgeAt(ev);
+      handlesHover = !!dir || (ev.clientX >= box.x - out && ev.clientX <= box.x + box.w + out
+        && ev.clientY >= box.y - out && ev.clientY <= box.y + box.h + out);
+      canvas.style.cursor = dir ? RESIZE_CURSOR[dir] : "";
+      paintHandles();
+    }
     function startRegionDrag(ev, dir) {
       ev.preventDefault();
       commitNote();
       try { canvas.setPointerCapture(ev.pointerId); } catch { /* 不支持指针捕获 */ }
+      handlesHover = false;
       regionDrag = { id: ev.pointerId, dir, x: ev.clientX, y: ev.clientY, start: holeCss() };
       showHandles(true);
       holdControls(true);
@@ -626,7 +684,8 @@
     function endRegionDrag(ev) {
       if (!regionDrag || ev.pointerId !== regionDrag.id) return;
       regionDrag = null;
-      showHandles(false);
+      // 鼠标还在高亮框上就直接按悬停算，否则留 0.7s 看清刚拖到哪儿
+      if (ev.pointerType === "mouse") hoverRegion(ev); else showHandles(false);
       holdControls(false);
     }
     function applyRegion(dir, start, dx, dy) {
@@ -662,6 +721,8 @@
       if (edge) { startRegionDrag(event, edge); return; }
       event.preventDefault();
       commitNote();
+      // 开始划线后不再挂着小圆点，免得浮在高亮框边上挡视线
+      if (handlesHover) { handlesHover = false; paintHandles(); }
       try { canvas.setPointerCapture(event.pointerId); } catch { /* 不支持指针捕获 */ }
       stroke = { type: "stroke", color: PEN, width: 3.5 * ratio, points: [pointIn(event)] };
       actions.push(stroke);
@@ -681,6 +742,7 @@
     });
     canvas.addEventListener("pointermove", (event) => {
       moveRegionDrag(event);
+      hoverRegion(event);
       if (pressAt && Math.hypot(event.clientX - pressAt.clientX, event.clientY - pressAt.clientY) > 6) {
         clearTimeout(noteTimer); pressAt = null;
       }
@@ -706,10 +768,17 @@
       endRegionDrag(event);
       stroke = null;
       holdControls(false);
+      placeUndo(); // 笔尖落定，撤销再贴过去（划线途中不跟着抖）
     };
     canvas.addEventListener("pointerup", endStroke);
     canvas.addEventListener("pointercancel", endStroke);
-    canvas.addEventListener("pointerleave", endStroke);
+    canvas.addEventListener("pointerleave", (event) => {
+      endStroke(event);
+      // 鼠标离开高亮框：小圆点和拉伸光标一起收，不留在画面上
+      handlesHover = false;
+      if (!regionDrag) canvas.style.cursor = "";
+      paintHandles();
+    });
 
     /* --- 备注 --- */
     function openNote(event) {

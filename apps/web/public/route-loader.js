@@ -88,25 +88,40 @@
       if (item.status === 'ready') return Promise.resolve(item.definition);
       if (item.promise) return item.promise;
       item.status = 'loading';
-      const script = document.createElement('script');
-      script.src = item.url; script.async = true; script.dataset.routeModule = name;
-      if (item.digest) {
-        script.integrity = 'sha256-' + btoa(String.fromCharCode(...item.digest.match(/../g).map(v => parseInt(v, 16))));
-        script.crossOrigin = 'anonymous';
-      }
+      // 部署切换瞬间请求可能被打断：失败后带时间戳重试一次（路径含内容哈希，内容不变，integrity 照常校验）；
+      // 第二次仍失败才算真的缺失——telemetry 只在 data-route-retry="1" 的那次上报 resource_error。
+      const makeScript = retry => {
+        const script = document.createElement('script');
+        const src = new URL(item.url);
+        if (retry) src.searchParams.set('_r', String(Date.now()));
+        script.src = src.href; script.async = true; script.dataset.routeModule = name;
+        if (retry) script.dataset.routeRetry = '1';
+        if (item.digest) {
+          script.integrity = 'sha256-' + btoa(String.fromCharCode(...item.digest.match(/../g).map(v => parseInt(v, 16))));
+          script.crossOrigin = 'anonymous';
+        }
+        return script;
+      };
       item.promise = Promise.resolve().then(async () => {
         await Promise.all(item.dependencies.map(dependency => window.piRouteModules.ensure(dependency)));
         // 软依赖：这个构建带了就先加载（行为与硬依赖一致），没带（可选应用未发布）或加载失败都不影响本模块。
         await Promise.all(item.softDependencies.filter(dependency => entries.has(dependency)).map(dependency => window.piRouteModules.ensure(dependency).catch(() => undefined)));
         return new Promise((resolve, reject) => {
-          const finish = error => {
-            script.onload = script.onerror = null;
-            if (error) { item.status = 'error'; item.definition = null; script.remove(); reject(new Error('Route module unavailable')); }
-            else { item.status = 'ready'; resolve(item.definition); }
+          const load = retry => {
+            const script = makeScript(retry);
+            const finish = error => {
+              script.onload = script.onerror = null;
+              if (error) {
+                script.remove();
+                if (!retry && !item.definition) { setTimeout(() => load(true), 400); return; }
+                item.status = 'error'; item.definition = null; reject(new Error('Route module unavailable'));
+              } else { item.status = 'ready'; resolve(item.definition); }
+            };
+            script.onload = () => finish(!item.definition);
+            script.onerror = () => finish(true);
+            document.head.append(script);
           };
-          script.onload = () => finish(!item.definition);
-          script.onerror = () => finish(true);
-          document.head.append(script);
+          load(false);
         });
       }).catch(error => {
         item.status = 'error'; item.definition = null; throw error;

@@ -3,13 +3,13 @@
  * 设置：独立页面，有自己的一条导航栏。自愈（基础组）是两级：#/settings/selfheal 板块列表 + 定时任务，#/settings/selfheal/<板块> 板块详情。
  * 顶部先分「平台设置 / 应用设置」两栏（页内标签：扁平，只有选中项带液态玻璃，手机上左右滑也能切）：
  * - 平台设置目录按产品概念分三组，但没有单独的分组定位条：聚合后目录首屏就能看全，不再多占一行行高。
- *   - 智能球：会话及回复 / 记忆 / 能力增强（服务连接、技能）/ 通知（push 通知、通知服务、toast 通知）/ 授权（设备权限）。
+ *   - 智能球：会话及回复（含导航模式、会话列表、回合汇总、会话缓存）/ 记忆 / 能力增强（服务连接、技能）/ 通知（push 通知、通知服务、toast 通知）/ 授权（设备权限）。
  *     登录会话从「通知及授权」里拆出来，单独放在基础组（退出登录要一直有入口）。
  *   - 产物库：分类管理 / 可选应用（基础应用始终开启）。导航的名称、顺序与隐藏不在设置里，改在产物页卡片的长按菜单。
- *   - 基础：运行时接入与设置 / 账户资源 / 登录会话 / 网络及设备 / 深色模式 / 统计 / 自愈（含定时任务与自迭代）/ 迭代升级。
+ *   - 基础：运行时接入与设置 / 账户资源 / 登录会话 / 网络及设备 / 深色模式 / 页面梳理 / 统计 / 自愈（含定时任务与自迭代）/ 迭代升级。
  *     服务连接是服务（GitHub、Cloudflare…）的连接账号；连接方式（CLI / MCP / API）只是标签，MCP 不单列。产品目前只有中文，没有语言项。
  * - 应用设置：各产物自己的设置，先列应用，再进单个应用。
- * 旧地址（#/settings/cache、capabilities、auth、noticeservice、connections、errorstats、codexreset 等）由 app.js 重定向到拆分后的页；
+ * 旧地址（#/settings/cache、navmode、sessionlist、capabilities、auth、noticeservice、connections、errorstats、codexreset 等）由 app.js 重定向到合并后的页；
  * 调用记录是「能力增强」下的二级页；安装历史在 #/settings/appversion/installs。
  */
 (function () {
@@ -75,12 +75,13 @@
     { id: "login", group: "base", label: "登录会话", hint: loginHint },
     { id: "remote", group: "base", label: "网络及设备", hint: remoteHint },
     { id: "theme", group: "base", label: "深色模式", hint: themeHint },
+    { id: "pages", group: "base", label: "页面梳理", hint: () => "应用 / 一级 / 二级页面的现状与标记" },
     { id: "stats", group: "base", label: "统计", hint: () => "消耗、会话、部署的趋势与拆解", href: "#/stats" },
     { id: "selfheal", group: "base", label: "自愈", hint: selfHealHint },
     { id: "upgrades", group: "base", label: "迭代升级", hint: runtimeUpdatesHint },
   ];
   // 旧分组 ID 兼容映射（除了 app.js 路由重定向，也保护直接设置 ui.settings.section 的场景）。
-  const SECTION_ALIAS = { scheduled: "selfheal", cache: "reply", auth: "login", capabilities: "notifications", noticeservice: "notifications" };
+  const SECTION_ALIAS = { scheduled: "selfheal", cache: "reply", navmode: "reply", sessionlist: "reply", auth: "login", capabilities: "notifications", noticeservice: "notifications" };
   // 二级页：不在目录里出现，只能从父页进入（返回也回到父页）。
   const SUBS = {
     connectionaudit: { parent: "enhancement", label: "调用记录" },
@@ -117,22 +118,52 @@
     const active = (auth.sessions || []).filter((item) => item.active).length;
     return active ? `${active} 个登录` : "没有有效的登录";
   }
-  // 会话及回复：合并会话缓存、回合汇总（本机开关）和 PC 用量栏置顶的状态。
+  // 会话及回复：会话列表、回复展示、会话缓存与 PC 用量栏置顶的状态。
   function replyHint() {
     let disk = null;
     try { disk = typeof sessionDisk === "undefined" ? null : sessionDisk; } catch { /* 没加载缓存模块 */ }
     const hasSummary = typeof window.piTurnSummaryMode?.enabled === "function";
-    if (!disk && !hasSummary) return "会话缓存、回合汇总与用量栏";
+    if (!disk && !hasSummary) return "会话列表、回合汇总与会话缓存";
     const parts = [];
     if (disk) parts.push(disk.enabled ? "缓存已开" : "缓存未开");
-    const summary = turnSummaryEnabled();
-    parts.push(`回合汇总${summary ? "已开" : "未开"}`);
-    if (!phone.matches) parts.push(`用量栏置顶${usageTopEnabled() ? "已开" : "未开"}`);
+    if (disk || hasSummary) parts.push(`回合汇总${turnSummaryEnabled() ? "已开" : "未开"}`);
+    if (!phone.matches && (disk || hasSummary)) parts.push(`用量栏置顶${usageTopEnabled() ? "已开" : "未开"}`);
     return parts.join(" · ");
   }
   function themeHint() {
     const mode = window.piTheme?.mode?.() || "system";
     return mode === "dark" ? "深色" : mode === "light" ? "浅色" : "跟随系统";
+  }
+  // 导航模式：手机上的会话与产物怎么来回（本机设置，归入「会话及回复」）。
+  function navModeChoice() { return window.piNavMode?.isDown?.() ? "down" : "up"; }
+  // 会话列表：列表里出现哪些区块（本机设置）。两项独立开关，关掉后列表到底直接结束 / 顶栏只剩标题行。
+  // 真正的实现在 runtime-directory.js（今日卡片）与 nav-mode.js（快捷栏）里，前者按路由懒加载：
+  // 那边没加载时这里直接读写同一份本机键并广播同一套事件，不靠模块先后顺序。
+  const SESSION_TODAY_KEY = "pi.rt.todayHidden", SESSION_QUICK_KEY = "pi-agent:quick-nav:v1";
+  function sessionTodayVisible() {
+    if (typeof window.piRtToday?.hidden === "function") return window.piRtToday.hidden() !== true;
+    try { return localStorage.getItem(SESSION_TODAY_KEY) !== "true"; } catch { return true; }
+  }
+  function setSessionTodayVisible(on) {
+    if (typeof window.piRtToday?.setHidden === "function") return window.piRtToday.setHidden(!on) !== true;
+    try { if (on) localStorage.removeItem(SESSION_TODAY_KEY); else localStorage.setItem(SESSION_TODAY_KEY, "true"); } catch { /* 存不下就只对本次生效 */ }
+    window.dispatchEvent(new CustomEvent("pi-rt-today-change", { detail: { hidden: !on } }));
+    return !!on;
+  }
+  function sessionQuickNavVisible() {
+    if (typeof window.piNavMode?.quickNavVisible === "function") return window.piNavMode.quickNavVisible() !== false;
+    try { return localStorage.getItem(SESSION_QUICK_KEY) !== "hidden"; } catch { return true; }
+  }
+  function setSessionQuickNavVisible(on) {
+    if (typeof window.piNavMode?.setQuickNav === "function") return window.piNavMode.setQuickNav(!!on) !== false;
+    try { if (on) localStorage.removeItem(SESSION_QUICK_KEY); else localStorage.setItem(SESSION_QUICK_KEY, "hidden"); } catch { /* 存不下就只对本次生效 */ }
+    window.dispatchEvent(new CustomEvent("pi-quick-nav-change", { detail: { visible: !!on } }));
+    return !!on;
+  }
+  // 别的页 / 另一个标签页改了开关：设置页里的开关跟着变，不刷出两条不一致的显示
+  for (const [event, apply] of [["pi-rt-today-change", () => { const box = document.querySelector("[data-session-today-settings] input[role='switch']"); if (box) box.checked = sessionTodayVisible(); }],
+    ["pi-quick-nav-change", () => { const box = document.querySelector("[data-quick-nav-settings] input[role='switch']"); if (box) box.checked = sessionQuickNavVisible(); }]]) {
+    window.addEventListener(event, apply);
   }
   function categoriesHint() {
     return window.piArtifactCategoryBrowser ? "新建、改名、合并与排序" : "在产物页里整理分类";
@@ -326,14 +357,32 @@
           h("p", { class: "muted small" }, "这个应用还没有单独的设置项：它的用法和开关都在应用页里。")),
     ];
   }
-  // 会话及回复：会话缓存、回合汇总与 PC 会话列表用量栏合并为一页（均为智能球会话的本机偏好）。
-  // 会话及回复（设计稿 A）：会话缓存一卡（只影响本机），回复展示一卡（回合汇总 + PC 用量栏）。
+  // 会话及回复：会话列表、回复展示与会话缓存合并为一页（均为智能球会话的本机偏好）。
   // PC 用量栏只在电脑宽屏生效，手机上不列。
   function replySection() {
+    const today = sessionTodayVisible(), quick = sessionQuickNavVisible();
     return [
-      h("div", { class: "settings-group-label" }, "会话缓存"),
-      cacheSection(),
-      h("p", { class: "settings-note" }, "是否在本机保存会话列表与正文，只影响本机显示速度，不影响服务器上的会话历史。"),
+      h("div", { class: "settings-group-label" }, "会话列表"),
+      settingsRows([
+        settingsRow("今天的日程与推荐", "会话列表滚到底的那一块：日程、推荐任务、今日数据，连同上面「会话到这里」那一行。关掉后列表到底直接结束；内容本身还在待办小程序里。",
+          h("input", {
+            type: "checkbox", role: "switch", class: "settings-switch", "aria-label": "今天的日程与推荐",
+            checked: today,
+            onchange: (event) => { setSessionTodayVisible(event.currentTarget.checked); renderMain(); },
+          }), { attrs: { "data-session-today-settings": "" } }),
+        settingsRow("顶栏快捷栏（日程 / 待办 / 笔记）", "手机会话列表顶栏下方的一行快捷入口。关掉后顶栏只剩标题行，列表紧贴上去。",
+          h("input", {
+            type: "checkbox", role: "switch", class: "settings-switch", "aria-label": "顶栏快捷栏",
+            checked: quick,
+            onchange: (event) => { setSessionQuickNavVisible(event.currentTarget.checked); renderMain(); },
+          }), { attrs: { "data-quick-nav-settings": "" } }),
+        phone.matches ? null : settingsRow("PC 会话列表：用量栏置顶", "只在电脑宽屏上生效：顶部换成三个 runtime 的额度方框，点一下就用它新建会话；双击 Ctrl 不变。",
+          h("input", {
+            type: "checkbox", role: "switch", class: "settings-switch", "aria-label": "PC 会话列表：用量栏置顶",
+            checked: usageTopEnabled(),
+            onchange: event => { setUsageTopEnabled(event.currentTarget.checked); }
+          }), { attrs: { "data-usage-top-settings": "" } }),
+      ]),
       h("div", { class: "settings-group-label" }, "回复展示"),
       settingsRows([
         settingsRow("会话回合汇总模式", "单聊里的长回复、带产出物或待决定的回合在顶部汇总为结论卡片，正文默认折叠、一键可看。",
@@ -342,13 +391,10 @@
             checked: turnSummaryEnabled(),
             onchange: event => { setTurnSummaryEnabled(event.currentTarget.checked); }
           }), { attrs: { "data-turn-summary-settings": "" } }),
-        phone.matches ? null : settingsRow("PC 会话列表：用量栏置顶", "只在电脑宽屏上生效：顶部换成三个 runtime 的额度方框，点一下就用它新建会话；双击 Ctrl 不变。",
-          h("input", {
-            type: "checkbox", role: "switch", class: "settings-switch", "aria-label": "PC 会话列表：用量栏置顶",
-            checked: usageTopEnabled(),
-            onchange: event => { setUsageTopEnabled(event.currentTarget.checked); }
-          }), { attrs: { "data-usage-top-settings": "" } }),
       ]),
+      h("div", { class: "settings-group-label" }, "会话缓存"),
+      cacheSection(),
+      h("p", { class: "settings-note" }, "以上均为本机偏好，只保存在这个浏览器，不影响服务器上的会话历史和其他设备。"),
     ];
   }
   // 分类管理：产物页那个半屏面板的独立入口，不复制一套编辑逻辑。
@@ -374,6 +420,11 @@
     } catch { /* 存不了就只在本页生效 */ }
     if (mode === "dark" || mode === "light") document.documentElement.dataset.theme = mode;
     else delete document.documentElement.dataset.theme;
+  }
+  // 页面梳理：只读的页面清单 + 本机标记（合并 / 层级 / 主页面），实现在 page-outline.js。
+  function pagesSection() {
+    if (window.piPageOutline?.render) return window.piPageOutline.render();
+    return h("section", { class: "card settings-card" }, h("p", { class: "muted small" }, "页面梳理模块未加载，请刷新页面重试。"));
   }
   function themeSection() {
     const mode = themeMode();
@@ -637,7 +688,7 @@
   }
   function sectionHref(id) { return `#/settings/${id}`; }
   function managementTabs() {
-    if (installsRoute() || ruDetailRoute() || shBoardRoute() || section() === "connectionaudit") return null;
+    if (installsRoute() || ruDetailRoute() || shBoardRoute() || shPendingRoute() || shRoundRoute() || section() === "connectionaudit") return null;
     const groups = {
       enhancement: [["connections", "服务连接", "enhancement"], ["skills", "技能", "enhancement/skills"]],
       upgrades: [["runtimeupdates", "运行时", "upgrades"], ["appversion", "APP", "upgrades/app"], ["version", "平台前端", "upgrades/frontend"]],
@@ -789,9 +840,19 @@
     const data = state().runtimeUpdates;
     return (data?.runtimes || []).find((r) => r.kind === state().extra) || null;
   }
+  /** #/settings/selfheal/pending：跨板块「等你决定」汇总页（二级）。 */
+  function shPendingRoute() {
+    return state().section === "selfheal" && state().extra === "pending";
+  }
+  /** #/settings/selfheal/round-<runId>：每日体检里点进来的「这一轮」（二级）。 */
+  function shRoundRoute() {
+    if (state().section !== "selfheal" || !state().extra) return null;
+    const m = /^round-([a-z0-9]+)$/.exec(state().extra);
+    return m ? m[1] : null;
+  }
   /** #/settings/selfheal/<板块>：自愈的板块详情二级页。板块清单没读到之前先按地址里的 id 显示。 */
   function shBoardRoute() {
-    if (state().section !== "selfheal" || !state().extra) return null;
+    if (state().section !== "selfheal" || !state().extra || shRoundRoute() || shPendingRoute()) return null;
     const known = (state().shOverview?.boards || []).find((b) => b.id === state().extra);
     return known || { id: state().extra, name: "板块" };
   }
@@ -810,14 +871,17 @@
     const sub = SUBS[section()];
     const subRoute = installsRoute();
     const ru = ruDetailRoute();
+    const shPending = shPendingRoute();
     const sh = shBoardRoute();
-    // 二级页（安装历史、runtime 详情、自愈板块、调用记录、应用设置）的返回回到直接父页，其余回到目录。
-    const backTarget = subRoute ? "#/settings/upgrades/app" : ru ? "#/settings/upgrades" : sh ? "#/settings/selfheal" : sub ? `#/settings/${sub.parent}` : detail ? (scope === "apps" ? "#/settings/application" : "#/settings") : backHref();
-    const backLabel = subRoute ? "返回迭代升级" : ru ? "返回迭代升级" : sh ? "返回自愈" : sub ? `返回${SECTIONS.find((x) => x.id === sub.parent)?.label || "上一页"}` : scope === "apps" ? "返回应用设置" : "返回设置";
-    const title = subRoute ? "安装历史" : ru ? ru.label.replace(/（.*?）/g, "") : sh ? sh.name : appId ? (app?.name || "应用设置") : (phone.matches && !root) ? (sub?.label || item?.label || "系统设置") : "系统设置";
-    // 自愈一级页的标题栏右侧：架构图入口（弹层，不占路由）。二级板块页不重复出现。
-    const arch = section() === "selfheal" && !state().extra && !sh && !subRoute
-      ? h("button", { type: "button", class: "settings-head-action", "data-self-heal-arch": "", "aria-haspopup": "dialog", "aria-label": "自愈架构图：流程图与分层职责", title: "架构图", onclick: () => openSelfHealArch() },
+    const shRoundId = shRoundRoute();
+    const shRoundData = shRoundId && state().shRound && state().shRound.round?.runId === shRoundId ? state().shRound.round : null;
+    // 二级页（安装历史、runtime 详情、自愈板块/待决定/轮次、调用记录、应用设置）的返回回到直接父页，其余回到目录。
+    const backTarget = subRoute ? "#/settings/upgrades/app" : ru ? "#/settings/upgrades" : (sh || shRoundId || shPending) ? "#/settings/selfheal" : sub ? `#/settings/${sub.parent}` : detail ? (scope === "apps" ? "#/settings/application" : "#/settings") : backHref();
+    const backLabel = subRoute ? "返回迭代升级" : ru ? "返回迭代升级" : (sh || shRoundId || shPending) ? "返回自愈" : sub ? `返回${SECTIONS.find((x) => x.id === sub.parent)?.label || "上一页"}` : scope === "apps" ? "返回应用设置" : "返回设置";
+    const title = subRoute ? "安装历史" : ru ? ru.label.replace(/（.*?）/g, "") : shPending ? "等你决定" : sh ? sh.name : shRoundId ? (shRoundData ? `${shDay(shRoundData.startedAt)} 那一轮` : "这一轮") : appId ? (app?.name || "应用设置") : (phone.matches && !root) ? (sub?.label || item?.label || "系统设置") : "系统设置";
+    // 自愈一级页的标题栏右侧：架构图入口（弹层，不占路由）。二级页不重复出现。
+    const arch = section() === "selfheal" && !state().extra && !sh && !shRoundId && !shPending && !subRoute
+      ? h("button", { type: "button", class: "settings-head-action", "data-self-heal-arch": "", "aria-haspopup": "dialog", "aria-label": "自愈架构图：六个层与层里的板块、执行", title: "架构图", onclick: () => openSelfHealArch() },
         shArchIcon(), h("span", { class: "settings-head-action-text" }, "架构"))
       : null;
     return h("header", { class: "settings-app-head page-navigation-head" },
@@ -1254,7 +1318,7 @@
   }
 
   // 错误统计：手动触发每晚的统计（增量入库 + DeepSeek 归并 + 跨 runtime 重复建待办），下面是每一轮的历史。时间一律按北京时间。
-  const RUN_TRIGGER = { manual: "手动", schedule: "定时", "catch-up": "补跑" };
+  const RUN_TRIGGER = { manual: "手动", schedule: "定时", "catch-up": "补跑", metric: "指标触发" };
   const RUN_STATE = { running: "统计中", ok: "完成", failed: "失败", interrupted: "中断" };
   const beijingFormat = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   function beijing(value) {
@@ -1441,36 +1505,106 @@
    * 文案口径与 docs/requirements/self-heal 一致；数字取代码常量（5 个名额 / 失败 2 次 / 60 分钟看门狗 / 5 分钟对账）。
    */
   const SH_ARCH_FLOW = [
-    { id: "trigger", title: "触发", lead: "03:00 定时 / 启动补跑 / 手动「立即夜检」", points: ["补跑只看「今天 03:00 那次的跑没跑过」，不拿距上次多少小时猜", "看门狗：一轮超过 60 分钟记失败并释放 running，失败 30 分钟后重试一次"] },
-    { id: "gate", title: "闸门 · 先探一眼", lead: "只读探路：数四类待处理（证据包 / 待评估指纹 / 缓存告警 / flaky）", points: ["在状态副本上预演同一批增量采集：不调模型、不开会话、不落库"], branch: { label: "为空", text: "记一条 skips，本轮结束，不发通知" } },
-    { id: "ingest", title: "采集与分诊", lead: "增量采集 → 模型评估 → 候选", points: ["四类采集：工具失败 / 部署 / 约束耗尽 / flaky；游标和去重键在这推进", "名额用满算这一轮没做完：写「明晚接着排」，水位不推进"] },
-    { id: "merge", title: "归并", lead: "同一件事只留一条结论", points: ["去重复用 / 传输层簇键 / 事故时间窗 / 同类合并 / 领域归并，原始指纹留在成员里"] },
-    { id: "board", title: "归板块", lead: "9 个基础板块 + 其他", points: ["板块决定检查策略：分析模型、推理强度、屏蔽规则、夜间任务"] },
+    { id: "trigger", title: "触发", lead: "03:00 定时 / 启动补跑 / 手动「立即夜检」", points: ["补跑只看「今天 03:00 那次的跑没跑过」，不拿距上次多少小时猜", "看门狗：一轮超过 60 分钟记失败并释放 running，失败 30 分钟后重试一次"],
+      detail: { note: "谁把这一轮叫起来，以及叫不起来时怎么办。定时、补跑、手动走同一条判定，只有 force 一项区别。", steps: [
+        { t: "注册定时任务", d: "每天北京时间 03:00（SCHEDULE_HOUR/MINUTE）到点触发 schedule" },
+        { t: "启动补跑", d: "算今天的 03:00 跑过没有；没跑就在 5 分钟后补一次，撞上峰时就顺延到波谷" },
+        { t: "先问在线槽位", d: "isServing() 不是当前在线进程 → 每 2 分钟再看，最多 15 次（30 分钟）", b: { label: "一直不在线", text: "记一条 skips（not-serving），这一轮不跑，不发通知" } },
+        { t: "开跑前查重", d: "已经在跑（或超时记失败但进程还在跑）→ 记 skips（already-running），不叠加", b: { label: "手动仍然重跑", text: "force 只忽略「待处理为空」，不忽略真的在跑" } },
+        { t: "看门狗", d: "一轮超过 60 分钟没结果 → 记失败、释放 running、发「自愈夜检没有跑完」" },
+        { t: "失败重试", d: "这一轮失败 30 分钟后自动重试一次（记为补跑），再失败就交给人", b: { label: "只重试一次", text: "不会无限重跑，避免坏循环整夜烧钱" } },
+      ], sources: ["service.ts · startSelfHealScheduler()", "service.ts · start() / markTimedOut()"] } },
+    { id: "gate", title: "闸门 · 先探一眼", lead: "只读探路：数五类待处理（证据包 / 待评估指纹 / 缓存告警 / 指标异常 / flaky）", points: ["在状态副本上预演同一批增量采集：不调模型、不开会话、不落库"], branch: { label: "为空", text: "记一条 skips，本轮结束，不发通知" },
+      detail: { note: "闸门只做一件事：判断这一轮有没有必要跑。它读日志但写在副本上，跑完还是不跑都不改真实状态。", steps: [
+        { t: "预演指纹采集", d: "pendingPreview()：在 store.fork() 副本上真跑一遍增量采集，得到「新指纹条数」和「该重新评估的条数」" },
+        { t: "数链路候选", d: "triagePending()：链路分诊水位之后的新候选，读不出来按 0 算并记日志" },
+        { t: "数指标与缓存告警", d: "未关闭的会话缓存告警（近 5 次累计 ≥2 次低于基线）与越线的 CI 部署指标（近 20 次成功率 / 耗时）" },
+        { t: "数门禁 flaky", d: "同一测试文件反复被隔离（窗口 14 天、达到次数阈值）的条数" },
+        { t: "加总判定", d: "total = 指纹 + 链路 + 缓存 + 指标 + flaky；快照缓存 1 分钟，每次开跑用 fresh 重算" },
+        { t: "为空就跳过", d: "记 skips（nothing-pending）并写清原因：没有新增，或出现过 N 条但都已处理", b: { label: "手动 force", text: "忽略「为空」，仍然跑一轮" } },
+      ], sources: ["service.ts · pending() / triagePending()", "error-stats/service.ts · pendingPreview()", "metrics.ts"] } },
+    { id: "ingest", title: "采集与分诊", lead: "增量采集 → 模型评估 → 候选", points: ["四类采集：工具失败 / 部署 / 约束耗尽 / flaky；游标和去重键在这推进", "名额用满算这一轮没做完：写「明晚接着排」，水位不推进"],
+      detail: { note: "这一轮真正的「读日志」发生在这里：先清掉已投递的，再发起一次联合分析，分析完把候选重新投进队列。", steps: [
+        { t: "清空旧队列", d: "intake.drain() 取走上一轮残留的投递，避免把旧候选当新的" },
+        { t: "联合分析开跑", d: "errorStats.start(trigger, force=true)；已经在跑 → 抛「上一轮联合分析还在跑」，这一轮记失败" },
+        { t: "四类采集", d: "工具失败 → 部署 → 约束耗尽 → flaky，各写一行 byKind，游标与去重键在这里推进", b: { label: "采集账不平", text: "认不出 runtime、丢了行、解析失败 → 发「报错采集对不上账」，不进自愈" } },
+        { t: "链路分诊", d: "analyzeDiagnostics：归并指纹 → 模型分诊（原因 / 影响 / 方案 / 验收）" },
+        { t: "投递候选", d: "applyIntake：值得修的指纹 + 链路结论投到自愈队列；门禁 flaky 与指标自愈由自愈发问，不走这里" },
+        { t: "补齐候选池", d: "再 drain 一次，加上缓存告警、CI 部署指标异常与 flaky 候选", b: { label: "名额用满", text: "没判上收益的写「明晚接着排」，水位不推进，下一轮还是这批" } },
+      ], sources: ["service.ts · nightly() 前段", "error-stats/service.ts · nightly()", "intake.ts", "metrics.ts"] } },
+    { id: "merge", title: "归并", lead: "同一件事只留一条结论", points: ["去重复用 / 传输层簇键 / 事故时间窗 / 同类合并 / 领域归并，原始指纹留在成员里"],
+      detail: { note: "归并分两轮：候选进门前先并「同一件事」，结论落库后再并「同一根因」。原始指纹一个都不丢，只挂成成员。", steps: [
+        { t: "候选去重", d: "同一 (板块, 去重键) 一轮里多条 → 只留一条，原始指纹合进 members" },
+        { t: "跨板块事故合并", d: "有首末次时间 + 传输层类型、且涉及 ≥2 个板块或 ≥2 种类型 → 合成一条事故候选（一次部署切换能同时解释）" },
+        { t: "收养孤儿子项", d: "以前几轮并出来的子项挂在子项下面 → 扶正到真正的主条目" },
+        { t: "簇键合并", d: "同板块同一簇键（读取超时 / 网络断开 / 接口 5xx）的待审结论并成一条，只留一条等人决定" },
+        { t: "事故窗合并", d: "跨板块同源再聚一层，不限板块与类型，按事故时间窗归到一条" },
+        { t: "领域归并", d: "「拿不准」的那批按同一用户现象收成一张卡（领域：部署、缓存、UI、会话…）" },
+        { t: "重算收益", d: "频次变了就把收益按新次数重算，沿用原来判的损耗档，不重问模型" },
+      ], sources: ["service.ts · mergeIncidentItems() / mergeClusters()", "cluster.ts · incidentClusters() / transportClusterKey()", "domain.ts"] } },
+    { id: "board", title: "归板块", lead: "9 个基础板块 + 其他", points: ["板块决定检查策略：分析模型、推理强度、屏蔽规则、夜间任务"],
+      detail: { note: "板块是这条结论的「责任田」：决定谁来分析、用什么模型、要不要自动修，也决定记在谁的检查历史里。", steps: [
+        { t: "归到板块", d: "指纹 / 链路组件 / 任务类型 → boardOfFingerprint / boardOfTrace / boardOfComponent / boardOfTask" },
+        { t: "建检查记录", d: "每个 collector 板块一条 Check：扫描条数、屏蔽条数、结论 id、花费、一句话总结" },
+        { t: "套屏蔽规则", d: "按指纹、簇键、标题正则匹配；命中就 check.ignored++ 跳过，不留结论" },
+        { t: "读板块设置", d: "分析模型 / 推理强度 / 是否自动修（autoFix）/ 夜间任务，都在板块详情里可改" },
+        { t: "扫描计数", d: "「上次检查至今」这个板块出现的报错条数（含已知重复），只用于说明覆盖，不当工作量" },
+        { t: "跨板块同源", d: "结论落在主板块，检查记录跟着结论走，不挂到候选来的那个板块" },
+      ], sources: ["service.ts · checkOf() / countScanned()", "boards.ts", "store.ts · ignoredBy()"] } },
     { id: "policy", title: "处置 · 三路", lead: "按「用户能不能感知」和「改动多大」分流", split: [
       { title: "有感知", text: "只出方案，等你决定：批准修复 / 不修复 / 以后忽略这类" },
-      { title: "无感知 · 小修", text: "直接开修复会话，过门禁后自动部署，再发通知" },
-      { title: "无感知 · 大改", text: "DeepSeek Flash + GLM-5.3 Flash 双评，都认可且收益大于风险才修；修完不自动部署" },
-    ], points: ["硬规则：碰部署 / 鉴权 / 存储 / 会话核心、预计超过 3 个文件、成本评估为大 → 一律按大改", "名额：每轮最多 5 个自动修复会话，按 ROI 从高到低排"] },
-    { id: "fix", title: "修复会话", lead: "Claude Code · 独立 worktree · 免审批（夜里没人批）", points: ["内部会话不进会话列表，只从结论里的链接进"], branch: { label: "启动失败", text: "下一轮复用同一条结论重试；连续 2 次转人工，你批准后计数归零" } },
+      { title: "无感知 · 自动修", text: "开修复会话先修，提交后平台按实际改动核对，通过才让会话部署（过门禁后上线），再发通知" },
+      { title: "碰核心路径的大改", text: "DeepSeek Flash + GLM-5.3 Flash 双评，都认可且收益大于风险才修；修完不自动部署" },
+    ], points: ["自动上线看实际改动，不看方案预测：非测试文件 ≤3 个、不碰部署 / 鉴权 / 存储 / 会话核心、不改样式表和页面模板、带回归测试，缺一项就交你确认部署", "名额：每轮最多 1 个自动修复会话（试运行），按 ROI 从高到低排"],
+      detail: { note: "一条候选进门后按固定顺序过闸：先算账、再定类别、最后排名额。任何一步拿不准都交给人，不硬修。", steps: [
+        { t: "复用已有结论", d: "同一去重键已有结论 → 只更新影响面与成员", b: { label: "重试 / 复评", text: "上次失败、名额排队、或满 14 天 / 次数翻倍 → 重新走一遍判定" } },
+        { t: "算收益", d: "judgeLoss：单次损耗档（1–3）× 次数 = 收益；每轮最多给 ROI_TOP_INPUT 条新候选判账", b: { label: "没排上", text: "写「按次数排第 N 位，没排上分析，明晚接着排」，不改判定" } },
+        { t: "收益太小 → 不修", d: "benefit 低于阈值 → 不修复；满 14 天或次数翻倍会自己回来重看", b: { label: "次数未知", text: "用户上报这类不按频次卡，只参与排序，不因此判不值得做" } },
+        { t: "AI 判定", d: "verdict=skip → 不修复；unsure 或把握低 → 交给你判断" },
+        { t: "判改动类别", d: "classify：可感知 / 无感知，同时给出预计涉及的文件和规模", b: { label: "升格硬规则", text: "碰部署、鉴权、存储、会话核心 → 大改走双模型评估；改样式表或方案明说改文案 / 按钮 / 布局 → 可感知" } },
+        { t: "分流", d: "可感知、板块不自动修、已失败 2 次 → 待人类审核（方案摆在你面前）；无感知且没碰核心路径 → 开会话先修，再按实际改动核对", b: { label: "碰核心路径的大改", text: "双模型评估风险收益，都认可才修；不通过或评估不完整 → 交给人" } },
+        { t: "排名额", d: "按分析账 ROI 从高到低排，每轮最多 1 个自动修复会话（试运行）", b: { label: "名额用完", text: "写「ROI 排第 N 位，明晚接着排」，下一轮仍在名单里" } },
+      ], sources: ["service.ts · handle() / dispose()", "policy.ts · classify / evaluateRisk / applyHardRules", "roi.ts"] } },
+    { id: "fix", title: "修复会话", lead: "Claude Code · 独立 worktree · 免审批（夜里没人批）", points: ["内部会话不进会话列表，只从结论里的链接进"], branch: { label: "启动失败", text: "下一轮复用同一条结论重试；连续 2 次转人工，你批准后计数归零" },
+      detail: { note: "真正动手的那一步。晚上没人点「允许」，所以会话以免审批 + 独立 worktree 启动，改动不碰你正在用的目录。", steps: [
+        { t: "拼提示词", d: "结论、根因、影响、方案、验收标准 + 范围约束与部署约定（无感知的先提交、核对通过再部署 / 大改等你确认）" },
+        { t: "起会话", d: "runtime=claude-code，internal、worktree、bypassPermissions，幂等键 self-heal-<结论 id>（重试不会开出第二条）" },
+        { t: "记任务卡", d: "结论里挂一条「修复会话（按实际改动判定能否自动上线 / 等你确认部署）」，可直接点进会话" },
+        { t: "会话里干活", d: "改代码 → 跑测试与类型检查 → 提交；核对通过后平台在会话里再发一条消息让它部署，过门禁后上线" },
+        { t: "启动失败", d: "failedAttempts + 1，结果记为「处理失败」（不记成等你审核），下一轮按上限重试" },
+      ], sources: ["service.ts · launch()", "main.ts · launchFix()", "prompt.ts"] } },
     { id: "reconcile", title: "对账 · 每 5 分钟", lead: "只看 git 事实，不看模型自述", split: [
       { title: "已合入 main", text: "已修复（自动部署的再核对一次）" },
       { title: "有提交未合入", text: "待人类审核" },
       { title: "没有提交", text: "不修复 / 处理失败" },
-    ], points: ["人在会话里自己部署、合进 main 之后，结论也会被收尾，不会停在「等你确认部署」"] },
-    { id: "output", title: "出口", lead: "服务通知（自愈场景）+ 设置 → 自愈", points: ["板块列表 → 板块详情（策略 / 屏蔽规则 / 夜间任务 / 检查历史）→ 结论"] },
+    ], points: ["人在会话里自己部署、合进 main 之后，结论也会被收尾，不会停在「等你确认部署」"],
+      detail: { note: "夜检跑完就结束，会话却可能几小时后才收尾：对账是独立循环，只看会话与 git 的客观事实。", steps: [
+        { t: "定时触发", d: "每 5 分钟一次，只有当前在线槽位才跑；夜检结束前也会顺手对一次账" },
+        { t: "只查两类", d: "修复中的结论；以及「修完等你确认部署」的结论（人已经自己合进 main 的）" },
+        { t: "被中断继续等", d: "额度耗尽等被打断的会话会被自动续跑，继续算修复中，最长等 8 天；不再记成「不需要改动」" },
+        { t: "在跑就看时长", d: "会话还在跑且超过 6 小时 → 处理失败（failedAttempts + 1）" },
+        { t: "会话没了", d: "会话已归档、读不到结果 → 待人类审核，请你看会话", b: { label: "最后一轮失败", text: "处理失败，进入重试计数" } },
+        { t: "按实际改动核对", d: "「按实际改动判定」的会话提交后：非测试文件 ≤3、不碰核心路径、不改样式表 / 页面模板、带回归测试 → 在会话里让它部署；缺一项 → 待人类审核，写明哪一项超了" },
+        { t: "按 git 事实定结果", d: "有提交且已合入 main → 已修复；有提交未合入 → 待人类审核（自动部署的写「没有成功上线」）；没有提交 → 不修复", b: { label: "被中止", text: "会话被中止且没有提交 → 待人类审核，请你看会话" } },
+        { t: "落库 + 通知", d: "结果写回结论文档、追加提交记录，发一条「自愈 · 板块 · 结果」通知" },
+      ], sources: ["service.ts · reconcile() / reconcileFixing() / reconcileDeployed()", "startSelfHealScheduler() 的 5 分钟循环"] } },
+    { id: "output", title: "出口", lead: "服务通知（自愈场景）+ 设置 → 自愈", points: ["板块列表 → 板块详情（策略 / 屏蔽规则 / 夜间任务 / 检查历史）→ 结论"],
+      detail: { note: "一轮结束时把结果告诉人：一条汇总通知，加上每条待审核结论各一条；页面里再按板块逐层展开。", steps: [
+        { t: "本轮汇总", d: "新增待处理 N（新建 X，已知同类 Y）、已修复、修复中、待审多少（累计多少），最多列 5 条标题" },
+        { t: "逐条通知", d: "每条待审核结论单独一条：「自愈 · 板块 · 结果」+ 标题与原因" },
+        { t: "跳过也留痕", d: "空轮、已经有一轮在跑、不在线槽位都不发通知，但写进 state.skips，页面看得到" },
+        { t: "页面三层", d: "板块列表（等你几条 / 上次检查）→ 板块详情（策略、屏蔽规则、夜间任务、检查历史）→ 结论（六种结果、分析过程、任务、决定按钮）" },
+        { t: "接口", d: "/api/self-heal、/run、/boards/:id、/boards/:id/settings、/boards/:id/ignore、/ignore/:id、/findings/:id/decision、/findings/merge-clusters" },
+      ], sources: ["service.ts · notifyRun() / publishResult()", "routes.ts", "settings.js · selfHealHome() / selfHealBoard()"] } },
   ];
-  const SH_ARCH_LAYERS = [
-    ["0 上游", "报错当场被 runtime、前端与 CI 写成事件日志和证据包"],
-    ["1 触发", "03:00 定时、启动补跑、手动夜检、看门狗"],
-    ["2 闸门", "只读探路：四类待处理为空就跳过并留痕"],
-    ["3 采集与分诊", "增量采集加模型评估，投递成候选"],
-    ["4 归并", "去重复用、簇键、事故时间窗、同类与领域归并"],
-    ["5 板块", "9 个基础板块 + 其他"],
-    ["6 处置", "交人 / 小修自动 / 大改双评，硬规则升格，ROI 分名额"],
-    ["7 修复会话", "Claude Code、独立 worktree、内部会话"],
-    ["8 对账", "每 5 分钟按 git 事实判定结果"],
-    ["9 落盘与出口", "state.json、服务通知、自愈页面"],
-  ];
+  /*
+   * 结构（2026-11-30 用户定）：层级是顶层，板块与「执行」都挂在层下面；点执行线里某一环节仍可看它自己的子流程。
+   * - 层级按触发条件分任务（layers.ts），一级页的定时任务分组与这里同一份数据；
+   * - 板块只归第 3 层「报错自愈」产出的结论（错误统计指纹、链路分诊、flaky、缓存告警都投到 board），
+   *   其余五层只标「涉及板块」，不硬塞；
+   * - 原来单独成块的「0 上游」并入第 3 层的执行线开头（报错发生时不在这条线上跑）。
+   */
+  const SH_ARCH_UPSTREAM = "0 上游：报错当场由 runtime、前端与 CI 写成事件日志 / 证据包，不在这条线上跑";
   /** 标题栏按钮里的分层图标：三条不等宽横条，和目录图标的线条语言一致。 */
   function shArchIcon() {
     const box = document.createElement("span");
@@ -1479,15 +1613,122 @@
     box.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3.8" y="4.2" width="16.4" height="3.8" rx="1.9"/><rect x="3.8" y="10.1" width="16.4" height="3.8" rx="1.9"/><rect x="3.8" y="16" width="10" height="3.8" rx="1.9"/></svg>';
     return box;
   }
-  function shArchStep(step, index) {
-    return h("section", { class: "sh-step", "data-sh-step": step.id },
+  /* 子流程：点开某个环节后，弹层内容切成这一环节自己的步骤（每步一句话 + 可选分支）。 */
+  function shArchSubStep(step, index) {
+    return h("section", { class: "sh-step sh-step-sub", "data-sh-substep": String(index + 1) },
       h("span", { class: "sh-step-no", "aria-hidden": "true" }, String(index + 1)),
       h("div", { class: "sh-step-card" },
-        h("h4", {}, step.title),
+        h("h4", {}, step.t),
+        h("p", { class: "sh-step-lead" }, step.d),
+        step.b ? h("p", { class: "sh-branch" }, h("b", {}, step.b.label), h("span", {}, step.b.text)) : null));
+  }
+  function shArchStage(step, index) {
+    return h("div", { class: "sh-arch-stage", "data-sh-arch-stage": step.id },
+      h("button", { type: "button", class: "sh-stage-back", "data-sh-arch-back": "", onclick: () => showSelfHealArchPane("") }, "← 全部流程"),
+      h("div", { class: "sh-stage-head" },
+        h("span", { class: "sh-stage-no" }, `第 ${index + 1} 步`),
+        h("h3", {}, step.title)),
+      h("p", { class: "sh-stage-note" }, step.detail.note),
+      h("div", { class: "sh-flow sh-flow-sub" }, step.detail.steps.flatMap((s, i) => [
+        i ? h("div", { class: "sh-arrow", "aria-hidden": "true" }) : null,
+        shArchSubStep(s, i),
+      ])),
+      h("p", { class: "sh-stage-src" }, `依据：${step.detail.sources.join(" · ")}`));
+  }
+  /** 在「全部流程」与某个环节的流程之间切（同一个弹层，不新增路由）。 */
+  function showSelfHealArchPane(stageId) {
+    const dialog = document.querySelector("dialog.sh-arch-dialog");
+    if (!dialog) return;
+    const overview = dialog.querySelector("[data-sh-arch-overview]");
+    const stage = dialog.querySelector("[data-sh-arch-stage-pane]");
+    const body = dialog.querySelector(".sh-arch-body");
+    const index = SH_ARCH_FLOW.findIndex((s) => s.id === stageId);
+    if (!overview || !stage) return;
+    if (index < 0) {
+      stage.hidden = true; stage.replaceChildren(); overview.hidden = false;
+    } else {
+      stage.replaceChildren(shArchStage(SH_ARCH_FLOW[index], index));
+      overview.hidden = true; stage.hidden = false;
+    }
+    if (body) body.scrollTop = 0;
+  }
+  function shArchStep(step, index) {
+    const open = () => showSelfHealArchPane(step.id);
+    return h("section", { class: "sh-step", "data-sh-step": step.id },
+      h("span", { class: "sh-step-no", "aria-hidden": "true" }, String(index + 1)),
+      h("div", {
+        class: "sh-step-card", role: "button", tabindex: "0", "data-sh-open": step.id,
+        "aria-label": `看「${step.title}」这一步的流程`,
+        onclick: open,
+        onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } },
+      },
+        h("div", { class: "sh-step-head" }, h("h4", {}, step.title), h("span", { class: "sh-step-more", "aria-hidden": "true" }, "看流程 ›")),
         h("p", { class: "sh-step-lead" }, step.lead),
         step.points?.length ? h("ul", { class: "sh-points" }, step.points.map((p) => h("li", {}, p))) : null,
         step.split?.length ? h("div", { class: "sh-split" }, step.split.map((s) => h("div", { class: "sh-split-item" }, h("b", {}, s.title), h("span", {}, s.text)))) : null,
         step.branch ? h("p", { class: "sh-branch" }, h("b", {}, step.branch.label), h("span", {}, step.branch.text)) : null));
+  }
+  /** 层里的定时任务：名字 + 频率，单行不折成一堆。 */
+  function shArchExec(tasks) {
+    if (!tasks.length) return h("p", { class: "sh-arch-hint" }, "这一层还没有登记定时任务。");
+    return h("div", { class: "sh-arch-exec" }, tasks.map((t) => h("span", { class: "sh-arch-exec-item", "data-sh-arch-task": shTaskKey(t) },
+      h("b", {}, t.name || shTaskKey(t)), h("span", {}, shScheduleText(t.schedule)))));
+  }
+  /**
+   * 六层卡片：职责 / 触发 / 门槛 / 产出 + 执行 + 涉及板块。
+   * 第 3 层额外展开板块格子与夜检执行线（环节本身可点开看子流程）。
+   */
+  function shArchLayerCard(layer, tasks, boards, close) {
+    const mine = tasks.filter((t) => t.layer === layer.id);
+    const boardNames = [...new Set(mine.map((t) => t.boardName).filter(Boolean))];
+    const facts = [
+      ["触发", layer.trigger],
+      ["门槛", layer.gate],
+      ["产出", layer.report],
+    ].filter(([, v]) => v);
+    const slots = [];
+    if (layer.id === "error") {
+      slots.push(h("div", { class: "sh-arch-slot" },
+        h("h5", {}, "执行 · 定时任务"),
+        shArchExec(mine),
+        h("h5", {}, "执行线 · 一轮夜检"),
+        h("p", { class: "sh-arch-hint" }, SH_ARCH_UPSTREAM),
+        h("div", { class: "sh-flow", "data-sh-arch-flow": "" }, SH_ARCH_FLOW.flatMap((step, i) => [
+          i ? h("div", { class: "sh-arrow", "aria-hidden": "true" }) : null,
+          shArchStep(step, i),
+        ]))));
+      const collector = boards.filter((b) => b.collector).length;
+      slots.push(h("div", { class: "sh-arch-slot" },
+        h("h5", {}, `板块 · ${boards.length} 个（${collector} 个已接入采集）`),
+        h("p", { class: "sh-arch-hint" }, "证据按板块归：板块决定检查策略（分析模型 / 推理强度 / 屏蔽规则 / 夜间任务），点一格看检查历史。"),
+        h("div", { class: "settings-sh-boards sh-arch-boards", "data-sh-arch-boards": "",
+          onclick: (ev) => { if (ev.target?.closest?.("[data-sh-board]")) close(); } },
+          boards.map((b) => shBoardCell(b, tasks)))));
+    } else {
+      if (layer.id === "metric" && state().shOverview?.metrics) {
+        slots.push(h("div", { class: "sh-arch-slot" }, h("h5", {}, "重点监控指标"), shMetricBoard(state().shOverview.metrics, { compact: true })));
+      }
+      slots.push(h("div", { class: "sh-arch-slot" }, h("h5", {}, "执行"), shArchExec(mine)));
+      if (boardNames.length) slots.push(h("div", { class: "sh-arch-slot" }, h("h5", {}, "涉及板块"), h("p", { class: "sh-arch-hint" }, boardNames.join("、"))));
+    }
+    if ((layer.planned || []).length) slots.push(h("p", { class: "sh-arch-planned" }, `待接入：${layer.planned.map((p) => `${p.name}（${p.gate}）`).join("、")}`));
+    return h("section", { class: "sh-arch-layer", "data-sh-arch-layer": layer.id },
+      h("div", { class: "sh-arch-layer-head" }, h("b", { class: "sh-arch-layer-name" }, layer.name)),
+      h("p", { class: "sh-arch-layer-goal" }, layer.goal),
+      h("dl", { class: "sh-arch-facts" }, facts.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
+      slots);
+  }
+  /** 六层卡片列表 + 未分层任务（不硬塞进某一层，也不丢掉）。 */
+  function shArchLayers(layers, tasks, boards, close) {
+    if (!layers.length) return h("p", { class: "muted small" }, "分层清单还在读，读完再打开一次就有。");
+    const unlayered = tasks.filter((t) => !t.layer);
+    return h("div", { class: "sh-arch-layer-list", "data-sh-arch-layer-goals": "" }, [
+      ...layers.map((l) => shArchLayerCard(l, tasks, boards, close)),
+      unlayered.length ? h("section", { class: "sh-arch-layer", "data-sh-arch-layer": "unlayered" },
+        h("div", { class: "sh-arch-layer-head" }, h("b", { class: "sh-arch-layer-name" }, "未分层")),
+        h("p", { class: "sh-arch-layer-goal" }, "还没登记归属的定时任务，页面照原样列出来，不硬塞进某一层。"),
+        h("div", { class: "sh-arch-slot" }, h("h5", {}, "执行"), shArchExec(unlayered))) : null,
+    ]);
   }
   function selfHealArchDialog() {
     const dialog = h("dialog", { class: "sh-arch-dialog", "aria-labelledby": "sh-arch-title" });
@@ -1495,18 +1736,15 @@
     dialog.append(
       h("div", { class: "sh-arch-panel" },
         h("div", { class: "sh-arch-head" },
-          h("div", { class: "sh-arch-heading" }, h("h2", { id: "sh-arch-title" }, "自愈架构"), h("p", {}, "每晚一轮：从报错到「已修复 / 交给你」。结果只认 git 事实。")),
+          h("div", { class: "sh-arch-heading" }, h("h2", { id: "sh-arch-title" }, "自愈架构"), h("p", {}, "层级在上，板块与执行挂在层里；每晚一轮从报错到「已修复 / 交给你」，结果只认 git 事实。点执行线里任一环节看它自己的流程。")),
           h("button", { type: "button", class: "btn small sh-arch-close", "data-sh-arch-close": "", "aria-label": "关闭架构图", onclick: close }, "关闭")),
         h("div", { class: "sh-arch-body" },
-          h("section", { class: "sh-arch-block", "data-sh-arch-flow": "" },
-            h("h3", {}, "一轮夜检的流程"),
-            h("div", { class: "sh-flow" }, SH_ARCH_FLOW.flatMap((step, i) => [
-              i ? h("div", { class: "sh-arrow", "aria-hidden": "true" }) : null,
-              shArchStep(step, i),
-            ]))),
-          h("section", { class: "sh-arch-block", "data-sh-arch-layers": "" },
-            h("h3", {}, "分层职责"),
-            h("dl", { class: "sh-layers" }, SH_ARCH_LAYERS.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]))))));
+          h("div", { class: "sh-arch-pane", "data-sh-arch-overview": "" },
+            h("section", { class: "sh-arch-block", "data-sh-arch-layers": "" },
+              h("h3", {}, "六个自愈层"),
+              h("p", { class: "sh-arch-hint" }, "一层一个触发条件，定时任务按这个归；板块与执行都在层里。"),
+              shArchLayers(shLayers(), state().shOverview?.tasks || [], state().shOverview?.boards || [], close))),
+          h("div", { class: "sh-arch-pane", hidden: "hidden", "data-sh-arch-stage-pane": "" }))));
     // 点背景关闭（点卡片不关）；关闭后把焦点还给入口按钮，键盘用户不会掉到页面顶上。
     dialog.addEventListener("click", (ev) => { if (ev.target === dialog) close(); });
     dialog.addEventListener("close", () => document.querySelector("[data-self-heal-arch]")?.focus());
@@ -1525,7 +1763,7 @@
   /** 待处理判定的一句话：与后端 pending 快照同口径（定时 / 手动都一样看它）。 */
   function shPendingText(p) {
     if (!p) return "";
-    const parts = [["链路分诊", p.triage], ["指纹评估", p.assess], ["缓存告警", p.cache], ["门禁 flaky", p.flaky]]
+    const parts = [["链路分诊", p.triage], ["指纹评估", p.assess], ["缓存告警", p.cache], ["指标异常", p.metrics], ["门禁 flaky", p.flaky], ["定时任务", p.inbound]]
       .filter(([, n]) => n > 0).map(([k, n]) => `${k} ${n}`);
     return parts.length ? `待处理 ${p.total} 条（${parts.join(" / ")}）` : "没有未处理的新增";
   }
@@ -1545,25 +1783,70 @@
   }
   async function loadSelfHeal() {
     const s = state();
+    s.shLoadedAt = Date.now();
     try { s.shOverview = await api("/api/self-heal"); s.shError = ""; }
     catch (error) { s.shError = error?.message || "读取自愈状态失败"; }
+    s.shLoadedAt = Date.now();
     // 现在确实有待处理了：上一次「仍然重跑」的追问就不用继续挂在那里
     if (s.shForce && s.shOverview?.pending?.total > 0) { s.shForce = false; s.shMessage = ""; }
     clearTimeout(s.shPoll); s.shPoll = 0;
     // 夜检在跑：隔几秒再读一次，结果出来自动更新
-    if (s.shOverview?.running && ui.view === "settings") s.shPoll = setTimeout(() => { if (ui.view === "settings" && section() === "selfheal") { void loadSelfHeal(); if (s.extra) void loadSelfHealBoard(s.extra); } }, 3000);
+    if (s.shOverview?.running && ui.view === "settings") s.shPoll = setTimeout(() => {
+      if (ui.view !== "settings" || section() !== "selfheal") return;
+      void loadSelfHeal();
+      const roundId = shRoundRoute();
+      if (shPendingRoute()) void loadSelfHealPending();
+      else if (roundId) void loadSelfHealRound(roundId);
+      else if (shBoardRoute()) void loadSelfHealBoard(s.extra);
+    }, 3000);
+    if (ui.view === "settings" && section() === "selfheal") renderMain();
+  }
+  /** 二级「等你决定」汇总页：所有板块还等你办的结论一次读全。 */
+  async function loadSelfHealPending() {
+    const s = state();
+    if (s.shPendingLoading) return;
+    s.shPendingLoading = true;
+    s.shPendingLoadedAt = Date.now();
+    try { s.shPending = await api("/api/self-heal/pending"); s.shPendingError = ""; }
+    catch (error) { s.shPendingError = error?.message || "读取待决定结论失败"; }
+    s.shPendingLoading = false;
+    s.shPendingLoadedAt = Date.now();
+    if (ui.view === "settings" && section() === "selfheal") renderMain();
+  }
+  /** 二级「这一轮」：结论与决定一次读全（含每条的分析过程 / 执行历史 / 关联任务）。 */
+  async function loadSelfHealRound(runId) {
+    const s = state();
+    if (s.shRoundLoading === runId) return;
+    s.shRoundLoading = runId;
+    s.shRoundLoadedAt = { ...(s.shRoundLoadedAt || {}), [runId]: Date.now() };
+    try { s.shRound = await api(`/api/self-heal/rounds/${encodeURIComponent(runId)}`); s.shRoundError = ""; }
+    catch (error) { s.shRoundError = error?.message || "读取这一轮失败"; }
+    s.shRoundLoading = "";
+    s.shRoundLoadedAt = { ...(s.shRoundLoadedAt || {}), [runId]: Date.now() };
     if (ui.view === "settings" && section() === "selfheal") renderMain();
   }
   async function loadSelfHealBoard(id) {
     const s = state();
+    if (s.shBoardLoading?.[id]) return;
+    s.shBoardLoading = { ...(s.shBoardLoading || {}), [id]: true };
+    s.shBoardLoadedAt = { ...(s.shBoardLoadedAt || {}), [id]: Date.now() };
     try { s.shBoards = { ...(s.shBoards || {}), [id]: await api(`/api/self-heal/boards/${encodeURIComponent(id)}`) }; s.shBoardError = ""; }
     catch (error) { s.shBoardError = error?.message || "读取板块失败"; }
+    s.shBoardLoading = { ...(s.shBoardLoading || {}), [id]: false };
+    s.shBoardLoadedAt = { ...(s.shBoardLoadedAt || {}), [id]: Date.now() };
     if (ui.view === "settings" && section() === "selfheal") renderMain();
   }
-  /** 改动后重读总览和当前板块（结果状态、待处理数都会变）。 */
+  /** 改动后重读总览和当前页，并让其他二级页的缓存失效（结果状态、待处理数都会变）。 */
   async function refreshSelfHeal() {
     const s = state();
-    await Promise.all([loadSelfHeal(), s.extra ? loadSelfHealBoard(s.extra) : null]);
+    s.shBoardLoadedAt = {};
+    s.shRoundLoadedAt = {};
+    s.shPendingLoadedAt = 0;
+    const roundId = shRoundRoute();
+    await Promise.all([
+      loadSelfHeal(),
+      shPendingRoute() ? loadSelfHealPending() : roundId ? loadSelfHealRound(roundId) : shBoardRoute() ? loadSelfHealBoard(s.extra) : null,
+    ]);
   }
   /**
    * 手动夜检：先按「有没有未处理的新增」试一下；待处理为空时后端返回 nothing-pending，
@@ -1593,6 +1876,15 @@
     await refreshSelfHeal();
   }
   const shToggle = (key) => { const s = state(); s.shOpen = { ...(s.shOpen || {}), [key]: !s.shOpen?.[key] }; renderMain(); };
+  /** 批准 / 不修复：同一条结论的两个决定，板块详情与「这一轮」两处都用它。 */
+  const shDecide = (f, decision) => void shAct(`${decision === "approve" ? "approve" : "reject"}:${f.id}`,
+    () => api(`/api/self-heal/findings/${encodeURIComponent(f.id)}/decision`, { method: "POST", body: JSON.stringify({ decision }) }),
+    decision === "approve" ? "已开始修复，修完等你确认部署" : "已记为不修复");
+  /** 以后忽略这类：先加屏蔽规则，再把这条结论判成不修复（两件事都要成，否则报错让人看见）。 */
+  const shIgnoreFinding = (f) => void shAct(`ignore:${f.id}`, async () => {
+    await api(`/api/self-heal/boards/${encodeURIComponent(f.board)}/ignore`, { method: "POST", body: JSON.stringify({ match: f.key || f.title, reason: "从结论里屏蔽" }) });
+    await api(`/api/self-heal/findings/${encodeURIComponent(f.id)}/decision`, { method: "POST", body: JSON.stringify({ decision: "reject" }) });
+  }, "已屏蔽这类报错");
   const shPill = (text, tone) => h("span", { class: `ru2-pill${tone ? ` ${tone}` : ""}` }, text);
 
   /** RRULE → 一句人话（只覆盖平台任务用到的几种）。 */
@@ -1610,22 +1902,6 @@
     return text.replace(/^RRULE:/, "");
   }
 
-  /** 一级：板块列表。 */
-  function shBoardRow(b) {
-    const last = b.lastCheck;
-    const sub = !b.collector ? (b.id === "other" ? `${b.taskCount || 0} 个夜间任务 · 只展示运行状态` : "采集待接入")
-      : last ? `上次检查 ${beijing(last.startedAt)} · ${last.scanned ?? 0} 条报错 · ${(last.findingIds || []).length} 条结论` : "还没有检查记录";
-    const pill = !b.collector ? shPill(b.id === "other" ? "不自动修复" : "待接入", "")
-      : b.open ? shPill(`${b.open} 待处理`, "warn") : last?.status === "failed" ? shPill("检查失败", "bad") : last ? shPill("无待处理", "ok") : shPill("未检查", "");
-    return h("a", { class: "ru-row", href: `#/settings/selfheal/${b.id}`, "data-sh-board": b.id },
-      h("span", { class: "ru-row-main" }, h("b", {}, b.name), h("small", {}, b.description), h("small", {}, sub)),
-      pill, h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›"));
-  }
-  /**
-   * 一级：夜检状态 + 定时任务（含自迭代的错误统计与 Codex reset 扫描）+ 板块列表。
-   * 定时任务原来单独占一个页内标签（#/settings/selfheal/scheduled），现在并进这一页：
-   * 前三个任务就地展开运行历史，其余任务点一行进它归的板块。
-   */
   const SH_TASK_PANELS = { "error-stats-nightly": "errorStats", "codex-reset-nightly": "codexReset" };
   const SH_TASK_FIRST = ["self-heal-nightly", "error-stats-nightly", "codex-reset-nightly"];
   const shTaskKey = (t) => String(t.id || "").replace(/^pi-agent:/, "");
@@ -1659,56 +1935,541 @@
         main, h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›")),
       open ? h("div", { class: "settings-run-detail" }, panel === "errorStats" ? errorStatsPanel() : codexResetPanel()) : null);
   }
-  /** 一级页的定时任务清单：一行一个任务，有历史的就地展开。 */
-  function shTaskListCard(tasks) {
-    return h("section", { class: "card settings-card", "data-self-heal-tasks": "" },
-      h("div", { class: "settings-card-head" }, h("div", {},
-        h("h2", {}, "定时任务"),
-        h("p", { class: "muted small" }, "平台自己跑的定时任务与自迭代（错误统计夜检）：跑出来的结论、修复会话和人的决定都在自愈里。点一行看运行历史，没有历史的点进它归的板块；和 Agent 日历是同一份清单。"))),
-      tasks.length ? h("div", { class: "settings-run-list settings-task-list" }, tasks.map(shTaskRow))
-        : h("p", { class: "muted small" }, "还没有登记平台定时任务。"));
+
+  /* ------------------------------ 自愈首页：每日体检列表 ------------------------------ */
+  /*
+   * 一级 #/settings/selfheal 只回答「最近几晚体检结果怎么样」：
+   * 一轮一行（最新在前），每行三个总数（检测 / 自动修复 / 待决策），下面六层各一行三个数；
+   * 人决定「哪一轮要处理」，点进去才是二级的结论与决定。
+   * 定时任务 / 板块 / 旧数据都收在页尾折叠里：需要时才展开，不占首屏。
+   * 数字只取自 /api/self-heal 的 rounds（服务端按 checks + findings 聚合），页面不自己造指标。
+   */
+  const shLayers = () => state().shOverview?.layers || [];
+  const shRounds = () => state().shOverview?.rounds || [];
+  const shDayFmt = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  const shWeekFmt = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", weekday: "short" });
+  const shParts = (value) => {
+    const d = new Date(value);
+    if (Number.isNaN(d.getTime())) return null;
+    return Object.fromEntries(shDayFmt.formatToParts(d).map((x) => [x.type, x.value]));
+  };
+  /** 体检列表的日期一律北京时间、写成 11-30（和「下次 12-01 03:00」同一套写法）。 */
+  const shDay = (v) => { const p = shParts(v); return p ? `${p.month}-${p.day}` : ""; };
+  const shWeek = (v) => { const d = new Date(v); return Number.isNaN(d.getTime()) ? "" : shWeekFmt.format(d); };
+  const shClock = (v) => { const p = shParts(v); return p ? `${p.hour}:${p.minute}` : ""; };
+  /** 一轮要等人办的事：待人类审核 + 处理失败（两者都停在「等你决定」）。 */
+  const shOpenCount = (r) => (r.awaiting || 0) + (r.failed || 0);
+  /** 一轮里还在跑的事：修复会话 / 多模型评估进行中（点了「确认部署」后到上线之前也算）。不是「已处理完」。 */
+  const shBusyCount = (r) => (r.fixing || 0) + (r.evaluating || 0);
+  const shDuration = (ms) => (ms === null || ms === undefined ? "" : ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))} 秒` : `${Math.round(ms / 60_000)} 分钟`);
+
+  /** 近 7 天合计：只数最近 7 天内开始的轮次（页面顶部那一行，替代原来的四个数字格）。 */
+  function shWindowTotals(rounds) {
+    const since = Date.now() - 7 * 86_400_000;
+    return rounds.filter((r) => Date.parse(r.startedAt) >= since).reduce((a, r) => ({
+      scanned: a.scanned + (r.scanned || 0), fixed: a.fixed + (r.fixed || 0), open: a.open + shOpenCount(r)
+    }), { scanned: 0, fixed: 0, open: 0 });
   }
+
+  /** 一级顶部一条状态栏：下次什么时候跑 + 近 7 天总账 + 唯一的动作（立即夜检）。 */
+  function shRunBar(data, running) {
+    const s = state();
+    const totals = shWindowTotals(shRounds());
+    const next = running ? "夜检进行中…" : data.nextRunAt ? `下次 ${beijing(data.nextRunAt)}` : "下次时间还在读";
+    return h("section", { class: "card settings-sh-bar", "data-self-heal-run-bar": "" },
+      h("div", { class: "settings-sh-bar-row" },
+        h("span", { class: "settings-sh-bar-next" }, h("b", {}, next)),
+        h("button", { type: "button", class: "btn small", "data-self-heal-run": "", disabled: running, "aria-busy": String(running), onclick: () => void runSelfHeal() }, running ? "夜检中…" : "立即夜检"),
+        s.shForce ? h("button", { type: "button", class: "btn small", "data-self-heal-force": "", disabled: running, onclick: () => void runSelfHeal(true) }, "仍然重跑") : null,
+        s.shForce ? h("button", { type: "button", class: "btn small", "data-self-heal-force-cancel": "", onclick: () => { const st = state(); st.shForce = false; st.shMessage = ""; renderMain(); } }, "取消") : null),
+      h("p", { class: "settings-sh-bar-sum" },
+        `近 7 天：检测 ${totals.scanned} 条 · 自动修复 ${totals.fixed} 条 · 等你决定 `, h("b", { class: totals.open ? "warn" : "" }, String(totals.open)), " 条"),
+      shBacklogBar(data, totals),
+      s.shMessage ? h("p", { class: "settings-run-note small", role: "alert" }, s.shMessage) : null);
+  }
+
+  /**
+   * 积压的待决策：有些结论（老结论、事后才发现修复已提交的）不属于任何一轮体检，轮次里统计不到，
+   * 每日体检就显示「待决策 0 · 已处理完」，人却没有入口。比 7 天内轮次统计的多出来时，顶部补一条琥珀行，直达跨板块「等你决定」汇总页。
+   */
+  function shBacklogBar(data, totals) {
+    const backlog = data.backlog || 0;
+    if (!backlog || backlog <= totals.open) return null;
+    const deploy = data.backlogDeploy || 0;
+    return h("a", { class: "settings-sh-pend", href: "#/settings/selfheal/pending", "data-sh-backlog": "" },
+      h("span", { class: "settings-sh-pend-dot", "aria-hidden": "true" }),
+      h("span", { class: "settings-sh-pend-txt" }, h("b", {}, `${backlog} 条`), " 结论等你决定", deploy ? `（${deploy} 条修复已提交，等你确认部署）` : ""),
+      h("span", { class: "settings-sh-pend-go" }, "去处理 ›"));
+  }
+
+  /** 折叠卡：标题一行永远在；正文传函数，展开才渲染（默认收起时连节点都不建，不占首屏高度）。 */
+  function shFold(key, title, summary, body, attrs = {}) {
+    const open = !!state().shOpen?.[key];
+    const build = typeof body === "function" ? body : () => body;
+    return h("section", { class: `card settings-card settings-sh-fold${open ? " open" : ""}`, ...attrs },
+      h("button", { type: "button", class: "settings-sh-fold-head", "aria-expanded": String(open), "data-sh-fold": key, onclick: () => shToggle(key) },
+        h("span", { class: "settings-sh-fold-main" }, h("b", {}, title), h("span", { class: "muted small" }, summary)),
+        h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›")),
+      open ? h("div", { class: "settings-sh-fold-body" }, build()) : null);
+  }
+
+  /**
+   * 六层体检清单：一层一行（状态点 · 层名 · 检测 · 结果），没问题的层也列，写「无异常」，表示查过了。
+   * 待决策不在这里重复写数字：有待决策的层只用琥珀色「!」点标出在哪一层，条数看上面三格，去哪办点那一格。
+   * UI 自愈这一层还没有增量巡检（见 layers.ts 的 planned），显示的「待接入」是事实，不是凑数。
+   */
+  function shLayerStatRow(l) {
+    const waiting = (l.awaiting || 0) + (l.failed || 0);
+    const busy = (l.fixing || 0) + (l.evaluating || 0);
+    const na = l.id === "ui" && !l.scanned && !l.findings;
+    const parts = [
+      l.fixed ? h("span", { class: "ok" }, `修复 ${l.fixed}`) : null,
+      l.noFix ? h("span", {}, `不修 ${l.noFix}`) : null,
+      busy ? h("span", {}, `处理中 ${busy}`) : null
+    ].filter(Boolean);
+    const result = na ? "待接入"
+      : !l.findings ? h("span", { class: "ok" }, "✓ 无异常")
+      : parts.length ? parts.flatMap((x, i) => (i ? [h("i", { class: "sep" }, "·"), x] : [x]))
+      : "待决策";
+    return h("div", { class: `settings-sh-layer-row${na ? " na" : !l.findings ? " clean" : ""}`, "data-sh-layer-row": l.id },
+      h("span", { class: `settings-sh-mark${na ? " na" : waiting ? " warn" : " ok"}`, "aria-hidden": "true" }, na ? "" : waiting ? "!" : "✓"),
+      h("span", { class: "settings-sh-layer-name" }, l.name),
+      h("span", { class: "settings-sh-num" }, l.scanned && !na ? String(l.scanned) : "—"),
+      h("span", { class: "settings-sh-layer-res" }, result));
+  }
+
+  /** 三格结论里的一格：数字 + 标签。待你决定有数字时整格是链接，右侧带一个引导小箭头（黄色只出现在这一格）。 */
+  function shTallyCell(kind, n, label, link) {
+    const body = [h("b", {}, String(n)), h("span", {}, label)];
+    if (link && n) {
+      return h("a", { class: `settings-sh-cell ${kind}`, href: link.href, "data-sh-pend": link.runId, "aria-label": `${n} 条${label}，去决定` },
+        ...body, h("i", { class: "settings-sh-cell-go", "aria-hidden": "true" }, "›"));
+    }
+    return h("div", { class: `settings-sh-cell ${kind}${n ? "" : " zero"}` }, ...body);
+  }
+
+  function shRoundCard(r) {
+    const open = shOpenCount(r);
+    const busy = shBusyCount(r);
+    // 徽标只回答「这一轮整体怎么样」；待决策不进徽标（条数在三格、去处是那一格的箭头），免得同一件事说三遍；还有修复在跑才写「处理中」
+    const pill = r.status === "running" ? shPill("跑着呢", "")
+      : r.status === "failed" ? shPill("这一轮失败", "bad")
+      : busy ? shPill(`${busy} 条处理中`, "")
+      : open ? null
+      : shPill(r.findings ? "已处理完" : "没有可修", r.findings ? "ok" : "");
+    return h("section", { class: "card settings-sh-round", "data-sh-round": r.runId, "data-sh-round-status": r.status },
+      h("div", { class: "settings-sh-round-head" },
+        h("b", { class: "settings-sh-round-day" }, shDay(r.startedAt)),
+        h("span", { class: "settings-sh-round-week" }, shWeek(r.startedAt)),
+        h("span", { class: "settings-sh-round-meta" }, [shClock(r.startedAt), shDuration(r.durationMs)].filter(Boolean).join(" · ")),
+        pill ? h("span", { class: "settings-sh-round-pill" }, pill) : null),
+      r.status === "failed" ? h("p", { class: "settings-sh-round-note" }, r.note || "这一轮失败，没有结论") : null,
+      h("p", { class: "settings-sh-round-funnel" }, "检测 ", h("b", {}, String(r.scanned)), " 条", h("i", {}, "→"), "归并成 ", h("b", {}, String(r.findings)), " 个问题"),
+      h("div", { class: "settings-sh-tri" },
+        shTallyCell("fix", r.fixed, "自动修复"),
+        shTallyCell("no", r.noFix, "判了不修"),
+        shTallyCell("wait", open, "待你决定", { href: `#/settings/selfheal/round-${r.runId}`, runId: r.runId })),
+      h("div", { class: "settings-sh-layer-table" },
+        h("div", { class: "settings-sh-layer-head" }, h("span", {}), h("span", {}, "分项"), h("span", {}, "检测"), h("span", {}, "结果")),
+        (r.layers || []).map(shLayerStatRow)),
+      h("a", { class: "settings-sh-round-foot", href: `#/settings/selfheal/round-${r.runId}`, "data-sh-round-link": r.runId },
+        r.findings ? "看这一轮的结论与决定" : "看这一轮的经过", h("span", { "aria-hidden": "true" }, "›")));
+  }
+
+  /** 一级主体：每日体检列表（最新在前）。没有记录、没有跑，都说清原因，不显示 0 假象。 */
+  function shRoundList(data) {
+    const rounds = shRounds();
+    // 跳过不产生轮次：单独一行说明「这一次为什么没有跑」（不发通知，但页面上要看得到）
+    const skip = data.lastSkip && (!data.lastRunAt || String(data.lastSkip.at) > String(data.lastRunAt)) ? data.lastSkip : null;
+    const head = h("div", { class: "settings-sh-list-head" }, h("h2", {}, "每日体检"), h("span", { class: "muted small" }, "最新在前"));
+    if (!rounds.length) {
+      return h("section", { class: "settings-sh-list", "data-self-heal-rounds": "" }, head,
+        skip ? h("p", { class: "muted small settings-sh-skip", "data-self-heal-gate": "" }, `${beijing(skip.at)} 这一次没有跑：${skip.detail}`) : null,
+        h("div", { class: "settings-run-empty" }, data.running ? "夜检正在跑，跑完这里会出现第一轮记录。" : "还没有夜检记录：点上面「立即夜检」跑一轮，或者等今晚 03:00 自动跑。"));
+    }
+    return h("section", { class: "settings-sh-list", "data-self-heal-rounds": "" }, head,
+      skip ? h("p", { class: "muted small settings-sh-skip", "data-self-heal-gate": "" }, `${beijing(skip.at)} 这一次没有跑：${skip.detail}`) : null,
+      rounds.map(shRoundCard));
+  }
+
+  /* ------------------------------ 二级：这一轮 ------------------------------ */
+  /*
+   * 二级 #/settings/selfheal/round-<runId> 只做一件事：把这一轮要人办的事办掉。
+   * 版式固定：这一轮的结论（检测几个数）→ 等你决定（逐条：影响 + 建议 + 批准 / 不修）→ 已处理结果 → 「这一轮怎么跑的」折叠。
+   * 分析过程、执行历史、关联任务都在每条决定里点开才看，不一上来铺一整屏。
+   */
+  function shRoundHero(d) {
+    const r = d.round;
+    const open = shOpenCount(r);
+    const working = shBusyCount(r);
+    const verdict = r.status === "running" ? "这一轮还在跑" : open ? `${open} 条等你决定` : working ? `${working} 条在处理` : r.fixed ? `${r.fixed} 条自己修好了` : "这一轮没有要你办的事";
+    // 按层那一行只写有内容的层，避免「六层都是 0」的噪音
+    const busy = (r.layers || []).filter((l) => l.scanned || l.findings);
+    const byLayer = busy.length ? busy.map((l) => `${l.name.replace(/^\d+\s*/, "")} ${l.scanned}`).join(" · ") : "六层本轮都没有条目";
+    return h("section", { class: "card settings-sh-round-hero", "data-sh-round-hero": r.runId },
+      h("p", { class: "settings-sh-eyebrow" },
+        h("span", { class: "settings-sh-dot", "aria-hidden": "true" }),
+        `${beijing(r.startedAt)} · ${RUN_TRIGGER[r.trigger] || "夜检"}${r.durationMs !== null ? ` · ${shDuration(r.durationMs)}` : ""}`),
+      h("h2", { class: "settings-sh-verdict" }, verdict),
+      h("p", { class: "settings-sh-round-tally" },
+        h("span", {}, "检测 ", h("b", {}, String(r.scanned)), " 条"),
+        h("span", { class: r.fixed ? "ok" : "muted" }, "自己修好 ", h("b", {}, String(r.fixed)), " 条"),
+        r.noFix ? h("span", { class: "muted" }, "判定不修 ", h("b", {}, String(r.noFix)), " 条") : null),
+      h("p", { class: "muted small" }, `按层：${byLayer}`));
+  }
+
+  /** 最新一条带链接的修复会话：让用户不用展开分析过程就能直达会话看改动或部署日志。 */
+  function shLatestSession(f) {
+    const tasks = f.tasks || [];
+    for (let i = tasks.length - 1; i >= 0; i--) {
+      if (tasks[i]?.type === "session" && tasks[i]?.href) return tasks[i];
+    }
+    return null;
+  }
+
+  /** 一条决定：当前状态 + 影响 + 建议 + 就地动作 + 修复会话直达；过程（分析 / 执行历史 / 任务）点开才看。 */
+  function shDecisionCard(f) {
+    const s = state();
+    const open = !!s.shOpen?.[`a:${f.id}`];
+    const kids = f.children || [];
+    const busy = (k) => s.shBusy === `${k}:${f.id}`;
+    const advice = (f.plan?.proposal || []).length ? `建议：${f.plan.proposal.join("；")}` : f.conclusion || f.resultReason || "";
+    const statusReason = f.resultReason && f.resultReason !== advice ? f.resultReason : "";
+    const deployFailed = !!(f.deployReady && /没有成功上线/.test(f.resultReason || ""));
+    const sessionTask = shLatestSession(f);
+    const failure = s.shErrorFor === f.id ? s.shMessage : "";
+    return h("article", { class: `sh-decide${open ? " open" : ""}`, "data-sh-decision": f.id, "data-sh-result": f.result },
+      h("div", { class: "sh-decide-tags" },
+        shPill(f.boardName || f.board, ""),
+        f.deployReady ? shPill(deployFailed ? "部署未上线" : "待确认部署", deployFailed ? "bad" : "warn") : null,
+        kids.length ? shPill(`同类 ${kids.length} 条已并入`, "") : null,
+        f.result === "failed" ? shPill("上次处理失败", "bad") : null),
+      h("h3", { class: "sh-decide-title" }, f.title),
+      shImpactText(f) ? h("p", { class: "sh-decide-impact" }, shImpactText(f)) : null,
+      statusReason ? h("p", { class: `sh-decide-status${deployFailed || f.result === "failed" ? " bad" : f.deployReady ? " warn" : ""}`, "data-sh-status": "" }, statusReason) : null,
+      advice ? h("p", { class: "sh-decide-advice" }, advice) : null,
+      h("div", { class: "sh-decide-actions" },
+        // main 的新能力：修完等你确认部署的那种，按钮是「确认部署 / 不上线」
+        f.deployReady ? h("button", { type: "button", class: "btn small primary", "data-sh-deploy": "", disabled: !!s.shBusy, "aria-busy": String(busy("deploy")), onclick: () => void shAct(`deploy:${f.id}`, () => api(`/api/self-heal/findings/${encodeURIComponent(f.id)}/deploy`, { method: "POST", body: "{}" }), "已让修复会话部署，过门禁后上线") }, busy("deploy") ? "部署中…" : "确认部署") : null,
+        f.deployReady ? h("button", { type: "button", class: "btn small", "data-sh-reject": "", disabled: !!s.shBusy, onclick: () => shDecide(f, "reject") }, "不上线") : null,
+        f.deployReady ? null : h("button", { type: "button", class: "btn small primary", "data-sh-approve": "", disabled: !!s.shBusy, "aria-busy": String(busy("approve")), onclick: () => shDecide(f, "approve") }, busy("approve") ? "启动中…" : "批准修复"),
+        f.deployReady ? null : h("button", { type: "button", class: "btn small", "data-sh-reject": "", disabled: !!s.shBusy, onclick: () => shDecide(f, "reject") }, "不修复"),
+        f.deployReady ? null : h("button", { type: "button", class: "sh-link", "data-sh-ignore-finding": "", disabled: !!s.shBusy, onclick: () => shIgnoreFinding(f) }, "以后忽略这类"),
+        sessionTask ? h("a", { class: "sh-link sh-decide-session", href: sessionTask.href, "data-sh-session-link": "" }, "查看修复会话 ›") : null,
+        h("button", { type: "button", class: "sh-link sh-decide-more", "data-sh-analysis-btn": "", "aria-expanded": String(open), onclick: () => shToggle(`a:${f.id}`) }, open ? "收起分析过程" : "分析过程 ›")),
+      open ? h("div", { class: "sh-decide-proc", "data-sh-analysis": "" },
+        (f.analysis || []).length ? h("ol", { class: "sh-analysis" }, f.analysis.map((line) => h("li", {}, line))) : null,
+        kids.length ? h("p", { class: "muted small" }, `已并入的同类：${kids.map((k) => k.title).join("；")}`) : null,
+        h("h4", {}, "执行历史"),
+        h("ul", { class: "sh-history" }, (f.history || []).length ? f.history.map((x) => h("li", {}, h("time", {}, beijing(x.at)), " ", (SH_RESULT[x.result] || [x.result])[0], " — ", x.reason)) : [h("li", { class: "muted" }, "还没有执行记录")]),
+        (f.tasks || []).length ? h("h4", {}, "关联任务") : null,
+        (f.tasks || []).length ? h("ul", { class: "sh-task-links" }, f.tasks.map((t) => h("li", {},
+          h("span", { class: "sh-task-type" }, SH_TASK[t.type] || t.type), " ",
+          t.href ? h("a", { href: t.href }, t.label) : t.label))) : null) : null,
+      failure ? h("p", { class: "settings-run-note small", role: "alert", "data-sh-error": "" }, failure) : null);
+  }
+
+  function shDecisionBlock(items, opts = {}) {
+    return h("section", { class: "card settings-card", "data-sh-decisions": "" },
+      h("div", { class: "settings-card-head" }, h("div", {},
+        h("h2", {}, `等你决定 ${items.length} 条`),
+        h("p", { class: "muted small" }, opts.subtitle || "按影响排：先看影响大的。批准就开修复会话，修完等你确认部署；判过不修的不会再自动开。"))),
+      h("div", { class: "sh-decisions" }, items.map(shDecisionCard)));
+  }
+
+  /** 二级「等你决定」汇总页：所有板块待处理的结论放一页里处理，不用挨个进板块找。 */
+  function shPendingPage() {
+    const s = state();
+    const d = s.shPending;
+    if (!d) return [s.shPendingError ? h("div", { class: "settings-run-empty", role: "status" }, s.shPendingError) : skeletonRows(4, "正在读取等你决定的结论…")];
+    const items = d.findings || [];
+    if (!items.length) {
+      return [
+        s.shMessage ? h("p", { class: "settings-run-note small", role: "alert" }, s.shMessage) : null,
+        h("section", { class: "card settings-card", "data-sh-pending-empty": "" },
+          h("div", { class: "settings-run-empty" }, "现在没有等你决定的结论。"),
+          h("div", { class: "settings-run-actions" }, h("a", { class: "btn small", href: "#/settings/selfheal" }, "回每日体检"))),
+      ].filter(Boolean);
+    }
+    const boards = new Set(items.map((f) => f.board).filter(Boolean)).size;
+    const deploy = items.filter((f) => f.deployReady).length;
+    const subtitle = [
+      boards > 1 ? `来自 ${boards} 个板块` : "",
+      deploy ? `${deploy} 条修复已提交，等你确认部署` : "",
+      "待确认部署排在最前；点「查看修复会话」可直达会话核对改动或部署日志。",
+    ].filter(Boolean).join(" · ");
+    return [
+      s.shMessage ? h("p", { class: "settings-run-note small", role: "alert" }, s.shMessage) : null,
+      shDecisionBlock(items, { subtitle }),
+    ].filter(Boolean);
+  }
+
+  /** 这一轮已经落定的结果：一行一条，句子里给结果和原因，不用点开。 */
+  function shResultBlock(items) {
+    return h("section", { class: "card settings-card", "data-sh-results": "" },
+      h("div", { class: "settings-card-head" }, h("div", {},
+        h("h2", {}, "这一轮的处理结果"),
+        h("p", { class: "muted small" }, "只认 git 事实：合进 main 才算已修复，有提交没合入的会回到「等你决定」。"))),
+      h("ul", { class: "sh-results" }, items.map((f) => {
+        const [label, tone] = SH_RESULT[f.result] || [f.result, ""];
+        return h("li", { class: "sh-result-row", "data-sh-result": f.result, "data-sh-result-item": f.id },
+          shPill(label, tone),
+          h("span", { class: "sh-result-main" }, h("b", {}, f.title), h("small", { class: "muted" }, f.resultReason || f.conclusion || "")),
+          h("span", { class: "muted small sh-result-board" }, f.boardName || f.board));
+      })));
+  }
+
+  /** 「这一轮怎么跑的」：判定 / 名额 / 结果口径 / 各板块检查明细，默认收起。 */
+  function shRoundHow(d) {
+    const r = d.round;
+    const roi = (d.checks || []).reduce((a, c) => ({
+      judged: a.judged + (c.roi?.judged || 0), dropped: a.dropped + (c.roi?.dropped || 0), deferred: a.deferred + (c.roi?.deferred || 0)
+    }), { judged: 0, dropped: 0, deferred: 0 });
+    const facts = [
+      ["判定", d.pending ? shPendingText(d.pending) : "这一轮没有留下判定快照（只看得到当时的检查结果）"],
+      ["名额", `每晚最多 ${d.maxAutoFixPerRun ?? 1} 个自动修复会话，按分析账 ROI 从高到低排${roi.judged ? `；本轮判了 ${roi.judged} 条收益，${roi.dropped} 条收益太小丢掉，${roi.deferred} 条排队等名额` : ""}`],
+      ["结果口径", "合进 main → 已修复；有提交未合入 → 待人类审核；没有提交 → 不修复。每 5 分钟按 git 事实对账一次。"],
+    ];
+    return shFold(`run:${r.runId}`, "这一轮怎么跑的", `${(d.checks || []).length} 个板块检查 · 判定 / 名额 / 结果口径`, () => h("div", { class: "settings-sh-how" },
+      h("dl", { class: "sh-facts" }, facts.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
+      h("div", { class: "settings-sh-check-table" }, (d.checks || []).map((c) => h("div", { class: "settings-sh-check-row", "data-sh-round-check": c.board },
+        h("b", {}, c.boardName),
+        h("span", { class: "muted small" }, [`覆盖 ${c.scanned} 条`, `新增 ${c.newItems}`, c.absorbed ? `已知同类 ${c.absorbed}` : "", c.ignored ? `屏蔽 ${c.ignored}` : "", c.status === "failed" ? "检查失败" : "", c.costUsd ? `$${c.costUsd.toFixed(3)}` : ""].filter(Boolean).join(" · "))))),
+      h("div", { class: "settings-run-actions" },
+        h("a", { class: "btn small", href: "#/settings/selfheal" }, "回每日体检"),
+        h("span", { class: "muted small" }, "定时任务清单与六层职责在每日体检页尾的折叠里。"))), { "data-sh-round-how": "" });
+  }
+
+  function shRoundPage(runId) {
+    const s = state();
+    const d = s.shRound && s.shRound.round?.runId === runId ? s.shRound : null;
+    if (!d) return [s.shRoundError ? h("div", { class: "settings-run-empty", role: "status" }, s.shRoundError) : skeletonRows(5, "正在读取这一轮…")];
+    // 等你确认部署的修复也归「要你办」：按钮是「确认部署 / 不上线」，不是「批准修复」
+    const decisions = (d.findings || []).filter((f) => f.result === "awaiting-human" || f.result === "failed");
+    const settled = (d.findings || []).filter((f) => f.result !== "awaiting-human" && f.result !== "failed");
+    return [
+      shRoundHero(d),
+      decisions.length ? shDecisionBlock(decisions) : null,
+      settled.length ? shResultBlock(settled) : null,
+      shRoundHow(d),
+    ].filter(Boolean);
+  }
+
+  /* ------------------------------ 定时任务（按层折叠） ------------------------------ */
+  /*
+   * 一层一行：层名 + 「N 个任务 · M 项待接入」+ 一句职责；展开才看触发 / 门槛 / 产出与任务。
+   * 默认展开「3 报错自愈」——这一页最常被问的就是「昨晚修了什么」；用户点过就以用户为准。
+   */
+  function shLayerExpanded(id, fallback) {
+    const map = state().shLayerOpen || {};
+    return Object.prototype.hasOwnProperty.call(map, id) ? !!map[id] : !!fallback;
+  }
+  function shToggleLayer(id) {
+    const s = state();
+    s.shLayerOpen = { ...(s.shLayerOpen || {}), [id]: !shLayerExpanded(id, id === "error") };
+    renderMain();
+  }
+  /** 层头一行可点；层身收起时留在 DOM 里但 hidden（不渲染、不占高度），展开即见。 */
+  function shPlannedRow(p) {
+    return h("div", { class: "settings-run-item is-planned", "data-sh-planned": p.id },
+      h("span", { class: "settings-run-main" },
+        h("span", { class: "settings-run-title" }, p.name),
+        h("span", { class: "settings-run-meta" }, [p.schedule, p.gate, `产出：${p.report}`].filter(Boolean).join(" · ")),
+        p.note ? h("span", { class: "settings-run-meta" }, p.note) : null),
+      shPill("待接入", ""));
+  }
+
+  /** 指标自愈：格式化百分比 / 分钟与状态胶囊。 */
+  const SH_METRIC_STATUS = {
+    ok: ["正常", "ok"],
+    alert: ["触发检测", "bad"],
+    watch: ["关注中", "warn"],
+    insufficient: ["样本不足", ""],
+    "no-data": ["暂无数据", ""],
+  };
+  const shMetricPct = (v) => (typeof v === "number" && Number.isFinite(v) ? `${(v * 100).toFixed(1)}%` : "—");
+  const shMetricMin = (ms) => {
+    if (typeof ms !== "number" || !Number.isFinite(ms)) return "—";
+    if (ms < 60_000) return `${Math.max(1, Math.round(ms / 1000))} 秒`;
+    return `${(ms / 60_000).toFixed(1).replace(/\.0$/, "")} 分钟`;
+  };
+  async function runMetricCheck(force = false) {
+    const s = state();
+    if (s.shBusy) return;
+    s.shBusy = "metric-check"; s.shMetricMsg = ""; renderMain();
+    try {
+      const r = await api("/api/self-heal/metrics/check", { method: "POST", body: JSON.stringify(force ? { force: true } : {}) });
+      if (r && r.skipped === "nothing-pending") s.shMetricMsg = r.detail || "当前各项指标均在正常水位或已有处理中的结论";
+      else { s.shMetricMsg = "已发起指标自愈检测，稍后刷新结果"; announce("已发起指标自愈检测"); }
+    } catch (error) {
+      s.shMetricMsg = error?.message || "没能发起指标检测，请重试";
+    }
+    s.shBusy = "";
+    await refreshSelfHeal();
+  }
+  function shMetricSummary(m) {
+    if (!m) return "";
+    const d = m.deploy;
+    const c = m.cache;
+    const dText = d
+      ? (d.sampleCount ? `CI 部署 ${shMetricPct(d.successRate)} / ${shMetricMin(d.avgOkDurationMs)}（近 ${d.sampleCount} 次）` : "CI 部署暂无样本")
+      : "";
+    const alertRts = (c?.runtimes || []).filter((r) => r.status === "alert");
+    const watchRts = (c?.runtimes || []).filter((r) => r.status === "watch");
+    const cText = c
+      ? (alertRts.length ? `会话缓存 ${alertRts.map((r) => `${r.label} ${r.anomalyCount}/${r.sampleCount}`).join("、")} 异常`
+        : watchRts.length ? `会话缓存 ${watchRts.map((r) => `${r.label} ${r.anomalyCount}/${r.sampleCount}`).join("、")} 关注`
+        : c.status === "ok" ? `会话缓存正常（近 ${c.windowSize || 5} 次）` : "会话缓存暂无样本")
+      : "";
+    return [dText, cText].filter(Boolean).join(" · ");
+  }
+  function shMetricBoard(m, opts = {}) {
+    if (!m) return null;
+    const s = state();
+    const d = m.deploy;
+    const c = m.cache;
+    const [dLabel, dTone] = SH_METRIC_STATUS[d?.status || "no-data"] || ["暂无数据", ""];
+    const [cLabel, cTone] = SH_METRIC_STATUS[c?.status || "no-data"] || ["暂无数据", ""];
+    const dBasePct = d ? `${Math.round((d.minSuccessRate ?? 0.8) * 100)}%` : "80%";
+    const dBaseMin = shMetricMin(d?.maxAvgOkDurationMs ?? 600_000);
+    const runtimes = c?.runtimes || [];
+    const activeRts = runtimes.filter((r) => r.sampleCount > 0);
+    const shownRts = activeRts.length ? activeRts : runtimes;
+    return h("div", { class: `sh-metric-board${opts.compact ? " is-compact" : ""}`, "data-sh-metrics": "" },
+      h("div", { class: "sh-metric-grid" },
+        d ? h("article", { class: "sh-metric-card", "data-sh-metric": "ci-deploy" },
+          h("div", { class: "sh-metric-head" },
+            h("b", {}, `CI 部署 · 近 ${d.windowSize || 20} 次`),
+            shPill(dLabel, dTone)),
+          h("div", { class: "sh-metric-kpis" },
+            h("div", { class: "sh-metric-kpi" },
+              h("span", { class: "sh-metric-k" }, "部署成功率"),
+              h("b", { class: `sh-metric-v${d.successRateStatus === "alert" ? " bad" : d.successRateStatus === "ok" ? " ok" : ""}` }, shMetricPct(d.successRate)),
+              h("small", { class: "muted" }, d.sampleCount ? `${d.okCount}/${d.sampleCount} 成功 · 基线 ≥${dBasePct}` : `至少 ${d.minSamples || 5} 次判定 · 基线 ≥${dBasePct}`)),
+            h("div", { class: "sh-metric-kpi" },
+              h("span", { class: "sh-metric-k" }, "次均成功耗时"),
+              h("b", { class: `sh-metric-v${d.avgDurationStatus === "alert" ? " bad" : d.avgDurationStatus === "ok" ? " ok" : ""}` }, shMetricMin(d.avgOkDurationMs)),
+              h("small", { class: "muted" }, d.durationSampleCount ? `${d.durationSampleCount} 次有存档 · 基线 ≤${dBaseMin}` : `扣等待会话时间 · 基线 ≤${dBaseMin}`)))) : null,
+        c ? h("article", { class: "sh-metric-card", "data-sh-metric": "session-cache" },
+          h("div", { class: "sh-metric-head" },
+            h("b", {}, `会话缓存 · 近 ${c.windowSize || 5} 次首调`),
+            shPill(cLabel, cTone)),
+          h("p", { class: "sh-metric-rule muted small" }, `近 ${c.windowSize || 5} 次热续聊首调低于基线累计 ≥ ${c.anomalyThreshold || 2} 次即发起检测`),
+          h("ul", { class: "sh-metric-rt-list" }, shownRts.map((r) => {
+            const [rLabel, rTone] = SH_METRIC_STATUS[r.status] || ["暂无数据", ""];
+            const base = `${Math.round((r.baselineRate ?? 0.85) * 100)}%`;
+            return h("li", { class: "sh-metric-rt-row", "data-sh-cache-rt": r.runtimeKind },
+              h("span", { class: "sh-metric-rt-name" }, r.label),
+              h("span", { class: "sh-metric-rt-stat" }, r.sampleCount
+                ? `${shMetricPct(r.avgHitRate)} · 异常 ${r.anomalyCount}/${r.sampleCount}（基线 ≥${base}）`
+                : `暂无热续聊样本（基线 ≥${base}）`),
+              shPill(rLabel, rTone));
+          }))) : null),
+      !opts.compact ? h("div", { class: "sh-metric-actions" },
+        h("button", { type: "button", class: "btn small", "data-sh-metric-check": "", disabled: !!s.shBusy || !!s.shOverview?.running, onclick: () => void runMetricCheck(false) }, s.shBusy === "metric-check" ? "检测中…" : "立即检测指标"),
+        s.shMetricMsg ? h("span", { class: "muted small", role: "status", "data-sh-metric-msg": "" }, s.shMetricMsg) : null) : null);
+  }
+
+  function shLayerRow({ id, name, goal, count, open, facts, extra, tasks, planned }) {
+    return h("section", { class: `settings-task-layer${open ? " open" : ""}`, "data-sh-layer": id },
+      h("button", { type: "button", class: "settings-task-layer-head", "aria-expanded": String(open), "data-sh-layer-toggle": id, onclick: () => shToggleLayer(id) },
+        h("span", { class: "settings-task-layer-main" },
+          h("span", { class: "settings-task-layer-title" }, h("b", {}, name), count ? h("span", { class: "muted small" }, count) : null),
+          goal ? h("span", { class: "settings-task-layer-goal" }, goal) : null),
+        h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›")),
+      h("div", { class: "settings-sh-layer-body", hidden: !open }, facts, extra, tasks, planned));
+  }
+  /** 层身的头三行：触发 / 门槛 / 产出（接口没给就整行不渲染）。 */
+  function shLayerFacts(layer) {
+    const rows = [
+      layer.trigger ? `触发：${layer.trigger}` : "",
+      layer.gate ? `门槛：${layer.gate}` : "",
+      layer.report ? `产出：${layer.report}` : "",
+    ].filter(Boolean);
+    return rows.length ? h("div", { class: "settings-sh-layer-facts" }, rows.map((row) => h("p", {}, row))) : null;
+  }
+  function shLayerGroup(layer, tasks) {
+    const mine = tasks.filter((t) => (t.layer || "") === layer.id);
+    const planned = layer.planned || [];
+    const metrics = layer.id === "metric" ? state().shOverview?.metrics : null;
+    if (!mine.length && !planned.length && !metrics) return null;
+    const count = [`${mine.length} 个任务`, planned.length ? `${planned.length} 项待接入` : ""].filter(Boolean).join(" · ");
+    return shLayerRow({
+      id: layer.id, name: layer.name, goal: layer.goal, count,
+      open: shLayerExpanded(layer.id, layer.id === "error"),
+      facts: shLayerFacts(layer),
+      extra: metrics ? shMetricBoard(metrics, { compact: true }) : null,
+      tasks: mine.length ? h("div", { class: "settings-run-list settings-task-list" }, mine.map(shTaskRow)) : null,
+      planned: planned.length ? h("div", { class: "settings-run-list settings-task-list settings-task-planned" }, planned.map(shPlannedRow)) : null,
+    });
+  }
+  /** 归不到层的任务：单独一组，明确写「未分层」，不硬塞。 */
+  function shUnlayeredGroup(tasks) {
+    const mine = tasks.filter((t) => !t.layer);
+    if (!mine.length) return null;
+    return shLayerRow({
+      id: "unlayered", name: "未分层", goal: "还没归到任何一层：先照常跑，等确认它该归哪层再登记。",
+      count: `${mine.length} 个任务`, open: shLayerExpanded("unlayered", false),
+      facts: null,
+      tasks: h("div", { class: "settings-run-list settings-task-list" }, mine.map(shTaskRow)),
+      planned: null,
+    });
+  }
+  /** 一级页的定时任务清单：按自愈分层分组；分层清单还没下发时（旧接口 / 刚加载）退回平铺。 */
+  /** 定时任务正文（折进页尾折叠：按层分组，一层一行，点开看任务与待接入）。 */
+  function shTaskGroups(tasks) {
+    if (!tasks.length) return h("p", { class: "muted small" }, "还没有登记平台定时任务。");
+    const layers = shLayers();
+    if (!layers.length) return h("div", { class: "settings-run-list settings-task-list" }, tasks.map(shTaskRow));
+    return h("div", { class: "settings-task-layers" }, layers.map((layer) => shLayerGroup(layer, tasks)).filter(Boolean), shUnlayeredGroup(tasks));
+  }
+
+  /* ------------------------------ 板块（网格） ------------------------------ */
+  /** 一格一个板块：名字、状态胶囊、上次检查；点进去看检查历史。 */
+  function shBoardCell(b, tasks) {
+    const last = b.lastCheck;
+    const mine = tasks.filter((t) => (t.board || "other") === b.id).length;
+    const sub = !b.collector
+      ? (b.id === "other" ? `${mine} 个夜间任务挂在这里 · 只展示运行状态` : "采集还没接入（二期补埋点），暂时没有检查记录")
+      : last ? `上次检查 ${beijing(last.startedAt)} · 覆盖 ${last.scanned ?? 0} 条报错 · ${(last.findingIds || []).length} 条结论` : "还没有检查记录";
+    const pill = !b.collector ? shPill(b.id === "other" ? "不自动修复" : "待接入", "")
+      : b.open ? shPill(`${b.open} 条等你决定`, "warn") : last?.status === "failed" ? shPill("检查失败", "bad") : last ? shPill("无待处理", "ok") : shPill("未检查", "");
+    return h("a", { class: "settings-sh-board", href: `#/settings/selfheal/${b.id}`, "data-sh-board": b.id },
+      h("span", { class: "settings-sh-board-top" }, h("b", {}, b.name), pill),
+      h("small", {}, sub));
+  }
+  /** 板块正文（折进页尾折叠：一格一个板块，点进去看策略 / 屏蔽规则 / 检查历史）。 */
+  function shBoardsGrid(boards, tasks) {
+    return h("div", { class: "settings-sh-boards", "data-self-heal-boards": "" }, boards.map((b) => shBoardCell(b, tasks)));
+  }
+
   function selfHealHome() {
     const s = state();
     const data = s.shOverview;
     // 定时任务那一栏要先能报「上次什么时候跑的」：两个快照随首页一起读（只读、轻量），不展开也会显示。
     if (!s.errorStatsLoaded) { s.errorStatsLoaded = true; void loadErrorStats(); }
     if (!s.codexResetLoaded) { s.codexResetLoaded = true; void loadCodexReset(); }
-    const running = !!data?.running || !!s.shStarting;
-    const status = running ? "夜检进行中，跑完会自动更新下面的内容…" : data?.lastRunAt ? `上次夜检 ${beijing(data.lastRunAt)}（北京时间）` : "还没有夜检记录。";
-    // 跑不跑只看「有没有未处理的新增」：跳过也要在页面上说清原因（不发服务通知）
-    const skip = data?.lastSkip && (!data.lastRunAt || String(data.lastSkip.at) > String(data.lastRunAt)) ? data.lastSkip : null;
-    const gate = data ? [
-      data.pending ? `上次判定（${beijing(data.pending.at)}）：${shPendingText(data.pending)}` : "",
-      skip ? `；${beijing(skip.at)} 这一次没有跑：${skip.detail}` : "",
-      data.stalled ? "；上一轮还在跑（已超过时长上限，进程没退出）" : ""
-    ].filter(Boolean).join("") : "";
+    if (!data) return [s.shError ? h("div", { class: "settings-run-empty", role: "status" }, s.shError) : skeletonRows(6, "正在读取自愈状态…")];
+    const running = !!data.running || !!s.shStarting;
     // 同一个任务可能在 launchd 里有多条规则：页面上一个任务只占一行，自愈相关的三件排在最前。
     const seen = new Set();
     const rank = (t) => { const i = SH_TASK_FIRST.indexOf(shTaskKey(t)); return i < 0 ? 99 : i; };
-    const tasks = [...(data?.tasks || [])]
+    const tasks = [...(data.tasks || [])]
       .filter((t) => { const key = shTaskKey(t); if (seen.has(key)) return false; seen.add(key); return true; })
       .sort((a, b) => rank(a) - rank(b) || shTaskKey(a).localeCompare(shTaskKey(b)));
+    const planned = shLayers().reduce((n, layer) => n + (layer.planned || []).length, 0);
+    const boards = data.boards || [];
     return [
-      h("section", { class: "card settings-card", "data-self-heal-intro": "" },
-        h("div", { class: "settings-card-head" }, h("div", {},
-          h("h2", {}, "自愈"),
-          h("p", { class: "muted small" }, `每天北京时间 ${data?.scheduleHour ?? 3}:${String(data?.scheduleMinute ?? 0).padStart(2, "0")} 汇总自动上传的前端异常现场和上次检查至今的报错，按基础板块分析并处置：无用户感知的小修直接修并自动部署；无感知的大改先让多个模型评估风险收益，合适就修、部署等你确认，不合适交给你；涉及用户可感知的改动只出方案，通知你审核。没有未处理的新增时这一轮直接跳过（不发通知，原因看下面）。`))),
-        h("div", { class: "settings-run-actions" },
-          h("button", { type: "button", class: "btn primary", "data-self-heal-run": "", disabled: running, "aria-busy": String(running), onclick: () => void runSelfHeal() }, running ? "夜检中…" : "立即夜检"),
-          s.shForce ? h("button", { type: "button", class: "btn small", "data-self-heal-force": "", disabled: running, onclick: () => void runSelfHeal(true) }, "仍然重跑") : null,
-          s.shForce ? h("button", { type: "button", class: "btn small", "data-self-heal-force-cancel": "", onclick: () => { const st = state(); st.shForce = false; st.shMessage = ""; renderMain(); } }, "取消") : null,
-          h("span", { class: "muted small", role: "status" }, status)),
-        s.shMessage ? h("p", { class: "settings-run-note small", role: "alert" }, s.shMessage) : null,
-        gate ? h("p", { class: "muted small", "data-self-heal-gate": "" }, gate) : null,
-        data?.nextRunAt ? h("p", { class: "muted small" }, `下次夜检：北京时间 ${beijing(data.nextRunAt)} · 每晚最多自动开 ${data.maxAutoFixPerRun ?? 5} 个修复会话，名额按分析账 ROI（收益 ÷ 投入）从高到低排`) : null,
-        data && !data.migratedAt ? h("div", { class: "settings-run-actions" },
-          h("button", { type: "button", class: "btn small", "data-self-heal-migrate": "", disabled: !!s.shBusy, onclick: () => void shAct("migrate", () => api("/api/self-heal/migrate-debug", { method: "POST", body: "{}" }), "旧的 debug 待办已迁入自愈，原待办已删除（备份 JSON 已保存）") }, "迁入旧 debug 待办"),
-          h("span", { class: "muted small" }, "一次性：先备份、再删待办；把旧「平台 / debug」待办里还能用的线索转成自愈结论。")) : data?.migratedAt ? h("p", { class: "muted small" }, `旧 debug 待办已迁入：北京时间 ${beijing(data.migratedAt)}`) : null),
-      !data
-        ? (s.shError ? h("div", { class: "settings-run-empty", role: "status" }, s.shError) : skeletonRows(5, "正在读取自愈板块…"))
-        : [shTaskListCard(tasks), h("div", { class: "ru-rows", "data-self-heal-boards": "" }, data.boards.map(shBoardRow))],
-    ].flat();
+      shRunBar(data, running),
+      shRoundList(data),
+      // 下面是「过程」，全部默认收起：需要时才展开，首屏只留结果和决定
+      data.metrics ? shFold("metrics", "指标自愈水位", shMetricSummary(data.metrics), () => shMetricBoard(data.metrics), { "data-self-heal-metrics": "" }) : null,
+      shFold("tasks", "定时任务", `${tasks.length} 个任务 · 按六层归${planned ? ` · ${planned} 项待接入` : ""}`, () => shTaskGroups(tasks), { "data-self-heal-tasks": "" }),
+      shFold("boards", "板块", `${boards.length} 个板块，决定检查策略与夜间任务`, () => shBoardsGrid(boards, tasks), { "data-self-heal-board-card": "" }),
+      data.migratedAt ? null : shFold("legacy", "旧数据", "旧的「平台 / debug」待办可以一次性迁入", () => h("div", { class: "settings-sh-legacy" },
+        h("button", { type: "button", class: "btn small", "data-self-heal-migrate": "", disabled: !!s.shBusy, onclick: () => void shAct("migrate", () => api("/api/self-heal/migrate-debug", { method: "POST", body: "{}" }), "旧的 debug 待办已迁入自愈，原待办已删除（备份 JSON 已保存）") }, "迁入旧 debug 待办"),
+        h("span", { class: "muted small" }, "一次性：先备份、再删待办；把旧「平台 / debug」待办里还能用的线索转成自愈结论。")), { "data-self-heal-legacy": "" }),
+    ].filter(Boolean);
   }
 
   /** 二级：板块详情。 */
@@ -1789,6 +2550,7 @@
     const resultOpen = !!s.shOpen?.[`r:${f.id}`], analysisOpen = !!s.shOpen?.[`a:${f.id}`], kidsOpen = !!s.shOpen?.[`k:${f.id}`];
     const kids = f.children || [];
     const pending = f.result === "awaiting-human" || f.result === "failed";
+    const sessionTask = shLatestSession(f);
     const busy = (k) => s.shBusy === `${k}:${f.id}`;
     // 失败提示就放在这颗按钮下面（页面顶部那条提示在手机上早就滑过去了）
     const failure = s.shErrorFor === f.id ? s.shMessage : "";
@@ -1813,10 +2575,15 @@
           h("span", { class: "sh-task-type" }, SH_TASK[t.type] || t.type), " ",
           t.href ? h("a", { href: t.href }, t.label) : t.label,
           t.status ? h("small", { class: "muted" }, ` · ${t.status === "running" ? "进行中" : t.status === "done" ? "已结束" : t.status === "failed" ? "失败" : t.status}`) : null)) : [h("li", { class: "muted" }, "没有关联任务")])) : null,
+      f.deployReady ? h("div", { class: "sh-actions", "data-sh-deploy-actions": "" },
+        h("button", { type: "button", class: "btn small primary", "data-sh-deploy": "", disabled: !!s.shBusy, "aria-busy": String(busy("deploy")), onclick: () => void shAct(`deploy:${f.id}`, () => api(`/api/self-heal/findings/${encodeURIComponent(f.id)}/deploy`, { method: "POST", body: "{}" }), "已让修复会话部署，过门禁后上线") }, busy("deploy") ? "部署中…" : "确认部署"),
+        h("button", { type: "button", class: "btn small", "data-sh-reject": "", disabled: !!s.shBusy, onclick: () => void shAct(`reject:${f.id}`, () => api(`/api/self-heal/findings/${encodeURIComponent(f.id)}/decision`, { method: "POST", body: JSON.stringify({ decision: "reject" }) }), "已放弃这个修复") }, "不上线"),
+        sessionTask ? h("a", { class: "sh-link", href: sessionTask.href, "data-sh-session-link": "" }, "查看修复会话 ›") : null) :
       pending ? h("div", { class: "sh-actions" },
-        h("button", { type: "button", class: "btn small primary", "data-sh-approve": "", disabled: !!s.shBusy, "aria-busy": String(busy("approve")), onclick: () => void shAct(`approve:${f.id}`, () => api(`/api/self-heal/findings/${encodeURIComponent(f.id)}/decision`, { method: "POST", body: JSON.stringify({ decision: "approve" }) }), "已开始修复，修完等你确认部署") }, busy("approve") ? "启动中…" : "批准修复"),
-        h("button", { type: "button", class: "btn small", "data-sh-reject": "", disabled: !!s.shBusy, onclick: () => void shAct(`reject:${f.id}`, () => api(`/api/self-heal/findings/${encodeURIComponent(f.id)}/decision`, { method: "POST", body: JSON.stringify({ decision: "reject" }) }), "已记为不修复") }, "不修复"),
-        h("button", { type: "button", class: "btn small", "data-sh-ignore-finding": "", disabled: !!s.shBusy, onclick: () => void shAct(`ignore:${f.id}`, async () => { await api(`/api/self-heal/boards/${encodeURIComponent(boardId)}/ignore`, { method: "POST", body: JSON.stringify({ match: f.key || f.title, reason: "从结论里屏蔽" }) }); await api(`/api/self-heal/findings/${encodeURIComponent(f.id)}/decision`, { method: "POST", body: JSON.stringify({ decision: "reject" }) }); }, "已屏蔽这类报错") }, "以后忽略这类")) : null,
+        h("button", { type: "button", class: "btn small primary", "data-sh-approve": "", disabled: !!s.shBusy, "aria-busy": String(busy("approve")), onclick: () => shDecide(f, "approve") }, busy("approve") ? "启动中…" : "批准修复"),
+        h("button", { type: "button", class: "btn small", "data-sh-reject": "", disabled: !!s.shBusy, onclick: () => shDecide(f, "reject") }, "不修复"),
+        h("button", { type: "button", class: "btn small", "data-sh-ignore-finding": "", disabled: !!s.shBusy, onclick: () => shIgnoreFinding(f) }, "以后忽略这类"),
+        sessionTask ? h("a", { class: "sh-link", href: sessionTask.href, "data-sh-session-link": "" }, "查看修复会话 ›") : null) : null,
       failure ? h("p", { class: "settings-run-note small", role: "alert", "data-sh-error": "" }, failure) : null);
   }
   function shCheckSummaryPill(c) {
@@ -1868,6 +2635,7 @@
     if (!d) return [s.shBoardError ? h("div", { class: "settings-run-empty", role: "status" }, s.shBoardError) : skeletonRows(4, "正在读取板块…")];
     return [
       s.shMessage ? h("p", { class: "settings-run-note small", role: "alert" }, s.shMessage) : null,
+      (d.open || []).length ? shDecisionBlock(d.open) : null,
       h("div", { class: "settings-run-actions" },
         h("button", { type: "button", class: "btn small", "data-self-heal-merge": "", disabled: !!s.shBusy, onclick: () => void shAct("merge", () => api("/api/self-heal/findings/merge-clusters", { method: "POST", body: JSON.stringify({ board: id }) }), "已把同类结论合并成一条，原来的条目挂在下面") }, "合并同类结论"),
         h("span", { class: "muted small" }, "读取超时 / 网络断开 / 接口 5xx 这类报错天生会一次部署就打到很多路由上，按指纹会被拆成几十条重复结论：点这里按根因合并成一条，原条目沉到子项。")),
@@ -1876,15 +2644,30 @@
   }
   function selfHealSection() {
     const s = state();
+    const pendingRoute = shPendingRoute();
+    const roundId = shRoundRoute();
+    const board = shBoardRoute();
+    const routeKey = pendingRoute ? "pending" : roundId ? `round:${roundId}` : board ? `board:${board.id}` : "home";
+    const routeChanged = s.shRouteKey !== routeKey;
+    s.shRouteKey = routeKey;
+    const now = Date.now();
     // 进入或回到这一页时读一次（隔 15 秒内不重复读）
-    if (Date.now() - (s.shLoadedAt || 0) > 15_000) {
-      s.shLoadedAt = Date.now(); s.shMessage = "";
+    if (now - (s.shLoadedAt || 0) > 15_000) {
+      s.shMessage = "";
       void loadSelfHeal();
-      if (s.extra) void loadSelfHealBoard(s.extra);
-    } else if (s.extra && !s.shBoards?.[s.extra] && !s.shBoardLoading) {
-      s.shBoardLoading = true; void loadSelfHealBoard(s.extra).finally(() => { s.shBoardLoading = false; });
+    } else if (!s.shOverview) {
+      void loadSelfHeal();
     }
-    return [h("div", { class: "settings-selfheal" }, shBoardRoute() ? selfHealBoard(s.extra) : selfHealHome())];
+    // 二级页自己的数据按地址读：每次进入该二级页或超过 15 秒自动在后台拉最新，已有缓存先展示不闪烁。
+    if (pendingRoute) {
+      if (!s.shPending || routeChanged || now - (s.shPendingLoadedAt || 0) > 15_000) void loadSelfHealPending();
+    } else if (roundId) {
+      if (s.shRound?.round?.runId !== roundId || routeChanged || now - (s.shRoundLoadedAt?.[roundId] || 0) > 15_000) void loadSelfHealRound(roundId);
+    } else if (board) {
+      if (!s.shBoards?.[board.id] || routeChanged || now - (s.shBoardLoadedAt?.[board.id] || 0) > 15_000) void loadSelfHealBoard(board.id);
+    }
+    const body = pendingRoute ? shPendingPage() : roundId ? shRoundPage(roundId) : board ? selfHealBoard(board.id) : selfHealHome();
+    return [h("div", { class: "settings-selfheal" }, body)];
   }
 
   /* ------------------------------ 运行时更新 ------------------------------ */
@@ -3908,6 +4691,7 @@
     runtimeupdates: runtimeUpdatesSection,
     version: versionSection,
     appversion: appVersionSection,
+    pages: pagesSection,
     // 二级页（不在目录里，只能从父页进入）
     connectionaudit: connectionAuditSection,
   };
@@ -3921,6 +4705,7 @@
   function render() {
     const curSec = section();
     if(curSec!=="connections"&&connectionsState.view==="wizard"){connectionSecret="";connectionsState.draft=null;connectionsState.view="home";}
+    if (curSec !== "selfheal") state().shRouteKey = "";
     state().lastRenderedSection = curSec;
     // 目录里的「登录会话」要报登录数：目录页打开时顺手读一次（每次进设置只读一次）。
     if (rootSection() && !state().authLoaded) void loadAuth();

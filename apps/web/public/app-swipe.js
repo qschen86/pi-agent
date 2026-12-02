@@ -190,6 +190,8 @@
   }
 
   document.addEventListener("pointerdown", (ev) => {
+    // 手机底栏已收起，各内置模块改为独立小程序，不再支持跨应用左右滑串台（页内子 Tab 滑动不受影响）。
+    return;
     // 多指（三指截图等）不是翻页：已经在跟手的也收回去；不看 isPrimary——系统手势吞掉抬起事件后它会一直是 false
     const g = gesture; gesture = null;
     const multi = ev.pointerType === "touch" && !!window.piOtherTouchDown?.(ev);

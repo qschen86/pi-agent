@@ -1,11 +1,15 @@
 /**
  * 自愈的 HTTP 接入（设置 → 自愈）：
- * - GET  /api/self-heal                         板块总览（最近一次检查、待处理数、下次夜检时间）+ 定时任务清单
+ * - GET  /api/self-heal                         每日体检列表（最近 14 轮，每轮按自愈层给检测 / 修复 / 待决策）+ 定时任务 + 分层 + 板块
+ * - GET  /api/self-heal/pending                 跨板块「等你决定」汇总（含确认部署、部署未上线、待审核、处理失败）
+ * - GET  /api/self-heal/rounds/:runId           这一轮：结论与决定（待决定在前）、按板块的检查明细、当时的判定快照
  * - GET  /api/self-heal/boards/:id              板块详情：策略、屏蔽规则、检查历史（含结论与结果状态）、归到这个板块的夜间任务
  * - POST /api/self-heal/run                     手动夜检（待处理为空时返回 nothing-pending，页面二次确认后带 force）
+ * - POST /api/self-heal/intake                  独立进程的定时任务投递一条候选（不再自己建待办），夜检时一起处理
  * - PUT  /api/self-heal/boards/:id/settings     这个板块的分析模型与推理强度
  * - POST /api/self-heal/boards/:id/ignore、DELETE /api/self-heal/ignore/:id   屏蔽 / 恢复一类报错
  * - POST /api/self-heal/findings/:id/decision   待人类审核的结论：批准修复 / 不修复
+ * - POST /api/self-heal/findings/:id/deploy     修复已提交、等你确认部署的结论：让修复会话部署上线
  * - POST /api/self-heal/findings/merge-clusters 把同一根因被指纹拆开的待审结论合并成一条（其余沉为子项）
  * - POST /api/self-heal/migrate-debug           一次性：旧「平台 / debug」待办 → 结论，然后删掉那些待办（先备份 JSON）
  * 登录、Host、Origin 校验沿用控制台已有中间件。
@@ -15,24 +19,38 @@ import { catalogModel, effortProblem } from "@pi-agent/schemas";
 import { scanAgentScheduledTasks } from "../agent-calendar.js";
 import type { ServerDiagnostics } from "../diagnostics/server-diagnostics.js";
 import { boardById, boardOfTask, isBoardId } from "./boards.js";
+import type { IntakeItem, IntakeSource } from "./intake.js";
+import type { TaskRef } from "./store.js";
+import { SELF_HEAL_LAYERS, layerById, layerOfTask } from "./layers.js";
 import { SelfHealError } from "./service.js";
 
 /** 归到某个板块的夜间任务（来源与 Agent 日历是同一份清单）。 */
 const scheduledTasks = () => { try { return scanAgentScheduledTasks().tasks; } catch { return []; } };
 export const tasksOfBoard = (board: string) => scheduledTasks().filter((t) => boardOfTask(t.id) === board)
-  .map((t) => ({ id: t.id, name: t.name, schedule: t.schedule, status: t.status, description: t.description }));
+  .map((t) => ({ id: t.id, name: t.name, schedule: t.schedule, status: t.status, description: t.description, layer: layerOfTask(t) ?? null }));
 
 /**
- * 页面上「定时任务」一栏用的清单：定时任务、它归的板块、频率，三者一次给全。
- * 自愈是唯一入口（原来是单独一页），所以归属板块也一起下发，页面不用再猜。
+ * 页面上「定时任务」一栏用的清单：定时任务、它归的板块、它归的自愈层、频率，一次给全。
+ * 自愈是唯一入口（原来是单独一页），所以归属板块和分层也一起下发，页面不用再猜。
  */
 const taskList = () => scheduledTasks().map((t) => {
   const board = boardOfTask(t.id);
+  const layer = layerOfTask(t);
   return {
     id: t.id, app: t.app, scene: t.scene, name: t.name, schedule: t.schedule, status: t.status,
-    description: t.description, board, boardName: boardById(board)?.name ?? board
+    description: t.description, board, boardName: boardById(board)?.name ?? board,
+    layer: layer ?? null, layerName: layer ? layerById(layer)?.name ?? layer : null
   };
 });
+
+/**
+ * 分层清单：六层的定义（职责 / 触发 / 门槛 / 产出）+ 归到这一层的任务 id + 还没接上的能力。
+ * 层的顺序与文案只在 layers.ts 写一次，页面照着渲染，加一层不用改前端。
+ */
+const layerList = (tasks: Array<{ id: string; layer: string | null }>) => SELF_HEAL_LAYERS.map((l) => ({
+  id: l.id, name: l.name, goal: l.goal, trigger: l.trigger, gate: l.gate, report: l.report,
+  planned: l.planned, taskIds: tasks.filter((t) => t.layer === l.id).map((t) => t.id)
+}));
 
 export function mountSelfHealRoutes(app: Hono, diagnostics: ServerDiagnostics | undefined): void {
   const service = () => diagnostics?.selfHeal;
@@ -50,12 +68,52 @@ export function mountSelfHealRoutes(app: Hono, diagnostics: ServerDiagnostics | 
     // 页面入口带上「现在有没有要处理的」（只读、缓存 60 秒）；正在跑时用上次判定的快照，不增负担
     const pending = s.isRunning() ? null : await s.pending().catch(() => null);
     const tasks = taskList();
+    // 没归到任何一层的任务单独列出来：不硬塞进某一层，页面也不会把它丢掉。
+    const unlayered = tasks.filter((t) => !t.layer).map((t) => t.id);
     return c.json({
       ...overview,
       pending: pending ?? overview.pending ?? null,
       boards: overview.boards.map((b) => ({ ...b, taskCount: tasks.filter((t) => boardOfTask(t.id) === b.id).length })),
-      tasks
+      tasks,
+      layers: layerList(tasks),
+      unlayeredTaskIds: unlayered
     });
+  });
+  app.get("/api/self-heal/pending", (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const s = service(); if (!s) return off(c);
+    return c.json(s.pendingDecisions());
+  });
+  app.get("/api/self-heal/metrics", (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const s = service(); if (!s) return off(c);
+    const snap = s.metricsSnapshot();
+    return snap ? c.json(snap) : c.json({ error: "指标自愈没有接上", code: "SELF_HEAL_METRICS_OFF" }, 404);
+  });
+  app.post("/api/self-heal/metrics/check", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const s = service(); if (!s) return off(c);
+    const b = await body(c);
+    const r = await s.startMetricCheck({ reason: "manual", ...(b["force"] === true ? { force: true } : {}) });
+    if ("skipped" in r) {
+      return r.skipped === "nothing-pending"
+        ? c.json({ ok: false, skipped: r.skipped, detail: r.detail })
+        : c.json({ error: r.detail, code: "SELF_HEAL_RUNNING" }, 409);
+    }
+    void r.done.catch((e) => diagnostics?.store.noteError(e));
+    return c.json({ ok: true, started: true, runId: r.id }, 202);
+  });
+  app.get("/api/diagnostics/metric-alerts/:id", (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const s = service(); if (!s) return off(c);
+    const bundle = s.readMetricBundle(c.req.param("id"));
+    return bundle ? c.json(bundle) : c.json({ error: "没有这个指标证据包", code: "METRIC_ALERT_NOT_FOUND" }, 404);
+  });
+  app.get("/api/self-heal/rounds/:runId", (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const s = service(); if (!s) return off(c);
+    try { return c.json(s.roundDetail(c.req.param("runId"))); }
+    catch (e) { return fail(c, e); }
   });
   app.get("/api/self-heal/boards/:id", (c) => {
     c.header("Cache-Control", "private, no-store");
@@ -77,6 +135,58 @@ export function mountSelfHealRoutes(app: Hono, diagnostics: ServerDiagnostics | 
     }
     void r.done.catch((e) => diagnostics?.store.noteError(e));
     return c.json({ ok: true, started: true, runId: r.id }, 202);
+  });
+  /**
+   * 定时任务投递一条候选：独立进程（每晚全部测试这类）不再自己建待办，只报「失败 / 没按时完成」，
+   * 由自愈按板块归类、判收益、决定自动修还是交给人。同一任务同一去重键只留最新一条。
+   */
+  app.post("/api/self-heal/intake", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const s = service(); if (!s) return off(c);
+    const b = await body(c);
+    const text = (k: string, max: number) => typeof b[k] === "string" ? (b[k] as string).trim().slice(0, max) : "";
+    const taskId = text("taskId", 100);
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9:._-]{0,99}$/.test(taskId)) return c.json({ error: "taskId 不合法", code: "SELF_HEAL_INTAKE_INPUT" }, 400);
+    const key = text("key", 200), title = text("title", 200), reason = text("reason", 2000);
+    if (key.length < 2 || !title) return c.json({ error: "投递需要 key 与 title", code: "SELF_HEAL_INTAKE_INPUT" }, 400);
+    const board = typeof b["board"] === "string" && isBoardId(b["board"]) ? b["board"] : boardOfTask(taskId);
+    const verdict = b["verdict"] === "skip" || b["verdict"] === "unsure" ? b["verdict"] : "do";
+    const confidence = b["confidence"] === "high" || b["confidence"] === "low" ? b["confidence"] : "medium";
+    const raw = (b["impact"] && typeof b["impact"] === "object" ? b["impact"] : {}) as Record<string, unknown>;
+    const occurrences = typeof raw["occurrences"] === "number" && Number.isFinite(raw["occurrences"]) && raw["occurrences"] >= 0 ? Math.floor(raw["occurrences"]) : undefined;
+    const impact = occurrences === undefined ? undefined : {
+      occurrences,
+      ...(typeof raw["firstSeen"] === "string" ? { firstSeen: raw["firstSeen"].slice(0, 40) } : {}),
+      ...(typeof raw["lastSeen"] === "string" ? { lastSeen: raw["lastSeen"].slice(0, 40) } : {})
+    };
+    const refTypes: ReadonlyArray<TaskRef["type"]> = ["note", "session", "commit", "notice", "evaluation"];
+    const refs = (Array.isArray(b["refs"]) ? b["refs"] : []).flatMap((r): Array<Omit<TaskRef, "id" | "at">> => {
+      if (!r || typeof r !== "object") return [];
+      const v = r as Record<string, unknown>;
+      const type = refTypes.includes(v["type"] as TaskRef["type"]) ? v["type"] as TaskRef["type"] : "notice";
+      const label = typeof v["label"] === "string" ? v["label"].trim().slice(0, 200) : "";
+      if (!label) return [];
+      return [{ type, label,
+        ...(typeof v["ref"] === "string" ? { ref: v["ref"].slice(0, 200) } : {}),
+        ...(typeof v["href"] === "string" && /^[/#]/.test(v["href"]) ? { href: v["href"].slice(0, 300) } : {}) }];
+    }).slice(0, 10);
+    const analysis = (Array.isArray(b["analysis"]) ? b["analysis"] : [])
+      .flatMap((x) => typeof x === "string" && x.trim() ? [x.trim().slice(0, 500)] : []).slice(0, 20);
+    const entry = s.store.addInbound({
+      at: new Date().toISOString(), taskId,
+      item: {
+        board, source: "task" as IntakeSource, key, title, verdict, confidence, reason: reason || title,
+        ...(impact ? { impact } : {}),
+        plan: {
+          title, rootCause: text("rootCause", 500) || "定时任务报告失败，根因待分析", impact: text("impactText", 500),
+          proposal: [text("proposal", 500) || "读失败日志与门禁输出，定位根因后修复"],
+          benefit: "", cost: "", risk: "", acceptance: ["门禁 / 回归全绿"]
+        },
+        analysis: analysis.length ? analysis : [`定时任务 ${taskId} 投递`, ...(reason ? [`报告：${reason.split("\n")[0]}`] : [])],
+        ...(refs.length ? { refs } : {})
+      }
+    });
+    return c.json({ accepted: true, taskId, key, board: entry.item.board, inbound: s.store.inboundItems().length }, 201);
   });
   app.put("/api/self-heal/boards/:id/settings", async (c) => {
     c.header("Cache-Control", "private, no-store");
@@ -125,6 +235,12 @@ export function mountSelfHealRoutes(app: Hono, diagnostics: ServerDiagnostics | 
     const b = await body(c);
     if (b["decision"] !== "approve" && b["decision"] !== "reject") return c.json({ error: "decision 只能是 approve 或 reject", code: "SELF_HEAL_DECISION_INPUT" }, 400);
     try { return c.json({ finding: await s.decide(c.req.param("id"), b["decision"]) }); }
+    catch (e) { return fail(c, e); }
+  });
+  app.post("/api/self-heal/findings/:id/deploy", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const s = service(); if (!s) return off(c);
+    try { return c.json({ finding: await s.confirmDeploy(c.req.param("id")) }); }
     catch (e) { return fail(c, e); }
   });
 }

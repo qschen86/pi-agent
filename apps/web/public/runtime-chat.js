@@ -111,6 +111,8 @@ function rtEnforcementNotice(event) {
 const rtPhoneComposer = window.matchMedia("(max-width: 760px)");
 // 只接管对话输入胶囊里的多行输入框，普通表单的 textarea 仍保持原高度
 const rtComposerInput = (el) => el instanceof HTMLTextAreaElement && el.classList.contains("rt-input") && !!el.closest(".rt-compose-row");
+// 新建会话 / PC 首页即用工作台 / 群聊新建的多行输入框：随内容撑高并充分利用键盘上方剩余空间
+const rtNewPromptInput = (el) => el instanceof HTMLTextAreaElement && el.classList.contains("rt-new-prompt") && !!el.closest(".rt-new-composer");
 
 const rtAutosizeLast = new WeakMap();
 function rtAutosizeComposer(el) {
@@ -183,6 +185,91 @@ function rtResetComposerHeight(el) {
   el.style.overflowY = "";
 }
 
+/** 按新建页当前实际剩余空间计算 .rt-new-prompt 的高度上限：
+ *  手机键盘弹起（kb-open / WebView 变矮）时吃满运行时卡片与键盘上沿之间的全部空间；
+ *  未弹键盘与桌面端扣除顶栏、问候区、运行时卡与工具栏，保证发送按钮始终留在首屏内。 */
+function rtNewPromptMaxHeight(el, cssLimit) {
+  const composer = el.closest(".rt-new-composer");
+  const dock = el.closest(".rt-new-dock");
+  const page = el.closest(".rt-new-page");
+  if (!composer || !dock || !page) return cssLimit;
+  const composerOther = Math.max(0, composer.offsetHeight - el.offsetHeight);
+  const dockStyle = getComputedStyle(dock);
+  const dockPad = (parseFloat(dockStyle.paddingTop) || 0) + (parseFloat(dockStyle.paddingBottom) || 0);
+  let siblings = 0;
+  for (const child of dock.children) {
+    if (child === composer || !(child instanceof HTMLElement)) continue;
+    const cs = getComputedStyle(child);
+    if (cs.display === "none" || child.offsetHeight === 0) continue;
+    siblings += child.offsetHeight + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0);
+  }
+  const compact = rtPhoneComposer.matches && (
+    document.documentElement.classList.contains("kb-open")
+    || page.classList.contains("rt-new-kb-compact")
+    || window.innerHeight <= 620
+  );
+  let containerHeight = 0;
+  let outerUsed = 0;
+  if (compact) {
+    containerHeight = dock.clientHeight;
+    outerUsed = dockPad + siblings + composerOther + 4;
+  } else {
+    const host = el.closest(".rt-new-center, .rt-home-center") || page;
+    containerHeight = host.clientHeight || page.clientHeight;
+    for (const child of page.children) {
+      if (child === dock || !(child instanceof HTMLElement)) continue;
+      const cs = getComputedStyle(child);
+      if (cs.display === "none" || child.offsetHeight === 0) continue;
+      outerUsed += child.offsetHeight + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0);
+    }
+    outerUsed += dockPad + siblings + composerOther + 8;
+  }
+  if (containerHeight <= 0) return cssLimit;
+  const available = Math.floor(containerHeight - outerUsed);
+  if (!Number.isFinite(cssLimit)) return Math.max(0, available);
+  return Math.max(0, Math.min(cssLimit, available));
+}
+
+function rtAutosizeNewPrompt(el) {
+  if (!rtNewPromptInput(el) || !el.isConnected) return;
+  const style = getComputedStyle(el);
+  const cssLimit = parseFloat(style.maxHeight);
+  const rawLimit = rtNewPromptMaxHeight(el, cssLimit);
+  const cssMin = parseFloat(style.minHeight) || 0;
+  const last = rtAutosizeLast.get(el);
+  const cachedLimit = Number.isFinite(rawLimit) ? Math.max(last?.min || cssMin, rawLimit) : Infinity;
+  const expectedStyle = last ? (last.height <= last.min && !last.overflowing ? "" : `${last.height}px`) : null;
+  if (last && last.value === el.value && last.limit === cachedLimit && last.width === el.clientWidth && el.style.height === expectedStyle) return;
+  const dock = el.closest(".rt-new-dock");
+  const dockScrollTop = dock ? dock.scrollTop : 0;
+  const scrollTop = el.scrollTop;
+  el.style.height = "";
+  const min = Math.max(cssMin, el.offsetHeight);
+  const limit = Number.isFinite(rawLimit) ? Math.max(min, rawLimit) : Infinity;
+  el.style.height = "0px";
+  el.style.overflowY = "hidden";
+  const content = Math.max(min, el.scrollHeight);
+  const height = Number.isFinite(limit) ? Math.min(content, limit) : content;
+  const overflowing = el.scrollHeight > height + 1;
+  el.style.height = height <= min && !overflowing ? "" : `${height}px`;
+  el.style.overflowY = overflowing ? "auto" : "hidden";
+  rtAutosizeLast.set(el, { value: el.value, limit, min, width: el.clientWidth, height, overflowing });
+  el.scrollTop = scrollTop;
+  if (dock) dock.scrollTop = dockScrollTop;
+}
+
+let rtNewPromptFrame = 0;
+function rtSyncNewPrompts(resetCache = false) {
+  cancelAnimationFrame(rtNewPromptFrame);
+  rtNewPromptFrame = requestAnimationFrame(() => {
+    document.querySelectorAll("textarea.rt-new-prompt").forEach(el => {
+      if (!rtNewPromptInput(el)) return;
+      if (resetCache) rtAutosizeLast.delete(el);
+      rtAutosizeNewPrompt(el);
+    });
+  });
+}
+
 const rtComposerTarget = () => rtComposerInput(document.activeElement) ? document.activeElement : null;
 // 输入/聚焦后重绘可能替换节点：优先量事件目标，已被替换时退回到当前的聚焦输入框；手机只量聚焦中的输入框
 const rtRefreshComposer = (el) => requestAnimationFrame(() => {
@@ -191,16 +278,24 @@ const rtRefreshComposer = (el) => requestAnimationFrame(() => {
   rtAutosizeComposer(target);
 });
 document.addEventListener("focusin", (ev) => {
+  if (rtNewPromptInput(ev.target)) { rtSyncNewPrompts(); return; }
   if (!rtComposerInput(ev.target)) return;
   // 键盘动画从聚焦这一刻开始：趁消息区还没变矮，记下它是不是贴着底部
   if (rtPhoneComposer.matches) rtKeepTranscriptBottom(rtTranscriptStuck(ev.target), true);
   rtRefreshComposer(ev.target);
 });
-document.addEventListener("input", (ev) => { if (rtComposerInput(ev.target)) rtRefreshComposer(ev.target); });
+document.addEventListener("input", (ev) => {
+  if (rtComposerInput(ev.target)) rtRefreshComposer(ev.target);
+  else if (rtNewPromptInput(ev.target)) rtAutosizeNewPrompt(ev.target);
+});
+document.addEventListener("pi-keyboard", () => { rtSyncNewPrompts(); });
 // 键盘弹起 / 收起会改变输入框的高度上限（按看得见的高度收）：窗口停止变化后再按新上限量一次。
 // 不能每帧量——原生壳里键盘动画期间 WebView 每帧都在缩短，每帧强制重排会卡。
 let rtKeyboardSettle = 0;
+let rtNewPromptSettle = 0;
 window.addEventListener("resize", () => {
+  clearTimeout(rtNewPromptSettle);
+  rtNewPromptSettle = setTimeout(() => { rtSyncNewPrompts(); }, 80);
   if (!rtPhoneComposer.matches || !rtComposerTarget()) return;
   // 窗口还在一帧帧变化：正在贴底的就顺延，别在动画中途停下
   const pinned = rtComposerTarget().closest(".rt-center")?.querySelector(".rt-transcript");
@@ -222,11 +317,13 @@ document.addEventListener("resize", () => {
   cancelAnimationFrame(rtComposerResizeFrame);
   rtComposerResizeFrame = requestAnimationFrame(() => {
     document.querySelectorAll("textarea.rt-input").forEach(el => rtComposerInput(el) && (rtPhoneComposer.matches && el !== document.activeElement ? rtResetComposerHeight(el) : rtAutosizeComposer(el)));
+    rtSyncNewPrompts(true);
   });
 });
 rtPhoneComposer.addEventListener("change", () => {
   document.querySelectorAll("textarea.rt-input").forEach(el => rtComposerInput(el) && (rtPhoneComposer.matches ? rtResetComposerHeight(el) : rtAutosizeComposer(el)));
   if (rtPhoneComposer.matches) rtRefreshComposer();
+  rtSyncNewPrompts(true);
 });
 
 /** Shared @ picker: the prompt contains metadata only, never a transcript snapshot. */
@@ -490,6 +587,7 @@ function rtSessionMentionInput(attrs, currentId = "") {
     const found = slashToken();
     if (!slash || !found || found.start !== slash.start || !entry) { close(); return; }
     input.setRangeText(`${entry.trigger} `, slash.start, slash.end, "end"); close(); input.focus(); changed();
+    if (rtNewPromptInput(input)) rtAutosizeNewPrompt(input);
   }
   function update() {
     const slashFound = slashToken();
@@ -510,6 +608,7 @@ function rtSessionMentionInput(attrs, currentId = "") {
     if (!match || JSON.stringify(found) !== JSON.stringify(match)) { close(); return; }
     const start = match.start, end = match.end;
     input.setRangeText("", start, end, "end"); add(entry); close(); input.focus(); changed();
+    if (rtNewPromptInput(input)) rtAutosizeNewPrompt(input);
   }
   host.mentionAttrs = attrs;
   // 软重绘复用同一个输入框节点：草稿被清空（发送）或退回（失败）时，引用 chips 也要跟着变；
@@ -519,15 +618,23 @@ function rtSessionMentionInput(attrs, currentId = "") {
     const parsedNext = rtNoteQuotes(next.value);
     const parsedRefs = rtSessionReferenceDraft(parsedNext.rest).references;
     const sameNotes = parsedNext.quotes.length === noteQuotes.length && parsedNext.quotes.every((q, i) => q.block === noteQuotes[i].block);
-    if (sameNotes && parsedRefs.length === references.length && parsedRefs.every((r, i) => r.reference === references[i]?.reference)) return;
+    if (sameNotes && parsedRefs.length === references.length && parsedRefs.every((r, i) => r.reference === references[i]?.reference)) {
+      if (rtNewPromptInput(input)) requestAnimationFrame(() => rtAutosizeNewPrompt(input));
+      return;
+    }
     const prev = new Map(references.map(r => [r.entry.id, r]));
     noteQuotes = parsedNext.quotes;
     references.length = 0;
     references.push(...parsedRefs.map(r => prev.get(r.entry.id) ?? r));
     paintChips();
+    if (rtNewPromptInput(input)) requestAnimationFrame(() => rtAutosizeNewPrompt(input));
   };
-  // 桌面宽度下已有的草稿（恢复会话、切换页签）也要按内容撑高；手机仍由聚焦/输入触发
-  requestAnimationFrame(() => { if (input.isConnected && !rtPhoneComposer.matches) rtAutosizeComposer(input); });
+  // 已有草稿（恢复会话、切换页签、新建页）按内容撑高；会话详情手机态仍由聚焦/输入触发
+  requestAnimationFrame(() => {
+    if (!input.isConnected) return;
+    if (rtNewPromptInput(input)) rtAutosizeNewPrompt(input);
+    else if (!rtPhoneComposer.matches) rtAutosizeComposer(input);
+  });
   return host;
 }
 

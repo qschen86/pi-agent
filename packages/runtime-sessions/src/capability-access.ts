@@ -4,6 +4,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {serveJSON} from '@pi-agent/broker-transport';
+import {stableBridgePath} from './stable-bridge-path.js';
 import type {CapabilityGateway,ExecutionContext} from '@pi-agent/capability-gateway';
 /**
  * 两条通道，同一套治理：
@@ -16,5 +17,5 @@ export interface CapabilityAccess {socketPath:string;bridgePath:string;http?:Cap
 export async function startCapabilityAccess(gateway:CapabilityGateway,context:ExecutionContext,options:{http?:CapabilityHttpAccess|false}={}){
  const root=mkdtempSync(join(tmpdir(),'cg-')),abort=new AbortController();
  const server=await serveJSON(join(root,'g.sock'),(req,signal)=>gateway.dispatch({...context,signal:AbortSignal.any([abort.signal,signal])},req),{timeoutMs:15*60*1000});
- return {access:{socketPath:server.socketPath,bridgePath:fileURLToPath(new URL('../../pi-runtime/src/capability-mcp.mjs',import.meta.url)),...(options.http?{http:options.http}:{})} satisfies CapabilityAccess,dispose:async()=>{abort.abort();await server.close();rmSync(root,{recursive:true,force:true});}};
+ return {access:{socketPath:server.socketPath,bridgePath:stableBridgePath(fileURLToPath(new URL('../../pi-runtime/src/capability-mcp.mjs',import.meta.url))),...(options.http?{http:options.http}:{})} satisfies CapabilityAccess,dispose:async()=>{abort.abort();await server.close();rmSync(root,{recursive:true,force:true});}};
 }

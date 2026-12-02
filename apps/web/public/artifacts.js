@@ -42,36 +42,70 @@
       : LIBRARY.sort === "opened" ? opened(b) - opened(a)
         : (Date.parse(b.updatedAt || b.createdAt) || 0) - (Date.parse(a.updatedAt || a.createdAt) || 0));
   }
-  function openApp(app) { noteRecent("app", app.id); location.hash = "#/" + app.id; }
+  function openApp(app) {
+    noteRecent("app", app.id);
+    if (window.piRouter?.openMiniApp && window.piRouter.BUILTIN_MINIAPPS?.has(app.id)) {
+      window.piRouter.openMiniApp(app.id);
+      return;
+    }
+    location.hash = "#/" + app.id;
+  }
   function resolveRecent(visit) {
     if (visit.kind === "app") {
       const app = window.piNav?.apps().find((item) => item.id === visit.id);
-      return app && { title: app.name, label: "应用", icon: "↗", open: () => openApp(app) };
+      return app && { kind: "app", id: app.id, title: app.name, label: "小程序", svgIcon: app.icon || null, open: () => openApp(app) };
     }
     if (visit.kind === "game") {
       const game = findItem(visit.id);
-      /* 标签用产物真实所属的分类（应用 / 小游戏 / …），不能一律写「小游戏」。
-       * 归在 "apps" 下的工具（股票持仓）跟内置应用同住「应用」页签，没有同名分类可查。 */
-      return game && { title: game.name, label: catalogCategoryName(game.category) || (game.category === "apps" ? "应用" : "产物"), icon: game.emoji, open: () => enterGame(game) };
+      return game && { kind: "game", id: game.id, category: game.category, title: game.name, label: catalogCategoryName(game.category) || "小程序", emoji: game.emoji, open: () => enterGame(game) };
     }
     if (visit.kind === "collection") {
       const item = collectionItems().find((item) => item.id === visit.id);
-      return item && { title: item.title, label: window.piArtifactCollect?.kindLabel?.(item.kind) || "产物", icon: item.kind === "image" ? "▧" : item.kind === "video" ? "▷" : "≡", open: () => openCollectionItem(item, collectionItems()) };
+      return item && { kind: "collection", id: item.id, title: item.title, label: window.piArtifactCollect?.kindLabel?.(item.kind) || "产物", icon: item.kind === "image" ? "▧" : item.kind === "video" ? "▷" : "≡", open: () => openCollectionItem(item, collectionItems()) };
     }
     const suites = window.piEvalArtifacts?.state().data?.suites || [];
     for (const suite of suites) {
       const testCase = suite.cases.find((item) => `${suite.id}/${item.id}` === visit.id);
-      if (testCase) return { title: testCase.title, label: "评测", icon: "▤", open: () => { location.hash = "#/artifacts/evals/" + suite.id + "/" + testCase.id; } };
+      if (testCase) return { kind: "eval", id: visit.id, title: testCase.title, label: "评测", icon: "▤", open: () => { location.hash = "#/artifacts/evals/" + suite.id + "/" + testCase.id; } };
     }
     return null;
   }
+  function makeAppGlyph(spec) {
+    const box = h("span", { class: "artifact-icon-box", "aria-hidden": "true" });
+    if (spec.kind === "app") {
+      box.dataset.appHue = spec.id;
+      if (spec.svgIcon) box.append(spec.svgIcon.cloneNode ? spec.svgIcon.cloneNode(true) : spec.svgIcon);
+      else box.textContent = (spec.title || "▣").slice(0, 1);
+      return box;
+    }
+    box.dataset.gameHue = spec.id;
+    const char = h("span", { class: "artifact-icon-emoji" }, spec.emoji || "▣");
+    const art = h("img", { src: `/games/${encodeURIComponent(spec.id)}/icon.svg`, alt: "", draggable: "false" });
+    art.addEventListener("load", () => box.classList.add("has-art"));
+    art.addEventListener("error", () => art.remove());
+    box.append(char, art);
+    return box;
+  }
   function renderRecent() {
-    const entries = recentVisits().map((r) => ({ ...r, item: resolveRecent(r) })).filter((r) => r.item).slice(0, 3);
+    const entries = recentVisits().map((r) => ({ ...r, item: resolveRecent(r) })).filter((r) => r.item).slice(0, 5);
+    const appEntries = entries.filter((e) => e.item.kind === "app" || e.item.kind === "game");
+    const fileEntries = entries.filter((e) => e.item.kind !== "app" && e.item.kind !== "game");
     return h("section", { class: "artifact-recent", "aria-label": "最近打开", hidden: entries.length ? null : "" },
       h("h2", { class: "artifact-recent-head" }, "最近打开"),
-      h("div", { class: "artifact-recent-grid" }, entries.map(({ item, at }) => h("button", { type: "button", class: "artifact-recent-item", onclick: item.open },
-        h("span", { class: "artifact-recent-icon", "aria-hidden": "true" }, item.icon || "▣"),
-        h("span", { class: "artifact-recent-copy" }, h("strong", {}, item.title), h("span", { class: "muted small" }, item.label + " · " + new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }).format(at)))))));
+      appEntries.length
+        ? h("div", { class: "artifact-recent-icons" }, appEntries.map(({ item }) => {
+          const miniId = item.kind === "app" ? item.id : `artifact:${item.category}/${item.id}`;
+          const alive = !!window.piRouter?.isSuspended?.(miniId);
+          return h("button", { type: "button", class: "artifact-icon-tile artifact-icon-tile--compact", title: item.title, "aria-label": "打开 " + item.title, onclick: item.open },
+            h("span", { class: "artifact-icon-wrap" }, makeAppGlyph(item), alive ? h("span", { class: "artifact-icon-dot is-alive", title: "后台保活中", "aria-hidden": "true" }) : null),
+            h("span", { class: "artifact-icon-label" }, item.title));
+        }))
+        : null,
+      fileEntries.length
+        ? h("div", { class: "artifact-recent-grid" }, fileEntries.slice(0, 3).map(({ item, at }) => h("button", { type: "button", class: "artifact-recent-item", onclick: item.open },
+          h("span", { class: "artifact-recent-icon", "aria-hidden": "true" }, item.icon || "▣"),
+          h("span", { class: "artifact-recent-copy" }, h("strong", {}, item.title), h("span", { class: "muted small" }, item.label + " · " + new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false }).format(at))))))
+        : null);
   }
 
   function refreshLibrary() {
@@ -82,27 +116,38 @@
   }
   function syncLibraryCount() {
     const count = document.querySelector(".artifact-result-count");
-    if (count) count.textContent = document.querySelectorAll(".artifact-swipe .artifact-card, .artifact-swipe .artifact-collection-card").length + " 项";
+    if (count) count.textContent = document.querySelectorAll(".artifact-swipe .artifact-icon-tile, .artifact-swipe .artifact-card, .artifact-swipe .artifact-collection-card").length + " 项";
   }
   const VIEW_ICONS = {
     cards: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="4" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="4" width="6.5" height="6.5" rx="1.5"/><rect x="4" y="13.5" width="6.5" height="6.5" rx="1.5"/><rect x="13.5" y="13.5" width="6.5" height="6.5" rx="1.5"/></svg>',
     list: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>',
   };
   function iconSpan(svg) { const span = h("span", { "aria-hidden": "true", class: "artifact-view-icon" }); span.innerHTML = svg; return span; }
+  function categoryHasFiles(category) {
+    if (!category) return false;
+    if (category.kind === "eval") return true;
+    if (category.kind === "uncategorized") return uncategorizedItems().length > 0;
+    if (category.kind === "collection") {
+      const api = window.piArtifactCollect;
+      return collectionItems().some((item) => api?.matchesCategory(item, category.primaryId));
+    }
+    return false;
+  }
   function renderLibraryTools(category) {
+    const isFileCategory = categoryHasFiles(category);
     const sort = h("select", { "aria-label": "产物排序", onchange: (event) => { LIBRARY.sort = event.target.value; refreshLibrary(); } },
       [{ id: "updated", name: "最近更新" }, { id: "opened", name: "最近打开" }, { id: "name", name: "名称排序" }].map((option) => h("option", { value: option.id }, option.name)));
     sort.value = LIBRARY.sort;
     return h("div", { class: "artifact-library-tools" }, h("h2", { class: "artifact-current-title" }, h("span", { class: "artifact-current-name" }, category?.name || "产物"), h("span", { class: "artifact-result-count", role: "status", "aria-live": "polite" })),
       h("div", { class: "artifact-library-options" },
-        h("div", { class: "artifact-view-modes", role: "group", "aria-label": "显示方式" }, [{ id: "cards", name: "卡片视图", icon: VIEW_ICONS.cards }, { id: "list", name: "列表视图", icon: VIEW_ICONS.list }].map((mode) => h("button", {
+        isFileCategory ? h("div", { class: "artifact-view-modes", role: "group", "aria-label": "显示方式" }, [{ id: "cards", name: "卡片视图", icon: VIEW_ICONS.cards }, { id: "list", name: "列表视图", icon: VIEW_ICONS.list }].map((mode) => h("button", {
           type: "button", "aria-label": mode.name, "aria-pressed": String(LIBRARY.view === mode.id), onclick: () => {
             LIBRARY.view = mode.id;
             try { localStorage.setItem(VIEW_KEY, mode.id); } catch { /* 仍可使用 */ }
             document.querySelector(".artifact-library")?.classList.toggle("is-list", mode.id === "list");
             document.querySelectorAll(".artifact-view-modes button").forEach((btn) => btn.setAttribute("aria-pressed", String(btn.getAttribute("aria-label") === mode.name)));
           },
-        }, iconSpan(mode.icon)))), sort));
+        }, iconSpan(mode.icon)))) : null, sort));
   }
 
   /* 正在播放的游戏播放层。iframe 一旦从文档里摘下再装回就会重新加载（游戏回到首页、对战画面丢失），
@@ -315,20 +360,29 @@
   let wentFullscreen = false;
 
   function enterGame(item) {
-    if (item.id === "position-guard") { noteRecent("app", item.id); location.hash = "#/position-guard"; return; }
-    const root = document.documentElement;
-    if (isInlineArtifact(item)) { location.hash = "#/artifacts/" + item.category + "/" + item.id; return; }
-    if (document.fullscreenEnabled && !document.fullscreenElement && root.requestFullscreen) {
-      root.requestFullscreen({ navigationUI: "hide" }).then(() => { wentFullscreen = true; }).catch(() => { /* 用户拒绝或不支持：沉浸层照样铺满 */ });
+    if (item.id === "position-guard") {
+      noteRecent("app", item.id);
+      if (window.piRouter?.openMiniApp) window.piRouter.openMiniApp("position-guard");
+      else location.hash = "#/position-guard";
+      return;
     }
-    location.hash = "#/artifacts/" + item.category + "/" + item.id;
+    const targetHash = "#/artifacts/" + item.category + "/" + item.id;
+    const miniId = `artifact:${item.category}/${item.id}`;
+    if (window.piRouter?.openMiniApp) {
+      window.piRouter.openMiniApp(miniId, { targetHash });
+      return;
+    }
+    location.hash = targetHash;
   }
 
   function exitGame() {
     window.piOrientation?.restorePortrait();
     if (wentFullscreen && document.fullscreenElement) void document.exitFullscreen().catch(() => {});
     wentFullscreen = false;
-    // 任何一个产物页（小游戏或「应用」里的产物）都退回产物列表
+    if (window.piRouter?.leaveMiniApp) {
+      window.piRouter.leaveMiniApp();
+      return;
+    }
     if (/^#\/artifacts\/(?!evals\/)/.test(location.hash)) location.hash = "#/artifacts";
   }
 
@@ -394,6 +448,12 @@
       else window.piNav?.setGamePinned?.(spec.item, !state.pinned);
       redraw();
     } }, state.pinned ? "取消置顶（从导航移除）" : "置顶到导航"));
+    if (spec.kind === "game" && spec.item) {
+      if (!spec.item.private) {
+        rows.push(h("button", { class: "btn artifact-nav-menu__action", type: "button", onclick: () => { close(); openShareDialog(spec.item); } }, "分享给别人"));
+      }
+      rows.push(h("a", { class: "btn artifact-nav-menu__action", href: artifactEntry(spec.item), target: "_blank", rel: "noopener", onclick: close }, "新窗口打开"));
+    }
     if (spec.kind === "app") rows.push(h("button", { class: "btn artifact-nav-menu__action", type: "button", onclick: () => { window.piNav?.setAppHidden?.(spec.id, !state.hidden); redraw(); } }, state.hidden ? "取消隐藏（放回导航）" : "隐藏（不在导航里显示）"));
     const reset = h("button", { class: "btn artifact-nav-menu__reset", type: "button" }, "恢复默认导航");
     let armed = false;
@@ -461,58 +521,56 @@
   // 长按松手后浏览器补的那次 click 不再打开产物（和笔记卡片同一套判断）。
   const afterNavHold = () => Date.now() - navHoldAt < 800;
 
+  function renderAppTile(app) {
+    const alive = !!window.piRouter?.isSuspended?.(app.id);
+    const tile = h("div", { class: "artifact-icon-tile", "data-app-id": app.id },
+      h("button", {
+        class: "artifact-icon-tile__btn", type: "button", title: app.title || app.name, "aria-label": "打开 " + app.name,
+        onclick: () => { if (!afterNavHold()) openApp(app); },
+      },
+      h("span", { class: "artifact-icon-wrap" },
+        makeAppGlyph({ kind: "app", id: app.id, title: app.name, svgIcon: app.icon || null }),
+        alive ? h("span", { class: "artifact-icon-dot is-alive", title: "后台保活中", "aria-hidden": "true" }) : null),
+      h("span", { class: "artifact-icon-label" }, app.name)));
+    attachNavHold(tile, { kind: "app", id: app.id });
+    return tile;
+  }
+
   function renderApps() {
     const nav = window.piNav;
     const apps = orderItems((nav ? nav.apps() : []).filter((app) => matchesSearch(app.name, app.title)), "app");
-    /* 工具型产物：产物库里 category 为 "apps" 的条目（股票持仓）。它就是「应用」里的一个应用，
-     * 不单开页签、也不单开「工具」分组，直接跟待办 / 通讯录 / 股票排在同一张网格里。 */
+    /* 类应用（内置小程序 + 全部工具 / 小游戏类小程序）均用紧凑 Icon 宫格展示，一屏直达、控屏效；
+     * 置顶、改名、排序、分享等管理操作收在长按 / 右键菜单里。 */
     const tools = orderItems(items().filter((item) => item.category === "apps" && !apps.some((app) => app.id === item.id) && matchesSearch(item.name, item.summary, ...(item.tags || []))), "game");
-    const empty = LIBRARY.query ? "没有找到匹配的应用，试试其他关键词。" : "暂时没有可用的应用。";
-    const appCards = apps.map((app) => {
-      const card = h("div", { class: "card artifact-card artifact-app-card", "data-app-id": app.id },
-        h("button", { class: "artifact-card__open", type: "button", "aria-label": "打开 " + app.name, onclick: () => { if (!afterNavHold()) openApp(app); } },
-          h("span", { class: "artifact-card__emoji artifact-app-icon", "aria-hidden": "true" }, app.icon || ""),
-          h("span", { class: "artifact-card__name" }, app.name),
-          h("span", { class: "artifact-card__summary muted small" }, app.title)),
-        h("span", { class: "artifact-card__foot" },
-          h("span", { class: "artifact-card__actions" },
-            h("button", { class: "btn small primary", type: "button", onclick: () => openApp(app) }, "打开"),
-            pinButton(app.pinned, app.name, () => nav.setAppPinned(app.id, !app.pinned)))));
-      attachNavHold(card, { kind: "app", id: app.id });
-      return card;
-    });
+    const empty = LIBRARY.query ? "没有找到匹配的小程序，试试其他关键词。" : "暂时没有可用的小程序。";
+    const tiles = [...apps.map(renderAppTile), ...tools.map(renderCard)];
     return h("section", { class: "artifact-section", "aria-label": "应用", role: "tabpanel", id: "artifact-panel" },
-      h("div", { class: "artifact-section__head" },
-        h("span", { class: "muted small" }, "常用应用可以置顶到导航，随时打开；长按卡片（电脑上右键）改名字、顺序或隐藏。")),
-      appCards.length || tools.length
-        ? h("div", { class: "artifact-grid artifact-app-grid" }, [...appCards, ...tools.map(renderCard)])
+      tiles.length
+        ? h("div", { class: "artifact-icon-grid artifact-app-grid" }, tiles)
         : h("p", { class: "card muted small", role: "status" }, empty));
   }
   if (window.piNav) window.piNav.onChange(() => repaint());
 
+  /** 所有类应用产物（小游戏 / 工具 / 错题本等）统一使用高屏效 Icon 宫格项；长按或右键打开管理/分享菜单。 */
   function renderCard(item) {
     const local = seenVersion(item.id);
     const stale = !!local && local !== item.version;
-    // 工具型产物（category "apps"）住在「应用」页：按钮说「打开」，不说「全屏玩」
-    const tool = item.category === "apps";
-    const action = tool ? "打开" : "▶ 全屏玩";
-    const card = h("div", { class: "card artifact-card" },
-      h("button", { class: "artifact-card__open", type: "button", "aria-label": (tool ? "打开 " : "全屏打开 ") + item.name, onclick: () => { if (!afterNavHold()) enterGame(item); } },
-        h("span", { class: "artifact-card__emoji", "aria-hidden": "true" }, item.emoji),
-        h("span", { class: "artifact-card__name" }, item.name),
-        h("span", { class: "artifact-card__summary muted small" }, item.summary),
-        h("span", { class: "artifact-card__tags" }, item.tags.map((tag) => h("span", { class: "artifact-tag" }, tag)))),
-      h("span", { class: "artifact-card__foot" },
-        h("span", { class: "muted small" }, tool ? (local ? (stale ? "有新版本 " + item.version : "已缓存 " + item.version) : "") : local ? (stale ? "有新版本 " + item.version : "已缓存 " + item.version) : "还没玩过"),
-        stale ? h("span", { class: "artifact-badge" }, "可更新") : null,
-        h("span", { class: "artifact-card__actions" },
-          h("button", { class: "btn small primary", type: "button", onclick: () => enterGame(item) }, action),
-          window.piNav ? pinButton(window.piNav.gamePinned(item.id), item.name, () => window.piNav.setGamePinned(item, !window.piNav.gamePinned(item.id))) : null,
-          // 带孩子隐私数据的产物（错题本）不提供分享
-          item.private ? null : h("button", { class: "btn small", type: "button", onclick: () => openShareDialog(item) }, "分享"),
-          h("a", { class: "btn small", href: artifactEntry(item), target: "_blank", rel: "noopener" }, "新窗口"))));
-    attachNavHold(card, { kind: "game", id: item.id, item });
-    return card;
+    const miniId = `artifact:${item.category}/${item.id}`;
+    const alive = !!window.piRouter?.isSuspended?.(miniId);
+    const tile = h("div", { class: "artifact-icon-tile", "data-game-id": item.id },
+      h("button", {
+        class: "artifact-icon-tile__btn", type: "button",
+        title: item.summary ? `${item.name} · ${item.summary}` : item.name,
+        "aria-label": "打开 " + item.name,
+        onclick: () => { if (!afterNavHold()) enterGame(item); },
+      },
+      h("span", { class: "artifact-icon-wrap" },
+        makeAppGlyph({ kind: "game", id: item.id, title: item.name, emoji: item.emoji }),
+        stale ? h("span", { class: "artifact-icon-dot is-update", title: "有新版本 " + item.version, "aria-hidden": "true" })
+          : alive ? h("span", { class: "artifact-icon-dot is-alive", title: "后台保活中", "aria-hidden": "true" }) : null),
+      h("span", { class: "artifact-icon-label" }, item.name)));
+    attachNavHold(tile, { kind: "game", id: item.id, item });
+    return tile;
   }
 
   /* 应用型产物的 iframe 跟着内容长高：外层页面就是它自己的滚动条（和待办一样），
@@ -546,38 +604,28 @@
 
   function renderPlayer(item) {
     const src = artifactEntry(item);
-    window.navNoteGame?.(item);   // 没置顶的小游戏：作为「最近打开」临时出现在导航产物区
-    if (livePlayer && livePlayer.src === src && livePlayer.section.isConnected) return livePlayer.section;
+    window.navNoteGame?.(item);
     noteRecent("game", item.id);
-    // Only an actually opened artifact is a visit. Older APKs reject this optional narrow capability harmlessly.
     if (window.piAndroidShell?.available) void window.piAndroidShell.call("widget.visit", {
       id: item.id, category: item.category, name: item.name, emoji: item.emoji || "▣"
     }).catch(() => {});
-    // 打开的是旧缓存版本：顺手让小游戏自己的 SW 把缓存换成新版，下次进来就是新页面（不打断这一局）。
     const cached = seenVersion(item.id);
     if (cached && cached !== item.version) void syncArtifactCache(item);
-    // 错题本的「拍照」要在页面里直接出取景画面（getUserMedia），同源 iframe 要显式放行 camera
     const allow = item.id === "wrong-book" ? "fullscreen; autoplay; camera" : "fullscreen; autoplay";
 
-    if (isInlineArtifact(item)) {
-      // 「应用」里的产物：不铺满屏幕、不盖住底栏。页面高度跟着 iframe 内容走，
-      // 外层就是滚动容器；底栏跟待办一样：往下滑收起、往上滑回来。
-      const frame = bindDrawerGesture(h("iframe", { class: "artifact-frame", src, title: item.name, allow, loading: "eager" }));
-      const section = h("section", { class: "artifact-player artifact-player--inline", "aria-label": item.name },
-        h("div", { class: "artifact-inline-bar" },
-          h("button", { class: "btn small", type: "button", onclick: exitGame }, "← 返回应用"),
-          h("span", { class: "artifact-inline-title" }, item.name)),
-        frame);
-      fitInlineFrame(frame);
-      livePlayer = { src, section };
-      return section;
+    // 独立 iframe 小程序统一挂在 piRouter 的保活舞台（#pi-miniapp-stage）：
+    // 离开时只隐藏不摘除 DOM，iframe 状态 100% 保留，下次进入秒恢复。
+    if (window.piRouter?.activateIframe) {
+      const miniId = `artifact:${item.category}/${item.id}`;
+      const entry = window.piRouter.activateIframe(miniId, item, src, allow);
+      livePlayer = { src, section: entry.section };
+      return h("div", { class: "artifact-stage-placeholder", "aria-hidden": "true" });
     }
 
-    // 沉浸式播放层：铺满整个视口，盖住控制台顶栏和底部导航
+    if (livePlayer && livePlayer.src === src && livePlayer.section.isConnected) return livePlayer.section;
     const player = h("section", { class: "artifact-player artifact-player--immersive", "aria-label": item.name },
-      h("iframe", { class: "artifact-frame", src, title: item.name, allow, loading: "eager", onload: (ev) => window.piSessionDrawer?.bindFrame?.(ev.currentTarget) }),
-      // 兜底退出：旧版本游戏（缓存里还没有"退出"按钮）时才显示；新版游戏加载后会通知这里收起
-      h("button", { class: "artifact-exit", type: "button", "aria-label": "退出全屏", onclick: exitGame }, "✕ 退出"));
+      h("iframe", { class: "artifact-frame", src, title: item.name, allow, loading: "eager" }),
+      h("button", { class: "artifact-exit", type: "button", "aria-label": "离开小程序", onclick: exitGame }, "◉"));
     livePlayer = { src, section: player };
     return player;
   }
@@ -757,10 +805,15 @@
     const icon = h("span", { "aria-hidden": "true" });
     icon.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5" fill="var(--surface)"/><circle cx="15" cy="17" r="2.5" fill="var(--surface)"/></svg>';
     const manage = h("button", { type: "button", class: "btn small ghost artifact-cat-manage", "aria-label": "管理分类", title: "管理分类", onclick: () => window.piArtifactCategoryBrowser?.openManager?.() }, icon);
-    if (!withSearch) return h("div", { class: "artifact-section__head artifact-page-head" }, h("div", {}, h("h1", {}, "产物库")), manage);
+    const backBtn = h("button", {
+      type: "button", class: "btn small ghost artifact-back-btn", title: "返回会话列表", "aria-label": "返回会话列表",
+      onclick: () => { if (window.piRouter?.back) window.piRouter.back("#/rt"); else location.hash = "#/rt"; },
+    }, "‹");
+    const lead = h("div", { class: "artifact-page-lead" }, backBtn, h("h1", {}, "产物库"));
+    if (!withSearch) return h("div", { class: "artifact-section__head artifact-page-head" }, lead, manage);
     const open = searchOpen();
     const toggle = h("button", { type: "button", class: "btn small ghost artifact-search-toggle" + (open ? " active" : ""), title: open ? "关闭搜索" : "搜索产物", "aria-label": open ? "关闭搜索" : "搜索产物", "aria-expanded": String(open), "aria-controls": "artifact-search-box", onclick: () => toggleSearch(!searchOpen()) }, searchIcon());
-    return h("div", { class: "artifact-section__head artifact-page-head" }, h("div", {}, h("h1", {}, "产物库")), h("div", { class: "page-navigation-actions" }, toggle, manage));
+    return h("div", { class: "artifact-section__head artifact-page-head" }, lead, h("div", { class: "page-navigation-actions" }, toggle, manage));
   }
 
   function syncCollections() {
@@ -904,8 +957,8 @@
     const evalIds = refs.filter((ref) => ref.startsWith("eval:")).map((ref) => ref.slice(5));
     const count = owned.length + games.length + evalIds.length;
     return h("section", { class: "artifact-section", "aria-label": category.name, role: "tabpanel", id: "artifact-panel" },
+      games.length ? h("div", { class: "artifact-icon-grid" }, games.map(renderCard)) : null,
       owned.length ? h("div", { class: "artifact-collection-grid" }, owned.map((item) => renderCollectionCard(item, owned))) : null,
-      games.length ? h("div", { class: "artifact-grid" }, games.map(renderCard)) : null,
       evalIds.length ? window.piEvalArtifacts?.renderSection({ name: "评测产物", description: "" }, { suiteIds: evalIds, hideFilter: true, query: LIBRARY.query, sort: LIBRARY.sort }) : null,
       !count ? h("p", { class: "card muted small", role: "status" }, LIBRARY.query ? "没有找到匹配的产物，试试其他关键词或分类。" : "这个分类下还没有产物。") : null);
   }
@@ -962,10 +1015,8 @@
     const secondary = SECONDARIES.get(category.id) || "";
     const owned = orderItems((secondary ? scoped.filter((item) => item.id === secondary) : scoped).filter((item) => matchesSearch(item.name, item.summary, ...(item.tags || []))), "game");
     return h("section", { class: "artifact-section", "aria-label": category.name, role: "tabpanel", id: "artifact-panel" },
-      h("div", { class: "artifact-section__head" },
-        h("span", { class: "muted small" }, category.description)),
       owned.length
-        ? h("div", { class: "artifact-grid" }, owned.map(renderCard))
+        ? h("div", { class: "artifact-icon-grid" }, owned.map(renderCard))
         : h("p", { class: "card muted small", role: "status" }, LIBRARY.query ? "没有找到匹配的产物，试试其他关键词或分类。" : "这个分类下还没有产物。"));
   }
 
@@ -1002,8 +1053,8 @@
       btn.tabIndex = on ? 0 : -1;
     });
     document.querySelector(".artifact-sub-slot")?.replaceChildren(...[subRail(cats[to])].filter(Boolean));
-    const title = document.querySelector(".artifact-current-name");
-    if (title) title.textContent = cats[to].name;
+    const tools = document.querySelector(".artifact-library-tools");
+    if (tools) tools.replaceWith(renderLibraryTools(cats[to]));
     slideInto(body, cats[to], Math.sign(to - from));
     syncLibraryCount();
   }
@@ -1119,10 +1170,12 @@
   /* ------------------------------ 启动 ------------------------------ */
   function onFrameMessage(ev) {
     if (ev.origin !== location.origin || !ev.data || typeof ev.data !== "object") return;
-    const frame = document.querySelector(".artifact-frame");
-    if (!frame || ev.source !== frame.contentWindow) return;
-    if (ev.data.type === "pi-artifact-exit") exitGame();
-    if (ev.data.type === "pi-artifact-ready" && ev.data.exit) frame.closest(".artifact-player")?.classList.add("has-game-exit");
+    const frame = [...document.querySelectorAll(".artifact-frame")].find((f) => ev.source === f.contentWindow);
+    if (!frame) return;
+    if (!window.piRouter?.activateIframe) {
+      if (ev.data.type === "pi-artifact-exit") exitGame();
+      if (ev.data.type === "pi-artifact-ready" && ev.data.exit) frame.closest(".artifact-player")?.classList.add("has-game-exit");
+    }
     if (ev.data.type === "pi-artifact-haptic" && window.piAndroidShell?.haptic) void window.piAndroidShell.haptic(ev.data.payload);
   }
 

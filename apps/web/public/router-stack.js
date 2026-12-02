@@ -1,0 +1,1033 @@
+"use strict";
+/*
+ * 统一页面路由栈与小程序运行时（2026-12 重构）：
+ *
+ * 两类空间，各自维护清晰的返回路径：
+ * 1. 主应用（非小程序）：
+ *    · 唯一主页 = 会话列表页（#/rt）；
+ *    · 从会话列表进入任何非小程序页面（会话详情、群聊、新建、产物库、设置及子页、统计、记忆、资源等），
+ *      一律按真实访问路径逐级原路返回，直到会话列表主页；除非页面显式重置返回路由（replace / resetBack）。
+ * 2. 小程序（6 个内置 SPA 小程序 + 所有独立 iframe 产物小程序）：
+ *    · 内置 SPA 小程序：notes（待办）、web-x（AI浏览器）、position-guard（股票持仓）、
+ *      ledger（股票）、communications（通讯录）、open-source-release（开源发布）；
+ *    · 独立 iframe 小程序：#/artifacts/<category>/<id>（排除 evals）；
+ *    · 每个小程序有独立主页与内部路径栈：从主页进入内部子页记录真实路径，系统返回沿路径逐级回退
+ *      （先关浮层/弹层，再退内部路径），退到小程序主页后再按一次系统返回则挂起离开小程序、回到发起入口；
+ *    · 左上角「主页」快捷按钮（子页展示）：直接回到该小程序主页并重置内部路径栈；
+ *    · 右上角「圆点 ◉」离开按钮（任意页展示）：挂起离开当前小程序，退回发起该小程序的入口页；
+ *    · 挂起 ≠ 关闭：离开后保留页面状态与内部路径栈（iframe 留在保活舞台不销毁、不重载）；
+ *      下次未指定具体页面打开时直接恢复上次离开的状态，直到后台被杀 / 页面重载后才默认进小程序主页。
+ */
+(function () {
+  if (window.piRouter) return;
+
+  const MAIN_HOME = "#/rt";
+  const GEN = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 7);
+
+  const BUILTIN_MINIAPPS = new Set([
+    "notes",
+    "web-x",
+    "position-guard",
+    "ledger",
+    "communications",
+    "open-source-release",
+  ]);
+
+  function normalizeHash(raw) {
+    const h = String(raw || "").trim();
+    if (!h || h === "#" || h === "#/") return MAIN_HOME;
+    return h.startsWith("#") ? h : `#${h}`;
+  }
+
+  /** 将任意 hash 归类到「主应用」或具体的「小程序」及是否为主页。 */
+  function classify(rawHash) {
+    const hash = normalizeHash(rawHash);
+    if (hash === "#/artifacts/apps/position-guard") {
+      return { space: "miniapp", kind: "spa", id: "position-guard", homeHash: "#/position-guard", isHome: true, hash: "#/position-guard" };
+    }
+    const baseMatch = hash.match(/^#\/([a-z][a-z0-9-]*)(?:\/|$|\?)/);
+    const view = baseMatch ? baseMatch[1] : "";
+    if (BUILTIN_MINIAPPS.has(view)) {
+      const homeHash = `#/${view}`;
+      const cleanPath = hash.split("?")[0].replace(/\/+$/, "");
+      return {
+        space: "miniapp",
+        kind: "spa",
+        id: view,
+        homeHash,
+        isHome: cleanPath === homeHash,
+        hash,
+      };
+    }
+    const artMatch = hash.match(/^#\/artifacts\/(?!evals\/)([a-z][a-z0-9-]*)\/([a-z][a-z0-9-]*)(?:$|\?)/);
+    if (artMatch) {
+      const category = artMatch[1];
+      const itemId = artMatch[2];
+      const homeHash = `#/artifacts/${category}/${itemId}`;
+      return {
+        space: "miniapp",
+        kind: "iframe",
+        id: `artifact:${category}/${itemId}`,
+        artifactCategory: category,
+        artifactId: itemId,
+        homeHash,
+        isHome: true, // iframe 实际是否为主页还要看 iframeDepth === 0
+        hash: homeHash,
+      };
+    }
+    return {
+      space: "main",
+      kind: "main",
+      id: "main",
+      homeHash: MAIN_HOME,
+      isHome: hash === MAIN_HOME,
+      hash,
+    };
+  }
+
+  function homeHashFor(id) {
+    if (BUILTIN_MINIAPPS.has(id)) return `#/${id}`;
+    if (typeof id === "string" && id.startsWith("artifact:")) return `#/artifacts/${id.slice("artifact:".length)}`;
+    return MAIN_HOME;
+  }
+
+  function isMiniAppHash(hash) {
+    return classify(hash).space === "miniapp";
+  }
+
+  /* ------------------------------ 状态存储 ------------------------------ */
+  /** 线性历史时间线：与 window.history 严格一一对应 */
+  let timeline = [];
+  let cursor = -1;
+  /** 各小程序的内存保活会话：刷新 / 杀后台后自动清空，回到默认主页 */
+  const miniApps = new Map();
+  /** 独立 iframe 小程序的 DOM 保活池（绝不移动或摘除 iframe 节点，避免重载丢状态） */
+  const iframePool = new Map();
+
+  let pendingTraversal = null; // { kind: 'leave' | 'internal' | 'home' | 'to-index', targetIdx, resolve?, onDone? }
+  let pendingTimer = 0;
+  let routeSuppressDepth = 0;
+
+  function clearPending() {
+    pendingTraversal = null;
+    clearTimeout(pendingTimer);
+    pendingTimer = 0;
+  }
+
+  function currentNode() {
+    return timeline[cursor] || null;
+  }
+
+  function readStateNav(st) {
+    const nav = st && typeof st === "object" ? st.piNav : null;
+    return nav && nav.gen === GEN && Number.isInteger(nav.idx) ? nav : null;
+  }
+
+  function cloneBaseState(extra) {
+    const base = history.state && typeof history.state === "object" ? { ...history.state } : {};
+    // 清理浮层标记，避免把上一页的浮层深度带到新页面
+    delete base.piOverlayDepth;
+    return { ...base, ...extra };
+  }
+
+  function makeNode(idx, info, { iframeDepth = 0, entryIdx = -1 } = {}) {
+    return {
+      gen: GEN,
+      idx,
+      space: info.space,
+      kind: info.kind,
+      miniAppId: info.space === "miniapp" ? info.id : null,
+      hash: info.hash,
+      iframeDepth,
+      entryIdx,
+    };
+  }
+
+  function getOrCreateSession(id, kind, homeHash) {
+    let s = miniApps.get(id);
+    if (!s) {
+      s = {
+        id,
+        kind,
+        homeHash,
+        stack: [homeHash],
+        iframeDepth: 0,
+        entryIdx: -1,
+        entryHash: MAIN_HOME,
+        scrollTop: 0,
+        alive: true,
+        suspended: false,
+      };
+      miniApps.set(id, s);
+    }
+    return s;
+  }
+
+  function triggerRoute() {
+    if (typeof window.route === "function") window.route();
+  }
+
+  /* ------------------------- Iframe 保活舞台 ------------------------- */
+  let stageEl = null;
+
+  function ensureStage() {
+    if (stageEl && stageEl.isConnected) return stageEl;
+    stageEl = document.getElementById("pi-miniapp-stage");
+    if (!stageEl) {
+      stageEl = document.createElement("div");
+      stageEl.id = "pi-miniapp-stage";
+      stageEl.className = "pi-miniapp-stage";
+      stageEl.hidden = true;
+      document.body.append(stageEl);
+    }
+    return stageEl;
+  }
+
+  function hideAllIframes() {
+    if (stageEl) stageEl.hidden = true;
+    for (const entry of iframePool.values()) {
+      entry.section.hidden = true;
+    }
+    document.body.classList.remove("artifact-immersive", "miniapp-iframe");
+  }
+
+  function activateIframe(id, item, src, allow) {
+    const stage = ensureStage();
+    for (const [key, entry] of iframePool) {
+      entry.section.hidden = key !== id;
+    }
+    let entry = iframePool.get(id);
+    if (!entry || !entry.section.isConnected) {
+      const frame = document.createElement("iframe");
+      frame.className = "artifact-frame";
+      frame.src = src;
+      frame.title = item.name || id;
+      frame.setAttribute("allow", allow || "fullscreen; autoplay");
+      frame.setAttribute("loading", "eager");
+
+      const fallbackExit = document.createElement("button");
+      fallbackExit.type = "button";
+      fallbackExit.className = "artifact-exit";
+      fallbackExit.setAttribute("aria-label", "离开小程序");
+      fallbackExit.title = "离开小程序（保留当前状态）";
+      fallbackExit.innerHTML =
+        '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg>';
+      fallbackExit.addEventListener("click", () => leaveMiniApp());
+
+      const section = document.createElement("section");
+      section.className = "artifact-player artifact-player--immersive";
+      section.dataset.miniappId = id;
+      section.setAttribute("aria-label", item.name || id);
+      section.append(frame, fallbackExit);
+      stage.append(section);
+      entry = { id, src, item, section, frame };
+      iframePool.set(id, entry);
+    } else if (entry.src !== src) {
+      entry.src = src;
+      entry.frame.src = src;
+    }
+    entry.section.hidden = false;
+    stage.hidden = false;
+    document.body.classList.add("artifact-immersive", "miniapp-iframe");
+    return entry;
+  }
+
+  function activeIframeEntry() {
+    const node = currentNode();
+    if (!node || node.kind !== "iframe") return null;
+    return iframePool.get(node.miniAppId) || null;
+  }
+
+  /* ------------------------- SPA 小程序顶栏胶囊 ------------------------- */
+  // 左上角：子页时显示 [ ‹ | 🏠 ]（有上一页）或 [ 🏠 ]（直达子页）
+  // 右上角：任意页显示 [ ◉ ] 圆点胶囊（挂起离开小程序，退回发起入口）
+  let leftBarEl = null;
+  let leftBackBtn = null;
+  let leftHomeBtn = null;
+  let leftSepEl = null;
+  let rightCapsuleEl = null;
+
+  function ensureMiniAppChrome() {
+    if (!document.body) return;
+    if (!leftBarEl || !leftBarEl.isConnected) {
+      leftBarEl = document.createElement("div");
+      leftBarEl.id = "pi-miniapp-leftbar";
+      leftBarEl.className = "pi-miniapp-leftbar";
+      leftBarEl.hidden = true;
+      leftBarEl.setAttribute("role", "group");
+      leftBarEl.setAttribute("aria-label", "小程序导航");
+
+      leftBackBtn = document.createElement("button");
+      leftBackBtn.type = "button";
+      leftBackBtn.className = "pi-miniapp-leftbar__btn pi-miniapp-leftbar__back";
+      leftBackBtn.setAttribute("aria-label", "返回上一页");
+      leftBackBtn.title = "返回上一页";
+      leftBackBtn.innerHTML =
+        '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>';
+      leftBackBtn.addEventListener("click", () => back());
+
+      leftSepEl = document.createElement("span");
+      leftSepEl.className = "pi-miniapp-leftbar__sep";
+      leftSepEl.setAttribute("aria-hidden", "true");
+
+      leftHomeBtn = document.createElement("button");
+      leftHomeBtn.type = "button";
+      leftHomeBtn.className = "pi-miniapp-leftbar__btn pi-miniapp-leftbar__home";
+      leftHomeBtn.setAttribute("aria-label", "返回小程序主页");
+      leftHomeBtn.title = "返回小程序主页";
+      leftHomeBtn.innerHTML =
+        '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5.5 9.5V20a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9.5"/></svg>';
+      leftHomeBtn.addEventListener("click", () => miniAppHome());
+
+      leftBarEl.append(leftBackBtn, leftSepEl, leftHomeBtn);
+      document.body.append(leftBarEl);
+    }
+    if (!rightCapsuleEl || !rightCapsuleEl.isConnected) {
+      rightCapsuleEl = document.createElement("button");
+      rightCapsuleEl.type = "button";
+      rightCapsuleEl.id = "pi-miniapp-capsule";
+      rightCapsuleEl.className = "pi-miniapp-capsule";
+      rightCapsuleEl.hidden = true;
+      rightCapsuleEl.setAttribute("aria-label", "离开小程序");
+      rightCapsuleEl.title = "离开小程序（回到发起入口，保留当前状态）";
+      rightCapsuleEl.innerHTML =
+        '<span class="pi-miniapp-dot" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg></span>';
+      rightCapsuleEl.addEventListener("click", () => leaveMiniApp());
+      document.body.append(rightCapsuleEl);
+    }
+  }
+
+  function syncChrome() {
+    if (!document.body) return;
+    ensureMiniAppChrome();
+    const node = currentNode();
+    const inMini = !!node && node.space === "miniapp";
+    const inSpaMini = inMini && node.kind === "spa";
+    const inIframeMini = inMini && node.kind === "iframe";
+    const session = inMini ? miniApps.get(node.miniAppId) : null;
+    const isSubpage = inSpaMini
+      ? !classify(node.hash).isHome
+      : inIframeMini
+        ? (node.iframeDepth || 0) > 0
+        : false;
+
+    document.body.classList.toggle("miniapp-active", inMini);
+    document.body.classList.toggle("miniapp-spa", inSpaMini);
+    document.body.classList.toggle("miniapp-iframe", inIframeMini);
+    document.body.classList.toggle("miniapp-subpage", isSubpage);
+
+    // 独立 iframe 小程序自带同款胶囊（capsule.js）；SPA 小程序由宿主管胶囊与左上角主页
+    const showRight = inSpaMini;
+    const showLeft = inSpaMini && isSubpage;
+    const showLeftBack = showLeft && (session?.stack?.length || 0) > 1;
+
+    if (rightCapsuleEl) rightCapsuleEl.hidden = !showRight;
+    if (leftBarEl) leftBarEl.hidden = !showLeft;
+    if (leftBackBtn) leftBackBtn.hidden = !showLeftBack;
+    if (leftSepEl) leftSepEl.hidden = !showLeftBack;
+
+    document.body.classList.toggle("has-miniapp-capsule", showRight);
+    document.body.classList.toggle("has-miniapp-leftbar", showLeft);
+
+    if (!inIframeMini) hideAllIframes();
+    window.piCloseCapsule?.sync?.();
+  }
+
+  /* ------------------------- 核心栈操作 ------------------------- */
+  function initTimeline(rawHash) {
+    const info = classify(rawHash);
+    const node = makeNode(0, info, { iframeDepth: 0, entryIdx: -1 });
+    timeline = [node];
+    cursor = 0;
+    if (info.space === "miniapp") {
+      const session = getOrCreateSession(info.id, info.kind, info.homeHash);
+      session.stack = [info.hash];
+      session.iframeDepth = 0;
+      session.entryIdx = -1;
+      session.entryHash = MAIN_HOME;
+      session.suspended = false;
+      session.alive = true;
+    }
+    try {
+      history.replaceState(cloneBaseState({ piNav: node }), "", info.hash);
+    } catch { /* 历史不可用时仅维护内存栈 */ }
+    syncChrome();
+  }
+
+  /** 在当前位置压入一个新节点（同步更新 window.history） */
+  function pushNode(info, { iframeDepth = 0, entryIdx = -1, pushHistory = true } = {}) {
+    timeline.length = cursor + 1;
+    const node = makeNode(cursor + 1, info, { iframeDepth, entryIdx });
+    timeline.push(node);
+    cursor = node.idx;
+    if (pushHistory) {
+      try {
+        history.pushState(cloneBaseState({ piNav: node }), "", info.hash);
+      } catch { /* 忽略 */ }
+    } else {
+      try {
+        history.replaceState(cloneBaseState({ piNav: node }), "", info.hash);
+      } catch { /* 忽略 */ }
+    }
+    return node;
+  }
+
+  /** 将当前活跃小程序标记为挂起并保存滚动位置（绝不销毁状态） */
+  function suspendCurrentIfMiniApp() {
+    const cur = currentNode();
+    if (!cur || cur.space !== "miniapp") return;
+    const session = miniApps.get(cur.miniAppId);
+    if (!session) return;
+    session.suspended = true;
+    session.alive = true;
+    if (cur.kind === "spa") {
+      session.scrollTop = Math.max(0, window.scrollY || document.documentElement.scrollTop || 0);
+    }
+    if (cur.kind === "iframe") {
+      hideAllIframes();
+    }
+  }
+
+  /**
+   * 打开或恢复小程序：
+   * - 未指定页面（specified = false）且该小程序已存活：直接恢复到上次离开时的页面状态与内部路径栈；
+   * - 指定了页面（specified = true）或首次打开 / 后台被杀后：打开指定页或默认主页。
+   */
+  function openMiniApp(id, opts = {}) {
+    const homeHash = homeHashFor(id);
+    const targetHash = normalizeHash(opts.targetHash || homeHash);
+    const targetInfo = classify(targetHash);
+    if (targetInfo.space !== "miniapp") {
+      navigate(targetHash, { replace: !!opts.replace });
+      return;
+    }
+    if (cursor < 0) initTimeline(location.hash);
+
+    const cur = currentNode();
+    // 已经在同一个小程序里且没有指定新页面：不做重复压栈
+    if (cur && cur.space === "miniapp" && cur.miniAppId === targetInfo.id && !opts.specified) {
+      syncChrome();
+      return;
+    }
+    // 已经在同一个小程序里且指定了页面：当作小程序内部跳转
+    if (cur && cur.space === "miniapp" && cur.miniAppId === targetInfo.id && opts.specified) {
+      if (typeof opts.beforeEnter === "function") opts.beforeEnter();
+      const session = getOrCreateSession(targetInfo.id, targetInfo.kind, targetInfo.homeHash);
+      if (cur.hash !== targetInfo.hash) {
+        pushNode(targetInfo, { iframeDepth: 0, entryIdx: cur.entryIdx, pushHistory: true });
+        session.stack.push(targetInfo.hash);
+      }
+      syncChrome();
+      triggerRoute();
+      return;
+    }
+
+    // 切到另一个小程序前先挂起当前小程序
+    suspendCurrentIfMiniApp();
+
+    const callerIdx = cursor;
+    const callerHash = cur ? cur.hash : MAIN_HOME;
+    const existing = miniApps.get(targetInfo.id);
+    const shouldResume = !opts.specified && !!existing && existing.alive && existing.suspended;
+
+    if (typeof opts.beforeEnter === "function") opts.beforeEnter();
+
+    if (shouldResume) {
+      existing.entryIdx = callerIdx;
+      existing.entryHash = callerHash;
+      existing.suspended = false;
+      if (existing.kind === "iframe") {
+        const depth = Math.max(0, existing.iframeDepth || 0);
+        for (let d = 0; d <= depth; d++) {
+          pushNode(classify(existing.homeHash), { iframeDepth: d, entryIdx: callerIdx, pushHistory: true });
+        }
+      } else {
+        const stack = existing.stack.length ? existing.stack.slice() : [existing.homeHash];
+        existing.stack = stack;
+        for (let i = 0; i < stack.length; i++) {
+          pushNode(classify(stack[i]), { iframeDepth: 0, entryIdx: callerIdx, pushHistory: true });
+        }
+      }
+      syncChrome();
+      triggerRoute();
+      if (existing.kind === "spa" && existing.scrollTop > 0) {
+        const y = existing.scrollTop;
+        requestAnimationFrame(() => window.scrollTo(0, y));
+      }
+      return;
+    }
+
+    // 首次进入 / 后台被杀后首次进入 / 显式指定了目标页
+    const session = getOrCreateSession(targetInfo.id, targetInfo.kind, targetInfo.homeHash);
+    session.entryIdx = callerIdx;
+    session.entryHash = callerHash;
+    session.suspended = false;
+    session.alive = true;
+    session.iframeDepth = 0;
+    session.scrollTop = 0;
+    session.stack = [targetInfo.hash];
+    pushNode(targetInfo, { iframeDepth: 0, entryIdx: callerIdx, pushHistory: true });
+    syncChrome();
+    triggerRoute();
+  }
+
+  /** 主应用或小程序内部的常规前向导航 / 替换导航 */
+  function navigate(rawHash, { replace = false, specified = false } = {}) {
+    if (cursor < 0) initTimeline(location.hash);
+    const target = classify(rawHash);
+    const cur = currentNode();
+
+    // 切往小程序：走统一的小程序打开 / 恢复逻辑
+    if (target.space === "miniapp" && (!cur || cur.miniAppId !== target.id)) {
+      const explicitSubpage = specified || !target.isHome;
+      openMiniApp(target.id, { targetHash: target.hash, specified: explicitSubpage });
+      return;
+    }
+
+    if (cur && cur.hash === target.hash && !replace) {
+      syncChrome();
+      return;
+    }
+
+    // 显式替换当前页（重置返回路由，例如新建会话创建完成后替换掉新建页）
+    if (replace && cur) {
+      const entryIdx = target.space === "miniapp" && cur.space === "miniapp" && cur.miniAppId === target.id ? cur.entryIdx : -1;
+      const nextNode = makeNode(cursor, target, { iframeDepth: 0, entryIdx });
+      timeline[cursor] = nextNode;
+      if (target.space === "miniapp") {
+        const session = getOrCreateSession(target.id, target.kind, target.homeHash);
+        if (session.stack.length) session.stack[session.stack.length - 1] = target.hash;
+        else session.stack = [target.hash];
+      }
+      try {
+        history.replaceState(cloneBaseState({ piNav: nextNode }), "", target.hash);
+      } catch { /* 忽略 */ }
+      syncChrome();
+      triggerRoute();
+      return;
+    }
+
+    // 主应用回到主页 #/rt：如果历史根就是 #/rt，直接退回到根，不造循环历史
+    if (target.space === "main" && target.isHome && cur && cur.space === "main" && timeline[0]?.hash === MAIN_HOME && cursor > 0) {
+      goToIndex(0, "to-index");
+      return;
+    }
+
+    // 从小程序直接跳到主应用某页（如笔记/产物里的「回到会话」链接）：先挂起小程序再压主应用页
+    if (cur && cur.space === "miniapp" && target.space === "main") {
+      suspendCurrentIfMiniApp();
+    }
+
+    const entryIdx = target.space === "miniapp" && cur && cur.miniAppId === target.id ? cur.entryIdx : -1;
+    pushNode(target, { iframeDepth: 0, entryIdx, pushHistory: true });
+    if (target.space === "miniapp") {
+      const session = getOrCreateSession(target.id, target.kind, target.homeHash);
+      session.stack.push(target.hash);
+    }
+    syncChrome();
+    triggerRoute();
+  }
+
+  /** 替换当前路由（重置返回链路中当前节点） */
+  function replace(rawHash) {
+    navigate(rawHash, { replace: true });
+  }
+
+  /**
+   * 显式重置当前页的返回路由：
+   * 把「当前页的上一跳」重置为 targetHash（如果当前在根则插入一个上一跳），
+   * 后续系统返回会直接回到 targetHash。
+   */
+  function resetBack(targetHash) {
+    if (cursor < 0) initTimeline(location.hash);
+    const cur = currentNode();
+    if (!cur) return;
+    const prevInfo = classify(targetHash);
+    if (cursor === 0) {
+      const prevNode = makeNode(0, prevInfo, { iframeDepth: 0, entryIdx: -1 });
+      const nextCur = { ...cur, idx: 1 };
+      timeline = [prevNode, nextCur];
+      cursor = 1;
+      try {
+        history.replaceState(cloneBaseState({ piNav: prevNode }), "", prevInfo.hash);
+        history.pushState(cloneBaseState({ piNav: nextCur }), "", cur.hash);
+      } catch { /* 忽略 */ }
+    } else {
+      timeline[cursor - 1] = makeNode(cursor - 1, prevInfo, {
+        iframeDepth: 0,
+        entryIdx: prevInfo.space === "miniapp" ? cur.entryIdx : -1,
+      });
+    }
+    if (cur.space === "miniapp") {
+      const session = miniApps.get(cur.miniAppId);
+      if (session) {
+        if (prevInfo.space === "miniapp" && prevInfo.id === cur.miniAppId) {
+          session.stack = [prevInfo.hash, cur.hash];
+        } else {
+          session.entryHash = prevInfo.hash;
+        }
+      }
+    }
+    syncChrome();
+  }
+
+  function closeOpenOverlaysBeforeJump() {
+    // 关闭弹窗/浮层，避免留下悬空的浮层历史条目
+    for (const d of document.querySelectorAll("dialog[open]")) {
+      try { d.close(); } catch { /* 忽略 */ }
+    }
+    const more = document.getElementById("nav-more");
+    if (more && !more.hidden) more.hidden = true;
+  }
+
+  function goToIndex(targetIdx, kind, onDone) {
+    const overlayDepth = window.piOverlays?.depth?.() || 0;
+    const delta = (targetIdx - cursor) - overlayDepth;
+    if (delta === 0) {
+      if (onDone) onDone();
+      syncChrome();
+      triggerRoute();
+      return;
+    }
+    clearPending();
+    pendingTraversal = { kind, targetIdx, onDone };
+    pendingTimer = setTimeout(() => {
+      // 兜底：若浏览器未触发 popstate（如历史受限环境）
+      const p = pendingTraversal;
+      clearPending();
+      if (!p) return;
+      cursor = Math.max(0, Math.min(timeline.length - 1, p.targetIdx));
+      const landed = currentNode();
+      if (landed && location.hash !== landed.hash) {
+        try { history.replaceState(cloneBaseState({ piNav: landed }), "", landed.hash); } catch { /* 忽略 */ }
+      }
+      if (p.onDone) p.onDone();
+      syncChrome();
+      triggerRoute();
+    }, 600);
+    try {
+      history.go(delta);
+    } catch {
+      clearPending();
+      cursor = Math.max(0, Math.min(timeline.length - 1, targetIdx));
+      if (onDone) onDone();
+      syncChrome();
+      triggerRoute();
+    }
+  }
+
+  /** 右上角圆点 ◉：挂起离开当前小程序，退回发起入口（不销毁小程序状态） */
+  function leaveMiniApp() {
+    if (cursor < 0) initTimeline(location.hash);
+    const cur = currentNode();
+    if (!cur || cur.space !== "miniapp") {
+      back();
+      return;
+    }
+    closeOpenOverlaysBeforeJump();
+    suspendCurrentIfMiniApp();
+
+    const session = miniApps.get(cur.miniAppId);
+    const targetIdx = cur.entryIdx;
+    if (targetIdx >= 0 && targetIdx < cursor && timeline[targetIdx]) {
+      goToIndex(targetIdx, "leave");
+      return;
+    }
+    // 小程序是冷启动直达（没有发起入口）：退回主应用主页 #/rt
+    const fallback = session?.entryHash && !isMiniAppHash(session.entryHash) ? session.entryHash : MAIN_HOME;
+    const info = classify(fallback);
+    const node = makeNode(0, info, { iframeDepth: 0, entryIdx: -1 });
+    timeline = [node];
+    cursor = 0;
+    try {
+      history.replaceState(cloneBaseState({ piNav: node }), "", info.hash);
+    } catch { /* 忽略 */ }
+    syncChrome();
+    triggerRoute();
+  }
+
+  /** 左上角主页 🏠：回到当前小程序主页，并重置该小程序的内部路径栈 */
+  function miniAppHome() {
+    if (cursor < 0) initTimeline(location.hash);
+    const cur = currentNode();
+    if (!cur || cur.space !== "miniapp") return;
+    closeOpenOverlaysBeforeJump();
+    const session = miniApps.get(cur.miniAppId);
+    if (!session) return;
+
+    if (cur.kind === "iframe") {
+      const entry = iframePool.get(cur.miniAppId);
+      const depth = cur.iframeDepth || 0;
+      session.iframeDepth = 0;
+      try {
+        entry?.frame?.contentWindow?.postMessage({ type: "pi-miniapp-home" }, location.origin);
+      } catch { /* 忽略 */ }
+      if (depth > 0 && cursor - depth >= 0) {
+        goToIndex(cursor - depth, "home");
+      } else {
+        syncChrome();
+      }
+      return;
+    }
+
+    // SPA 小程序：退到该小程序段的起点，并确保落在该小程序主页
+    const firstIdx = cur.entryIdx >= 0 ? cur.entryIdx + 1 : 0;
+    const homeInfo = classify(session.homeHash);
+    session.stack = [session.homeHash];
+    if (firstIdx < cursor && timeline[firstIdx]?.miniAppId === cur.miniAppId) {
+      const needsReplace = timeline[firstIdx].hash !== session.homeHash;
+      if (needsReplace) {
+        timeline[firstIdx] = makeNode(firstIdx, homeInfo, { iframeDepth: 0, entryIdx: cur.entryIdx });
+      }
+      goToIndex(firstIdx, "home", () => {
+        if (needsReplace) {
+          try { history.replaceState(cloneBaseState({ piNav: timeline[firstIdx] }), "", session.homeHash); } catch { /* 忽略 */ }
+        }
+      });
+      return;
+    }
+    // 当前就在第一层但不是主页（深链直达子页）：直接原地替换为小程序主页
+    const nextNode = makeNode(cursor, homeInfo, { iframeDepth: 0, entryIdx: cur.entryIdx });
+    timeline[cursor] = nextNode;
+    try {
+      history.replaceState(cloneBaseState({ piNav: nextNode }), "", session.homeHash);
+    } catch { /* 忽略 */ }
+    syncChrome();
+    triggerRoute();
+  }
+
+  /** 统一返回一步（页面内返回按钮调用）：优先退栈，不往前追加重复历史 */
+  function back(fallbackHash) {
+    if (cursor < 0) initTimeline(location.hash);
+    // 先让浮层自己关
+    if ((window.piOverlays?.depth?.() || 0) > 0) {
+      try { history.back(); } catch { /* 忽略 */ }
+      return;
+    }
+    const cur = currentNode();
+    if (!cur) return;
+    // 主应用主页：已在最顶层主页，不再往外退
+    if (cur.space === "main" && cur.isHome && cursor <= 0) return;
+
+    if (cursor > 0) {
+      try { history.back(); } catch { /* 忽略 */ }
+      return;
+    }
+    // cursor === 0 但不在主应用主页（例如冷启动直达某个二级页或小程序）
+    if (cur.space === "miniapp") {
+      if (!classify(cur.hash).isHome) {
+        miniAppHome();
+      } else {
+        leaveMiniApp();
+      }
+      return;
+    }
+    replace(fallbackHash || MAIN_HOME);
+  }
+
+  /* ---------------------- 处理外部 hash 变更（<a href> / location.hash =） ---------------------- */
+  /**
+   * 由 app.js 的 route() 开头调用：
+   * 拦截并非由 piRouter 发起的 hashchange，补齐时间线状态，并在「重新打开已挂起小程序且未指定子页」时
+   * 自动恢复到上次离开的页面状态。返回 true 表示已重定向并触发了新的 route()，当前这次可跳过。
+   */
+  function syncBeforeRoute(rawHash) {
+    const hash = normalizeHash(rawHash);
+    if (cursor < 0) {
+      initTimeline(hash);
+      return false;
+    }
+    const cur = currentNode();
+    const stateNav = readStateNav(history.state);
+
+    // 已经对齐到当前时间线节点（由 piRouter 自己或 popstate 更新好）
+    if (stateNav && cur && stateNav.idx === cursor && cur.hash === hash) {
+      syncChrome();
+      return false;
+    }
+    // 当前条目被 location.replace 就地改写（例如旧路由别名重定向 #/settings/navmode → #/settings/reply）：
+    // 原地更新当前节点，不额外压一条历史。
+    if (stateNav && cur && stateNav.idx === cursor && cur.hash !== hash) {
+      const replaced = classify(hash);
+      const entryIdx = replaced.space === "miniapp" && cur.space === "miniapp" && cur.miniAppId === replaced.id ? cur.entryIdx : cur.entryIdx;
+      const nextNode = makeNode(cursor, replaced, { iframeDepth: 0, entryIdx });
+      timeline[cursor] = nextNode;
+      if (replaced.space === "miniapp") {
+        const session = getOrCreateSession(replaced.id, replaced.kind, replaced.homeHash);
+        if (session.stack.length) session.stack[session.stack.length - 1] = replaced.hash;
+        else session.stack = [replaced.hash];
+      }
+      try { history.replaceState(cloneBaseState({ piNav: nextNode }), "", replaced.hash); } catch { /* 忽略 */ }
+      syncChrome();
+      return false;
+    }
+    // 浏览器执行了前进/后退，但 hashchange 先于 popstate 到达：交给下面的对齐逻辑
+    if (stateNav && timeline[stateNav.idx] && timeline[stateNav.idx].hash === hash) {
+      cursor = stateNav.idx;
+      syncChrome();
+      return false;
+    }
+
+    // 外部直接改了 location.hash 或点了 <a href="#/...">（浏览器刚压了一条无 piNav 的历史）
+    const target = classify(hash);
+
+    // 如果是从主应用或另一个小程序点进了一个已挂起的小程序主页（未指定子页）：自动恢复上次离开状态！
+    if (
+      target.space === "miniapp" &&
+      target.isHome &&
+      (!cur || cur.miniAppId !== target.id)
+    ) {
+      const existing = miniApps.get(target.id);
+      if (existing && existing.alive && existing.suspended) {
+        const callerIdx = cursor;
+        const callerHash = cur ? cur.hash : MAIN_HOME;
+        existing.entryIdx = callerIdx;
+        existing.entryHash = callerHash;
+        existing.suspended = false;
+
+        if (existing.kind === "iframe") {
+          const depth = Math.max(0, existing.iframeDepth || 0);
+          // 浏览器已经为当前 hash 压了一条记录：先把它标成 depth=0，再补剩余层
+          pushNode(classify(existing.homeHash), { iframeDepth: 0, entryIdx: callerIdx, pushHistory: false });
+          for (let d = 1; d <= depth; d++) {
+            pushNode(classify(existing.homeHash), { iframeDepth: d, entryIdx: callerIdx, pushHistory: true });
+          }
+          syncChrome();
+          return false;
+        }
+        const stack = existing.stack.length ? existing.stack.slice() : [existing.homeHash];
+        existing.stack = stack;
+        if (stack.length > 1 || stack[0] !== hash) {
+          pushNode(classify(stack[0]), { iframeDepth: 0, entryIdx: callerIdx, pushHistory: false });
+          for (let i = 1; i < stack.length; i++) {
+            pushNode(classify(stack[i]), { iframeDepth: 0, entryIdx: callerIdx, pushHistory: true });
+          }
+          syncChrome();
+          if (existing.scrollTop > 0) {
+            const y = existing.scrollTop;
+            requestAnimationFrame(() => window.scrollTo(0, y));
+          }
+          triggerRoute();
+          return true;
+        }
+      }
+    }
+
+    // 常规外部导航：挂起旧小程序（若跨出）并记录新节点
+    if (cur && cur.space === "miniapp" && (target.space !== "miniapp" || target.id !== cur.miniAppId)) {
+      suspendCurrentIfMiniApp();
+    }
+
+    const sameMini = cur && cur.space === "miniapp" && target.space === "miniapp" && cur.miniAppId === target.id;
+    const entryIdx = target.space === "miniapp" ? (sameMini ? cur.entryIdx : cursor) : -1;
+    const callerHash = cur ? cur.hash : MAIN_HOME;
+
+    pushNode(target, { iframeDepth: 0, entryIdx, pushHistory: false });
+
+    if (target.space === "miniapp") {
+      const session = getOrCreateSession(target.id, target.kind, target.homeHash);
+      if (sameMini) {
+        if (session.stack[session.stack.length - 1] !== target.hash) session.stack.push(target.hash);
+      } else {
+        session.entryIdx = entryIdx;
+        session.entryHash = callerHash;
+        session.suspended = false;
+        session.alive = true;
+        session.iframeDepth = 0;
+        session.stack = [target.hash];
+      }
+    }
+
+    syncChrome();
+    return false;
+  }
+
+  /* ---------------------- 系统返回（popstate） ---------------------- */
+  window.addEventListener("popstate", (ev) => {
+    const stateNav = readStateNav(ev.state);
+    if (!stateNav) return;
+
+    // 1. 若有正在进行的程序化回退（离开小程序 / 回到小程序主页 / 回退内部层）
+    if (pendingTraversal) {
+      const p = pendingTraversal;
+      if (stateNav.idx === p.targetIdx) {
+        clearPending();
+        const prev = currentNode();
+        cursor = stateNav.idx;
+        const landed = currentNode();
+        if (p.onDone) p.onDone();
+        syncChrome();
+        // 离开小程序 / 回到 SPA 主页时渲染落地页；iframe 内部退层不重绘宿主
+        if (p.kind !== "internal" && (!prev || prev.hash !== landed?.hash || prev.kind === "iframe")) {
+          triggerRoute();
+        }
+      }
+      return;
+    }
+
+    // 2. 浮层历史回退（piNav.idx 没变，仅 piOverlayDepth 变了）：交给 overlay-history.js 处理
+    if (stateNav.idx === cursor) return;
+
+    const prev = currentNode();
+    const nextIdx = stateNav.idx;
+    if (!timeline[nextIdx]) return;
+    cursor = nextIdx;
+    const next = timeline[cursor];
+
+    // 3. 在同一个独立 iframe 小程序内部系统返回：通知 iframe 关闭顶层页面/弹层
+    if (prev && prev.kind === "iframe" && next.kind === "iframe" && prev.miniAppId === next.miniAppId) {
+      const session = miniApps.get(next.miniAppId);
+      if (session) session.iframeDepth = next.iframeDepth || 0;
+      const entry = iframePool.get(next.miniAppId);
+      try {
+        entry?.frame?.contentWindow?.postMessage(
+          { type: "pi-miniapp-pop", targetDepth: next.iframeDepth || 0 },
+          location.origin
+        );
+      } catch { /* 忽略 */ }
+      syncChrome();
+      return;
+    }
+
+    // 4. 在同一个 SPA 小程序内部系统返回：同步裁掉小程序内部路径栈
+    if (prev && prev.space === "miniapp" && next.space === "miniapp" && prev.miniAppId === next.miniAppId) {
+      const session = miniApps.get(next.miniAppId);
+      if (session) {
+        const firstIdx = next.entryIdx >= 0 ? next.entryIdx + 1 : 0;
+        session.stack = timeline.slice(firstIdx, cursor + 1).map((n) => n.hash);
+        if (!session.stack.length) session.stack = [next.hash];
+      }
+      syncChrome();
+      triggerRoute();
+      return;
+    }
+
+    // 5. 跨出小程序（方案 B：在小程序主页再按系统返回 → 挂起离开，退回发起入口！）
+    if (prev && prev.space === "miniapp" && (next.space !== "miniapp" || next.miniAppId !== prev.miniAppId)) {
+      const prevSession = miniApps.get(prev.miniAppId);
+      if (prevSession) {
+        prevSession.suspended = true;
+        prevSession.alive = true;
+        if (prev.kind === "iframe") {
+          prevSession.iframeDepth = prev.iframeDepth || 0;
+          hideAllIframes();
+        }
+      }
+    }
+
+    // 6. 落入某个小程序（例如浏览器前进回到小程序）
+    if (next.space === "miniapp") {
+      const nextSession = miniApps.get(next.miniAppId);
+      if (nextSession) nextSession.suspended = false;
+    }
+
+    syncChrome();
+    triggerRoute();
+  }, true);
+
+  /* ---------------------- 独立 iframe 小程序消息协议 ---------------------- */
+  window.addEventListener("message", (ev) => {
+    if (ev.origin !== location.origin || !ev.data || typeof ev.data !== "object") return;
+    const entry = activeIframeEntry();
+    if (!entry || ev.source !== entry.frame.contentWindow) return;
+
+    const msg = ev.data;
+    const cur = currentNode();
+    if (!cur || cur.kind !== "iframe") return;
+    const session = miniApps.get(cur.miniAppId);
+
+    if (msg.type === "pi-miniapp-leave" || msg.type === "pi-artifact-exit") {
+      leaveMiniApp();
+      return;
+    }
+    if (msg.type === "pi-miniapp-home-click") {
+      miniAppHome();
+      return;
+    }
+    if (msg.type === "pi-miniapp-layers" && Number.isInteger(msg.depth) && msg.depth >= 0) {
+      const want = msg.depth;
+      const have = cur.iframeDepth || 0;
+      if (want === have) return;
+      if (session) session.iframeDepth = want;
+      if (want > have) {
+        for (let d = have + 1; d <= want; d++) {
+          pushNode(classify(cur.hash), { iframeDepth: d, entryIdx: cur.entryIdx, pushHistory: true });
+        }
+        syncChrome();
+      } else {
+        // 小程序内部按钮关掉了子页/弹层：把多余的宿主历史条退掉
+        const targetIdx = Math.max((cur.entryIdx >= 0 ? cur.entryIdx + 1 : 0), cursor - (have - want));
+        goToIndex(targetIdx, "internal");
+      }
+      return;
+    }
+    if (msg.type === "pi-artifact-ready" && msg.exit) {
+      entry.section.classList.add("has-game-exit");
+      // 告知 iframe 宿主支持统一路径栈与保活离开协议
+      try {
+        entry.frame.contentWindow.postMessage({ type: "pi-host-miniapp-ready" }, location.origin);
+      } catch { /* 忽略 */ }
+    }
+  });
+
+  /* ---------------------- 兼容拦截页内返回链接 ---------------------- */
+  // 统一把「返回」类 <a> 链接转为退栈，避免往前 push 制造系统返回死循环
+  document.addEventListener("click", (ev) => {
+    const a = ev.target instanceof Element ? ev.target.closest("a.settings-back, a.stats-back, a.rt-origin, a[data-router-back]") : null;
+    if (!a || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+    const href = a.getAttribute("href") || "";
+    if (!href.startsWith("#/")) return;
+    // 如果目标正好是上一跳（或者本身是返回按钮），走退栈
+    const cur = currentNode();
+    const prev = cursor > 0 ? timeline[cursor - 1] : null;
+    if (a.matches("a.settings-back, a.stats-back, a[data-router-back]") || (prev && prev.hash === href)) {
+      ev.preventDefault();
+      back(href);
+    }
+  });
+
+  /** 查询某个小程序是否处于后台挂起保活状态（供产物页角标等使用） */
+  function isSuspended(id) {
+    const s = miniApps.get(id);
+    return !!(s && s.alive && s.suspended);
+  }
+
+  /** 主动关闭并销毁某个小程序（供未来后台清理或测试使用） */
+  function killMiniApp(id) {
+    miniApps.delete(id);
+    const entry = iframePool.get(id);
+    if (entry) {
+      entry.section.remove();
+      iframePool.delete(id);
+    }
+  }
+
+  window.piRouter = {
+    MAIN_HOME,
+    BUILTIN_MINIAPPS,
+    classify,
+    isMiniAppHash,
+    openMiniApp,
+    navigate,
+    replace,
+    resetBack,
+    back,
+    leaveMiniApp,
+    miniAppHome,
+    syncBeforeRoute,
+    syncChrome,
+    activateIframe,
+    hideAllIframes,
+    isSuspended,
+    killMiniApp,
+    current: () => {
+      const n = currentNode();
+      return n ? { ...n } : null;
+    },
+    stack: () => timeline.slice(0, cursor + 1).map((n) => ({ ...n })),
+    session: (id) => {
+      const s = miniApps.get(id);
+      return s ? { ...s, stack: s.stack.slice() } : null;
+    },
+  };
+})();

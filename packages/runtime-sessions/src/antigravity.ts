@@ -27,7 +27,7 @@ import type { DriverApproval, DriverEvent, HistoryItem, HistoryRead, NativeFinge
 import { defaultPermissionMode, permissionOption, permissionOptions } from "./permissions.js";
 import { elicitationForm, questionsText } from "./questions.js";
 import { bounded, LIMITS, stringifyInput } from "./redact.js";
-import { antigravityCapabilityMcp } from "./mcp-access.js";
+import { antigravityBrowserMcpArgs, antigravityCapabilityMcp } from "./mcp-access.js";
 import type { Capability, CapabilityName, ModelOption, UsageRecord } from "./types.js";
 import { CAPABILITIES } from "./types.js";
 
@@ -322,7 +322,7 @@ export class AntigravityDriver implements RuntimeDriver {
       ...(args.platformBrowser && !args.readOnlyRoom ? [{
         name: "platform_browser",
         command: process.execPath,
-        args: [args.platformBrowser.bridgePath, args.platformBrowser.pointerPath ?? args.platformBrowser.socketPath],
+        args: antigravityBrowserMcpArgs(args.platformBrowser),
         env: [],
       }] : []),
       // 能力网关同样传 pointer：argv 固定，桥接每次调用再解析本轮 socket。

@@ -239,9 +239,11 @@ export interface SessionBinding {
    * 额度（5 小时 / 周窗口）用尽打断了最近一轮：平台已安排在窗口重置后自动续聊一轮，不需要人来点。
    * 人发新消息、取消、归档或会话不再处于被中断状态时清掉；重启后按 scheduledFor 重新挂定时器。
    */
-  quotaResume?: { scheduledFor: string; /** 依据的额度窗口 */ window: string; /** scheduledFor 来自真实重置时间（否则是兜底重试） */ known: boolean; createdAt: string; /** 被打断的那一轮 */ turnNo: number };
+  quotaResume?: { scheduledFor: string; /** 依据的额度窗口 */ window: string; /** scheduledFor 来自真实重置时间（否则是兜底重试） */ known: boolean; createdAt: string; /** 被打断的那一轮 */ turnNo: number; /** 额度读数与报错不一致：reportedResetAt 为报错给出的重置时刻；rechecked=false 表示先短间隔重核，true 表示已复核仍不一致、按报错时间等 */ mismatch?: { reportedResetAt: string; rechecked: boolean } };
   /** 连续自动续聊的次数（没有一轮正常结束、也没有人介入）：达到上限就不再自动安排 */
   quotaResumeStreak?: number;
+  /** 读数与报错不一致的短间隔重核已发出过一次：再被额度打断且仍不一致，就信报错里的时间（本轮正常结束或人介入后清掉） */
+  quotaMismatchRechecked?: boolean;
 }
 
 export interface OutboxMessage {
@@ -654,7 +656,7 @@ export interface DirectoryEntry {
    * 额度（5 小时 / 周窗口）用尽打断了最近一轮、平台已安排在窗口重置后自动续聊：会话列表据此
    * 用「自动续聊 5h23m」替代「被中断」标签。window 是依据的额度窗口，known=false 表示到点只是再试一次。
    */
-  quotaResumeNext?: { scheduledFor: string; window: string; known: boolean };
+  quotaResumeNext?: { scheduledFor: string; window: string; known: boolean; mismatch?: { reportedResetAt: string; rechecked: boolean } };
   archived?: boolean;
 }
 

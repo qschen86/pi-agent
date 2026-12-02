@@ -6,7 +6,7 @@
  *   每 10 秒发一批；页面隐藏时再用 keepalive 尽量发一次。服务端逐条确认后才删除，不确认就留着重发。
  * - 环形缓冲：最近 3 分钟、最多 300 条，每 5 秒落盘；出错、页面隐藏时立即落盘。
  *   刷新后 10 分钟内自动补报上一页遗漏的异常现场。
- * - 证据包：任意报错自动打包（同一指纹每分钟 1 个、每天 5 个），统一进入自愈夜检分析。
+ * - 证据包：任意报错自动打包（同一指纹每分钟 1 个、每天 5 个），统一进入报错夜检分析。
  * - 不采集正文、标题、令牌、请求 / 响应体；URL 只留路由模板，错误文字先脱敏再截短。
  * 采集本身出任何问题都只是不记，不影响页面。localStorage「pi-telemetry」=off 可关闭。
  */
@@ -526,12 +526,22 @@
   }
 
   /* ------------------------------ 报错与生命周期 ------------------------------ */
+  // 脚本/样式加载失败本身拿不到状态码：读 Resource Timing 的 responseStatus（Chrome 109+），拿不到就不写，不编造。
+  function resourceStatus(url) {
+    try {
+      const hit = performance.getEntriesByName(url.href, 'resource').pop();
+      const code = hit?.responseStatus;
+      return Number.isInteger(code) && code > 0 ? code : undefined;
+    } catch { return undefined; }
+  }
   addEventListener('error', (ev) => {
     const t = ev.target;
     if (t && t !== window && (t.tagName === 'SCRIPT' || (t.tagName === 'LINK' && /stylesheet/.test(t.rel || '')))) {
       const url = store(() => new URL(t.src || t.href, location.href), null);
       if (!url || url.origin !== location.origin) return;
-      const e = emit('resource_error', { error_type: 'resource', error_detail: `${t.tagName.toLowerCase()} ${shape(url.pathname)}` });
+      // 路由模块脚本由 route-loader 重试一次：第一次失败不上报，只报重试后仍失败的那次。
+      if (t.dataset?.routeModule && t.dataset.routeRetry !== '1') return;
+      const e = emit('resource_error', { error_type: 'resource', status: resourceStatus(url), error_detail: `${t.tagName.toLowerCase()} ${shape(url.pathname)}`, extra: { url: url.pathname.slice(0, 120), retried: t.dataset?.routeRetry === '1' } });
       void persist(true); void bundle('auto', e);
       return;
     }

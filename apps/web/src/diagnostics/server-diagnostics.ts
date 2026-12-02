@@ -36,10 +36,10 @@ export class ServerDiagnostics {
   private sessionRate = new Map<string, { minute: number; count: number }>();
   private fpDaily = new Map<string, number>();
   private serverFpMinute = new Map<string, number>();
-  /** 新证据包落盘后的可选回调；生产统一由自愈夜检分析 */
+  /** 新证据包落盘后的可选回调；生产统一由报错夜检分析 */
   onBundle: ((info: BundleInfo) => void) | undefined;
   readonly findings: FindingStore;
-  /** 自愈夜检使用的链路分诊引擎（main.ts 接上；测试可不接） */
+  /** 报错夜检使用的链路分诊引擎（main.ts 接上；测试可不接） */
   triage: DiagnosticTriage | undefined;
   /** C 期修复会话（createWebApp 在有 runtime 时接上） */
   repair: RepairSessions | undefined;

@@ -1,6 +1,6 @@
 /**
  * 上下文缓存监控的证据包 + 自愈入口：
- * - 不再建待办：告警落成证据包（结构化 JSON，只读 HTTP 接口可查），由自愈夜检取走分析、出结论；
+ * - 不再建待办：告警落成证据包（结构化 JSON，只读 HTTP 接口可查），由报错夜检取走分析、出结论；
  * - 按 dedupKey（runtime + 异常类型 + 平台版本 + CLI 版本）去重：同一根因只追加样本、更新证据包，绝不产生告警风暴；
  * - 人的决策（批准修复 / 不修复 / 以后忽略这类）在自愈里做。
  */
@@ -15,7 +15,7 @@ import type { IntakeItem } from "./self-heal/intake.js";
 const REASON_TITLE: Record<CacheAlertReason, string> = {
   "prefix-drift": "同版本内前缀/MCP 参数漂移",
   "severe-drop": "热续聊首调缓存严重跌穿",
-  "degraded-streak": "热续聊首调命中率连续退化"
+  "degraded-streak": "近 5 次首调缓存命中率累计低于基线"
 };
 
 export interface CacheAlertIndexEntry {
@@ -39,6 +39,9 @@ export interface CacheAlertBundle {
   cliVersion: string;
   expectedMinHitRate: number;
   warmWindowMs: number;
+  windowSize?: number;
+  windowCount?: number;
+  windowAnomalyCount?: number;
   count: number;
   firstAt: string;
   lastAt: string;
@@ -90,12 +93,15 @@ export function cacheAlertItem(bundle: CacheAlertBundle): IntakeItem {
   const recentLines = bundle.samples.slice(-5).map((s) =>
     `- ${s.at.slice(0, 19).replace("T", " ")}Z · 会话 ${s.platformSessionId}${s.sessionTitle ? `（${s.sessionTitle}）` : ""} 第 ${s.turnNo} 轮 · 空闲 ${fmtGap(s.idleMs)} · 上轮 ${fmtTokens(s.prevContextTokens)} → 首调命中 ${fmtPct(s.hitRate)}（多算约 ${fmtTokens(s.wastedTokens)} tokens，来源 ${s.source}）`
   );
+  const windowLine = bundle.windowSize && bundle.windowAnomalyCount !== undefined
+    ? `滑动窗口：近 ${bundle.windowCount ?? bundle.windowSize} 次（周期 ${bundle.windowSize} 次）中累计 ${bundle.windowAnomalyCount} 次低于基线 ${baseStr}`
+    : "";
   const title = `缓存监控：${bundle.runtimeLabel} ${REASON_TITLE[bundle.reason]}（首调 ${hitStr}，基线 ${baseStr}）`;
   return {
     board: "runtime", source: "cache", key: `cache:${bundle.dedupKey}`, title: title.slice(0, 60),
-    impact: { occurrences: bundle.count },
+    impact: { occurrences: Math.max(bundle.count, bundle.windowAnomalyCount ?? 0) },
     verdict: "do", confidence: bundle.reason === "degraded-streak" ? "medium" : "high",
-    reason: `${bundle.runtimeLabel}（${bundle.model}）在 ${Math.round(bundle.warmWindowMs / 60_000)} 分钟热窗内续聊，跨回合首调命中率掉至 ${hitStr}（基线 ${baseStr}），已累计触发 ${bundle.count} 次。${prefixLine}`,
+    reason: `${bundle.runtimeLabel}（${bundle.model}）在 ${Math.round(bundle.warmWindowMs / 60_000)} 分钟热窗内续聊，跨回合首调命中率掉至 ${hitStr}（基线 ${baseStr}）${windowLine ? `，${windowLine}` : ""}，已累计触发 ${bundle.count} 次。${prefixLine}`,
     plan: {
       title: title.slice(0, 40),
       rootCause: bundle.prefixChangedFields.length
@@ -117,6 +123,7 @@ export function cacheAlertItem(bundle: CacheAlertBundle): IntakeItem {
     },
     analysis: [
       `运行时：${bundle.runtimeLabel}（${bundle.model}）；平台 ${bundle.platformSha.slice(0, 12)} · CLI ${bundle.cliVersion}`,
+      ...(windowLine ? [windowLine] : []),
       prefixLine,
       "最近触发样本：", ...recentLines,
       ...(bundle.recentCommits.length ? ["近期提交：", ...bundle.recentCommits.map((c) => `- ${c}`)] : []),
@@ -130,6 +137,7 @@ export interface CacheAlertServiceOptions {
   dir: string;
   repoRoot?: string;
   isServing?: () => Promise<boolean>;
+  onTriggered?: (info: { alertId: string; dedupKey: string; updated: boolean; bundle: CacheAlertBundle }) => void;
   log?: (message: string) => void;
 }
 
@@ -137,12 +145,18 @@ export class CacheAlertService {
   private readonly dir: string;
   private readonly indexPath: string;
   private index: IndexFile;
+  private onTriggered?: CacheAlertServiceOptions["onTriggered"];
 
   constructor(private readonly opts: CacheAlertServiceOptions) {
     this.dir = join(opts.dir, "cache-alerts");
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     this.indexPath = join(this.dir, "index.json");
     this.index = this.loadIndex();
+    this.onTriggered = opts.onTriggered;
+  }
+
+  setOnTriggered(fn: CacheAlertServiceOptions["onTriggered"]): void {
+    this.onTriggered = fn;
   }
 
   handle(event: CacheAlertEvent): Promise<{ alertId: string; dedupKey: string; updated: boolean } | undefined> {
@@ -176,6 +190,9 @@ export class CacheAlertService {
         cliVersion: event.cliVersion,
         expectedMinHitRate: event.expectedMinHitRate,
         warmWindowMs: event.warmWindowMs,
+        ...(event.windowSize !== undefined ? { windowSize: event.windowSize } : {}),
+        ...(event.windowCount !== undefined ? { windowCount: event.windowCount } : {}),
+        ...(event.windowAnomalyCount !== undefined ? { windowAnomalyCount: event.windowAnomalyCount } : {}),
         count: nextCount,
         firstAt: existingOpen.firstAt,
         lastAt: now,
@@ -186,6 +203,7 @@ export class CacheAlertService {
       this.writeJson(this.bundlePath(existingOpen.alertId), bundle);
       this.index.byKey[event.dedupKey] = { ...existingOpen, count: nextCount, lastAt: now };
       this.saveIndex();
+      try { this.onTriggered?.({ alertId: existingOpen.alertId, dedupKey: event.dedupKey, updated: true, bundle }); } catch { /* 回调失败不影响落盘 */ }
       return { alertId: existingOpen.alertId, dedupKey: event.dedupKey, updated: true };
     }
 
@@ -205,6 +223,9 @@ export class CacheAlertService {
       cliVersion: event.cliVersion,
       expectedMinHitRate: event.expectedMinHitRate,
       warmWindowMs: event.warmWindowMs,
+      ...(event.windowSize !== undefined ? { windowSize: event.windowSize } : {}),
+      ...(event.windowCount !== undefined ? { windowCount: event.windowCount } : {}),
+      ...(event.windowAnomalyCount !== undefined ? { windowAnomalyCount: event.windowAnomalyCount } : {}),
       count: 1,
       firstAt: now,
       lastAt: now,
@@ -215,10 +236,11 @@ export class CacheAlertService {
     this.writeJson(bundlePath, bundle);
     this.index.byKey[event.dedupKey] = { alertId, dedupKey: event.dedupKey, count: 1, firstAt: now, lastAt: now };
     this.saveIndex();
+    try { this.onTriggered?.({ alertId, dedupKey: event.dedupKey, updated: false, bundle }); } catch { /* 回调失败不影响落盘 */ }
     return { alertId, dedupKey: event.dedupKey, updated: false };
   }
 
-  /** 自愈夜检取候选：每个去重键一条，样本与次数都是最新的；人的决定交给自愈去重。 */
+  /** 报错夜检取候选：每个去重键一条，样本与次数都是最新的；人的决定交给自愈去重。 */
   intakeItems(): IntakeItem[] {
     const out: IntakeItem[] = [];
     for (const entry of Object.values(this.index.byKey)) {

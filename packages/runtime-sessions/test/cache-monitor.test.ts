@@ -15,11 +15,14 @@ import {
   readAntigravityTurnBoundaries,
   readCodexTurnBoundaries,
   summarizeCacheHealth,
+  summarizeCacheWindow,
   type CacheAlertEvent,
   type SessionBinding,
   type UsageRecord
 } from "../src/index.js";
 import { stableBrowserBridgePath, startPlatformBrowser } from "../src/platform-browser.js";
+import { antigravityBrowserMcpArgs, antigravityCapabilityMcp } from "../src/mcp-access.js";
+import { stableBridgePath } from "../src/stable-bridge-path.js";
 
 const dirs: string[] = [];
 const tmpDir = (prefix: string) => { const d = mkdtempSync(join(tmpdir(), prefix)); dirs.push(d); return d; };
@@ -71,7 +74,7 @@ describe("cache-monitor 热窗、阈值与前缀漂移判定", () => {
     expect(cacheExpectedMinHitRate("claude-code")).toBe(0.85);
   });
 
-  it("热窗内重度掉底单次即告警；超出热窗或上下文压缩则跳过不误报", () => {
+  it("热窗内命中率掉底按近 5 次累计 2 次触发；单次掉底不误报，超出热窗或上下文压缩则跳过", () => {
     const dir = tmpDir("cm-state-");
     const alerts: CacheAlertEvent[] = [];
     const monitor = new CacheMonitor(dir, { onAlert: (e) => alerts.push(e) });
@@ -98,16 +101,28 @@ describe("cache-monitor 热窗、阈值与前缀漂移判定", () => {
     expect(compacted?.skipReason).toBe("context-compacted");
     expect(alerts).toHaveLength(0);
 
-    // 热窗内首调 0% 命中且浪费 >= 30k → 单次重度告警
-    const severe = monitor.observeTurn({
+    // 第 1 次热窗内首调 0% 命中 → 记 severe，但近 5 次累计仅 1 次，暂不发起检测
+    const severe1 = monitor.observeTurn({
       platformSessionId: "rt-1", runtimeKind: "pi", model: "deepseek/deepseek-flash", prevModel: "deepseek/deepseek-flash",
       turnNo: 4, prevTurnEndedAtMs: now - 60_000, turnStartedAtMs: now, turnEndedAtMs: now + 5000,
       prevContextTokens: 80_000, prevPrefix: baseFp, prefix: baseFp,
       turnUsageRecords: [req(81_000, 0)]
     });
-    expect(severe?.severity).toBe("severe");
+    expect(severe1?.severity).toBe("severe");
+    expect(alerts).toHaveLength(0);
+
+    // 第 2 次低于基线（即使仍是严重掉底）→ 近 5 次累计达到 2 次，立即发起检测
+    const severe2 = monitor.observeTurn({
+      platformSessionId: "rt-1", runtimeKind: "pi", model: "deepseek/deepseek-flash", prevModel: "deepseek/deepseek-flash",
+      turnNo: 5, prevTurnEndedAtMs: now - 60_000, turnStartedAtMs: now + 10_000, turnEndedAtMs: now + 15_000,
+      prevContextTokens: 80_000, prevPrefix: baseFp, prefix: baseFp,
+      turnUsageRecords: [req(81_000, 0, now + 10_000)]
+    });
+    expect(severe2?.severity).toBe("severe");
     expect(alerts).toHaveLength(1);
-    expect(alerts[0]!.reason).toBe("severe-drop");
+    expect(alerts[0]!.reason).toBe("degraded-streak");
+    expect(alerts[0]!.windowSize).toBe(5);
+    expect(alerts[0]!.windowAnomalyCount).toBe(2);
   });
 
   it("区分同版本前缀漂移（直接告警并标出变化字段）与跨版本有意修改（不误报）", () => {
@@ -141,41 +156,49 @@ describe("cache-monitor 热窗、阈值与前缀漂移判定", () => {
     expect(alerts[0]!.reason).toBe("prefix-drift");
   });
 
-  it("轻度退化连续 2 次触发告警，中间正常 1 次会清零计数", () => {
-    const dir = tmpDir("cm-streak-");
+  it("过去 5 次滚动窗口内累计 2 次低于基线即触发检测（中间正常不清零；滑出 5 次窗口后不再累计）", () => {
+    const dir = tmpDir("cm-window-");
     const alerts: CacheAlertEvent[] = [];
     const monitor = new CacheMonitor(dir, { onAlert: (e) => alerts.push(e) });
     const fp = computePrefixFingerprint({ runtimeKind: "claude-code", roleInstructions: "sys", model: "claude-sonnet-5-5", platformSha: "sha-c", cliVersion: "2.0.0" });
-
-    // 第 1 次轻度退化（65% < 85%）→ 不报警
-    monitor.observeTurn({
+    const feed = (turnNo: number, uncached: number, cached: number) => monitor.observeTurn({
       platformSessionId: "rt-c", runtimeKind: "claude-code", model: "claude-sonnet-5-5", prevModel: "claude-sonnet-5-5",
-      turnNo: 2, prevTurnEndedAtMs: now - 20 * 60_000, turnStartedAtMs: now, turnEndedAtMs: now + 3000,
+      turnNo, prevTurnEndedAtMs: now + turnNo * 60_000 - 20_000, turnStartedAtMs: now + turnNo * 60_000, turnEndedAtMs: now + turnNo * 60_000 + 3000,
       prevContextTokens: 100_000, prevPrefix: fp, prefix: fp,
-      turnUsageRecords: [req(35_000, 65_000)]
+      turnUsageRecords: [req(uncached, cached, now + turnNo * 60_000)]
     });
+
+    // 第 1 次低于基线（65% < 85%）→ 窗口 [65%]（1/1 异常），不报警
+    feed(2, 35_000, 65_000);
     expect(alerts).toHaveLength(0);
 
-    // 正常命中（98%）→ 清零 streak
-    monitor.observeTurn({
-      platformSessionId: "rt-c", runtimeKind: "claude-code", model: "claude-sonnet-5-5", prevModel: "claude-sonnet-5-5",
-      turnNo: 3, prevTurnEndedAtMs: now - 20 * 60_000, turnStartedAtMs: now, turnEndedAtMs: now + 3000,
-      prevContextTokens: 100_000, prevPrefix: fp, prefix: fp,
-      turnUsageRecords: [req(2_000, 98_000)]
-    });
+    // 第 2 次正常（98%）→ 窗口 [65%, 98%]（1/2 异常），不报警且不清零
+    feed(3, 2_000, 98_000);
     expect(alerts).toHaveLength(0);
 
-    // 再次连续 2 次退化 → 第 2 次触发告警
-    for (const turnNo of [4, 5]) {
-      monitor.observeTurn({
-        platformSessionId: "rt-c", runtimeKind: "claude-code", model: "claude-sonnet-5-5", prevModel: "claude-sonnet-5-5",
-        turnNo, prevTurnEndedAtMs: now - 10 * 60_000, turnStartedAtMs: now, turnEndedAtMs: now + 3000,
-        prevContextTokens: 100_000, prevPrefix: fp, prefix: fp,
-        turnUsageRecords: [req(30_000, 70_000)]
-      });
-    }
+    // 第 3 次再次低于基线（70% < 85%）→ 窗口 [65%, 98%, 70%]（近 5 次内累计 2 次异常），立即触发！
+    feed(4, 30_000, 70_000);
     expect(alerts).toHaveLength(1);
     expect(alerts[0]!.reason).toBe("degraded-streak");
+    expect(alerts[0]!.windowCount).toBe(3);
+    expect(alerts[0]!.windowAnomalyCount).toBe(2);
+
+    // 连续 4 次正常（98%）把前两次异常全部滑出 5 次窗口
+    for (const turnNo of [5, 6, 7, 8]) feed(turnNo, 2_000, 98_000);
+    expect(alerts).toHaveLength(1);
+
+    // 此时窗口最后 5 次是 [70%, 98%, 98%, 98%, 98%] → 再来 1 次正常变成全正常 [98% x5]
+    feed(9, 2_000, 98_000);
+    // 再掉 1 次（70%）→ 窗口内仅 1/5 异常，不触发新告警
+    feed(10, 30_000, 70_000);
+    expect(alerts).toHaveLength(1);
+
+    // summarizeCacheWindow 口径一致：近 5 次中 1 次异常 → status=watch
+    const win = summarizeCacheWindow(monitor.readSamples());
+    const claude = win.runtimes.find((r) => r.runtimeKind === "claude-code")!;
+    expect(claude.sampleCount).toBe(5);
+    expect(claude.anomalyCount).toBe(1);
+    expect(claude.status).toBe("watch");
   });
 });
 
@@ -246,6 +269,16 @@ describe("Antigravity SQLite 首步解析与近 7 天健康度汇总", () => {
     expect(agyRow.status).toBe("healthy");
     const codexRow = summary.runtimes.find((r) => r.runtimeKind === "codex")!;
     expect(codexRow.status).toBe("no-data");
+
+    // 同一轮在监控里已被判为 skipped（如发版重建）→ 历史补齐不得再把它加回来
+    const skippedSample = {
+      at: new Date((t0 + 100) * 1000).toISOString(), platformSessionId: "rt-agy-hist", runtimeKind: "antigravity", turnNo: 2,
+      warm: true, severity: "skipped", firstCallTotalIn: 74_000, firstCallCachedIn: 0, wastedTokens: 0
+    } as unknown as Parameters<typeof summarizeCacheHealth>[0]["samples"][number];
+    const withSkipped = summarizeCacheHealth({
+      samples: [skippedSample], bindings: [fakeBinding], usage: {}, days: 7, now: new Date((t0 + 3600) * 1000), antigravityDataDir: agyDir
+    });
+    expect(withSkipped.runtimes.find((r) => r.runtimeKind === "antigravity")!.sampleCount).toBe(0);
   });
 
   it("buildTurnCacheStats 生成每轮结束系统行的徽章与明细（首轮整轮、热续聊达标、异常掉底）", () => {
@@ -370,5 +403,79 @@ describe("Antigravity SQLite 首步解析与近 7 天健康度汇总", () => {
     expect(codexRow.sampleCount).toBe(1);
     expect(codexRow.weightedHitRate).toBeCloseTo(13_696 / 313_548, 4);
     expect(codexRow.anomalyCount).toBe(1);
+  });
+});
+
+describe("Antigravity MCP 启动参数：蓝绿切槽一致性与监控口径", () => {
+  const home = "/u/.pi-agent-gui";
+  const slotPath = (slot: string, file: string) => `${home}/slots/${slot}/packages/pi-runtime/src/${file}`;
+  const aliasTo = (slot: string) => (p: string) => (p === `${home}/current` ? `${home}/slots/${slot}` : undefined);
+  /** 模拟某个槽在线时，宿主实际传给 agy 的全部 MCP argv（platform_browser + capability_gateway） */
+  const agyMcpArgs = (slot: string, sessionId: string) => {
+    const resolve = aliasTo(slot);
+    const browser = { bridgePath: stableBridgePath(slotPath(slot, "platform-browser-mcp.mjs"), resolve), pointerPath: "/tmp/pb-fixed.sock", socketPath: `/tmp/${slot}/b.sock`, hookPath: "/tmp/h.mjs" };
+    const capability = { bridgePath: stableBridgePath(slotPath(slot, "capability-mcp.mjs"), resolve), socketPath: `/tmp/${slot}/g.sock` };
+    return {
+      browser, capability,
+      argv: { platform_browser: antigravityBrowserMcpArgs(browser), capability_gateway: antigravityCapabilityMcp(capability, sessionId).args }
+    };
+  };
+
+  it("platform_browser 与 capability_gateway 的 argv 在蓝、绿槽下完全一致（切槽不改工具声明）", () => {
+    const blue = agyMcpArgs("blue", "rt-slot-flip");
+    const green = agyMcpArgs("green", "rt-slot-flip");
+    expect(green.argv.platform_browser).toEqual(blue.argv.platform_browser);
+    expect(green.argv.capability_gateway).toEqual(blue.argv.capability_gateway);
+    for (const argv of [blue.argv.platform_browser, blue.argv.capability_gateway]) expect(argv[0]).toContain(`${home}/current/`);
+  });
+
+  it("前缀指纹取的就是实际下发的 argv：切槽指纹不变，argv 变了指纹必变", () => {
+    const fp = (slot: string) => {
+      const a = agyMcpArgs(slot, "rt-fp");
+      return computePrefixFingerprint({ runtimeKind: "antigravity", roleInstructions: "sys", platformBrowser: a.browser, capabilityGateway: { bridgePath: a.capability.bridgePath, pointerPath: a.argv.capability_gateway[1]! }, platformSha: "same", cliVersion: "1.5.21" });
+    };
+    const blue = fp("blue");
+    expect(fp("green").combined).toBe(blue.combined);
+    const a = agyMcpArgs("blue", "rt-fp");
+    expect(blue.mcpSummary).toBe(`${a.argv.platform_browser.join("|")}|capability:${a.argv.capability_gateway.join("|")}`);
+    // 反例：能力网关桥接路径随槽变（原缺陷）→ 指纹必须变，监控才抓得到
+    const leaky = computePrefixFingerprint({ runtimeKind: "antigravity", roleInstructions: "sys", platformBrowser: a.browser, capabilityGateway: { bridgePath: slotPath("green", "capability-mcp.mjs"), pointerPath: a.argv.capability_gateway[1]! }, platformSha: "same", cliVersion: "1.5.21" });
+    expect(leaky.combined).not.toBe(blue.combined);
+  });
+
+  const now = Date.parse("2026-12-01T11:35:00.000Z");
+  const baseInput = (prevPrefix: ReturnType<typeof computePrefixFingerprint>, prefix: ReturnType<typeof computePrefixFingerprint>) => ({
+    platformSessionId: "rt-agy", runtimeKind: "antigravity" as const, model: "gemini-4-neon", prevModel: "gemini-4-neon",
+    nativeSessionId: "", turnNo: 3, prevTurnEndedAtMs: now - 180_000, turnStartedAtMs: now, turnEndedAtMs: now + 5000,
+    prevContextTokens: 145_000, prevPrefix, prefix,
+    turnUsageRecords: [{ usageScope: "request", counterMode: "delta", input: 150_000, cachedInput: 0, raw: {}, sourceRef: "t", semantics: "x", reliability: "complete" } as UsageRecord]
+  });
+  const agyFp = (slotPath_: string, sha: string, role = "sys") => computePrefixFingerprint({ runtimeKind: "antigravity", roleInstructions: role, platformBrowser: { bridgePath: "/u/current/pb.mjs", pointerPath: "/tmp/pb-1.sock", socketPath: "/tmp/s", hookPath: "/tmp/h" }, capabilityGateway: { bridgePath: slotPath_, pointerPath: "/tmp/cg-1.sock" }, platformSha: sha, cliVersion: "1.5.21" });
+
+  it("发版同时 MCP 参数变了：不再算「预期重建」，0% 直接按同版本漂移告警", () => {
+    const alerts: CacheAlertEvent[] = [];
+    const monitor = new CacheMonitor(tmpDir("cm-agy-mcp-"), { onAlert: (e) => alerts.push(e) });
+    const sample = monitor.observeTurn(baseInput(agyFp(slotPath("blue", "capability-mcp.mjs"), "sha-old"), agyFp(slotPath("green", "capability-mcp.mjs"), "sha-new")));
+    expect(sample?.expectedRebuild).toBe(false);
+    expect(sample?.sameVersionPrefixDrift).toBe(true);
+    expect(sample?.prefixChangedFields[0]).toContain("mcpServers");
+    expect(sample?.severity).toBe("severe");
+    expect(alerts.map((a) => a.reason)).toEqual(["prefix-drift"]);
+  });
+
+  it("发版只改系统提示（MCP 参数不变）仍算预期重建，不误报", () => {
+    const alerts: CacheAlertEvent[] = [];
+    const monitor = new CacheMonitor(tmpDir("cm-agy-role-"), { onAlert: (e) => alerts.push(e) });
+    const cap = slotPath("blue", "capability-mcp.mjs");
+    const sample = monitor.observeTurn(baseInput(agyFp(cap, "sha-old", "旧提示"), agyFp(cap, "sha-new", "新提示")));
+    expect(sample?.expectedRebuild).toBe(true);
+    expect(sample?.severity).toBe("skipped");
+    expect(alerts).toHaveLength(0);
+  });
+
+  it("其它 runtime 的发版 MCP 路径变化仍按预期重建处理（只收紧 Antigravity）", () => {
+    const mk = (p: string, sha: string) => computePrefixFingerprint({ runtimeKind: "claude-code", roleInstructions: "sys", capabilityGateway: { bridgePath: p }, platformSha: sha, cliVersion: "2.0.0" });
+    const sample = evaluateTurnCache({ ...baseInput(mk("/s/blue/c.mjs", "a"), mk("/s/green/c.mjs", "b")), runtimeKind: "claude-code", model: "m", prevModel: "m" });
+    expect(sample?.expectedRebuild).toBe(true);
   });
 });

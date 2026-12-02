@@ -96,13 +96,21 @@ function rtTurnSummaryModeEnabled() {
   try { return localStorage.getItem("pi-agent:turn-summary-mode:v1") === "1"; } catch { return false; }
 }
 
+/** 额度读数显示还有额度、服务端报错却要等很久：把两边的说法和平台接下来怎么做写清楚（q = session.quotaResume，带 mismatch） */
+function rtQuotaMismatchNote(q) {
+  const fmt = (iso) => new Date(iso).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+  const reported = fmt(q.mismatch.reportedResetAt), when = fmt(q.scheduledFor);
+  return q.mismatch.rechecked
+    ? `额度读数与报错不一致：读数显示还有额度，但服务端仍拒绝并要等到北京时间 ${reported} 才重置；已按报错时间，北京时间 ${when} 自动继续`
+    : `额度读数与报错不一致：读数显示还有额度，但服务端报错要等到北京时间 ${reported} 才重置；北京时间 ${when} 左右先试发一次，不需要你操作`;
+}
 function rtRecoveryRow(e, sid, time, flags) {
   const state = sid === rtId() ? rtRecoveryState() : null;
   if (!state || state.end.key !== e.key) return null;
   const s = ui.rt.view.session, q = state.plan;
   const when = q ? new Date(q.scheduledFor).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }) : "";
   const capped = /不再自动继续|上限/.test(s.statusReason || "");
-  const note = q ? q.known ? `预计北京时间 ${when} 恢复后自动继续` : `北京时间 ${when} 左右自动再试一次` : capped ? "已达到自动重试上限，不会自动继续" : "不会自动继续，可手动继续或重试";
+  const note = q ? q.mismatch ? rtQuotaMismatchNote(q) : q.known ? `预计北京时间 ${when} 恢复后自动继续` : `北京时间 ${when} 左右自动再试一次` : capped ? "已达到自动重试上限，不会自动继续" : "不会自动继续，可手动继续或重试";
   const canSend = rtRecoveryCanSend(s);
   const summaryMode = rtTurnSummaryModeEnabled();
   // 等待额度恢复时「立即重试」几乎必定再失败，不算主操作；只有计划已结束（取消/达上限）时「继续」才是下一步。
@@ -115,7 +123,7 @@ function rtRecoveryRow(e, sid, time, flags) {
   const cancel = () => rtQuickReplyButton({ type: "button", class: "chip", disabled: !!ui.rt.busy || ui.rt.statusConfirmed === false, onclick: () => void rtQuotaResumeCancel(sid) }, "取消自动继续");
   if (!summaryMode) {
     // 系统消息级：淡告警底的信息条，一行结论 + 一行计划 + 一行轻动作，不再用卡片和实心按钮抢正文的注意力。
-    const countdown = q?.known ? rtRecoveryCountdown(q.scheduledFor) : null;
+    const countdown = q?.known && !q.mismatch ? rtRecoveryCountdown(q.scheduledFor) : null;
     return h("div", { class: `rt-row rt-recovery ${e.status}`, "data-ev-key": e.key, "data-ev-seq": String(e.seq) },
       h("div", { class: "rt-recovery-head" },
         h("span", { class: "rt-recovery-dot", "aria-hidden": "true" }, "!"),

@@ -5,7 +5,8 @@
  * 06:10 在两种时制下都留够东财出日线的余量，同时不打扰深夜的会话。
  *
  * - 只让当前在线槽位跑（notes / 部署数据只该有一个写者），旧槽位启动的进程直接跳过；
- * - 没出新 K 线（假期、数据源还没更新）时 30 分钟后重试，最多 3 次；
+ * - 没出新 K 线（假期、数据源还没更新）和抓取失败（数据源限流/空响应）都 30 分钟后重试，最多 3 次；
+ *   只有重试用完还是失败才发通知，且同一个北京日期只留一条（东财限流那阵子一天刷好几条「行情刷新失败」）；
  * - 服务过点才启动的话，启动 5 分钟后补跑一次，避免重启吞掉当晚的更新；
  * - 预热的槽位在切换流量前不算在线，这时到点会等一会儿再试（每 10 分钟，最多 6 次），切过来之后补跑当天；
  * - 同一个北京时间日期只跑一次，避免补跑和定时器各来一遍；
@@ -22,6 +23,8 @@ export type PositionGuardRefreshStatus = "updated" | "committed" | "stale" | "qu
 
 /** 这两种不是「今天就这样了」：盘中要等收盘，锁要等上一次跑完，之后再试。 */
 const TRANSIENT_STATUSES = new Set<PositionGuardRefreshStatus>(["market-open", "locked"]);
+/** 这两种先重试再下结论：没有新 K 线可能是数据源还没出，抓取失败可能是数据源一时限流。 */
+const RETRYABLE_STATUSES = new Set<PositionGuardRefreshStatus>(["stale", "failed"]);
 
 export interface PositionGuardRefreshResult {
   status: PositionGuardRefreshStatus;
@@ -55,6 +58,26 @@ export function shouldNotify(status: PositionGuardRefreshStatus): boolean {
   return status === "updated" || status === "failed";
 }
 
+/**
+ * 通知文案：同一个北京日期同一个结局只留一条。
+ * 服务通知按 id 去重，原来 id 带 ISO 时间戳，一天里每个槽位重启补跑都加一条，看着像刷屏。
+ */
+export function positionGuardNotice(result: PositionGuardRefreshResult, now: Date = new Date()) {
+  const day = beijingDateKey(now);
+  const updated = result.status === "updated";
+  return {
+    id: `position-guard-data:${updated ? "updated" : "failed"}:${day}`,
+    app: "股票持仓",
+    scene: "position-guard-data" as const,
+    title: updated ? "行情已更新，已登记部署" : "行情刷新失败",
+    body: updated
+      ? `美股 ${result.usDate ?? "-"} / 港股 ${result.hkDate ?? "-"} 收盘快照已提交（${(result.sha ?? "").slice(0, 7) || "-"}），空闲时自动上线。`
+      : (result.detail ?? "未知原因"),
+    href: "#/position-guard",
+    at: now.toISOString()
+  };
+}
+
 export function startPositionGuardDataScheduler(options: PositionGuardDataSchedulerOptions): () => void {
   const now = options.now ?? (() => new Date());
   const log = options.log ?? (() => {});
@@ -85,23 +108,21 @@ export function startPositionGuardDataScheduler(options: PositionGuardDataSchedu
 
   const attempt = async (attemptNo: number): Promise<PositionGuardRefreshResult | undefined> => {
     if (stopped) return undefined;
+    let result: PositionGuardRefreshResult;
     try {
-      const result = await options.run();
-      log(`行情刷新：${result.status}${result.detail ? `（${result.detail}）` : ""}`);
-      if (result.status === "stale" && attemptNo < maxAttempts) {
-        log(`行情刷新：${Math.round(retryDelayMs / 60_000)} 分钟后重试（第 ${attemptNo + 1}/${maxAttempts} 次）`);
-        retry = setTimeout(() => void attempt(attemptNo + 1), retryDelayMs);
-        retry.unref?.();
-        return undefined;
-      }
-      if (shouldNotify(result.status)) options.notify?.(result);
-      return result;
+      result = await options.run();
     } catch (error) {
-      const detail = (error as Error).message;
-      log(`行情刷新失败：${detail}`);
-      options.notify?.({ status: "failed", detail });
-      return { status: "failed", detail };
+      result = { status: "failed", detail: (error as Error).message };
     }
+    log(`行情刷新：${result.status}${result.detail ? `（${result.detail}）` : ""}`);
+    if (RETRYABLE_STATUSES.has(result.status) && attemptNo < maxAttempts) {
+      log(`行情刷新：${Math.round(retryDelayMs / 60_000)} 分钟后重试（第 ${attemptNo + 1}/${maxAttempts} 次）`);
+      retry = setTimeout(() => void attempt(attemptNo + 1), retryDelayMs);
+      retry.unref?.();
+      return undefined;
+    }
+    if (shouldNotify(result.status)) options.notify?.(result);
+    return result;
   };
 
   /** 到点先看自己是不是在线槽位：预热中的绿槽位等切过来再跑，当天的更新就不会被部署吞掉。 */

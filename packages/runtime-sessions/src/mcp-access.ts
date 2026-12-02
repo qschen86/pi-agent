@@ -50,11 +50,22 @@ export function codexCapabilityMcp(access: CapabilityAccess): Record<string, unk
   return {[`mcp_servers.${CAPABILITY_MCP_SERVER}`]: {command, args, startup_timeout_sec: 15, tool_timeout_sec: 900}};
 }
 
+/**
+ * 传给 agy 的 MCP argv 只在这里拼：驱动下发与缓存监控的前缀指纹共用，监控比的就是实际下发的参数，不是另一份拷贝。
+ */
+export function antigravityBrowserMcpArgs(access: {bridgePath: string; pointerPath?: string; socketPath: string}): string[] {
+  return [access.bridgePath, access.pointerPath ?? access.socketPath];
+}
+
+export function antigravityCapabilityMcpArgs(access: {bridgePath: string}, pointerPath: string): string[] {
+  return [access.bridgePath, pointerPath];
+}
+
 export function antigravityCapabilityMcp(access: CapabilityAccess, platformSessionId: string): {name: string; command: string; args: string[]; env: string[]} {
   const {name, command} = capabilityStdioServer(access);
   const pointerPath = capabilityPointerPath(platformSessionId);
   writeCapabilityPointer(pointerPath, access.socketPath);
-  return {name, command, args: [access.bridgePath, pointerPath], env: []};
+  return {name, command, args: antigravityCapabilityMcpArgs(access, pointerPath), env: []};
 }
 
 /** 新 runtime 或外部 MCP 客户端走 HTTP 通道时的唯一契约：一个地址、一个回合级令牌。 */

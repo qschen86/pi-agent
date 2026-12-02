@@ -64,8 +64,8 @@ export const APPS = [
   {
     id: 'shell', name: '设置、导航与缓存（PWA）', tier: 'core',
     api: ['navigation', 'apps', 'platform', 'platform-skills', 'web-release'], pages: ['/share-target'], views: [],
-    routeModules: ['settings', 'version-share', 'share-image-renderer'],
-    assets: ['app.js', 'app-swipe.js', 'close-capsule.js', 'phone-subpage.js', 'app-back.js', 'route-loader.js', 'navigation.js', 'nav-settings.js', 'settings.js', 'pwa.js', 'sw.js', 'theme.js',
+    routeModules: ['settings', 'version-share', 'share-image-renderer', 'page-outline'],
+    assets: ['app.js', 'app-swipe.js', 'close-capsule.js', 'phone-subpage.js', 'app-back.js', 'router-stack.js', 'route-loader.js', 'navigation.js', 'nav-settings.js', 'nav-mode.js', 'settings.js', 'page-outline.js', 'pwa.js', 'sw.js', 'theme.js',
       'splash.js', 'splash.css', 'toast.js', 'keyboard.js', 'orientation.js', 'overlay-history.js', 'seg-indicator.js', 'telemetry.js',
       'local-first.js', 'session-persistence.js', 'session-sync.js', 'version-share.js', 'share-image-renderer.js', 'element-remodel.js', 'styles.css'],
     sources: [], data: ['navigation.json', 'app-switches.json', 'platform-skills.json', 'runtime-billing.json', 'fx-rates.json', 'ui-refinement/']

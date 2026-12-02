@@ -214,13 +214,15 @@ const tailHash = (bytes: Buffer): string => createHash("sha1").update(bytes).dig
 function foldEntry(snapshot: StatsSnapshot, entry: DeployHistoryEntry, timeZone?: string): void {
   snapshot.total++;
   snapshot.counts[entry.state]++;
-  const addRuntime = (stats: DeployPeriodStats) => {
+  const addRuntime = (byRuntime: Record<DeployRuntime, DeployPeriodStats>) => {
+    // 老快照里没有后来新增 runtime 的 key：按 0 起算，别在 undefined 上 ++
+    const stats = (byRuntime[entry.runtimeKind] ??= emptyPeriod());
     stats.total++;
     if (entry.state === "ok") stats.ok++;
     else if (entry.state === "failed") stats.failed++;
     else stats.other++;
   };
-  addRuntime(snapshot.runtimeStats[entry.runtimeKind]);
+  addRuntime(snapshot.runtimeStats ??= emptyRuntimeStats());
   // 日志的无时区时间由守候进程按本机时区写入，atMs 已按相同本机时区解析。
   if (timeZone && !entry.atMs) return;
   const date = timeZone
@@ -229,7 +231,7 @@ function foldEntry(snapshot: StatsSnapshot, entry: DeployHistoryEntry, timeZone?
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
   let day = snapshot.days[date];
   if (!day) { day = { total: 0, ok: 0, failed: 0, runtimes: { codex: 0, "claude-code": 0, pi: 0, antigravity: 0, unknown: 0 }, runtimeStats: emptyRuntimeStats() }; snapshot.days[date] = day; }
-  addRuntime(day.runtimeStats[entry.runtimeKind]);
+  addRuntime(day.runtimeStats ??= emptyRuntimeStats());
   day.total++;
   if (entry.state === "ok") day.ok++;
   else if (entry.state === "failed") day.failed++;

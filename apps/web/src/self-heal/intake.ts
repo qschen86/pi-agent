@@ -3,7 +3,8 @@
  * 报错来源不再各自建「平台 / debug」待办，而是把一条「结论候选」投给自愈，由自愈按板块归类、按策略处置，
  * 人的决策（批准修复 / 不修复 / 以后忽略这类）也只在自愈里做。
  *
- * 投递是内存队列：生产方（错误统计、链路分诊）在自愈夜检里同步投递，缓存监控 / 门禁 flaky 由自愈发问时生成。
+ * 投递有两条路：进程内的生产方（错误统计、链路分诊）在夜检里同步投递到内存队列，缓存监控 / 门禁 flaky 由自愈发问时生成；
+ * 独立进程的定时任务（每晚全部测试这类）通过 POST /api/self-heal/intake 落到自愈 state 里（InboundItem），夜检开始时一起取走。
  * 去重键沿用各来源自己的指纹，保证同一根因不会因为来源不同而开两条结论。
  */
 import type { Assessment } from "../error-stats/store.js";
@@ -12,7 +13,20 @@ import { boardOfFingerprint, type BoardId } from "./boards.js";
 import type { Plan } from "./policy.js";
 import type { TaskRef } from "./store.js";
 
-export type IntakeSource = "stats" | "trace" | "report" | "cache" | "flaky";
+/** 可重放账里的一条：夜检整轮成功前一直留着，失败了下一轮补投。 */
+export interface ReplayEntry { at: string; item: IntakeItem }
+
+export type IntakeSource = "stats" | "trace" | "report" | "cache" | "metric" | "flaky" | "server" | "host" | "task" | "ui";
+
+/**
+ * 独立进程投递的一条候选（落盘在自愈 state 的 inbound 里）。
+ * 定时任务失败/没按时完成是「结果型」信号，没有报错指纹，去重键由任务自己给（任务 + 原因 + 日期）。
+ */
+export interface InboundItem {
+  at: string;
+  taskId: string;
+  item: IntakeItem;
+}
 
 /** 一条结论候选：谁发现的、属于哪个板块、去重键、方案与证据。 */
 export interface IntakeItem {
@@ -45,15 +59,20 @@ export interface IntakeQueue extends IntakeSink {
   /** 取走并清空这一轮投递的条目（同一来源 + 去重键只留最后一条）。 */
   drain(): IntakeItem[];
   size(): number;
+  /** 每次投递都同步通知一次：自愈用它把候选记进可重放账，进程中途挂掉也不丢。 */
+  onSubmit(listener: (items: IntakeItem[]) => void): void;
 }
 
 /** 内存队列：只在一轮夜检内有效，夜检结束后清空。 */
 export function createIntakeQueue(): IntakeQueue {
   const buffer = new Map<string, IntakeItem>();
+  const listeners: Array<(items: IntakeItem[]) => void> = [];
   const id = (i: IntakeItem) => `${i.source}\u0001${i.key}`;
   return {
     submit(items) {
-      for (const item of Array.isArray(items) ? items : [items]) {
+      const batch = Array.isArray(items) ? items : [items];
+      for (const l of listeners) { try { l(batch); } catch { /* 记账失败不能影响投递本身 */ } }
+      for (const item of batch) {
         const key = id(item);
         const prev = buffer.get(key);
         if (!prev) { buffer.set(key, item); continue; }
@@ -68,7 +87,8 @@ export function createIntakeQueue(): IntakeQueue {
       buffer.clear();
       return out;
     },
-    size: () => buffer.size
+    size: () => buffer.size,
+    onSubmit(listener) { listeners.push(listener); }
   };
 }
 

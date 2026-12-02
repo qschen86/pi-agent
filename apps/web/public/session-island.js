@@ -38,6 +38,8 @@
     return b.classList.contains("nav-bottom") && b.classList.contains("rt-phone-list") && !b.classList.contains("settings-mode") && !b.classList.contains("stats-mode");
   };
   const inSession = () => /^#\/rt(?:\/|$)/.test(location.hash);
+  // 导航模式「下拉进产物」时，会话列表是首页、底下没有底栏：这层不挂光韵（那团光表示「球在上方 / 在底栏后面」）
+  const navDown = () => document.documentElement.dataset.navMode === "down";
 
   /* ---------------- 智能球光印迁移动画（底边光晕 ↔ 顶边光韵） ---------------- */
   const flight = { active: false, kind: "", phase: "idle", y: 0, arrived: false, pageReady: false, arriveTimer: 0, handoffTimer: 0, fallbackTimer: 0 };
@@ -129,11 +131,12 @@
     return true;
   }
 
-  function flightMove(kind, offset, isReady) {
+  function flightMove(kind, offset, isReady, threshold = 72) {
     if (!flight.active || flight.kind !== kind || reduced()) return;
     const node = ensureFlight();
     const dist = Math.max(0, Number(offset) || 0);
-    const progress = Math.min(1, dist / 72);
+    const limit = Number(threshold) > 0 ? Number(threshold) : 72;
+    const progress = Math.min(1, dist / limit);
     const y = kind === "exit" ? bottomAnchorY() - dist : topAnchorY() + dist;
     flight.phase = isReady ? "ready" : "drag";
     node.dataset.phase = flight.phase;
@@ -279,15 +282,17 @@
   function render() {
     const nowList = phoneSessionList();
     const nowHome = phoneHome();
+    // 下拉模式里会话列表那一层没有底栏、也不挂光韵：从这里切出去不再让光韵从底边飞一趟
+    const quiet = navDown() && wasSessionList && !nowList;
     if (wasSessionList !== null && nowList !== wasSessionList && (nowList || nowHome)) {
-      if (!window.piSessionDrawer?.busy?.() && !flight.active && !reduced() && !document.hidden) {
+      if (!quiet && !window.piSessionDrawer?.busy?.() && !flight.active && !reduced() && !document.hidden) {
         flightAuto(wasSessionList ? "exit" : "enter");
       }
     }
     if (nowList || nowHome) wasSessionList = nowList;
     else wasSessionList = null;
     if (inSession()) markSeen();
-    const on = (nowList || (nowHome && !inSession())) && !document.hidden;
+    const on = (nowList ? !navDown() : nowHome && !inSession()) && !document.hidden;
     if (!on && !el) return;
     const halo = ensure();
     halo.classList.toggle("at-bottom", nowList);

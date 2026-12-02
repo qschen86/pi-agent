@@ -22,6 +22,7 @@ import { PublicMemoryStore } from './memory/public/store.js';
 import { buildCatalog, projectAliasesOf, canonicalProjectOf } from './memory/public/projects.js';
 import { mountPublicMemoryRoutes } from './memory/public/routes.js';
 import { PipelineService, needsInstantIntake, pipelineRoot } from './memory/public/pipeline/service.js';
+import { memoryPendingNotice } from './memory/public/pending-notice.js';
 import { mountArchitectureRoutes } from './memory/architecture/routes.js';
 import { captureSessions } from './memory/public/pipeline/capture.js';
 import { PipelineStore } from './memory/public/pipeline/store.js';
@@ -53,7 +54,7 @@ import type { PickFolderInput } from "./console.js";
 import { NOTE_IMAGE_MAX_BYTES, type NoteImage } from "./notes.js";
 import { noteCalendarEvents, eventsInRange } from "./calendar.js";
 import { pendingRepeatLabel, pendingScheduleHint } from "./note-schedule-pending.js";
-import { beijingDayStartMs } from "./platform-time.js";
+import { beijingDateKey, beijingDayStartMs } from "./platform-time.js";
 import type { DeepSeekRuntimeSession } from "./deepseek-usage.js";
 import { readBilling, todayCost } from "./platform-billing.js";
 import { STATS_DEFAULT_DAYS, STATS_MAX_DAYS, StatsService } from "./stats.js";
@@ -889,8 +890,15 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     mountArchitectureRoutes(app,{allowed:c=>!isPublic(c)||runtime.settings().publicControl});
     // v2 流水线：直接从平台会话账本提炼（独立于各 runtime 的私有记忆）；每日定时运行默认关，手动触发随时可用
     if(options.memoryTitlePort&&ledgerDir){
+      // 记忆的待决策（冲突 + 归属待判定）也进通知服务：一轮运行 / 整理落盘后按这一刻的条数记一条。
+      const publishMemoryPending = (counts: { conflicts: number; pendingScopes: number; newest: string }): void => {
+        const notice = memoryPendingNotice(counts);
+        if (!notice) return;
+        try { svc.serviceNotifications.publish(notice); } catch (e) { console.warn(`[memory-pipeline] 待决策通知写入失败：${(e as Error).message}`); }
+      };
       const pipeline=new PipelineService({dataDir:ledgerDir,root:pipelineRoot(ledgerDir),port:options.memoryTitlePort,enabled:()=>publicMemoryService?.settings().pipelineEnabled===true,log:m=>console.warn(`[memory-pipeline] ${m}`),
         onChange:()=>{try{publicMemoryService?.ensureIndex();}catch{/* 接口兜底 */}},
+        onSettled:counts=>publishMemoryPending(counts),
         // 进展标题：集成部署的“Merge commit …”换成会话自己的提交标题（到各项目的仓库根里查）
         resolveTitle:gitTitleResolver(()=>[...new Set([...runtime.store.allBindings()].map(b=>b.worktree?.repoRoot).filter((r):r is string=>!!r))])});
       instantPipeline=pipeline;
@@ -1251,6 +1259,26 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     return svc.listNotes().filter(note => ids.has(note.id))
       .map(note => links?.[note.id]?.length ? { ...note, sessions: links[note.id] } : note);
   };
+  // 会话列表顶部快捷栏的两个数字（只有数字，不含正文）：置顶未完成的记录几条（待办 + 日程，与「今日推荐」里的置顶同口径）、
+  // 今天还没结束的日程几件事（周期日程同一件事当天只算一次）。删完 / 改完后的记录不再计入。
+  app.get("/api/notes/badges", (c) => handle(c, async () => {
+    const now = Date.now();
+    const dayStart = beijingDayStartMs(beijingDateKey(new Date(now)));
+    const dayEnd = dayStart + 86_400_000;
+    const notes = svc.notes.list();
+    const from = new Date(dayStart).toISOString(), to = new Date(dayEnd).toISOString();
+    // 全天事件的起止是日期（end 已排除当天），时刻事件是 ISO：两者都先换算成毫秒再比。
+    const time = (value: string) => /^\d{4}-\d{2}-\d{2}$/.test(value) ? beijingDayStartMs(value) : Date.parse(value);
+    const today = new Set<string>();
+    for (const note of notes) {
+      if (note.done || note.kind === "note") continue;
+      const events = noteCalendarEvents(note, { from, to });
+      // 还没结束（end > now）且落在今天（start < 明天零点）：明天的事件、昨天已经过去的不算。
+      if (events.some((event) => time(event.end) > now && time(event.start) < dayEnd)) today.add(note.id);
+    }
+    c.header("cache-control", "private, no-store");
+    return { pinnedTodos: notes.filter((note) => note.pinned && !note.done).length, todaySchedules: today.size };
+  }));
   // 日程提醒：未来 N 天内到点的提醒（人自己的日程）；页面「即将提醒」与调试都用它。
   app.get("/api/notes/reminders", (c) => handle(c, async () => {
     const days = Math.max(1, Math.min(30, Number(c.req.query("days")) || 8));

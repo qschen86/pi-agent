@@ -442,7 +442,8 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     }
   });
   app.get("/api/runtime-profiles", async (c) => {
-    await ctx.codexReset?.refreshBadge?.();
+    // 重置卡数是对外 HTTPS（最长 5s）：后台刷新，本次直接用上一份快照，不让档案列表等外网。
+    void ctx.codexReset?.refreshBadge?.()?.catch(() => {});
     const profiles: Array<ReturnType<RuntimeSessionManager["profiles"]>[number] & { balances?: ProviderBalance[] }> = mgr.profiles();
     // Pi 没有订阅额度窗口：改为显示它所用模型服务的账户余额
     const pi = profiles.find((p) => p.runtimeKind === "pi");

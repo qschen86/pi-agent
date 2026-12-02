@@ -77,6 +77,10 @@ function rtDirectoryRenderListOnly() {
     return;
   }
   const scroll = old.querySelector(".rt-items")?.scrollTop ?? 0;
+  // 横向条（底部 runtime 卡片、运行时筛选）也要留在原处：只保住纵向滚动的话，刚滑到最右边看额度，
+  // 下一次实时更新 / 额度刷新把列表重画一遍就被拽回最左边，卡片内容还没看清
+  const scrollsX = new Map();
+  old.querySelectorAll("[data-keep-scroll-x]").forEach((el) => scrollsX.set(el.dataset.keepScrollX, el.scrollLeft));
   // 正在列表里输入（如搜索框）：重绘后把焦点与光标放回去，不打断输入
   const active = document.activeElement;
   const key = active && old.contains(active) && active.dataset ? active.dataset.key : undefined;
@@ -86,6 +90,10 @@ function rtDirectoryRenderListOnly() {
   rtSyncInfo(document.querySelector(".rt-layout"));
   rtSyncMobileHeader();
   const items = next.querySelector(".rt-items"); if (items) items.scrollTop = scroll;
+  if (scrollsX.size) next.querySelectorAll("[data-keep-scroll-x]").forEach((el) => {
+    const left = scrollsX.get(el.dataset.keepScrollX);
+    if (left) el.scrollLeft = left;
+  });
   if (key) { const again = next.querySelector(`[data-key="${CSS.escape(key)}"]`); if (again) { again.focus(); if (sel) try { again.setSelectionRange(sel[0], sel[1]); } catch { /* 部分输入类型不支持 */ } } }
 }
 /** 展开 / 收起列表搜索；收起时清空搜索词与运行时筛选，恢复完整列表（筛选行是搜索区的一部分，收起后不留看不见的条件） */
@@ -280,8 +288,8 @@ function rtRuntimesSummary({ top = false } = {}) {
       h("span", { class: "rt-rt-sum-lines" }, lines),
       // 右上角：有可用 reset 卡时的小标（与输入区账户胶囊同一套，数据在同一份额度快照里）
       typeof rtResetDot === "function" ? rtResetDot(kind, d.rateLimit) : null,
-      // 置顶时它替代了新建按钮：悬停 / 聚焦整格盖上「＋ 用 X 新建」，可用时才出现
-      top && !unavailable ? h("span", { class: "rt-rt-sum-plus", "aria-hidden": "true" }, `＋ 用 ${RT_SHORT[kind] || RT_KIND[kind]} 新建`) : null);
+      // 置顶时它替代了新建按钮：悬停 / 聚焦整格盖上「＋ 新建会话」，可用时才出现（换哪个方框都是同一个入口，文案不写 runtime）
+      top && !unavailable ? h("span", { class: "rt-rt-sum-plus", "aria-hidden": "true" }, "＋ 新建会话") : null);
   });
   // 两端保持同一条额度栏；窄列在栏内滚动，不改变页面宽度。
   return h("div", { class: `rt-runtimes-summary${top ? " rt-sum-top" : ""}`, role: "group", "aria-label": "用哪个 runtime 新建会话（附账户额度与余额）" },
@@ -320,9 +328,36 @@ function rtSummaryWatch(node) {
 
 const RT_TODAY_COLLAPSED_KEY = "pi.rt.todayCollapsed";
 let rtTodayCollapsed = false;
+/**
+ * 设置 → 会话列表里的「今天的日程与推荐」开关（本机，和折叠状态一样只记住这台设备）。
+ * 关掉后列表到底直接结束：连「会话到这里」那一行分隔线一起不渲染。内容本身还在待办应用里。
+ */
+const RT_TODAY_HIDDEN_KEY = "pi.rt.todayHidden";
+let rtTodayHidden = false;
+function rtTodayReadHidden() {
+  try { rtTodayHidden = localStorage.getItem(RT_TODAY_HIDDEN_KEY) === "true"; } catch { rtTodayHidden = false; }
+  return rtTodayHidden;
+}
+// 设置页用的读写口（设置 → 会话列表）：这个模块按路由懒加载，设置页可能先打开，所以那边也直接读写同一个本机键，
+// 两边的配合只靠这个键与 pi-rt-today-change 事件，不靠先后顺序。
+if (!window.piRtToday) {
+  window.piRtToday = {
+    hidden: rtTodayReadHidden,
+    setHidden(hidden) {
+      rtTodayHidden = !!hidden;
+      try { if (rtTodayHidden) localStorage.setItem(RT_TODAY_HIDDEN_KEY, "true"); else localStorage.removeItem(RT_TODAY_HIDDEN_KEY); } catch { /* 存不下就只对本次生效 */ }
+      window.dispatchEvent(new CustomEvent("pi-rt-today-change", { detail: { hidden: rtTodayHidden } }));
+      return rtTodayHidden;
+    },
+  };
+  const refresh = () => { if (typeof rtDirectoryVisible === "function" && rtDirectoryVisible()) rtDirectoryRenderListOnly(); };
+  window.addEventListener("pi-rt-today-change", refresh);
+  window.addEventListener("storage", (ev) => { if (ev.key === RT_TODAY_HIDDEN_KEY) refresh(); });
+}
 /** 当前设备记住整个今日区域的展开状态；存储不可用时仍能在本页切换。 */
 function rtTodaySegment() {
   if (typeof noteTodaySection !== "function") return null;
+  if (rtTodayReadHidden()) return null;
   try { rtTodayCollapsed = localStorage.getItem(RT_TODAY_COLLAPSED_KEY) === "true"; } catch { /* in-memory preference */ }
   const toggle = h("button", {
     type: "button", class: "rt-today-divider", "data-key": "rt-today-toggle",
@@ -504,10 +539,35 @@ function rtListBase() {
           const hasAlert = !!navSettings?.classList.contains("has-capability-alert");
           const settingsTitle = navSettings?.title || "全局设置：本设备能力、导航、版本与故障上报";
           const settingsDesc = hasAlert ? (settingsTitle.includes("能力") ? "本设备有能力尚未开启" : "有运行时可更新") : null;
-          return h("button", { type: "button", class: `rt-icon-link rt-settings-link${hasAlert ? " has-capability-alert" : ""}`, title: settingsTitle, "aria-label": "设置", ...(settingsDesc ? { "aria-description": settingsDesc } : {}), onclick: () => window.piOpenSettings?.() }, rtGearIcon());
+          return h("button", { type: "button", class: `rt-icon-link rt-settings-link${hasAlert ? " has-capability-alert" : ""}`, title: settingsTitle, "aria-label": "设置", ...(settingsDesc ? { "aria-description": settingsDesc } : {}), onclick: () => {
+            // 不依赖 nav-settings.js 先加载完：它的入口全局没挂上时直接跳设置路由，不让这颗齿轮点了没动静。
+            window.piNavDiag?.("nav-header-settings-click", { hasGlobal: typeof window.piOpenSettings });
+            if (typeof window.piOpenSettings === "function") window.piOpenSettings();
+            else if (location.hash !== "#/settings") location.hash = "#/settings";
+          } }, rtGearIcon());
         })(),
         // 手机的状态区（夜间 / 设置 / 连接状态）：底栏没有「更多」了，入口在会话页头部
-        h("button", { type: "button", class: "rt-icon-link rt-status-link", "data-nav-more-trigger": "", title: "夜间、设置与连接状态", "aria-label": "夜间、设置与连接状态", onclick: () => window.navToggleStatus?.() }, window.navStatusIcon?.() || "⚙"))),
+        h("button", { type: "button", class: "rt-icon-link rt-status-link", "data-nav-more-trigger": "", title: "夜间、设置与连接状态", "aria-label": "夜间、设置与连接状态", onclick: () => {
+          // 菜单开关自己也能兜住：入口全局没挂上时就地开关 #nav-more；点下去菜单没有任何变化（原生 click 被杀）就再补一次。
+          const menu = document.getElementById("nav-more"), before = menu ? menu.hidden : null;
+          window.piNavDiag?.("nav-header-gear-click", { menuHiddenBefore: before, hasGlobal: typeof window.navToggleStatus });
+          const toggle = () => {
+            if (typeof window.navToggleStatus === "function") window.navToggleStatus();
+            else if (menu) { menu.hidden = !menu.hidden; window.syncNavMore?.(); }
+          };
+          toggle();
+          // 只在这一下真的没能让菜单变化时补一次：已经变化过（比如紧接着进设置把它收起）就再也不插手；
+          // 期间用户又点了一下（时间戳变了）也不插手。
+          const after = menu ? menu.hidden : null;
+          const stamp = (window.piNavGearTapAt = Date.now());
+          setTimeout(() => {
+            if (after !== before || window.piNavGearTapAt !== stamp) return;
+            const now = document.getElementById("nav-more");
+            if (!now || now.hidden !== before) return;
+            window.piNavDiag?.("nav-header-gear-retry", { menuHiddenBefore: before });
+            toggle();
+          }, 260);
+        } }, window.navStatusIcon?.() || "⚙"))),
     // 搜索默认收起成图标；有搜索词时保持展开，看得出列表正在被筛选
     searchOpen ? h("div", { class: "rt-search-row", id: "rt-search-box" },
       h("input", { class: "rt-search", type: "search", placeholder: "搜索标题或目录…", "aria-label": "搜索会话", value: f.q, "data-key": "rt-search",
@@ -885,8 +945,10 @@ function rtQuotaResumeBadge(e) {
   if (!q || !q.scheduledFor || !Number.isFinite(Date.parse(q.scheduledFor))) return null;
   const at = new Date(q.scheduledFor);
   const when = at.toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" });
-  const why = q.known === false ? "额度暂时用尽" : `${q.window || "额度"}额度已用尽`;
-  const title = `${why}，预计北京时间 ${when} 重置后自动继续（不需要你操作，打开会话可取消）`;
+  const why = q.mismatch ? "额度读数与报错不一致" : q.known === false ? "额度暂时用尽" : `${q.window || "额度"}额度已用尽`;
+  const title = q.mismatch
+    ? `额度读数显示还有额度，但服务端报错要等更久（读数与报错不一致），北京时间 ${when} ${q.mismatch.rechecked ? "按报错时间自动继续" : "左右先试发一次"}（不需要你操作，打开会话可取消）`
+    : `${why}，预计北京时间 ${when} 重置后自动继续（不需要你操作，打开会话可取消）`;
   return h("span", {
     class: "badge accent rt-item-quota-resume", "data-rt-quota-resume": q.scheduledFor,
     title, "aria-label": `${why}，自动续聊倒计时 ${rtQuotaResumeLeft(q.scheduledFor)}`

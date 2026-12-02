@@ -3053,7 +3053,7 @@ const NOTE_LINK_FILTERS = [
 const NOTE_KIND_FILTERS = [
   { key: "note", label: "笔记" },
   { key: "todo", label: "待办" },
-  { key: "event", label: "日历" }
+  { key: "event", label: "日程" }
 ];
 // 每个大类各自有哪些筛选项；没列出的就是没有（笔记没有完成状态，所以不显示、也不按它筛）。
 const NOTE_KIND_DIMENSIONS = {
@@ -3418,6 +3418,25 @@ function noteSetKindFilter(filter, { keepOpen = false, automatic = false } = {})
     noteScrollListToHead();
   });
 }
+
+/**
+ * 从外面打开某个大类（会话列表那条弱化的快捷栏：日程 / 待办 / 笔记）。
+ * 已经在待办这一页就地切（走 tab 那套：各 Tab 记住自己的筛选、滑动方向、固顶位置）；
+ * 还没进页面时先把状态写好再换页，别让页面先按默认的待办渲染一遍。
+ */
+window.piNotesOpenKind = function (kind) {
+  const next = NOTE_KIND_FILTERS.some((o) => o.key === kind) ? kind : "todo";
+  if (ui.view === "notes") { ui.notesTab = "records"; noteSetKindFilter(next); return; }
+  ui.notesTab = "records";
+  ui.notesKindFilter = next;
+  const saved = (ui.notesTabFilters || {})[next];
+  ui.notesFilter = saved ? saved.status : next === "todo" ? "todo" : "all";
+  ui.notesLinkFilter = saved ? saved.link : "all";
+  ui.notesCategories = saved ? [...saved.categories] : [];
+  ui.notesCategory = ui.notesCategories.length === 1 ? ui.notesCategories[0] : "";
+  ui.notesFilteredCounts = null;
+  if (location.hash !== "#/notes") location.hash = "#/notes"; else renderMain();
+};
 
 /** 切大类时撑高的列表区只在头部固顶期间保留；滚回头部离开顶部就放开，免得页面底部多出空白。 */
 function noteReleasePinFill() {

@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { BoardId } from "./boards.js";
 import { BOARDS } from "./boards.js";
+import type { InboundItem, IntakeItem, ReplayEntry } from "./intake.js";
 import type { Plan } from "./policy.js";
 import type { RoiEntry } from "./roi.js";
 
@@ -51,7 +52,7 @@ export interface Impact {
 export interface Finding {
   id: string;
   board: BoardId;
-  source: "stats" | "trace" | "report" | "cache" | "flaky";
+  source: "stats" | "trace" | "report" | "cache" | "metric" | "flaky" | "server" | "host" | "task" | "ui";
   /** 去重键：错误统计的指纹 / 链路 finding 的指纹（传输层报错是固定簇键 cluster:v1|transport|<类型>） */
   key: string;
   /** 用簇键合并时，这条结论背后的原始指纹（按路由 / 页面拆开的那些），定位信息靠它保留 */
@@ -76,8 +77,14 @@ export interface Finding {
   noteId?: string;
   tasks: TaskRef[];
   history: Array<{ at: string; result: Result; reason: string }>;
-  /** 自动修复连续失败次数：达到上限不再自动重试 */
+  /** 自动修复连续失败次数（只数「修复没做成」这一类）：达到上限不再自动重试 */
   failedAttempts?: number;
+  /** 因额度 / 服务暂时不可用没能开始的连续次数：不占上面的名额，每晚自动重试，上限更宽（见 failure.ts） */
+  transientFailures?: number;
+  /** 暂时性失败后重试用的修复模式（按原来的处置路径再开一次） */
+  retryMode?: "gated" | "confirm";
+  /** 最近一次启动修复 / 部署的来源：定时夜检统一并入当晚 1 条汇总，指标自愈或人工操作即时通知。 */
+  notifyOrigin?: "nightly" | "metric" | "human";
   createdAt: string;
   updatedAt: string;
 }
@@ -86,7 +93,7 @@ export interface Check {
   id: string;
   runId: string;
   board: BoardId;
-  trigger: "schedule" | "catch-up" | "manual";
+  trigger: "schedule" | "catch-up" | "manual" | "metric";
   startedAt: string;
   finishedAt?: string;
   status: "running" | "ok" | "failed";
@@ -115,7 +122,17 @@ export interface PendingSummary {
   /** 需要（重新）评估的指纹：新指纹 / 次数翻倍 / 新 runtime / 非「值得做」满 14 天复评 */
   assess: number;
   cache: number;
+  /** 指标自愈候选（CI 部署成功率 / 次均成功耗时等越线且无活跃结论的项） */
+  metrics?: number;
   flaky: number;
+  /** 独立进程进接投递的候选（每晚全部测试这类定时任务） */
+  inbound?: number;
+  /** 服务端事件采集里还没有结论的候选（已有结论的同类不重复算，否则每晚都有「新东西」） */
+  server?: number;
+  /** 高访问量页面里有界面升级、还没核对的页数（只数 git 改动，不调模型） */
+  ui?: number;
+  /** 上一轮夜检没处理完、留在可重放账里的候选 */
+  replay?: number;
   /** 上次检查之后新出现多少条报错（预演采集得到的真实条数，只用于文案） */
   errorsSinceLastRun: number;
 }
@@ -123,7 +140,7 @@ export interface PendingSummary {
 /** 一次没跑成的记录：为什么跳过。 */
 export interface SkipRecord {
   at: string;
-  trigger: "schedule" | "catch-up" | "manual";
+  trigger: "schedule" | "catch-up" | "manual" | "metric";
   reason: "nothing-pending" | "already-running" | "not-serving" | "stalled";
   detail: string;
 }
@@ -132,16 +149,70 @@ export interface IgnoreRule { id: string; board: BoardId; match: string; reason:
 export interface BoardSettings { model?: string; effort?: string }
 export interface Settings { boards: Partial<Record<BoardId, BoardSettings>>; ignore: IgnoreRule[] }
 
+/** 每晚全部测试（nightly-regression.json）的只读状态摘要。 */
+export interface NightlyRegressionStatus {
+  state?: string;
+  sha?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  summary?: string;
+  lastRunDate?: string;
+  lastAttemptDate?: string;
+  attemptsToday?: number;
+  nextAttemptAt?: string | null;
+}
+
+/**
+ * 待发出的定时自愈汇总：
+ * 每晚夜检跑完后先挂起，等当晚自动修复会话全部收尾且当天全部测试跑完（或到兜底截止时间），
+ * 再合并为一条通知发出，避免把夜检、待审、单条修复结果、全量测试拆成一串通知。
+ */
+export interface PendingDigest {
+  runId: string;
+  /** 北京时间日期 YYYY-MM-DD */
+  date: string;
+  trigger: "schedule" | "catch-up" | "manual";
+  createdAt: string;
+  /** 最晚兜底发出的时间（ISO）：定时为当天北京时间 08:00（至少留 4 小时），手动为创建后 4 小时 */
+  deadlineAt: string;
+  /** 定时 / 补跑且本机启用了每晚全部测试时等待其完成；手动夜检不卡在全量测试 */
+  waitRegression: boolean;
+  fresh: number;
+  absorbed: number;
+  findingIds: string[];
+  /** 本轮正在修复 / 评估中、需要等跑完的结论 id */
+  trackedFindingIds: string[];
+  /** 夜检末尾顺带对账出的变化（不再单独一条条发） */
+  reconciledNotes: string[];
+  /** 夜检期间报错采集对不上账的告警（并入当晚汇总，不再单独发 error-analysis） */
+  coverageAlerts: string[];
+}
+
 export interface State {
   version: 1; settings: Settings; checks: Check[]; findings: Finding[]; lastRunAt?: string;
   /** 旧 debug 待办迁移完成时刻 */ migratedAt?: string;
   /** 最近几次「没跑」的原因（只留最近 20 条） */ skips?: SkipRecord[];
   /** 最近一次待处理判定快照（页面显示「这次要不要跑」） */ lastPending?: PendingSummary;
+  /** 独立进程投递的候选：夜检开始取走，本轮成功后才清（失败下一轮重来） */
+  inbound?: InboundItem[];
+  /** 进程内来源（错误统计 / 链路分诊）投递的候选的可重放账：每次投递即落盘，整轮夜检成功后才清，中途失败下一轮补投 */
+  replay?: ReplayEntry[];
+  /** 待发出的每晚（或手动）自愈汇总通知：等修复会话与每晚全部测试收尾后合并为 1 条发出 */
+  pendingDigest?: PendingDigest;
+  /** 最近一次已发出「每晚定时自愈汇总」的北京时间日期 YYYY-MM-DD，用于去重 */
+  lastDigestDate?: string;
 }
 
 const KEEP_CHECK_DAYS = 90;
 const DAY_MS = 86_400_000;
 const KEEP_SKIPS = 20;
+/** 外部投递最多留多久 / 多少条：任务挂了没人取也不能无限长。 */
+const KEEP_INBOUND_DAYS = 7;
+const MAX_INBOUND = 30;
+/** 可重放账的上限：夜检连着失败也不能无限长；链路候选一晚上最多几十条 */
+const KEEP_REPLAY_DAYS = 7;
+const MAX_REPLAY = 200;
+const replayId = (i: IntakeItem) => `${i.source}\u0001${i.board}\u0001${i.key}`;
 const empty = (): State => ({ version: 1, settings: { boards: {}, ignore: [] }, checks: [], findings: [] });
 
 export class SelfHealStore {
@@ -241,6 +312,64 @@ export class SelfHealStore {
 
   setPending(p: PendingSummary): void {
     this.mutate((s) => { s.lastPending = p; });
+  }
+
+  /* ------------------------------ 外部投递 ------------------------------ */
+
+  /** 独立进程投递一条候选：同一任务同一去重键覆盖成最新一条，最多留 7 天 / 30 条。 */
+  addInbound(entry: InboundItem): InboundItem {
+    return this.mutate((s) => {
+      const cutoff = this.now().getTime() - KEEP_INBOUND_DAYS * DAY_MS;
+      const kept = (s.inbound ?? []).filter((e) => Date.parse(e.at) >= cutoff
+        && !(e.taskId === entry.taskId && e.item.key === entry.item.key));
+      s.inbound = [...kept, entry].slice(-MAX_INBOUND);
+      return entry;
+    });
+  }
+
+  /** 还没处理的投递（只读；夜检成功后才清，本轮失败要能下一轮重来）。 */
+  inboundItems(): InboundItem[] {
+    this.refresh();
+    return [...(this.state.inbound ?? [])];
+  }
+
+  /** 清掉这些投递（按任务 + 去重键）。 */
+  clearInbound(entries: InboundItem[]): void {
+    if (!entries.length) return;
+    const keys = new Set(entries.map((e) => `${e.taskId}\u0001${e.item.key}`));
+    this.mutate((s) => { s.inbound = (s.inbound ?? []).filter((e) => !keys.has(`${e.taskId}\u0001${e.item.key}`)); });
+  }
+
+  /* ------------------------------ 可重放账 ------------------------------ */
+
+  /** 记一批候选（同一来源 + 板块 + 去重键后到覆盖，簇键候选的成员并起来）。 */
+  stashReplay(items: IntakeItem[]): void {
+    if (!items.length) return;
+    this.mutate((s) => {
+      const at = this.now().toISOString();
+      const cutoff = this.now().getTime() - KEEP_REPLAY_DAYS * DAY_MS;
+      const map = new Map<string, ReplayEntry>();
+      for (const e of s.replay ?? []) if (Date.parse(e.at) >= cutoff) map.set(replayId(e.item), e);
+      for (const item of items) {
+        const prev = map.get(replayId(item));
+        const members = [...new Set([...(prev?.item.members ?? []), ...(item.members ?? [])])];
+        map.set(replayId(item), { at, item: members.length ? { ...item, members } : item });
+      }
+      s.replay = [...map.values()].slice(-MAX_REPLAY);
+    });
+  }
+
+  /** 还没处理完的候选（只读）。 */
+  replayItems(): ReplayEntry[] {
+    this.refresh();
+    return [...(this.state.replay ?? [])];
+  }
+
+  /** 这些候选已经处理完，从账上划掉；账上同一键后来又被覆盖成更新的一条（时间更晚）的不动。 */
+  clearReplay(entries: ReplayEntry[]): void {
+    if (!entries.length) return;
+    const at = new Map(entries.map((e) => [replayId(e.item), e.at]));
+    this.mutate((s) => { s.replay = (s.replay ?? []).filter((e) => { const seen = at.get(replayId(e.item)); return !(seen !== undefined && e.at <= seen); }); });
   }
 
   /* ------------------------------ 检查 / 结论 ------------------------------ */

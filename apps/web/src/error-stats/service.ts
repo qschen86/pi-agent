@@ -7,7 +7,7 @@
  *    - 记忆强约束：任意 runtime 重试用尽 1 次就建（规则本身可能有问题）；
  *    - 门禁 flaky：同一个测试文件近 7 天「复跑才通过」≥3 次就建（规则触发，不调 AI；隔离由门禁自己自动做，这里只通知）。
  * 每个指纹只建一次；待办完成 / 删除视为人的决定，之后只有新证据才再提醒。
- * 时间一律按北京时间（UTC+8）：独立调度每晚 23:50 跑；现在由自愈夜检（03:00，见 self-heal/）发起，待办里的时间也是北京时间。
+ * 时间一律按北京时间（UTC+8）：独立调度每晚 23:50 跑；现在由报错夜检（03:00，见 self-heal/）发起，待办里的时间也是北京时间。
  */
 import type { JointIssue } from "../diagnostics/joint-context.js";
 import { existsSync, readFileSync } from "node:fs";
@@ -85,9 +85,9 @@ export interface ErrorStatsOptions {
   now?: () => Date;
   log?: (m: string) => void;
   /** 采集账对不上时发服务通知（不依赖自愈，人能直接看到） */
-  notify?: (n: { id: string; title: string; body: string }) => void;
+  notify?: (n: { id: string; title: string; body: string; runId?: string }) => void;
   onFinished?: (run: RunRecord) => void;
-  /** 自动发起的时刻（北京时间）；默认 23:50。自愈夜检接管后传 03:00，页面说明和待办文案跟着变 */
+  /** 自动发起的时刻（北京时间）；默认 23:50。报错夜检接管后传 03:00，页面说明和待办文案跟着变 */
   schedule?: { hour: number; minute: number };
 }
 
@@ -245,7 +245,7 @@ export class ErrorStatsService {
     this.options.log?.(`采集账：${describeCollect(audit, coverage)}`);
     if (!audit.alerts.length) return;
     const body = `${audit.alerts.join("；")}。${describeCollect(audit, coverage)}`;
-    try { this.options.notify?.({ id: `error-stats:coverage:${run.id}`, title: "报错采集对不上账", body: body.slice(0, 400) }); }
+    try { this.options.notify?.({ id: `error-stats:coverage:${run.id}`, title: "报错采集对不上账", body: body.slice(0, 400), runId: run.id }); }
     catch (e) { this.options.log?.(`采集告警写入失败：${(e as Error).message}`); }
   }
 

@@ -12,6 +12,7 @@ import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renam
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { antigravityBrowserMcpArgs, antigravityCapabilityMcpArgs } from "./mcp-access.js";
 import type { BrowserAccess } from "./platform-browser.js";
 import type { RuntimeKind, SessionBinding, TurnCacheStats, UsageRecord } from "./types.js";
 import { RUNTIME_KINDS, RUNTIME_LABEL } from "./types.js";
@@ -22,11 +23,15 @@ const DAY = 86_400_000;
 
 /** 纳入监控与热续聊统计的最小上轮上下文（太短时系统提示与最小块下限波动大，没成本风险） */
 export const CACHE_MONITOR_MIN_CONTEXT_TOKENS = 30_000;
-/** 单次重度掉底线：首调命中率低于此值且浪费 >= 30k tokens，单次即告警 */
+/** 单次重度掉底线（用于样本级别严重度标注与 UI 着色） */
 export const CACHE_MONITOR_SEVERE_HIT_RATE = 0.30;
 export const CACHE_MONITOR_SEVERE_WASTED_TOKENS = 30_000;
-/** 轻度退化连续触发次数：同一版本下连续 2 次低于各 runtime 基线触发告警 */
-export const CACHE_MONITOR_DEGRADED_STREAK = 2;
+/** 指标自愈滑动窗口大小：按 runtime 统计最近 5 次有效热续聊首调 */
+export const CACHE_MONITOR_WINDOW_SIZE = 5;
+/** 指标自愈异常触发阈值：过去 5 次中累计 >= 2 次低于基线即发起检测 */
+export const CACHE_MONITOR_WINDOW_ANOMALY_THRESHOLD = 2;
+/** 兼容旧引用：与 CACHE_MONITOR_WINDOW_ANOMALY_THRESHOLD 同值 */
+export const CACHE_MONITOR_DEGRADED_STREAK = CACHE_MONITOR_WINDOW_ANOMALY_THRESHOLD;
 /** 样本文件保留天数（用于近 7 天展示与后续校准 TTL 留存曲线） */
 const SAMPLE_RETENTION_DAYS = 30;
 const MAX_STATE_SESSIONS = 400;
@@ -79,13 +84,12 @@ export function computePrefixFingerprint(input: {
   let mcpSummary = "none";
   if (input.platformBrowser && !input.readOnlyRoom) {
     const pb = input.platformBrowser;
-    // Antigravity 传 pointerPath（固定每会话）；其余驱动如若后续改传 pointerPath 也会体现在此
-    const arg = input.runtimeKind === "antigravity" ? (pb.pointerPath ?? pb.socketPath) : pb.bridgePath;
-    mcpSummary = `${pb.bridgePath}|${arg}`;
+    // Antigravity 直接取驱动实际下发的 argv（pointerPath 固定每会话）；其余驱动按桥接路径
+    mcpSummary = input.runtimeKind === "antigravity" ? antigravityBrowserMcpArgs(pb).join("|") : `${pb.bridgePath}|${pb.bridgePath}`;
   }
   if(input.capabilityGateway&&!input.readOnlyRoom){const cg=input.capabilityGateway;
    // Antigravity 传会话固定的 pointer，socket 本身每回合变，不能进指纹。
-   mcpSummary+=`|capability:${cg.bridgePath}|${input.runtimeKind === "antigravity" ? (cg.pointerPath ?? cg.bridgePath) : cg.bridgePath}`;}
+   mcpSummary+=`|capability:${input.runtimeKind === "antigravity" ? antigravityCapabilityMcpArgs(cg, cg.pointerPath ?? cg.bridgePath).join("|") : `${cg.bridgePath}|${cg.bridgePath}`}`;}
   const mcpHash = sha(mcpSummary, 12);
   const combined = sha(`${roleHash}|${mcpHash}`, 16);
   return {
@@ -158,6 +162,10 @@ export interface CacheAlertEvent {
   cliVersion: string;
   expectedMinHitRate: number;
   warmWindowMs: number;
+  /** 滑动窗口配置与当前窗口统计（近 5 次中累计几次低于基线） */
+  windowSize?: number;
+  windowCount?: number;
+  windowAnomalyCount?: number;
   sample: CacheMonitorSample;
   recentSamples: CacheMonitorSample[];
 }
@@ -540,8 +548,11 @@ export function evaluateTurnCache(input: TurnCacheMeasurementInput): CacheMonito
     input.prevPrefix.platformSha !== input.prefix.platformSha ||
     input.prevPrefix.cliVersion !== input.prefix.cliVersion
   );
-  const sameVersionPrefixDrift = prefixChanged && !versionChanged;
-  const expectedRebuild = prefixChanged && versionChanged;
+  // Antigravity 的 MCP 启动参数一变，每回合顶部工具声明就变、前缀缓存整体失效。参数已固定为「会话 pointer + current 别名」，
+  // 发版/切槽都不该让它变；变了就是我们自己的缺陷，不能算发版的「预期重建」。
+  const agyMcpArgsDrift = prefixChanged && input.runtimeKind === "antigravity" && prefixChangedFields.some((f) => f.startsWith("mcpServers"));
+  const sameVersionPrefixDrift = prefixChanged && (!versionChanged || agyMcpArgsDrift);
+  const expectedRebuild = prefixChanged && versionChanged && !agyMcpArgsDrift;
   const modelChanged = !!input.prevModel && input.prevModel !== input.model;
   // 若本轮首调总输入远小于上轮上下文（< 60%），说明底层发生了自动上下文压缩/截断
   const compacted = input.compactDetected === true || (measured.source !== "codex-turn-delta" && measured.totalIn < prevCtx * 0.60);
@@ -752,11 +763,13 @@ export interface LastSessionCacheState {
 interface CacheMonitorStateFile {
   version: 1;
   lastBySession: Record<string, LastSessionCacheState>;
-  /** dedupKey -> 连续退化样本 */
+  /** 兼容旧字段：历史连续退化样本 */
   streaks: Record<string, CacheMonitorSample[]>;
+  /** baseKey -> 最近 5 次有效热续聊首调样本（含正常与异常，用于累计判定） */
+  windows?: Record<string, CacheMonitorSample[]>;
 }
 
-const emptyState = (): CacheMonitorStateFile => ({ version: 1, lastBySession: {}, streaks: {} });
+const emptyState = (): CacheMonitorStateFile => ({ version: 1, lastBySession: {}, streaks: {}, windows: {} });
 
 export class CacheMonitor {
   private readonly samplesFile: string;
@@ -815,45 +828,47 @@ export class CacheMonitor {
     if (sample.severity === "skipped") return sample;
 
     const baseKey = `${sample.runtimeKind}|${sample.platformSha}|${sample.cliVersion}`;
-    if (sample.severity === "ok") {
-      if (this.state.streaks[baseKey]?.length) {
-        delete this.state.streaks[baseKey];
-        this.saveState();
-      }
-      return sample;
-    }
+    const windows = (this.state.windows ??= {});
+    const windowSamples = [...(windows[baseKey] ?? []), sample].slice(-CACHE_MONITOR_WINDOW_SIZE);
+    windows[baseKey] = windowSamples;
+    const windowAnomalies = windowSamples.filter((s) => s.severity === "degraded" || s.severity === "severe" || s.hitRate < s.expectedMinHitRate);
+    // 同步维护 streaks 仅用于旧状态文件兼容查看
+    if (windowAnomalies.length) this.state.streaks[baseKey] = windowAnomalies;
+    else delete this.state.streaks[baseKey];
+    this.saveState();
 
-    const reason: CacheAlertReason = sample.sameVersionPrefixDrift
-      ? "prefix-drift"
-      : sample.severity === "severe"
-        ? "severe-drop"
-        : "degraded-streak";
-    const dedupKey = `${sample.runtimeKind}|${reason}|${sample.platformSha}|${sample.cliVersion}`;
-
-    if (reason === "degraded-streak") {
-      const prev = this.state.streaks[baseKey] ?? [];
-      const next = [...prev, sample].slice(-6);
-      this.state.streaks[baseKey] = next;
-      this.saveState();
-      if (next.length < CACHE_MONITOR_DEGRADED_STREAK) return sample;
+    // 同版本前缀指纹漂移：说明平台侧注入本身变了，保留单次立即触发检测
+    if (sample.sameVersionPrefixDrift) {
+      const reason: CacheAlertReason = "prefix-drift";
+      const dedupKey = `${sample.runtimeKind}|${reason}|${sample.platformSha}|${sample.cliVersion}`;
       this.emitAlert({
         dedupKey, reason, runtimeKind: sample.runtimeKind, model: sample.model,
         platformSha: sample.platformSha, cliVersion: sample.cliVersion,
         expectedMinHitRate: sample.expectedMinHitRate, warmWindowMs: sample.warmWindowMs,
-        sample, recentSamples: next
+        windowSize: CACHE_MONITOR_WINDOW_SIZE,
+        windowCount: windowSamples.length,
+        windowAnomalyCount: windowAnomalies.length,
+        sample, recentSamples: windowSamples
       });
       return sample;
     }
 
-    // 重度掉底或同版本前缀飘移：单次即触发告警
-    const recent = [...(this.state.streaks[baseKey] ?? []), sample].slice(-6);
-    this.state.streaks[baseKey] = recent;
-    this.saveState();
+    // 正常命中不触发告警，但保留在近 5 次滑动窗口内（不因单次正常清零累计异常）
+    if (sample.severity === "ok") return sample;
+
+    // 命中率低于基线（含 degraded / severe）：统一按近 5 次滑动窗口累计 >= 2 次发起检测
+    if (windowAnomalies.length < CACHE_MONITOR_WINDOW_ANOMALY_THRESHOLD) return sample;
+
+    const reason: CacheAlertReason = "degraded-streak";
+    const dedupKey = `${sample.runtimeKind}|${reason}|${sample.platformSha}|${sample.cliVersion}`;
     this.emitAlert({
       dedupKey, reason, runtimeKind: sample.runtimeKind, model: sample.model,
       platformSha: sample.platformSha, cliVersion: sample.cliVersion,
       expectedMinHitRate: sample.expectedMinHitRate, warmWindowMs: sample.warmWindowMs,
-      sample, recentSamples: recent
+      windowSize: CACHE_MONITOR_WINDOW_SIZE,
+      windowCount: windowSamples.length,
+      windowAnomalyCount: windowAnomalies.length,
+      sample, recentSamples: windowSamples
     });
     return sample;
   }
@@ -902,7 +917,8 @@ export class CacheMonitor {
       return {
         version: 1,
         lastBySession: parsed.lastBySession && typeof parsed.lastBySession === "object" ? parsed.lastBySession : {},
-        streaks: parsed.streaks && typeof parsed.streaks === "object" ? parsed.streaks : {}
+        streaks: parsed.streaks && typeof parsed.streaks === "object" ? parsed.streaks : {},
+        windows: parsed.windows && typeof parsed.windows === "object" ? parsed.windows : {}
       };
     } catch { return emptyState(); }
   }
@@ -1149,12 +1165,15 @@ export function summarizeCacheHealth(opts: {
   const sinceMs = now.getTime() - days * DAY;
 
   const merged = new Map<string, LightweightWarmSample>();
+  // 监控已判定过的轮次（含不计入的 skipped / 非热窗：发版重建、上下文压缩、空闲过期等），历史补齐不得再把它们加回来
+  const judged = new Set<string>();
   // 1) 实时监控样本（优先，含精确前缀判断与 Codex 增量）
   for (const s of opts.samples) {
     const atMs = Date.parse(s.at);
     if (!Number.isFinite(atMs) || atMs < sinceMs) continue;
-    if (!s.warm || s.severity === "skipped") continue;
     const dedupId = `${s.platformSessionId}:${s.turnNo}`;
+    judged.add(dedupId);
+    if (!s.warm || s.severity === "skipped") continue;
     merged.set(dedupId, {
       dedupId,
       atMs,
@@ -1174,7 +1193,7 @@ export function summarizeCacheHealth(opts: {
       ...(opts.piSessionsDir ? { piSessionsDir: opts.piSessionsDir } : {}),
       ...(opts.claudeProjectsDir ? { claudeProjectsDir: opts.claudeProjectsDir } : {})
     })) {
-      if (!merged.has(h.dedupId)) merged.set(h.dedupId, h);
+      if (!judged.has(h.dedupId)) merged.set(h.dedupId, h);
     }
   }
 
@@ -1236,4 +1255,102 @@ export function summarizeCacheHealth(opts: {
       "基线：Claude / Codex / Pi ≥85%，Antigravity ≥80%（受 Gemini 2,048-token 尾块回退下限约束）。"
     ]
   };
+}
+
+/* ------------------------------ 指标自愈：近 5 次热续聊首调滑动窗口 ------------------------------ */
+
+export interface RuntimeCacheWindowRow {
+  runtimeKind: RuntimeKind;
+  label: string;
+  windowSize: number;
+  anomalyThreshold: number;
+  baselineRate: number;
+  sampleCount: number;
+  anomalyCount: number;
+  avgHitRate: number | null;
+  latestHitRate: number | null;
+  recentHitRates: number[];
+  lastSampleAt: string | null;
+  status: "alert" | "watch" | "ok" | "no-data";
+}
+
+export interface CacheWindowSummary {
+  windowSize: number;
+  anomalyThreshold: number;
+  generatedAt: string;
+  status: "alert" | "watch" | "ok" | "no-data";
+  runtimes: RuntimeCacheWindowRow[];
+}
+
+/**
+ * 统计各 runtime 最近 N 次（默认 5 次）有效热续聊首调命中率与低于基线的累计次数。
+ * 同一会话同一轮去重，按时间正序取最后 windowSize 条。
+ */
+export function summarizeCacheWindow(
+  samples: CacheMonitorSample[],
+  opts: { windowSize?: number; anomalyThreshold?: number; now?: Date } = {}
+): CacheWindowSummary {
+  const windowSize = Math.max(1, opts.windowSize ?? CACHE_MONITOR_WINDOW_SIZE);
+  const anomalyThreshold = Math.max(1, opts.anomalyThreshold ?? CACHE_MONITOR_WINDOW_ANOMALY_THRESHOLD);
+  const now = opts.now ?? new Date();
+
+  const dedup = new Map<string, CacheMonitorSample>();
+  for (const s of samples) {
+    if (!s || !s.warm || s.severity === "skipped" || !Number.isFinite(s.hitRate)) continue;
+    dedup.set(`${s.runtimeKind}:${s.platformSessionId}:${s.turnNo}`, s);
+  }
+  const all = [...dedup.values()].sort((a, b) => a.at.localeCompare(b.at));
+
+  const runtimes: RuntimeCacheWindowRow[] = RUNTIME_KINDS.map((kind) => {
+    const baselineRate = cacheExpectedMinHitRate(kind);
+    const recent = all.filter((s) => s.runtimeKind === kind).slice(-windowSize);
+    if (!recent.length) {
+      return {
+        runtimeKind: kind,
+        label: RUNTIME_LABEL[kind],
+        windowSize,
+        anomalyThreshold,
+        baselineRate,
+        sampleCount: 0,
+        anomalyCount: 0,
+        avgHitRate: null,
+        latestHitRate: null,
+        recentHitRates: [],
+        lastSampleAt: null,
+        status: "no-data"
+      };
+    }
+    const anomalyCount = recent.filter((s) => s.severity === "degraded" || s.severity === "severe" || s.hitRate < baselineRate).length;
+    const avgHitRate = recent.reduce((n, s) => n + s.hitRate, 0) / recent.length;
+    const latest = recent[recent.length - 1]!;
+    const status: RuntimeCacheWindowRow["status"] = anomalyCount >= anomalyThreshold
+      ? "alert"
+      : anomalyCount > 0
+        ? "watch"
+        : "ok";
+    return {
+      runtimeKind: kind,
+      label: RUNTIME_LABEL[kind],
+      windowSize,
+      anomalyThreshold,
+      baselineRate,
+      sampleCount: recent.length,
+      anomalyCount,
+      avgHitRate,
+      latestHitRate: latest.hitRate,
+      recentHitRates: recent.map((s) => Math.round(s.hitRate * 1000) / 1000),
+      lastSampleAt: latest.at,
+      status
+    };
+  });
+
+  const status: CacheWindowSummary["status"] = runtimes.some((r) => r.status === "alert")
+    ? "alert"
+    : runtimes.some((r) => r.status === "watch")
+      ? "watch"
+      : runtimes.some((r) => r.status === "ok")
+        ? "ok"
+        : "no-data";
+
+  return { windowSize, anomalyThreshold, generatedAt: now.toISOString(), status, runtimes };
 }

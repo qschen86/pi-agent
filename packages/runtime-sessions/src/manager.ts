@@ -1532,11 +1532,13 @@ export class RuntimeSessionManager extends EventEmitter {
       delete x.quickAction;
       delete x.quickReplies;
       // 任何新的一轮都取消待执行的额度续聊；自动续聊带着累计次数，人发的消息则把次数清零
+      const mismatchPending = !!x.quotaResume?.mismatch;
       delete x.quotaResume;
       if (input.quotaResumeStreak) {
         x.quotaResumeStreak = input.quotaResumeStreak;
+        if (mismatchPending) x.quotaMismatchRechecked = true;
         if (x.outboxPaused && !x.outboxPaused.editing && x.outboxPaused.reason === "本轮被中断") delete x.outboxPaused;
-      } else delete x.quotaResumeStreak;
+      } else { delete x.quotaResumeStreak; delete x.quotaMismatchRechecked; }
       if (effort) x.requestedEffort = effort;
       x.status = "running"; x.statusReason = "提交中"; x.lastActivityAt = { at: now, source: "platform" };
     }, operation);
@@ -2482,7 +2484,7 @@ export class RuntimeSessionManager extends EventEmitter {
     const now = new Date().toISOString();
     const b = this.store.updateBinding(pid, (x) => {
       const t = x.turns.find((y) => y.turnNo === turnNo);
-      if (status === "completed") delete x.quotaResumeStreak;
+      if (status === "completed") { delete x.quotaResumeStreak; delete x.quotaMismatchRechecked; }
       delete x.quotaResume;
       if (t) { t.status = status; t.endedAt = now; if (r.reason || stopRequested) t.statusReason = stopRequested ? "已按请求停止" : r.reason; if (quotaFailure) t.quotaFailure = true; }
       // 普通 turn 结束后会话回 idle；没有终态的中断标 interrupted；结果未知标 unknown
@@ -2805,7 +2807,7 @@ export class RuntimeSessionManager extends EventEmitter {
    * 首条消息 = 接续说明（旧会话记录位置 + 最近一问一答）+ 本次要发的内容。不调用任何模型做摘要。
    * 新会话建成之后才归档旧会话；建不成就什么都不动，调用方照常续旧会话。
    */
-  async handoffSession(platformSessionId: string, input: { idempotencyKey: string; prompt: string; attachmentIds?: string[]; effort?: string; reason: "quota-resume" | "manual"; quotaResumeStreak?: number }, actor: string): Promise<{ session: SessionBinding; operation: OperationRecord; replayed: boolean; handedOffFrom: string; archiveError?: string }> {
+  async handoffSession(platformSessionId: string, input: { idempotencyKey: string; prompt: string; attachmentIds?: string[]; effort?: string; reason: "quota-resume" | "manual"; quotaResumeStreak?: number; quotaMismatchRechecked?: boolean }, actor: string): Promise<{ session: SessionBinding; operation: OperationRecord; replayed: boolean; handedOffFrom: string; archiveError?: string }> {
     // 同一个请求键重放（网络重试）：直接返回已建好的新会话，不再检查旧会话（它这时已经归档了）
     const prior = this.store.operationByKey(String(input.idempotencyKey ?? "").trim());
     if (prior?.kind === "create") return { session: this.store.binding(prior.platformSessionId)!, operation: prior, replayed: true, handedOffFrom: platformSessionId };
@@ -2841,7 +2843,7 @@ export class RuntimeSessionManager extends EventEmitter {
     }, actor);
     const newId = created.session.platformSessionId;
     if (created.replayed) return { ...created, handedOffFrom: platformSessionId };
-    if (input.quotaResumeStreak) this.store.updateBinding(newId, (x) => { x.quotaResumeStreak = input.quotaResumeStreak; }, undefined, { bump: false });
+    if (input.quotaResumeStreak) this.store.updateBinding(newId, (x) => { x.quotaResumeStreak = input.quotaResumeStreak; if (input.quotaMismatchRechecked) x.quotaMismatchRechecked = true; }, undefined, { bump: false });
     this.store.audit({ type: "cache-handoff", platformSessionId, newPlatformSessionId: newId, reason: input.reason, idleMs: a.idleMs ?? null, contextTokens: a.contextTokens ?? null, ttlMs: a.ttlMs, actor });
     let archiveError: string | undefined;
     try {
@@ -2902,10 +2904,13 @@ export class RuntimeSessionManager extends EventEmitter {
     const b = this.store.binding(pid);
     if (!b || this.shuttingDown || b.status !== "interrupted" || b.quotaResume || !this.quotaResumeEligible(b) || b.turns.at(-1)?.turnNo !== turnNo) return;
     const reason = b.turns.at(-1)?.statusReason ?? b.statusReason;
-    const plan = planQuotaResume(snap, Date.now(), { ...this.quotaModelFilter(b), ...(reason ? { reason } : {}) });
-    const state: NonNullable<SessionBinding["quotaResume"]> = { scheduledFor: new Date(plan.at).toISOString(), window: plan.window, known: plan.known, createdAt: new Date().toISOString(), turnNo };
+    const plan = planQuotaResume(snap, Date.now(), { ...this.quotaModelFilter(b), ...(reason ? { reason } : {}), ...(b.quotaMismatchRechecked ? { mismatchRechecked: true } : {}) });
+    const state: NonNullable<SessionBinding["quotaResume"]> = {
+      scheduledFor: new Date(plan.at).toISOString(), window: plan.window, known: plan.known, createdAt: new Date().toISOString(), turnNo,
+      ...(plan.mismatch ? { mismatch: { reportedResetAt: new Date(plan.mismatch.reportedResetAt).toISOString(), rechecked: plan.mismatch.rechecked } } : {})
+    };
     this.store.updateBinding(pid, (x) => { x.quotaResume = state; }, undefined, { bump: false });
-    this.store.audit({ type: "quota-resume-scheduled", platformSessionId: pid, turnNo, scheduledFor: state.scheduledFor, window: plan.window, known: plan.known });
+    this.store.audit({ type: "quota-resume-scheduled", platformSessionId: pid, turnNo, scheduledFor: state.scheduledFor, window: plan.window, known: plan.known, ...(state.mismatch ? { mismatch: state.mismatch } : {}) });
     this.setQuotaTimer(pid, plan.at);
     this.emit("session", { platformSessionId: pid });
   }
@@ -2950,7 +2955,7 @@ export class RuntimeSessionManager extends EventEmitter {
       }
       this.handoffNext.set(b.identityScopeId, now + RuntimeSessionManager.HANDOFF_STAGGER_MS);
       try {
-        const r = await this.handoffSession(pid, { idempotencyKey: `qh-${pid}-${q.turnNo}-${streak}`.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80), prompt: QUOTA_RESUME_PROMPT, reason: "quota-resume", quotaResumeStreak: streak }, "system:quota-resume");
+        const r = await this.handoffSession(pid, { idempotencyKey: `qh-${pid}-${q.turnNo}-${streak}`.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80), prompt: QUOTA_RESUME_PROMPT, reason: "quota-resume", quotaResumeStreak: streak, ...(q.mismatch ? { quotaMismatchRechecked: true } : {}) }, "system:quota-resume");
         this.store.audit({ type: "quota-resume-handoff", platformSessionId: pid, newPlatformSessionId: r.session.platformSessionId, turnNo: q.turnNo, streak });
         return;
       } catch (e) {
@@ -3009,7 +3014,7 @@ export class RuntimeSessionManager extends EventEmitter {
     const b = this.managed(platformSessionId);
     if (!b.quotaResume && b.quotaResumeStreak === undefined) return b;
     this.clearQuotaTimer(platformSessionId);
-    const out = this.store.updateBinding(platformSessionId, (x) => { delete x.quotaResume; delete x.quotaResumeStreak; }, undefined, { bump: false });
+    const out = this.store.updateBinding(platformSessionId, (x) => { delete x.quotaResume; delete x.quotaResumeStreak; delete x.quotaMismatchRechecked; }, undefined, { bump: false });
     this.store.audit({ type: "quota-resume-cancelled", platformSessionId, actor });
     this.emit("session", { platformSessionId });
     return out;
@@ -4079,7 +4084,7 @@ export class RuntimeSessionManager extends EventEmitter {
       const scheduledNext = b.archived ? undefined : (b.outbox ?? []).map(m => m.scheduledFor).filter((t): t is string => !!t && Number.isFinite(Date.parse(t))).sort((a, c) => Date.parse(a) - Date.parse(c))[0];
       // 额度用尽后的自动续聊：列表显示「自动续聊 5h23m」（只有真被额度打断、且平台已排定时间时才有）
       const quotaResumeNext = !b.archived && b.status === "interrupted" && b.quotaResume && Number.isFinite(Date.parse(b.quotaResume.scheduledFor))
-        ? { scheduledFor: b.quotaResume.scheduledFor, window: b.quotaResume.window, known: b.quotaResume.known } : undefined;
+        ? { scheduledFor: b.quotaResume.scheduledFor, window: b.quotaResume.window, known: b.quotaResume.known, ...(b.quotaResume.mismatch ? { mismatch: b.quotaResume.mismatch } : {}) } : undefined;
       // 群聊列表按所选目录分组、搜索；成员的执行 workspace 可能是独立 worktree。
       const workspace = (b.roomRef ? roomWorkspaces?.get(b.roomRef.roomId) : undefined) ?? sessionDisplayWorkspace(b);
       out.push({
@@ -4229,7 +4234,7 @@ export class RuntimeSessionManager extends EventEmitter {
       x.archived = archived;
       // 今天归档 / 恢复：记下归档时刻，恢复时清掉，给待办页的当日会话统计用。
       if (archived) x.archivedAt = new Date().toISOString(); else delete x.archivedAt;
-      if (archived) { delete x.quickAction; delete x.quickReplies; delete x.quotaResume; delete x.quotaResumeStreak; x.outbox = x.outbox?.filter(m => !m.scheduledFor); if (!x.outbox?.length) { delete x.outbox; delete x.outboxPaused; } } });
+      if (archived) { delete x.quickAction; delete x.quickReplies; delete x.quotaResume; delete x.quotaResumeStreak; delete x.quotaMismatchRechecked; x.outbox = x.outbox?.filter(m => !m.scheduledFor); if (!x.outbox?.length) { delete x.outbox; delete x.outboxPaused; } } });
     if (archived) { this.clearQuotaTimer(platformSessionId); this.clearReservationTimer(platformSessionId); this.syncQueuedTitle(platformSessionId); }
     // 归档后不再有新的用量：逐次明细压缩成每小时 × 模型合计。失败只影响文件大小，不影响归档。
     if (archived) { try { this.store.compactArchivedUsage([platformSessionId]); } catch (e) { console.error("用量压缩失败：", e); } }

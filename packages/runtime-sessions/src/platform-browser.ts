@@ -5,21 +5,15 @@ import {chmodSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, wri
 import {tmpdir} from 'node:os';
 import {join, relative, resolve, isAbsolute, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {chromium, type Browser, type Page} from 'playwright';
+import {chromium, type Browser, type Locator, type Page} from 'playwright';
+import {DEFAULT_WAIT_MS, buildLocator, diagnoseFailure, hasLocator, queryElements, validateLocateParams, waitMsOf} from './platform-browser-locate.js';
 import type {DriverEvent} from './driver.js';
 import {readChatGPTShare} from './chatgpt-share.js';
 import {readPublicLink} from './public-link-reader.js';
+import {stableBridgePath} from './stable-bridge-path.js';
 export interface BrowserAccess {socketPath: string; pointerPath?: string; bridgePath: string; hookPath: string}
 const rawBrowserBridgePath=fileURLToPath(new URL('../../pi-runtime/src/platform-browser-mcp.mjs',import.meta.url));
-/** 仅当 current 确实指向当前槽时才换用 current 别名：上线后跨蓝绿槽路径稳定，而预发/门禁槽里 current 仍指旧槽，会继续执行本槽自己的新桥接脚本。 */
-export function stableBrowserBridgePath(real:string,resolveAlias:(path:string)=>string|undefined=p=>{try{return lstatSync(p).isSymbolicLink()?realpathSync(p):undefined;}catch{return undefined;}}):string{
- const marker=sep+'slots'+sep,at=real.lastIndexOf(marker);if(at<0)return real;
- const rest=real.slice(at+marker.length),cut=rest.indexOf(sep);if(cut<=0)return real;
- const base=real.slice(0,at),slotRoot=join(base,'slots',rest.slice(0,cut)),alias=join(base,'current');
- const target=resolveAlias(alias);if(!target)return real;
- let realSlot=slotRoot;try{realSlot=realpathSync(slotRoot);}catch{/* 虚拟路径单测 */}
- return target===slotRoot||target===realSlot?join(alias,rest.slice(cut+1)):real;
-}
+export const stableBrowserBridgePath=stableBridgePath;
 export const browserBridgePath=stableBrowserBridgePath(rawBrowserBridgePath);
 export const browserHookPath=fileURLToPath(new URL('../../pi-runtime/src/screenshot-policy-hook.mjs',import.meta.url));
 export interface ScreenshotReceipt {receiptId:string;sessionId:string;turnId:string;path:string;sha256:string;url:string;width:number;height:number;theme:string;capturedAt:string}
@@ -37,28 +31,34 @@ export async function startPlatformBrowser(options:{sessionId:string;turnId:stri
  async function closeBrowser(){page=undefined;const pending=opening;opening=undefined;await pending?.catch(()=>undefined);await browser?.close();browser=undefined;}
  async function getPage(){
   if(closed)throw new Error('Browser service closed');
-  if(!page){theme='light';opening??=(async()=>{browser=await(options.launch?.()??chromium.launch({headless:true}));if(closed){await browser.close();throw new Error('Browser service closed');}const context=await browser.newContext({viewport:{width:390,height:844},colorScheme:'light',serviceWorkers:'block'});context.setDefaultTimeout(10000);return context.newPage();})();page=await opening;}
+  if(!page){theme='light';opening??=(async()=>{browser=await(options.launch?.()??chromium.launch({headless:true}));if(closed){await browser.close();throw new Error('Browser service closed');}const context=await browser.newContext({viewport:{width:390,height:844},colorScheme:'light',serviceWorkers:'block'});context.setDefaultTimeout(DEFAULT_WAIT_MS);return context.newPage();})();page=await opening;}
   return page;
  }
  function assertUrl(raw:string){const u=new URL(raw);if(!['http:','https:'].includes(u.protocol)||u.username||u.password||!['127.0.0.1','localhost','[::1]','console.example.com'].includes(u.hostname))throw new Error('验收地址仅允许本机页面及 console.example.com');}
- async function execute(p:Record<string,unknown>,signal:AbortSignal){
-  if(typeof p.action!=='string')throw new Error('action required');
+ async function execute(raw:Record<string,unknown>,signal:AbortSignal){
+  if(typeof raw.action!=='string')throw new Error('action required');
+  const p:Record<string,unknown>&{action:string}={...raw,action:BROWSER_ACTION_ALIASES[raw.action]??raw.action};
   if(p.action==='read_chatgpt_share')return readChatGPTShare(p.url,signal);
   if(p.action==='read_link')return readPublicLink(p.url,signal);
   if(options.linkOnly)throw new Error('此工具仅用于补读公开链接');
   if(p.action==='close'){await closeBrowser();return {ok:true};}
   touch();
   const current=await getPage();
-  const selector=()=>{if(typeof p.selector!=='string'||p.selector.length>2000)throw new Error('selector required');return current.locator(p.selector);};
+  const interactive=['click','fill','select','press','upload'].includes(p.action);
+  if(interactive||p.action==='query')validateLocateParams(p);
+  const waitMs=waitMsOf(p);
+  const selector=()=>buildLocator(current,p);
+  const act=async(run:(l:Locator,o:{timeout:number})=>Promise<unknown>)=>{try{await run(selector(),{timeout:waitMs});}catch(e){if((e as Error).name==='TimeoutError')throw new Error(await diagnoseFailure(current,p,(e as Error).message));throw e;}};
   const value=()=>{if(typeof p.value!=='string'||p.value.length>10000)throw new Error('value required');return p.value;};
   switch(p.action){
    case 'open':assertUrl(String(p.url));await current.unroute('**/*');await current.route('**/*',route=>{if(route.request().isNavigationRequest())try{assertUrl(route.request().url());}catch{return route.abort();}return route.continue();});await current.goto(String(p.url),{waitUntil:'domcontentloaded',timeout:20000});break;
    case 'inspect':return {ok:true,url:current.url(),dom:(await current.locator('body').ariaSnapshot()).slice(0,24000)};
-   case 'click':await selector().click();break;
-   case 'fill':await selector().fill(value());break;
-   case 'select':await selector().selectOption(value());break;
-   case 'press':await selector().press(value());break;
-   case 'upload':{const path=realpathSync(resolve(options.workspace,String(p.path))),rel=relative(realpathSync(options.workspace),path);if(rel.startsWith('..')||isAbsolute(rel))throw new Error('Upload must be inside workspace');await selector().setInputFiles(path);break;}
+   case 'query':if(!hasLocator(p))throw new Error('参数错误：query 需要 selector 或 role / text / label');return queryElements(current,p);
+   case 'click':await act((l,o)=>l.click(o));break;
+   case 'fill':{const v=value();await act((l,o)=>l.fill(v,o));break;}
+   case 'select':{const v=value();await act((l,o)=>l.selectOption(v,o));break;}
+   case 'press':{const v=value();await act((l,o)=>l.press(v,o));break;}
+   case 'upload':{const path=realpathSync(resolve(options.workspace,String(p.path))),rel=relative(realpathSync(options.workspace),path);if(rel.startsWith('..')||isAbsolute(rel))throw new Error('Upload must be inside workspace');await act((l,o)=>l.setInputFiles(path,o));break;}
    case 'viewport':{const width=Number(p.width),height=Number(p.height);if(!Number.isInteger(width)||!Number.isInteger(height)||width<320||width>2560||height<320||height>2560)throw new Error('Invalid viewport');await current.setViewportSize({width,height});break;}
    case 'theme':if(p.theme!=='light'&&p.theme!=='dark')throw new Error('Invalid theme');theme=p.theme;await current.emulateMedia({colorScheme:p.theme});break;
    case 'screenshot':{
@@ -72,7 +72,7 @@ export async function startPlatformBrowser(options:{sessionId:string;turnId:stri
     const receipt:ScreenshotReceipt={receiptId,sessionId:options.sessionId,turnId:options.turnId,path,sha256:createHash('sha256').update(bytes).digest('hex'),url:current.url(),...size,theme,capturedAt:new Date().toISOString()};
     options.event({key:'platform-browser:'+receiptId,kind:'tool',source:'platform',parserVersion:'platform-browser@1',availability:'recorded',tool:{name:'platform_browser.receipt',status:'completed',output:JSON.stringify(receipt)}});receipts.push(receipt);return {ok:true,...receipt};
    }
-   default:throw new Error('Unsupported browser action');
+   default:throw new Error(unsupportedActionMessage(String(raw.action)));
   }
   return {ok:true,url:current.url()};
  }
@@ -89,6 +89,14 @@ export async function startPlatformBrowser(options:{sessionId:string;turnId:stri
  function touch(){clearTimeout(idle);idle=setTimeout(()=>{void closeBrowser();},180000);idle.unref();}
  async function dispose(){if(closed)return;closed=true;clearTimeout(idle);for(const s of sockets)s.destroy();server.close();await closeBrowser();try{if(readFileSync(pointer,'utf8').trim()===socketPath)rmSync(pointer,{force:true});}catch{}rmSync(dir,{recursive:true,force:true});}
  return {access:{socketPath,pointerPath:pointer,bridgePath:stableBrowserBridgePath(rawBrowserBridgePath),hookPath:join(dir,'screenshot-policy-hook.mjs')} satisfies BrowserAccess,receipts,dispose};
+}
+
+export const BROWSER_ACTIONS=['open','inspect','click','fill','select','press','upload','query','viewport','theme','screenshot','close','read_link','read_chatgpt_share'] as const;
+/** Playwright-style names models tend to guess; mapped onto the supported action with the same selector/value parameters. */
+const BROWSER_ACTION_ALIASES:Record<string,string>={input:'fill',type:'fill',keyboard:'press',key:'press'};
+export function unsupportedActionMessage(action:string):string{
+ const hint=action==='evaluate'||action==='eval'?'；不支持执行任意脚本，请用 inspect 读取 DOM':'';
+ return `Unsupported browser action: ${JSON.stringify(action)}。支持的 action：${BROWSER_ACTIONS.join(', ')}${hint}。fill/press/select 需要 selector 与 value，click 需要 selector；input/type 等同 fill，keyboard/key 等同 press`;
 }
 
 /** Only host receipts plus a successful native screenshot call authorize a reported image. */

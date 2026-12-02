@@ -54,7 +54,7 @@ async function rtLoadServiceNotices({ earlier = false } = {}) {
     ui.rt.statusConfirmed = true;
     ui.rt.diskDisplay = null;
     ui.rt.serviceError = '';
-    ui.rt.view = { session: { platformSessionId: RT_SERVICE_ID, title: '通知服务', status: 'idle', runtimeKind: 'pi' }, readOnly: true, approvals: [] };
+    ui.rt.view = { session: { platformSessionId: RT_SERVICE_ID, title: '通知服务', status: 'idle', runtimeKind: 'pi', turns: [] }, readOnly: true, approvals: [] };
     rtContentOpEnd('success');
   } catch (e) { if (rtReadCurrent(RT_SERVICE_ID,gen)) { ui.rt.serviceError = e.message; if ([401,403].includes(e.status)) { ui.rt.serviceNotices = []; ui.rt.serviceEntry = null; ui.rt.messagesFor = null; } } }
   finally {
@@ -152,7 +152,7 @@ ui.rt = {
   id: null, view: null, viewError: "", events: [], hasMoreBefore: false, total: 0, coverage: "", notes: [],
   loading: false, newCount: 0, atBottom: true, drafts: {}, outgoing: {}, busy: "", flash: "", error: "",
   profiles: null, host: null, settings: null, settingsDraft: null, auth: null,
-  form: null, confirm: null, createKey: null, listOpen: false, infoOpen: false, sideCollapsed: false, subOpen: false, moreOpen: false, noticeOpen: false, noteOpen: false, recommendationOpen: false, turnEffort: {}, conn: "", es: null, esFor: null, lastSeq: 0, gen: 0, lastId: null,
+  form: null, confirm: null, createKey: null, listOpen: false, infoOpen: false, sideCollapsed: false, subOpen: false, moreOpen: false, noticeOpen: false, noteOpen: false, recommendationOpen: false, handoffOpen: false, turnEffort: {}, conn: "", es: null, esFor: null, lastSeq: 0, gen: 0, lastId: null,
   // 快捷回复：会话 id → { key: 最后一条助手消息 key, state: loading|ready|none|error, replies, deployment? }
   quickReplies: {},
   // 正在执行的快捷回复 { id, key, text }：按钮前加转圈，避免只变灰看起来像没点上
@@ -365,8 +365,9 @@ function rtAgo(iso) {
 function rtTime(iso) { return iso ? new Date(iso).toLocaleString("zh-CN", { hour12: false }) : "—"; }
 function rtNum(n) { return typeof n === "number" ? n.toLocaleString() : "未知"; }
 function rtStatusBadge(s, view) {
-  if (s === "idle" && view && view.session && view.session.turns.length) {
-    const last = view.session.turns[view.session.turns.length - 1];
+  const turns = view && view.session && Array.isArray(view.session.turns) ? view.session.turns : [];
+  if (s === "idle" && turns.length) {
+    const last = turns[turns.length - 1];
     if (last.status === "completed") return badge("本轮完成", "ok");
     if (last.status === "failed") return badge("本轮失败", "bad");
     if (last.status === "cancelled") return badge("已停止", "");
@@ -452,6 +453,8 @@ let rtUnfilteredDirFlight = null;
  * 又不会在服务端已经过载时成倍加压。
  */
 const RT_DIR_RETRY_WAITS = [800, 1600, 3200];
+const rtDirFailWindow = { open: false };
+const rtTransientDirError = (e) => [408, 502, 503, 504].includes(e?.status) || (!e?.status && e instanceof TypeError);
 function rtDirectoryPath({ runtime = "", q = "", cacheAccess = false } = {}) {
   const qs = new URLSearchParams({ limit: "200", source: "chat" });
   if (runtime) qs.set("runtime", runtime);
@@ -517,6 +520,7 @@ async function rtLoadDirOnce(plan, options = {}) {
     }
     if(generation!==ui.rt.dirGeneration){op?.cancel('superseded');return null;}
     rtArchiveReconcileFailures(dir, f.runtime, serverQ);
+    rtDirFailWindow.open = false;
     ui.rt.dir = dir; ui.rt.codexReset = dir.codexReset || ui.rt.codexReset || null; ui.rt.dirQuery = serverQ; ui.rt.dirRuntime = f.runtime || ""; ui.rt.dirAt = Date.now(); ui.rt.dirError = ""; ui.rt.dirFromLocal = false;
     window.piOpenTiming?.mark('dir-net');
     if (unfiltered && typeof localFirstSaveDirectory === 'function') localFirstSaveDirectory(dir);
@@ -533,7 +537,14 @@ async function rtLoadDirOnce(plan, options = {}) {
   }
   catch (e) {
     if (generation === ui.rt.dirGeneration) {
-      ui.rt.dirError = e.message; op?.failure(e, e.status);
+      ui.rt.dirError = e.message;
+      // 同一段故障窗口（上一次读取失败后还没成功过）只上报一次，并带上这次自动重试的次数；窗口内后续轮询的失败按取消记，不再重复上报。
+      if (rtDirFailWindow.open && rtTransientDirError(e)) op?.cancel('repeat-failure');
+      else {
+        const retries = rtTransientDirError(e) ? RT_DIR_RETRY_WAITS.length : 0;
+        op?.failure(retries ? Object.assign(new Error(`${e.message}（已自动重试 ${retries} 次）`), { status: e.status, stack: e.stack }) : e, e.status);
+      }
+      if (rtTransientDirError(e)) rtDirFailWindow.open = true;
       // A denied read ends the saved copy of the list; an unreachable server keeps showing it.
       if ([401, 403].includes(e.status) && typeof localFirstClear === 'function') void localFirstClear();
       // 超时 / 网关故障时让角标轮询按失败节奏（5 秒）尽快补读，部署完成后不必等下一次 30 秒轮询。
@@ -1650,13 +1661,17 @@ function rtSyncMobileHeader() {
 const rtPageHeaderObserver = new MutationObserver(() => rtSyncMobileHeader());
 const rtPageHeaderMain = document.getElementById("main");
 if (rtPageHeaderMain) rtPageHeaderObserver.observe(rtPageHeaderMain, { childList: true, subtree: true });
-/** 详情页顶部（标题或「会话列表」）：切到全屏列表页；历史里留一条，浏览器返回时回到详情。 */
+/** 详情页顶部返回：优先沿统一路由栈原路返回（不再向前追加 #/rt 制造往返死循环）。 */
 function rtOpenList() {
   if (!rtPhone.matches) return;
   rtSetInfoOpen(false, false);
+  if (window.piRouter?.back) {
+    ui.rt.listOpen = false;
+    window.piRouter.back("#/rt");
+    return;
+  }
   ui.rt.listOpen = true;
   renderMain();
-  // 先在本页切到列表，再更新地址留下一段历史；浏览器返回时回到详情
   if (rtId() && location.hash !== "#/rt") location.hash = "#/rt";
 }
 /** 列表页顶部返回：手机宽度下回到上一次打开的会话；没有就只是收起列表。 */
@@ -1665,10 +1680,14 @@ function rtCloseList() {
   rtSetListOpen(false);
 }
 /**
- * 打开刚创建出来的会话 / 群聊：手机上不该把创建页留在返回链路里。
- * 先把当前的新建页换成会话列表，再压入详情页；系统返回时直接回到列表，而不是又回到创建页。
+ * 打开刚创建出来的会话 / 群聊：重置返回路由，把新建页直接替换为新会话详情；
+ * 系统返回时直接回到发起新建的上一页（会话列表等），不再退回已提交的新建页。
  */
 function rtEnterCreated(hash) {
+  if (window.piRouter?.replace && (ui.view === "rt-new" || ui.view === "rt-room-new")) {
+    window.piRouter.replace(hash);
+    return;
+  }
   if (rtPhone.matches && (ui.view === "rt-new" || ui.view === "rt-room-new")) history.replaceState(null, "", "#/rt");
   location.hash = hash;
 }
@@ -1753,8 +1772,8 @@ function rtNewModeSwitch() {
   const room = ui.view === "rt-room-new";
   const btn = (active, label, onclick) => h("button", { type: "button", class: `rtc-mode${active ? " active" : ""}`, "aria-pressed": String(active), onclick }, label);
   return h("div", { class: "rtc-modes", role: "group", "aria-label": "新建方式" },
-    btn(!room, "单聊", () => { rtSaveNewMode("session"); if (room) { ui.rt.wsOpen = false; ui.rt.folders = null; location.hash = "#/rt/new"; } }),
-    btn(room, "群聊", () => { rtSaveNewMode("room"); if (!room) { ui.rt.wsOpen = false; ui.rt.folders = null; location.hash = "#/rt/room/new"; } }));
+    btn(!room, "单聊", () => { rtSaveNewMode("session"); if (room) { ui.rt.wsOpen = false; ui.rt.folders = null; if (window.piRouter?.replace) window.piRouter.replace("#/rt/new"); else location.hash = "#/rt/new"; } }),
+    btn(room, "群聊", () => { rtSaveNewMode("room"); if (!room) { ui.rt.wsOpen = false; ui.rt.folders = null; if (window.piRouter?.replace) window.piRouter.replace("#/rt/room/new"); else location.hash = "#/rt/room/new"; } }));
 }
 function rtNewModeHref() { try { return localStorage.getItem(RT_NEW_MODE_KEY) === "room" ? "#/rt/room/new" : "#/rt/new"; } catch { return "#/rt/new"; } }
 
@@ -2002,7 +2021,9 @@ function rtRenderNavStatus() {
   window.piSessionIsland?.sync(entries);
 }
 /** 角标跨页面保持更新：取未筛选的普通对话目录（不读历史，开销小），列表的搜索 / 筛选不影响计数 */
-const rtUnreadState={timer:null,flight:null,lastAttempt:null,failed:false,again:false,boot:Date.now()+1500};
+const rtUnreadState={timer:null,flight:null,lastAttempt:null,failed:false,failures:0,again:false,boot:Date.now()+1500};
+/** 连续失败的补读间隔：5 秒起每次翻倍、最长 60 秒；服务重启期间不再每 5 秒固定打一次。成功、回前台、网络恢复后归零。 */
+function rtUnreadFailureDelay(failures){return Math.min(60000,5000*2**Math.max(0,Math.min(4,failures-1)));}
 function rtUnreadHealthExpiry(){
   if(typeof sessionLiveHealthy==='function'&&sessionLiveHealthy())return sessionLiveHealthExpiry();
   return rtLegacyHealth?.ready&&rtLegacyHealth.es===ui.rt.es&&Date.now()-rtLegacyHealth.at<45000?rtLegacyHealth.at+45000:null;
@@ -2011,7 +2032,7 @@ function rtUnreadReschedule(){
   clearTimeout(rtUnreadState.timer);rtUnreadState.timer=null;
   if(document.visibilityState==='hidden'||rtUnreadState.flight)return;
   const expiry=rtUnreadHealthExpiry(),healthy=expiry!==null&&!rtUnreadState.failed;
-  let due=rtUnreadState.lastAttempt===null?rtUnreadState.boot:rtUnreadState.lastAttempt+(healthy?30000:5000);
+  let due=rtUnreadState.lastAttempt===null?rtUnreadState.boot:rtUnreadState.lastAttempt+(healthy?30000:rtUnreadFailureDelay(rtUnreadState.failures));
   if(healthy)due=Math.min(due,expiry);
   rtUnreadState.timer=setTimeout(()=>{rtUnreadState.timer=null;void rtPollUnread();},Math.max(0,due-Date.now()));
 }
@@ -2041,8 +2062,8 @@ async function rtPollUnreadOnce() {
     }
     if (directory.total != null && entries.length !== directory.total) throw new Error("会话目录不完整");
   }
-  catch { rtUnreadState.failed = true; return; }
-  ui.rt.notifications = entries; ui.rt.notificationsAt = directory.badgeObservedAt; ui.rt.notificationsComplete = true; rtUnreadState.failed = false;
+  catch { rtUnreadState.failed = true; rtUnreadState.failures++; return; }
+  ui.rt.notifications = entries; ui.rt.notificationsAt = directory.badgeObservedAt; ui.rt.notificationsComplete = true; rtUnreadState.failed = false; rtUnreadState.failures = 0;
   if(typeof sessionLiveRetryFailures==='function')sessionLiveRetryFailures();
   rtRenderNavStatus();
   // 列表平时靠实时事件刷新；事件丢了或晚到时，角标已经算上而列表还是旧的。
@@ -2075,7 +2096,8 @@ function rtDirBehind(fresh) {
   return fresh.some((e) => listed.has(e.id) ? listed.get(e.id) !== sig(e) : !filtered && d.entries.length < 200);
 }
 rtUnreadReschedule();
-document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") void rtPollUnread(true);else rtUnreadReschedule(); });
+document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { rtUnreadState.failures = 0; void rtPollUnread(true); } else rtUnreadReschedule(); });
+window.addEventListener("online", () => { rtUnreadState.failures = 0; if (document.visibilityState === "visible") void rtPollUnread(true); });
 /* 离线恢复后 app.js 探测到链路可用：补一次目录与当前对话的增量同步（各自有在飞读取去重）。 */
 if (typeof window !== 'undefined' && window.addEventListener) window.addEventListener('pi-network-ready', () => {
   if (document.visibilityState === 'hidden') return;
@@ -2960,10 +2982,15 @@ function rtPatchQuotaViews() {
   // 额度刷新也同步列表底部的数值和顺序，只替换摘要，保留列表滚动位置与输入草稿。
   const summary = document.querySelector(".rt-runtimes-summary");
   if (summary && typeof rtRuntimesSummary === "function") {
+    // 横滑到最右边看额度时换了新节点：条内左右位置要跟着一起搬过去，不然一刷新就弹回最左边
+    const prevGrid = summary.querySelector(".rt-rt-sum-grid");
+    const keepX = prevGrid ? prevGrid.scrollLeft : 0;
     const next = rtRuntimesSummary({ top: summary.classList.contains("rt-sum-top") });
     if (next) {
       summary.replaceWith(next);
-      if (typeof rtSummaryWatch === "function") rtSummaryWatch(next.querySelector(".rt-rt-sum-grid") || next);
+      const nextGrid = next.querySelector(".rt-rt-sum-grid");
+      if (nextGrid && keepX) nextGrid.scrollLeft = keepX;
+      if (typeof rtSummaryWatch === "function") rtSummaryWatch(nextGrid || next);
     }
   }
   rtTickCountdowns();
@@ -3973,6 +4000,8 @@ const rtPageEffects = new Map();
 let rtWorkspaceEffectsActive = false;
 function rtSyncPageEffects() {
   if(typeof rtPatchMemoryDialog === 'function') rtPatchMemoryDialog();
+  if (typeof rtNewSyncCompact === 'function') rtNewSyncCompact();
+  if (typeof rtSyncNewPrompts === 'function') rtSyncNewPrompts();
   const directory = rtDirectoryVisible() && rtModuleReady('rt-list');
   if (typeof rtDirectoryEffects === 'function') rtDirectoryEffects(directory);
   const workspace = ['rt-new','rt-room-new'].includes(ui.view) || (ui.view === 'rt' && !!rtId() && rtModuleReady('rt-detail'));

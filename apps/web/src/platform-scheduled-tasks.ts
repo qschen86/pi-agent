@@ -64,12 +64,21 @@ export function defaultPlatformScheduledTasks(): PlatformScheduledTaskDefinition
       id: "self-heal-nightly",
       app: "平台",
       scene: "自愈",
-      name: "自愈夜检",
+      name: "报错夜检",
       schedule: dailyBeijingSchedule(3, 0),
       // 北京 03:00 = UTC 19:00，在 DeepSeek 波谷；补跑若落在峰时会等到波谷。
       description: "每天北京时间 03:00 汇总上次检查至今的报错，按基础板块分析：无感知小修直接安排修复，大改先多模型评估风险收益，有感知的改动出方案通知你审核；结果和历史在设置的自愈里。",
       billing: "deepseek",
       source: "apps/web/src/self-heal/service.ts"
+    },
+    {
+      id: "metric-self-heal",
+      app: "平台",
+      scene: "指标自愈",
+      name: "核心指标巡检",
+      schedule: "RRULE:FREQ=MINUTELY;INTERVAL=5",
+      description: "每 5 分钟巡检过去 20 次 CI 部署成功率（<80%）与次均成功耗时（>10 分钟），并与会话缓存近 5 次首调命中率监控联动（累计 2 次低于基线即时触发），超标立即发起指标自愈分析（同指标 30 分钟冷却）。",
+      source: "apps/web/src/self-heal/metrics.ts"
     },
     {
       id: "note-ranking-calibration",
@@ -87,10 +96,10 @@ export function defaultPlatformScheduledTasks(): PlatformScheduledTaskDefinition
       launchdLabel: "com.pi-agent.nightly-regression",
       app: "平台",
       scene: "质量保障",
-      name: "每日完整回归",
+      name: "每晚跑全部测试",
       schedule: dailyBeijingSchedule(3, 0),
       canonicalSchedule: dailyBeijingSchedule(3, 0),
-      description: "每天北京时间 03:00 执行完整回归，只在 03:00–07:00 窗口内跑和重试（7 点后是部署高峰，不再占重型名额）；launchd 每小时检查一次，有部署请求排队时先让部署。",
+      description: "每晚北京时间 03:00 起把全部回归用例跑一遍，只在 03:00–07:00 窗口内跑和重试（7 点后是部署高峰，不再占重型名额）；launchd 每小时检查一次，有部署请求排队时先让部署。",
       source: "com.pi-agent.nightly-regression"
     },
     {
@@ -98,9 +107,9 @@ export function defaultPlatformScheduledTasks(): PlatformScheduledTaskDefinition
       launchdLabel: "com.pi-agent.nightly-regression-check",
       app: "平台",
       scene: "质量保障",
-      name: "回归未完成检查",
+      name: "测试没跑完就提醒",
       schedule: "RRULE:FREQ=HOURLY;INTERVAL=1",
-      description: "每小时检查每日完整回归是否按时完成，未完成时建待办。",
+      description: "每小时看一眼昨晚那轮全部测试跑完没有，没跑完就投给自愈，由 CI 部署板块分析处置。",
       source: "com.pi-agent.nightly-regression-check"
     },
     {

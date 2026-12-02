@@ -12,13 +12,13 @@ export interface BoardDef { id: BoardId; name: string; description: string; coll
 export const BOARDS: readonly BoardDef[] = [
   { id: "runtime", name: "runtime", description: "会话消息里的各种报错（工具调用失败、强约束重试用尽等）", collector: true, autoFix: true },
   { id: "session", name: "平台-会话", description: "新建、预约、续聊、归档", collector: true, autoFix: true },
-  { id: "mcp-skill", name: "平台-MCP/skill", description: "外部连接、MCP 与技能的调用", collector: false, autoFix: true },
+  { id: "mcp-skill", name: "平台-MCP/skill", description: "外部连接、MCP 与技能的调用", collector: true, autoFix: true },
   { id: "design", name: "平台-设计", description: "前端异常现场、界面渲染与资源加载", collector: true, autoFix: true },
   { id: "ci-deploy", name: "平台-CI 部署", description: "门禁、部署、回归测试", collector: true, autoFix: true },
-  { id: "remote-access", name: "平台-远程访问", description: "链接设备、中继、公网入口", collector: false, autoFix: true },
-  { id: "stats", name: "平台-统计", description: "用量、会话与部署统计", collector: false, autoFix: true },
+  { id: "remote-access", name: "平台-远程访问", description: "链接设备、中继、公网入口", collector: true, autoFix: true },
+  { id: "stats", name: "平台-统计", description: "用量、会话与部署统计", collector: true, autoFix: true },
   { id: "self-heal", name: "平台-自愈", description: "自愈能力自身的运行", collector: true, autoFix: true },
-  { id: "open-source", name: "平台-开源发布", description: "开源版本的整理与发布", collector: false, autoFix: true },
+  { id: "open-source", name: "平台-开源发布", description: "开源版本的整理与发布", collector: true, autoFix: true },
   { id: "other", name: "其他", description: "没有对应板块的夜间任务，只展示运行状态，不参与自动修复", collector: false, autoFix: false }
 ] as const;
 
@@ -85,6 +85,7 @@ export function boardOfTrace(component: string | undefined, errorType: string | 
 /** 定时任务 → 板块；没登记过的任务归「其他」。 */
 const TASK_BOARDS: Record<string, BoardId> = {
   "self-heal-nightly": "self-heal",
+  "metric-self-heal": "self-heal",
   "error-stats-nightly": "self-heal",
   "diagnostics-triage": "self-heal",
   "nightly-regression": "ci-deploy",

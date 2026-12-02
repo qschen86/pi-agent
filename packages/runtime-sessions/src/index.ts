@@ -24,16 +24,17 @@ export type { CacheHandoffAssessment } from "./cache-handoff.js";
 export { buildTurnContextStats, inferModelContextWindow, type BuildTurnContextStatsInput } from "./context-stats.js";
 export {
   CacheMonitor, computePrefixFingerprint, diffPrefixFields, evaluateTurnCache, buildTurnCacheStats,
-  cacheWarmWindowMs, cacheExpectedMinHitRate, summarizeCacheHealth,
+  cacheWarmWindowMs, cacheExpectedMinHitRate, summarizeCacheHealth, summarizeCacheWindow,
   readAntigravityTurnBoundaries, encodeAntigravityStepMetadataForTest,
   readCodexTurnBoundaries,
   CACHE_MONITOR_MIN_CONTEXT_TOKENS, CACHE_MONITOR_SEVERE_HIT_RATE,
-  CACHE_MONITOR_SEVERE_WASTED_TOKENS, CACHE_MONITOR_DEGRADED_STREAK
+  CACHE_MONITOR_SEVERE_WASTED_TOKENS, CACHE_MONITOR_DEGRADED_STREAK,
+  CACHE_MONITOR_WINDOW_SIZE, CACHE_MONITOR_WINDOW_ANOMALY_THRESHOLD
 } from "./cache-monitor.js";
 export type {
   PrefixFingerprint, CacheMonitorSample, CacheAlertEvent, CacheAlertReason,
   CacheSampleSource, CacheSeverity, LastSessionCacheState, CodexTurnBoundary,
-  RuntimeCacheHealthRow, CacheHealthSummary, TurnCacheMeasurementInput
+  RuntimeCacheHealthRow, CacheHealthSummary, RuntimeCacheWindowRow, CacheWindowSummary, TurnCacheMeasurementInput
 } from "./cache-monitor.js";
 
 export { PiDriver } from "./pi.js";

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { RuntimeSessionManager } from "../src/manager.js";
-import { QUOTA_RESUME_FALLBACK_MS, QUOTA_RESUME_MARGIN_MS, QUOTA_RESUME_MAX_STREAK, QUOTA_RESUME_PROMPT, filterQuotaWindowsForModel, parseQuotaResetHint, planQuotaResume, stillExhaustedUntil } from "../src/quota-resume.js";
+import { QUOTA_MISMATCH_RECHECK_MS, QUOTA_RESUME_FALLBACK_MS, QUOTA_RESUME_MARGIN_MS, QUOTA_RESUME_MAX_STREAK, QUOTA_RESUME_PROMPT, filterQuotaWindowsForModel, parseQuotaResetHint, planQuotaResume, stillExhaustedUntil } from "../src/quota-resume.js";
 import { FakeDriver, until, tick } from "./fake-driver.js";
 
 const NOW = Date.parse("2026-10-20T00:00:00.000Z");
@@ -70,6 +70,34 @@ describe("planQuotaResume", () => {
       reason: "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h24m19s."
     });
     expect(hintedPlan).toMatchObject({ at: NOW + ((2 * 3600 + 24 * 60 + 19) * 1000) + QUOTA_RESUME_MARGIN_MS, known: true });
+  });
+});
+
+describe("额度读数与报错不一致", () => {
+  const fresh = { windows: [
+    { group: "Gemini Models", label: "5 小时窗口", usedPercent: 0.7, resetsAt: at(5 * H) },
+    { group: "Gemini Models", label: "周窗口", usedPercent: 0.2, resetsAt: at(168 * H) },
+    { group: "Claude and GPT models", label: "周窗口", usedPercent: 100, resetsAt: at(90 * H) }
+  ] };
+  const far = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 52h20m46s.";
+  const opts = { runtimeKind: "antigravity" as const, model: "gemini-4-neon", reason: far };
+  it("读数有额度但报错要等超过 5 小时：先 10 分钟后重核，不排到报错时间", () => {
+    const p = planQuotaResume(fresh, NOW, opts);
+    expect(p).toMatchObject({ at: NOW + QUOTA_MISMATCH_RECHECK_MS, known: false, mismatch: { rechecked: false } });
+    expect(p.mismatch!.reportedResetAt).toBe(parseQuotaResetHint(far, NOW));
+  });
+  it("重核后再次被拒且读数仍有额度：才按报错时间等", () => {
+    const hint = parseQuotaResetHint(far, NOW)!;
+    const p = planQuotaResume(fresh, NOW, { ...opts, mismatchRechecked: true });
+    expect(p).toMatchObject({ at: hint + QUOTA_RESUME_MARGIN_MS, known: true, mismatch: { rechecked: true } });
+  });
+  it("读数确实耗尽、或报错时间不超过 5 小时、或没有可对照的读数，都不算不一致", () => {
+    const exhausted = { windows: fresh.windows.map((w) => w.group === "Gemini Models" && w.label === "周窗口" ? { ...w, usedPercent: 100 } : w) };
+    expect(planQuotaResume(exhausted, NOW, opts)).toMatchObject({ known: true, window: "周窗口" });
+    expect(planQuotaResume(exhausted, NOW, opts).mismatch).toBeUndefined();
+    expect(planQuotaResume(fresh, NOW, { ...opts, reason: "Resets in 2h24m19s" }).mismatch).toBeUndefined();
+    expect(planQuotaResume(undefined, NOW, { reason: far }).mismatch).toBeUndefined();
+    expect(planQuotaResume({ windows: [] }, NOW, { reason: far }).mismatch).toBeUndefined();
   });
 });
 
@@ -291,6 +319,47 @@ describe("额度用尽后自动续聊", () => {
       (antiMgr as unknown as { setQuotaTimer(pid: string, at: number): void }).setQuotaTimer(id, Date.now());
       await until(() => anti.turns.length === 2, 4000);
       expect(anti.turns[1]!.args.prompt).toBe(QUOTA_RESUME_PROMPT);
+    } finally { antiMgr.shutdown(); }
+  });
+  it("Antigravity 读数有额度但报错要等 52 小时：10 分钟后先重核试发，再次被拒且读数仍矛盾才按报错时间等，并标注不一致", async () => {
+    const anti = new FakeDriver("antigravity");
+    const baseProbe = anti.probe.bind(anti);
+    anti.probe = async () => ({ ...(await baseProbe()), models: [{ id: "gemini-4-neon", label: "Gemini 4 Neon", isDefault: true }] });
+    const antiWindows = [
+      { group: "Gemini Models", label: "5 小时窗口", usedPercent: 0.7, resetsAt: new Date(Date.now() + 5 * H).toISOString() },
+      { group: "Gemini Models", label: "周窗口", usedPercent: 0.2, resetsAt: new Date(Date.now() + 168 * H).toISOString() }
+    ];
+    anti.rateLimits = async () => ({ windows: antiWindows, source: "agy CLI /usage (JSON)", sampledAt: new Date().toISOString(), available: true });
+    const antiMgr = new RuntimeSessionManager({ dataDir: join(dir, "anti-mismatch"), drivers: { antigravity: anti }, skipRecovery: true });
+    antiMgr.updateSettings({ workspaceRoots: [ws] }, "local");
+    await antiMgr.probe("antigravity");
+    const reason = "⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 52h20m46s.";
+    const fail = (n: number) => { anti.fingerprints.set(anti.turns[n - 1]!.nativeId, `s${n}i1`); anti.turns[n - 1]!.finish({ status: "failed", code: "usageLimitExceeded", reason, terminalObserved: true }); };
+    const dueNow = (id: string) => {
+      antiMgr.store.updateBinding(id, x => { x.quotaResume!.scheduledFor = new Date(Date.now() - 1000).toISOString(); }, undefined, { bump: false });
+      (antiMgr as unknown as { setQuotaTimer(pid: string, at: number): void }).setQuotaTimer(id, Date.now());
+    };
+    try {
+      const { session } = await antiMgr.create({ idempotencyKey: `ag-${randomUUID()}`, runtimeKind: "antigravity", workspace: ws, title: "ag", prompt: "第一轮", model: "gemini-4-neon", confirmedProfileVersion: antiMgr.profile("antigravity")!.checkedAt }, "local");
+      const id = session.platformSessionId;
+      await until(() => anti.turns.length === 1);
+      fail(1);
+      await until(() => !!antiMgr.store.binding(id)?.quotaResume);
+      const first = antiMgr.store.binding(id)!.quotaResume!;
+      expect(first.mismatch).toMatchObject({ rechecked: false });
+      expect(Date.parse(first.scheduledFor)).toBeLessThan(Date.now() + 11 * 60_000);
+      expect(Date.parse(first.mismatch!.reportedResetAt)).toBeGreaterThan(Date.now() + 52 * H - 5 * 60_000);
+      // 到点：读数仍有额度 → 先试发一次续聊
+      dueNow(id);
+      await until(() => anti.turns.length === 2, 4000);
+      expect(anti.turns[1]!.args.prompt).toBe(QUOTA_RESUME_PROMPT);
+      expect(antiMgr.store.binding(id)!.quotaMismatchRechecked).toBe(true);
+      // 再次被拒、读数仍矛盾 → 信报错时间
+      fail(2);
+      await until(() => !!antiMgr.store.binding(id)?.quotaResume);
+      const second = antiMgr.store.binding(id)!.quotaResume!;
+      expect(second).toMatchObject({ known: true, mismatch: { rechecked: true } });
+      expect(Date.parse(second.scheduledFor)).toBeGreaterThan(Date.now() + 52 * H - 5 * 60_000);
     } finally { antiMgr.shutdown(); }
   });
 });

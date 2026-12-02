@@ -67,8 +67,18 @@ if (roomState) {
   if (!roomState.new.members.length) roomState.new.members = [{ alias: "", aliasAuto: true, runtimeKind: "codex", model: "", effort: "" }];
   roomState.new.prompt = "";
 }
-/** 手机返回：群聊列表是全屏浮层（不换地址，浏览器返回仍回到本群聊） */
-function roomOpenList() { if (!rtPhone.matches) return; ui.rt.listOpen = true; ui.rt.moreOpen = false; renderMain(); }
+/** 手机返回：优先沿统一路由栈原路返回到会话列表 / 发起页 */
+function roomOpenList() {
+  if (!rtPhone.matches) return;
+  ui.rt.moreOpen = false;
+  if (window.piRouter?.back) {
+    ui.rt.listOpen = false;
+    window.piRouter.back("#/rt");
+    return;
+  }
+  ui.rt.listOpen = true;
+  renderMain();
+}
 function roomFold(entries) {
   const out = [], groups = new Map();
   for (const e of entries) {
