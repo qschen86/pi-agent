@@ -7,9 +7,12 @@
  *    · 唯一主页 = 会话列表页（#/rt）；
  *    · 从会话列表进入任何非小程序页面（会话详情、群聊、新建、产物库、设置及子页、统计、记忆、资源等），
  *      一律按真实访问路径逐级原路返回，直到会话列表主页；除非页面显式重置返回路由（replace / resetBack）。
- * 2. 小程序（6 个内置 SPA 小程序 + 所有独立 iframe 产物小程序）：
+ *    · tab 切换（底栏点击 / 手机一级页左右滑）不算一层：从会话列表、二级页切到一个应用才压一条，
+ *      之后在应用之间来回切只覆盖这一条（节点标 viaTab），返回一次就退到进入那一层之前的页面，
+ *      不重放中间滑过的应用顺序。页内子 tab 不写地址也不写历史。
+ * 2. 小程序（7 个内置 SPA 小程序 + 所有独立 iframe 产物小程序）：
  *    · 内置 SPA 小程序：notes（待办）、web-x（AI浏览器）、position-guard（股票持仓）、
- *      ledger（股票）、communications（通讯录）、open-source-release（开源发布）；
+ *      ledger（股票）、communications（通讯录）、open-source-release（开源发布）、footprints（年度足迹）；
  *    · 独立 iframe 小程序：#/artifacts/<category>/<id>（排除 evals）；
  *    · 每个小程序有独立主页与内部路径栈：从主页进入内部子页记录真实路径，系统返回沿路径逐级回退
  *      （先关浮层/弹层，再退内部路径），退到小程序主页后再按一次系统返回则挂起离开小程序、回到发起入口；
@@ -31,6 +34,7 @@
     "ledger",
     "communications",
     "open-source-release",
+    "footprints",
   ]);
 
   function normalizeHash(raw) {
@@ -130,7 +134,8 @@
     return { ...base, ...extra };
   }
 
-  function makeNode(idx, info, { iframeDepth = 0, entryIdx = -1 } = {}) {
+  /** viaTab：这一条是不是「点底栏 / 手机一级页横滑」切过来的落地条。只有这类条目允许被下一次 tab 切换就地覆盖。 */
+  function makeNode(idx, info, { iframeDepth = 0, entryIdx = -1, viaTab = false } = {}) {
     return {
       gen: GEN,
       idx,
@@ -140,6 +145,7 @@
       hash: info.hash,
       iframeDepth,
       entryIdx,
+      viaTab: !!viaTab,
     };
   }
 
@@ -355,9 +361,9 @@
   }
 
   /** 在当前位置压入一个新节点（同步更新 window.history） */
-  function pushNode(info, { iframeDepth = 0, entryIdx = -1, pushHistory = true } = {}) {
+  function pushNode(info, { iframeDepth = 0, entryIdx = -1, pushHistory = true, viaTab = false } = {}) {
     timeline.length = cursor + 1;
-    const node = makeNode(cursor + 1, info, { iframeDepth, entryIdx });
+    const node = makeNode(cursor + 1, info, { iframeDepth, entryIdx, viaTab });
     timeline.push(node);
     cursor = node.idx;
     if (pushHistory) {
@@ -370,6 +376,36 @@
       } catch { /* 忽略 */ }
     }
     return node;
+  }
+
+  /**
+   * tab 切换落地的条目：底栏点击 / 手机一级页横滑切到另一个应用。
+   *
+   * 一级应用之间来回切不重放返回路径：如果当前这条本身就是上一次 tab 切换落地的（viaTab），
+   * 就把它就地改写成目标页（replaceState），不再往后压一条；从会话列表、二级页或更深页切走才压新条。
+   * 这样「返回」永远只退一层：关浮层 → 退应用内页 → 退到进入这一层之前的页面，
+   * 而在应用之间滑来滑去不会堆出一串历史。
+   */
+  function enterTabNode(info, { iframeDepth = 0, entryIdx = -1 } = {}) {
+    if (tabFoldIndex() >= 0) {
+      const node = makeNode(cursor, info, { iframeDepth, entryIdx, viaTab: true });
+      timeline[cursor] = node;
+      try {
+        history.replaceState(cloneBaseState({ piNav: node }), "", info.hash);
+      } catch { /* 历史不可用时只维护内存栈 */ }
+      return node;
+    }
+    return pushNode(info, { iframeDepth, entryIdx, pushHistory: true, viaTab: true });
+  }
+
+  /**
+   * 这次 tab 切换能把当前条目折叠掉吗？返回被折叠条目的前一条下标（即新条目真正的来路），不能折叠时返回 -1。
+   * 只有「历史里还有来路（cursor > 0）」且「当前条目就是上一次 tab 落地条」才行：
+   * 会话列表是根，二级页 / 应用内部页是用户走过的原路，都不能被覆盖。
+   */
+  function tabFoldIndex() {
+    const cur = currentNode();
+    return cur && cursor > 0 && cur.viaTab ? cursor - 1 : -1;
   }
 
   /** 将当前活跃小程序标记为挂起并保存滚动位置（绝不销毁状态） */
@@ -389,6 +425,32 @@
   }
 
   /**
+   * 切回一个已挂起的小程序时，它的旧一段可能还留在历史里（例如从它的二级页切走时按规则保留了原路）。
+   * 找到就从那段末尾后退回去，不再重压一遍，否则返回会先走新的内部层、再撞上旧的一段，像在原地打转。
+   * 返回该段末尾的下标（-1 = 找不到）。
+   */
+  function reusableSegmentEnd(session) {
+    if (!session || !session.alive) return -1;
+    const iframe = session.kind === "iframe";
+    const list = iframe
+      ? Array.from({ length: Math.max(0, session.iframeDepth || 0) + 1 }, () => session.homeHash)
+      : (session.stack.length ? session.stack.slice() : [session.homeHash]);
+    const n = list.length;
+    for (let end = Math.min(cursor - 1, timeline.length - 1); end >= n - 1; end--) {
+      if (timeline[end]?.hash !== list[n - 1]) continue;
+      const start = end - n + 1;
+      if (start <= 0) continue;
+      let ok = true;
+      for (let i = 0; i < n && ok; i++) {
+        const node = timeline[start + i];
+        ok = !!node && node.hash === list[i] && (iframe || node.miniAppId === session.id);
+      }
+      if (ok) return end;
+    }
+    return -1;
+  }
+
+  /**
    * 打开或恢复小程序：
    * - 未指定页面（specified = false）且该小程序已存活：直接恢复到上次离开时的页面状态与内部路径栈；
    * - 指定了页面（specified = true）或首次打开 / 后台被杀后：打开指定页或默认主页。
@@ -398,7 +460,7 @@
     const targetHash = normalizeHash(opts.targetHash || homeHash);
     const targetInfo = classify(targetHash);
     if (targetInfo.space !== "miniapp") {
-      navigate(targetHash, { replace: !!opts.replace });
+      navigate(targetHash, { replace: !!opts.replace, tab: !!opts.tab });
       return;
     }
     if (cursor < 0) initTimeline(location.hash);
@@ -425,27 +487,47 @@
     // 切到另一个小程序前先挂起当前小程序
     suspendCurrentIfMiniApp();
 
-    const callerIdx = cursor;
-    const callerHash = cur ? cur.hash : MAIN_HOME;
+    // tab 切换且当前条就是上一次 tab 落地条：折叠它，不再往后压（见 enterTabNode）
+    const foldIdx = opts.tab ? tabFoldIndex() : -1;
+    const callerIdx = foldIdx >= 0 ? foldIdx : cursor;
+    const callerHash = foldIdx >= 0 ? (timeline[foldIdx]?.hash || MAIN_HOME) : (cur ? cur.hash : MAIN_HOME);
+    /** 落地第一层：tab 切换走折叠规则，其余导航照旧向后压一条。 */
+    const land = (info, extra) => (opts.tab ? enterTabNode(info, extra) : pushNode(info, { ...extra, pushHistory: true }));
     const existing = miniApps.get(targetInfo.id);
     const shouldResume = !opts.specified && !!existing && existing.alive && existing.suspended;
 
     if (typeof opts.beforeEnter === "function") opts.beforeEnter();
 
     if (shouldResume) {
+      const reuseEnd = opts.tab ? reusableSegmentEnd(existing) : -1;
+      if (reuseEnd >= 0) {
+        const span = existing.kind === "iframe" ? Math.max(0, existing.iframeDepth || 0) : Math.max(0, existing.stack.length - 1);
+        const start = reuseEnd - span;
+        existing.entryIdx = start - 1;
+        existing.entryHash = timeline[start - 1]?.hash || MAIN_HOME;
+        existing.suspended = false;
+        goToIndex(reuseEnd, "tab-restore");
+        if (existing.kind === "spa" && existing.scrollTop > 0) {
+          const y = existing.scrollTop;
+          requestAnimationFrame(() => window.scrollTo(0, y));
+        }
+        return;
+      }
       existing.entryIdx = callerIdx;
       existing.entryHash = callerHash;
       existing.suspended = false;
       if (existing.kind === "iframe") {
         const depth = Math.max(0, existing.iframeDepth || 0);
         for (let d = 0; d <= depth; d++) {
-          pushNode(classify(existing.homeHash), { iframeDepth: d, entryIdx: callerIdx, pushHistory: true });
+          if (d === 0) land(classify(existing.homeHash), { iframeDepth: d, entryIdx: callerIdx });
+          else pushNode(classify(existing.homeHash), { iframeDepth: d, entryIdx: callerIdx, pushHistory: true });
         }
       } else {
         const stack = existing.stack.length ? existing.stack.slice() : [existing.homeHash];
         existing.stack = stack;
         for (let i = 0; i < stack.length; i++) {
-          pushNode(classify(stack[i]), { iframeDepth: 0, entryIdx: callerIdx, pushHistory: true });
+          if (i === 0) land(classify(stack[i]), { iframeDepth: 0, entryIdx: callerIdx });
+          else pushNode(classify(stack[i]), { iframeDepth: 0, entryIdx: callerIdx, pushHistory: true });
         }
       }
       syncChrome();
@@ -466,13 +548,13 @@
     session.iframeDepth = 0;
     session.scrollTop = 0;
     session.stack = [targetInfo.hash];
-    pushNode(targetInfo, { iframeDepth: 0, entryIdx: callerIdx, pushHistory: true });
+    land(targetInfo, { iframeDepth: 0, entryIdx: callerIdx });
     syncChrome();
     triggerRoute();
   }
 
   /** 主应用或小程序内部的常规前向导航 / 替换导航 */
-  function navigate(rawHash, { replace = false, specified = false } = {}) {
+  function navigate(rawHash, { replace = false, specified = false, tab = false } = {}) {
     if (cursor < 0) initTimeline(location.hash);
     const target = classify(rawHash);
     const cur = currentNode();
@@ -480,7 +562,7 @@
     // 切往小程序：走统一的小程序打开 / 恢复逻辑
     if (target.space === "miniapp" && (!cur || cur.miniAppId !== target.id)) {
       const explicitSubpage = specified || !target.isHome;
-      openMiniApp(target.id, { targetHash: target.hash, specified: explicitSubpage });
+      openMiniApp(target.id, { targetHash: target.hash, specified: explicitSubpage, tab });
       return;
     }
 
@@ -519,7 +601,9 @@
     }
 
     const entryIdx = target.space === "miniapp" && cur && cur.miniAppId === target.id ? cur.entryIdx : -1;
-    pushNode(target, { iframeDepth: 0, entryIdx, pushHistory: true });
+    // 底栏点击 / 一级页横滑：能折叠就覆盖当前 tab 条，让返回只退一层
+    if (tab) enterTabNode(target, { iframeDepth: 0, entryIdx });
+    else pushNode(target, { iframeDepth: 0, entryIdx, pushHistory: true });
     if (target.space === "miniapp") {
       const session = getOrCreateSession(target.id, target.kind, target.homeHash);
       session.stack.push(target.hash);
@@ -725,6 +809,16 @@
     replace(fallbackHash || MAIN_HOME);
   }
 
+  /** 回到栈内最近的 targetHash（逐层退到它，来回切换不增长历史）；栈内没有就就地替换当前页。 */
+  function backTo(targetHash) {
+    if (cursor < 0) initTimeline(location.hash);
+    const target = classify(targetHash).hash;
+    for (let i = cursor - 1; i >= 0; i--) {
+      if (timeline[i]?.hash === target) { goToIndex(i, "to-index"); return; }
+    }
+    replace(target);
+  }
+
   /* ---------------------- 处理外部 hash 变更（<a href> / location.hash =） ---------------------- */
   /**
    * 由 app.js 的 route() 开头调用：
@@ -750,7 +844,7 @@
     if (stateNav && cur && stateNav.idx === cursor && cur.hash !== hash) {
       const replaced = classify(hash);
       const entryIdx = replaced.space === "miniapp" && cur.space === "miniapp" && cur.miniAppId === replaced.id ? cur.entryIdx : cur.entryIdx;
-      const nextNode = makeNode(cursor, replaced, { iframeDepth: 0, entryIdx });
+      const nextNode = makeNode(cursor, replaced, { iframeDepth: 0, entryIdx, viaTab: cur.viaTab });
       timeline[cursor] = nextNode;
       if (replaced.space === "miniapp") {
         const session = getOrCreateSession(replaced.id, replaced.kind, replaced.homeHash);
@@ -1012,6 +1106,7 @@
     replace,
     resetBack,
     back,
+    backTo,
     leaveMiniApp,
     miniAppHome,
     syncBeforeRoute,

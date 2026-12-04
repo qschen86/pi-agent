@@ -84,12 +84,12 @@ export function computePrefixFingerprint(input: {
   let mcpSummary = "none";
   if (input.platformBrowser && !input.readOnlyRoom) {
     const pb = input.platformBrowser;
-    // Antigravity 直接取驱动实际下发的 argv（pointerPath 固定每会话）；其余驱动按桥接路径
-    mcpSummary = input.runtimeKind === "antigravity" ? antigravityBrowserMcpArgs(pb).join("|") : `${pb.bridgePath}|${pb.bridgePath}`;
+    // Antigravity / QoderCN 直接取驱动实际下发的 argv（pointerPath 固定每会话）；其余驱动按桥接路径
+    mcpSummary = input.runtimeKind === "antigravity" || input.runtimeKind === "qodercn" ? antigravityBrowserMcpArgs(pb).join("|") : `${pb.bridgePath}|${pb.bridgePath}`;
   }
   if(input.capabilityGateway&&!input.readOnlyRoom){const cg=input.capabilityGateway;
-   // Antigravity 传会话固定的 pointer，socket 本身每回合变，不能进指纹。
-   mcpSummary+=`|capability:${input.runtimeKind === "antigravity" ? antigravityCapabilityMcpArgs(cg, cg.pointerPath ?? cg.bridgePath).join("|") : `${cg.bridgePath}|${cg.bridgePath}`}`;}
+   // Antigravity / QoderCN 传会话固定的 pointer，socket 本身每回合变，不能进指纹。
+   mcpSummary+=`|capability:${input.runtimeKind === "antigravity" || input.runtimeKind === "qodercn" ? antigravityCapabilityMcpArgs(cg, cg.pointerPath ?? cg.bridgePath).join("|") : `${cg.bridgePath}|${cg.bridgePath}`}`;}
   const mcpHash = sha(mcpSummary, 12);
   const combined = sha(`${roleHash}|${mcpHash}`, 16);
   return {

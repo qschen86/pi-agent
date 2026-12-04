@@ -7,9 +7,11 @@ import type { PermissionMode, PermissionOption } from "./permissions.js";
  * 不写 TaskSession.aggregateVersion，不冒充合约门禁。所有原生 ID 都来自 runtime 的返回或原生记录。
  */
 
-export type RuntimeKind = "codex" | "claude-code" | "pi" | "antigravity";
-export const RUNTIME_KINDS: readonly RuntimeKind[] = ["codex", "claude-code", "pi", "antigravity"];
-export const RUNTIME_LABEL: Record<RuntimeKind, string> = { codex: "Codex Desktop", "claude-code": "Claude Code CLI", pi: "Pi", antigravity: "Antigravity CLI" };
+export type RuntimeKind = "codex" | "claude-code" | "pi" | "antigravity" | "qodercn";
+export const RUNTIME_KINDS: readonly RuntimeKind[] = ["codex", "claude-code", "pi", "antigravity", "qodercn"];
+/** 会话区域运行时默认展示优先级：QoderCN 在 Pi 前面、其余之后 */
+export const DEFAULT_RUNTIME_PRIORITY: readonly RuntimeKind[] = ["codex", "antigravity", "claude-code", "qodercn", "pi"];
+export const RUNTIME_LABEL: Record<RuntimeKind, string> = { codex: "Codex Desktop", "claude-code": "Claude Code CLI", pi: "Pi", antigravity: "Antigravity CLI", qodercn: "QoderCN" };
 
 /** F01：每项能力单独判定，不把"发现 CLI"等同于"可执行" */
 export type CapabilityName = "create" | "read" | "stream" | "resume" | "interrupt" | "approval" | "usage" | "rateLimits" | "roleInstructions" | "imageInput";
@@ -57,6 +59,8 @@ export interface RuntimeProfile {
   /** 确认页展示的生效配置摘要（hooks / MCP / 允许规则），不含秘密 */
   configSummary: string[];
   checkedAt: string;
+  /** 驱动代码声明的能力签名：驱动升级新增/调整能力后，重启可自动触发一次重新探测刷新旧快照 */
+  driverCapabilitySignature?: string;
   /**
    * 最近一次真实调用的认证失败：登录状态读取的是缓存身份，令牌是否有效只有真实调用能证明。
    * 记下后 profile 维持"待登录"，直到用户确认已重新登录再检查。
@@ -212,7 +216,7 @@ export interface SessionBinding {
     from?: { platformSessionId: string; title: string; transcriptPath?: string };
     to?: { platformSessionId: string; title: string };
     at: string;
-    reason: "quota-resume" | "manual";
+    reason: "quota-resume" | "manual" | "relay";
     idleMs?: number;
     contextTokens?: number;
   };
@@ -269,7 +273,7 @@ export interface RoleBinding {
   templateVersion: string;
   instructionsHash: string;
   /** 注入位置：codex developerInstructions / claude systemPrompt.append */
-  injection: "codex.developerInstructions" | "claude.systemPrompt.append" | "pi.appendSystemPrompt" | "antigravity.systemPrompt.append";
+  injection: "codex.developerInstructions" | "claude.systemPrompt.append" | "pi.appendSystemPrompt" | "antigravity.systemPrompt.append" | "qodercn.systemPrompt.append";
   /** 新建、每次续聊与重启恢复后的发送都重新注入同一份角色正文 */
   evidence: { requested: true; runtimeConfirmed: "not_collected" | RoleRuntimeCheck; behaviorVerified?: { at: string; ref: string } };
 }
@@ -576,6 +580,8 @@ export interface RuntimeNewSessionPreferences {
   antigravityPermissionPolicyVersion?: 1;
   lastRuntimeKind?: RuntimeKind;
   lastWorkspace?: string;
+  /** 会话区域运行时展示优先级（各设备共用）；缺省时按 DEFAULT_RUNTIME_PRIORITY */
+  runtimePriority?: RuntimeKind[];
   drafts: Partial<Record<RuntimeKind, RuntimeDraftPref>>;
   updatedAt?: string;
 }

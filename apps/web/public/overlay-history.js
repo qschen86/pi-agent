@@ -40,6 +40,8 @@
     { sel: ".notes-calendar-overlay", close: (el) => el.querySelector(".notes-calendar-overlay-backdrop")?.click() },
     { sel: ".note-more-menu", close: outsideClick },
     { sel: ".notes-filter-dropdown.open:not([data-filter-dim='category'])", close: outsideClick },
+    // 年度足迹「扇描往年」面板：系统返回 / 左滑先关它，而不是把小程序挂起离开。
+    { sel: ".fp-sheet-scrim:not([hidden])", close: () => call("piFootprintsCloseSheet") },
   ];
 
   /** 点到 dialog 之外就是点遮罩；Esc 同样先触发 cancel——页面自己的 cancel 处理（确认 / 清状态）照常执行。 */

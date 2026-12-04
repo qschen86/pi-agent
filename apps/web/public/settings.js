@@ -6,7 +6,7 @@
  *   - 智能球：会话及回复（含导航模式、会话列表、回合汇总、会话缓存）/ 记忆 / 能力增强（服务连接、技能）/ 通知（push 通知、通知服务、toast 通知）/ 授权（设备权限）。
  *     登录会话从「通知及授权」里拆出来，单独放在基础组（退出登录要一直有入口）。
  *   - 产物库：分类管理 / 可选应用（基础应用始终开启）。导航的名称、顺序与隐藏不在设置里，改在产物页卡片的长按菜单。
- *   - 基础：运行时接入与设置 / 账户资源 / 登录会话 / 网络及设备 / 深色模式 / 页面梳理 / 统计 / 自愈（含定时任务与自迭代）/ 迭代升级。
+ *   - 基础：运行时接入 / 账户资源 / 登录会话 / 网络及设备 / 深色模式 / 统计 / 自愈（含定时任务与自迭代）/ 迭代升级。
  *     服务连接是服务（GitHub、Cloudflare…）的连接账号；连接方式（CLI / MCP / API）只是标签，MCP 不单列。产品目前只有中文，没有语言项。
  * - 应用设置：各产物自己的设置，先列应用，再进单个应用。
  * 旧地址（#/settings/cache、navmode、sessionlist、capabilities、auth、noticeservice、connections、errorstats、codexreset 等）由 app.js 重定向到合并后的页；
@@ -46,7 +46,7 @@
     collections: '<path d="M11.2 3.8H5.9A2.1 2.1 0 0 0 3.8 5.9v5.3a2.1 2.1 0 0 0 .6 1.5l7.6 7.6a2.1 2.1 0 0 0 3 0l5.3-5.3a2.1 2.1 0 0 0 0-3l-7.6-7.6a2.1 2.1 0 0 0-1.5-.6z"/><circle cx="8.1" cy="8.1" r="1.5"/>',
     // 可选应用：四宫格圆角方块（与产物库「卡片」同一种圆角画法，不再用尖角）
     apps: '<rect x="3.8" y="3.8" width="7" height="7" rx="2.2"/><rect x="13.2" y="3.8" width="7" height="7" rx="2.2"/><rect x="3.8" y="13.2" width="7" height="7" rx="2.2"/><rect x="13.2" y="13.2" width="7" height="7" rx="2.2"/>',
-    // 运行时接入与设置：圆角芯片 + 内芯 + 圆头引脚
+    // 运行时接入：圆角芯片 + 内芯 + 圆头引脚
     runtimes: '<rect x="6.4" y="6.4" width="11.2" height="11.2" rx="3.2"/><rect x="10.2" y="10.2" width="3.6" height="3.6" rx="1.3"/><path d="M9.6 3.4v3M14.4 3.4v3M9.6 17.6v3M14.4 17.6v3M3.4 9.6h3M3.4 14.4h3M17.6 9.6h3M17.6 14.4h3"/>',
     // 账户资源：圆角卡片 + 磁条
     resources: '<rect x="3.6" y="5.8" width="16.8" height="12.4" rx="3.2"/><path d="M3.6 10.4h16.8"/><path d="M7 14.6h3.4"/>',
@@ -58,27 +58,30 @@
     stats: '<path d="M4 20.2h16"/><rect x="5.4" y="11.4" width="3.4" height="6.2" rx="1.7"/><rect x="10.3" y="7.2" width="3.4" height="10.4" rx="1.7"/><rect x="15.2" y="13.6" width="3.4" height="4" rx="1.7"/>',
     // 自愈：圆角心形 + 十字
     selfheal: '<path d="M12 20.4S4.4 15.8 4.4 10.4a4.4 4.4 0 0 1 7.6-3 4.4 4.4 0 0 1 7.6 3c0 5.4-7.6 10-7.6 10z"/><path d="M12 9.2v4M10 11.2h4"/>',
+    designharness: '<rect x="4" y="4" width="6" height="6" rx="2"/><rect x="14" y="4" width="6" height="6" rx="2"/><rect x="4" y="14" width="6" height="6" rx="2"/><path d="M14 17h6m-3-3v6"/>',
     // 迭代升级：圆角立方体
     upgrades: '<path d="M12 3.6 19.8 8v8L12 20.4 4.2 16V8z"/><path d="M4.2 8 12 12.4 19.8 8M12 12.4v8"/>',
   };
+  // 每一行的说明只讲「这页能做什么」，是不随数据变的固定文案（行高不跳、不给数据当喇叭）；
+  // 真状态（未开启 / 待登录 / 待确认 / 有新版本 / 已连接 / 跟随系统）走右侧徽标，见 navState()。
   const SECTIONS = [
-    { id: "reply", group: "orb", label: "会话及回复", hint: replyHint },
-    { id: "memory", group: "orb", label: "记忆", hint: memoryHint },
-    { id: "enhancement", group: "orb", label: "能力增强", hint: enhancementHint },
-    { id: "notifications", group: "orb", label: "通知", hint: notificationsHint },
-    { id: "permissions", group: "orb", label: "授权", hint: permissionsHint },
-    { id: "collections", group: "library", label: "分类管理", hint: categoriesHint },
-    { id: "apps", group: "library", label: "可选应用", hint: appsHint },
-    { id: "runtimes", group: "base", label: "运行时接入与设置", hint: runtimesHint },
-    { id: "resources", group: "base", label: "账户资源", hint: resourcesHint },
+    { id: "reply", group: "orb", label: "会话及回复", desc: "会话列表、回合汇总与缓存" },
+    { id: "memory", group: "orb", label: "记忆", desc: "公共记忆、提炼与注入" },
+    { id: "enhancement", group: "orb", label: "能力增强", desc: "服务连接与技能" },
+    { id: "notifications", group: "orb", label: "通知", desc: "push、通知服务与轻提示" },
+    { id: "permissions", group: "orb", label: "授权", desc: "截图、相册与系统权限" },
+    { id: "collections", group: "library", label: "分类管理", desc: "新建、改名、合并与排序" },
+    { id: "apps", group: "library", label: "可选应用", desc: "可选应用的开关，基础应用始终开启" },
+    { id: "runtimes", group: "base", label: "运行时接入", desc: "连接检查与模型" },
+    { id: "resources", group: "base", label: "账户资源", desc: "模型、搜索、抓取的凭据与余额" },
     // 登录会话原来在「通知及授权」页底部；授权页只留设备权限，登录会话自己占一条。
-    { id: "login", group: "base", label: "登录会话", hint: loginHint },
-    { id: "remote", group: "base", label: "网络及设备", hint: remoteHint },
-    { id: "theme", group: "base", label: "深色模式", hint: themeHint },
-    { id: "pages", group: "base", label: "页面梳理", hint: () => "应用 / 一级 / 二级页面的现状与标记" },
-    { id: "stats", group: "base", label: "统计", hint: () => "消耗、会话、部署的趋势与拆解", href: "#/stats" },
-    { id: "selfheal", group: "base", label: "自愈", hint: selfHealHint },
-    { id: "upgrades", group: "base", label: "迭代升级", hint: runtimeUpdatesHint },
+    { id: "login", group: "base", label: "登录会话", desc: "登录会话的吊销与退出" },
+    { id: "remote", group: "base", label: "网络及设备", desc: "扫码配对手机，端到端加密访问" },
+    { id: "theme", group: "base", label: "深色模式", desc: "浅色、深色或跟随系统" },
+    { id: "stats", group: "base", label: "统计", desc: "消耗、会话、部署的趋势与拆解", href: "#/stats" },
+    { id: "selfheal", group: "base", label: "自愈", desc: "夜间检查、分层与待处理" },
+    { id: "designharness", group: "base", label: "设计 harness", desc: "基础规范、Loop 与核心文件" },
+    { id: "upgrades", group: "base", label: "迭代升级", desc: "新稳定版检测与更新记录" },
   ];
   // 旧分组 ID 兼容映射（除了 app.js 路由重定向，也保护直接设置 ui.settings.section 的场景）。
   const SECTION_ALIAS = { scheduled: "selfheal", cache: "reply", navmode: "reply", sessionlist: "reply", auth: "login", capabilities: "notifications", noticeservice: "notifications" };
@@ -87,55 +90,50 @@
     connectionaudit: { parent: "enhancement", label: "调用记录" },
   };
   const visibleSections = () => SECTIONS.filter((item) => !item.show || item.show());
-  function enhancementHint() {
-    const parts = [];
-    if (connectionsState.loaded) parts.push(`${connectionsState.connections.filter((item) => item.status === "connected" && !item.expired).length} 个服务连接`);
-    if (Array.isArray(state().skills)) parts.push(skillsHint());
-    return parts.length ? parts.join(" · ") : "服务连接与技能";
+
+  /**
+   * 目录行右侧的状态徽标（设计稿 A）：只放真状态，没有状态就不放。
+   * 中性描边表示「还没开，但不一定是错」，红色只留给真错误（这里一条都不给红）。
+   */
+  function navState(item) {
+    switch (item.id) {
+      case "notifications":
+        return pendingNotifications().length ? { label: "未开启", tone: "warn" } : null;
+      case "permissions":
+        return pendingPermissions().length ? { label: "未开启", tone: "warn" } : null;
+      case "upgrades":
+        // APP 自己那颗 .pi-new-version 芯片已经带「新版本」文案，不重复；这里只报 runtime 的新稳定版。
+        return runtimeUpdatesAlerts().length ? { label: "有新版本", tone: "warn" } : null;
+      case "runtimes": {
+        const profiles = typeof ui === "undefined" ? null : ui.rt?.profiles;
+        if (!Array.isArray(profiles) || !profiles.length) return null;
+        const login = profiles.filter((p) => p && p.state === "needs-login").length;
+        return login ? { label: `${login} 个待登录`, tone: "warn" } : null;
+      }
+      case "resources": {
+        let data = null;
+        try { data = typeof ui === "undefined" ? null : ui.resources; } catch { data = null; }
+        if (!data || !Array.isArray(data.services)) return null;
+        const pending = data.services.filter((s) => ["not-configured", "configured-unverified", "last-failed", "quota-unavailable"].includes(s.state)).length;
+        return pending ? { label: `${pending} 项待确认`, tone: "warn" } : null;
+      }
+      case "remote": {
+        const r = state().remote;
+        if (!r) return null;
+        const devices = (r.devices || []).filter((d) => !d.revokedAt).length;
+        return r.enabled ? { label: "已连接", tone: "ok" } : { label: "未开启", tone: "warn" };
+      }
+      case "theme": {
+        const mode = window.piTheme?.mode?.() || "system";
+        return { label: mode === "dark" ? "深色" : mode === "light" ? "浅色" : "跟随系统", tone: "info" };
+      }
+      default:
+        return null;
+    }
   }
   // 通知：push 是否开着、几个轻提示场景开着；通知服务场景数在详情页里管。
-  function notificationsHint() {
-    const parts = [];
-    const notifications = window.sessionNotifications;
-    if (typeof notifications?.supported === "function") parts.push(!notifications.supported() ? "push 不可用" : notifications.enabled?.() ? "push 已开" : "push 未开");
-    const scenes = window.piToastSettings?.scenes?.();
-    if (Array.isArray(scenes) && scenes.length) parts.push(`轻提示 ${scenes.filter((item) => item.enabled !== false).length}/${scenes.length}`);
-    return parts.length ? parts.join(" · ") : "push、通知服务与轻提示";
-  }
   // 授权：设备权限开关与系统权限状态（登录会话自己一条，不在这一页）。
-  function permissionsHint() {
-    const parts = [];
-    const clipboard = window.piClipboardImages;
-    if (typeof clipboard?.supported === "function") parts.push(!clipboard.supported() ? "截图不可用" : clipboard.enabled?.() ? "截图已开" : "截图未开");
-    // 相册授权只存在于 Android 客户端，和授权页里的那一行同条件，说明里不许多报。
-    const photos = window.piRecentPhotos;
-    if (window.piAndroidShell?.available && photos?.supported?.()) parts.push(photos.enabled() ? "相册已开" : "相册未开");
-    return parts.length ? parts.join(" · ") : "截图、相册与系统权限";
-  }
-  function loginHint() {
-    const auth = state().auth;
-    if (!auth || !auth.enabled || !auth.public) return "登录会话的吊销与退出";
-    const active = (auth.sessions || []).filter((item) => item.active).length;
-    return active ? `${active} 个登录` : "没有有效的登录";
-  }
   // 会话及回复：会话列表、回复展示、会话缓存与 PC 用量栏置顶的状态。
-  function replyHint() {
-    let disk = null;
-    try { disk = typeof sessionDisk === "undefined" ? null : sessionDisk; } catch { /* 没加载缓存模块 */ }
-    const hasSummary = typeof window.piTurnSummaryMode?.enabled === "function";
-    if (!disk && !hasSummary) return "会话列表、回合汇总与会话缓存";
-    const parts = [];
-    if (disk) parts.push(disk.enabled ? "缓存已开" : "缓存未开");
-    if (disk || hasSummary) parts.push(`回合汇总${turnSummaryEnabled() ? "已开" : "未开"}`);
-    if (!phone.matches && (disk || hasSummary)) parts.push(`用量栏置顶${usageTopEnabled() ? "已开" : "未开"}`);
-    return parts.join(" · ");
-  }
-  function themeHint() {
-    const mode = window.piTheme?.mode?.() || "system";
-    return mode === "dark" ? "深色" : mode === "light" ? "浅色" : "跟随系统";
-  }
-  // 导航模式：手机上的会话与产物怎么来回（本机设置，归入「会话及回复」）。
-  function navModeChoice() { return window.piNavMode?.isDown?.() ? "down" : "up"; }
   // 会话列表：列表里出现哪些区块（本机设置）。两项独立开关，关掉后列表到底直接结束 / 顶栏只剩标题行。
   // 真正的实现在 runtime-directory.js（今日卡片）与 nav-mode.js（快捷栏）里，前者按路由懒加载：
   // 那边没加载时这里直接读写同一份本机键并广播同一套事件，不靠模块先后顺序。
@@ -150,6 +148,30 @@
     window.dispatchEvent(new CustomEvent("pi-rt-today-change", { detail: { hidden: !on } }));
     return !!on;
   }
+  // 列表最底弱化的「最近」一行：本机键 pi.rt.recentHidden，runtime-directory.js 没加载时这里直接读写同一份键并广播同一事件
+  const SESSION_RECENT_KEY = "pi.rt.recentHidden";
+  function sessionRecentVisible() {
+    if (typeof window.piRtRecent?.hidden === "function") return window.piRtRecent.hidden() !== true;
+    try { return localStorage.getItem(SESSION_RECENT_KEY) !== "true"; } catch { return true; }
+  }
+  function setSessionRecentVisible(on) {
+    if (typeof window.piRtRecent?.setHidden === "function") return window.piRtRecent.setHidden(!on) !== true;
+    try { if (on) localStorage.removeItem(SESSION_RECENT_KEY); else localStorage.setItem(SESSION_RECENT_KEY, "true"); } catch { /* 存不下就只对本次生效 */ }
+    window.dispatchEvent(new CustomEvent("pi-rt-recent-change", { detail: { hidden: !on } }));
+    return !!on;
+  }
+  // 会话列表「按文件夹分组」：本机键 pi.rt.folderGrouping，默认关闭（平铺展示）
+  const SESSION_FOLDER_GROUPING_KEY = "pi.rt.folderGrouping";
+  function sessionFolderGroupingEnabled() {
+    if (typeof window.piRtFolderGrouping?.enabled === "function") return window.piRtFolderGrouping.enabled() === true;
+    try { return localStorage.getItem(SESSION_FOLDER_GROUPING_KEY) === "true"; } catch { return false; }
+  }
+  function setSessionFolderGroupingEnabled(on) {
+    if (typeof window.piRtFolderGrouping?.setEnabled === "function") return window.piRtFolderGrouping.setEnabled(!!on) === true;
+    try { if (on) localStorage.setItem(SESSION_FOLDER_GROUPING_KEY, "true"); else localStorage.removeItem(SESSION_FOLDER_GROUPING_KEY); } catch { /* 存不下就只对本次生效 */ }
+    window.dispatchEvent(new CustomEvent("pi-rt-folder-grouping-change", { detail: { enabled: !!on } }));
+    return !!on;
+  }
   function sessionQuickNavVisible() {
     if (typeof window.piNavMode?.quickNavVisible === "function") return window.piNavMode.quickNavVisible() !== false;
     try { return localStorage.getItem(SESSION_QUICK_KEY) !== "hidden"; } catch { return true; }
@@ -160,52 +182,122 @@
     window.dispatchEvent(new CustomEvent("pi-quick-nav-change", { detail: { visible: !!on } }));
     return !!on;
   }
-  // 别的页 / 另一个标签页改了开关：设置页里的开关跟着变，不刷出两条不一致的显示
+  // 运行时优先级：决定会话区域（列表额度卡、新建会话、筛选条）同档内的展示顺序，跨设备同步（挂在新建会话偏好接口）。
+  // runtime.js 未加载的独立单测场景下，直接读写同一份本机缓存键并调用同一接口。
+  const RT_PREFERENCES_KEY = "pi-agent.runtime-chat.preferences.v1";
+  const RT_PRIORITY_DEFAULT = ["codex", "antigravity", "claude-code", "qodercn", "pi"];
+  const RT_PRIORITY_LABELS = { codex: "Codex", antigravity: "Antigravity", "claude-code": "Claude Code", qodercn: "QoderCN", pi: "Pi" };
+  const RT_PRIORITY_GLYPHS = { codex: "◎", "claude-code": "✳", pi: "π", antigravity: "△", qodercn: "Q" };
+  let rtPriorityDragging = false;
+  function normalizeRuntimePriority(raw) {
+    if (typeof window.piRuntimePriority?.normalize === "function") return window.piRuntimePriority.normalize(raw, true);
+    const seen = new Set();
+    const out = [];
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        if (typeof item === "string" && RT_PRIORITY_DEFAULT.includes(item) && !seen.has(item)) {
+          seen.add(item);
+          out.push(item);
+        }
+      }
+    }
+    for (const kind of RT_PRIORITY_DEFAULT) {
+      if (!seen.has(kind)) {
+        seen.add(kind);
+        out.push(kind);
+      }
+    }
+    return out;
+  }
+  function runtimePriorityList() {
+    if (typeof window.piRuntimePriority?.list === "function") return window.piRuntimePriority.list();
+    try {
+      const data = JSON.parse(localStorage.getItem(RT_PREFERENCES_KEY) || "null");
+      if (data && Array.isArray(data.runtimePriority)) return normalizeRuntimePriority(data.runtimePriority);
+    } catch { /* 读取失败退回默认顺序 */ }
+    return [...RT_PRIORITY_DEFAULT];
+  }
+  function isDefaultRuntimePriority(order = runtimePriorityList()) {
+    if (typeof window.piRuntimePriority?.isDefault === "function") return window.piRuntimePriority.isDefault(order);
+    return order.length === RT_PRIORITY_DEFAULT.length && order.every((kind, i) => kind === RT_PRIORITY_DEFAULT[i]);
+  }
+  function saveRuntimePriority(nextOrder) {
+    const s = state();
+    s.rtPrioritySyncNote = "";
+    const onDone = (synced) => {
+      if (synced === false) s.rtPrioritySyncNote = "已在本机生效；当前入口暂未同步到服务端。";
+      else s.rtPrioritySyncNote = "";
+      if (ui.view === "settings" && section() === "reply" && !rtPriorityDragging) renderMain();
+    };
+    if (nextOrder === null && typeof window.piRuntimePriority?.reset === "function") {
+      return Promise.resolve(window.piRuntimePriority.reset()).then((res) => { onDone(res?.synced); return res; });
+    }
+    if (nextOrder !== null && typeof window.piRuntimePriority?.set === "function") {
+      return Promise.resolve(window.piRuntimePriority.set(nextOrder)).then((res) => { onDone(res?.synced); return res; });
+    }
+    const normalized = nextOrder === null ? null : normalizeRuntimePriority(nextOrder);
+    let prev = {};
+    try { prev = JSON.parse(localStorage.getItem(RT_PREFERENCES_KEY) || "null") || {}; } catch { prev = {}; }
+    const nextLocal = {
+      version: 1,
+      piPermissionPolicyVersion: 1,
+      antigravityPermissionPolicyVersion: 1,
+      ...(prev.lastRuntimeKind ? { lastRuntimeKind: prev.lastRuntimeKind } : {}),
+      lastWorkspace: typeof prev.lastWorkspace === "string" ? prev.lastWorkspace : "",
+      ...(normalized ? { runtimePriority: normalized } : {}),
+      drafts: prev.drafts && typeof prev.drafts === "object" ? prev.drafts : {},
+    };
+    try { localStorage.setItem(RT_PREFERENCES_KEY, JSON.stringify(nextLocal)); } catch { /* 存不下就只对本次生效 */ }
+    window.dispatchEvent(new CustomEvent("pi-rt-priority-change", { detail: { order: runtimePriorityList() } }));
+    if (typeof api !== "function") return Promise.resolve({ order: runtimePriorityList(), synced: false });
+    return api("/api/runtime-settings/preferences", { method: "PUT", body: JSON.stringify({ runtimePriority: normalized }) })
+      .then((saved) => {
+        if (saved && typeof saved === "object") {
+          try { localStorage.setItem(RT_PREFERENCES_KEY, JSON.stringify(saved)); } catch { /* 忽略 */ }
+          onDone(true);
+          return { order: runtimePriorityList(), synced: true };
+        }
+        onDone(false);
+        return { order: runtimePriorityList(), synced: false };
+      })
+      .catch(() => { onDone(false); return { order: runtimePriorityList(), synced: false }; });
+  }
+  function hydrateRuntimePriority() {
+    const s = state();
+    if (s.rtPriorityHydrated || typeof api !== "function") return;
+    if (typeof ui !== "undefined" && ui.rt?.settings?.newSessionPreferences) {
+      s.rtPriorityHydrated = true;
+      return;
+    }
+    s.rtPriorityHydrated = true;
+    void api("/api/runtime-settings").then((res) => {
+      if (!res || typeof res !== "object") return;
+      if (typeof ui !== "undefined" && ui.rt && typeof ui.rt === "object") {
+        ui.rt.settings = res;
+        if (typeof rtSyncPreferencesFromServer === "function") {
+          rtSyncPreferencesFromServer(res.newSessionPreferences);
+          return;
+        }
+      }
+      const serverPrefs = res.newSessionPreferences;
+      if (serverPrefs && serverPrefs.version === 1 && serverPrefs.drafts && typeof serverPrefs.drafts === "object") {
+        const before = runtimePriorityList().join(",");
+        try { localStorage.setItem(RT_PREFERENCES_KEY, JSON.stringify(serverPrefs)); } catch { /* 忽略 */ }
+        if (runtimePriorityList().join(",") !== before && ui.view === "settings" && section() === "reply" && !rtPriorityDragging) renderMain();
+      }
+    }).catch(() => { /* 离线或未授权时沿用本机缓存 */ });
+  }
+  // 别的页 / 另一个标签页改了开关或优先级：设置页跟着更新，不刷出不一致的显示
   for (const [event, apply] of [["pi-rt-today-change", () => { const box = document.querySelector("[data-session-today-settings] input[role='switch']"); if (box) box.checked = sessionTodayVisible(); }],
-    ["pi-quick-nav-change", () => { const box = document.querySelector("[data-quick-nav-settings] input[role='switch']"); if (box) box.checked = sessionQuickNavVisible(); }]]) {
+    ["pi-rt-recent-change", () => { const box = document.querySelector("[data-session-recent-settings] input[role='switch']"); if (box) box.checked = sessionRecentVisible(); }],
+    ["pi-rt-folder-grouping-change", () => { const box = document.querySelector("[data-session-folder-grouping-settings] input[role='switch']"); if (box) box.checked = sessionFolderGroupingEnabled(); }],
+    ["pi-quick-nav-change", () => { const box = document.querySelector("[data-quick-nav-settings] input[role='switch']"); if (box) box.checked = sessionQuickNavVisible(); }],
+    ["pi-rt-priority-change", () => { if (!rtPriorityDragging && typeof ui !== "undefined" && ui.view === "settings" && section() === "reply") renderMain(); }]]) {
     window.addEventListener(event, apply);
   }
-  function categoriesHint() {
-    return window.piArtifactCategoryBrowser ? "新建、改名、合并与排序" : "在产物页里整理分类";
-  }
   // 外部资源：先报服务数量，再报有多少个服务的状态还没确认（凭据未验证、最近调用失败、额度读不到）。
-  function resourcesHint() {
-    let data = null;
-    try { data = typeof ui === "undefined" ? null : ui.resources; } catch { /* 没加载资源模块 */ }
-    if (!data || !Array.isArray(data.services)) return "模型、搜索、抓取的凭据与余额";
-    const pending = data.services.filter((s) => ["not-configured", "configured-unverified", "last-failed", "quota-unavailable"].includes(s.state)).length;
-    return `${data.services.length} 个服务${pending ? ` · ${pending} 个待确认` : " · 状态正常"}`;
-  }
   // 平台记忆：条数来自记忆面板自己读到的列表（没读过就退回静态描述）。
-  function memoryHint() {
-    if (typeof window.piMemoryHint !== "function") return "公共记忆、提炼与注入";
-    try { return window.piMemoryHint(); } catch { return "公共记忆、提炼与注入"; }
-  }
   // 应用：先报有多少个可选应用开着；还没读到时退回静态说明，目录不会空着。
-  function appsHint() {
-    const view = state().appsView;
-    if (!view) return "可选应用的开关，基础应用始终开启";
-    if (!view.apps.length) return "只有基础应用";
-    return `${view.apps.filter((app) => app.enabled).length} / ${view.apps.length} 个可选应用已开启`;
-  }
-  function remoteHint() {
-    const nativeConn = state().nativeConn;
-    if (nativeConn) {
-      const activeRoute = Array.isArray(nativeConn.routes) ? nativeConn.routes.find((item) => item.active) : null;
-      if (activeRoute) {
-        const kind = activeRoute.type === "public_domain" ? "自有域名" : activeRoute.type === "custom_relay" ? "自建中继" : "公共中继";
-        return `当前线路：${kind}（${activeRoute.label}）`;
-      }
-      return nativeConn.active === "remote"
-        ? `当前线路：加密中继${nativeConn.remoteHostName ? `（${nativeConn.remoteHostName}）` : ""}`
-        : `当前线路：自有域名${nativeConn.publicHost ? `（${nativeConn.publicHost}）` : ""}`;
-    }
-    const r = state().remote;
-    if (!r) return "扫码配对手机，端到端加密访问";
-    if (!r.enabled) return "未开启";
-    const activeCount = (r.devices || []).filter((d) => !d.revokedAt).length;
-    return `${r.connectionLabel || "离线"} · ${activeCount} 台已配对设备`;
-  }
   // 应用开关：读取服务端当前状态；切换后整份落到服务端，再由 route-loader 缓存并刷新页面，入口与模块按新状态重新装配。
   async function loadApps() {
     const s = state();
@@ -298,17 +390,34 @@
     const apps = appsForSettings();
     if (!apps.length) return [h("p", { class: "muted small" }, "没有已启用的应用。先到「平台设置 → 可选应用」打开需要的应用。")];
     const current = state().extra || "";
-    return apps.map((app) => h("a", {
-        class: `settings-nav-item${app.id === current ? " on" : ""}`,
-        href: `#/settings/application/${app.id}`,
-        "data-settings-app": app.id,
-        ...(app.id === current ? { "aria-current": "page" } : {}),
-      },
+    // 没有独立设置的应用整行降级：灰字、没有箭头、点不进去（点进去也是空页，等于骗一次点击）。
+    return apps.map((app) => {
+      const entries = appSettingsOf(app.id);
+      if (!entries.length) {
+        return h("div", {
+            class: "settings-nav-item is-empty",
+            "data-settings-app": app.id,
+            "data-settings-app-empty": "",
+            "aria-disabled": "true",
+          },
+          appNavIcon(app),
+          h("span", { class: "settings-nav-text" },
+            h("span", { class: "settings-nav-head" }, h("span", { class: "settings-nav-label" }, app.name)),
+            h("span", { class: "settings-nav-hint" }, "开关在应用页里")),
+          h("span", { class: "settings-nav-state is-info" }, "无需设置"));
+      }
+      return h("a", {
+          class: `settings-nav-item${app.id === current ? " on" : ""}`,
+          href: `#/settings/application/${app.id}`,
+          "data-settings-app": app.id,
+          ...(app.id === current ? { "aria-current": "page" } : {}),
+        },
         appNavIcon(app),
         h("span", { class: "settings-nav-text" },
           h("span", { class: "settings-nav-head" }, h("span", { class: "settings-nav-label" }, app.name)),
           h("span", { class: "settings-nav-hint" }, appSettingsHint(app))),
-        h("span", { class: "settings-nav-arrow", "aria-hidden": "true" }, "›")));
+        h("span", { class: "settings-nav-arrow", "aria-hidden": "true" }, "›"));
+    });
   }
   /** 应用条目的图标：用产物区自己的图标，没有就用四宫格占位。 */
   function appNavIcon(app) {
@@ -357,20 +466,163 @@
           h("p", { class: "muted small" }, "这个应用还没有单独的设置项：它的用法和开关都在应用页里。")),
     ];
   }
-  // 会话及回复：会话列表、回复展示与会话缓存合并为一页（均为智能球会话的本机偏好）。
+  function runtimePriorityIcon(kind) {
+    if (typeof rtRuntimeBrandIcon === "function") return rtRuntimeBrandIcon(kind);
+    const logoId = kind === "codex" ? "codexmark" : kind === "claude-code" ? "claude" : kind === "antigravity" ? "gemini" : "";
+    if (logoId && typeof piLogoSrc === "function") {
+      return h("span", { class: `rt-glyph rt-glyph-brand ${kind}`, "aria-hidden": "true" },
+        h("img", { class: "rt-glyph-logo", src: piLogoSrc(logoId), alt: "" }));
+    }
+    return h("span", { class: `rt-glyph ${kind}`, "aria-hidden": "true" }, RT_PRIORITY_GLYPHS[kind] || "·");
+  }
+  function runtimePriorityGripIcon() {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("width", "14");
+    svg.setAttribute("height", "14");
+    svg.setAttribute("aria-hidden", "true");
+    svg.innerHTML = '<circle cx="5.5" cy="3.5" r="1.2" fill="currentColor"/><circle cx="10.5" cy="3.5" r="1.2" fill="currentColor"/><circle cx="5.5" cy="8" r="1.2" fill="currentColor"/><circle cx="10.5" cy="8" r="1.2" fill="currentColor"/><circle cx="5.5" cy="12.5" r="1.2" fill="currentColor"/><circle cx="10.5" cy="12.5" r="1.2" fill="currentColor"/>';
+    return svg;
+  }
+  function runtimePriorityBlock() {
+    hydrateRuntimePriority();
+    const order = runtimePriorityList();
+    const isDefault = isDefaultRuntimePriority(order);
+    const syncNote = state().rtPrioritySyncNote || "";
+    const commit = (nextOrder, focusSelector) => {
+      void saveRuntimePriority(nextOrder);
+      renderMain();
+      if (focusSelector) {
+        requestAnimationFrame(() => { document.querySelector(focusSelector)?.focus(); });
+      }
+    };
+    const move = (index, delta) => {
+      const target = index + delta;
+      if (target < 0 || target >= order.length) return;
+      const next = [...order];
+      const [item] = next.splice(index, 1);
+      next.splice(target, 0, item);
+      const dir = (delta < 0 && target === 0) ? "down" : (delta > 0 && target === next.length - 1) ? "up" : (delta < 0 ? "up" : "down");
+      commit(next, `.rt-priority-row[data-runtime="${item}"] [data-priority-move="${dir}"]`);
+    };
+    const list = h("div", { class: "rt-priority-list", role: "list", "aria-label": "运行时优先级" });
+    const updateLiveRanks = () => {
+      const rows = list.querySelectorAll(".rt-priority-row");
+      rows.forEach((el, idx) => {
+        const rank = el.querySelector(".rt-priority-rank");
+        if (rank) rank.textContent = String(idx + 1);
+      });
+    };
+    const rows = order.map((kind, index) => {
+      const label = RT_PRIORITY_LABELS[kind] || kind;
+      const grip = h("span", {
+        class: "rt-priority-grip",
+        title: "按住拖动排序",
+        "aria-hidden": "true",
+        "data-priority-handle": kind,
+      }, runtimePriorityGripIcon());
+      const row = h("div", { class: "rt-priority-row", role: "listitem", "data-runtime": kind },
+        grip,
+        h("span", { class: "rt-priority-rank", "aria-hidden": "true" }, String(index + 1)),
+        runtimePriorityIcon(kind),
+        h("span", { class: "rt-priority-name" }, label),
+        h("div", { class: "rt-priority-actions" },
+          h("button", {
+            type: "button", class: "rt-priority-btn", "data-priority-move": "up",
+            disabled: index === 0, "aria-label": `上移 ${label}`, title: `上移 ${label}`,
+            onclick: () => move(index, -1),
+          }, "↑"),
+          h("button", {
+            type: "button", class: "rt-priority-btn", "data-priority-move": "down",
+            disabled: index === order.length - 1, "aria-label": `下移 ${label}`, title: `下移 ${label}`,
+            onclick: () => move(index, 1),
+          }, "↓")));
+      grip.addEventListener("pointerdown", (ev) => {
+        if (ev.pointerType === "mouse" && ev.button !== 0) return;
+        ev.preventDefault();
+        rtPriorityDragging = true;
+        const startOrder = [...list.querySelectorAll(".rt-priority-row")].map((el) => el.dataset.runtime);
+        row.classList.add("is-dragging");
+        list.classList.add("is-sorting");
+        try { grip.setPointerCapture?.(ev.pointerId); } catch { /* 某些环境不支持 */ }
+        const onMove = (moveEv) => {
+          const siblings = [...list.querySelectorAll(".rt-priority-row")].filter((el) => el !== row);
+          let before = null;
+          for (const sib of siblings) {
+            const rect = sib.getBoundingClientRect();
+            if (moveEv.clientY < rect.top + rect.height / 2) {
+              before = sib;
+              break;
+            }
+          }
+          if (before) {
+            if (row.nextElementSibling !== before) list.insertBefore(row, before);
+          } else if (list.lastElementChild !== row) {
+            list.append(row);
+          }
+          updateLiveRanks();
+        };
+        const finish = (cancelled) => {
+          window.removeEventListener("pointermove", onMove, true);
+          window.removeEventListener("pointerup", onUp, true);
+          window.removeEventListener("pointercancel", onCancel, true);
+          row.classList.remove("is-dragging");
+          list.classList.remove("is-sorting");
+          rtPriorityDragging = false;
+          if (cancelled) { renderMain(); return; }
+          const nextOrder = [...list.querySelectorAll(".rt-priority-row")].map((el) => el.dataset.runtime);
+          if (nextOrder.join(",") !== startOrder.join(",")) commit(nextOrder);
+          else renderMain();
+        };
+        const onUp = () => finish(false);
+        const onCancel = () => finish(true);
+        window.addEventListener("pointermove", onMove, true);
+        window.addEventListener("pointerup", onUp, true);
+        window.addEventListener("pointercancel", onCancel, true);
+      });
+      return row;
+    });
+    list.append(...rows);
+    return [
+      h("div", { class: "settings-group-head" },
+        h("div", { class: "settings-group-label" }, "运行时优先级"),
+        h("button", {
+          type: "button", class: "rt-priority-reset", "data-priority-reset": "",
+          disabled: isDefault,
+          onclick: () => commit(null),
+        }, "恢复默认")),
+      h("section", { class: "card settings-rows rt-priority-card", "data-runtime-priority-settings": "" },
+        list,
+        h("p", { class: "settings-note rt-priority-foot" }, "决定会话列表额度卡、新建会话和筛选条的展示顺序（跨设备同步）；无额度或未就绪的运行时仍会自动后置。"),
+        syncNote ? h("p", { class: "settings-note rt-priority-sync-warn", role: "status" }, syncNote) : null),
+    ];
+  }
+  // 会话及回复：会话列表、运行时优先级、回复展示与会话缓存合并为一页。
   // PC 用量栏只在电脑宽屏生效，手机上不列。
   function replySection() {
-    const today = sessionTodayVisible(), quick = sessionQuickNavVisible();
+    const today = sessionTodayVisible(), quick = sessionQuickNavVisible(), recentOn = sessionRecentVisible(), folderGrouping = sessionFolderGroupingEnabled();
     return [
       h("div", { class: "settings-group-label" }, "会话列表"),
       settingsRows([
+        settingsRow("按文件夹分组", "开启后会话列表按工作目录折叠分组；关闭时直接按最近活跃平铺展示全部会话。",
+          h("input", {
+            type: "checkbox", role: "switch", class: "settings-switch", "aria-label": "按文件夹分组",
+            checked: folderGrouping,
+            onchange: (event) => { setSessionFolderGroupingEnabled(event.currentTarget.checked); renderMain(); },
+          }), { attrs: { "data-session-folder-grouping-settings": "" } }),
         settingsRow("今天的日程与推荐", "会话列表滚到底的那一块：日程、推荐任务、今日数据，连同上面「会话到这里」那一行。关掉后列表到底直接结束；内容本身还在待办小程序里。",
           h("input", {
             type: "checkbox", role: "switch", class: "settings-switch", "aria-label": "今天的日程与推荐",
             checked: today,
             onchange: (event) => { setSessionTodayVisible(event.currentTarget.checked); renderMain(); },
           }), { attrs: { "data-session-today-settings": "" } }),
-        settingsRow("顶栏快捷栏（日程 / 待办 / 笔记）", "手机会话列表顶栏下方的一行快捷入口。关掉后顶栏只剩标题行，列表紧贴上去。",
+        settingsRow("最近访问的应用", "会话列表最底下一行弱化的小字：按最近访问时间展示未隐藏的应用和小游戏，最多 3 个，点名字直接打开。关掉后列表到底不显示这一行。",
+          h("input", {
+            type: "checkbox", role: "switch", class: "settings-switch", "aria-label": "最近访问的应用",
+            checked: recentOn,
+            onchange: (event) => { setSessionRecentVisible(event.currentTarget.checked); renderMain(); },
+          }), { attrs: { "data-session-recent-settings": "" } }),
+        settingsRow("顶栏快捷栏（日程 / 待办 / 笔记）", "会话列表上的一行快捷入口：手机在顶栏下方，电脑在列表标题下面。关掉后手机顶栏只剩标题行、列表紧贴上去，电脑上这一行也不显示。",
           h("input", {
             type: "checkbox", role: "switch", class: "settings-switch", "aria-label": "顶栏快捷栏",
             checked: quick,
@@ -383,6 +635,7 @@
             onchange: event => { setUsageTopEnabled(event.currentTarget.checked); }
           }), { attrs: { "data-usage-top-settings": "" } }),
       ]),
+      ...runtimePriorityBlock(),
       h("div", { class: "settings-group-label" }, "回复展示"),
       settingsRows([
         settingsRow("会话回合汇总模式", "单聊里的长回复、带产出物或待决定的回合在顶部汇总为结论卡片，正文默认折叠、一键可看。",
@@ -394,7 +647,7 @@
       ]),
       h("div", { class: "settings-group-label" }, "会话缓存"),
       cacheSection(),
-      h("p", { class: "settings-note" }, "以上均为本机偏好，只保存在这个浏览器，不影响服务器上的会话历史和其他设备。"),
+      h("p", { class: "settings-note" }, "除「运行时优先级」跨设备同步外，其余开关与缓存均为本机偏好，只保存在这个浏览器。"),
     ];
   }
   // 分类管理：产物页那个半屏面板的独立入口，不复制一套编辑逻辑。
@@ -421,11 +674,7 @@
     if (mode === "dark" || mode === "light") document.documentElement.dataset.theme = mode;
     else delete document.documentElement.dataset.theme;
   }
-  // 页面梳理：只读的页面清单 + 本机标记（合并 / 层级 / 主页面），实现在 page-outline.js。
-  function pagesSection() {
-    if (window.piPageOutline?.render) return window.piPageOutline.render();
-    return h("section", { class: "card settings-card" }, h("p", { class: "muted small" }, "页面梳理模块未加载，请刷新页面重试。"));
-  }
+
   function themeSection() {
     const mode = themeMode();
     return h("section", { class: "card settings-card", "data-theme-settings": "" },
@@ -539,28 +788,10 @@
         h("p", { class: "settings-note" }, "关闭只影响之后的新通知，已有的通知保留；系统推送不受这里影响。")),
     ];
   }
-  function runtimesHint() {
-    const profiles = typeof ui === "undefined" ? null : ui.rt?.profiles;
-    if (!Array.isArray(profiles) || !profiles.length) return "连接检查、模型与授权";
-    const ready = profiles.filter((p) => p && p.state === "executable").length;
-    const login = profiles.filter((p) => p && p.state === "needs-login").length;
-    return `${ready}/${profiles.length} 个可执行${login ? ` · ${login} 个待登录` : ""}`;
-  }
   // 红点 = 有没被忽略的新稳定版。设置页每次打开只读一次小结（详情页里读完整数据），不打断别的页面。
   function runtimeUpdatesAlerts() {
     const s = state();
     return s.runtimeUpdates ? s.runtimeUpdates.runtimes.filter((r) => r.alert).map((r) => ({ kind: r.kind, label: r.label, installed: r.installed, latest: r.latest })) : s.ruSummary?.items || [];
-  }
-  function runtimeUpdatesHint() {
-    const s = state();
-    // APP 新版本也归在「迭代升级」：目录里先说要更新 APP，再说 runtime。
-    const native = window.piNativeUpdate?.state?.();
-    const app = native?.available ? `APP 有新版本 ${native.versionName || ""}`.trim() : "";
-    const alerts = runtimeUpdatesAlerts();
-    const runtime = alerts.length
-      ? `${alerts.length} 个有新稳定版：${alerts.map((a) => `${(a.label || "").split("（")[0]} ${a.latest}`).join("、")}`
-      : (s.runtimeUpdates || s.ruSummary) ? "三个 runtime 都是最新稳定版或已忽略" : "新稳定版检测、更新记录与风险分析";
-    return app ? `${app} · ${runtime}` : runtime;
   }
   async function loadRuntimeUpdatesSummary() {
     const s = state();
@@ -606,9 +837,6 @@
     if (!data.auth?.ok) return "没读到 Codex 登录态";
     return data.lastScanAt ? `上次 ${beijing(data.lastScanAt)}` : "还没有扫描记录";
   }
-  function hintOf(item) {
-    return typeof item.hint === "function" ? item.hint() : item.hint;
-  }
   // 设置按钮上的红点（nav-settings.js 的 syncCapabilityAlert）= 这里列出的能力“设备支持但还没开”。
   // 目录保留能力入口提示；详情页由开关直接表达状态。push 通知归「通知」，设备权限归「授权」。
   function pendingNotifications() {
@@ -622,23 +850,19 @@
     if (window.piRecentPhotos?.supported?.() && !window.piRecentPhotos.enabled()) list.push({ id: 'photos', label: '相册新图片' });
     return list;
   }
-  const pendingCapabilities = () => [...pendingNotifications(), ...pendingPermissions()];
   /** 目录里的红点：哪一条还有设备上支持但没开的能力。 */
-  function navHasAlert(item) {
-    if (item.id === "notifications") return pendingNotifications().length > 0;
-    if (item.id === "permissions") return pendingPermissions().length > 0;
-    if (item.id === "upgrades") return runtimeUpdatesAlerts().length > 0;
-    return false;
-  }
-  /** 能力开关变化时就地刷新红点与目录项提示，不重绘整页（避免打断正在操作的开关）。 */
+  /** 能力开关变化时就地换徽标（说明是固定文案，不跟着数据改）。 */
   function syncCapabilityMarks() {
-    const pairs = [["notifications", pendingNotifications().length > 0, notificationsHint], ["permissions", pendingPermissions().length > 0, permissionsHint]];
-    for (const [id, pending, hintOfItem] of pairs) {
+    for (const id of ["notifications", "permissions"]) {
       const nav = document.querySelector(`[data-settings-nav="${id}"]`);
       if (!nav) continue;
-      nav.classList.toggle("has-alert", pending);
-      const hint = nav.querySelector(".settings-nav-hint");
-      if (hint) hint.textContent = hintOfItem();
+      const item = SECTIONS.find((entry) => entry.id === id);
+      const state = item ? navState(item) : null;
+      const head = nav.querySelector(".settings-nav-head");
+      let badge = nav.querySelector(`[data-settings-state="${id}"]`);
+      if (state && !badge && head) { badge = document.createElement("span"); badge.dataset.settingsState = id; head.append(badge); }
+      if (!state && badge) { badge.remove(); continue; }
+      if (state && badge) { badge.className = `settings-nav-state is-${state.tone}`; badge.textContent = state.label; }
     }
   }
   window.addEventListener("pi-capabilities-change", syncCapabilityMarks);
@@ -688,7 +912,7 @@
   }
   function sectionHref(id) { return `#/settings/${id}`; }
   function managementTabs() {
-    if (installsRoute() || ruDetailRoute() || shBoardRoute() || shPendingRoute() || shRoundRoute() || section() === "connectionaudit") return null;
+    if (installsRoute() || ruDetailRoute() || shBoardRoute() || shPendingRoute() || shRoundRoute() || shLayersRoute() || shBoardsRoute() || section() === "connectionaudit") return null;
     const groups = {
       enhancement: [["connections", "服务连接", "enhancement"], ["skills", "技能", "enhancement/skills"]],
       upgrades: [["runtimeupdates", "运行时", "upgrades"], ["appversion", "APP", "upgrades/app"], ["version", "平台前端", "upgrades/frontend"]],
@@ -850,9 +1074,17 @@
     const m = /^round-([a-z0-9]+)$/.exec(state().extra);
     return m ? m[1] : null;
   }
+  /** #/settings/selfheal/layers：六层与定时任务（二级）。 */
+  function shLayersRoute() {
+    return state().section === "selfheal" && state().extra === "layers";
+  }
+  /** #/settings/selfheal/boards：板块与检查策略（二级，板块列表）。 */
+  function shBoardsRoute() {
+    return state().section === "selfheal" && state().extra === "boards";
+  }
   /** #/settings/selfheal/<板块>：自愈的板块详情二级页。板块清单没读到之前先按地址里的 id 显示。 */
   function shBoardRoute() {
-    if (state().section !== "selfheal" || !state().extra || shRoundRoute() || shPendingRoute()) return null;
+    if (state().section !== "selfheal" || !state().extra || shRoundRoute() || shPendingRoute() || shLayersRoute() || shBoardsRoute()) return null;
     const known = (state().shOverview?.boards || []).find((b) => b.id === state().extra);
     return known || { id: state().extra, name: "板块" };
   }
@@ -871,20 +1103,24 @@
     const sub = SUBS[section()];
     const subRoute = installsRoute();
     const ru = ruDetailRoute();
+    const dh = section() === "designharness" ? window.piDesignHarness?.navigation?.() : null;
     const shPending = shPendingRoute();
     const sh = shBoardRoute();
     const shRoundId = shRoundRoute();
+    const shLayers2 = shLayersRoute();
+    const shBoards2 = shBoardsRoute();
     const shRoundData = shRoundId && state().shRound && state().shRound.round?.runId === shRoundId ? state().shRound.round : null;
     // 二级页（安装历史、runtime 详情、自愈板块/待决定/轮次、调用记录、应用设置）的返回回到直接父页，其余回到目录。
-    const backTarget = subRoute ? "#/settings/upgrades/app" : ru ? "#/settings/upgrades" : (sh || shRoundId || shPending) ? "#/settings/selfheal" : sub ? `#/settings/${sub.parent}` : detail ? (scope === "apps" ? "#/settings/application" : "#/settings") : backHref();
-    const backLabel = subRoute ? "返回迭代升级" : ru ? "返回迭代升级" : (sh || shRoundId || shPending) ? "返回自愈" : sub ? `返回${SECTIONS.find((x) => x.id === sub.parent)?.label || "上一页"}` : scope === "apps" ? "返回应用设置" : "返回设置";
-    const title = subRoute ? "安装历史" : ru ? ru.label.replace(/（.*?）/g, "") : shPending ? "等你决定" : sh ? sh.name : shRoundId ? (shRoundData ? `${shDay(shRoundData.startedAt)} 那一轮` : "这一轮") : appId ? (app?.name || "应用设置") : (phone.matches && !root) ? (sub?.label || item?.label || "系统设置") : "系统设置";
+    // 板块详情返回板块列表；其余自愈二级页回自愈首页
+    const backTarget = dh?.backHref || (subRoute ? "#/settings/upgrades/app" : ru ? "#/settings/upgrades" : sh ? "#/settings/selfheal/boards" : (shRoundId || shPending || shLayers2 || shBoards2) ? "#/settings/selfheal" : sub ? `#/settings/${sub.parent}` : detail ? (scope === "apps" ? "#/settings/application" : "#/settings") : backHref());
+    const backLabel = dh?.backLabel || (subRoute ? "返回迭代升级" : ru ? "返回迭代升级" : sh ? "返回板块列表" : (shRoundId || shPending || shLayers2 || shBoards2) ? "返回自愈" : sub ? `返回${SECTIONS.find((x) => x.id === sub.parent)?.label || "上一页"}` : scope === "apps" ? "返回应用设置" : "返回设置");
+    const title = dh && (phone.matches || dh.internal) ? dh.title : subRoute ? "安装历史" : ru ? ru.label.replace(/（.*?）/g, "") : shPending ? "等你决定" : shLayers2 ? "六层与定时任务" : shBoards2 ? "板块与检查策略" : sh ? sh.name : shRoundId ? (shRoundData ? `${shDay(shRoundData.startedAt)} 体检报告` : "体检报告") : appId ? (app?.name || "应用设置") : (phone.matches && !root) ? (sub?.label || item?.label || "系统设置") : "系统设置";
     // 自愈一级页的标题栏右侧：架构图入口（弹层，不占路由）。二级页不重复出现。
-    const arch = section() === "selfheal" && !state().extra && !sh && !shRoundId && !shPending && !subRoute
+    const arch = section() === "selfheal" && !state().extra && !sh && !shRoundId && !shPending && !shLayers2 && !shBoards2 && !subRoute
       ? h("button", { type: "button", class: "settings-head-action", "data-self-heal-arch": "", "aria-haspopup": "dialog", "aria-label": "自愈架构图：六个层与层里的板块、执行", title: "架构图", onclick: () => openSelfHealArch() },
         shArchIcon(), h("span", { class: "settings-head-action-text" }, "架构"))
       : null;
-    return h("header", { class: "settings-app-head page-navigation-head" },
+    return h("header", { class: "settings-app-head page-navigation-head", "data-design-harness-inner": dh?.internal ? "true" : null },
       h("div", { class: "settings-head-row" },
         // 返回只留一个图标（不再带「返回」文字），标题紧跟其后左对齐。
         (!root || phone.matches) ? h("a", { class: "settings-back", href: backTarget, "aria-label": root ? "返回上一页" : backLabel, title: "返回" }, backIcon()) : null,
@@ -945,22 +1181,23 @@
       }
       group.items.push(item);
     }
-    const link = (item) => h("a", {
-      class: `settings-nav-item${item.id === current ? " on" : ""}${navHasAlert(item) ? " has-alert" : ""}`,
-      href: item.href || sectionHref(item.id),
-      "data-settings-nav": item.id,
-      ...(item.id === current ? { "aria-current": "page" } : {}),
-    },
-      navIcon(item.id),
-      h("span", { class: "settings-nav-text" },
-        h("span", { class: "settings-nav-head" },
-          h("span", { class: "settings-nav-label" }, item.label),
-          item.id === "notifications" ? h("span", { class: "settings-alert-dot", title: "push 通知尚未开启", "aria-label": "push 通知尚未开启" }) : null,
-          item.id === "permissions" ? h("span", { class: "settings-alert-dot", title: "有设备权限尚未开启", "aria-label": "有设备权限尚未开启" }) : null,
-          item.id === "runtimeupdates" ? h("span", { class: "settings-alert-dot", title: "有 runtime 出了新稳定版", "aria-label": "有 runtime 出了新稳定版" }) : null,
-          item.id === "upgrades" ? window.piNativeUpdate?.badge?.() ?? null : null),
-        h("span", { class: "settings-nav-hint" }, hintOf(item))),
-      h("span", { class: "settings-nav-arrow", "aria-hidden": "true" }, "›"));
+    const link = (item) => {
+      const state = navState(item);
+      return h("a", {
+        class: `settings-nav-item${item.id === current ? " on" : ""}`,
+        href: item.href || sectionHref(item.id),
+        "data-settings-nav": item.id,
+        ...(item.id === current ? { "aria-current": "page" } : {}),
+      },
+        navIcon(item.id),
+        h("span", { class: "settings-nav-text" },
+          h("span", { class: "settings-nav-head" },
+            h("span", { class: "settings-nav-label" }, item.label),
+            item.id === "upgrades" ? window.piNativeUpdate?.badge?.() ?? null : null,
+            state ? h("span", { class: `settings-nav-state is-${state.tone}`, "data-settings-state": item.id }, state.label) : null),
+          h("span", { class: "settings-nav-hint" }, item.desc)),
+        h("span", { class: "settings-nav-arrow", "aria-hidden": "true" }, "›"));
+    };
     const isApps = section() === "application";
     const body = isApps
       ? h("div", { class: "settings-nav-group settings-app-settings-list", "data-settings-apps": "" },
@@ -1138,7 +1375,7 @@
             announce(`${on ? "已开启" : "已关闭"}${scene.name}提示`);
           },
         }), { attrs: { "data-toast-scene": scene.id } }))),
-      h("p", { class: "settings-note" }, "页面内几秒后自己消失的轻提示，关掉只影响这类提示，不影响系统推送和消息内容。"),
+      h("p", { class: "settings-note" }, "页面内几秒后自己消失的轻提示，关掉只影响这类提示，不影响系统推送和消息内容；警告和错误是必须知道的异常，一律照常显示。"),
     ].flat().filter(Boolean);
   }
 
@@ -1205,12 +1442,84 @@
     if (ui.view === "settings" && section() === "runtimes") renderMain();
   }
 
-  // 目录页在电脑上的右侧内容：导航的「位置」页删掉后不再默认塞一页设置进去，只说明去哪儿改。
+  // 电脑上目录右侧的内容（设计稿 A）：本机与后端的当前状态摘要，顺手能处理的排在上面。
+  // 页面结构没变，只是把原来那张只有三行解释的空卡换成可读的读数；手机不渲染这块（目录就是整页）。
+  function statusServices() {
+    let data = null;
+    try { data = typeof ui === "undefined" ? null : ui.resources; } catch { data = null; }
+    if (!data || !Array.isArray(data.services)) return null;
+    const pending = data.services.filter((s) => ["not-configured", "configured-unverified", "last-failed", "quota-unavailable"].includes(s.state)).length;
+    return { total: data.services.length, pending };
+  }
+  function statusProfiles() {
+    const profiles = typeof ui === "undefined" ? null : ui.rt?.profiles;
+    if (!Array.isArray(profiles) || !profiles.length) return null;
+    return { total: profiles.length, ready: profiles.filter((p) => p && p.state === "executable").length, login: profiles.filter((p) => p && p.state === "needs-login").length };
+  }
+  function statusScenes() {
+    const scenes = window.piToastSettings?.scenes?.();
+    if (!Array.isArray(scenes) || !scenes.length) return null;
+    return { total: scenes.length, on: scenes.filter((item) => item.enabled !== false).length };
+  }
+  function statusUpgrades() {
+    const native = window.piNativeUpdate?.state?.();
+    return runtimeUpdatesAlerts().length + (native?.available ? 1 : 0);
+  }
+  // 右栏的读数要真：进目录时顺手读一次运行时状态与账户资源，读到就重绘这一块（只读一次，不再循环）。
+  function primeStatusReads() {
+    const st = state();
+    if (st.statusPrimed) return;
+    st.statusPrimed = true;
+    const mods = window.piRouteModules;
+    const ensure = (id) => (typeof mods?.ensure === "function" && (!(typeof mods.has === "function") || mods.has(id)) && mods.state?.(id) !== "ready"
+      ? Promise.resolve().then(() => mods.ensure(id)).catch(() => {})
+      : Promise.resolve());
+    const call = (name) => (typeof window[name] === "function" ? Promise.resolve().then(() => window[name]()) : Promise.resolve());
+    const redraw = () => { if (ui.view === "settings" && rootSection()) renderMain(); };
+    // 账户资源与运行时面板都是懒加载模块：先把模块装上，再读它们的数，读数才不是「—」。
+    void Promise.all([ensure("resources"), ensure("runtimes")])
+      .then(() => Promise.all([call("rtLoadProfiles"), window.loadResources ? Promise.resolve().then(() => window.loadResources({ force: !statusServices() })) : null]))
+      .then(redraw)
+      .catch(() => {});
+  }
+
   function homeSection() {
-    return [h("section", { class: "card settings-card", "data-settings-home": "" },
-      h("h2", {}, "平台设置"),
-      h("p", { class: "muted small" }, "本机能力、运行时、账户与迭代升级都在左侧目录里，点一行进入。"),
-      h("p", { class: "muted small" }, "导航入口的名称、顺序与隐藏：到产物页长按应用卡片（电脑上右键）调整，卡片上的置顶按钮也在同一处。"))];
+    const services = statusServices(), profiles = statusProfiles(), scenes = statusScenes();
+    const todo = [];
+    if (pendingNotifications().length) todo.push({ label: "push 通知没开", note: "收到消息不会有提醒", href: "#/settings/notifications" });
+    if (pendingPermissions().length) todo.push({ label: "设备权限没开", note: "截图与相册用不了", href: "#/settings/permissions" });
+    if (services?.pending) todo.push({ label: `${services.pending} 个服务待确认`, note: "凭据或额度没读到", href: "#/settings/resources" });
+    if (profiles?.login) todo.push({ label: `${profiles.login} 个运行时待登录`, note: "登不上就跑不了", href: "#/settings/runtimes" });
+    const readings = [
+      { label: "运行时", value: profiles ? `${profiles.ready}/${profiles.total}` : "—", note: "可执行" },
+      { label: "账户资源", value: services ? String(services.total) : "—", note: services ? (services.pending ? `${services.pending} 项待确认` : "状态正常") : "还没读到" },
+      { label: "通知场景", value: scenes ? `${scenes.on}/${scenes.total}` : "—", note: scenes ? "轻提示已开" : "还没读到" },
+      { label: "迭代升级", value: String(statusUpgrades()), note: "个新版本" },
+    ];
+    const shown = todo.slice(0, 3);
+    return [
+      h("section", { class: "card settings-card settings-status", "data-settings-home": "", "data-settings-status": "" },
+        h("div", { class: "settings-status-head" },
+          h("span", { class: "settings-status-count" }, String(todo.length)),
+          h("div", { class: "settings-status-title" },
+            h("strong", {}, todo.length ? `${todo.length} 项可顺手处理` : "这里没有待处理"),
+            h("span", { class: "muted small" }, todo.length ? "都是本机或账户上的开关，点进去就能改" : "开关、凭据与登录都正常"))),
+        shown.length ? h("div", { class: "settings-status-todo" },
+          ...shown.map((item) => h("a", { class: "settings-status-row", href: item.href },
+            h("span", { class: "settings-status-row-text" },
+              h("span", { class: "settings-status-row-label" }, item.label),
+              h("span", { class: "settings-status-row-note" }, item.note)),
+            h("span", { class: "settings-nav-arrow", "aria-hidden": "true" }, "›"))),
+          todo.length > shown.length ? h("p", { class: "muted small" }, `另外 ${todo.length - shown.length} 项也在左边目录里`) : null) : null,
+        h("div", { class: "settings-status-grid" },
+          ...readings.map((item) => h("div", { class: "settings-status-cell" },
+            h("span", { class: "settings-status-value" }, item.value),
+            h("span", { class: "settings-status-label" }, item.label),
+            h("span", { class: "settings-status-note" }, item.note))))),
+      h("section", { class: "card settings-card", "data-settings-home-tip": "" },
+        h("p", { class: "muted small" }, "读完这些状态要连本机的运行时和账户服务，读不到的那一格显示「—」，不猜。"),
+        h("p", { class: "muted small" }, "导航入口的名称、顺序与隐藏：到产物页长按应用卡片（电脑上右键）调整，卡片上的置顶按钮也在同一处。")),
+    ];
   }
 
   // 嵌入的页面脚本不在设置模块的依赖里（资源 / 记忆各是一个按需加载的模块）：
@@ -1225,6 +1534,18 @@
   function modulePlaceholder(label, loading) {
     return h("section", { class: "card settings-card", "data-settings-embed-loading": "" },
       loading ? skeletonRows(3, `正在加载${label}…`) : h("p", { class: "muted small", role: "status" }, `${label}还没有加载。刷新页面后再试。`));
+  }
+
+  function designHarnessSection() {
+    if (window.piDesignHarness) return window.piDesignHarness.render();
+    const s = state();
+    if (!s.designHarnessLoading) {
+      s.designHarnessLoading = true;
+      const loading = ensureSectionModule("design-harness");
+      if (!loading) s.designHarnessLoading = false;
+      else void loading.finally(() => { s.designHarnessLoading = false; if (ui.view === "settings" && section() === "designharness") renderMain(); });
+    }
+    return modulePlaceholder("设计 harness", !!s.designHarnessLoading);
   }
 
   // 外部资源：主导航里的「资源」搬进设置，内容和 #/resources 是同一份（嵌入模式去掉它自己的页头）。
@@ -1491,7 +1812,6 @@
   const SH_MODELS = [
     { id: "", label: "默认（DeepSeek V4.1 Flash）", efforts: ["off", "low", "high", "max"] },
     { id: "deepseek/deepseek-flash", label: "DeepSeek V4.1 Flash", efforts: ["off", "low", "high", "max"] },
-    { id: "zhipu/glm-5.3-flash", label: "GLM-5.3 Flash", efforts: ["minimal", "low", "medium", "high"] },
   ];
   const SH_EFFORT = { off: "关闭", minimal: "最小", low: "低", medium: "中", high: "高", max: "最高" };
   const SH_TASK = { session: "修复会话", note: "待办", commit: "提交", notice: "记录", evaluation: "评估" };
@@ -1505,7 +1825,7 @@
    * 文案口径与 docs/requirements/self-heal 一致；数字取代码常量（5 个名额 / 失败 2 次 / 60 分钟看门狗 / 5 分钟对账）。
    */
   const SH_ARCH_FLOW = [
-    { id: "trigger", title: "触发", lead: "03:00 定时 / 启动补跑 / 手动「立即夜检」", points: ["补跑只看「今天 03:00 那次的跑没跑过」，不拿距上次多少小时猜", "看门狗：一轮超过 60 分钟记失败并释放 running，失败 30 分钟后重试一次"],
+    { id: "trigger", title: "触发", lead: "03:00 定时 / 启动补跑 / 手动「立即检查」", points: ["补跑只看「今天 03:00 那次的跑没跑过」，不拿距上次多少小时猜", "看门狗：一轮超过 60 分钟记失败并释放 running，失败 30 分钟后重试一次"],
       detail: { note: "谁把这一轮叫起来，以及叫不起来时怎么办。定时、补跑、手动走同一条判定，只有 force 一项区别。", steps: [
         { t: "注册定时任务", d: "每天北京时间 03:00（SCHEDULE_HOUR/MINUTE）到点触发 schedule" },
         { t: "启动补跑", d: "算今天的 03:00 跑过没有；没跑就在 5 分钟后补一次，撞上峰时就顺延到波谷" },
@@ -1554,7 +1874,7 @@
     { id: "policy", title: "处置 · 三路", lead: "按「用户能不能感知」和「改动多大」分流", split: [
       { title: "有感知", text: "只出方案，等你决定：批准修复 / 不修复 / 以后忽略这类" },
       { title: "无感知 · 自动修", text: "开修复会话先修，提交后平台按实际改动核对，通过才让会话部署（过门禁后上线），再发通知" },
-      { title: "碰核心路径的大改", text: "DeepSeek Flash + GLM-5.3 Flash 双评，都认可且收益大于风险才修；修完不自动部署" },
+      { title: "碰核心路径的大改", text: "Pi 默认模型 + 备选运行时默认模型（Claude Code > Antigravity > Codex，跳过无额度）双评，都认可且收益大于风险才修；全无额度直接交给人，修完不自动部署" },
     ], points: ["自动上线看实际改动，不看方案预测：非测试文件 ≤3 个、不碰部署 / 鉴权 / 存储 / 会话核心、不改样式表和页面模板、带回归测试，缺一项就交你确认部署", "名额：每轮最多 1 个自动修复会话（试运行），按 ROI 从高到低排"],
       detail: { note: "一条候选进门后按固定顺序过闸：先算账、再定类别、最后排名额。任何一步拿不准都交给人，不硬修。", steps: [
         { t: "复用已有结论", d: "同一去重键已有结论 → 只更新影响面与成员", b: { label: "重试 / 复评", text: "上次失败、名额排队、或满 14 天 / 次数翻倍 → 重新走一遍判定" } },
@@ -1705,8 +2025,14 @@
           onclick: (ev) => { if (ev.target?.closest?.("[data-sh-board]")) close(); } },
           boards.map((b) => shBoardCell(b, tasks)))));
     } else {
+      if (layer.id === "host" && state().shOverview?.hostGuard) {
+        slots.push(h("div", { class: "sh-arch-slot" }, h("h5", {}, "主机进程与硬盘守护"), shHostGuardBoard(state().shOverview.hostGuard, { compact: true })));
+      }
       if (layer.id === "metric" && state().shOverview?.metrics) {
         slots.push(h("div", { class: "sh-arch-slot" }, h("h5", {}, "重点监控指标"), shMetricBoard(state().shOverview.metrics, { compact: true })));
+      }
+      if (layer.id === "ui" && state().shOverview?.uiReview) {
+        slots.push(h("div", { class: "sh-arch-slot" }, h("h5", {}, "最近 UI 巡检"), shUiReviewBoard(state().shOverview.uiReview, { compact: true })));
       }
       slots.push(h("div", { class: "sh-arch-slot" }, h("h5", {}, "执行"), shArchExec(mine)));
       if (boardNames.length) slots.push(h("div", { class: "sh-arch-slot" }, h("h5", {}, "涉及板块"), h("p", { class: "sh-arch-hint" }, boardNames.join("、"))));
@@ -1767,20 +2093,6 @@
       .filter(([, n]) => n > 0).map(([k, n]) => `${k} ${n}`);
     return parts.length ? `待处理 ${p.total} 条（${parts.join(" / ")}）` : "没有未处理的新增";
   }
-  function selfHealHint() {
-    const data = state().shOverview;
-    if (!data) return "夜间检查、定时任务、修复与历史";
-    if (data.running) return "夜检进行中…";
-    const open = (data.boards || []).reduce((n, b) => n + (b.open || 0), 0);
-    // 定时任务也在这一页：launchd 里没装上的任务能直接从入口看出异常。
-    const unknown = (data.tasks || []).filter((t) => t.status === "unknown").length;
-    const last = data.lastRunAt ? `上次 ${beijing(data.lastRunAt)}` : "还没有检查记录";
-    const parts = [last];
-    if (open) parts.push(`${open} 条待处理`);
-    else if (data.pending && data.pending.total === 0) parts.push("没有未处理的新增");
-    if (unknown) parts.push(`${unknown} 个定时任务未确认`);
-    return parts.join(" · ");
-  }
   async function loadSelfHeal() {
     const s = state();
     s.shLoadedAt = Date.now();
@@ -1789,16 +2101,6 @@
     s.shLoadedAt = Date.now();
     // 现在确实有待处理了：上一次「仍然重跑」的追问就不用继续挂在那里
     if (s.shForce && s.shOverview?.pending?.total > 0) { s.shForce = false; s.shMessage = ""; }
-    clearTimeout(s.shPoll); s.shPoll = 0;
-    // 夜检在跑：隔几秒再读一次，结果出来自动更新
-    if (s.shOverview?.running && ui.view === "settings") s.shPoll = setTimeout(() => {
-      if (ui.view !== "settings" || section() !== "selfheal") return;
-      void loadSelfHeal();
-      const roundId = shRoundRoute();
-      if (shPendingRoute()) void loadSelfHealPending();
-      else if (roundId) void loadSelfHealRound(roundId);
-      else if (shBoardRoute()) void loadSelfHealBoard(s.extra);
-    }, 3000);
     if (ui.view === "settings" && section() === "selfheal") renderMain();
   }
   /** 二级「等你决定」汇总页：所有板块还等你办的结论一次读全。 */
@@ -1866,6 +2168,13 @@
     }
     await refreshSelfHeal();
   }
+  /** 「立即检查」：指标检测（轻、秒级）先发，再按夜检的规则跑一轮；任一边已在跑就只跑另一边。 */
+  async function runCheckAll() {
+    const s = state();
+    if (s.shStarting || s.shBusy || s.shOverview?.running) return;
+    await runMetricCheck(false);
+    await runSelfHeal();
+  }
   async function shAct(key, request, done) {
     const s = state();
     if (s.shBusy) return;
@@ -1875,11 +2184,36 @@
     s.shBusy = "";
     await refreshSelfHeal();
   }
-  const shToggle = (key) => { const s = state(); s.shOpen = { ...(s.shOpen || {}), [key]: !s.shOpen?.[key] }; renderMain(); };
+  const shIsOpen = (key, defaultOpen = false) => {
+    const map = state().shOpen || {};
+    return Object.prototype.hasOwnProperty.call(map, key) ? !!map[key] : !!defaultOpen;
+  };
+  const shToggle = (key, defaultOpen = false) => { const s = state(); s.shOpen = { ...(s.shOpen || {}), [key]: !shIsOpen(key, defaultOpen) }; renderMain(); };
   /** 批准 / 不修复：同一条结论的两个决定，板块详情与「这一轮」两处都用它。 */
-  const shDecide = (f, decision) => void shAct(`${decision === "approve" ? "approve" : "reject"}:${f.id}`,
-    () => api(`/api/self-heal/findings/${encodeURIComponent(f.id)}/decision`, { method: "POST", body: JSON.stringify({ decision }) }),
-    decision === "approve" ? "已开始修复，修完等你确认部署" : "已记为不修复");
+  const shDecide = (f, decision, extra) => void shAct(`${decision === "approve" ? "approve" : "reject"}:${f.id}`,
+    () => api(`/api/self-heal/findings/${encodeURIComponent(f.id)}/decision`, { method: "POST", body: JSON.stringify({ decision, ...(extra || {}) }) }),
+    decision === "approve" ? "已开始修复，修完等你确认部署" : f.source === "ui" ? "已记为不修复，同类界面问题以后不再出方案" : "已记为不修复");
+  /** UI 结论的「不修复」：先问一句为什么（可跳过），再记成界面裁定，夜检评审时放行同类。 */
+  const SH_REJECT_REASONS = [["intentional", "有意为之"], ["minor", "影响太小"], ["rule-change", "规范该调整"], ["other", "其他"]];
+  const shRejectToggle = (f) => { const s = state(); s.shReject = s.shReject?.id === f.id ? null : { id: f.id, reason: "", note: "" }; renderMain(); };
+  function shRejectPanel(f) {
+    const s = state(), r = s.shReject;
+    if (!r || r.id !== f.id) return null;
+    const confirm = () => {
+      const note = r.note.trim();
+      s.shReject = null;
+      shDecide(f, "reject", { ...(r.reason ? { reason: r.reason } : {}), ...(note ? { note } : {}) });
+    };
+    return h("div", { class: "sh2-reject", "data-sh-reject-panel": "" },
+      h("p", { class: "sh2-reject-lead" }, "为什么可以不修？（可跳过）"),
+      h("div", { class: "sh2-reasons", role: "group", "aria-label": "不修复的原因" }, SH_REJECT_REASONS.map(([value, label]) =>
+        h("button", { type: "button", class: "sh2-reason", "data-sh-reason": value, "aria-pressed": String(r.reason === value), onclick: () => { r.reason = r.reason === value ? "" : value; renderMain(); } }, label))),
+      h("input", { type: "text", class: "input sh2-reject-note", maxlength: "120", autocomplete: "off", placeholder: "补一句话（可不填）", "aria-label": "补一句原因", "data-sh-reject-note": "", value: r.note, oninput: (ev) => { r.note = ev.target.value; } }),
+      h("p", { class: "sh2-reject-hint" }, "记下后，夜检遇到同类问题不再出方案；选「规范该调整」会对全站放行。"),
+      h("div", { class: "sh2-decide-actions" },
+        h("button", { type: "button", class: "btn primary", "data-sh-reject-confirm": "", disabled: !!s.shBusy, onclick: confirm }, r.reason || r.note.trim() ? "记为不修复" : "跳过原因，直接不修复"),
+        h("button", { type: "button", class: "btn", "data-sh-reject-cancel": "", onclick: () => shRejectToggle(f) }, "取消")));
+  }
   /** 以后忽略这类：先加屏蔽规则，再把这条结论判成不修复（两件事都要成，否则报错让人看见）。 */
   const shIgnoreFinding = (f) => void shAct(`ignore:${f.id}`, async () => {
     await api(`/api/self-heal/boards/${encodeURIComponent(f.board)}/ignore`, { method: "POST", body: JSON.stringify({ match: f.key || f.title, reason: "从结论里屏蔽" }) });
@@ -1889,7 +2223,8 @@
 
   /** RRULE → 一句人话（只覆盖平台任务用到的几种）。 */
   function shScheduleText(rule) {
-    const text = String(rule || "");
+    const text = String(rule || "").trim();
+    if (/^KEEPALIVE$/i.test(text)) return "常驻（KeepAlive）";
     const part = (name) => (text.match(new RegExp(`${name}=([^;]+)`)) || [])[1];
     const freq = part("FREQ"), interval = Number(part("INTERVAL") || 1);
     const hh = part("BYHOUR"), mm = part("BYMINUTE");
@@ -1911,6 +2246,8 @@
     if (key === "self-heal-nightly") return s.shOverview?.lastRunAt ? `上次 ${beijing(s.shOverview.lastRunAt)}` : "还没有夜检记录";
     if (key === "error-stats-nightly") return errorStatsHint();
     if (key === "codex-reset-nightly") return codexResetHint();
+    if (key === "web-supervisor") return s.shOverview?.hostGuard?.supervisor?.reason || "";
+    if (key === "disk-guard") return s.shOverview?.hostGuard?.disk?.reason || "";
     return "";
   }
   function shTaskRow(t) {
@@ -1963,117 +2300,164 @@
   const shBusyCount = (r) => (r.fixing || 0) + (r.evaluating || 0);
   const shDuration = (ms) => (ms === null || ms === undefined ? "" : ms < 60_000 ? `${Math.max(1, Math.round(ms / 1000))} 秒` : `${Math.round(ms / 60_000)} 分钟`);
 
-  /** 近 7 天合计：只数最近 7 天内开始的轮次（页面顶部那一行，替代原来的四个数字格）。 */
+  /** 近 7 天合计：只数最近 7 天内开始的轮次（首页顶部状态头条的三个数）。 */
   function shWindowTotals(rounds) {
     const since = Date.now() - 7 * 86_400_000;
     return rounds.filter((r) => Date.parse(r.startedAt) >= since).reduce((a, r) => ({
-      scanned: a.scanned + (r.scanned || 0), fixed: a.fixed + (r.fixed || 0), open: a.open + shOpenCount(r)
-    }), { scanned: 0, fixed: 0, open: 0 });
-  }
-
-  /** 一级顶部一条状态栏：下次什么时候跑 + 近 7 天总账 + 唯一的动作（立即夜检）。 */
-  function shRunBar(data, running) {
-    const s = state();
-    const totals = shWindowTotals(shRounds());
-    const next = running ? "夜检进行中…" : data.nextRunAt ? `下次 ${beijing(data.nextRunAt)}` : "下次时间还在读";
-    return h("section", { class: "card settings-sh-bar", "data-self-heal-run-bar": "" },
-      h("div", { class: "settings-sh-bar-row" },
-        h("span", { class: "settings-sh-bar-next" }, h("b", {}, next)),
-        h("button", { type: "button", class: "btn small", "data-self-heal-run": "", disabled: running, "aria-busy": String(running), onclick: () => void runSelfHeal() }, running ? "夜检中…" : "立即夜检"),
-        s.shForce ? h("button", { type: "button", class: "btn small", "data-self-heal-force": "", disabled: running, onclick: () => void runSelfHeal(true) }, "仍然重跑") : null,
-        s.shForce ? h("button", { type: "button", class: "btn small", "data-self-heal-force-cancel": "", onclick: () => { const st = state(); st.shForce = false; st.shMessage = ""; renderMain(); } }, "取消") : null),
-      h("p", { class: "settings-sh-bar-sum" },
-        `近 7 天：检测 ${totals.scanned} 条 · 自动修复 ${totals.fixed} 条 · 等你决定 `, h("b", { class: totals.open ? "warn" : "" }, String(totals.open)), " 条"),
-      shBacklogBar(data, totals),
-      s.shMessage ? h("p", { class: "settings-run-note small", role: "alert" }, s.shMessage) : null);
+      scanned: a.scanned + (r.scanned || 0), fixed: a.fixed + (r.fixed || 0), open: a.open + shOpenCount(r), busy: a.busy + shBusyCount(r)
+    }), { scanned: 0, fixed: 0, open: 0, busy: 0 });
   }
 
   /**
-   * 积压的待决策：有些结论（老结论、事后才发现修复已提交的）不属于任何一轮体检，轮次里统计不到，
-   * 每日体检就显示「待决策 0 · 已处理完」，人却没有入口。比 7 天内轮次统计的多出来时，顶部补一条琥珀行，直达跨板块「等你决定」汇总页。
+   * 一级顶部「状态头条」：一句结论 + 唯一主操作。
+   *  - 有要人办的事：「N 条结论等你决定」+ 主按钮「去决定」（立即检查退到下面的小行）；
+   *  - 没有但有指标越线：「N 项指标越线」；一切正常：「一切正常」+「立即检查」。
+   * 「等你决定」只取当前跨板块积压，与详情列表同一口径；同一结论跨轮出现不能重复计数。
    */
-  function shBacklogBar(data, totals) {
-    const backlog = data.backlog || 0;
-    if (!backlog || backlog <= totals.open) return null;
+  function shHero(data, running) {
+    const s = state();
+    const rounds = shRounds();
+    const totals = shWindowTotals(rounds);
+    const pend = data.backlog || 0;
     const deploy = data.backlogDeploy || 0;
-    return h("a", { class: "settings-sh-pend", href: "#/settings/selfheal/pending", "data-sh-backlog": "" },
-      h("span", { class: "settings-sh-pend-dot", "aria-hidden": "true" }),
-      h("span", { class: "settings-sh-pend-txt" }, h("b", {}, `${backlog} 条`), " 结论等你决定", deploy ? `（${deploy} 条修复已提交，等你确认部署）` : ""),
-      h("span", { class: "settings-sh-pend-go" }, "去处理 ›"));
+    const counts = shMetricCounts(shMetricModel(data.metrics));
+    const over = counts.alert + counts.suppressed;
+    const hostGuard = data.hostGuard || null;
+    const hostAlert = hostGuard?.status === "alert";
+    const hostReason = hostAlert ? [hostGuard?.supervisor?.status === "alert" ? hostGuard.supervisor.reason : "", hostGuard?.disk?.status === "alert" ? hostGuard.disk.reason : ""].filter(Boolean).join(" · ") : "";
+    const last = rounds[0];
+    let tone = "ok", title = "一切正常", sub = "";
+    if (running) { tone = "run"; title = "夜检进行中…"; sub = "跑完这里会更新结果。"; }
+    else if (pend) {
+      tone = "warn"; title = `${pend} 条结论等你决定`;
+      sub = [hostAlert ? `主机守护异常：${hostReason}` : "", over ? `另有 ${over} 项指标越线${counts.alert ? "，已触发检测" : ""}` : "", deploy ? `${deploy} 条修复已提交，等你确认部署` : "", totals.busy ? `${totals.busy} 条在处理` : ""].filter(Boolean).join(" · ") || "点「去决定」逐条处理。";
+    } else if (hostAlert) { tone = "bad"; title = "主机守护异常"; sub = hostReason || "主进程或硬盘水位触达严重告警，请前往六层与定时任务查看。"; }
+    else if (over) { tone = counts.alert ? "bad" : "warn"; title = `${over} 项指标越线`; sub = counts.alert ? "已触发检测，出了结论会在这里等你决定。" : "都已有处理结论，暂不再触发检测。"; }
+    else if (!last) { tone = "none"; title = "还没有夜检记录"; sub = "点「立即检查」跑一轮，或等今晚 03:00 自动跑。"; }
+    else {
+      sub = `最近一轮 ${beijing(last.startedAt)}：检测 ${last.scanned} 条${last.findings ? `，${last.findings} 个问题已全部处理完` : "，没有新问题"}`;
+      if (totals.busy) sub += ` · ${totals.busy} 条在处理`;
+    }
+    const next = running ? "检查进行中…" : data.nextRunAt ? `下次夜检 ${beijing(data.nextRunAt)}` : "下次时间还在读";
+    const checking = running || s.shBusy === "metric-check";
+    const runBtn = (cls) => h("button", { type: "button", class: cls, "data-self-heal-run": "", disabled: checking, "aria-busy": String(checking), onclick: () => void runCheckAll() }, checking ? "检查中…" : "立即检查");
+    const cta = pend && !running
+      ? h("a", { class: "sh2-cta", href: "#/settings/selfheal/pending", "data-sh-backlog": "", "data-sh-pend-cta": "" }, "去决定", h("span", { "aria-hidden": "true" }, "›"))
+      : hostAlert && !running
+        ? h("a", { class: "sh2-cta", href: "#/settings/selfheal/layers", "data-sh-host-cta": "" }, "查看主机守护", h("span", { "aria-hidden": "true" }, "›"))
+        : runBtn("sh2-cta ghost");
+    return h("section", { class: "card sh2-hero", "data-self-heal-run-bar": "", "data-sh-hero": tone },
+      h("div", { class: "sh2-hero-main" },
+        h("div", {},
+          h("h2", { class: "sh2-hero-title" }, h("span", { class: `sh2-dot ${tone}`, "aria-hidden": "true" }), title),
+          sub ? h("p", { class: "sh2-hero-sub" }, sub) : null),
+        cta),
+      h("div", { class: "sh2-stats", "data-sh-window": "" },
+        h("div", {}, h("b", {}, String(totals.scanned)), h("span", {}, "近 7 天检测")),
+        h("div", {}, h("b", {}, String(totals.fixed)), h("span", {}, "自动修复")),
+        h("div", { class: pend ? "w" : "" }, h("b", {}, String(pend)), h("span", {}, "等你决定"))),
+      h("div", { class: "sh2-next" },
+        h("span", { "data-sh-next": "" }, next),
+        pend && !running ? runBtn("sh2-link") : h("span", { class: "muted" }, "每晚自动跑")),
+      s.shForce ? h("div", { class: "sh2-force" },
+        h("button", { type: "button", class: "btn small", "data-self-heal-force": "", disabled: running, onclick: () => void runSelfHeal(true) }, "仍然重跑"),
+        h("button", { type: "button", class: "btn small", "data-self-heal-force-cancel": "", onclick: () => { const st = state(); st.shForce = false; st.shMessage = ""; renderMain(); } }, "取消")) : null,
+      s.shMessage ? h("p", { class: "settings-run-note small", role: "alert" }, s.shMessage) : null);
   }
 
   /** 折叠卡：标题一行永远在；正文传函数，展开才渲染（默认收起时连节点都不建，不占首屏高度）。 */
-  function shFold(key, title, summary, body, attrs = {}) {
-    const open = !!state().shOpen?.[key];
+  function shFold(key, title, summary, body, attrs = {}, opts = {}) {
+    const defaultOpen = !!opts.defaultOpen;
+    const open = shIsOpen(key, defaultOpen);
     const build = typeof body === "function" ? body : () => body;
     return h("section", { class: `card settings-card settings-sh-fold${open ? " open" : ""}`, ...attrs },
-      h("button", { type: "button", class: "settings-sh-fold-head", "aria-expanded": String(open), "data-sh-fold": key, onclick: () => shToggle(key) },
+      h("button", { type: "button", class: "settings-sh-fold-head", "aria-expanded": String(open), "data-sh-fold": key, onclick: () => shToggle(key, defaultOpen) },
         h("span", { class: "settings-sh-fold-main" }, h("b", {}, title), h("span", { class: "muted small" }, summary)),
         h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›")),
       open ? h("div", { class: "settings-sh-fold-body" }, build()) : null);
   }
 
-  /**
-   * 六层体检清单：一层一行（状态点 · 层名 · 检测 · 结果），没问题的层也列，写「无异常」，表示查过了。
-   * 待决策不在这里重复写数字：有待决策的层只用琥珀色「!」点标出在哪一层，条数看上面三格，去哪办点那一格。
-   * UI 自愈这一层还没有增量巡检（见 layers.ts 的 planned），显示的「待接入」是事实，不是凑数。
-   */
-  function shLayerStatRow(l) {
+  /* ------------------------------ 每日体检：一天一轮，六层并进每一轮 ------------------------------ */
+  const SH_LAYER_SHORT = { host: "主机", ui: "UI", error: "报错", version: "版本", metric: "指标", data: "数据" };
+  /** 一层在一轮里的状态：红 = 失败 / 指标越线 / 主机严重异常，琥珀 = 等你决定 / 关注，其余绿。 */
+  function shLayerTone(l, metrics, hostGuard) {
+    const ms = l.id === "metric" && metrics ? shMetricOverallStatus(metrics) : "";
+    const hs = l.id === "host" && hostGuard ? hostGuard.status : "";
+    if ((l.failed || 0) > 0 || ms === "alert" || hs === "alert") return "bad";
+    if ((l.awaiting || 0) > 0 || ms === "watch" || hs === "watch") return "warn";
+    return "ok";
+  }
+  function shHostLayerSub(hg) {
+    if (!hg) return "";
+    const parts = [];
+    if (hg.supervisor?.reason) parts.push(`主进程：${hg.supervisor.reason}`);
+    if (hg.disk?.reason) parts.push(`硬盘：${hg.disk.reason}`);
+    return parts.join(" · ");
+  }
+  /** 一层一行：状态点 · 「序号 层名」+ 查了什么 · 结果。没问题的层也列，写「无异常」，表示查过了。 */
+  function shLayerResultRow(l, opts = {}) {
     const waiting = (l.awaiting || 0) + (l.failed || 0);
     const busy = (l.fixing || 0) + (l.evaluating || 0);
-    const na = l.id === "ui" && !l.scanned && !l.findings;
-    const parts = [
-      l.fixed ? h("span", { class: "ok" }, `修复 ${l.fixed}`) : null,
-      l.noFix ? h("span", {}, `不修 ${l.noFix}`) : null,
-      busy ? h("span", {}, `处理中 ${busy}`) : null
-    ].filter(Boolean);
-    const result = na ? "待接入"
-      : !l.findings ? h("span", { class: "ok" }, "✓ 无异常")
-      : parts.length ? parts.flatMap((x, i) => (i ? [h("i", { class: "sep" }, "·"), x] : [x]))
-      : "待决策";
-    return h("div", { class: `settings-sh-layer-row${na ? " na" : !l.findings ? " clean" : ""}`, "data-sh-layer-row": l.id },
-      h("span", { class: `settings-sh-mark${na ? " na" : waiting ? " warn" : " ok"}`, "aria-hidden": "true" }, na ? "" : waiting ? "!" : "✓"),
-      h("span", { class: "settings-sh-layer-name" }, l.name),
-      h("span", { class: "settings-sh-num" }, l.scanned && !na ? String(l.scanned) : "—"),
-      h("span", { class: "settings-sh-layer-res" }, result));
+    const metrics = l.id === "metric" ? opts.metrics || null : null;
+    const hostGuard = l.id === "host" ? opts.hostGuard || null : null;
+    const ms = metrics ? shMetricOverallStatus(metrics) : "";
+    const hs = hostGuard ? hostGuard.status : "";
+    const tone = shLayerTone(l, metrics, hostGuard);
+    const def = shLayers().find((x) => x.id === l.id);
+    const sub = [l.scanned ? `检测 ${l.scanned} 条 → ${l.findings} 个问题` : "", metrics ? shMetricLayerSub(metrics) : "", hostGuard ? shHostLayerSub(hostGuard) : ""].filter(Boolean).join(" · ") || def?.goal || "";
+    const main = l.failed ? `处理失败 ${l.failed}` : waiting ? `待决定 ${waiting}` : busy ? `处理中 ${busy}`
+      : hs === "alert" ? "主机异常" : hs === "watch" ? "警戒中"
+      : ms === "alert" ? "指标越线" : ms === "watch" ? "关注中" : l.findings ? "✓ 全部处理完" : "✓ 无异常";
+    const note = [l.fixed ? `修复 ${l.fixed}` : "", l.noFix ? `不修 ${l.noFix}` : "", busy && waiting ? `处理中 ${busy}` : ""].filter(Boolean).join(" · ");
+    return h("div", { class: `sh2-ly ${tone}`, "data-sh-layer-row": l.id },
+      h("span", { class: `sh2-dot ${tone}`, "aria-hidden": "true" }),
+      h("span", { class: "sh2-ly-main" }, h("b", {}, l.name), h("small", {}, sub)),
+      h("span", { class: `sh2-ly-res ${tone === "ok" ? "" : tone}`, "data-sh-layer-res": "" }, main, note ? h("small", {}, note) : null));
+  }
+  /** 一排六个小圆点（主机 / UI / 报错 / 版本 / 指标 / 数据）：灰 = 无异常，橙 = 待决定，红 = 失败 / 越线。 */
+  function shLayerStrip(r, metrics, hostGuard) {
+    return h("span", { class: "sh2-dots", role: "img", "aria-label": `六层结果：${(r.layers || []).map((l) => `${SH_LAYER_SHORT[l.id] || l.name}${shLayerTone(l, l.id === "metric" ? metrics : null, l.id === "host" ? hostGuard : null) === "ok" ? "无异常" : "有事"}`).join("，")}` }, (r.layers || []).map((l) => {
+      const tone = shLayerTone(l, l.id === "metric" ? metrics : null, l.id === "host" ? hostGuard : null);
+      return h("i", { class: tone === "ok" ? "" : tone, title: SH_LAYER_SHORT[l.id] || l.name, "data-sh-strip": l.id });
+    }));
   }
 
-  /** 三格结论里的一格：数字 + 标签。待你决定有数字时整格是链接，右侧带一个引导小箭头（黄色只出现在这一格）。 */
-  function shTallyCell(kind, n, label, link) {
-    const body = [h("b", {}, String(n)), h("span", {}, label)];
-    if (link && n) {
-      return h("a", { class: `settings-sh-cell ${kind}`, href: link.href, "data-sh-pend": link.runId, "aria-label": `${n} 条${label}，去决定` },
-        ...body, h("i", { class: "settings-sh-cell-go", "aria-hidden": "true" }, "›"));
-    }
-    return h("div", { class: `settings-sh-cell ${kind}${n ? "" : " zero"}` }, ...body);
-  }
-
-  function shRoundCard(r) {
+  /** 一轮一行：整行是链接，点了直接进这一轮的体检详情，首页不再就地展开。 */
+  function shRoundRow(r, i, opts = {}) {
     const open = shOpenCount(r);
     const busy = shBusyCount(r);
-    // 徽标只回答「这一轮整体怎么样」；待决策不进徽标（条数在三格、去处是那一格的箭头），免得同一件事说三遍；还有修复在跑才写「处理中」
-    const pill = r.status === "running" ? shPill("跑着呢", "")
-      : r.status === "failed" ? shPill("这一轮失败", "bad")
-      : busy ? shPill(`${busy} 条处理中`, "")
-      : open ? null
-      : shPill(r.findings ? "已处理完" : "没有可修", r.findings ? "ok" : "");
-    return h("section", { class: "card settings-sh-round", "data-sh-round": r.runId, "data-sh-round-status": r.status },
-      h("div", { class: "settings-sh-round-head" },
-        h("b", { class: "settings-sh-round-day" }, shDay(r.startedAt)),
-        h("span", { class: "settings-sh-round-week" }, shWeek(r.startedAt)),
-        h("span", { class: "settings-sh-round-meta" }, [shClock(r.startedAt), shDuration(r.durationMs)].filter(Boolean).join(" · ")),
-        pill ? h("span", { class: "settings-sh-round-pill" }, pill) : null),
-      r.status === "failed" ? h("p", { class: "settings-sh-round-note" }, r.note || "这一轮失败，没有结论") : null,
-      h("p", { class: "settings-sh-round-funnel" }, "检测 ", h("b", {}, String(r.scanned)), " 条", h("i", {}, "→"), "归并成 ", h("b", {}, String(r.findings)), " 个问题"),
-      h("div", { class: "settings-sh-tri" },
-        shTallyCell("fix", r.fixed, "自动修复"),
-        shTallyCell("no", r.noFix, "判了不修"),
-        shTallyCell("wait", open, "待你决定", { href: `#/settings/selfheal/round-${r.runId}`, runId: r.runId })),
-      h("div", { class: "settings-sh-layer-table" },
-        h("div", { class: "settings-sh-layer-head" }, h("span", {}), h("span", {}, "分项"), h("span", {}, "检测"), h("span", {}, "结果")),
-        (r.layers || []).map(shLayerStatRow)),
-      h("a", { class: "settings-sh-round-foot", href: `#/settings/selfheal/round-${r.runId}`, "data-sh-round-link": r.runId },
-        r.findings ? "看这一轮的结论与决定" : "看这一轮的经过", h("span", { "aria-hidden": "true" }, "›")));
+    const metrics = i === 0 ? opts.metrics || null : null;
+    const hostGuard = i === 0 ? opts.hostGuard || null : null;
+    const tags = [
+      r.status === "running" ? h("span", { class: "sh2-tag acc" }, "跑着呢") : null,
+      r.status === "failed" ? h("span", { class: "sh2-tag bad" }, "这一轮失败") : null,
+      r.fixed ? h("span", { class: "sh2-tag ok" }, `修复 ${r.fixed}`) : null,
+      r.noFix ? h("span", { class: "sh2-tag" }, `不修 ${r.noFix}`) : null,
+      busy ? h("span", { class: "sh2-tag acc" }, `处理中 ${busy}`) : null,
+      open ? h("span", { class: "sh2-tag warn" }, `待决定 ${open}`) : null,
+    ].filter(Boolean);
+    return h("a", { class: "sh2-rd", href: `#/settings/selfheal/round-${r.runId}`, "data-sh-round": r.runId, "data-sh-round-status": r.status, "data-sh-round-link": r.runId },
+      h("span", { class: "sh2-rd-l1" },
+        h("b", { class: "sh2-rd-time" }, shClock(r.startedAt)),
+        h("span", { class: "sh2-rd-dur" }, shDuration(r.durationMs)),
+        tags.length ? h("span", { class: "sh2-tags" }, tags) : null,
+        h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›")),
+      h("span", { class: "sh2-rd-l2" },
+        r.status === "failed" ? h("span", { class: "sh2-round-funnel" }, r.note || "这一轮失败，没有结论")
+          : h("span", { class: "sh2-round-funnel" }, "检测 ", h("b", {}, String(r.scanned)), " 条 → 归并成 ", h("b", {}, String(r.findings)), " 个问题"),
+        shLayerStrip(r, metrics, hostGuard)));
+  }
+
+  /** 按北京时间的日期分组；每组带「N 轮 · 修复 · 待决定」小计。 */
+  function shRoundDays(rounds) {
+    const days = [];
+    for (const [i, r] of rounds.entries()) {
+      const day = shDay(r.startedAt);
+      let g = days[days.length - 1];
+      if (!g || g.day !== day) { g = { day, week: shWeek(r.startedAt), items: [] }; days.push(g); }
+      g.items.push({ r, i });
+    }
+    return days;
   }
 
   /** 一级主体：每日体检列表（最新在前）。没有记录、没有跑，都说清原因，不显示 0 假象。 */
@@ -2081,31 +2465,40 @@
     const rounds = shRounds();
     // 跳过不产生轮次：单独一行说明「这一次为什么没有跑」（不发通知，但页面上要看得到）
     const skip = data.lastSkip && (!data.lastRunAt || String(data.lastSkip.at) > String(data.lastRunAt)) ? data.lastSkip : null;
-    const head = h("div", { class: "settings-sh-list-head" }, h("h2", {}, "每日体检"), h("span", { class: "muted small" }, "最新在前"));
+    const head = h("div", { class: "sh2-sec" }, h("h2", {}, "每日体检"), h("span", {}, "点一轮看详情"));
+    const skipLine = skip ? h("p", { class: "muted small settings-sh-skip", "data-self-heal-gate": "" }, `${beijing(skip.at)} 这一次没有跑：${skip.detail}`) : null;
     if (!rounds.length) {
-      return h("section", { class: "settings-sh-list", "data-self-heal-rounds": "" }, head,
-        skip ? h("p", { class: "muted small settings-sh-skip", "data-self-heal-gate": "" }, `${beijing(skip.at)} 这一次没有跑：${skip.detail}`) : null,
-        h("div", { class: "settings-run-empty" }, data.running ? "夜检正在跑，跑完这里会出现第一轮记录。" : "还没有夜检记录：点上面「立即夜检」跑一轮，或者等今晚 03:00 自动跑。"));
+      return h("section", { class: "settings-sh-list", "data-self-heal-rounds": "" }, head, skipLine,
+        h("div", { class: "settings-run-empty" }, data.running ? "夜检正在跑，跑完这里会出现第一轮记录。" : "还没有夜检记录：点上面「立即检查」跑一轮，或者等今晚 03:00 自动跑。"));
     }
-    return h("section", { class: "settings-sh-list", "data-self-heal-rounds": "" }, head,
-      skip ? h("p", { class: "muted small settings-sh-skip", "data-self-heal-gate": "" }, `${beijing(skip.at)} 这一次没有跑：${skip.detail}`) : null,
-      rounds.map(shRoundCard));
+    const today = shDay(new Date().toISOString());
+    const days = shRoundDays(rounds);
+    const legend = h("p", { class: "sh2-legend" }, h("span", {}, "圆点依次：主机 · UI · 报错 · 版本 · 指标 · 数据"), h("span", {}, "灰 无异常 · 橙 待决定 · 红 越线"));
+    const body = days.map((g, gi) => {
+      const open = shIsOpen(`day:${g.day}`, gi === 0);
+      const fixed = g.items.reduce((n, x) => n + (x.r.fixed || 0), 0);
+      const wait = g.items.reduce((n, x) => n + shOpenCount(x.r), 0);
+      const sum = [`${g.items.length} 轮`, fixed ? `修复 ${fixed}` : "", wait ? `待决定 ${wait}` : ""].filter(Boolean).join(" · ");
+      return h("div", { class: `sh2-day${open ? " open" : ""}`, "data-sh-day": g.day },
+        h("button", { type: "button", class: "sh2-day-head", "aria-expanded": String(open), "data-sh-day-toggle": g.day, onclick: () => shToggle(`day:${g.day}`, gi === 0) },
+          h("b", {}, g.day === today ? `今天 ${g.day}` : g.day), h("span", { class: "sh2-day-wk" }, g.week), h("span", { class: "sh2-day-sum" }, sum),
+          h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›")),
+        open ? g.items.map(({ r, i }) => shRoundRow(r, i, { metrics: data.metrics, hostGuard: data.hostGuard })) : null);
+    });
+    return h("section", { class: "settings-sh-list", "data-self-heal-rounds": "" }, head, skipLine, legend,
+      h("div", { class: "card sh2-rounds" }, body));
   }
 
   /* ------------------------------ 二级：这一轮 ------------------------------ */
   /*
-   * 二级 #/settings/selfheal/round-<runId> 只做一件事：把这一轮要人办的事办掉。
-   * 版式固定：这一轮的结论（检测几个数）→ 等你决定（逐条：影响 + 建议 + 批准 / 不修）→ 已处理结果 → 「这一轮怎么跑的」折叠。
-   * 分析过程、执行历史、关联任务都在每条决定里点开才看，不一上来铺一整屏。
+   * 每轮体检报告：完整起止时间、按模块展开结论与对比图、真实决策和医生署名。
+   * 首页摘要仍可速览；报告内通过吸顶导航定位，不再把依据藏在二次展开里。
    */
   function shRoundHero(d) {
     const r = d.round;
     const open = shOpenCount(r);
     const working = shBusyCount(r);
     const verdict = r.status === "running" ? "这一轮还在跑" : open ? `${open} 条等你决定` : working ? `${working} 条在处理` : r.fixed ? `${r.fixed} 条自己修好了` : "这一轮没有要你办的事";
-    // 按层那一行只写有内容的层，避免「六层都是 0」的噪音
-    const busy = (r.layers || []).filter((l) => l.scanned || l.findings);
-    const byLayer = busy.length ? busy.map((l) => `${l.name.replace(/^\d+\s*/, "")} ${l.scanned}`).join(" · ") : "六层本轮都没有条目";
     return h("section", { class: "card settings-sh-round-hero", "data-sh-round-hero": r.runId },
       h("p", { class: "settings-sh-eyebrow" },
         h("span", { class: "settings-sh-dot", "aria-hidden": "true" }),
@@ -2115,7 +2508,7 @@
         h("span", {}, "检测 ", h("b", {}, String(r.scanned)), " 条"),
         h("span", { class: r.fixed ? "ok" : "muted" }, "自己修好 ", h("b", {}, String(r.fixed)), " 条"),
         r.noFix ? h("span", { class: "muted" }, "判定不修 ", h("b", {}, String(r.noFix)), " 条") : null),
-      h("p", { class: "muted small" }, `按层：${byLayer}`));
+      null);
   }
 
   /** 最新一条带链接的修复会话：让用户不用展开分析过程就能直达会话看改动或部署日志。 */
@@ -2127,36 +2520,176 @@
     return null;
   }
 
-  /** 一条决定：当前状态 + 影响 + 建议 + 就地动作 + 修复会话直达；过程（分析 / 执行历史 / 任务）点开才看。 */
-  function shDecisionCard(f) {
+  function shUiPreviewBlocked(f) {
+    return f.source === "ui" && !f.deployReady && (f.uiPreview?.status !== "ready" || !f.uiPreview.comparisons?.length);
+  }
+
+  /**
+   * 一条结论现在处在哪个状态（只有「待确认」「待确认部署」「处理失败」要你操作）：
+   * 评估中 → 待确认 → 修复中 → 待确认部署 → 部署中 → 部署成功；分支：不修复、部署未上线、处理失败。
+   */
+  function shStateOf(f) {
+    if (f.deploying) return ["部署中", "acc"];
+    if (f.deployReady) return /没有成功上线/.test(f.resultReason || "") ? ["部署未上线", "bad"] : ["待确认部署", "warn"];
+    if (f.result === "awaiting-human") return ["待确认", "warn"];
+    if (f.result === "failed") return ["处理失败", "bad"];
+    if (f.result === "fixed") return [(f.tasks || []).some((t) => t.type === "commit") ? "部署成功" : "已修复", "ok"];
+    return SH_RESULT[f.result] || [f.result, ""];
+  }
+  const shStatePill = (f) => { const [label, tone] = shStateOf(f); return h("span", { class: `ru2-pill${tone ? ` ${tone}` : ""}`, "data-sh-state": label }, label); };
+
+  /** 部署中的进度条：排队 → 过门禁 → 等空闲 → 上线（与部署守候进程的真实阶段对应），下面一句说明当前在干什么。 */
+  function shDeploySteps(d) {
+    if (!d) return null;
+    const steps = d.steps || [];
+    return h("div", { class: `sh2-deploy${d.failed ? " failed" : ""}`, "data-sh-deploy-progress": "" },
+      h("div", { class: "sh2-steps", role: "list", "aria-label": "部署进度" }, steps.map((name, i) => h("div", { role: "listitem", class: `s${i < d.step ? " done" : i === d.step ? " cur" : ""}`, ...(i === d.step ? { "aria-current": "step" } : {}) },
+        h("span", { class: "b", "aria-hidden": "true" }, i < d.step ? "✓" : ""), name))),
+      h("p", { class: "sh2-sdesc", "data-sh-deploy-detail": "" }, d.detail || ""));
+  }
+
+  /** UI 自愈的前后对比：Before / After 左右并排（手机也不用横滑），一排小标签切「手机 · 浅色 / 夜间 / 桌面」，点图进放大页来回切。 */
+  const shUiActual = (f) => !!(f.deployReady || f.deploying || f.uiAcceptance || (f.tasks || []).some((t) => t.type === "commit"));
+  const shUiEvidence = (f) => shUiActual(f) ? f.uiAcceptance : f.uiPreview;
+  const shUiEvidenceKind = (f) => shUiActual(f) ? "acceptance" : "preview";
+  const shUiAcceptanceBlocked = (f) => f.source === "ui" && (f.uiAcceptance?.status !== "ready" || !f.uiAcceptance.comparisons?.length);
+  function shUiViewer(f, index, pair, start) {
+    const p = shUiEvidence(f);
+    const src = (phase) => `/api/self-heal/findings/${encodeURIComponent(f.id)}/${shUiEvidenceKind(f)}/${index}/${phase}?attempt=${p.attempt}`;
+    const caption = shPairLabel(pair, true);
+    const trigger = document.activeElement;
+    let phase = start;
+    const img = h("img", { src: src(phase), alt: `${phase === "before" ? "Before" : "After"} ${caption}` });
+    const title = h("b", {}, "");
+    const tabs = {};
+    const apply = (next) => {
+      phase = next;
+      img.src = src(next);
+      img.alt = `${next === "before" ? "Before" : "After"} ${caption}`;
+      title.textContent = next === "before" ? (shUiActual(f) ? "Before · 修复前" : "Before · 当前问题界面") : (shUiActual(f) ? "After · 实际修复" : "After · 建议修正预览");
+      for (const [k, b] of Object.entries(tabs)) b.setAttribute("aria-pressed", String(k === next));
+    };
+    const tab = (k, label) => (tabs[k] = h("button", { type: "button", "aria-pressed": String(k === phase), "data-sh-viewer-tab": k, onclick: () => apply(k) }, label));
+    const dialog = h("dialog", { class: "sh2-viewer", "aria-label": "对比图放大" },
+      h("div", { class: "sh2-viewer-top" },
+        h("div", { class: "sh2-viewer-cap" }, title, h("span", {}, caption)),
+        h("form", { method: "dialog" }, h("button", { class: "sh2-viewer-x", "aria-label": "关闭大图" }, "✕"))),
+      h("div", { class: "sh2-viewer-stage" }, img),
+      h("p", { class: "sh2-viewer-hint" }, "点下面来回切换，对比同一位置的差别"),
+      h("div", { class: "sh2-viewer-tabs", role: "group", "aria-label": "切换对比" }, tab("before", shUiActual(f) ? "修复前" : "当前"), tab("after", shUiActual(f) ? "实际修复" : "建议")));
+    apply(start);
+    dialog.addEventListener("close", () => { dialog.remove(); trigger?.focus?.(); });
+    document.body.append(dialog);
+    dialog.showModal();
+  }
+  const shPairWide = (pair) => Number(String(pair.viewport || "").split("x")[0]) >= 800;
+  function shPairLabel(pair, full) {
+    const base = `${shPairWide(pair) ? "桌面" : "手机"} · ${pair.theme === "dark" ? "夜间" : "浅色"}`;
+    return full ? `${base} · ${pair.route}${pair.state && pair.state !== "default" ? ` · ${pair.state}` : ""}` : base;
+  }
+  function shUiComparison(f, opts = {}) {
+    if (f.source !== "ui") return null;
+    const actual = shUiActual(f);
+    // 修复执行中不再提供方案预览重试；结束后的证据只能读实际修复。
+    if (!actual && ["fixing", "fixed", "no-fix"].includes(f.result) && !opts.expanded) return null;
+    const canRetry = actual ? !!f.deployReady : !f.parentId && ["awaiting-human", "failed", "evaluating"].includes(f.result);
     const s = state();
-    const open = !!s.shOpen?.[`a:${f.id}`];
+    const p = shUiEvidence(f);
+    const generating = p?.status === "generating";
+    const retry = () => void shAct(`${shUiEvidenceKind(f)}:${f.id}`, () => api(`/api/self-heal/findings/${encodeURIComponent(f.id)}/${shUiEvidenceKind(f)}`, { method: "POST", body: "{}" }), actual ? "已请求补齐实际修复验收" : "已请求生成隔离预览");
+    const retryButton = () => canRetry ? h("button", { type: "button", class: "btn small", [actual ? "data-sh-acceptance-retry" : "data-sh-preview-retry"]: "", disabled: !!s.shBusy, onclick: retry }, actual ? "补齐验收截图" : "重新生成对比图") : null;
+    if (p?.status !== "ready") return h("div", { class: "sh2-pend", "data-sh-preview-status": generating ? "generating" : "pending", role: "status" },
+      generating ? h("span", { class: "sh2-spin", "aria-hidden": "true" }) : null,
+      h("b", {}, actual ? (generating ? "正在补齐验收截图" : "实际修复验收截图待补") : (generating ? "正在生成对比图" : "对比图没生成出来")),
+      h("p", {}, generating ? (actual ? "正在对照修复前版本与实际修复提交，完成后再确认部署。" : "正在隔离预览中制作方案，完成后再审核。") : p?.error || (actual ? "补齐本次修复的 Before / After，查看后再确认部署。" : "先补齐 Before / After，再决定是否修复。")),
+      generating ? null : retryButton(),
+      p?.sessionId ? h("a", { class: "sh-link", href: `#/rt/${encodeURIComponent(p.sessionId)}` }, actual ? "查看验收会话 ›" : "查看预览会话 ›") : null);
+    const pairs = p.comparisons || [];
+    // 标了「已就绪」但没有任何一组图：当没生成出来处理（批准置灰），不能把页面渲染挂掉
+    if (!pairs.length) return h("div", { class: "sh2-pend", "data-sh-preview-status": "pending", role: "status" },
+      h("b", {}, actual ? "实际修复验收截图待补" : "对比图没生成出来"), h("p", {}, actual ? "这次修复还没有 Before / After 验收截图。" : "这条方案还没有 Before / After 截图。"),
+      retryButton());
+    if (opts.expanded && pairs.length > 1 && !opts.singlePair) {
+      return h("div", { class: "sh-report-comparisons" }, pairs.map((pair, i) => shUiComparison(f, { ...opts, singlePair: true, pairIndex: i })));
+    }
+    const index = Math.max(0, Math.min(s.shPair?.[f.id] ?? 0, pairs.length - 1));
+    const pair = pairs[index];
+    const wide = shPairWide(pair);
+    const imageFailed = (event) => {
+      const region = event.target.closest("[data-sh-comparison]");
+      if (!region || region.querySelector("[data-sh-image-error]")) return;
+      region.append(h("p", { class: "sh2-pend bad", "data-sh-image-error": "", role: "alert" }, h("b", {}, "对比图加载失败"), h("span", {}, "请刷新页面，或重新生成后再审核。")));
+      const card = region.closest("[data-sh-decision], [data-sh-finding]");
+      const approve = card?.querySelector(actual ? "[data-sh-deploy]" : "[data-sh-approve]");
+      if (approve) approve.disabled = true;
+    };
+    const figure = (phase) => {
+      const label = phase === "before" ? (actual ? "Before · 修复前" : "Before · 当前") : (actual ? "After · 实际修复" : "After · 建议");
+      const src = `/api/self-heal/findings/${encodeURIComponent(f.id)}/${shUiEvidenceKind(f)}/${index}/${phase}?attempt=${p.attempt}`;
+      return h("figure", { class: `sh2-fig is-${phase}` },
+        h("figcaption", {}, label),
+        h("button", { type: "button", class: "sh2-fig-btn", "data-sh-fig": phase, "aria-label": `放大 ${label} ${shPairLabel(pair, true)}`, onclick: () => shUiViewer(f, index, pair, phase) },
+          h("img", { src, alt: `${label} ${shPairLabel(pair, true)}`, loading: "lazy", onerror: imageFailed }),
+          h("span", { class: "sh2-zoom", "aria-hidden": "true" }, "⤢")));
+    };
+    return h("section", { class: "sh2-compare", "data-sh-comparison": f.id, "aria-label": actual ? "Before / After 实际修复对比" : "Before / After 方案对比" },
+      !opts.expanded && pairs.length > 1 ? h("div", { class: "sh2-seg", role: "group", "aria-label": "对比场景" }, pairs.map((x, i) => h("button", { type: "button", "aria-pressed": String(i === index), "data-sh-pair": String(i),
+        onclick: () => { const st = state(); st.shPair = { ...(st.shPair || {}), [f.id]: i }; renderMain(); } }, shPairLabel(x)))) : null,
+      h("div", { class: `sh2-pair${wide ? " wide" : ""}`, "data-sh-pair-view": shPairLabel(pair) }, figure("before"), figure("after")),
+      h("p", { class: "sh2-compare-note" }, actual ? `实际修复对比：${p.baseCommit?.slice(0, 7)} → ${p.head?.slice(0, 7)}。` : "After 是建议修正的预览，还没有生效。", "点图放大，来回切换看差别。"),
+      p.summary ? h("div", { class: "sh2-change", "data-sh-ui-change": "" }, h("b", {}, "这次改了什么"), h("p", {}, p.summary)) : null,
+      p.fixture ? h("p", { class: "muted small" }, `共用演示数据：${p.fixture}`) : null,
+      retryButton());
+  }
+
+  /** 一条决定：状态 + 影响 + 建议 + 就地动作 + 修复会话直达；过程（分析 / 执行历史 / 任务）点开才看。 */
+  function shDecisionCard(f, opts = {}) {
+    const s = state();
+    const open = !!opts.expanded || !!s.shOpen?.[`a:${f.id}`];
     const kids = f.children || [];
     const busy = (k) => s.shBusy === `${k}:${f.id}`;
     const advice = (f.plan?.proposal || []).length ? `建议：${f.plan.proposal.join("；")}` : f.conclusion || f.resultReason || "";
-    const statusReason = f.resultReason && f.resultReason !== advice ? f.resultReason : "";
+    const statusReason = f.resultReason && f.resultReason !== advice && f.resultReason !== "等你决定" ? f.resultReason : "";
     const deployFailed = !!(f.deployReady && /没有成功上线/.test(f.resultReason || ""));
     const sessionTask = shLatestSession(f);
     const failure = s.shErrorFor === f.id ? s.shMessage : "";
-    return h("article", { class: `sh-decide${open ? " open" : ""}`, "data-sh-decision": f.id, "data-sh-result": f.result },
-      h("div", { class: "sh-decide-tags" },
+    const commit = [...(f.tasks || [])].reverse().find((t) => t.type === "commit");
+    const stateTone = deployFailed || f.result === "failed" ? "bad" : f.deployReady ? "warn" : f.deploying ? "acc" : f.result === "fixed" ? "ok" : "";
+    const roi = shRoiText(f);
+    const pending = f.result === "awaiting-human" || f.result === "failed" || (f.result === "evaluating" && f.uiPreview?.status === "generating");
+    const working = !f.deployReady && (f.result === "fixing" || (f.result === "evaluating" && !pending));
+    return h("article", { class: `card sh2-decide${open ? " open" : ""}`, "data-sh-decision": f.id, "data-sh-result": f.result, ...(opts.expanded ? { "data-sh-report-finding": f.id, tabindex: "-1" } : {}) },
+      h("div", { class: "sh2-decide-tags" },
         shPill(f.boardName || f.board, ""),
-        f.deployReady ? shPill(deployFailed ? "部署未上线" : "待确认部署", deployFailed ? "bad" : "warn") : null,
-        kids.length ? shPill(`同类 ${kids.length} 条已并入`, "") : null,
-        f.result === "failed" ? shPill("上次处理失败", "bad") : null),
-      h("h3", { class: "sh-decide-title" }, f.title),
-      shImpactText(f) ? h("p", { class: "sh-decide-impact" }, shImpactText(f)) : null,
-      statusReason ? h("p", { class: `sh-decide-status${deployFailed || f.result === "failed" ? " bad" : f.deployReady ? " warn" : ""}`, "data-sh-status": "" }, statusReason) : null,
-      advice ? h("p", { class: "sh-decide-advice" }, advice) : null,
-      h("div", { class: "sh-decide-actions" },
-        // main 的新能力：修完等你确认部署的那种，按钮是「确认部署 / 不上线」
-        f.deployReady ? h("button", { type: "button", class: "btn small primary", "data-sh-deploy": "", disabled: !!s.shBusy, "aria-busy": String(busy("deploy")), onclick: () => void shAct(`deploy:${f.id}`, () => api(`/api/self-heal/findings/${encodeURIComponent(f.id)}/deploy`, { method: "POST", body: "{}" }), "已让修复会话部署，过门禁后上线") }, busy("deploy") ? "部署中…" : "确认部署") : null,
-        f.deployReady ? h("button", { type: "button", class: "btn small", "data-sh-reject": "", disabled: !!s.shBusy, onclick: () => shDecide(f, "reject") }, "不上线") : null,
-        f.deployReady ? null : h("button", { type: "button", class: "btn small primary", "data-sh-approve": "", disabled: !!s.shBusy, "aria-busy": String(busy("approve")), onclick: () => shDecide(f, "approve") }, busy("approve") ? "启动中…" : "批准修复"),
-        f.deployReady ? null : h("button", { type: "button", class: "btn small", "data-sh-reject": "", disabled: !!s.shBusy, onclick: () => shDecide(f, "reject") }, "不修复"),
-        f.deployReady ? null : h("button", { type: "button", class: "sh-link", "data-sh-ignore-finding": "", disabled: !!s.shBusy, onclick: () => shIgnoreFinding(f) }, "以后忽略这类"),
-        sessionTask ? h("a", { class: "sh-link sh-decide-session", href: sessionTask.href, "data-sh-session-link": "" }, "查看修复会话 ›") : null,
-        h("button", { type: "button", class: "sh-link sh-decide-more", "data-sh-analysis-btn": "", "aria-expanded": String(open), onclick: () => shToggle(`a:${f.id}`) }, open ? "收起分析过程" : "分析过程 ›")),
+        f.source === "ui" ? shPill("UI 自愈", "acc") : null,
+        shStatePill(f),
+        kids.length ? shPill(`同类 ${kids.length} 条已并入`, "") : null),
+      h("h3", { class: "sh2-decide-title" }, f.title),
+      shImpactText(f) ? h("p", { class: "sh2-decide-impact", "data-sh-impact": "" }, shImpactText(f)) : null,
+      statusReason ? h("p", { class: `sh2-decide-status ${stateTone}`, "data-sh-status": "" }, statusReason) : null,
+      advice && !f.deploying && !f.deployReady ? h("p", { class: "sh2-decide-advice" }, advice) : null,
+      roi && f.result === "awaiting-human" && !f.deployReady ? h("p", { class: "sh2-decide-impact", "data-sh-roi": "" }, roi) : null,
+      f.deployReady ? h("div", { class: "sh2-box", "data-sh-deploy-box": "" },
+        commit ? h("div", {}, h("span", {}, "改动"), h("span", {}, commit.label)) : null,
+        h("div", {}, h("span", {}, deployFailed ? "下一步" : "部署"), h("span", {}, deployFailed ? "先看部署日志；改好后再点重新部署" : "确认后在平台空闲时过门禁（类型检查 + 测试）再上线"))) : null,
+      f.deploying ? shDeploySteps(f.deploy || { step: 0, steps: ["排队", "过门禁", "等空闲", "上线"], detail: "已让修复会话去部署。" }) : null,
+      opts.expanded && f.uiContext?.route ? h("code", { class: "sh-report-route" }, f.uiContext.route) : null,
+      opts.expanded && f.plan ? h("dl", { class: "sh-report-plan" },
+        [["原因分析", f.plan.rootCause], ["影响范围", f.plan.impact], ["预期收益", f.plan.benefit], ["投入与风险", [f.plan.cost, f.plan.risk].filter(Boolean).join(" · ")], ["验收要求", (f.plan.acceptance || []).join("；")]].filter(([, v]) => v).map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))) : null,
+      shUiComparison(f, opts),
+      opts.expanded && f.doctors?.length ? h("div", { class: "sh-report-signatures" }, f.doctors.filter((d) => ["analysis", "triage", "routing", "review"].includes(d.stage)).map((d) => shDoctorCard(d, true))) : null,
+      f.deploying ? null : working ? h("div", { class: "sh2-decide-actions" },
+        h("button", { type: "button", class: "btn primary", "data-sh-working": "", disabled: true, "aria-busy": "true" }, f.result === "fixing" ? "修复中…" : "评估中…")) : f.deployReady || pending ? h("div", { class: "sh2-decide-actions" },
+        f.deployReady ? h("button", { type: "button", class: "btn primary", "data-sh-deploy": "", disabled: !!s.shBusy || shUiAcceptanceBlocked(f), "aria-busy": String(busy("deploy")), onclick: () => void shAct(`deploy:${f.id}`, () => api(`/api/self-heal/findings/${encodeURIComponent(f.id)}/deploy`, { method: "POST", body: "{}" }), "已让修复会话部署，过门禁后上线") }, busy("deploy") ? "部署中…" : deployFailed ? "重新部署" : "确认部署") : null,
+        f.deployReady ? h("button", { type: "button", class: "btn", "data-sh-reject": "", disabled: !!s.shBusy, onclick: () => shDecide(f, "reject") }, "不上线") : null,
+        f.deployReady ? null : h("button", { type: "button", class: "btn primary", "data-sh-approve": "", disabled: !!s.shBusy || shUiPreviewBlocked(f), "aria-busy": String(busy("approve")), onclick: () => shDecide(f, "approve") }, busy("approve") ? "启动中…" : f.result === "failed" ? "重试修复" : "批准修复"),
+        f.deployReady ? null : h("button", { type: "button", class: "btn", "data-sh-reject": "", "aria-expanded": f.source === "ui" ? String(s.shReject?.id === f.id) : null, disabled: !!s.shBusy, onclick: () => f.source === "ui" ? shRejectToggle(f) : shDecide(f, "reject") }, "不修复"),
+        f.deployReady ? null : h("button", { type: "button", class: "sh2-textbtn", "data-sh-ignore-finding": "", disabled: !!s.shBusy, onclick: () => shIgnoreFinding(f) }, "以后忽略这类")) : null,
+      f.source === "ui" && pending && !f.deployReady ? shRejectPanel(f) : null,
+      h("div", { class: "sh2-decide-links" },
+        sessionTask ? h("a", { class: "sh2-textbtn", href: sessionTask.href, "data-sh-session-link": "" }, f.deploying || f.deployReady ? (deployFailed ? "查看部署日志 ›" : "查看修复会话 ›") : "查看修复会话 ›") : null,
+        f.deploying && sessionTask ? h("a", { class: "sh2-textbtn muted", href: sessionTask.href }, "查看部署日志 ›") : null,
+        opts.expanded ? null : h("button", { type: "button", class: "sh2-textbtn muted", "data-sh-analysis-btn": "", "aria-expanded": String(open), onclick: () => shToggle(`a:${f.id}`) }, open ? "收起分析过程" : "分析过程 ›")),
       open ? h("div", { class: "sh-decide-proc", "data-sh-analysis": "" },
         (f.analysis || []).length ? h("ol", { class: "sh-analysis" }, f.analysis.map((line) => h("li", {}, line))) : null,
         kids.length ? h("p", { class: "muted small" }, `已并入的同类：${kids.map((k) => k.title).join("；")}`) : null,
@@ -2170,10 +2703,16 @@
   }
 
   function shDecisionBlock(items, opts = {}) {
-    return h("section", { class: "card settings-card", "data-sh-decisions": "" },
-      h("div", { class: "settings-card-head" }, h("div", {},
-        h("h2", {}, `等你决定 ${items.length} 条`),
-        h("p", { class: "muted small" }, opts.subtitle || "按影响排：先看影响大的。批准就开修复会话，修完等你确认部署；判过不修的不会再自动开。"))),
+    return h("section", { class: "sh2-decisions", "data-sh-decisions": "" },
+      h("div", { class: "sh2-sec" }, h("h2", {}, `等你决定`), h("span", {}, h("b", { class: "warn" }, `${items.length} 条`))),
+      opts.subtitle ? h("p", { class: "sh2-lead" }, opts.subtitle) : null,
+      h("div", { class: "sh-decisions" }, items.map(shDecisionCard)));
+  }
+  /** 处理中（修复会话在跑 / 在部署 / 评估中）：不要你操作，但让人看得见它走到了哪一步。 */
+  function shProgressBlock(items) {
+    if (!items.length) return null;
+    return h("section", { class: "sh2-decisions", "data-sh-inprogress": "" },
+      h("div", { class: "sh2-sec" }, h("h2", {}, "处理中"), h("span", {}, `${items.length} 条 · 不需要你操作`)),
       h("div", { class: "sh-decisions" }, items.map(shDecisionCard)));
   }
 
@@ -2183,12 +2722,14 @@
     const d = s.shPending;
     if (!d) return [s.shPendingError ? h("div", { class: "settings-run-empty", role: "status" }, s.shPendingError) : skeletonRows(4, "正在读取等你决定的结论…")];
     const items = d.findings || [];
+    const progress = d.inProgress || [];
     if (!items.length) {
       return [
         s.shMessage ? h("p", { class: "settings-run-note small", role: "alert" }, s.shMessage) : null,
         h("section", { class: "card settings-card", "data-sh-pending-empty": "" },
           h("div", { class: "settings-run-empty" }, "现在没有等你决定的结论。"),
           h("div", { class: "settings-run-actions" }, h("a", { class: "btn small", href: "#/settings/selfheal" }, "回每日体检"))),
+        shProgressBlock(progress),
       ].filter(Boolean);
     }
     const boards = new Set(items.map((f) => f.board).filter(Boolean)).size;
@@ -2196,63 +2737,118 @@
     const subtitle = [
       boards > 1 ? `来自 ${boards} 个板块` : "",
       deploy ? `${deploy} 条修复已提交，等你确认部署` : "",
-      "待确认部署排在最前；点「查看修复会话」可直达会话核对改动或部署日志。",
+      "待确认部署排在最前，其余按影响与 ROI 从高到低。",
     ].filter(Boolean).join(" · ");
     return [
       s.shMessage ? h("p", { class: "settings-run-note small", role: "alert" }, s.shMessage) : null,
       shDecisionBlock(items, { subtitle }),
+      shProgressBlock(progress),
     ].filter(Boolean);
   }
 
-  /** 这一轮已经落定的结果：一行一条，句子里给结果和原因，不用点开。 */
-  function shResultBlock(items) {
-    return h("section", { class: "card settings-card", "data-sh-results": "" },
-      h("div", { class: "settings-card-head" }, h("div", {},
-        h("h2", {}, "这一轮的处理结果"),
-        h("p", { class: "muted small" }, "只认 git 事实：合进 main 才算已修复，有提交没合入的会回到「等你决定」。"))),
-      h("ul", { class: "sh-results" }, items.map((f) => {
-        const [label, tone] = SH_RESULT[f.result] || [f.result, ""];
-        return h("li", { class: "sh-result-row", "data-sh-result": f.result, "data-sh-result-item": f.id },
-          shPill(label, tone),
-          h("span", { class: "sh-result-main" }, h("b", {}, f.title), h("small", { class: "muted" }, f.resultReason || f.conclusion || "")),
-          h("span", { class: "muted small sh-result-board" }, f.boardName || f.board));
-      })));
+  const SH_DOCTOR_RUNTIME = { pi: "Pi", codex: "Codex", "claude-code": "Claude Code", antigravity: "Antigravity", qodercn: "Qoder", "model-port": "模型服务", rules: "规则引擎", unknown: "Runtime 未留存" };
+  function shReportHref(ref) {
+    return ref && /^[a-z0-9]+$/.test(ref.runId) ? `#/settings/selfheal/round-${ref.runId}${ref.focus ? `?focus=${encodeURIComponent(ref.focus)}` : ""}` : null;
   }
-
-  /** 「这一轮怎么跑的」：判定 / 名额 / 结果口径 / 各板块检查明细，默认收起。 */
-  function shRoundHow(d) {
-    const r = d.round;
-    const roi = (d.checks || []).reduce((a, c) => ({
-      judged: a.judged + (c.roi?.judged || 0), dropped: a.dropped + (c.roi?.dropped || 0), deferred: a.deferred + (c.roi?.deferred || 0)
-    }), { judged: 0, dropped: 0, deferred: 0 });
-    const facts = [
-      ["判定", d.pending ? shPendingText(d.pending) : "这一轮没有留下判定快照（只看得到当时的检查结果）"],
-      ["名额", `每晚最多 ${d.maxAutoFixPerRun ?? 1} 个自动修复会话，按分析账 ROI 从高到低排${roi.judged ? `；本轮判了 ${roi.judged} 条收益，${roi.dropped} 条收益太小丢掉，${roi.deferred} 条排队等名额` : ""}`],
-      ["结果口径", "合进 main → 已修复；有提交未合入 → 待人类审核；没有提交 → 不修复。每 5 分钟按 git 事实对账一次。"],
-    ];
-    return shFold(`run:${r.runId}`, "这一轮怎么跑的", `${(d.checks || []).length} 个板块检查 · 判定 / 名额 / 结果口径`, () => h("div", { class: "settings-sh-how" },
-      h("dl", { class: "sh-facts" }, facts.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)])),
-      h("div", { class: "settings-sh-check-table" }, (d.checks || []).map((c) => h("div", { class: "settings-sh-check-row", "data-sh-round-check": c.board },
-        h("b", {}, c.boardName),
-        h("span", { class: "muted small" }, [`覆盖 ${c.scanned} 条`, `新增 ${c.newItems}`, c.absorbed ? `已知同类 ${c.absorbed}` : "", c.ignored ? `屏蔽 ${c.ignored}` : "", c.status === "failed" ? "检查失败" : "", c.costUsd ? `$${c.costUsd.toFixed(3)}` : ""].filter(Boolean).join(" · "))))),
-      h("div", { class: "settings-run-actions" },
-        h("a", { class: "btn small", href: "#/settings/selfheal" }, "回每日体检"),
-        h("span", { class: "muted small" }, "定时任务清单与六层职责在每日体检页尾的折叠里。"))), { "data-sh-round-how": "" });
+  function shReportTime(at) {
+    const date = new Date(at);
+    return at && Number.isFinite(date.getTime()) ? new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" }).format(date) : "未留存";
   }
-
+  function shDoctorCard(d, compact = false) {
+    const runtime = SH_DOCTOR_RUNTIME[d.runtime] || d.runtime || "Runtime 未留存";
+    const statuses = { ok: "已完成", failed: "调用失败", running: "进行中", "not-started": "未启动", unknown: "记录未留存" };
+    return h("article", { class: `sh-doctor${compact ? " compact" : ""}`, "data-sh-doctor": d.stage },
+      h("span", { class: "sh-doctor-avatar", "aria-hidden": "true" }, typeof rtAvatar === "function" && ["pi", "codex", "claude-code", "antigravity", "qodercn"].includes(d.runtime) ? rtAvatar(d.runtime, d.model || d.requestedModel || "", "sm") : d.runtime === "rules" ? "⚙" : runtime.slice(0, 1).toUpperCase()),
+      h("div", { class: "sh-doctor-identity" },
+        h("div", { class: "sh-doctor-heading" }, h("b", { class: "sh-doctor-name" }, d.name), h("span", { class: "sh-doctor-runtime" }, runtime)),
+        h("div", { class: "sh-doctor-model" }, d.runtime === "rules" ? "未调用模型" : d.model || "实际模型未留存", d.effort ? h("span", { class: "sh-doctor-effort" }, d.effort) : null),
+        !d.model && d.requestedModel ? h("small", {}, `请求模型：${d.requestedModel}；实际模型未回传`) : null,
+        !compact ? [h("small", {}, [d.startedAt ? shReportTime(d.startedAt) : "", d.finishedAt ? `至 ${shReportTime(d.finishedAt)}` : "", statuses[d.status] || "状态未留存"].filter(Boolean).join(" · ")),
+          d.detail ? h("p", {}, d.detail) : null,
+          d.sessionId ? h("a", { class: "sh-doctor-session", href: `#/rt/${encodeURIComponent(d.sessionId)}` }, "查看医生会话 ›") : null] : null));
+  }
+  function shReportDoctors(d, findings) {
+    const recorded = [...(d.doctors || []), ...findings.flatMap((f) => f.doctors || [])];
+    const seen = new Set();
+    const doctors = recorded.filter((x) => { const key = JSON.stringify([x.stage, x.name, x.runtime, x.model, x.startedAt, x.sessionId]); if (seen.has(key)) return false; seen.add(key); return true; });
+    const stageNames = { analysis: "分析医生", triage: "分诊医生", benefit: "收益分析医生", routing: "改动分流医生", review: "风险评审医生", preview: "界面预览医生", execution: "修复执行医生", acceptance: "修复验收医生" };
+    for (const [stage, name] of Object.entries(stageNames)) if (!doctors.some((x) => x.stage === stage)) {
+      const tasks = findings.flatMap((f) => f.tasks || []);
+      const task = tasks.find((t) => stage === "execution" ? t.type === "session" : stage === "preview" ? t.type === "evaluation" && /预览/.test(t.label) : stage === "acceptance" ? t.type === "evaluation" && /验收/.test(t.label) : false);
+      doctors.push({ stage, name, runtime: "unknown", status: "unknown", ...(task?.ref ? { sessionId: task.ref } : {}), detail: task ? "历史会话未留存医生模型身份。" : "本轮没有该环节的调用记录，不能据此推定使用了哪个模型。" });
+    }
+    return h("section", { class: "card sh-report-section", "data-sh-report-section": "doctors" },
+      h("h2", {}, "本次体检医生"), h("p", { class: "sh-report-note" }, "与本轮结论关联的医生记录（含沿用结论的原始分析与后续执行）。历史缺失不按当前默认配置补写。"),
+      h("div", { class: "sh-doctor-list" }, doctors.map((x) => shDoctorCard(x))));
+  }
+  let shNavQueued = false;
+  function shSyncReportNav() {
+    shNavQueued = false;
+    const root = document.querySelector("[data-sh-report]");
+    if (!root) return;
+    const nav = root.querySelector("[data-sh-report-nav]");
+    if (!nav) return;
+    const top = nav.getBoundingClientRect().bottom + 28;
+    let active = "overview";
+    root.querySelectorAll("[data-sh-report-section]").forEach((el) => { if (el.getBoundingClientRect().top <= top) active = el.getAttribute("data-sh-report-section"); });
+    nav.querySelectorAll("button").forEach((b) => b.setAttribute("aria-current", String(b.dataset.shJump === active)));
+  }
+  document.addEventListener("scroll", () => { if (!shNavQueued && shRoundRoute()) { shNavQueued = true; requestAnimationFrame(shSyncReportNav); } }, true);
+  function shReportJump(target) {
+    const root = document.querySelector("[data-sh-report]");
+    const el = [...(root?.querySelectorAll("[data-sh-report-section], [data-sh-report-finding], [data-sh-report-page]") || [])].find((el) => el.dataset.shReportSection === target || `finding:${el.dataset.shReportFinding}` === target || `ui:${el.dataset.shReportPage}` === target);
+    if (!el) return false;
+    const far = Math.abs(el.getBoundingClientRect().top - (root.querySelector("[data-sh-report-nav]")?.getBoundingClientRect().bottom || 0)) > window.innerHeight;
+    el.scrollIntoView({ block: "start", behavior: far || matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth" });
+    el.focus?.({ preventScroll: true });
+    return true;
+  }
   function shRoundPage(runId) {
     const s = state();
     const d = s.shRound && s.shRound.round?.runId === runId ? s.shRound : null;
     if (!d) return [s.shRoundError ? h("div", { class: "settings-run-empty", role: "status" }, s.shRoundError) : skeletonRows(5, "正在读取这一轮…")];
-    // 等你确认部署的修复也归「要你办」：按钮是「确认部署 / 不上线」，不是「批准修复」
-    const decisions = (d.findings || []).filter((f) => f.result === "awaiting-human" || f.result === "failed");
-    const settled = (d.findings || []).filter((f) => f.result !== "awaiting-human" && f.result !== "failed");
-    return [
-      shRoundHero(d),
-      decisions.length ? shDecisionBlock(decisions) : null,
-      settled.length ? shResultBlock(settled) : null,
-      shRoundHow(d),
-    ].filter(Boolean);
+    const byId = new Map((d.findings || []).map((f) => [f.id, f]));
+    for (const entry of d.uiReview?.reviewed || []) if (entry.finding && !byId.has(entry.finding.id)) byId.set(entry.finding.id, entry.finding);
+    const findings = [...byId.values()];
+    const cards = (items) => items.map((f) => shDecisionCard(f, { expanded: true }));
+    const uiFindings = findings.filter((f) => f.source === "ui");
+    const uiGroups = new Map();
+    for (const f of uiFindings) { const key = f.uiContext?.route || f.id; if (!uiGroups.has(key)) uiGroups.set(key, []); uiGroups.get(key).push(f); }
+    const metricFindings = findings.filter((f) => f.source === "metric" || f.source === "cache");
+    const other = findings.filter((f) => !uiFindings.includes(f) && !metricFindings.includes(f));
+    const reviewed = d.uiReview?.reviewed || [];
+    const r = d.round;
+    const latest = s.shOverview?.rounds?.[0]?.runId === runId;
+    requestAnimationFrame(() => {
+      const key = `${runId}:${s.shReportFocus || ""}`;
+      if (s.shReportPositioned !== key) { s.shReportPositioned = key; if (s.shReportFocus) shReportJump(s.shReportFocus); }
+      shSyncReportNav();
+    });
+    return [h("div", { class: "sh-report", "data-sh-report": runId },
+      h("nav", { class: "sh-report-nav", "data-sh-report-nav": "", "aria-label": "体检报告导航" },
+        [["overview", "概览"], ["ui", "UI 结论"], ["metric", "指标"], ["checks", "检测"], ["doctors", "体检医生"]].map(([id, label]) => h("button", { type: "button", "data-sh-jump": id, "aria-current": String(id === "overview"), onclick: () => shReportJump(id) }, label))),
+      h("section", { class: "sh-report-section", "data-sh-report-section": "overview", tabindex: "-1" }, shRoundHero(d),
+        h("dl", { class: "sh-report-time" }, [["体检开始", shReportTime(r.startedAt)], ["体检结束", r.finishedAt ? shReportTime(r.finishedAt) : "尚未结束"], ["本次耗时", r.durationMs != null ? shDuration(r.durationMs) : "进行中"], ["时间口径", "北京时间 · UTC+8"]].map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))),
+        h("div", { class: "sh2-sec" }, h("h2", {}, "六层结果"), h("span", {}, "每层查了什么")),
+        h("div", { class: "card sh2-lys", "data-sh-report-layers": "" },
+          (r.layers || []).map((l) => shLayerResultRow(l, latest ? { metrics: s.shOverview.metrics, hostGuard: s.shOverview.hostGuard } : {})))),
+      h("section", { class: "sh-report-section", "data-sh-report-section": "ui", tabindex: "-1" },
+        h("div", { class: "sh2-sec" }, h("h2", {}, "UI 巡检结论"), h("span", {}, d.uiReview ? `核对 ${d.uiReview.scanned} 页` : "")),
+        [...uiGroups.entries()].map(([route, fs]) => h("div", { "data-sh-report-page": route, tabindex: "-1" }, fs.map((f) => shDecisionCard(f, { expanded: true })))),
+        reviewed.filter((e) => !uiFindings.some((f) => f.id === e.finding?.id || f.uiContext?.route === e.route)).map((e) => h("article", { class: "card sh-report-page", "data-sh-report-page": e.route, tabindex: "-1" },
+          h("h3", {}, e.name || e.route), h("code", {}, e.route), shPill((SH_UI_STATUS[e.status] || [e.status])[0], (SH_UI_STATUS[e.status] || ["", ""])[1]), h("p", {}, e.result || "本轮没有记录分析结论"), e.doctor ? shDoctorCard(e.doctor, true) : null)),
+        !uiFindings.length && !reviewed.length ? h("p", { class: "sh-report-note" }, d.uiReview?.note || "本轮未保存 UI 检测明细，不能据此判为无异常。") : null),
+      h("section", { class: "sh-report-section", "data-sh-report-section": "metric", tabindex: "-1" },
+        h("div", { class: "sh2-sec" }, h("h2", {}, "指标分析与结论")), cards(metricFindings), !metricFindings.length ? h("p", { class: "sh-report-note" }, "本轮没有指标问题结论；当前水位请回自愈首页查看。") : null),
+      h("section", { class: "sh-report-section", "data-sh-report-section": "checks", tabindex: "-1" },
+        h("div", { class: "sh2-sec" }, h("h2", {}, "各模块检测与分析")), cards(other),
+        h("div", { class: "card sh-report-checks" }, h("p", { class: "sh-report-note" }, `本轮自动修复名额：最多 ${d.maxAutoFixPerRun ?? 1} 个。检测失败与未留存记录单独标注。`), (r.layers || []).map((l) => h("div", { class: "sh-report-check" }, h("b", {}, l.name),
+          h("p", {}, l.scanned || l.findings ? `检测 ${l.scanned} 条 · ${l.findings} 个问题 · 不修 ${l.noFix} · 待决定 ${l.awaiting}` : "本轮未保存检测结果，不能据此判为无异常。"))),
+          (d.checks || []).map((c) => h("div", { class: "sh-report-check", "data-sh-round-check": c.board }, h("b", {}, c.boardName), shPill(c.status === "failed" ? "检查失败" : c.status === "running" ? "检测中" : "检查完成", c.status === "failed" ? "bad" : ""),
+            h("p", {}, c.summary || `覆盖 ${c.scanned} 条，新增 ${c.newItems || 0} 条结论`), c.startedAt ? h("small", {}, `${shReportTime(c.startedAt)} → ${c.finishedAt ? shReportTime(c.finishedAt) : "未结束"}`) : null)))),
+      shReportDoctors(d, findings),
+      h("p", { class: "sh-report-note" }, "检测与分析属于本次体检；问题状态和医生执行记录持续更新。每项执行历史标注发生时间。"),
+      s.shMessage ? h("p", { class: "settings-run-note", role: "status" }, s.shMessage) : null)];
   }
 
   /* ------------------------------ 定时任务（按层折叠） ------------------------------ */
@@ -2264,9 +2860,9 @@
     const map = state().shLayerOpen || {};
     return Object.prototype.hasOwnProperty.call(map, id) ? !!map[id] : !!fallback;
   }
-  function shToggleLayer(id) {
+  function shToggleLayer(id, fallback = false) {
     const s = state();
-    s.shLayerOpen = { ...(s.shLayerOpen || {}), [id]: !shLayerExpanded(id, id === "error") };
+    s.shLayerOpen = { ...(s.shLayerOpen || {}), [id]: !shLayerExpanded(id, fallback) };
     renderMain();
   }
   /** 层头一行可点；层身收起时留在 DOM 里但 hidden（不渲染、不占高度），展开即见。 */
@@ -2285,6 +2881,7 @@
     alert: ["触发检测", "bad"],
     watch: ["关注中", "warn"],
     insufficient: ["样本不足", ""],
+    observing: ["观察中", ""],
     "no-data": ["暂无数据", ""],
   };
   const shMetricPct = (v) => (typeof v === "number" && Number.isFinite(v) ? `${(v * 100).toFixed(1)}%` : "—");
@@ -2293,6 +2890,11 @@
     if (ms < 60_000) return `${Math.max(1, Math.round(ms / 1000))} 秒`;
     return `${(ms / 60_000).toFixed(1).replace(/\.0$/, "")} 分钟`;
   };
+  const shMetricRate = (kbps) => {
+    if (typeof kbps !== "number" || !Number.isFinite(kbps)) return "—";
+    return kbps >= 1024 ? `${(kbps / 1024).toFixed(1)} MB/s` : `${Math.max(1, Math.round(kbps))} KB/s`;
+  };
+  const shMetricMs = (ms) => (typeof ms === "number" && Number.isFinite(ms) ? `${Math.round(ms)} ms` : "—");
   async function runMetricCheck(force = false) {
     const s = state();
     if (s.shBusy) return;
@@ -2307,125 +2909,541 @@
     s.shBusy = "";
     await refreshSelfHeal();
   }
-  function shMetricSummary(m) {
-    if (!m) return "";
-    const d = m.deploy;
-    const c = m.cache;
-    const dText = d
-      ? (d.sampleCount ? `CI 部署 ${shMetricPct(d.successRate)} / ${shMetricMin(d.avgOkDurationMs)}（近 ${d.sampleCount} 次）` : "CI 部署暂无样本")
-      : "";
-    const alertRts = (c?.runtimes || []).filter((r) => r.status === "alert");
-    const watchRts = (c?.runtimes || []).filter((r) => r.status === "watch");
-    const cText = c
-      ? (alertRts.length ? `会话缓存 ${alertRts.map((r) => `${r.label} ${r.anomalyCount}/${r.sampleCount}`).join("、")} 异常`
-        : watchRts.length ? `会话缓存 ${watchRts.map((r) => `${r.label} ${r.anomalyCount}/${r.sampleCount}`).join("、")} 关注`
-        : c.status === "ok" ? `会话缓存正常（近 ${c.windowSize || 5} 次）` : "会话缓存暂无样本")
-      : "";
-    return [dText, cText].filter(Boolean).join(" · ");
+  function shMetricOverallStatus(m) {
+    const list = [m?.deploy?.status, m?.cache?.status, m?.route?.status].filter(Boolean);
+    if (list.includes("alert")) return "alert";
+    if (list.includes("watch")) return "watch";
+    if (list.includes("ok")) return "ok";
+    if (list.includes("observing")) return "observing";
+    if (list.includes("insufficient")) return "insufficient";
+    return "no-data";
   }
-  function shMetricBoard(m, opts = {}) {
-    if (!m) return null;
-    const s = state();
+  /**
+   * 指标自愈：把四类指标（CI 部署 / 会话缓存 / 连接线路 / 外部写入）整理成「按功能分组、每项和标准比较」的行。
+   * 每行：当前值、标准、进度条（竖线 = 标准）、差多少。没数据的行不单列，并进组内「N 项暂无数据」。
+   */
+  const SH_TONE_OF = { alert: "bad", watch: "warn", ok: "ok" };
+  /** 值 vs 标准：dir=min 要不低于标准，dir=max 要不高于标准；返回进度条填充 / 刻度位置与「差多少」。 */
+  function shGauge(value, limit, dir, o) {
+    if (!Number.isFinite(value) || !Number.isFinite(limit)) return null;
+    const scale = o.scale || (dir === "min" ? Math.max(limit * 2, value * 1.1) : Math.max(limit * 2, value * 1.15, 1e-9));
+    const clamp = (x) => Math.max(0, Math.min(100, x));
+    const good = dir === "min" ? value >= limit : value <= limit;
+    const delta = Math.abs(value - limit);
+    return {
+      pct: clamp(value / scale * 100), tick: clamp(limit / scale * 100),
+      diff: good ? `余 ${o.fmt(delta)}` : `${dir === "min" ? "差" : (o.over || "超")} ${o.fmt(delta)}`,
+    };
+  }
+  const shPoints = (v) => `${Math.round(v * 100)} 个点`;
+  function shMetricModel(m) {
+    const groups = [];
+    if (!m) return groups;
+    // 超标但被抑制（冷却中 / 近期已判不修 / 已在处理…）：照常标出超标，但不再说「触发检测」，写明为什么暂不触发
+    const sups = m.suppressions || {};
+    const row = (g, o) => {
+      const status = o.status || "no-data";
+      if (status === "no-data" || status === "insufficient") { g.nodata.push(o.name); return; }
+      const sup = status === "alert" && o.supKey ? sups[o.supKey] || null : null;
+      // 观察中：修复刚上线、只看上线后的新部署，样本没攒够不判定；不画进度条，免得拿几个样本的数当结论
+      if (status === "observing" && o.obs) {
+        const { pct, tick, diff, ...rest } = o;
+        g.rows.push({ ...rest, status, tone: "", sup: null, value: `${o.obs.sampleCount}/${o.obs.need} 次`, sub: `修复已上线，观察中：上线后新部署 ${o.obs.sampleCount}/${o.obs.need} 次，攒够再判定` });
+        return;
+      }
+      g.rows.push({ ...o, status, tone: SH_TONE_OF[status] || "", sup });
+    };
+    const finish = (g, status) => {
+      g.alert = g.rows.filter((r) => r.status === "alert").length;
+      g.watch = g.rows.filter((r) => r.status === "watch").length;
+      g.okCount = g.rows.filter((r) => r.status === "ok").length;
+      g.observing = g.rows.filter((r) => r.status === "observing").length;
+      // 越线一律按指标项数：已有结论在处理的项也算越线，原因写在行里（行内「待审核 / 修复中」胶囊）
+      g.chip = g.alert ? [`${g.alert} 越线`, "bad"] : g.watch ? [`${g.watch} 关注`, "warn"] : g.okCount ? ["正常", "ok"] : g.observing ? ["观察中", ""] : ["暂无数据", ""];
+      g.status = status;
+      groups.push(g);
+    };
     const d = m.deploy;
+    if (d) {
+      const g = { key: "ci-deploy", name: "CI 部署", scope: `近 ${d.windowSize || 20} 次有效部署`, rule: "", rows: [], nodata: [] };
+      const rate = d.minSuccessRate ?? 0.8, maxMs = d.maxAvgOkDurationMs ?? 600_000;
+      row(g, { supKey: "metric:ci-deploy:success-rate", attrVal: "deploy-success-rate", name: "部署成功率", short: "成功率", sub: d.sampleCount ? `${d.okCount}/${d.sampleCount} 次成功（满 ${d.minSamples || 5} 次判定）` : `至少 ${d.minSamples || 5} 次有效部署判定`,
+        value: shMetricPct(d.successRate), std: `标准 ≥ ${Math.round(rate * 100)}%`, status: d.successRateStatus, obs: d.observations?.successRate,
+        ...(shGauge(d.successRate, rate, "min", { scale: 1, fmt: shPoints }) || {}) });
+      row(g, { supKey: "metric:ci-deploy:avg-duration", attrVal: "deploy-avg-duration", name: "次均成功耗时", short: "耗时", sub: d.durationSampleCount ? `${d.durationSampleCount} 次有存档${d.p50OkDurationMs != null ? `，中位 ${shMetricMin(d.p50OkDurationMs)}` : ""}` : "扣除等待会话空闲时间",
+        value: shMetricMin(d.avgOkDurationMs), std: `标准 ≤ ${shMetricMin(maxMs)}`, status: d.avgDurationStatus, obs: d.observations?.avgDuration,
+        ...(shGauge(d.avgOkDurationMs, maxMs, "max", { fmt: shMetricMin }) || {}) });
+      finish(g, d.status);
+    }
     const c = m.cache;
-    const [dLabel, dTone] = SH_METRIC_STATUS[d?.status || "no-data"] || ["暂无数据", ""];
-    const [cLabel, cTone] = SH_METRIC_STATUS[c?.status || "no-data"] || ["暂无数据", ""];
-    const dBasePct = d ? `${Math.round((d.minSuccessRate ?? 0.8) * 100)}%` : "80%";
-    const dBaseMin = shMetricMin(d?.maxAvgOkDurationMs ?? 600_000);
-    const runtimes = c?.runtimes || [];
-    const activeRts = runtimes.filter((r) => r.sampleCount > 0);
-    const shownRts = activeRts.length ? activeRts : runtimes;
-    return h("div", { class: `sh-metric-board${opts.compact ? " is-compact" : ""}`, "data-sh-metrics": "" },
-      h("div", { class: "sh-metric-grid" },
-        d ? h("article", { class: "sh-metric-card", "data-sh-metric": "ci-deploy" },
-          h("div", { class: "sh-metric-head" },
-            h("b", {}, `CI 部署 · 近 ${d.windowSize || 20} 次`),
-            shPill(dLabel, dTone)),
-          h("div", { class: "sh-metric-kpis" },
-            h("div", { class: "sh-metric-kpi" },
-              h("span", { class: "sh-metric-k" }, "部署成功率"),
-              h("b", { class: `sh-metric-v${d.successRateStatus === "alert" ? " bad" : d.successRateStatus === "ok" ? " ok" : ""}` }, shMetricPct(d.successRate)),
-              h("small", { class: "muted" }, d.sampleCount ? `${d.okCount}/${d.sampleCount} 成功 · 基线 ≥${dBasePct}` : `至少 ${d.minSamples || 5} 次判定 · 基线 ≥${dBasePct}`)),
-            h("div", { class: "sh-metric-kpi" },
-              h("span", { class: "sh-metric-k" }, "次均成功耗时"),
-              h("b", { class: `sh-metric-v${d.avgDurationStatus === "alert" ? " bad" : d.avgDurationStatus === "ok" ? " ok" : ""}` }, shMetricMin(d.avgOkDurationMs)),
-              h("small", { class: "muted" }, d.durationSampleCount ? `${d.durationSampleCount} 次有存档 · 基线 ≤${dBaseMin}` : `扣等待会话时间 · 基线 ≤${dBaseMin}`)))) : null,
-        c ? h("article", { class: "sh-metric-card", "data-sh-metric": "session-cache" },
-          h("div", { class: "sh-metric-head" },
-            h("b", {}, `会话缓存 · 近 ${c.windowSize || 5} 次首调`),
-            shPill(cLabel, cTone)),
-          h("p", { class: "sh-metric-rule muted small" }, `近 ${c.windowSize || 5} 次热续聊首调低于基线累计 ≥ ${c.anomalyThreshold || 2} 次即发起检测`),
-          h("ul", { class: "sh-metric-rt-list" }, shownRts.map((r) => {
-            const [rLabel, rTone] = SH_METRIC_STATUS[r.status] || ["暂无数据", ""];
-            const base = `${Math.round((r.baselineRate ?? 0.85) * 100)}%`;
-            return h("li", { class: "sh-metric-rt-row", "data-sh-cache-rt": r.runtimeKind },
-              h("span", { class: "sh-metric-rt-name" }, r.label),
-              h("span", { class: "sh-metric-rt-stat" }, r.sampleCount
-                ? `${shMetricPct(r.avgHitRate)} · 异常 ${r.anomalyCount}/${r.sampleCount}（基线 ≥${base}）`
-                : `暂无热续聊样本（基线 ≥${base}）`),
-              shPill(rLabel, rTone));
-          }))) : null),
-      !opts.compact ? h("div", { class: "sh-metric-actions" },
-        h("button", { type: "button", class: "btn small", "data-sh-metric-check": "", disabled: !!s.shBusy || !!s.shOverview?.running, onclick: () => void runMetricCheck(false) }, s.shBusy === "metric-check" ? "检测中…" : "立即检测指标"),
-        s.shMetricMsg ? h("span", { class: "muted small", role: "status", "data-sh-metric-msg": "" }, s.shMetricMsg) : null) : null);
+    if (c) {
+      const g = { key: "session-cache", name: "会话缓存", scope: `近 ${c.windowSize || 5} 次热续聊首调`, rule: `近 ${c.windowSize || 5} 次热续聊首调低于标准累计 ≥ ${c.anomalyThreshold || 2} 次才触发检测`, rows: [], nodata: [] };
+      for (const r of c.runtimes || []) {
+        const base = r.baselineRate ?? 0.85;
+        row(g, { supKey: `metric:cache:${r.runtimeKind}`, attrName: "data-sh-cache-rt", attrVal: r.runtimeKind, name: r.label, short: r.label.split(/\s/)[0], sub: r.sampleCount ? `最新 ${shMetricPct(r.latestHitRate)} · 异常 ${r.anomalyCount}/${r.sampleCount}` : "暂无热续聊样本",
+          value: shMetricPct(r.avgHitRate), std: `标准 ≥ ${Math.round(base * 100)}%`, status: r.status,
+          ...(shGauge(r.avgHitRate, base, "min", { scale: 1, fmt: shPoints }) || {}) });
+      }
+      finish(g, c.status);
+    }
+    const rt = m.route;
+    if (rt) {
+      const g = { key: "remote-route", name: "连接线路", scope: "近 1 小时 · 按网络环境分档", rule: "按网络环境分档判定（局域网 / P2P / 自建中继 / 公共中继 / Web SSE），超标自动修复，部署前须确认", rows: [], nodata: [] };
+      for (const x of rt.routes || []) {
+        const th = x.thresholds || {};
+        const isWeb = x.env === "web_domain";
+        row(g, { supKey: `metric:remote-route:disconnect:${x.key}`, attrName: "data-sh-route-disconnect", attrVal: x.key, name: `${x.label} · 中断次数`, short: "中断", sub: [isWeb ? "近 1 小时 Web SSE 重连" : "近 1 小时异常断连", x.avgKbps != null ? `均速 ${shMetricRate(x.avgKbps)}` : "", x.p50RttMs != null ? `${isWeb ? "API 延迟" : "RTT"} ${shMetricMs(x.p50RttMs)}` : ""].filter(Boolean).join(" · "),
+          value: `${x.disconnectCount} 次`, std: `标准 ≤ ${th.maxDisconnects ?? 3} 次`, status: x.disconnectStatus,
+          ...(shGauge(x.disconnectCount, th.maxDisconnects ?? 3, "max", { fmt: (v) => `${v} 次`, over: "多" }) || {}) });
+        if (th.minAvgKbps != null) {
+          const status = x.speedStatus === "alert" || x.rttStatus === "alert" ? "alert" : x.speedStatus === "ok" || x.rttStatus === "ok" ? "ok" : x.speedStatus || x.rttStatus || "no-data";
+          row(g, { supKey: `metric:remote-route:speed:${x.key}`, attrName: "data-sh-route-speed", attrVal: x.key, name: `${x.label} · 网速`, short: "网速",
+            sub: x.speedSampleCount ? `${x.speedSampleCount} 次 ≥16 KB 传输${x.p50RttMs != null ? ` · RTT ${shMetricMs(x.p50RttMs)}（≤${th.maxP50RttMs} ms）` : ""}` : x.p50RttMs != null ? `暂未测速 · RTT ${shMetricMs(x.p50RttMs)}（≤${th.maxP50RttMs} ms）` : "等待 ≥16 KB 传输样本",
+            value: x.avgKbps != null ? shMetricRate(x.avgKbps) : (x.p50RttMs != null ? shMetricMs(x.p50RttMs) : "—"), std: `标准 ≥ ${shMetricRate(th.minAvgKbps)}`, status,
+            ...(x.avgKbps != null ? shGauge(x.avgKbps, th.minAvgKbps, "min", { fmt: shMetricRate }) || {} : {}) });
+        } else if (x.p50RttMs != null) {
+          row(g, { supKey: `metric:remote-route:speed:${x.key}`, attrName: "data-sh-route-speed", attrVal: x.key, name: `${x.label} · API 延迟`, short: "延迟", sub: `${x.rttSampleCount || 0} 次公网 API 首字节均值`,
+            value: shMetricMs(x.p50RttMs), std: `标准 ≤ ${th.maxP50RttMs ?? 1200} ms`, status: x.rttStatus,
+            ...(shGauge(x.p50RttMs, th.maxP50RttMs ?? 1200, "max", { fmt: (v) => `${Math.round(v)} ms` }) || {}) });
+        }
+      }
+      if (!(rt.routes || []).length) g.nodata.push("连接线路（中继 / 直连 / Web SSE）：近 1 小时没有样本");
+      finish(g, rt.status);
+    }
+    const ew = m.externalWrite;
+    if (ew) {
+      const threshold = ew.conflictThreshold ?? 3;
+      const g = { key: "external-write", name: "外部写入", scope: "近 1 小时 · 按 runtime 分组", rule: `同一冲突重复拦截仅计一次，独立冲突 ≥ ${threshold} 次自动触发自愈；真实外部写入仍保留保护`, rows: [], nodata: [] };
+      for (const x of ew.runtimes || []) {
+        row(g, { supKey: `metric:external-write:${x.runtimeKind}`, attrName: "data-sh-external-write-rt", attrVal: x.runtimeKind,
+          name: x.label, short: x.label, sub: `涉及 ${x.sessionCount} 个会话 · 重复拦截不重复计数`,
+          value: `${x.conflictCount} 次`, std: `触发 ≥ ${threshold} 次`, status: x.status,
+          ...(shGauge(x.conflictCount, threshold, "max", { fmt: (v) => `${v} 次` }) || {}),
+          diff: x.conflictCount >= threshold ? `已达阈值${x.conflictCount > threshold ? ` · 多 ${x.conflictCount - threshold} 次` : ""}` : `距触发 ${threshold - x.conflictCount} 次` });
+      }
+      finish(g, ew.status);
+    }
+    return groups;
+  }
+  function shMetricCounts(groups) {
+    const all = groups.flatMap((g) => g.rows);
+    return {
+      alert: all.filter((r) => r.status === "alert" && !r.sup).length, suppressed: all.filter((r) => r.status === "alert" && r.sup).length, watch: all.filter((r) => r.status === "watch").length,
+      ok: all.filter((r) => r.status === "ok").length, observing: all.filter((r) => r.status === "observing").length, nodata: groups.reduce((n, g) => n + g.nodata.length, 0),
+    };
+  }
+  /** 进度条：宽度与刻度位置走 CSSOM（页面 CSP 不允许 style 属性）。 */
+  function shGaugeEl(r) {
+    const bar = h("i"), tick = h("em");
+    bar.style.width = `${r.pct}%`;
+    tick.style.left = `${r.tick}%`;
+    return h("span", { class: `sh2-gauge ${r.tone}`, "aria-hidden": "true" }, bar, tick);
+  }
+  /** 一轮里「指标」那一层的一句话：越线 / 关注的写出当前值与标准，没问题的只点名查了哪几类。 */
+  function shMetricLayerSub(metrics) {
+    const rows = shMetricModel(metrics).flatMap((g) => g.rows);
+    const bad = rows.filter((r) => r.status === "alert" || r.status === "watch");
+    if (bad.length) return bad.slice(0, 2).map((r) => `${r.name} ${r.value}（${r.std}）`).join("、") + (bad.length > 2 ? ` 等 ${bad.length} 项` : "");
+    return shMetricModel(metrics).map((g) => g.name).join("、");
+  }
+  /** 越线但暂不触发的原因：失败达上限标红；人已判不修 / 忽略 / 收益低这类安静展示；其余（处理中 / 待确认 / 冷却）标橙。 */
+  const SH_SUP_BAD = new Set(["failed-limit"]);
+  const SH_SUP_QUIET = new Set(["human-no-fix", "no-fix-recent", "low-benefit", "ignored"]);
+  function shMetricRow(g, r) {
+    const key = `mrow:${g.key}:${r.attrVal}`;
+    const open = shIsOpen(key, false);
+    const attrs = { class: `sh2-mrow ${r.tone}`, type: "button", "aria-expanded": String(open), "data-sh-metric-item": r.attrVal, onclick: () => shToggle(key, false) };
+    if (r.attrName) attrs[r.attrName] = r.attrVal;
+    return [
+      h("button", attrs,
+        h("span", { class: `sh2-dot ${r.tone}`, "aria-hidden": "true" }),
+        h("span", { class: "sh2-mrow-main" },
+          h("b", {}, r.name),
+          h("small", {}, r.sub)),
+        h("b", { class: `sh2-mval ${r.tone}`, "data-sh-metric-value": "" }, r.value),
+        r.pct != null ? shGaugeEl(r) : null,
+        h("span", { class: "sh2-cmp" }, h("span", { "data-sh-metric-threshold": "" }, r.std), h("span", { class: r.tone }, r.diff || ""))),
+      r.sup ? h("div", { class: "sh2-mact" },
+        h("span", { class: "sh2-mact-main" },
+          h("span", { class: `ru2-pill ${SH_SUP_BAD.has(r.sup.code) ? "bad" : SH_SUP_QUIET.has(r.sup.code) ? "" : "warn"}`, "data-sh-metric-suppression": r.sup.code || "" }, r.sup.label || "暂不触发"),
+          r.sup.detail ? h("small", {}, r.sup.detail) : null),
+        shReportHref(r.sup.report) ? h("a", { class: "sh2-link2", href: shReportHref(r.sup.report), "data-sh-report-link": "metric-item" }, "体检报告 ›") : null) : null,
+      open ? h("div", { class: "sh2-mdetail" }, [r.sub, g.rule].filter(Boolean).join("。"),
+        r.status === "alert" ? h("a", { href: "#/settings/selfheal/pending" }, "去看相关结论 ›") : null) : null,
+    ];
+  }
+  const SH_VISIT_TONE = { pending: "warn", plan: "warn", compliant: "ok", baselined: "ok", new: "none" };
+  /** 动态路由点击跳转：会话详情优先打开最近会话（无则进会话列表）；群聊优先最近群聊。 */
+  async function shOpenVisitRoute(route) {
+    if (!route || typeof route !== "string") return;
+    if (!route.includes(":id")) { location.hash = route; return; }
+    if (/^#\/rt\/:id/.test(route)) {
+      if (ui.rt?.id && /^r[tx]-[A-Za-z0-9_-]+$/.test(ui.rt.id)) { location.hash = `#/rt/${ui.rt.id}`; return; }
+      const last = typeof ui.rt?.lastChatHash === "string" ? ui.rt.lastChatHash.match(/^#\/rt\/(r[tx]-[A-Za-z0-9_-]+)$/) : null;
+      if (last) { location.hash = `#/rt/${last[1]}`; return; }
+      const cached = (ui.rt?.sessions || []).find((x) => x && typeof x.id === "string" && /^r[tx]-[A-Za-z0-9_-]+$/.test(x.id));
+      if (cached) { location.hash = `#/rt/${cached.id}`; return; }
+      try {
+        const dir = await api("/api/session-directory?source=chat&limit=5");
+        const entry = (dir?.entries || []).find((e) => e && typeof e.href === "string" && /^#\/rt\/r[tx]-[A-Za-z0-9_-]+$/.test(e.href));
+        if (entry) { location.hash = entry.href; return; }
+      } catch { /* 目录读取失败时回退到会话列表 */ }
+      location.hash = "#/rt";
+      return;
+    }
+    if (/^#\/rt\/room\/:id/.test(route)) {
+      const lastRoom = typeof ui.rt?.lastChatHash === "string" ? ui.rt.lastChatHash.match(/^#\/rt\/room\/(room-[A-Za-z0-9_-]+)$/) : null;
+      if (lastRoom) { location.hash = `#/rt/room/${lastRoom[1]}`; return; }
+      try {
+        const res = await api("/api/rooms");
+        const list = Array.isArray(res) ? res : (res?.rooms || []);
+        const first = list.find((r) => r && typeof r.roomId === "string" && /^room-[A-Za-z0-9_-]+$/.test(r.roomId));
+        if (first) { location.hash = `#/rt/room/${first.roomId}`; return; }
+      } catch { /* 读取失败时回退到会话列表 */ }
+      location.hash = "#/rt";
+      return;
+    }
+    location.hash = route.replace(/\/:id(?:\/.*)?$/, "") || "#/rt";
+  }
+  function shMetricGroup(g) {
+    const open = shIsOpen(`mgroup:${g.key}`, g.alert > 0);
+    const interesting = g.rows.filter((r) => r.status === "watch");
+    const summary = open ? g.scope
+      : interesting.length ? interesting.map((r) => `${r.short || r.name} ${r.value}（${r.std.replace("标准 ", "标准 ")}）`).join(" · ") + (g.okCount ? ` · ${g.okCount} 项达标` : "")
+      : g.okCount ? `${g.rows.map((r) => `${r.short || r.name} ${r.value}`).join(" · ")} · ${g.observing ? `${g.observing} 项观察中` : "均达标"}`
+      : g.observing ? `${g.rows.map((r) => `${r.short || r.name} 观察中 ${r.value}`).join(" · ")}`
+      : g.nodata.length ? "近期没有样本" : g.scope;
+    const dotTone = g.alert ? "bad" : g.watch ? "warn" : g.okCount ? "ok" : "none";
+    const nodataKey = `mnodata:${g.key}`;
+    const nodataOpen = shIsOpen(nodataKey, false);
+    const head = h(g.rows.length || g.nodata.length ? "button" : "div", { class: "sh2-ghead", ...(g.rows.length || g.nodata.length ? { type: "button", "aria-expanded": String(open), "data-sh-mgroup-toggle": g.key, onclick: () => shToggle(`mgroup:${g.key}`, g.alert > 0) } : {}) },
+      h("span", { class: `sh2-dot ${dotTone}`, "aria-hidden": "true" }),
+      h("span", { class: "sh2-gname" }, h("b", {}, g.name), h("small", { class: interesting.length && !open ? "w" : "" }, summary)),
+      shPill(g.chip[0], g.chip[1]),
+      g.rows.length || g.nodata.length ? h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›") : null);
+    const body = open ? h("div", { class: "sh2-gbody" },
+      g.rows.map((r) => shMetricRow(g, r)),
+      g.nodata.length ? [
+        h("button", { class: "sh2-mrow fold", type: "button", "aria-expanded": String(nodataOpen), onclick: () => shToggle(nodataKey, false) },
+          h("span", { class: "sh2-dot none", "aria-hidden": "true" }), h("span", { class: "sh2-mrow-main" }, h("b", {}, `${g.nodata.length} 项暂无数据`)), h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›")),
+        nodataOpen ? h("div", { class: "sh2-mdetail" }, g.nodata.join("、")) : null] : null) : null;
+    return h("div", { class: `sh2-group${open ? " open" : ""}`, "data-sh-metric": g.key }, head, body);
+  }
+  function shTodayVisitsCard(todayTop) {
+    const pages = todayTop?.pages || [];
+    if (!pages.length) {
+      return h("div", { class: "card sh2-mcard sh2-visits-card", "data-sh-today-visits": "" },
+        h("div", { class: "settings-run-empty" }, "今日（北京时间 00:00 起）还没有页面访问记录，浏览页面后这里会自动统计 Top 10 并纳入 UI 夜检。"));
+    }
+    return h("div", { class: "card sh2-mcard sh2-visits-card", "data-sh-today-visits": "" },
+      pages.map((p, idx) => {
+        const dynamic = p.route.includes(":id");
+        const tone = SH_VISIT_TONE[p.uiStatus] || "ok";
+        return h("div", { class: "sh2-visit", "data-sh-visit-route": p.route, "data-sh-visit-status": p.uiStatus || "baselined" },
+          h("span", { class: `sh2-vrank${idx < 3 ? " top" : ""}` }, String(idx + 1)),
+          h("span", { class: "sh2-vmain" },
+            h("a", { class: "sh2-vtitle", href: dynamic ? "#/rt" : p.route, onclick: dynamic ? (ev) => { ev.preventDefault(); void shOpenVisitRoute(p.route); } : null },
+              h("b", {}, p.name || p.route), h("code", { class: "sh2-vroute" }, p.route)),
+            h(shReportHref(p.report) ? "a" : "span", { class: `sh2-vmeta ${tone === "warn" ? "warn" : ""}`, ...(shReportHref(p.report) ? { href: shReportHref(p.report), "data-sh-report-link": "visit" } : {}) },
+              h("i", { class: `sh2-vdot ${tone}`, "aria-hidden": "true" }), p.uiLabel || "已纳入 UI 夜检", shReportHref(p.report) ? " ↗" : "")),
+          h("a", { class: "sh2-vcount", href: dynamic ? "#/rt" : p.route, onclick: dynamic ? (ev) => { ev.preventDefault(); void shOpenVisitRoute(p.route); } : null, "data-sh-visit-count": String(p.visits) }, h("b", {}, String(p.visits)), h("span", {}, "次")),
+          h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›"));
+      }));
+  }
+  /** 一级的指标区（方案 A：单卡同构 + 页内 Tab）：运行指标 / 今日访问 Top 10。 */
+  function shMetricBoard(m, opts = {}) {
+    if (!m && !opts.uiReview?.todayTop) return null;
+    const s = state();
+    const groups = m ? shMetricModel(m) : [];
+    const c = shMetricCounts(groups);
+    const over = c.alert + c.suppressed;
+    const parts = over ? [h("b", { class: "bad" }, `${over} 越线`)] : [];
+    const tail = [c.watch ? `${c.watch} 关注` : "", c.ok ? `${c.ok} 正常` : "", c.observing ? `${c.observing} 观察中` : "", c.nodata ? `${c.nodata} 暂无数据` : ""].filter(Boolean);
+    const metricSummary = !over && !c.watch && !c.observing && c.ok ? [h("b", { class: "ok" }, "全部正常"), ...(c.nodata ? [` · ${c.nodata} 暂无数据`] : [])]
+      : [...parts, ...(parts.length && tail.length ? [" · "] : []), tail.join(" · ")];
+    // 架构弹层里只要运行指标分组本身：不重复标题、页签与检测按钮
+    if (opts.compact) return h("div", { class: "card sh2-mcard sh-metric-board is-compact", "data-sh-metrics": "" }, groups.map(shMetricGroup));
+    const todayTop = opts.uiReview?.todayTop || { date: "", limit: 10, totalVisits: 0, pages: [] };
+    const tab = s.shMetricTab === "visits" ? "visits" : "metrics";
+    const setTab = (next) => {
+      if (s.shMetricTab === next) return;
+      s.shMetricTab = next;
+      renderMain();
+    };
+    const visitsSummary = todayTop.pages.length
+      ? [`今日 ${todayTop.totalVisits} 次 · ${todayTop.pages.length} 页纳入夜检`]
+      : ["北京时间今日 00:00 起"];
+    const summary = tab === "visits" ? visitsSummary : metricSummary;
+    return h("section", { class: "sh2-metrics", "data-self-heal-metrics": "" },
+      h("div", { class: "sh2-sec" },
+        h("h2", {}, "指标"),
+        h("div", { class: "sh2-sec-right" },
+          h("span", { "data-sh-metric-summary": "" }, ...summary))),
+      h("div", { class: "sh2-metric-tabbar" },
+        h("div", { class: "inpage-tabs sh2-metric-tabs", role: "tablist", "aria-label": "指标视图" },
+          h("button", { type: "button", class: `sh2-mtab${tab === "metrics" ? " active" : ""}`, role: "tab", "aria-selected": String(tab === "metrics"), "data-sh-metric-tab": "metrics", onclick: () => setTab("metrics") },
+            "运行指标", over ? h("span", { class: "sh2-mtab-badge is-bad" }, String(over)) : null),
+          h("button", { type: "button", class: `sh2-mtab${tab === "visits" ? " active" : ""}`, role: "tab", "aria-selected": String(tab === "visits"), "data-sh-metric-tab": "visits", onclick: () => setTab("visits") },
+            "今日访问", h("span", { class: "sh2-mtab-badge" }, todayTop.pages.length ? `Top ${todayTop.pages.length}` : "Top 10")))),
+      h("div", { class: "sh2-metric-panel", "data-sh-metric-panel": "metrics", hidden: tab !== "metrics" },
+        h("div", { class: "card sh2-mcard sh-metric-board", "data-sh-metrics": "" }, groups.map(shMetricGroup)),
+        s.shMetricMsg ? h("p", { class: "sh2-note sh2-metric-status", role: "status", "data-sh-metric-msg": "" }, s.shMetricMsg) : null,
+        null),
+      h("div", { class: "sh2-metric-panel", "data-sh-metric-panel": "visits", hidden: tab !== "visits" },
+        shTodayVisitsCard(todayTop),
+        null));
   }
 
-  function shLayerRow({ id, name, goal, count, open, facts, extra, tasks, planned }) {
-    return h("section", { class: `settings-task-layer${open ? " open" : ""}`, "data-sh-layer": id },
-      h("button", { type: "button", class: "settings-task-layer-head", "aria-expanded": String(open), "data-sh-layer-toggle": id, onclick: () => shToggleLayer(id) },
-        h("span", { class: "settings-task-layer-main" },
-          h("span", { class: "settings-task-layer-title" }, h("b", {}, name), count ? h("span", { class: "muted small" }, count) : null),
-          goal ? h("span", { class: "settings-task-layer-goal" }, goal) : null),
-        h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›")),
-      h("div", { class: "settings-sh-layer-body", hidden: !open }, facts, extra, tasks, planned));
+  /** 第 2 层「UI 自愈」巡检明细：展示最近一轮核对了哪几页、哪几页满额顺延 / 排队 / 建基线，以及当前待查页数。 */
+  const SH_UI_STATUS = {
+    plan: ["已出方案", "warn"],
+    compliant: ["符合原则", "ok"],
+    capped: ["满额顺延", ""],
+    queued: ["排队明晚", ""],
+    baselined: ["首次建基线", ""],
+    unchanged: ["无改动", ""],
+    failed: ["核对失败", "bad"],
+  };
+  /** 展开某页的「已出方案」：问题 + 方案 + 验收 + 风险 + 对比图；还等人决定就直接给办理按钮，办完的只读。 */
+  function shUiPlanDetail(f) {
+    const waiting = f.result === "awaiting-human" || f.result === "failed" || f.uiPreview?.status === "generating";
+    if (waiting || f.deployReady) return h("div", { class: "sh-ui-plan", "data-sh-ui-plan": f.id }, shDecisionCard(f));
+    const [label, tone] = SH_RESULT[f.result] || [f.result, ""];
+    const plan = f.plan || null;
+    const issues = (f.analysis || []).filter((l) => /^(问题|取舍说明)：/.test(l));
+    const list = (title, items) => items && items.length ? [h("h4", {}, title), h("ol", { class: "sh-analysis" }, items.map((x) => h("li", {}, x)))] : [];
+    const sessionTask = shLatestSession(f);
+    return h("div", { class: "sh-ui-plan", "data-sh-ui-plan": f.id },
+      h("p", { class: "sh-ui-plan-status" }, shPill(label, tone), h("span", { class: "muted small" }, f.resultReason || "")),
+      plan ? h("p", { class: "sh-decide-advice" }, plan.title) : null,
+      ...list("发现的问题", issues.map((l) => l.replace(/^问题：/, ""))),
+      ...list("建议方案", plan?.proposal),
+      ...list("怎么验收", plan?.acceptance),
+      plan?.risk ? h("p", { class: "muted small" }, `风险：${plan.risk}`) : null,
+      shUiComparison(f),
+      sessionTask ? h("a", { class: "sh-link", href: sessionTask.href, "data-sh-session-link": "" }, "查看修复会话 ›") : null);
   }
-  /** 层身的头三行：触发 / 门槛 / 产出（接口没给就整行不渲染）。 */
+  function shUiReviewRunRows(run) {
+    if (!run) return h("p", { class: "muted small sh-ui-empty" }, "还没有 UI 巡检记录，下次夜检会自动建基线并开始核对。");
+    const list = run.reviewed || [];
+    const active = list.filter((e) => e.status !== "unchanged");
+    const unchanged = list.filter((e) => e.status === "unchanged");
+    return h("div", { class: "sh-ui-run", "data-sh-ui-run": run.runId || run.at || "" },
+      active.length ? h("ul", { class: "sh-ui-list" }, active.map((e) => {
+        const [label, tone] = SH_UI_STATUS[e.status] || [e.status || "已记录", ""];
+        const range = e.from && e.to && e.from !== e.to ? `${e.from}..${e.to}` : "";
+        const visits = typeof e.visits === "number" ? `近 14 天 ${e.visits} 次` : "";
+        const meta = [e.result, visits, range].filter(Boolean).join(" · ");
+        // 「已出方案」的行点得开：方案落库成了一条 UI 结论，展开就地看问题 / 方案 / 对比图并办理
+        const f = e.finding || null;
+        const openKey = `ui:${run.runId || run.at || ""}:${e.route}`;
+        const open = !!f && !!state().shOpen?.[openKey];
+        const head = [
+          h("span", { class: "sh-ui-main" },
+            h("span", { class: "sh-ui-title" },
+              h("b", {}, e.name || e.route),
+              e.route && e.route !== e.name ? h("code", { class: "sh-ui-route" }, e.route) : null),
+            meta ? h("span", { class: "sh-ui-meta" }, meta) : null),
+          shPill(label, tone),
+          f ? h("span", { class: "sh-ui-chev", "aria-hidden": "true" }, "›") : null,
+        ];
+        return h("li", { class: `sh-ui-row${f ? " is-link" : ""}${open ? " open" : ""}`, "data-sh-ui-route": e.route, "data-sh-ui-status": e.status },
+          f ? h("button", { type: "button", class: "sh-ui-row-btn", "data-sh-ui-plan-btn": "", "aria-expanded": String(open), onclick: () => shToggle(openKey) }, head) : head,
+          open ? shUiPlanDetail(f) : null);
+      })) : h("p", { class: "muted small sh-ui-empty" }, run.note || run.skipped || "本轮没有需要核对的页面改动。"),
+      unchanged.length ? h("p", { class: "muted small sh-ui-unchanged" }, `无界面改动（${unchanged.length} 页）：${unchanged.map((e) => e.name || e.route).join("、")}`) : null);
+  }
+  function shUiReviewBoard(u, opts = {}) {
+    if (!u) return null;
+    const lim = u.limits || { topPages: 12, maxPagesPerNight: 8, maxPlansPerNight: 5, visitWindowDays: 14 };
+    const pendingRoutes = u.pendingRoutes || [];
+    const pendingPreview = pendingRoutes.length
+      ? `下轮待查（${u.pendingCount} 页）：${pendingRoutes.slice(0, 8).map((p) => p.name || p.route).join("、")}${pendingRoutes.length > 8 ? ` 等 ${u.pendingCount} 页` : ""}`
+      : "当前没有待查的界面改动";
+    const latest = u.latestRun;
+    return h("div", { class: `sh-ui-board${opts.compact ? " is-compact" : ""}`, "data-sh-ui-review": "" },
+      h("p", { class: "sh-ui-rule muted small" }, `范围：近 ${lim.visitWindowDays || 14} 天前 ${lim.topPages} 高访问页 + 全局导航（并入今日前 ${lim.todayTopPages || 10}）· 限额：每晚最多查 ${lim.maxPagesPerNight} 页、出 ${lim.maxPlansPerNight} 条方案 · 已建基线 ${u.baselineCount ?? 0} 项`),
+      h("p", { class: "sh-ui-pending small", "data-sh-ui-pending": "" }, pendingPreview),
+      latest ? h("div", { class: "sh-ui-head" },
+        h("b", {}, `最近一轮（${beijing(latest.at)}）`),
+        h("span", { class: "muted small" }, latest.note || "")) : null,
+      shUiReviewRunRows(latest),
+      shUiRulings(u.rulings || []));
+  }
+
+  /** 你点「不修复」沉淀的界面裁定：夜检评审时作为先例，命中的同类问题直接放行；这里能看见、能撤销。 */
+  function shUiRulings(rulings) {
+    if (!rulings.length) return null;
+    const open = shIsOpen("ui-rulings");
+    const revoke = (r) => void shAct(`ui-ruling:${r.id}`, () => api(`/api/self-heal/ui-rulings/${encodeURIComponent(r.id)}`, { method: "DELETE" }), "已撤销，同类问题之后照常出方案");
+    return h("div", { class: "sh-ui-rulings", "data-sh-ui-rulings": "" },
+      h("button", { type: "button", class: "sh2-textbtn muted", "data-sh-ui-rulings-toggle": "", "aria-expanded": String(open), onclick: () => shToggle("ui-rulings") }, `已裁定可接受 ${rulings.length} 条（夜检遇到同类直接放行）${open ? " ▾" : " ›"}`),
+      open ? h("ul", { class: "sh-ui-list" }, [...rulings].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).map((r) =>
+        h("li", { class: "sh-ui-row sh-ui-ruling", "data-sh-ui-ruling": r.id },
+          h("div", { class: "sh-ui-main" },
+            h("div", { class: "sh-ui-title" }, h("b", {}, r.element), shPill(r.scope === "global" ? "全站" : r.routeName, ""), r.reason ? shPill((SH_REJECT_REASONS.find(([v]) => v === r.reason) || [])[1] || r.reason, "") : null),
+            h("div", { class: "sh-ui-meta" }, `${r.problem}${r.note ? `（${r.note}）` : ""}${r.hits ? ` · 已放行 ${r.hits} 次` : ""}`)),
+          h("button", { type: "button", class: "sh2-textbtn", "data-sh-ui-ruling-revoke": "", disabled: !!state().shBusy, onclick: () => revoke(r) }, "撤销")))) : null);
+  }
+
+  /* ------------------------------ 二级：六层与定时任务 ------------------------------ */
+  /** 同一个任务可能在 launchd 里有多条规则：页面上一个任务只占一行，自愈相关的三件排在最前。 */
+  function shTaskList(data) {
+    const seen = new Set();
+    const rank = (t) => { const i = SH_TASK_FIRST.indexOf(shTaskKey(t)); return i < 0 ? 99 : i; };
+    return [...(data.tasks || [])]
+      .filter((t) => { const key = shTaskKey(t); if (seen.has(key)) return false; seen.add(key); return true; })
+      .sort((a, b) => rank(a) - rank(b) || shTaskKey(a).localeCompare(shTaskKey(b)));
+  }
+  /** 一层的触发 / 门槛 / 产出三行（接口没给就整块不渲染）。 */
   function shLayerFacts(layer) {
-    const rows = [
-      layer.trigger ? `触发：${layer.trigger}` : "",
-      layer.gate ? `门槛：${layer.gate}` : "",
-      layer.report ? `产出：${layer.report}` : "",
-    ].filter(Boolean);
-    return rows.length ? h("div", { class: "settings-sh-layer-facts" }, rows.map((row) => h("p", {}, row))) : null;
+    const rows = [["触发", layer.trigger], ["门槛", layer.gate], ["产出", layer.report]].filter(([, v]) => v);
+    return rows.length ? h("dl", { class: "sh2-facts" }, rows.map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))) : null;
   }
-  function shLayerGroup(layer, tasks) {
+  /** 第 n 层的卡：一行层头（序号 + 名字 + 职责 + 状态），点开才看触发 / 门槛 / 产出与任务。有任务出问题的层自动展开。 */
+  const SH_HOST_STATUS = {
+    ok: ["正常", "ok"],
+    watch: ["警戒", "warn"],
+    alert: ["异常", "bad"],
+    unknown: ["未确认", ""],
+  };
+  const shFmtBytes = (bytes) => {
+    if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) return "0 B";
+    if (bytes >= 1024 ** 3) return `${(bytes / (1024 ** 3)).toFixed(1)} GB`;
+    if (bytes >= 1024 ** 2) return `${Math.round(bytes / (1024 ** 2))} MB`;
+    return `${Math.round(bytes / 1024)} KB`;
+  };
+  async function runHostGuardCheck() {
+    const s = state();
+    if (s.shBusy) return;
+    s.shBusy = "host-guard-check"; s.shHostGuardMsg = ""; renderMain();
+    try {
+      const r = await api("/api/self-heal/host-guard/check", { method: "POST", body: "{}" });
+      if (r?.hostGuard) {
+        s.shOverview = { ...(s.shOverview || {}), hostGuard: r.hostGuard };
+        const latest = r.hostGuard.disk?.latestRun;
+        s.shHostGuardMsg = latest?.note || r.hostGuard.disk?.reason || "主机与硬盘守护检查完成";
+        if (typeof announce === "function") announce("主机与硬盘守护检查完成");
+      } else {
+        s.shHostGuardMsg = "已完成检查";
+      }
+    } catch (error) {
+      s.shHostGuardMsg = error?.message || "没能执行主机守护检查，请重试";
+    }
+    s.shBusy = "";
+    await refreshSelfHeal();
+  }
+  /** 第 1 层「主机进程自愈」实时状态卡：主进程守护（com.pi-agent.web）+ 硬盘容量守护（水位与最近清理留痕）。 */
+  function shHostGuardBoard(hg, opts = {}) {
+    if (!hg) return null;
+    const s = state();
+    const sup = hg.supervisor || {};
+    const disk = hg.disk || {};
+    const [supLabel, supTone] = SH_HOST_STATUS[sup.status] || [sup.status || "未知", ""];
+    const [diskLabel, diskTone] = disk.status === "alert"
+      ? ["严重不足", "bad"]
+      : disk.status === "unknown"
+        ? ["待采样", ""]
+        : (SH_HOST_STATUS[disk.status] || [disk.status || "未知", ""]);
+    const supDetails = [
+      sup.reason,
+      sup.running?.sha ? `版本 ${String(sup.running.sha).slice(0, 7)}` : "",
+      typeof sup.recoveries24h === "number" ? `近 24 小时拉起 ${sup.recoveries24h} 次` : "",
+      sup.healthGuard?.failures ? `健康守护连续失败 ${sup.healthGuard.failures} 次` : "",
+    ].filter(Boolean).join(" · ");
+    const latestEvent = (sup.recentEvents || [])[0] || null;
+    const supEventLine = latestEvent
+      ? `最近事件（${beijing(latestEvent.at)}）：${latestEvent.event === "recovered" ? "自动拉起成功" : latestEvent.event === "recover-failed" ? `拉起失败（${latestEvent.reason || ""}）` : "后端退出"}${latestEvent.slot ? ` · ${latestEvent.slot}` : ""}`
+      : "";
+    const cur = disk.current;
+    const diskDetails = cur
+      ? `可用 ${shFmtBytes(cur.freeBytes)} / 共 ${shFmtBytes(cur.totalBytes)}（已用 ${cur.usedPercent}%）· 警戒 < 20 GB 或 ≥ 88%，清理至 ≥ 25 GB 且 < 85%`
+      : (disk.reason || "等待首次采样");
+    const latestRun = disk.latestRun || null;
+    const runLine = latestRun
+      ? `最近检查（${beijing(latestRun.at)}）：${latestRun.note}`
+      : (disk.lastCheckAt ? `上次采样 ${beijing(disk.lastCheckAt)}` : "");
+    const topUsage = latestRun?.topUsage?.length
+      ? `主要占用：${latestRun.topUsage.slice(0, 4).map((u) => `${u.label} ${shFmtBytes(u.bytes)}`).join(" · ")}`
+      : "";
+    return h("div", { class: `sh-ui-board${opts.compact ? " is-compact" : ""}`, "data-sh-host-guard": "" },
+      h("ul", { class: "sh-ui-list" },
+        h("li", { class: "sh-ui-row", "data-sh-host-item": "supervisor" },
+          h("span", { class: "sh-ui-main" },
+            h("span", { class: "sh-ui-title" }, h("b", {}, "主进程守护"), h("code", { class: "sh-ui-route" }, "com.pi-agent.web")),
+            supDetails ? h("span", { class: "sh-ui-meta" }, supDetails) : null,
+            supEventLine ? h("span", { class: "sh-ui-meta" }, supEventLine) : null),
+          shPill(supLabel, supTone)),
+        h("li", { class: "sh-ui-row", "data-sh-host-item": "disk" },
+          h("span", { class: "sh-ui-main" },
+            h("span", { class: "sh-ui-title" }, h("b", {}, "硬盘容量守护"), h("code", { class: "sh-ui-route" }, "每 5 分钟")),
+            h("span", { class: "sh-ui-meta" }, diskDetails),
+            runLine ? h("span", { class: "sh-ui-meta" }, runLine) : null,
+            topUsage ? h("span", { class: "sh-ui-meta" }, topUsage) : null),
+          shPill(diskLabel, diskTone))),
+      !opts.compact ? h("div", { class: "sh2-actions" },
+        h("button", { type: "button", class: "btn small", "data-sh-host-check": "", disabled: !!s.shBusy, onclick: () => void runHostGuardCheck() }, s.shBusy === "host-guard-check" ? "检查中…" : "立即检查主机与硬盘"),
+        s.shHostGuardMsg ? h("span", { class: "muted small", role: "status", "data-sh-host-msg": "" }, s.shHostGuardMsg) : null) : null);
+  }
+
+  function shLayerCard(layer, tasks, boards) {
     const mine = tasks.filter((t) => (t.layer || "") === layer.id);
     const planned = layer.planned || [];
-    const metrics = layer.id === "metric" ? state().shOverview?.metrics : null;
-    if (!mine.length && !planned.length && !metrics) return null;
-    const count = [`${mine.length} 个任务`, planned.length ? `${planned.length} 项待接入` : ""].filter(Boolean).join(" · ");
-    return shLayerRow({
-      id: layer.id, name: layer.name, goal: layer.goal, count,
-      open: shLayerExpanded(layer.id, layer.id === "error"),
-      facts: shLayerFacts(layer),
-      extra: metrics ? shMetricBoard(metrics, { compact: true }) : null,
-      tasks: mine.length ? h("div", { class: "settings-run-list settings-task-list" }, mine.map(shTaskRow)) : null,
-      planned: planned.length ? h("div", { class: "settings-run-list settings-task-list settings-task-planned" }, planned.map(shPlannedRow)) : null,
-    });
+    const hostGuard = layer.id === "host" ? state().shOverview?.hostGuard : null;
+    const uiReview = layer.id === "ui" ? state().shOverview?.uiReview : null;
+    const odd = mine.filter((t) => t.status === "unknown").length;
+    const hostAlert = hostGuard?.status === "alert";
+    const hostWatch = hostGuard?.status === "watch";
+    const num = (layer.name.match(/^(\d+)/) || [])[1] || "";
+    const name = layer.name.replace(/^\d+\s*/, "");
+    const chip = hostAlert ? shPill("主机异常", "bad")
+      : odd ? shPill(`${odd} 个未确认`, "bad")
+      : hostWatch ? shPill("警戒中", "warn")
+      : mine.length ? shPill(`${mine.length} 个任务`, "")
+      : uiReview ? shPill(uiReview.latestRun ? `最近查 ${uiReview.latestRun.scanned} 页` : "随夜检", "") : shPill(planned.length ? `${planned.length} 项待接入` : "", "");
+    const defaultOpen = odd > 0 || hostAlert;
+    const open = shLayerExpanded(layer.id, defaultOpen);
+    const foot = layer.id === "error"
+      ? h("a", { class: "sh2-linkrow", href: "#/settings/selfheal/boards", "data-sh-layer-boards": "" }, h("span", {}, `涉及 ${boards.filter((b) => b.collector).length} 个板块 · 看板块与检查策略`), h("span", { "aria-hidden": "true" }, "›"))
+      : layer.id === "metric"
+        ? h("a", { class: "sh2-linkrow", href: "#/settings/selfheal", "data-sh-layer-metrics": "" }, h("span", {}, "当前指标与标准 · 回自愈首页看"), h("span", { "aria-hidden": "true" }, "›")) : null;
+    return h("section", { class: `card sh2-layer${open ? " open" : ""}`, "data-sh-layer": layer.id },
+      h("button", { type: "button", class: "sh2-layer-head", "aria-expanded": String(open), "data-sh-layer-toggle": layer.id, onclick: () => shToggleLayer(layer.id, defaultOpen) },
+        num ? h("span", { class: "sh2-num", "aria-hidden": "true" }, num) : null,
+        h("span", { class: "sh2-layer-main" }, h("span", { class: "sh2-layer-name" }, h("b", {}, name), chip), layer.goal ? h("small", {}, layer.goal) : null),
+        h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›")),
+      open ? h("div", { class: "sh2-layer-body" },
+        shLayerFacts(layer),
+        hostGuard ? shHostGuardBoard(hostGuard) : null,
+        uiReview ? shUiReviewBoard(uiReview, { compact: true }) : null,
+        mine.length ? [h("p", { class: "sh2-subh" }, "定时任务"), h("div", { class: "settings-run-list settings-task-list" }, mine.map(shTaskRow))] : null,
+        planned.length ? [h("p", { class: "sh2-subh" }, "待接入"), h("div", { class: "settings-run-list settings-task-list settings-task-planned" }, planned.map(shPlannedRow))] : null,
+        foot) : null);
   }
-  /** 归不到层的任务：单独一组，明确写「未分层」，不硬塞。 */
-  function shUnlayeredGroup(tasks) {
-    const mine = tasks.filter((t) => !t.layer);
-    if (!mine.length) return null;
-    return shLayerRow({
-      id: "unlayered", name: "未分层", goal: "还没归到任何一层：先照常跑，等确认它该归哪层再登记。",
-      count: `${mine.length} 个任务`, open: shLayerExpanded("unlayered", false),
-      facts: null,
-      tasks: h("div", { class: "settings-run-list settings-task-list" }, mine.map(shTaskRow)),
-      planned: null,
-    });
-  }
-  /** 一级页的定时任务清单：按自愈分层分组；分层清单还没下发时（旧接口 / 刚加载）退回平铺。 */
-  /** 定时任务正文（折进页尾折叠：按层分组，一层一行，点开看任务与待接入）。 */
-  function shTaskGroups(tasks) {
-    if (!tasks.length) return h("p", { class: "muted small" }, "还没有登记平台定时任务。");
+  function shLayersPage() {
+    const s = state();
+    const data = s.shOverview;
+    // 任务行要先能报「上次什么时候跑的」：两个快照随这一页一起读（只读、轻量）
+    if (!s.errorStatsLoaded) { s.errorStatsLoaded = true; void loadErrorStats(); }
+    if (!s.codexResetLoaded) { s.codexResetLoaded = true; void loadCodexReset(); }
+    if (!data) return [s.shError ? h("div", { class: "settings-run-empty", role: "status" }, s.shError) : skeletonRows(6, "正在读取六层…")];
+    const tasks = shTaskList(data);
     const layers = shLayers();
-    if (!layers.length) return h("div", { class: "settings-run-list settings-task-list" }, tasks.map(shTaskRow));
-    return h("div", { class: "settings-task-layers" }, layers.map((layer) => shLayerGroup(layer, tasks)).filter(Boolean), shUnlayeredGroup(tasks));
+    const odd = tasks.filter((t) => t.status === "unknown").length;
+    const planned = layers.reduce((n, l) => n + (l.planned || []).length, 0);
+    const unlayered = tasks.filter((t) => !t.layer);
+    return [
+      h("p", { class: "sh2-lead" }, "一层只回答一个问题：", h("b", {}, "坏了靠什么弄回来"), "。"),
+      h("div", { class: "sh2-sec" }, h("h2", {}, "六层"), h("span", {}, `${tasks.length} 个任务`, odd ? [" · ", h("b", { class: "bad" }, `${odd} 个未确认`)] : null, planned ? ` · ${planned} 项待接入` : "")),
+      h("div", { class: "sh2-layers-list", "data-self-heal-tasks": "" },
+        layers.length ? layers.map((l) => shLayerCard(l, tasks, data.boards || [])) : h("div", { class: "settings-run-list settings-task-list" }, tasks.map(shTaskRow)),
+        layers.length && unlayered.length ? h("section", { class: "card sh2-layer open", "data-sh-layer": "unlayered" },
+          h("div", { class: "sh2-layer-head static" }, h("span", { class: "sh2-layer-main" }, h("b", {}, "未分层"), h("small", {}, "还没归到任何一层：先照常跑，等确认它该归哪层再登记。")), shPill(`${unlayered.length} 个任务`, "")),
+          h("div", { class: "sh2-layer-body" }, h("div", { class: "settings-run-list settings-task-list" }, unlayered.map(shTaskRow)))) : null),
+    ];
   }
 
-  /* ------------------------------ 板块（网格） ------------------------------ */
-  /** 一格一个板块：名字、状态胶囊、上次检查；点进去看检查历史。 */
+  /** 架构弹层里的板块格（点一格关弹层进板块详情）。 */
   function shBoardCell(b, tasks) {
     const last = b.lastCheck;
     const mine = tasks.filter((t) => (t.board || "other") === b.id).length;
@@ -2438,37 +3456,88 @@
       h("span", { class: "settings-sh-board-top" }, h("b", {}, b.name), pill),
       h("small", {}, sub));
   }
-  /** 板块正文（折进页尾折叠：一格一个板块，点进去看策略 / 屏蔽规则 / 检查历史）。 */
-  function shBoardsGrid(boards, tasks) {
-    return h("div", { class: "settings-sh-boards", "data-self-heal-boards": "" }, boards.map((b) => shBoardCell(b, tasks)));
+
+  /* ------------------------------ 二级：板块与检查策略（列表） ------------------------------ */
+  /** 一行一个板块：状态点、名字、上次检查、待决定数；点进去看检查策略 / 屏蔽规则 / 检查历史。 */
+  function shBoardRow(b, tasks) {
+    const last = b.lastCheck;
+    const mine = tasks.filter((t) => (t.board || "other") === b.id).length;
+    const tone = !b.collector ? "none" : b.open ? "warn" : last?.status === "failed" ? "bad" : last ? "ok" : "none";
+    const sub = !b.collector
+      ? (b.id === "other" ? `没有对应板块的夜间任务，只展示运行状态（${mine} 个任务）` : "采集还没接入（二期补埋点），暂时没有检查记录")
+      : b.open || last?.status === "failed" ? `${last ? `${beijing(last.startedAt)} 查 ${last.scanned ?? 0} 条` : "还没有检查记录"}`
+      : b.description;
+    const right = b.open ? shPill(`${b.open} 条等你决定`, "warn")
+      : last?.status === "failed" ? shPill("检查失败", "bad")
+      : last ? h("span", { class: "sh2-bd-time" }, beijing(last.startedAt)) : null;
+    return h("a", { class: `sh2-bd${b.collector ? "" : " dim"}`, href: `#/settings/selfheal/${b.id}`, "data-sh-board": b.id },
+      h("span", { class: `sh2-dot ${tone}`, "aria-hidden": "true" }),
+      h("span", { class: "sh2-bd-main" }, h("b", {}, b.name), h("small", {}, sub)),
+      right, h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›"));
+  }
+  function shBoardsPage() {
+    const s = state();
+    const data = s.shOverview;
+    if (!data) return [s.shError ? h("div", { class: "settings-run-empty", role: "status" }, s.shError) : skeletonRows(6, "正在读取板块…")];
+    const boards = data.boards || [];
+    const tasks = shTaskList(data);
+    const wait = boards.filter((b) => b.collector && b.open);
+    const calm = boards.filter((b) => b.collector && !b.open);
+    const rest = boards.filter((b) => !b.collector);
+    const group = (label, list, attr) => list.length ? [h("p", { class: "sh2-lbl" }, label), h("div", { class: "card sh2-bds", ...(attr ? { [attr]: "" } : {}) }, list.map((b) => shBoardRow(b, tasks)))] : null;
+    return [
+      h("p", { class: "sh2-lead" }, `报错按归属分成 `, h("b", {}, `${boards.filter((b) => b.collector).length} 个板块`), "，只服务「报错自愈」。"),
+      h("div", { class: "sh2-sec" }, h("h2", {}, "板块"), h("span", {}, wait.length ? [h("b", { class: "warn" }, `${wait.length} 个有待决定`), ` · ${calm.length} 个正常`] : `${calm.length} 个正常`)),
+      h("div", { "data-self-heal-boards": "" }, group("有待决定", wait), group("无待处理", calm), group("不参与自动修复", rest)),
+    ];
+  }
+
+  /* ------------------------------ 一级首页 ------------------------------ */
+  function shIcon(svg) {
+    const box = document.createElement("span");
+    box.className = "sh2-entry-icon";
+    box.setAttribute("aria-hidden", "true");
+    box.innerHTML = svg.replace("<svg ", '<svg fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" ');
+    return box;
+  }
+  /** 页尾「运转与策略」：只留两个入口——六层怎么跑、报错怎么归类与检查。 */
+  function shManage(data, tasks, boards) {
+    const odd = tasks.filter((t) => t.status === "unknown").length;
+    const planned = shLayers().reduce((n, l) => n + (l.planned || []).length, 0);
+    const wait = boards.filter((b) => b.collector && b.open).length;
+    const entry = (href, attr, icon, name, sub) => h("a", { class: "sh2-entry", href, [attr]: "" },
+      shIcon(icon),
+      h("span", { class: "sh2-entry-main" }, h("b", {}, name), h("small", {}, sub)),
+      h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›"));
+    return h("section", { class: "sh2-manage", "data-self-heal-board-card": "" },
+      h("div", { class: "sh2-sec" }, h("h2", {}, "运转与策略")),
+      h("div", { class: "card sh2-entries" },
+        entry("#/settings/selfheal/layers", "data-self-heal-layers-entry", '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></svg>', "六层与定时任务",
+          `${tasks.length} 个任务按六层归${odd ? ` · ${odd} 个未确认` : ""}${planned ? ` · ${planned} 项待接入` : ""} · 含 UI 巡检记录`),
+        entry("#/settings/selfheal/boards", "data-self-heal-boards-entry", '<svg viewBox="0 0 24 24"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>', "板块与检查策略",
+          `报错自愈用 · ${boards.filter((b) => b.collector).length} 个板块${wait ? ` · ${wait} 个有待决定` : ""} · 分析模型与屏蔽规则`)),
+      null);
   }
 
   function selfHealHome() {
     const s = state();
     const data = s.shOverview;
-    // 定时任务那一栏要先能报「上次什么时候跑的」：两个快照随首页一起读（只读、轻量），不展开也会显示。
+    // 任务行要先能报「上次什么时候跑的」：两个快照随首页一起读（只读、轻量），不展开也会显示。
     if (!s.errorStatsLoaded) { s.errorStatsLoaded = true; void loadErrorStats(); }
     if (!s.codexResetLoaded) { s.codexResetLoaded = true; void loadCodexReset(); }
     if (!data) return [s.shError ? h("div", { class: "settings-run-empty", role: "status" }, s.shError) : skeletonRows(6, "正在读取自愈状态…")];
     const running = !!data.running || !!s.shStarting;
-    // 同一个任务可能在 launchd 里有多条规则：页面上一个任务只占一行，自愈相关的三件排在最前。
-    const seen = new Set();
-    const rank = (t) => { const i = SH_TASK_FIRST.indexOf(shTaskKey(t)); return i < 0 ? 99 : i; };
-    const tasks = [...(data.tasks || [])]
-      .filter((t) => { const key = shTaskKey(t); if (seen.has(key)) return false; seen.add(key); return true; })
-      .sort((a, b) => rank(a) - rank(b) || shTaskKey(a).localeCompare(shTaskKey(b)));
-    const planned = shLayers().reduce((n, layer) => n + (layer.planned || []).length, 0);
+    const tasks = shTaskList(data);
     const boards = data.boards || [];
     return [
-      shRunBar(data, running),
+      // 旧数据迁移只在没迁过时才冒出来；迁完这一条就不再出现
+      data.migratedAt ? null : h("section", { class: "card sh2-notice", "data-self-heal-legacy": "" },
+        h("span", { class: "sh2-notice-main" }, h("b", {}, "旧的「平台 / debug」待办还没迁入"), h("small", {}, "一次性：先备份、再删待办，把还能用的线索转成自愈结论。")),
+        h("button", { type: "button", class: "btn small", "data-self-heal-migrate": "", disabled: !!s.shBusy, onclick: () => void shAct("migrate", () => api("/api/self-heal/migrate-debug", { method: "POST", body: "{}" }), "旧的 debug 待办已迁入自愈，原待办已删除（备份 JSON 已保存）") }, "迁入")),
+      shHero(data, running),
+      (data.metrics || data.uiReview?.todayTop) ? shMetricBoard(data.metrics, { uiReview: data.uiReview }) : null,
       shRoundList(data),
-      // 下面是「过程」，全部默认收起：需要时才展开，首屏只留结果和决定
-      data.metrics ? shFold("metrics", "指标自愈水位", shMetricSummary(data.metrics), () => shMetricBoard(data.metrics), { "data-self-heal-metrics": "" }) : null,
-      shFold("tasks", "定时任务", `${tasks.length} 个任务 · 按六层归${planned ? ` · ${planned} 项待接入` : ""}`, () => shTaskGroups(tasks), { "data-self-heal-tasks": "" }),
-      shFold("boards", "板块", `${boards.length} 个板块，决定检查策略与夜间任务`, () => shBoardsGrid(boards, tasks), { "data-self-heal-board-card": "" }),
-      data.migratedAt ? null : shFold("legacy", "旧数据", "旧的「平台 / debug」待办可以一次性迁入", () => h("div", { class: "settings-sh-legacy" },
-        h("button", { type: "button", class: "btn small", "data-self-heal-migrate": "", disabled: !!s.shBusy, onclick: () => void shAct("migrate", () => api("/api/self-heal/migrate-debug", { method: "POST", body: "{}" }), "旧的 debug 待办已迁入自愈，原待办已删除（备份 JSON 已保存）") }, "迁入旧 debug 待办"),
-        h("span", { class: "muted small" }, "一次性：先备份、再删待办；把旧「平台 / debug」待办里还能用的线索转成自愈结论。")), { "data-self-heal-legacy": "" }),
+      shManage(data, tasks, boards),
     ].filter(Boolean);
   }
 
@@ -2519,9 +3588,9 @@
     return h("section", { class: "card settings-card", "data-sh-tasks": "" },
       h("div", { class: "settings-card-head" }, h("div", {}, h("h2", {}, "夜间任务"),
         h("p", { class: "muted small" }, tasks.length
-          ? `这个板块有 ${tasks.length} 个定时任务（${tasks.map((t) => `${t.name} ${shScheduleText(t.schedule)}`).join("、")}）。运行历史和状态在自愈首页的「定时任务」里看。`
+          ? `这个板块有 ${tasks.length} 个定时任务（${tasks.map((t) => `${t.name} ${shScheduleText(t.schedule)}`).join("、")}）。运行历史和状态在「六层与定时任务」里看。`
           : "没有定时任务归到这个板块。"))),
-      h("a", { class: "btn small", href: "#/settings/selfheal" }, "看全部定时任务"));
+      h("a", { class: "btn small", href: "#/settings/selfheal/layers" }, "看六层与定时任务"));
   }
   /** 影响面一句话：人决定「先修哪条」时最需要这个（以前只写在分析过程的文字里）。 */
   function shImpactText(f) {
@@ -2546,7 +3615,7 @@
 
   function shFinding(f, boardId) {
     const s = state();
-    const [label, tone] = SH_RESULT[f.result] || [f.result, ""];
+    const [label, tone] = shStateOf(f);
     const resultOpen = !!s.shOpen?.[`r:${f.id}`], analysisOpen = !!s.shOpen?.[`a:${f.id}`], kidsOpen = !!s.shOpen?.[`k:${f.id}`];
     const kids = f.children || [];
     const pending = f.result === "awaiting-human" || f.result === "failed";
@@ -2560,6 +3629,7 @@
         h("button", { type: "button", class: `ru2-pill sh-result-btn${tone ? ` ${tone}` : ""}`, "data-sh-result-btn": "", "aria-expanded": String(resultOpen), onclick: () => shToggle(`r:${f.id}`) }, label, h("span", { class: "sh-chev", "aria-hidden": "true" }, "›"))),
       h("p", { class: "sh-conclusion" }, f.resultReason || f.conclusion),
       shImpactText(f) ? h("p", { class: "muted small", "data-sh-impact": "" }, shImpactText(f)) : null,
+      shUiComparison(f),
       shRoiText(f) ? h("p", { class: "muted small", "data-sh-roi": "" }, shRoiText(f)) : null,
       kids.length ? h("div", { class: "sh-kids" },
         h("button", { type: "button", class: "sh-link", "data-sh-kids-btn": "", "aria-expanded": String(kidsOpen), onclick: () => shToggle(`k:${f.id}`) },
@@ -2576,11 +3646,11 @@
           t.href ? h("a", { href: t.href }, t.label) : t.label,
           t.status ? h("small", { class: "muted" }, ` · ${t.status === "running" ? "进行中" : t.status === "done" ? "已结束" : t.status === "failed" ? "失败" : t.status}`) : null)) : [h("li", { class: "muted" }, "没有关联任务")])) : null,
       f.deployReady ? h("div", { class: "sh-actions", "data-sh-deploy-actions": "" },
-        h("button", { type: "button", class: "btn small primary", "data-sh-deploy": "", disabled: !!s.shBusy, "aria-busy": String(busy("deploy")), onclick: () => void shAct(`deploy:${f.id}`, () => api(`/api/self-heal/findings/${encodeURIComponent(f.id)}/deploy`, { method: "POST", body: "{}" }), "已让修复会话部署，过门禁后上线") }, busy("deploy") ? "部署中…" : "确认部署"),
+        h("button", { type: "button", class: "btn small primary", "data-sh-deploy": "", disabled: !!s.shBusy || shUiAcceptanceBlocked(f), "aria-busy": String(busy("deploy")), onclick: () => void shAct(`deploy:${f.id}`, () => api(`/api/self-heal/findings/${encodeURIComponent(f.id)}/deploy`, { method: "POST", body: "{}" }), "已让修复会话部署，过门禁后上线") }, busy("deploy") ? "部署中…" : "确认部署"),
         h("button", { type: "button", class: "btn small", "data-sh-reject": "", disabled: !!s.shBusy, onclick: () => void shAct(`reject:${f.id}`, () => api(`/api/self-heal/findings/${encodeURIComponent(f.id)}/decision`, { method: "POST", body: JSON.stringify({ decision: "reject" }) }), "已放弃这个修复") }, "不上线"),
         sessionTask ? h("a", { class: "sh-link", href: sessionTask.href, "data-sh-session-link": "" }, "查看修复会话 ›") : null) :
       pending ? h("div", { class: "sh-actions" },
-        h("button", { type: "button", class: "btn small primary", "data-sh-approve": "", disabled: !!s.shBusy, "aria-busy": String(busy("approve")), onclick: () => shDecide(f, "approve") }, busy("approve") ? "启动中…" : "批准修复"),
+        h("button", { type: "button", class: "btn small primary", "data-sh-approve": "", disabled: !!s.shBusy || shUiPreviewBlocked(f), "aria-busy": String(busy("approve")), onclick: () => shDecide(f, "approve") }, busy("approve") ? "启动中…" : "批准修复"),
         h("button", { type: "button", class: "btn small", "data-sh-reject": "", disabled: !!s.shBusy, onclick: () => shDecide(f, "reject") }, "不修复"),
         h("button", { type: "button", class: "btn small", "data-sh-ignore-finding": "", disabled: !!s.shBusy, onclick: () => shIgnoreFinding(f) }, "以后忽略这类"),
         sessionTask ? h("a", { class: "sh-link", href: sessionTask.href, "data-sh-session-link": "" }, "查看修复会话 ›") : null) : null,
@@ -2611,7 +3681,7 @@
     const checks = d.checks || [];
     return h("section", { class: "card settings-card", "data-sh-history": "" },
       h("div", { class: "settings-card-head" }, h("div", {}, h("h2", {}, "检查历史"), h("p", { class: "muted small" }, "时间均为北京时间。点一次检查看分析结论；每条结论右侧是最终执行结果，点它看执行历史和任务，点「分析过程」看推理依据。"))),
-      h("div", { class: "settings-run-list" }, checks.length ? checks.map((c) => shCheck(c, d.board.id)) : [h("div", { class: "settings-run-empty" }, d.board.collector ? "还没有检查记录，等今晚夜检或点上一页的「立即夜检」。" : "这个板块的采集还没有接入，暂时没有检查记录。")]));
+      h("div", { class: "settings-run-list" }, checks.length ? checks.map((c) => shCheck(c, d.board.id)) : [h("div", { class: "settings-run-empty" }, d.board.collector ? "还没有检查记录，等今晚夜检或点上一页的「立即检查」。" : "这个板块的采集还没有接入，暂时没有检查记录。")]));
   }
   /** 门禁 flaky 的只读状态块（方案 A）：隔离归门禁，这里只让人看见「现在放过了什么、什么时候恢复」。 */
   function shFlakyCard(flaky) {
@@ -2619,35 +3689,49 @@
     const quarantined = flaky.quarantined || [], released = flaky.released || [];
     const row = (file0, pill, tone, reason) => h("li", { class: "sh-flaky-row", "data-sh-flaky": file0 },
       shPill(pill, tone), h("span", { class: "sh-rule-text" }, h("code", {}, file(file0)), h("small", { class: "muted" }, ` ${reason}`)));
-    return h("section", { class: "card settings-card", "data-sh-flaky-card": "" },
-      h("div", { class: "settings-card-head" }, h("div", {}, h("h2", {}, "门禁自动隔离"),
-        h("p", { class: "muted small" }, `部署前的自动检查，近 ${flaky.windowDays ?? 7} 天有 ${flaky.threshold ?? 3} 次「第一次没过、重跑才过」会被自动隔离：照常运行，但红了不再拦住上线，${flaky.ttlDays ?? 14} 天后到期恢复拦截。隔离本身全程自动，不需要你操作；同一个文件近 ${FLAKY_REPEAT_DAYS} 天被隔离两次以上，说明放宽等待只是拖延，夜检会生成一条「改测试」的结论交给自愈处理。`))),
-      quarantined.length ? h("ul", { class: "sh-flaky-list" }, quarantined.map((e) => row(e.file, "已隔离", "",
-        `北京时间 ${beijing(e.expiresAt)} 到期${e.runs ? ` · 隔离期间跑了 ${e.runs} 次，${e.red} 次红` : ""}`)))
-        : h("p", { class: "muted small" }, "目前没有被隔离的自动检查。"),
-      released.length ? h("div", {}, h("p", { class: "muted small" }, "最近恢复拦截的"),
-        h("ul", { class: "sh-flaky-list" }, released.map((r) => row(r.file, r.suspectedRegression ? "疑似真问题" : "已恢复", r.suspectedRegression ? "bad" : "ok",
-          `北京时间 ${beijing(r.at)} · ${r.reason === "expired" ? "到期恢复" : r.reason === "fixed" ? "测试已修好" : r.reason === "red-streak" ? "隔离期间连续红" : r.reason}`)))) : null);
+    const soon = quarantined.map((e) => e.expiresAt).filter(Boolean).sort()[0];
+    const suspect = released.some((r) => r.suspectedRegression);
+    const summary = quarantined.length ? `已隔离 ${quarantined.length} 个自动检查${soon ? ` · 最近到期 ${beijing(soon)}` : ""}` : "目前没有被隔离的自动检查";
+    return h("details", { class: "card sh2-flaky", "data-sh-flaky-card": "", ...(suspect ? { open: "" } : {}) },
+      h("summary", {}, h("span", { class: `sh2-dot ${suspect ? "bad" : "ok"}`, "aria-hidden": "true" }), h("span", { class: "sh2-flaky-main" }, h("b", {}, "门禁自动隔离"), h("small", {}, summary)), h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›")),
+      h("div", { class: "sh2-flaky-body" },
+        h("p", { class: "muted small" }, `部署前的自动检查，近 ${flaky.windowDays ?? 7} 天有 ${flaky.threshold ?? 3} 次「第一次没过、重跑才过」会被自动隔离：照常运行，但红了不再拦住上线，${flaky.ttlDays ?? 14} 天后到期恢复拦截。隔离本身全程自动，不需要你操作；同一个文件近 ${FLAKY_REPEAT_DAYS} 天被隔离两次以上，说明放宽等待只是拖延，夜检会生成一条「改测试」的结论交给自愈处理。`),
+        quarantined.length ? h("ul", { class: "sh-flaky-list" }, quarantined.map((e) => row(e.file, "已隔离", "",
+          `北京时间 ${beijing(e.expiresAt)} 到期${e.runs ? ` · 隔离期间跑了 ${e.runs} 次，${e.red} 次红` : ""}`)))
+          : h("p", { class: "muted small" }, "目前没有被隔离的自动检查。"),
+        released.length ? h("div", {}, h("p", { class: "muted small" }, "最近恢复拦截的"),
+          h("ul", { class: "sh-flaky-list" }, released.map((r) => row(r.file, r.suspectedRegression ? "疑似真问题" : "已恢复", r.suspectedRegression ? "bad" : "ok",
+            `北京时间 ${beijing(r.at)} · ${r.reason === "expired" ? "到期恢复" : r.reason === "fixed" ? "测试已修好" : r.reason === "red-streak" ? "隔离期间连续红" : r.reason}`)))) : null));
   }
   function selfHealBoard(id) {
     const s = state();
     const d = s.shBoards?.[id];
     if (!d) return [s.shBoardError ? h("div", { class: "settings-run-empty", role: "status" }, s.shBoardError) : skeletonRows(4, "正在读取板块…")];
+    const open = d.open || [];
+    const last = (d.checks || [])[0];
+    const bits = [d.board.description, last ? `上次检查 ${beijing(last.startedAt)}` : "还没有检查记录", last ? `覆盖 ${last.scanned ?? 0} 条报错` : "", last?.ignored ? `屏蔽 ${last.ignored} 条` : ""].filter(Boolean);
+    // 顺序按「你来这一页要干什么」：先决定、再看历史、最后才是很少改的策略与规则
     return [
       s.shMessage ? h("p", { class: "settings-run-note small", role: "alert" }, s.shMessage) : null,
-      (d.open || []).length ? shDecisionBlock(d.open) : null,
-      h("div", { class: "settings-run-actions" },
-        h("button", { type: "button", class: "btn small", "data-self-heal-merge": "", disabled: !!s.shBusy, onclick: () => void shAct("merge", () => api("/api/self-heal/findings/merge-clusters", { method: "POST", body: JSON.stringify({ board: id }) }), "已把同类结论合并成一条，原来的条目挂在下面") }, "合并同类结论"),
-        h("span", { class: "muted small" }, "读取超时 / 网络断开 / 接口 5xx 这类报错天生会一次部署就打到很多路由上，按指纹会被拆成几十条重复结论：点这里按根因合并成一条，原条目沉到子项。")),
-      shStrategyCard(d.board, d), d.flaky ? shFlakyCard(d.flaky) : null, shIgnoreCard(d.board, d), shTasksCard(d), shHistoryCard(d),
-    ];
+      h("section", { class: "card sh2-bhero", "data-sh-board-hero": id },
+        h("h2", { class: "sh2-hero-title" }, h("span", { class: `sh2-dot ${open.length ? "warn" : last?.status === "failed" ? "bad" : "ok"}`, "aria-hidden": "true" }), open.length ? `${open.length} 条等你决定` : last?.status === "failed" ? "上次检查失败" : "无待处理"),
+        h("p", { class: "sh2-hero-sub" }, bits.join(" · "))),
+      open.length ? shDecisionBlock(open, { subtitle: "批准就开修复会话，修完等你确认部署；判过不修的不会再自动开。" }) : null,
+      h("div", { class: "sh2-quiet", "data-sh-merge-row": "" },
+        h("span", {}, "同类报错被拆成很多条？"),
+        h("button", { type: "button", class: "sh2-textbtn", "data-self-heal-merge": "", disabled: !!s.shBusy, onclick: () => void shAct("merge", () => api("/api/self-heal/findings/merge-clusters", { method: "POST", body: JSON.stringify({ board: id }) }), "已把同类结论合并成一条，原来的条目挂在下面") }, "合并同类结论")),
+      shHistoryCard(d),
+      h("div", { class: "sh2-sec" }, h("h2", {}, "检查策略与规则"), h("span", {}, "这个板块自己的设置")),
+      shStrategyCard(d.board, d), shIgnoreCard(d.board, d), d.flaky ? shFlakyCard(d.flaky) : null, shTasksCard(d),
+    ].filter(Boolean);
   }
   function selfHealSection() {
     const s = state();
     const pendingRoute = shPendingRoute();
     const roundId = shRoundRoute();
     const board = shBoardRoute();
-    const routeKey = pendingRoute ? "pending" : roundId ? `round:${roundId}` : board ? `board:${board.id}` : "home";
+    const layersRoute = shLayersRoute(), boardsRoute = shBoardsRoute();
+    const routeKey = pendingRoute ? "pending" : roundId ? `round:${roundId}` : layersRoute ? "layers" : boardsRoute ? "boards" : board ? `board:${board.id}` : "home";
     const routeChanged = s.shRouteKey !== routeKey;
     s.shRouteKey = routeKey;
     const now = Date.now();
@@ -2666,7 +3750,15 @@
     } else if (board) {
       if (!s.shBoards?.[board.id] || routeChanged || now - (s.shBoardLoadedAt?.[board.id] || 0) > 15_000) void loadSelfHealBoard(board.id);
     }
-    const body = pendingRoute ? shPendingPage() : roundId ? shRoundPage(roundId) : board ? selfHealBoard(board.id) : selfHealHome();
+    const body = pendingRoute ? shPendingPage() : roundId ? shRoundPage(roundId) : layersRoute ? shLayersPage() : boardsRoute ? shBoardsPage() : board ? selfHealBoard(board.id) : selfHealHome();
+    // 修复会话独立于夜检运行；决定页持续同步，外部启动或结束会话也能及时反映。
+    if (!s.shPoll && (s.shOverview?.running || pendingRoute || roundId || board)) {
+      s.shPoll = setTimeout(() => {
+        s.shPoll = 0;
+        if (ui.view !== "settings" || section() !== "selfheal") return;
+        void refreshSelfHeal();
+      }, 3000);
+    }
     return [h("div", { class: "settings-selfheal" }, body)];
   }
 
@@ -2744,7 +3836,7 @@
     await loadRuntimeUpdates();
     window.dispatchEvent(new Event("pi-runtime-updates-change"));
   }
-  const RU_EXECUTOR = { pi: ["Claude Code", "Pi"], "claude-code": ["Pi", "Claude Code"], antigravity: ["Claude Code", "Antigravity"] };
+  const RU_EXECUTOR = { pi: ["Claude Code", "Pi"], "claude-code": ["Pi", "Claude Code"], antigravity: ["Claude Code", "Antigravity"], qodercn: ["Claude Code", "QoderCN"] };
   /** 运行时配置限定了可选模型、而默认模型没勾选时，升级会话要显式选一个已勾选的模型（优先新建默认配置里的，其次第一个）；返回 "" 表示沿用默认。 */
   async function ruExecutorModel(kind) {
     const [{ profiles }, settings] = await Promise.all([api("/api/runtime-profiles"), api("/api/runtime-settings")]);
@@ -2969,7 +4061,7 @@
     const scheduled = (data.autoUpgrade?.entries || []).filter((e) => e.status === "scheduled" || e.status === "started");
     return h("section", { class: "ru2-card ru-auto-card", "data-ru-auto": enabled ? "on" : "off" },
       h("h3", {}, "自动夜间升级", h("span", { class: `ru2-pill ${enabled ? "ok" : ""}` }, enabled ? "已开" : "已关")),
-      h("p", { class: "small muted" }, `落后超过 ${threshold} 个版本、结论是「建议升级」、又没有高风险时，北京时间 03:00–05:30 没有会话在跑就自动升 Pi 和 Antigravity。Claude Code 要改代码并部署、Codex 跟着桌面版，都不自动升。`),
+      h("p", { class: "small muted" }, `落后超过 ${threshold} 个版本、结论是「建议升级」、又没有高风险时，北京时间 03:00–05:30 没有会话在跑就自动升 Pi、Antigravity 和 QoderCN。Claude Code 要改代码并部署、Codex 跟着桌面版，都不自动升。`),
       scheduled.length ? h("ul", { class: "ru-auto-list" }, scheduled.map((e) => h("li", {}, `${e.label} ${e.from} → ${e.to} · ${e.status === "started" ? "正在升级" : `北京时间 ${beijing(e.at)}`}`))) : null,
       h("button", { type: "button", class: `btn small${enabled ? "" : " primary"}`, "data-ru-auto-toggle": "", disabled: !!state().ruAutoBusy, onclick: () => setAutoUpgrade(!enabled) }, enabled ? "关掉自动夜间升级" : "开启自动夜间升级"));
   }
@@ -2994,7 +4086,7 @@
       h("nav", { class: "ru-rows", "aria-label": "运行时组件" }, data.runtimes.map(ruRow)),
       ruAutoCard(data),
       ruHistory(data, data.installLog || [], data.checks || []),
-      h("p", { class: "foot" }, `每天北京时间 ${data.scheduleHour ?? 9}:${String(data.scheduleMinute ?? 0).padStart(2, "0")} 自动检测 Pi、Claude Code、Codex、Antigravity 的新稳定版（不含 alpha / beta / rc），检测到就自动分析值不值得升。点组件看收益和风险。${data.nextRunAt ? `下次自动检测：北京时间 ${beijing(data.nextRunAt)}。` : ""}`));
+      h("p", { class: "foot" }, `每天北京时间 ${data.scheduleHour ?? 9}:${String(data.scheduleMinute ?? 0).padStart(2, "0")} 自动检测 Pi、Claude Code、Codex、Antigravity、QoderCN 的新稳定版（不含 alpha / beta / rc），检测到就自动分析值不值得升。点组件看收益和风险。${data.nextRunAt ? `下次自动检测：北京时间 ${beijing(data.nextRunAt)}。` : ""}`));
   }
   /** 二级：一个组件的结论、收益、风险、安排与记录。 */
   function runtimeUpdatesDetail(r, data) {
@@ -3284,6 +4376,7 @@
     { id: "claude-code", label: "Claude Code" },
     { id: "pi", label: "Pi" },
     { id: "antigravity", label: "Antigravity" },
+    { id: "qodercn", label: "QoderCN" },
   ];
   /** 版本页只留关键指标；耗时、成功率、趋势和月度热力图都去统计应用看。 */
   function statsLink() {
@@ -4341,20 +5434,22 @@
   const connectionProviders = {
     github:{name:"GitHub",mark:"GH",description:"仓库、Issue、PR 与发布",value:"汇总待处理 Issue、查看 PR 与工作流；创建 PR 或发布前会请你确认。",tokenUrl:"https://github.com/settings/personal-access-tokens/new",guideUrl:"https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens"},
     cloudflare:{name:"Cloudflare",mark:"CF",description:"域名、DNS、Workers 与 Pages",value:"查看域名解析与部署状态；修改 DNS 或触发 Pages 部署前会请你确认。",tokenUrl:"https://dash.cloudflare.com/profile/api-tokens",guideUrl:"https://developers.cloudflare.com/fundamentals/api/get-started/create-token/"},
+    aliyun:{name:"阿里云",mark:"云",description:"ECS、轻量服务器与域名",value:"查询服务器与域名的状态、到期时间；启动、停止、重启实例前会请你确认。",tokenUrl:"",guideUrl:"https://help.aliyun.com/zh/cli/"},
     google:{name:"Google",mark:"G",description:"日历与邮件",value:"查看日历与邮件；发信、改日程前会请你确认。凭据保存在本机 CLI，合己不接管 Google 令牌。",tokenUrl:"",guideUrl:"https://developers.google.com/workspace/guides/workspace-cli"},
   };
   const connectionCard = (title,body) => h("section",{class:"card settings-card connection-card"},title?h("h2",{},title):null,...body);
   const connectionLink = (url,label) => h("a",{class:"btn",href:url,target:"_blank",rel:"noopener noreferrer"},label);
   const connectionLabel = (id) => connectionProviders[id]?.name || id;
-  const connectionResourceLabel = (value) => value.replace(/^repo:/,"").replace(/^zone:/,"域名区域 · ").replace(/^account:/,"账号 · ").replace(/^calendar:/,"日历 · ").replace(/^mailbox:/,"邮箱 · ");
+  const connectionResourceLabel = (value) => value.replace(/^repo:/,"").replace(/^zone:/,"域名区域 · ").replace(/^account:/,"账号 · ").replace(/^calendar:/,"日历 · ").replace(/^mailbox:/,"邮箱 · ").replace(/^region:/,"地域 · ").replace(/^ecs:/,"ECS · ").replace(/^swas:/,"轻量服务器 · ").replace(/^domain:/,"域名 · ");
   // 服务清单来自宿主；读不到时用与契约一致的兜底值，页面不会空着。
   const connectionFallbackServices = [
     {id:"github",name:"GitHub",description:"仓库、Issue、PR 与发布",modes:[{kind:"cli",label:"GitHub CLI",available:true},{kind:"api",label:"访问令牌",available:true}]},
     {id:"cloudflare",name:"Cloudflare",description:"域名、DNS、Workers 与 Pages",modes:[{kind:"cli",label:"Cloudflare CLI",available:true},{kind:"api",label:"访问令牌",available:true}]},
     {id:"google",name:"Google",description:"日历与邮件",modes:[{kind:"cli",label:"Google Workspace CLI",available:true},{kind:"mcp",label:"官方远端 MCP",available:false}]},
+    {id:"aliyun",name:"阿里云",description:"ECS、轻量服务器与域名",modes:[{kind:"cli",label:"阿里云 CLI",available:true}]},
   ];
   const connectionServices = () => connectionsState.services?.length ? connectionsState.services : connectionFallbackServices;
-  const connectionCliOf = (provider) => provider === "github" ? "gh" : provider === "cloudflare" ? "cf" : provider === "google" ? "gwscli" : "";
+  const connectionCliOf = (provider) => provider === "github" ? "gh" : provider === "cloudflare" ? "cf" : provider === "google" ? "gwscli" : provider === "aliyun" ? "aliyun" : "";
   const connectionCli = (provider) => (connectionsState.cli || []).find((x) => x.cli === connectionCliOf(provider));
   const connectionModeLabel = (service, kind) => service?.modes?.find((m) => m.kind === kind)?.label || ({cli:"CLI",mcp:"MCP",api:"访问令牌"})[kind] || kind;
   const connectionSourceOf = (connection) => connection.source?.label || connectionModeLabel(connectionServices().find((s) => s.id === connection.provider), connection.mode || "api");
@@ -4383,10 +5478,12 @@
     if(/CLI_NOT_AUTHORIZED/.test(code))return "本机的命令行工具还没有登录。先在终端登录一次，再回来重新导入。";
     if(/CLI_CREDENTIAL_EXPIRED/.test(code))return "本机 CLI 的登录已过期，且没能自动续期。在终端重新登录一次，再回来刷新。";
     if(/CLI_PROVIDER_MISMATCH|PROVIDER_MISMATCH/.test(code))return "这个命令行工具不属于所选服务。";
-    if(/CLI_COMMAND_UNAVAILABLE/.test(code))return "本机 CLI 版本里没有这个命令。先升级 Google Workspace CLI，再回来重试。";
+    if(/CLI_COMMAND_UNAVAILABLE/.test(code))return "本机 CLI 版本里没有这个命令。请升级对应 CLI，并确认已安装所需的官方插件，再回来重试。";
     if(/NOT_A_TOKEN_CONNECTION/.test(code))return "这个连接由本机 CLI 持有凭据，没有可读取的访问令牌。";
     if(/AUTH_FAILED/.test(code))return "凭据无效、已过期，或没有所选资源的权限。请核对令牌与资源授权后重试。";
-    if(/INVALID_RESOURCE/.test(code))return "资源范围不正确，请核对仓库或 Cloudflare ID。";
+    if(/CLI_ACCOUNT_CHANGED/.test(code))return "本机 CLI 的账号已更换，请重新验证连接。";
+    if(/INVALID_PROFILE/.test(code))return "请选择有效的阿里云登录配置。";
+    if(/INVALID_RESOURCE/.test(code))return "资源范围不正确，请核对所选地域、实例、域名或其他资源 ID。";
     if(/INVALID_TOKEN|INVALID_INPUT/.test(code))return "请核对账号名称、令牌和资源内容。";
     if(/TIMEOUT|AbortError/.test(code))return "验证超时。请稍后重试，先不要重复添加账号。";
     if(/RATE_LIMITED/.test(code))return "服务请求过于频繁，请稍后重试。";
@@ -4403,7 +5500,7 @@
   function connectionHome() { connectionSecret="";Object.assign(connectionsState,{view:"home",draft:null,error:"",successId:"",accountId:""});connectionRerender(); }
   function connectionStart(provider,edit,mode) {
     const s=connectionsState;connectionSecret="";
-    Object.assign(s,{view:"wizard",provider,mode:mode||edit?.mode||"api",step:1,error:"",available:null,availableBusy:false,draft:{label:edit?.label||`个人 ${connectionLabel(provider)}`,resources:[...(edit?.resources||[])],resourceInput:"",resourceType:"account",editId:edit?.id||""}});
+    Object.assign(s,{view:"wizard",provider,mode:mode||edit?.mode||(provider==="aliyun"||provider==="google"?"cli":"api"),step:1,error:"",available:null,availableBusy:false,draft:{profile:edit?.cliProfile||connectionCli(provider)?.profiles?.find(p=>p.name==="pi-agent")?.name||connectionCli(provider)?.profiles?.[0]?.name||"pi-agent",region:"",label:edit?.label||`个人 ${connectionLabel(provider)}`,resources:[...(edit?.resources||[])],resourceInput:"",resourceType:"account",editId:edit?.id||""}});
     connectionRerender();
   }
   function connectionParseResource(provider,input,type) {
@@ -4417,6 +5514,10 @@
       raw=raw.replace(/^repo:/,"").replace(/\.git$/,"");
       if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw)||raw.includes(".."))throw new Error("仓库格式应为 owner/repo，例如 lemon-demo/notes。");
       return `repo:${raw}`;
+    }
+    if(provider==="aliyun"){
+      if(!/^(region:[a-z][a-z0-9]*(?:-[a-z0-9]+)+|(ecs|swas):[a-z][a-z0-9]*(?:-[a-z0-9]+)+:[A-Za-z0-9][A-Za-z0-9-]{0,99}|domain:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/.test(raw)||raw.includes(".."))throw new Error("请从资源列表勾选，或填写 region:地域、ecs:地域:实例ID、swas:地域:实例ID、domain:域名。");
+      return raw;
     }
     if(provider==="google"){
       if(/^(mailbox:)?(me|mail)$/i.test(raw))return "mailbox:me";
@@ -4442,6 +5543,7 @@
   function connectionNext() {
     const s=connectionsState,d=s.draft;s.error="";
     if(s.step===1&&s.mode==="cli"&&!connectionCli(s.provider)?.detected)s.error="还没有读到本机 CLI 登录，请先在终端登录，或改用访问令牌。";
+    else if(s.step===1&&s.provider==="aliyun"&&!connectionCli("aliyun")?.profiles?.some(p=>p.name===d.profile))s.error="请选择已登录的阿里云配置。";
     else if(s.step===1&&s.mode!=="cli"&&!connectionSecret.trim())s.error="请先创建并粘贴访问令牌。";
     else if(s.step===2){
       if(d.resourceInput.trim()){
@@ -4458,7 +5560,7 @@
     const s=connectionsState,d=s.draft;if(s.busy||!d)return;
     if(s.mode!=="cli"&&!connectionSecret.trim())return;
     const payload=s.mode==="cli"
-      ? {provider:s.provider,cli:connectionCliOf(s.provider),label:d.label.trim(),resources:[...d.resources],...(d.editId?{connectionId:d.editId}:{})}
+      ? {provider:s.provider,cli:connectionCliOf(s.provider),...(s.provider==="aliyun"?{profile:d.profile}:{}),label:d.label.trim(),resources:[...d.resources],...(d.editId?{connectionId:d.editId}:{})}
       : {provider:s.provider,label:d.label.trim(),token:connectionSecret.trim(),resources:[...d.resources],...(d.editId?{connectionId:d.editId}:{})};
     connectionSecret="";
     await connectionAction(async()=>{
@@ -4470,12 +5572,13 @@
     });
   }
   /** 只读：用本机 CLI 的凭据列出能访问的资源，用户再勾选。 */
-  async function connectionLoadAvailable() {
+  async function connectionLoadAvailable(kind) {
     const s=connectionsState;if(s.availableBusy)return;
+    const draft=s.draft,provider=s.provider,profile=draft?.profile;
     s.availableBusy=true;s.error="";connectionRerender();
-    try{const list=await api(`/api/capabilities/resources?cli=${encodeURIComponent(connectionCliOf(s.provider))}`);s.available=Array.isArray(list)?list:[];}
-    catch(error){s.error=connectionError(error);}
-    finally{s.availableBusy=false;connectionRerender();}
+    try{const query=new URLSearchParams({cli:connectionCliOf(s.provider)});if(s.provider==="aliyun"){query.set("profile",s.draft.profile);if(s.draft.region)query.set("region",s.draft.region);if(kind)query.set("kind",kind);}const list=await api(`/api/capabilities/resources?${query}`);if(s.draft!==draft||s.provider!==provider||s.draft?.profile!==profile)return;s.available=Array.isArray(list)?[...new Set([...(s.provider==="aliyun"?(s.available||[]):[]),...list])]:[];}
+    catch(error){if(s.draft===draft)s.error=connectionError(error);}
+    finally{if(s.draft===draft)s.availableBusy=false;connectionRerender();}
   }
   function connectionWizard() {
     const s=connectionsState,d=s.draft,p=connectionProviders[s.provider],service=connectionServices().find((x)=>x.id===s.provider);
@@ -4486,15 +5589,16 @@
     if(s.step===1&&s.mode==="cli")body=[
       h("p",{class:"connection-eyebrow"},"第一步 · 确认本机登录"),h("h2",{},`用 ${connectionModeLabel(service,"cli")} 连接 ${p.name}`),
       cli?.detected
-        ? h("div",{class:"connection-detected"},h("strong",{},`${connectionModeLabel(service,"cli")}${cli.account?` · ${cli.account}`:" · 已登录"}`),h("p",{class:"muted small"},s.provider==="google"?"合己只运行固定的只读命令；Google 凭据保存在本机 CLI，合己不读取、不保存、也不代为续期。":"合己只导入这一次的凭据；续期仍由本机 CLI 负责，不接管它的刷新令牌。"))
+        ? h("div",{class:"connection-detected"},h("strong",{},`${connectionModeLabel(service,"cli")}${cli.account?` · ${cli.account}`:" · 已登录"}`),h("p",{class:"muted small"},s.provider==="aliyun"?"凭据由本机阿里云 CLI 保管；合己只保存配置名称和所选资源，管理实例前逐次确认。":s.provider==="google"?"合己只运行固定的只读命令；Google 凭据保存在本机 CLI，合己不读取、不保存、也不代为续期。":"合己只导入这一次的凭据；续期仍由本机 CLI 负责，不接管它的刷新令牌。"))
         : h("div",{class:"connection-detected empty"},h("strong",{},cli?.reason==="not-installed"?`本机没有 ${connectionModeLabel(service,"cli")}`:`${connectionModeLabel(service,"cli")} 还没有登录`),h("p",{class:"muted small"},cli?.hint||"在终端登录后回到这里刷新。")),
-      s.provider==="google"?h("ol",{class:"connection-guide"},[
+      s.provider==="aliyun"?field("登录配置",h("select",{"aria-label":"阿里云登录配置",value:d.profile,onchange:ev=>{d.profile=ev.target.value;d.resources=[];d.region="";s.available=null;connectionRerender();}},(cli?.profiles||[]).map(p=>h("option",{value:p.name,selected:p.name===d.profile},p.name)))):null,
+      s.provider==="aliyun"?h("p",{class:"muted small"},cli?.hint||"在本机完成阿里云 CLI 登录，再重新读取。"):s.provider==="google"?h("ol",{class:"connection-guide"},[
         h("li",{},"在终端安装：curl -fsSL https://dl.google.com/workspace-cli/install.sh | bash"),
         h("li",{},"在 Google Cloud 控制台用 Personal mode 新建 Desktop 客户端，勾选 “Use this client for an AI-powered agent”，下载 client_secret.json。"),
         h("li",{},"在终端执行 gwscli auth setup --oauth_client_file=<下载的文件>，再执行 gwscli auth login --bundle=readonly，只授予只读权限。"),
         h("li",{},"回到这里点“重新读取本机登录”。"),
       ]):h("p",{class:"muted small"},"也可以改用访问令牌连接。"),
-      h("div",{class:"connection-actions"},h("button",{class:"btn small",type:"button",disabled:s.loading,onclick:()=>void loadConnections()},s.loading?"重新读取中…":"重新读取本机登录"),s.provider==="google"?connectionLink(p.guideUrl,"官方 CLI 指引 ↗"):h("button",{class:"btn small",type:"button",onclick:()=>{s.mode="api";s.error="";connectionRerender();}},"改用访问令牌")),
+      h("div",{class:"connection-actions"},h("button",{class:"btn small",type:"button",disabled:s.loading,onclick:()=>void loadConnections()},s.loading?"重新读取中…":"重新读取本机登录"),(s.provider==="google"||s.provider==="aliyun")?connectionLink(p.guideUrl,"官方 CLI 指引 ↗"):h("button",{class:"btn small",type:"button",onclick:()=>{s.mode="api";s.error="";connectionRerender();}},"改用访问令牌")),
     ];
     else if(s.step===1)body=[
       h("p",{class:"connection-eyebrow"},"第一步 · 准备凭据"),h("h2",{},`为合己创建一个 ${p.name} 访问令牌`),
@@ -4515,19 +5619,20 @@
       h("p",{class:"muted small"},"不要将令牌发到会话中。验证后不回显；退出连接向导会清除未提交的令牌。"),
     ];
     else if(s.step===2)body=[
-      h("p",{class:"connection-eyebrow"},"第二步 · 选择资源"),h("h2",{},s.provider==="github"?"允许访问哪些仓库？":s.provider==="google"?"允许访问哪些日历与邮箱？":"允许访问哪些账号或域名？"),
+      h("p",{class:"connection-eyebrow"},"第二步 · 选择资源"),h("h2",{},s.provider==="github"?"允许访问哪些仓库？":s.provider==="google"?"允许访问哪些日历与邮箱？":s.provider==="aliyun"?"允许访问哪些地域、实例与域名？":"允许访问哪些账号或域名？"),
       field("账号名称",h("input",{type:"text","aria-label":"账号名称",value:d.label,maxlength:80,oninput:ev=>{d.label=ev.target.value;}}),"例如：个人 GitHub、工作用 Cloudflare。多个账号靠名称区分。"),
       s.provider==="cloudflare"?field("资源类型",h("select",{"aria-label":"资源类型",onchange:ev=>{d.resourceType=ev.target.value;}},h("option",{value:"account",selected:d.resourceType==="account"},"账号 · Workers / Pages"),h("option",{value:"zone",selected:d.resourceType==="zone"},"域名区域 · DNS"))):null,
-      field(s.provider==="github"?"仓库网址或 owner/repo":s.provider==="google"?"日历 ID 或邮箱":"账号 ID 或区域 ID",h("input",{type:"text","aria-label":"添加资源",value:d.resourceInput,placeholder:s.provider==="github"?"https://github.com/owner/repo":s.provider==="google"?"primary 或 你的邮箱":"32 位 ID",autocapitalize:"off",spellcheck:"false",oninput:ev=>{d.resourceInput=ev.target.value;},onkeydown:ev=>{if(ev.key==="Enter"){ev.preventDefault();connectionAddResource();}}})),
-      s.mode==="cli"?h("div",{class:"connection-available"},h("div",{class:"connection-actions"},h("button",{class:"btn small",type:"button",disabled:s.availableBusy,onclick:()=>void connectionLoadAvailable()},s.availableBusy?"读取中…":"读取这个账号能访问的资源")),s.available?s.available.length?h("div",{class:"connection-pick","aria-label":"可访问资源"},s.available.map((value)=>{const checked=d.resources.includes(value);return h("label",{class:"connection-pick-row"},h("input",{type:"checkbox",checked,onchange:(ev)=>{if(ev.target.checked){if(d.resources.length<20&&!d.resources.includes(value))d.resources.push(value);}else{const at=d.resources.indexOf(value);if(at>=0)d.resources.splice(at,1);}connectionRerender();}}),h("span",{},connectionResourceLabel(value)));})):h("p",{class:"muted small"},"这个账号没有读到可访问的资源，可以手填。"):h("p",{class:"muted small"},"读取后勾选，只允许访问勾选的资源；也可以手填。")):null,
+      s.provider==="aliyun"?field("读取实例的地域",h("select",{"aria-label":"阿里云地域",onchange:ev=>{d.region=ev.target.value;}},h("option",{value:"",selected:!d.region},"当前登录配置的默认地域"),(s.available||[]).filter(r=>r.startsWith("region:")).map(r=>h("option",{value:r.slice(7),selected:r.slice(7)===d.region},r.slice(7)))),"先读取资源，再选择其他地域并再次读取；勾选地域允许查询该地域实例清单，管理操作需单独勾选具体实例。" ):null,
+      field(s.provider==="github"?"仓库网址或 owner/repo":s.provider==="google"?"日历 ID 或邮箱":s.provider==="aliyun"?"资源标识":"账号 ID 或区域 ID",h("input",{type:"text","aria-label":"添加资源",value:d.resourceInput,placeholder:s.provider==="github"?"https://github.com/owner/repo":s.provider==="google"?"primary 或 你的邮箱":s.provider==="aliyun"?"domain:example.com":"32 位 ID",autocapitalize:"off",spellcheck:"false",oninput:ev=>{d.resourceInput=ev.target.value;},onkeydown:ev=>{if(ev.key==="Enter"){ev.preventDefault();connectionAddResource();}}})),
+      s.mode==="cli"?h("div",{class:"connection-available"},h("div",{class:"connection-actions"},h("button",{class:"btn small",type:"button",disabled:s.availableBusy,onclick:()=>void connectionLoadAvailable()},s.availableBusy?"读取中…":"读取这个账号能访问的资源"),s.provider==="aliyun"?h("button",{class:"btn small",type:"button",disabled:s.availableBusy,onclick:()=>void connectionLoadAvailable("domain")},"读取注册域名"):null),s.available?s.available.length?h("div",{class:"connection-pick","aria-label":"可访问资源"},s.available.map((value)=>{const checked=d.resources.includes(value);return h("label",{class:"connection-pick-row"},h("input",{type:"checkbox",checked,onchange:(ev)=>{if(ev.target.checked){if(d.resources.length<20&&!d.resources.includes(value))d.resources.push(value);else if(d.resources.length>=20)s.error="每个连接最多添加 20 个资源。";}else{const at=d.resources.indexOf(value);if(at>=0)d.resources.splice(at,1);}connectionRerender();}}),h("span",{},connectionResourceLabel(value)));})):h("p",{class:"muted small"},"这个账号没有读到可访问的资源，可以手填。"):h("p",{class:"muted small"},"读取后勾选，只允许访问勾选的资源；也可以手填。")):null,
       h("button",{class:"btn",type:"button",onclick:connectionAddResource},"添加资源"),
       s.provider==="cloudflare"?h("details",{},h("summary",{},"在哪里找到 ID？"),h("p",{class:"muted small"},"在 Cloudflare 控制台选择目标账号；账号首页可复制 Account ID。进入目标域名概览可复制 Zone ID。"),connectionLink("https://developers.cloudflare.com/fundamentals/account/find-account-and-zone-ids/","查看官方位置指引 ↗")):null,
       h("div",{class:"connection-resources","aria-label":"已添加资源"},d.resources.map((resource,index)=>h("div",{class:"connection-resource-row"},h("span",{},connectionResourceLabel(resource)),h("button",{class:"btn small",type:"button","aria-label":`移除 ${connectionResourceLabel(resource)}`,onclick:()=>{d.resources.splice(index,1);connectionRerender();}},"移除")))),
-      h("p",{class:"connection-note"},s.provider==="google"?"只允许访问你列出的日历与邮箱；发信不在第一批能力内。多个日历逐个添加，无需填写 calendar: 前缀。":"只允许访问你列出的资源。多个仓库或域名逐个添加，无需填写技术前缀。"),
+      h("p",{class:"connection-note"},s.provider==="aliyun"?"服务器和域名分别读取。每次仅访问所选资源；域名查询需官方域名插件。启动、停止、重启只允许对单独授权的实例执行，并逐次确认。":s.provider==="google"?"只允许访问你列出的日历与邮箱；发信不在第一批能力内。多个日历逐个添加，无需填写 calendar: 前缀。":"只允许访问你列出的资源。多个仓库或域名逐个添加，无需填写技术前缀。"),
     ];
     else body=[
-      h("p",{class:"connection-eyebrow"},"第三步 · 验证连接"),h("h2",{},s.mode!=="cli"?"核对范围后，验证并保存账号":s.provider==="google"?"核对范围后，保存这个 Google 账号":s.provider==="cloudflare"?"核对范围后，用本机 cf 建一个专属令牌并保存账号":"核对范围后，导入本机凭据并保存账号"),
-      h("dl",{class:"connection-status"},h("dt",{},"服务"),h("dd",{},p.name),h("dt",{},"方式"),h("dd",{},connectionModeLabel(service,s.mode)),h("dt",{},"名称"),h("dd",{},d.label),h("dt",{},"允许访问"),h("dd",{},d.resources.map(r=>h("div",{},connectionResourceLabel(r))))),
+      h("p",{class:"connection-eyebrow"},"第三步 · 验证连接"),h("h2",{},s.mode!=="cli"?"核对范围后，验证并保存账号":s.provider==="aliyun"?"核对范围后，保存这个阿里云连接":s.provider==="google"?"核对范围后，保存这个 Google 账号":s.provider==="cloudflare"?"核对范围后，用本机 cf 建一个专属令牌并保存账号":"核对范围后，导入本机凭据并保存账号"),
+      h("dl",{class:"connection-status"},h("dt",{},"服务"),h("dd",{},p.name),h("dt",{},"方式"),h("dd",{},connectionModeLabel(service,s.mode)),h("dt",{},"名称"),h("dd",{},d.label),s.provider==="aliyun"?h("dt",{},"登录配置"):null,s.provider==="aliyun"?h("dd",{},d.profile):null,h("dt",{},"允许访问"),h("dd",{},d.resources.map(r=>h("div",{},connectionResourceLabel(r))))),
       s.mode==="cli"&&s.provider==="cloudflare"?h("p",{class:"connection-note"},"本机 cf 不导出自己的登录令牌。平台会用它的登录身份新建一个只覆盖上面范围的 API Token（含读取与这里写明的写入权限），90 天后失效；令牌存在平台凭据库里，断开连接或重新导入时自动撤销。"):null,
       h("p",{class:"connection-note"},"验证将检查账号身份和每个资源的读取权限，不执行外部写入。具体功能的权限在实际调用时检查。"),
       h("p",{class:"muted small"},"连接用于平台外部能力工具，接入该工具的新会话可以使用。读取遵守当前授权规则；创建、修改、发布前仍需逐次确认。"),
@@ -4535,8 +5640,8 @@
     return h("div",{class:"connection-wizard"},h("div",{class:"connection-progress","aria-label":`连接进度：第 ${s.step} 步，共 3 步`},steps.map((label,index)=>h("span",{class:index+1===s.step?"current":index+1<s.step?"done":"","aria-current":index+1===s.step?"step":null},`${index+1} ${label}`))),
       h("form",{class:"connection-form",onsubmit:ev=>{ev.preventDefault();if(s.step===3)void connectionSubmit();else connectionNext();}},
         connectionCard("连接 "+p.name,body),
-        s.error?h("p",{role:"alert",class:"connection-error"},s.error," 账号名称与资源草稿仍保留。",s.step===1?"请重新输入令牌后继续。":""):null,
-        h("div",{class:"connection-actions connection-wizard-actions"},h("button",{class:"btn",type:"button",disabled:s.busy,onclick:connectionHome},"取消"),s.step>1?h("button",{class:"btn",type:"button",disabled:s.busy,onclick:()=>{s.step--;s.error="";connectionRerender();}},"上一步"):null,h("button",{class:"btn primary",type:"submit",disabled:s.busy},s.busy?"验证中…":s.step===3?(s.mode!=="cli"?"验证并连接":s.provider==="google"?"保存并连接":"导入并连接"):"下一步"))));
+        s.error?h("p",{role:"alert",class:"connection-error"},s.error," 账号名称与资源草稿仍保留。",s.step===1&&s.mode!=="cli"?"请重新输入令牌后继续。":""):null,
+        h("div",{class:"connection-actions connection-wizard-actions"},h("button",{class:"btn",type:"button",disabled:s.busy,onclick:connectionHome},"取消"),s.step>1?h("button",{class:"btn",type:"button",disabled:s.busy,onclick:()=>{s.step--;s.error="";connectionRerender();}},"上一步"):null,h("button",{class:"btn primary",type:"submit",disabled:s.busy},s.busy?"验证中…":s.step===3?(s.mode!=="cli"?"验证并连接":(s.provider==="google"||s.provider==="aliyun")?"保存并连接":"导入并连接"):"下一步"))));
   }
   function connectionServiceCards() {
     const s=connectionsState;
@@ -4568,6 +5673,7 @@
   }
   function connectionTask(c,resource) {
     if(c.provider==="github")return "汇总这个仓库待处理的 Issue，并标注来源。";
+    if(c.provider==="aliyun")return resource.startsWith("domain:")?"查看这个域名的状态、到期时间和自动续费情况。":resource.startsWith("region:")?"查询这个地域的 ECS 和轻量服务器实例、状态与到期时间。":"查看这台服务器的状态和到期时间。";
     return resource.startsWith("zone:")?"查看这个域名区域当前的 DNS 记录。":"列出这个账号的 Pages 项目。";
   }
   function connectionReference(c,resource) {
@@ -4589,7 +5695,7 @@
     return h("div",{},h("div",{class:"connection-heading"},h("div",{},h("h2",{},s.view==="success"?"连接成功，现在试一句任务":connectionLabel(s.provider)+" 账号"),h("p",{class:"muted small"},"选择账号和资源后进入会话。只有验证过的状态才会显示为已验证。")),h("button",{class:"btn",onclick:connectionHome},"返回服务")),
       s.error?h("p",{class:"connection-error",role:"alert"},s.error):null,
       accounts.map(c=>connectionCard(c.label,[
-        h("p",{class:"connection-account"},`${connectionLabel(c.provider)} · ${c.account}`),
+        h("p",{class:"connection-account"},`${connectionLabel(c.provider)} · ${c.account}${c.cliProfile?` · ${c.cliProfile}`:""}`),
         h("div",{class:"connection-modes"},h("span",{class:`connection-mode ${c.mode||"api"}`},connectionSourceOf(c))),
         h("span",{class:`connection-state ${c.status==="connected"&&!c.expired?"connected":""}`},c.expired?"本机 CLI 凭据已过期，需要重新导入":c.status==="connected"?"账号与资源验证通过":c.status==="invalid"?"需要重新连接":"已断开"),
         h("p",{class:"muted small"},`最近验证：${when(c.verifiedAt)}`),
@@ -4674,6 +5780,7 @@
   };
 
   const SECTION_VIEWS = {
+    designharness: designHarnessSection,
     reply: replySection,
     memory: memorySection,
     notifications: notificationsSection,
@@ -4691,7 +5798,6 @@
     runtimeupdates: runtimeUpdatesSection,
     version: versionSection,
     appversion: appVersionSection,
-    pages: pagesSection,
     // 二级页（不在目录里，只能从父页进入）
     connectionaudit: connectionAuditSection,
   };
@@ -4709,6 +5815,7 @@
     state().lastRenderedSection = curSec;
     // 目录里的「登录会话」要报登录数：目录页打开时顺手读一次（每次进设置只读一次）。
     if (rootSection() && !state().authLoaded) void loadAuth();
+    if (rootSection()) primeStatusReads();
     if (curSec !== "runtimeupdates") void loadRuntimeUpdatesSummary();
     // 回到这一页（含从详情返回）时隔一会儿重新读一次，进度和安排不会停在旧状态
     else if (Date.now() - (state().ruLoadedAt || 0) > 20_000) { state().ruLoadedAt = Date.now(); void loadRuntimeUpdates(); }
@@ -4756,9 +5863,13 @@
       const dx = touch.clientX - from.x, dy = touch.clientY - from.y;
       if (Math.abs(dx) < 64 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
       const scope = section() === "application" ? "apps" : "platform";
-      if (scope === "platform" && dx < 0) location.hash = "#/settings/application";
-      else if (scope === "apps" && dx > 0) location.hash = "#/settings";
+      let href;
+      if (scope === "platform" && dx < 0) href = "#/settings/application";
+      else if (scope === "apps" && dx > 0) href = "#/settings";
       else return;
+      // 横滑和点页签一样只占一层返回：直接写 location.hash 会每滑一次压一条历史
+      if (window.piTabHistory?.navInLayer) window.piTabHistory.navInLayer(href);
+      else location.hash = href;
       swipedAt = Date.now();
     }, { passive: true });
     document.addEventListener("click", (event) => {

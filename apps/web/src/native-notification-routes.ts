@@ -2,10 +2,11 @@ import type { Hono,Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import type { RuntimeSessionManager,ProjectedEvent } from '@pi-agent/runtime-sessions';
 import { NativeNotifications,type NativePushConfig } from './native-notifications.js';
+import { isSelfHealSession } from './session-push-policy.js';
 export const NATIVE_SESSION_TTL_MS = 30 * 60_000;
 export function mountNativeNotificationRoutes(app:Hono,options:{config?:NativePushConfig;runtime:RuntimeSessionManager;owner:(c:Context)=>string|undefined;authorized:(owner:string)=>boolean;canRead:()=>boolean;shutdown?:AbortSignal}):NativeNotifications|undefined {
  const runtime=options.runtime;
- const readable=(id:string)=>{const b=runtime.store.binding(id);return options.canRead() && !!b && !b.archived && !b.evaluation && b.sourceMode==='platform-managed';};
+ const readable=(id:string)=>{const b=runtime.store.binding(id);return options.canRead() && !!b && !b.archived && !b.evaluation && b.sourceMode==='platform-managed' && !isSelfHealSession(runtime.store,b);};
  const push=options.config?new NativeNotifications({...options.config,authorized:owner=>options.authorized(owner)&&options.canRead(),readable}):undefined;
  app.use('/api/native-notifications/*',bodyLimit({maxSize:8192}));
  app.use('/api/native-notifications/*',async(c,next)=>{

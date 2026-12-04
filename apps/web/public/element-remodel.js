@@ -14,7 +14,7 @@
   const EDITABLE = "input, textarea, [contenteditable=''], [contenteditable='true'], [contenteditable='plaintext-only']";
   const SKIP_CAPTURE = ".pi-remodel-busy, .pi-remodel-menu, .pi-remodel-editor, [data-pi-remodel-skip]";
   const PEN = "#ff3b30";
-  const VIEW_LABEL = { rt: "会话", notes: "待办记录", artifacts: "全部产物", resources: "外部资源", memory: "记忆", settings: "设置", ledger: "股票账户", communications: "通讯录", "web-x": "AI浏览器", "open-source-release": "开源发布", "position-guard": "股票持仓" };
+  const VIEW_LABEL = { rt: "会话", notes: "待办记录", artifacts: "全部产物", resources: "外部资源", memory: "记忆", settings: "设置", ledger: "股票账户", communications: "通讯录", "web-x": "AI浏览器", "open-source-release": "开源发布", "position-guard": "股票策略" };
 
   const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   const selectionActive = () => { try { return !window.getSelection()?.isCollapsed; } catch { return false; } };
@@ -435,6 +435,15 @@
 
   /* ------------------------------ 标注编辑器 ------------------------------ */
 
+  const CAPTURE_TIMEOUT_MS = 12000;
+  /** 截图库遇到加载不动的图会一直不返回：到点就放弃，让调用方走降级。 */
+  function withTimeout(promise, ms) {
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error("截图超时")), ms);
+      promise.then((v) => { clearTimeout(timer); resolve(v); }, (e) => { clearTimeout(timer); reject(e); });
+    });
+  }
+
   function renameFile(label) {
     return String(label || "元素").replace(/[\\/:*?"<>|\n\r]+/g, "").slice(0, 20) || "元素";
   }
@@ -529,8 +538,14 @@
       onclick: (ev) => { ev.preventDefault(); close(); }
     }, "×");
 
-    const actionsBar = h("div", { class: "pi-remodel-actions" },
-      h("button", { type: "button", class: "btn primary", "data-key": "pi-remodel-confirm", onclick: () => void confirm() }, "确认"));
+    // 手指一按下就确认：备注框还开着时，iOS 第一下点按会先收键盘、按钮随视口跳走，click 常常落空（「点确认没反应」）。
+    // preventDefault 不让按钮抢走焦点；click 只留给键盘（detail 为 0）。重复触发由 confirming 挡住。
+    const confirmButton = h("button", {
+      type: "button", class: "btn primary", "data-key": "pi-remodel-confirm",
+      onpointerdown: (ev) => { if (ev.button !== undefined && ev.button !== 0) return; ev.preventDefault(); void confirm(); },
+      onclick: (ev) => { if (ev.detail === 0) void confirm(); }
+    }, "确认");
+    const actionsBar = h("div", { class: "pi-remodel-actions" }, confirmButton);
 
     const dialog = h("dialog", { class: "pi-remodel-editor", "data-live": "", "aria-label": `改造：${label}` }, closeButton, stage, undoButton, actionsBar);
     document.body.append(dialog);
@@ -812,24 +827,37 @@
     input.addEventListener("blur", commitNote);
     input.addEventListener("focus", () => setTimeout(() => input.scrollIntoView({ block: "center", behavior: "smooth" }), 120));
 
-    /* --- 确认：这时才截一次图，把页面、蒙层、标注合成一张 --- */
+    /* --- 确认：这时才截一次图，把页面、蒙层、标注合成一张 ---
+       截图要几秒：期间再点只会多截一张、多开一个新建会话，所以进行中直接忽略；
+       截不出来 / 超时就退回「元素 + 标注」，生成失败则放开按钮让用户重试，不留一个没反应的界面。 */
+    let confirming = false;
     async function confirm() {
-      commitNote();
+      if (confirming || closing) return;
+      confirming = true;
+      confirmButton.disabled = true;
       const busy = piRemodelBusyOpen();
-      let base = null;
-      try { base = await piRemodelCapture(el, { mask: false, scroll: false }); }
-      catch (error) { base = null; }
-      busy.close();
-      const out = compose(base);
-      const blob = await new Promise((resolve) => out.toBlob(resolve, "image/png"));
-      if (!blob) { if (typeof announce === "function") announce("生成图片失败，请重试"); return; }
-      const file = new File([blob], `改造-${renameFile(label)}.png`, { type: "image/png" });
-      const context = `改造对象：${page} · ${label}`;
-      close();
-      if (typeof rtStartNewSession !== "function") { if (typeof announce === "function") announce("会话页还没就绪，请稍后再试"); return; }
-      rtStartNewSession(context);
-      if (typeof rtAddImages === "function") await rtAddImages("new", [file]);
-      else if (typeof announce === "function") announce("附件组件还没就绪，请手动把截图加进来");
+      try {
+        commitNote();
+        let base = null;
+        try { base = await withTimeout(piRemodelCapture(el, { mask: false, scroll: false }), CAPTURE_TIMEOUT_MS); }
+        catch (error) { base = null; }
+        if (closing) { busy.close(); return; } // 截图期间用户已经取消
+        const out = compose(base);
+        const blob = await new Promise((resolve) => out.toBlob(resolve, "image/png"));
+        if (!blob) throw new Error("生成图片失败，请重试");
+        const file = new File([blob], `改造-${renameFile(label)}.png`, { type: "image/png" });
+        const context = `改造对象：${page} · ${label}`;
+        busy.close();
+        if (typeof rtStartNewSession !== "function") throw new Error("会话页还没就绪，请稍后再试");
+        close();
+        rtStartNewSession(context);
+        if (typeof rtAddImages === "function") await rtAddImages("new", [file]);
+        else if (typeof announce === "function") announce("附件组件还没就绪，请手动把截图加进来");
+      } catch (error) {
+        busy.close();
+        if (typeof announce === "function") announce(error?.message || "生成图片失败，请重试");
+        if (!closing) { confirming = false; confirmButton.disabled = false; }
+      }
     }
 
     /** 页面截不到时至少把元素本体放进洞里，蒙层与标注照常保留。 */

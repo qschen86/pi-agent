@@ -110,7 +110,7 @@ async function roomArchive(g, archived) {
     // 成功不弹顶部提示（群聊归档没有撤销入口），只保留失败提示。
     if (ui.room.id === g.id && ui.room.view) ui.room.view.room.archived = archived;
     await rtLoadDir(); renderMain();
-  } catch (err) { ui.rt.archiveFlash = { text: `${archived ? "归档" : "恢复"}失败：${err.message}`, error: true }; announce(`${archived ? "归档" : "恢复"}失败：${err.message}`); rtRenderListOnly(); }
+  } catch (err) { rtArchiveNotice({ tone: "error", text: `${archived ? "归档" : "恢复"}失败：${err.message}` }); }
 }
 function roomListItem(e, a = ui.rt.access) {
   const active = ui.view === "rt-room" && ui.room.id === e.id;

@@ -1,12 +1,10 @@
 "use strict";
 /*
- * 手机导航模式（设置 → 智能球 → 会话及回复），只保存在本机，和深色模式一样是设备级选择：
- *   · "up"（默认，上拉进产物）：会话列表盖在所有应用上方；列表里上推回到进入前的应用，别的应用下拉回到会话列表。
- *   · "down"（下拉进产物）：「会话列表」就是首页——这一层没有底栏，顶栏下面一条弱化的快捷栏（日程 / 待办 / 笔记），
- *     从列表下拉进入产物区首页（全部产物），那里还是原来的底栏；其他应用下拉照旧回到会话列表。
- *     这条快捷栏可以在设置 → 会话及回复里关掉（本机）；关掉后 <html data-quick-nav="off">，CSS 把 --quicknav-h 归零。
- * 模式只写在 <html data-nav-mode="down"> 上：样式（弱化的快捷栏、这一层收起底栏）全由 CSS 读它，
- * 手势用 window.piNavMode.isDown()。它在 <head> 里同步执行，首帧之前就落好，不会先闪一下底栏。
+ * 手机端统一导航壳（唯一一套模式）：
+ *   · 会话列表（#/rt）是首页，隐藏手机底栏，顶栏下方挂一条弱化快捷栏（日程 / 待办 / 笔记）；
+ *   · 列表顶部下拉进入产物区（#/artifacts），产物区底部上滑回到会话列表（session-drawer.js）；
+ *   · 快捷栏可在设置 → 会话及回复里按本机开关，关掉后 <html data-quick-nav="off"> 把 --quicknav-h 归零。
+ * <html data-nav-mode="down"> 在 <head> 里同步落好，首帧前生效。
  */
 (function () {
   if (window.piNavMode) return;
@@ -109,7 +107,7 @@
         const data = typeof api === "function" ? await api("/api/notes/badges", { retry: false }) : null;
         if (data && typeof data === "object" && (typeof data.pinnedTodos === "number" || typeof data.todaySchedules === "number")) { badgeData = data; badgeAt = Date.now(); }
       } catch { /* 读不到就继续显示上一次的数字 */ }
-      finally { badgeFlight = null; paintBadges(); }
+      finally { badgeFlight = null; paintBadges(); try { window.dispatchEvent(new CustomEvent("pi-quick-badges-change")); } catch { /* 没有事件就不通知 */ } }
     })();
     return badgeFlight;
   }
@@ -166,6 +164,11 @@
     set,
     mount,
     quick: QUICK.map(([, label]) => label),
+    /** PC 会话列表里的同一排快捷入口复用：[kind, 文字, 图标 svg]、数字角标、点击打开。 */
+    quickItems: () => QUICK.map(([kind, label, icon]) => ({ kind, label, icon })),
+    quickBadge: badgeValue,
+    openQuick: open,
+    loadBadges: () => loadBadges(false),
     /** 设置 → 会话列表：「顶栏快捷栏」当前是否显示。 */
     quickNavVisible: () => quickVisible,
     setQuickNav,

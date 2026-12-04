@@ -5,13 +5,13 @@ import {defaultPermissionMode,readOnlyPermissionMode} from '@pi-agent/runtime-se
 export function mountCapabilityRoutes(app:Hono,gateway:()=>CapabilityGateway,runtime:RuntimeSessionManager|undefined,legacy:()=>unknown[],access:(c:Context,write:boolean)=>boolean=()=>true){
  const actor='platform-owner';
  const run=async(c:Context,work:()=>unknown|Promise<unknown>)=>{c.header('Cache-Control','private, no-store');if(!access(c,c.req.method!=='GET'))return c.json({ok:false,error:'当前入口未授权管理外部连接'},403);try{return c.json(await work() as never);}catch(e){return c.json({ok:false,code:e instanceof GatewayError?e.code:'INTERNAL_ERROR',error:e instanceof GatewayError?e.code:'外部连接服务暂不可用'},e instanceof GatewayError?400:500);}};
- app.get('/api/capabilities/connections',c=>run(c,async()=>({connections:gateway().connections(),services:gateway().services(),connectors:[{id:'github',name:'GitHub',installed:true},{id:'cloudflare',name:'Cloudflare',installed:true},{id:'google',name:'Google',installed:true}],cli:await gateway().cliStatus(),legacy:legacy()})));
+ app.get('/api/capabilities/connections',c=>run(c,async()=>({connections:gateway().connections(),services:gateway().services(),connectors:gateway().services().map(s=>({id:s.id,name:s.name,installed:true})),cli:await gateway().cliStatus(),legacy:legacy()})));
  app.post('/api/capabilities/connections',c=>run(c,async()=>gateway().connect(await c.req.json(),actor)));
  app.post('/api/capabilities/connections/cli',c=>run(c,async()=>gateway().connectCli(await c.req.json(),actor)));
  app.post('/api/capabilities/connections/:id/refresh',c=>run(c,async()=>gateway().refreshCli(c.req.param('id'),actor)));
  app.get('/api/capabilities/resources',c=>run(c,()=>{
   const cli=c.req.query('cli'),connectionId=c.req.query('connectionId');
-  return gateway().availableResources(cli?{cli}:{connectionId});
+  return gateway().availableResources(cli?{cli,...Object.fromEntries(['profile','region','kind'].flatMap(k=>{const v=c.req.query(k);return v===undefined?[]:[[k,v]];}))}:{connectionId});
  }));
  app.delete('/api/capabilities/connections/:id',c=>run(c,()=>{gateway().disconnect(c.req.param('id'),actor);return {ok:true};}));
  app.get('/api/capabilities/sessions',c=>run(c,()=>({sessions:(runtime?.store.allBindings()??[]).filter(b=>b.capabilityGateway&&!b.archived&&!b.evaluation&&!b.roomRef).map(b=>({id:b.platformSessionId,title:b.title}))})));

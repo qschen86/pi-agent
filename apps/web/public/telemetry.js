@@ -31,7 +31,7 @@
     return Math.min(OP_TIMEOUT_MAX_MS, Math.max(OP_TIMEOUT_MIN_MS, read * 2 + 10_000));
   }
   const BUNDLE_BYTES = 250 * 1024;
-  const SUCCESS_CLASS = new Set(['op_start', 'op_success', 'request_slow', 'app_visibility_changed', 'app_resumed', 'page_ready', 'startup_stage', 'sw_update_detected', 'sw_controller_changed', 'network_window']);
+  const SUCCESS_CLASS = new Set(['op_start', 'op_success', 'request_slow', 'app_visibility_changed', 'app_resumed', 'page_ready', 'page_view', 'startup_stage', 'sw_update_detected', 'sw_controller_changed', 'network_window']);
   const ENV = window.PI_TELEMETRY_ENV === 'test' ? 'test' : 'prod';
 
   const rid = () => {
@@ -577,10 +577,24 @@
   addEventListener('online', () => { T.nextAt = 0; void flush(); });
   document.addEventListener('gui-auth-required', () => { T.paused = true; });
   document.addEventListener('gui-auth-restored', () => { T.paused = false; T.nextAt = 0; void flush(); });
+  // 用实际地址去重，不能用脱敏模板：不同会话的模板都是 #/rt/:id。
+  let lastTrackedRoute = '', pageLoaded = false;
+  const visitKey = () => (location.hash || '#/').split('?')[0];
+  function pageEnter() {
+    const next = visitKey();
+    if (!pageLoaded || !next || next === '#/' || next === lastTrackedRoute) return;
+    lastTrackedRoute = next;
+    emit('page_view');
+  }
   addEventListener('load', () => {
     const nav = performance.getEntriesByType?.('navigation')?.[0];
+    pageLoaded = true;
+    lastTrackedRoute = visitKey();
     emit('page_ready', { extra: { dcl_ms: Math.round(nav?.domContentLoadedEventEnd || performance.now()) } });
   }, { once: true });
+  // 应用路由接纳页面时主动调用；hashchange 保留作独立页面的兜底。
+  // 延后到路由处理完成，重定向只记最终页面；主动调用与兜底共用去重。
+  addEventListener('hashchange', () => setTimeout(pageEnter, 0));
 
   // Reuse the existing durable telemetry queue and page ID; no startup request fan-out.
   const startup = detail => emit('startup_stage', { component_id: 'app', route_template: ({single:'#/rt/:id',room:'#/rt/room/:id',list:'#/rt',other:'#/other'})[detail.extra.target_kind] || '#/other', reason: detail.stage, wall_ms: detail.ms, extra: detail.extra });
@@ -643,7 +657,7 @@
 
   window.piTelemetry = {
     requestBegin: networkBegin, requestDispatched: networkDispatched, requestFinished: networkFinish, trackStream: networkStream,
-    op, opTimeoutMs, requestDone, setIdentity, flush, persist,
+    op, opTimeoutMs, requestDone, setIdentity, flush, persist, pageEnter,
     requestId: rid, event: (name, fields) => (SUCCESS_CLASS.has(name) ? emit(name, fields) : null),
     get state() { return T; }
   };

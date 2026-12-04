@@ -348,7 +348,7 @@ export class DiagnosticTriage {
       if (state) lines.push(`出错时页面状态：${JSON.stringify({ route: state.route_template, online: state.online, visible: state.visible, sw_controlled: state.sw_controlled, ops: state.ops, failed_requests: state.failed_requests, read_budget: state.read_budget, pending_writes: state.pending_writes }).slice(0, 2500)}`);
       const clientEvents = (b["client"]?.events ?? []) as Row[];
       // 失败类全留；成功 / 生命周期类只留最后 30 条，给时间线上下文
-      const interesting = clientEvents.filter((e) => !/^(op_start|op_success|page_ready|app_visibility_changed|report_opened)$/.test(String(e.event_name)));
+      const interesting = clientEvents.filter((e) => !/^(op_start|op_success|page_ready|page_view|app_visibility_changed|report_opened)$/.test(String(e.event_name)));
       const context = clientEvents.filter((e) => !interesting.includes(e)).slice(-30);
       const merged = [...interesting.slice(-60), ...context].sort((a, c) => String(a["occurred_at"]).localeCompare(String(c["occurred_at"])));
       if (merged.length) lines.push("前端事件：");
@@ -468,6 +468,7 @@ export function traceItemOf(f: Finding, t: Triage, verdict: string, bundleIds: s
   const bundles = bundleIds.map((id) => `/api/diagnostics/bundles/${id}`);
   const cluster = transportClusterKey(f.errorType);
   return {
+    doctors: [{ stage: "triage", name: "链路分诊医生", runtime: "model-port", ...(t.model ? { model: t.model } : {}), startedAt: t.at, status: "ok" }],
     board: boardOfTrace(f.component, f.errorType, t.title, t.area), source: f.source === "report" ? "report" : "trace", key: cluster ?? f.fingerprint,
     title: cluster ? `${transportLabel(f.errorType)}集中出现（含 ${f.occurrences} 次）` : t.title.slice(0, 60),
     impact: { occurrences: f.occurrences, sessions: f.sessions, ...(f.firstSeen ? { firstSeen: f.firstSeen } : {}), ...(f.lastSeen ? { lastSeen: f.lastSeen } : {}) },

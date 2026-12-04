@@ -1,16 +1,20 @@
 /**
  * 第 5 层「指标自愈」的核心检测与即时触发引擎：
  *
- * 重点监控两类核心运行指标：
+ * 重点监控四类核心运行指标：
  * 1. CI 部署（过去 20 次有效部署 ok/failed，至少 5 次才判定）：
  *    - 部署成功率 < 80% → 生成指标异常证据包 & 自愈候选
  *    - 次均部署成功耗时（扣除等待会话空闲）> 10 分钟 → 生成指标异常证据包 & 自愈候选
  * 2. 会话缓存（过去 5 次有效热续聊首调，按 runtime 维度）：
  *    - 低于基线（Claude/Codex/Pi < 85%，Antigravity < 80%）累计 >= 2 次即触发检测（由 CacheMonitor + CacheAlertService 写入证据包并回调触发）
  *    - 同版本前缀指纹漂移保留单次立即触发
+ * 3. 连接线路（近 1 小时滚动窗口，覆盖局域网直连 / P2P 直连 / 自建中继 / 公共中继 + Web/自有域名 SSE）：
+ *    - 按不同网络环境分别设定中断次数与网速 / 延迟基线，超标自动进入自愈检测与修复，部署前固定需人类确认。
+ *
+ * 4. 外部写入：按 runtime 统计近 1 小时独立冲突，达到 3 次即时触发；重复 409 不计数。
  *
  * 触发机制：
- * - 即时触发：缓存告警落盘时立即回调，或定时轮询（每 5 分钟）发现 CI 部署 20 次窗口越线时，立即异步发起一次「指标自愈」检测；
+ * - 即时触发：缓存告警落盘时立即回调，或定时轮询（每 5 分钟）发现 CI 部署 20 次窗口 / 连接线路近 1 小时窗口越线时，立即异步发起一次「指标自愈」检测；
  * - 冷却防风暴：同一指标 key 30 分钟内不重复即时触发（落盘在 metric-alerts/state.json）；
  * - 夜间兜底：每晚 03:00 自愈夜检照常取走当前越线的指标候选，确保不会漏检。
  */
@@ -29,6 +33,36 @@ import { whenIdleDirs } from "../../../../scripts/deploy-when-idle.mjs";
 import { parseDeployHistoryLine, type DeployHistoryEntry } from "../deploy-history.js";
 import { runTimes, type RunTimes } from "../deployment-progress.js";
 import type { IntakeItem } from "./intake.js";
+import {
+  evaluateRouteMetrics,
+  ROUTE_ENV_THRESHOLDS,
+  ROUTE_METRIC_WINDOW_MS,
+  RouteMetricStore,
+  type ActiveRouteHint,
+  type RouteMetricEntrySnapshot,
+  type RouteMetricEvent,
+  type RouteMetricSnapshot,
+  type WebDomainSseWindow,
+} from "./route-metrics.js";
+
+import { buildExternalWriteItem, evaluateExternalWrites, EXTERNAL_WRITE_THRESHOLDS, externalWriteMetricKey,
+  type ExternalWriteSample, type ExternalWriteMetricSnapshot, type ExternalWriteRuntimeSnapshot } from "./external-write-metrics.js";
+
+export {
+  evaluateRouteMetrics,
+  readWebDomainSseWindow,
+  ROUTE_ENV_THRESHOLDS,
+  ROUTE_METRIC_WINDOW_MS,
+  RouteMetricStore,
+  type ActiveRouteHint,
+  type RouteEnvThreshold,
+  type RouteMetricEntrySnapshot,
+  type RouteMetricEnv,
+  type RouteMetricEvent,
+  type RouteMetricSnapshot,
+  type TunnelRouteEnv,
+  type WebDomainSseWindow,
+} from "./route-metrics.js";
 
 export const METRIC_THRESHOLDS = {
   deploy: {
@@ -47,11 +81,22 @@ export const METRIC_THRESHOLDS = {
     /** 过去 5 次中累计低于异常值达到 2 次即发起检测 */
     anomalyThreshold: CACHE_MONITOR_WINDOW_ANOMALY_THRESHOLD,
   },
+  route: {
+    /** 检测周期：最近 1 小时滚动窗口 */
+    windowMs: ROUTE_METRIC_WINDOW_MS,
+    /** 按网络环境分档的中断次数 / 网速 / 延迟基线 */
+    byEnv: ROUTE_ENV_THRESHOLDS,
+  },
+  externalWrite: EXTERNAL_WRITE_THRESHOLDS,
   /** 同指标即时触发冷却时间（30 分钟），防止连续告警风暴 */
   triggerCooldownMs: 30 * 60_000,
 } as const;
 
-export type MetricStatus = "ok" | "alert" | "watch" | "insufficient" | "no-data";
+/** observing：修复刚上线，只看上线后的新样本，攒够 minSamples 前不判定（见 DeployObservation）。 */
+export const DEPLOY_RATE_KEY = "metric:ci-deploy:success-rate";
+export const DEPLOY_DURATION_KEY = "metric:ci-deploy:avg-duration";
+
+export type MetricStatus = "ok" | "alert" | "watch" | "insufficient" | "no-data" | "observing";
 
 export interface DeployWindowSample {
   at: string;
@@ -62,6 +107,13 @@ export interface DeployWindowSample {
   note: string;
   subject: string;
   durationMs?: number;
+}
+
+/** 窗口型指标的观察期：上次修复上线后，只统计上线之后的新部署，攒够 need 次才重新判定。 */
+export interface DeployObservation {
+  sinceAt: string;
+  sampleCount: number;
+  need: number;
 }
 
 export interface DeployMetricSnapshot {
@@ -83,23 +135,55 @@ export interface DeployMetricSnapshot {
   firstAt: string | null;
   lastAt: string | null;
   recentSamples: DeployWindowSample[];
+  /** evaluateDeployMetrics 传了 sinceMs 时给出：这份快照只含上线后的新部署，且样本还没攒够。 */
+  observation?: DeployObservation;
+  /** 合并快照（snapshot()）里按指标分别标注：哪一项还在观察期。 */
+  observations?: { successRate?: DeployObservation; avgDuration?: DeployObservation };
+}
+
+export interface MetricSuppression {
+  report?: import("./doctors.js").HealReportRef;
+  code:
+    | "ignored"
+    | "fixing"
+    | "evaluating"
+    | "awaiting-human"
+    | "awaiting-deploy"
+    | "human-no-fix"
+    | "no-fix-recent"
+    | "low-benefit"
+    | "failed-limit"
+    | "cooldown"
+    | "observing";
+  label: string;
+  detail: string;
+  findingId?: string;
+  until?: string;
 }
 
 export interface MetricSelfHealSnapshot {
   generatedAt: string;
   deploy: DeployMetricSnapshot;
   cache: CacheWindowSummary;
+  route: RouteMetricSnapshot;
+  externalWrite?: ExternalWriteMetricSnapshot;
   thresholds: typeof METRIC_THRESHOLDS;
+  /** 当前超标但被去重/处理中/冷却/屏蔽规则暂缓触发的指标说明（key 为 metricKey 或 metric:cache:<runtimeKind>） */
+  suppressions?: Record<string, MetricSuppression>;
 }
 
 export interface MetricAlertBundle {
   schema: 1;
   alertId: string;
   metricKey: string;
-  kind: "ci-deploy-success-rate" | "ci-deploy-avg-duration";
+  kind: "ci-deploy-success-rate" | "ci-deploy-avg-duration" | "route-disconnect" | "route-speed" | "external-write-conflicts";
   createdAt: string;
   updatedAt: string;
-  deploy: DeployMetricSnapshot;
+  deploy?: DeployMetricSnapshot;
+  route?: RouteMetricSnapshot;
+  routeEntry?: RouteMetricEntrySnapshot;
+  externalWrite?: ExternalWriteMetricSnapshot;
+  externalWriteEntry?: ExternalWriteRuntimeSnapshot;
 }
 
 interface MetricAlertIndex {
@@ -146,7 +230,7 @@ function readRunTimesMap(runsDir: string): Map<string, RunTimes> {
 /** 评估过去 20 次有效 CI 部署的成功率与次均成功耗时。 */
 export function evaluateDeployMetrics(
   deployRoot?: string,
-  opts: { windowSize?: number; minSamples?: number; minSuccessRate?: number; maxAvgOkDurationMs?: number } = {}
+  opts: { windowSize?: number; minSamples?: number; minSuccessRate?: number; maxAvgOkDurationMs?: number; sinceMs?: number } = {}
 ): DeployMetricSnapshot {
   const windowSize = Math.max(1, opts.windowSize ?? METRIC_THRESHOLDS.deploy.windowSize);
   const minSamples = Math.max(1, opts.minSamples ?? METRIC_THRESHOLDS.deploy.minSamples);
@@ -169,7 +253,10 @@ export function evaluateDeployMetrics(
     } catch { /* 日志不可读时返回空样本 */ }
   }
 
-  const windowEntries = valid.slice(-windowSize);
+  // 观察期：只认修复上线之后的新部署；旧窗口里的失败 / 慢部署是修复前的，不能拿来再判一次
+  const observed = opts.sinceMs !== undefined;
+  const counted = observed ? valid.filter((e) => (e.atMs ?? 0) > opts.sinceMs!) : valid;
+  const windowEntries = counted.slice(-windowSize);
   const runs = windowEntries.length ? readRunTimesMap(join(dirs.home, "runs")) : new Map<string, RunTimes>();
 
   const recentSamples: DeployWindowSample[] = windowEntries.map((e) => {
@@ -204,27 +291,34 @@ export function evaluateDeployMetrics(
   const p50OkDurationMs = median(okDurations);
   const slowOkCount = okDurations.filter((d) => d > maxAvgOkDurationMs).length;
 
-  const successRateStatus: MetricStatus = sampleCount === 0
-    ? "no-data"
-    : sampleCount < minSamples
-      ? "insufficient"
-      : successRate! < minSuccessRate
-        ? "alert"
-        : "ok";
-  const avgDurationStatus: MetricStatus = durationSampleCount === 0
-    ? (sampleCount === 0 ? "no-data" : "insufficient")
-    : sampleCount < minSamples
-      ? "insufficient"
-      : avgOkDurationMs! > maxAvgOkDurationMs
-        ? "alert"
-        : "ok";
-  const status: MetricStatus = successRateStatus === "alert" || avgDurationStatus === "alert"
-    ? "alert"
+  const observing = observed && sampleCount < minSamples;
+  const successRateStatus: MetricStatus = observing
+    ? "observing"
     : sampleCount === 0
       ? "no-data"
       : sampleCount < minSamples
         ? "insufficient"
-        : "ok";
+        : successRate! < minSuccessRate
+          ? "alert"
+          : "ok";
+  const avgDurationStatus: MetricStatus = observing
+    ? "observing"
+    : durationSampleCount === 0
+      ? (sampleCount === 0 ? "no-data" : "insufficient")
+      : sampleCount < minSamples
+        ? "insufficient"
+        : avgOkDurationMs! > maxAvgOkDurationMs
+          ? "alert"
+          : "ok";
+  const status: MetricStatus = successRateStatus === "alert" || avgDurationStatus === "alert"
+    ? "alert"
+    : observing
+      ? "observing"
+      : sampleCount === 0
+        ? "no-data"
+        : sampleCount < minSamples
+          ? "insufficient"
+          : "ok";
 
   return {
     windowSize,
@@ -244,7 +338,30 @@ export function evaluateDeployMetrics(
     status,
     firstAt: recentSamples[0]?.at ?? null,
     lastAt: recentSamples[recentSamples.length - 1]?.at ?? null,
-    recentSamples
+    recentSamples,
+    ...(observing ? { observation: { sinceAt: new Date(opts.sinceMs!).toISOString(), sampleCount, need: minSamples } } : {})
+  };
+}
+
+/**
+ * 两项 CI 指标各有各的观察起点（各自的结论各自修复上线）：分别按上线后的新部署算，再拼成一份给水位卡片用。
+ * 数值与状态取各自「上线后」窗口的（观察期结束后仍是，直到窗口被新部署填满）；recentSamples / 首末次仍是完整窗口，只作展示。
+ */
+export function mergeObservedDeploy(base: DeployMetricSnapshot, rate: DeployMetricSnapshot, dur: DeployMetricSnapshot): DeployMetricSnapshot {
+  const observations = {
+    ...(rate.observation ? { successRate: rate.observation } : {}),
+    ...(dur.observation ? { avgDuration: dur.observation } : {})
+  };
+  // 没有观察起点的指标 evaluateDeploy 直接给的是 base 本身；有起点的（含观察期已结束的）都按上线后的样本展示，与产生候选的口径一致
+  if (rate === base && dur === base) return base;
+  const pair = [rate.successRateStatus, dur.avgDurationStatus];
+  const status: MetricStatus = pair.includes("alert") ? "alert" : pair.includes("ok") ? "ok" : pair.includes("observing") ? "observing" : base.status;
+  return {
+    ...base,
+    sampleCount: rate.sampleCount, okCount: rate.okCount, failedCount: rate.failedCount, successRate: rate.successRate,
+    durationSampleCount: dur.durationSampleCount, avgOkDurationMs: dur.avgOkDurationMs, p50OkDurationMs: dur.p50OkDurationMs, slowOkCount: dur.slowOkCount,
+    successRateStatus: rate.successRateStatus, avgDurationStatus: dur.avgDurationStatus, status,
+    ...(Object.keys(observations).length ? { observations } : {})
   };
 }
 
@@ -258,16 +375,18 @@ function buildSuccessRateItem(deploy: DeployMetricSnapshot, alertId?: string): I
   const recentLines = failedSamples.slice(-6).map((s) =>
     `- ${s.at} · ${s.sha} · ${s.outcome}${s.runtimeKind && s.runtimeKind !== "unknown" ? `（${s.runtimeKind}）` : ""}${s.note ? ` — ${s.note.slice(0, 120)}` : ""}`
   );
+  const firstFailedAt = failedSamples[0]?.at ?? deploy.firstAt;
+  const lastFailedAt = failedSamples[failedSamples.length - 1]?.at ?? deploy.lastAt;
   const title = `指标异常：CI 部署成功率 ${pct}（近 ${deploy.sampleCount} 次，基线 ≥${basePct}）`;
   return {
     board: "ci-deploy",
     source: "metric",
-    key: "metric:ci-deploy:success-rate",
+    key: DEPLOY_RATE_KEY,
     title: title.slice(0, 60),
     impact: {
       occurrences: deploy.failedCount,
-      ...(deploy.firstAt ? { firstSeen: deploy.firstAt } : {}),
-      ...(deploy.lastAt ? { lastSeen: deploy.lastAt } : {})
+      ...(firstFailedAt ? { firstSeen: firstFailedAt } : {}),
+      ...(lastFailedAt ? { lastSeen: lastFailedAt } : {})
     },
     verdict: "do",
     confidence: "high",
@@ -311,16 +430,20 @@ function buildAvgDurationItem(deploy: DeployMetricSnapshot, alertId?: string): I
   const slowLines = slowSamples.map((s) =>
     `- ${s.at} · ${s.sha} · 耗时 ${fmtMinutes(s.durationMs ?? null)}${s.subject ? ` — ${s.subject.slice(0, 80)}` : ""}`
   );
+  const slowOkChrono = deploy.recentSamples
+    .filter((s) => s.state === "ok" && typeof s.durationMs === "number" && s.durationMs > deploy.maxAvgOkDurationMs);
+  const firstSlowAt = slowOkChrono[0]?.at ?? deploy.firstAt;
+  const lastSlowAt = slowOkChrono[slowOkChrono.length - 1]?.at ?? deploy.lastAt;
   const title = `指标异常：CI 次均成功耗时 ${avgStr}（近 ${deploy.sampleCount} 次，基线 ≤${baseStr}）`;
   return {
     board: "ci-deploy",
     source: "metric",
-    key: "metric:ci-deploy:avg-duration",
+    key: DEPLOY_DURATION_KEY,
     title: title.slice(0, 60),
     impact: {
       occurrences: Math.max(1, deploy.slowOkCount),
-      ...(deploy.firstAt ? { firstSeen: deploy.firstAt } : {}),
-      ...(deploy.lastAt ? { lastSeen: deploy.lastAt } : {})
+      ...(firstSlowAt ? { firstSeen: firstSlowAt } : {}),
+      ...(lastSlowAt ? { lastSeen: lastSlowAt } : {})
     },
     verdict: "do",
     confidence: "high",
@@ -353,26 +476,172 @@ function buildAvgDurationItem(deploy: DeployMetricSnapshot, alertId?: string): I
   };
 }
 
+function fmtRate(kbps: number | null): string {
+  if (kbps === null || !Number.isFinite(kbps)) return "—";
+  return kbps >= 1024 ? `${(kbps / 1024).toFixed(1)} MB/s` : `${Math.max(1, Math.round(kbps))} KB/s`;
+}
+
+function buildRouteDisconnectItem(route: RouteMetricSnapshot, entry: RouteMetricEntrySnapshot, alertId?: string): IntakeItem {
+  const isWeb = entry.env === "web_domain";
+  const reasonText = Object.entries(entry.disconnectReasons)
+    .sort((a, b) => b[1] - a[1])
+    .map(([k, n]) => `${k} ×${n}`)
+    .join("、");
+  const baseLimit = entry.thresholds.maxDisconnects;
+  const title = `指标异常：${entry.label}近 1 小时中断 ${entry.disconnectCount} 次（基线 ≤${baseLimit} 次）`;
+  const proposal = isWeb
+    ? [
+      "读取指标证据包与同时段前端 network_window / 服务端 server-events 日志，核实 SSE 重连集中在哪个入口（主域/备用域/自建域）与页面",
+      "检查服务端 SSE 心跳保活、超时清理与前端 session-sync 重连退避逻辑，定位异常断流根因并修复",
+      "补齐 SSE 重连或保活相关回归测试并提交，等待人类确认后再部署"
+    ]
+    : entry.env === "lan" || entry.env === "p2p"
+      ? [
+        "读取指标证据包与远程连接日志，核实 WebRTC 直连断开原因（keepalive 超时 / ICE 抖动 / 加密帧异常）",
+        "检查 remote-connect-service 与 webrtc-transport 的直连保活、重协商及无缝回退中继逻辑，修复可复现根因",
+        "补齐直连断连恢复的回归测试并提交，等待人类确认后再部署"
+      ]
+      : [
+        "读取指标证据包与 RelayWebSocketLink 状态记录，核实中继断开原因（心跳超时 / 限流 / 额度 / 跨天切换之外的异常关闭）",
+        "检查 packages/remote-link/src/relay-client.ts 与 apps/web/src/remote-connect-service.ts 的心跳、重连退避与错误处理，修复根因",
+        "补齐中继重连与容错回归测试并提交，等待人类确认后再部署"
+      ];
+  return {
+    board: "remote-access",
+    source: "metric",
+    key: `metric:remote-route:disconnect:${entry.key}`,
+    title: title.slice(0, 60),
+    impact: {
+      occurrences: entry.disconnectCount,
+      firstSeen: route.fromAt,
+      ...(entry.lastAt ? { lastSeen: entry.lastAt } : { lastSeen: route.toAt })
+    },
+    verdict: "do",
+    confidence: "high",
+    requireDeployConfirm: true,
+    reason: `近 1 小时「${entry.label}」累计中断 ${entry.disconnectCount} 次，超过该网络环境基线（≤${baseLimit} 次）${reasonText ? `（原因分布：${reasonText}）` : ""}。`,
+    plan: {
+      title: `排查并修复「${entry.label}」频繁中断（近 1 小时 ${entry.disconnectCount} 次）`,
+      rootCause: reasonText
+        ? `近 1 小时内该线路中断集中在：${reasonText}，需结合对应通道心跳、重连或服务端代理日志定位根因`
+        : `近 1 小时内「${entry.label}」频繁中断，可能存在心跳超时、连接泄漏、限流或网络抖动处理缺陷`,
+      impact: `用户在「${entry.label}」上的实时连接反复中断重连，影响会话消息推送与交互连续性`,
+      proposal,
+      benefit: `将「${entry.label}」近 1 小时中断次数压回 ${baseLimit} 次以内，提升远程连接稳定性`,
+      cost: "中",
+      risk: "涉及远程连接/SSE 保活与重连逻辑，改动提交后必须经人类确认再部署",
+      acceptance: [
+        "定位近 1 小时线路高频中断的主要原因并给出代码修复（若纯外部网络故障则如实说明无需改代码）",
+        "补齐回归测试且全绿，提交到修复分支等待人类确认部署"
+      ]
+    },
+    analysis: [
+      `监控口径：近 1 小时（${route.fromAt} ~ ${route.toAt}），网络环境「${entry.thresholds.label}」基线 ≤${baseLimit} 次`,
+      `当前观测：${entry.label} 中断 ${entry.disconnectCount} 次${reasonText ? `（${reasonText}）` : ""}`,
+      ...(isWeb && entry.meta ? [`Web SSE 附加统计：报错 ${entry.meta.sseErrors ?? 0} 次、建立 ${entry.meta.sseOpens ?? 0} 次、涉及 ${entry.meta.pages ?? 0} 个页面实例`] : []),
+      ...(entry.avgKbps !== null ? [`同窗口实测网速：均值 ${fmtRate(entry.avgKbps)}（最低 ${fmtRate(entry.minKbps)}，${entry.speedSampleCount} 次传输）`] : []),
+      ...(entry.p50RttMs !== null ? [`同窗口延迟：${isWeb ? "API 首字节均值" : "RTT 中位数"} ${entry.p50RttMs} ms（${entry.rttSampleCount} 个样本）`] : []),
+      "部署策略：允许自动开修复会话，修完提交后必须等待人类确认再部署",
+      ...(alertId ? [`证据文件：metric-alerts/${alertId}.json`] : [])
+    ],
+    ...(alertId ? { refs: [{ type: "notice" as const, label: `指标证据包 ${alertId}`, href: `/api/diagnostics/metric-alerts/${alertId}` }] } : {})
+  };
+}
+
+function buildRouteSpeedItem(route: RouteMetricSnapshot, entry: RouteMetricEntrySnapshot, alertId?: string): IntakeItem {
+  const isWeb = entry.env === "web_domain";
+  const speedBad = entry.speedStatus === "alert";
+  const rttBad = entry.rttStatus === "alert";
+  const parts: string[] = [];
+  if (speedBad && entry.avgKbps !== null && entry.thresholds.minAvgKbps !== null) {
+    parts.push(`平均网速 ${fmtRate(entry.avgKbps)}（基线 ≥${fmtRate(entry.thresholds.minAvgKbps)}）`);
+  }
+  if (rttBad && entry.p50RttMs !== null) {
+    parts.push(`${isWeb ? "API 首字节延迟" : "RTT 中位数"} ${entry.p50RttMs} ms（基线 ≤${entry.thresholds.maxP50RttMs} ms）`);
+  }
+  const summary = parts.join("，");
+  const title = `指标异常：${entry.label}近 1 小时${speedBad ? `网速 ${fmtRate(entry.avgKbps)}` : `延迟 ${entry.p50RttMs} ms`}`;
+  return {
+    board: "remote-access",
+    source: "metric",
+    key: `metric:remote-route:speed:${entry.key}`,
+    title: title.slice(0, 60),
+    impact: {
+      occurrences: Math.max(1, speedBad ? entry.speedSampleCount : entry.rttSampleCount),
+      firstSeen: route.fromAt,
+      ...(entry.lastAt ? { lastSeen: entry.lastAt } : { lastSeen: route.toAt })
+    },
+    verdict: "do",
+    confidence: "high",
+    requireDeployConfirm: true,
+    reason: `近 1 小时「${entry.label}」质量跌破该网络环境基线：${summary}。`,
+    plan: {
+      title: `优化「${entry.label}」传输网速与延迟`,
+      rootCause: isWeb
+        ? `近 1 小时 Web / 自有域名 API 首字节均值达 ${entry.p50RttMs} ms（基线 ≤${entry.thresholds.maxP50RttMs} ms），可能存在慢接口阻塞、压缩缺失或服务端事件循环卡顿`
+        : `近 1 小时「${entry.label}」${summary}，可能存在分片/流控窗口偏小、大响应未压缩、冗余轮询占带宽或未及时升级直连路径`,
+      impact: `用户在「${entry.label}」上打开页面、拉取会话历史或加载大附件明显变慢`,
+      proposal: isWeb
+        ? [
+          "读取指标证据包与同时段 server-events 慢请求/卡顿记录，定位拉高首字节耗时的具体路由",
+          "对高频慢接口实施缓存、裁剪负载或异步化改造，减少响应排队耗时",
+          "补齐回归测试并提交，等待人类确认后再部署"
+        ]
+        : [
+          "读取指标证据包，检查 packages/remote-link/src/mac-adapter.ts、mux.ts 与 remote-connect-service.ts 的流控、压缩与直连升级逻辑",
+          "定位导致吞吐偏低或延迟升高的代码瓶颈并实施针对性优化（若属纯外部链路带宽瓶颈则如实报告无需改动）",
+          "补齐回归测试并提交，等待人类确认后再部署"
+        ],
+      benefit: `将「${entry.label}」恢复到该网络环境正常网速与延迟基线内，提升远程访问流畅度`,
+      cost: "中",
+      risk: "涉及远程通道流控或接口响应路径，改动提交后必须经人类确认再部署",
+      acceptance: [
+        "定位导致该线路近 1 小时网速偏慢或延迟偏高的主要瓶颈",
+        "补齐回归测试且全绿，提交到修复分支等待人类确认部署"
+      ]
+    },
+    analysis: [
+      `监控口径：近 1 小时（${route.fromAt} ~ ${route.toAt}），网络环境「${entry.thresholds.label}」基线：${entry.thresholds.minAvgKbps !== null ? `网速 ≥${fmtRate(entry.thresholds.minAvgKbps)}（≥${entry.thresholds.minSpeedSamples} 次传输），` : ""}${isWeb ? "API 首字节均值" : "RTT 中位数"} ≤${entry.thresholds.maxP50RttMs} ms（≥${entry.thresholds.minRttSamples} 个样本）`,
+      `当前观测：${summary}`,
+      ...(entry.avgKbps !== null ? [`传输速率：均值 ${fmtRate(entry.avgKbps)}、最低 ${fmtRate(entry.minKbps)}（共 ${entry.speedSampleCount} 次 ≥16 KB 响应）`] : []),
+      ...(entry.p50RttMs !== null ? [`延迟：${entry.p50RttMs} ms（共 ${entry.rttSampleCount} 个样本）`] : []),
+      `同窗口中断次数：${entry.disconnectCount} 次（基线 ≤${entry.thresholds.maxDisconnects} 次）`,
+      "部署策略：允许自动开修复会话，修完提交后必须等待人类确认再部署",
+      ...(alertId ? [`证据文件：metric-alerts/${alertId}.json`] : [])
+    ],
+    ...(alertId ? { refs: [{ type: "notice" as const, label: `指标证据包 ${alertId}`, href: `/api/diagnostics/metric-alerts/${alertId}` }] } : {})
+  };
+}
+
 export interface MetricSelfHealServiceOptions {
   /** 诊断数据根目录（证据包落在 <dir>/metric-alerts/） */
   dir: string;
   /** 部署目录根（默认 PI_AGENT_GUI_ROOT 或 ~/.pi-agent-gui） */
   deployRoot?: string;
+  /** 这个 CI 指标上次修复上线的时间（ms）；有值就进入观察期，只统计这之后的新部署。 */
+  observeSince?: (metricKey: string) => number | undefined;
   /** 读取实时缓存样本的函数 */
   readCacheSamples?: () => CacheMonitorSample[];
+  readExternalWriteSamples?: (now: Date) => ExternalWriteSample[];
+  /** 读取当前活跃连接的线路提示（让 0 中断的在线线路也显示正常水位） */
+  readActiveRoutes?: () => ActiveRouteHint[];
+  /** 测试注入：自定义读取近 1 小时 Web/自有域名 SSE 窗口 */
+  readWebSse?: (now: Date, windowMs: number) => WebDomainSseWindow;
   now?: () => Date;
   log?: (message: string) => void;
 }
 
 /**
  * 指标自愈服务：
- * - snapshot()：返回 CI 部署（近 20 次）+ 会话缓存（近 5 次）的实时指标水位快照（给设置 → 自愈页展示）；
- * - collect()：评估 CI 部署指标越线并落盘证据包，返回待投入自愈的 IntakeItem[]；
+ * - snapshot()：返回 CI 部署（近 20 次）+ 会话缓存（近 5 次）+ 连接线路与外部写入（近 1 小时）的实时指标水位快照；
+ * - collect()：评估 CI 部署、连接线路与外部写入指标越线并落盘证据包，返回待投入自愈的 IntakeItem[]；
+ * - recordRouteEvent()：持久化单条线路中断 / 测速 / 延迟事件；
  * - canTrigger() / markTriggered()：30 分钟冷却门，避免同指标反复即时触发检测。
  */
 export class MetricSelfHealService {
   private readonly alertsDir: string;
   private readonly indexPath: string;
+  private readonly routeStore: RouteMetricStore;
   private readonly now: () => Date;
   private index: MetricAlertIndex;
 
@@ -381,42 +650,115 @@ export class MetricSelfHealService {
     mkdirSync(this.alertsDir, { recursive: true, mode: 0o700 });
     this.indexPath = join(this.alertsDir, "index.json");
     this.now = opts.now ?? (() => new Date());
+    this.routeStore = new RouteMetricStore(opts.dir, this.now);
     this.index = this.loadIndex();
+  }
+
+  /** 记录一条连接线路中断 / 测速 / 延迟事件（由 RemoteConnectService 实时回调）。 */
+  recordRouteEvent(event: RouteMetricEvent): void {
+    this.routeStore.record(event);
+  }
+
+  private evaluateRoute(now: Date): RouteMetricSnapshot {
+    const windowMs = METRIC_THRESHOLDS.route.windowMs;
+    const toMs = now.getTime();
+    const fromMs = toMs - windowMs;
+    const events = this.routeStore.readSince(fromMs, toMs);
+    const activeRoutes = this.opts.readActiveRoutes?.() ?? [];
+    const webSse = this.opts.readWebSse?.(now, windowMs);
+    return evaluateRouteMetrics({
+      diagnosticsDir: this.opts.dir,
+      events,
+      activeRoutes,
+      ...(webSse ? { webSse } : {}),
+      now,
+      windowMs,
+    });
+  }
+
+  /** CI 两项指标各自按观察期评估：没有观察起点的那项就是完整窗口。 */
+  private evaluateDeploy(): { base: DeployMetricSnapshot; rate: DeployMetricSnapshot; dur: DeployMetricSnapshot } {
+    const base = evaluateDeployMetrics(this.opts.deployRoot);
+    const since = (key: string) => {
+      const ms = this.opts.observeSince?.(key);
+      return ms !== undefined && Number.isFinite(ms) ? { sinceMs: ms } : undefined;
+    };
+    const rateSince = since(DEPLOY_RATE_KEY), durSince = since(DEPLOY_DURATION_KEY);
+    return {
+      base,
+      rate: rateSince ? evaluateDeployMetrics(this.opts.deployRoot, rateSince) : base,
+      dur: durSince ? evaluateDeployMetrics(this.opts.deployRoot, durSince) : base
+    };
   }
 
   snapshot(): MetricSelfHealSnapshot {
     const now = this.now();
-    const deploy = evaluateDeployMetrics(this.opts.deployRoot);
+    const { base, rate, dur } = this.evaluateDeploy();
+    const deploy = mergeObservedDeploy(base, rate, dur);
     const samples = this.opts.readCacheSamples?.() ?? [];
     const cache = summarizeCacheWindow(samples, {
       windowSize: METRIC_THRESHOLDS.cache.windowSize,
       anomalyThreshold: METRIC_THRESHOLDS.cache.anomalyThreshold,
       now
     });
+    const route = this.evaluateRoute(now);
     return {
       generatedAt: now.toISOString(),
       deploy,
       cache,
+      route,
+      externalWrite: evaluateExternalWrites(this.opts.readExternalWriteSamples?.(now) ?? [], now),
       thresholds: METRIC_THRESHOLDS
     };
   }
 
   /**
-   * 采集当前越线的 CI 部署指标候选；仅在 persist=true（真跑或即时触发）时落盘证据包，
+   * 采集当前越线的 CI 部署、连接线路与外部写入指标候选；仅在 persist=true（真跑或即时触发）时落盘证据包，
    * pending() 只读预演时传 persist=false，不产生磁盘副作用。
    */
-  collect(opts: { persist?: boolean } = {}): { items: IntakeItem[]; deploy: DeployMetricSnapshot } {
-    const deploy = evaluateDeployMetrics(this.opts.deployRoot);
+  collect(opts: { persist?: boolean } = {}): { items: IntakeItem[]; deploy: DeployMetricSnapshot; route: RouteMetricSnapshot } {
+    const now = this.now();
+    const { base: deploy, rate, dur } = this.evaluateDeploy();
+    const route = this.evaluateRoute(now);
     const items: IntakeItem[] = [];
-    if (deploy.successRateStatus === "alert") {
-      const alertId = opts.persist ? this.upsertBundle("metric:ci-deploy:success-rate", "ci-deploy-success-rate", deploy) : this.index.byKey["metric:ci-deploy:success-rate"]?.alertId;
-      items.push(buildSuccessRateItem(deploy, alertId));
+    if (rate.successRateStatus === "alert") {
+      const alertId = opts.persist
+        ? this.upsertBundle(DEPLOY_RATE_KEY, "ci-deploy-success-rate", { deploy: rate })
+        : this.index.byKey[DEPLOY_RATE_KEY]?.alertId;
+      items.push(buildSuccessRateItem(rate, alertId));
     }
-    if (deploy.avgDurationStatus === "alert") {
-      const alertId = opts.persist ? this.upsertBundle("metric:ci-deploy:avg-duration", "ci-deploy-avg-duration", deploy) : this.index.byKey["metric:ci-deploy:avg-duration"]?.alertId;
-      items.push(buildAvgDurationItem(deploy, alertId));
+    if (dur.avgDurationStatus === "alert") {
+      const alertId = opts.persist
+        ? this.upsertBundle(DEPLOY_DURATION_KEY, "ci-deploy-avg-duration", { deploy: dur })
+        : this.index.byKey[DEPLOY_DURATION_KEY]?.alertId;
+      items.push(buildAvgDurationItem(dur, alertId));
     }
-    return { items, deploy };
+    for (const entry of route.routes) {
+      if (entry.disconnectStatus === "alert") {
+        const key = `metric:remote-route:disconnect:${entry.key}`;
+        const alertId = opts.persist
+          ? this.upsertBundle(key, "route-disconnect", { route, routeEntry: entry })
+          : this.index.byKey[key]?.alertId;
+        items.push(buildRouteDisconnectItem(route, entry, alertId));
+      }
+      if (entry.speedStatus === "alert" || entry.rttStatus === "alert") {
+        const key = `metric:remote-route:speed:${entry.key}`;
+        const alertId = opts.persist
+          ? this.upsertBundle(key, "route-speed", { route, routeEntry: entry })
+          : this.index.byKey[key]?.alertId;
+        items.push(buildRouteSpeedItem(route, entry, alertId));
+      }
+    }
+    const externalWrite = evaluateExternalWrites(this.opts.readExternalWriteSamples?.(now) ?? [], now);
+    for (const entry of externalWrite.runtimes) {
+      if (entry.status !== "alert") continue;
+      const key = externalWriteMetricKey(entry.runtimeKind);
+      const alertId = opts.persist
+        ? this.upsertBundle(key, "external-write-conflicts", { externalWrite, externalWriteEntry: entry })
+        : this.index.byKey[key]?.alertId;
+      items.push(buildExternalWriteItem(externalWrite, entry, alertId));
+    }
+    return { items, deploy, route };
   }
 
   readBundle(alertId: string): MetricAlertBundle | null {
@@ -427,13 +769,19 @@ export class MetricSelfHealService {
     catch { return null; }
   }
 
-  /** 这个指标 key 是否已经过完即时触发冷却期（30 分钟）。 */
-  canTrigger(metricKey: string, cooldownMs = METRIC_THRESHOLDS.triggerCooldownMs): boolean {
+  /** 这个指标 key 剩余的即时触发冷却毫秒数（0 表示已过冷却期）。 */
+  cooldownRemainingMs(metricKey: string, cooldownMs = METRIC_THRESHOLDS.triggerCooldownMs): number {
     this.index = this.loadIndex();
     const last = this.index.lastTriggeredAt[metricKey];
-    if (!last) return true;
+    if (!last) return 0;
     const elapsed = this.now().getTime() - Date.parse(last);
-    return !Number.isFinite(elapsed) || elapsed >= cooldownMs;
+    if (!Number.isFinite(elapsed) || elapsed >= cooldownMs) return 0;
+    return Math.max(0, cooldownMs - elapsed);
+  }
+
+  /** 这个指标 key 是否已经过完即时触发冷却期（30 分钟）。 */
+  canTrigger(metricKey: string, cooldownMs = METRIC_THRESHOLDS.triggerCooldownMs): boolean {
+    return this.cooldownRemainingMs(metricKey, cooldownMs) === 0;
   }
 
   markTriggered(metricKey: string): void {
@@ -442,7 +790,11 @@ export class MetricSelfHealService {
     this.saveIndex();
   }
 
-  private upsertBundle(metricKey: string, kind: MetricAlertBundle["kind"], deploy: DeployMetricSnapshot): string {
+  private upsertBundle(
+    metricKey: string,
+    kind: MetricAlertBundle["kind"],
+    payload: { deploy?: DeployMetricSnapshot; route?: RouteMetricSnapshot; routeEntry?: RouteMetricEntrySnapshot; externalWrite?: ExternalWriteMetricSnapshot; externalWriteEntry?: ExternalWriteRuntimeSnapshot }
+  ): string {
     this.index = this.loadIndex();
     const nowIso = this.now().toISOString();
     const existing = this.index.byKey[metricKey];
@@ -455,7 +807,11 @@ export class MetricSelfHealService {
       kind,
       createdAt: prev?.createdAt ?? nowIso,
       updatedAt: nowIso,
-      deploy
+      ...(payload.deploy ? { deploy: payload.deploy } : {}),
+      ...(payload.route ? { route: payload.route } : {}),
+      ...(payload.routeEntry ? { routeEntry: payload.routeEntry } : {}),
+      ...(payload.externalWrite ? { externalWrite: payload.externalWrite } : {}),
+      ...(payload.externalWriteEntry ? { externalWriteEntry: payload.externalWriteEntry } : {}),
     };
     this.writeJson(join(this.alertsDir, `${alertId}.json`), bundle);
     this.index.byKey[metricKey] = { alertId, updatedAt: nowIso };

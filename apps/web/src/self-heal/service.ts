@@ -10,6 +10,8 @@
  * 跑不跑只看「有没有未处理的新增」：新指纹 / 恶化（次数翻倍、新 runtime、新版本）/ 非「值得做」满 14 天复评。
  * 定时和手动同一套判据：待处理为空就跳过（不发通知，但留下跳过原因，页面上看得到）。
  */
+import { dirname } from "node:path";
+import { previewRun, readUiPreviewImage, type UiContext, type UiPreview } from "./ui-preview.js";
 import { randomUUID } from "node:crypto";
 import type { ModelInvocationPort } from "@pi-agent/model-port";
 import { isPeak, nextOffPeak } from "../deepseek-peak.js";
@@ -23,13 +25,23 @@ import { BOARDS, boardById, boardOfFingerprint, boardOfTrace, type BoardId } fro
 import { domainOf, domainTitle, DOMAIN_LABEL, type DomainId } from "./domain.js";
 import { clusterTitle, incidentClusters, incidentKey, incidentTitle, isIncidentKey, isTransportType, transportClusterKey, transportTypeOfKey } from "./cluster.js";
 import { SELF_HEAL_LAYERS, layerOfSource } from "./layers.js";
-import type { MetricAlertBundle, MetricSelfHealSnapshot } from "./metrics.js";
+import { HOST_GUARD_THRESHOLDS, type HostGuardSnapshot } from "./host-guard.js";
+import type { MetricAlertBundle, MetricSelfHealSnapshot, MetricSuppression } from "./metrics.js";
+import { routeNameOf, uiIssuesOf, type NormalizedUiReviewRun, type UiReviewSnapshot } from "./ui-review.js";
 import { statsItem, type IntakeItem, type IntakeQueue } from "./intake.js";
-import { classify, evaluateRisk, judgeDiff, type Plan } from "./policy.js";
-import { deployPrompt, fixPrompt, type FixMode } from "./prompt.js";
+import { classify, evaluateRisk, judgeDiff, type Plan, type RiskEvaluationPlan } from "./policy.js";
+import { deployPrompt, fixPrompt, uiPreviewPrompt, uiAcceptancePrompt, type FixMode } from "./prompt.js";
 import { classifyFailure, isTransient, KIND_LABEL } from "./failure.js";
-import { benefitOf, costTierOf, judgeLoss, LOSS_LABEL, roiOf, roiStale, roiText, ROI_MIN_BENEFIT, ROI_TOP_INPUT, type CostTier, type RoiEntry } from "./roi.js";
-import { RESULT_LABEL, type BoardSettings, type Check, type Finding, type NightlyRegressionStatus, type PendingDigest, type PendingSummary, type Result, type SelfHealStore, type SkipRecord } from "./store.js";
+import { benefitCrossedThreshold, benefitOf, costTierOf, judgeLoss, LOSS_LABEL, roiOf, roiStale, roiText, ROI_MIN_BENEFIT, ROI_TOP_INPUT, type CostTier, type RoiEntry } from "./roi.js";
+import type { HealDoctor, HealReportRef } from "./doctors.js";
+import { RESULT_LABEL, UI_RULING_REASON_LABEL, type UiRuling, type UiRulingReason, type BoardSettings, type Check, type Finding, type NightlyRegressionStatus, type PendingDigest, type PendingSummary, type Result, type SelfHealStore, type SkipRecord } from "./store.js";
+
+/** 预览失败原因给人看：额度类的原始英文提示换成一句人话，并保留重试入口。 */
+export function friendlyPreviewFailure(reason: string, quotaFlag?: boolean): string {
+  if (classifyFailure(reason, quotaFlag) !== "quota") return reason;
+  const resets = /try again at ([^.]+?)\.?$/i.exec(reason)?.[1];
+  return `预览所用运行时额度用完了${resets ? `（${resets} 恢复）` : ""}，且没有其他可用运行时；有额度后点「重新生成对比图」`;
+}
 
 export const SCHEDULE_HOUR = 3, SCHEDULE_MINUTE = 0;
 /** 每晚定时汇总的兜底最晚发出时刻（北京时间）：超过这个点仍有修复或全量测试没收尾，按当前进度先发 1 条，避免漏发。 */
@@ -63,6 +75,36 @@ export const DEPLOYING_LABEL = "修复会话（改动检查通过，自动部署
  */
 export const awaitingDeploy = (f: Finding): boolean =>
   f.result === "awaiting-human" && /等你确认部署|没有成功上线/.test(f.resultReason) && f.tasks.some((t) => t.type === "commit");
+/** 部署中：人点了「确认部署」（或改动核对通过自动部署）后，修复会话在跑部署，结论还停在 fixing。 */
+export const deployingOf = (f: Finding): boolean => {
+  if (f.result !== "fixing") return false;
+  const task = [...f.tasks].reverse().find((t) => t.type === "session");
+  return !!task && task.label === DEPLOYING_LABEL;
+};
+/** 页面进度条的四步（与守候进程的真实阶段一一对应：登记 → 检查与准备 → 等空闲 → 切换上线）。 */
+export const DEPLOY_STEPS = ["排队", "过门禁", "等空闲", "上线"] as const;
+/** 部署队列里一个请求的只读视图（deploy-queue 的 DeployRequestView 子集，测试可直接构造）。 */
+export interface DeployRequestLike {
+  id: string; sha?: string; requestedAt?: string; startedAt?: string;
+  progress?: { phase: string; since?: string; detail?: string };
+  wait?: { short?: string; detail?: string };
+}
+export interface DeployView { step: number; steps: readonly string[]; label: string; detail: string; since?: string; sha?: string; failed?: boolean }
+/** 请求 → 进度条第几步。没有请求（刚发给会话、还没登记）算排队。 */
+export function deployViewOf(req: DeployRequestLike | undefined): DeployView {
+  const base = { steps: DEPLOY_STEPS };
+  if (!req) return { ...base, step: 0, label: "正在发起", detail: "已让修复会话去部署，等它登记部署请求。" };
+  const sha = req.sha ? { sha: req.sha } : {};
+  const phase = req.progress?.phase;
+  const since = req.progress?.since ?? req.startedAt ?? req.requestedAt;
+  const at = since ? { since } : {};
+  if (!req.startedAt || !phase) return { ...base, ...sha, ...at, step: 0, label: "排队中", detail: req.wait?.detail || req.wait?.short || "已排队，等前面的部署或平台空闲。" };
+  if (phase === "preparing") return { ...base, ...sha, ...at, step: 1, label: "过门禁", detail: req.progress?.detail || "正在检查与准备候选版本，当前线上服务继续运行。" };
+  if (phase === "idle" || phase === "waiting") return { ...base, ...sha, ...at, step: 2, label: "等空闲", detail: req.progress?.detail || "检查已完成，正在等平台空闲再切换。" };
+  if (phase === "switching") return { ...base, ...sha, ...at, step: 3, label: "上线中", detail: req.progress?.detail || "正在切换服务并核对新版本是否就绪。" };
+  if (phase === "ready") return { ...base, ...sha, ...at, step: 4, label: "已上线", detail: req.progress?.detail || "新版本已上线并通过就绪检查。" };
+  return { ...base, ...sha, ...at, step: 1, label: "没有上线", detail: req.progress?.detail || "本次发布未完成，请查看部署结果。", failed: true };
+}
 /** 让会话部署的请求记在任务卡里（带时间）：既是幂等键的序号，也让对账知道「刚发出去，会话还没开始跑」。 */
 const DEPLOY_NOTICE = "让会话部署";
 const deployNotices = (f: Finding) => f.tasks.filter((t) => t.type === "notice" && t.label.startsWith(DEPLOY_NOTICE));
@@ -128,16 +170,17 @@ export interface SelfHealRound {
 }
 
 /** 一轮的聚合：只读 checks + findings，不另存一份统计（老数据也能算出来）。 */
-function roundOf(runId: string, checks: Check[], findings: Map<string, Finding>): SelfHealRound {
+function roundOf(runId: string, checks: Check[], findings: Map<string, Finding>, uiRun?: NormalizedUiReviewRun | null): SelfHealRound {
   const startedAt = checks.reduce((a, c) => (!a || c.startedAt < a ? c.startedAt : a), "");
   const finishedAt = checks.every((c) => !!c.finishedAt) ? checks.reduce((a, c) => (c.finishedAt! > a ? c.finishedAt! : a), "") : null;
   const items = [...new Set(checks.flatMap((c) => c.findingIds))].map((id) => findings.get(id)).filter((f): f is Finding => !!f && !f.parentId);
   const count = (list: Finding[], result: Result) => list.filter((f) => f.result === result).length;
   const errors = checks.reduce((n, c) => n + (c.scanned || 0), 0);
+  const uiScanned = checks.reduce((n, c) => n + (c.uiScanned || 0), 0) || uiRun?.scanned || 0;
   const layers = SELF_HEAL_LAYERS.map((l): RoundLayerStat => {
     const mine = items.filter((f) => layerOfSource(f.source) === l.id);
-    // 报错层看「覆盖多少条报错」，缓存 / flaky 层看「有几条告警」；其余三层本轮没有条目
-    const scanned = l.id === "error" ? errors : mine.length;
+    // 报错层看「覆盖多少条报错」，UI 层看「实际核对几页」，缓存 / flaky 层看「有几条告警」；其余两层本轮没有条目
+    const scanned = l.id === "error" ? errors : l.id === "ui" ? Math.max(uiScanned, mine.length) : mine.length;
     return {
       id: l.id, name: l.name, scanned, findings: mine.length,
       fixed: count(mine, "fixed"), noFix: count(mine, "no-fix"), awaiting: count(mine, "awaiting-human"),
@@ -172,10 +215,14 @@ export interface TraceFinding {
   occurrences: number; lastSeen: string; triage?: Triage;
 }
 
-export interface LaunchInput { findingId: string; /** 这条结论第几次开修复会话（幂等键要带上，否则重开会撞上一次的键） */ attempt?: number; board: BoardId; title: string; prompt: string; noteId?: string }
+export interface LaunchInput { findingId: string; purpose?: "ui-preview" | "ui-acceptance"; /** 这条结论第几次开修复会话（幂等键要带上，否则重开会撞上一次的键） */ attempt?: number; board: BoardId; title: string; prompt: string; noteId?: string; /** 本次不要再用的运行时（上一个会话因额度/服务问题没跑完） */ excludeRuntimes?: string[] }
 /** 合并同类结论的结果（原来的条目沉为子项，只留一条等人决定）。 */
 export interface MergeSummary { groups: Array<{ board: BoardId; key: string; title: string; rootId: string; count: number }>; absorbed: number }
 export interface SessionOutcome {
+  runtime?: string;
+  model?: string;
+  effort?: string;
+  requestedModel?: string;
   /** 会话还在跑（含排队中） */
   active: boolean;
   /** 修复分支上有没有提交（相对创建时的 base） */
@@ -183,6 +230,8 @@ export interface SessionOutcome {
   /** 分支最新提交是否已进 main */
   merged: boolean;
   head?: string;
+  worktreeHead?: string;
+  baseCommit?: string;
   /** 分支相对创建时 base 改了哪些文件（按实际改动判定能否自动上线用） */
   files?: string[];
   lastTurn?: "completed" | "failed" | "cancelled" | string;
@@ -190,6 +239,8 @@ export interface SessionOutcome {
   quotaFailure?: boolean;
   /** 最后一轮的失败原因（runtime 给的文字，用来分辨额度 / 服务问题和代码问题） */
   failureReason?: string;
+  /** 会话正常结束但主动报告预览失败；即使 worktree 回收也保留可读原因。 */
+  previewFailureReason?: string;
   /** 分支已不在（会话归档后被清理），无法核实 */
   gone?: boolean;
 }
@@ -212,16 +263,24 @@ export interface SelfHealDeps {
   errorStats: Pick<ErrorStatsService, "start" | "store" | "pendingPreview">;
   traceFindings: () => TraceFinding[];
   port?: ModelInvocationPort | undefined;
+  /** 多模型风险评估席位解析：1 号位读 Pi 默认模型，2 号位按 claude-code > antigravity > codex 选 1 个有额度的默认模型 */
+  riskReviewers?: () => Promise<RiskEvaluationPlan>;
   /** 各来源投递的结论候选（错误统计 / 链路分诊在夜检里同步投递） */
   intake?: IntakeQueue;
   /** 缓存监控的未关闭告警（自愈发问） */
   cacheAlerts?: () => IntakeItem[];
-  /** 第 5 层「指标自愈」：CI 部署（近 20 次）与会话缓存（近 5 次）的指标快照、候选与冷却 */
+  /** 第 1 层「主机进程自愈」：主进程守护（com.pi-agent.web）+ 硬盘容量守护快照与巡检 */
+  hostGuard?: {
+    snapshot: () => HostGuardSnapshot;
+    check: (trigger?: "periodic" | "manual") => Promise<HostGuardSnapshot>;
+  };
+  /** 第 5 层「指标自愈」：CI 部署（近 20 次）、会话缓存（近 5 次）、连接线路与外部写入（近 1 小时）的指标快照、候选与冷却 */
   metrics?: {
     snapshot: () => MetricSelfHealSnapshot;
     collect: (opts?: { persist?: boolean }) => { items: IntakeItem[] };
     readBundle?: (alertId: string) => MetricAlertBundle | null;
     canTrigger?: (metricKey: string) => boolean;
+    cooldownRemainingMs?: (metricKey: string) => number;
     markTriggered?: (metricKey: string) => void;
   };
   /** 服务端事件流的采集（MCP/skill、开源发布、远程访问、统计四个板块 + 主机进程层）：候选 + 各板块扫到的事件条数 */
@@ -231,7 +290,11 @@ export interface SelfHealDeps {
     /** 有界面升级待核对的页数：只读 git，不调模型 */
     pending: () => number;
     /** 核对并产出方案候选；限额与基线都在里面 */
-    collect: (opts: { settings: BoardSettings | undefined }) => Promise<{ items: IntakeItem[]; scanned: number; costUsd: number; note: string }>;
+    collect: (opts: { settings: BoardSettings | undefined; runId?: string; rulings?: readonly UiRuling[]; onRulingHits?: (ids: string[]) => void }) => Promise<{ items: IntakeItem[]; scanned: number; costUsd: number; note: string }>;
+    /** 只读快照：当前限额、待查排队与最近巡检明细 */
+    snapshot?: () => UiReviewSnapshot;
+    /** 查某一轮夜检对应的 UI 巡检明细 */
+    forRun?: (runId: string, startedAt: string, finishedAt: string | null) => NormalizedUiReviewRun | null;
   };
   /** 门禁 flaky：状态块 + 需要修的候选（同一文件 14 天内被隔离 ≥2 次） */
   flaky?: () => { status: FlakyStatus; items: IntakeItem[] };
@@ -245,8 +308,15 @@ export interface SelfHealDeps {
   deleteNotes?: (ids: string[]) => number;
   /** 迁移前的 JSON 备份：给定名字，返回备份目录里的路径 */
   backup?: (name: string) => string | undefined;
-  launchFix: (input: LaunchInput) => Promise<{ sessionId: string }>;
+  launchFix: (input: LaunchInput) => Promise<{ sessionId: string; runtime?: string; model?: string; requestedModel?: string; effort?: string }>;
   inspectSession: (sessionId: string) => SessionOutcome | undefined;
+  /** 回收不再需要 worktree 的自愈内部会话（归档并清理 worktree，聊天记录保留）。 */
+  archiveSession?: (sessionId: string) => Promise<void>;
+  readUiPreview?: (finding: Finding) => Pick<UiPreview, "summary" | "fixture" | "comparisons">;
+  readUiAcceptance?: (finding: Finding) => Pick<UiPreview, "summary" | "fixture" | "comparisons">;
+  recoverUiContext?: (finding: Finding) => UiContext | undefined;
+  /** 每个会话当前排队 / 部署中的部署请求（修复会话部署时，页面据此画「部署中」进度条）；不给就只显示「部署中」不画步骤 */
+  deployRequests?: () => Promise<Map<string, DeployRequestLike>>;
   /** 改动检查通过后，在修复会话里再发一条消息让它部署 */
   requestDeploy?: (sessionId: string, files: string[], opts: { attempt: number; by: "auto" | "human"; head?: string }) => Promise<void>;
   /** href 不传时落在自愈一级页；有人要办的事应传「等你决定」页，别让通知点进去什么都看不到 */
@@ -262,12 +332,21 @@ export interface SelfHealDeps {
 
 const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n)}…` : t);
 
+/** 兼容 ISO 字符串与部署日志本地时间（YYYY-MM-DD HH:mm:ss）的时间解析。 */
+function parseFindingTimeMs(raw: string | undefined): number {
+  if (!raw) return Number.NaN;
+  const trimmed = raw.trim();
+  if (!trimmed) return Number.NaN;
+  return Date.parse(trimmed.includes("T") ? trimmed : trimmed.replace(" ", "T"));
+}
+
 export class SelfHealService {
   private running: Promise<unknown> | null = null;
   private reconciling = false;
   /** 真正在跑的那一轮：看门狗超时后 running 会释放，但它还在跑，不能重开一轮 */
   private inflight: Promise<unknown> | null = null;
   private pendingCache: PendingSummary | null = null;
+  private uiSnapshotCache: { at: number; value: UiReviewSnapshot | null } | null = null;
   private readonly ownedRuns = new Set<string>();
   private readonly now: () => Date;
   readonly store: SelfHealStore;
@@ -302,7 +381,10 @@ export class SelfHealService {
       const triage = await this.triagePending();
       const cache = this.deps.cacheAlerts?.().length ?? 0;
       let metrics = 0;
-      try { metrics = (this.deps.metrics?.collect({ persist: false }).items ?? []).filter((i) => !this.deps.store.reusable(i.board, i.key, now)).length; } catch { metrics = 0; }
+      try {
+        metrics = (this.deps.metrics?.collect({ persist: false }).items ?? [])
+          .filter((i) => !this.metricSuppression(i, now, { checkCooldown: false })).length;
+      } catch { metrics = 0; }
       const flaky = this.deps.flaky?.().items.length ?? 0;
       const assess = preview?.assess ?? 0;
       // 服务端事件采集：只数还没有可复用结论的候选；读失败当没有，不能让「待处理」都算不出来
@@ -378,8 +460,123 @@ export class SelfHealService {
   }
 
   /**
-   * 指标自愈即时触发：只处理越线的 CI 部署指标与会话缓存告警，不触发耗时的全量错误统计与链路分诊。
+   * 判定一条已判 `no-fix` 的结论是否应当打破复用、重新进入评估：
+   * - 人明确决定不修的 14 天内不自动翻案；
+   * - 收益太小判不修的：最新频次让收益跨过 ROI_MIN_BENEFIT，或满 14 天/次数翻倍即重评；
+   * - 指标类（固定滚动窗口）其他 `no-fix`（如修复会话判不需改动）：之后异常频次升高或出现新的异常事件即重评，避免 14 天死锁。
+   */
+  private shouldReopenNoFix(f: Finding, item: IntakeItem, now: Date): { reopen: boolean; reason?: string } {
+    if (f.result !== "no-fix") return { reopen: false };
+    if (f.resultReason.startsWith("你决定不修复") || awaitingDeploy(f)) return { reopen: false };
+    if (benefitCrossedThreshold(f.roi, item.impact, f.resultReason)) {
+      return { reopen: true, reason: "收益已跨过门槛，重新评估" };
+    }
+    if (f.roi && roiStale(f.roi, item.impact, now)) {
+      return { reopen: true, reason: "满 14 天或次数翻倍，重新看收益" };
+    }
+    if ((item.source === "metric" || item.source === "cache") && !f.resultReason.startsWith("收益太小")) {
+      const prevOcc = f.roi?.baseOccurrences ?? f.impact?.occurrences ?? 0;
+      const curOcc = item.impact?.occurrences ?? 0;
+      if (curOcc > prevOcc) {
+        return { reopen: true, reason: `指标异常次数增加（${prevOcc} → ${curOcc}），重新评估` };
+      }
+      const lastSeenMs = parseFindingTimeMs(item.impact?.lastSeen);
+      const decidedMs = Date.parse(f.updatedAt);
+      if (Number.isFinite(lastSeenMs) && Number.isFinite(decidedMs) && lastSeenMs > decidedMs) {
+        return { reopen: true, reason: "上次判不修后出现新的指标异常，重新评估" };
+      }
+    }
+    return { reopen: false };
+  }
+
+  /**
+   * 窗口型指标（CI 近 20 次部署）的观察起点：这个指标最近一次「修复已合入 main 并上线」的时间。
+   * 窗口里装的多是修复前的失败 / 慢部署，修复刚上线就再判一次必然还是红的，于是每修好一条就又冒出一条。
+   * 返回值交给指标服务：只统计这之后的新部署，攒够最小样本数再判定（观察期内不会产生新候选）。没修过的指标返回 undefined。
+   */
+  metricObservedSince(key: string): number | undefined {
+    let latest: number | undefined;
+    for (const f of this.store.state.findings) {
+      if (f.parentId || f.source !== "metric" || f.key !== key || f.result !== "fixed") continue;
+      const at = Date.parse([...f.history].reverse().find((h) => h.result === "fixed")?.at ?? f.updatedAt);
+      if (Number.isFinite(at) && (latest === undefined || at > latest)) latest = at;
+    }
+    return latest;
+  }
+
+  /**
+   * 评估某条超标指标候选当前是否被抑制（屏蔽 / 处理中 / 待审核 / 近期不修且无新恶化 / 冷却中）。
+   * 返回 null 表示允许触发检测；返回 MetricSuppression 时用于跳过触发并在界面标注原因。
+   */
+  private metricSuppression(item: IntakeItem, now: Date, opts: { checkCooldown?: boolean } = {}): MetricSuppression | null {
+    if (this.deps.store.ignoredBy(item.board, item.key, item.title)) {
+      return { code: "ignored", label: "已屏蔽", detail: "已加入屏蔽规则，暂不自动触发" };
+    }
+    const reused = this.deps.store.reusable(item.board, item.key, now);
+    if (reused) {
+      if (reused.result === "fixing") {
+        return { code: "fixing", label: "修复中", detail: "已有修复会话进行中", findingId: reused.id };
+      }
+      if (reused.result === "evaluating") {
+        return { code: "evaluating", label: "评估中", detail: "正在评估风险收益", findingId: reused.id };
+      }
+      if (reused.result === "awaiting-human") {
+        if (awaitingDeploy(reused)) {
+          return { code: "awaiting-deploy", label: "待确认部署", detail: "修复已提交，等你确认部署", findingId: reused.id };
+        }
+        if (reused.resultReason.startsWith(QUEUE_PREFIX)) {
+          return { code: "awaiting-human", label: "排队中", detail: "本轮自动修复名额已满，等待下一轮处理", findingId: reused.id };
+        }
+        return { code: "awaiting-human", label: "待你决定", detail: "已有待审核结论，等你决定", findingId: reused.id };
+      }
+      if (reused.result === "failed") {
+        const blocked = this.retryBlock(reused);
+        if (blocked) {
+          return { code: "failed-limit", label: "多次失败待决", detail: "自动重试已达上限，需人工介入", findingId: reused.id };
+        }
+      }
+      if (reused.result === "no-fix") {
+        if (reused.resultReason.startsWith("你决定不修复")) {
+          return { code: "human-no-fix", label: "已决定不修", detail: "你已选择不修复（14 天内不重复触发）", findingId: reused.id };
+        }
+        const reopen = this.shouldReopenNoFix(reused, item, now);
+        if (!reopen.reopen) {
+          if (reused.resultReason.startsWith("收益太小")) {
+            return { code: "low-benefit", label: "收益不足", detail: "近期已判收益太小，未达复评条件", findingId: reused.id };
+          }
+          return { code: "no-fix-recent", label: "近期已判不修", detail: "近期已核实不需改动，暂无新增异常", findingId: reused.id };
+        }
+      }
+    }
+    if (opts.checkCooldown !== false) {
+      if (this.deps.metrics?.cooldownRemainingMs) {
+        const remainMs = this.deps.metrics.cooldownRemainingMs(item.key);
+        if (remainMs > 0) {
+          const mins = Math.max(1, Math.ceil(remainMs / 60_000));
+          return {
+            code: "cooldown",
+            label: "冷却中",
+            detail: `30 分钟冷却中（约 ${mins} 分钟后复检）`,
+            until: new Date(now.getTime() + remainMs).toISOString(),
+            ...(reused ? { findingId: reused.id } : {})
+          };
+        }
+      } else if (this.deps.metrics?.canTrigger && !this.deps.metrics.canTrigger(item.key)) {
+        return {
+          code: "cooldown",
+          label: "冷却中",
+          detail: "30 分钟冷却期内，稍后自动复检",
+          ...(reused ? { findingId: reused.id } : {})
+        };
+      }
+    }
+    return null;
+  }
+
+  /**
+   * 指标自愈即时触发：只处理越线的 CI 部署、连接线路、外部写入指标与会话缓存告警，不触发耗时的全量错误统计与链路分诊。
    * - 同指标默认 30 分钟冷却，已有活跃结论的不重复触发（force=true 时跳过冷却与复用门禁）；
+   * - 近期判 `no-fix` 的指标若继续恶化、出现新异常或收益跨过门槛，打破 14 天复用直接重评；
    * - 不改写 nightly 的 lastRunAt，避免把凌晨 03:00 兜底夜检顶掉。
    */
   async startMetricCheck(opts: { reason?: string; force?: boolean } = {}): Promise<StartResult> {
@@ -392,15 +589,25 @@ export class SelfHealService {
     catch (e) { this.deps.log?.(`指标自愈采集失败：${(e as Error).message}`); }
     const cacheItems = this.deps.cacheAlerts?.() ?? [];
     const candidates = [...metricItems, ...cacheItems];
+    const suppressed: Array<{ item: IntakeItem; sup: MetricSuppression }> = [];
     const actionable = candidates.filter((item) => {
-      if (this.deps.store.ignoredBy(item.board, item.key, item.title)) return false;
+      if (this.deps.store.ignoredBy(item.board, item.key, item.title)) {
+        suppressed.push({ item, sup: { code: "ignored", label: "已屏蔽", detail: "已加入屏蔽规则，暂不自动触发" } });
+        return false;
+      }
       if (opts.force) return true;
-      if (this.deps.store.reusable(item.board, item.key, now)) return false;
-      if (this.deps.metrics?.canTrigger && !this.deps.metrics.canTrigger(item.key)) return false;
+      const sup = this.metricSuppression(item, now);
+      if (sup) {
+        suppressed.push({ item, sup });
+        return false;
+      }
       return true;
     });
     if (!actionable.length) {
-      return { skipped: "nothing-pending", detail: "当前没有需要即时检测的指标异常" };
+      const detail = suppressed.length
+        ? `当前 ${suppressed.length} 项超标指标暂不触发：${suppressed.slice(0, 3).map((x) => `${x.item.title.replace(/^指标异常：/, "")}（${x.sup.detail}）`).join("；")}`
+        : "当前没有需要即时检测的指标异常";
+      return { skipped: "nothing-pending", detail };
     }
     for (const item of actionable) this.deps.metrics?.markTriggered?.(item.key);
     const id = randomUUID().slice(0, 8);
@@ -434,9 +641,106 @@ export class SelfHealService {
     return "skipped" in r ? { skipped: r.skipped, detail: r.detail } : r.done;
   }
 
-  metricsSnapshot(): MetricSelfHealSnapshot | null {
-    try { return this.deps.metrics?.snapshot() ?? null; }
+  hostGuardSnapshot(): HostGuardSnapshot | null {
+    try { return this.deps.hostGuard?.snapshot() ?? null; }
     catch { return null; }
+  }
+
+  async runHostGuardCheck(trigger: "periodic" | "manual" = "periodic"): Promise<HostGuardSnapshot | null> {
+    if (!this.deps.hostGuard) return null;
+    return this.deps.hostGuard.check(trigger);
+  }
+
+  private reportForFinding(id: string): HealReportRef | undefined {
+    const ids = new Set([id, ...this.store.state.findings.filter((f) => f.parentId === id).map((f) => f.id)]);
+    const c = this.store.state.checks.filter((c) => c.runId && c.runId !== "migrate" && c.findingIds.some((f) => ids.has(f)))
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt))[0];
+    return c ? { runId: c.runId, focus: `finding:${id}` } : undefined;
+  }
+
+  metricsSnapshot(): MetricSelfHealSnapshot | null {
+    try {
+      const snap = this.deps.metrics?.snapshot();
+      if (!snap) return null;
+      const now = this.now();
+      const suppressions: Record<string, MetricSuppression> = {};
+      const metricItems = this.deps.metrics?.collect?.({ persist: false }).items ?? [];
+      for (const item of metricItems) {
+        const sup = this.metricSuppression(item, now);
+        if (sup) suppressions[item.key] = { ...sup, ...(sup.findingId ? { report: this.reportForFinding(sup.findingId) } : {}) };
+      }
+      const cacheItems = this.deps.cacheAlerts?.() ?? [];
+      const cacheByRt = new Map<string, Array<MetricSuppression | null>>();
+      for (const item of cacheItems) {
+        const sup = this.metricSuppression(item, now);
+        if (sup) suppressions[item.key] = { ...sup, ...(sup.findingId ? { report: this.reportForFinding(sup.findingId) } : {}) };
+        const m = /^cache:([^|]+)\|/.exec(item.key);
+        if (m?.[1]) {
+          const arr = cacheByRt.get(m[1]) ?? [];
+          arr.push(sup);
+          cacheByRt.set(m[1], arr);
+        }
+      }
+      for (const [rt, sups] of cacheByRt) {
+        if (sups.length && sups.every((s): s is MetricSuppression => !!s)) {
+          const sup = sups[0]!;
+          suppressions[`metric:cache:${rt}`] = { ...sup, ...(sup.findingId ? { report: this.reportForFinding(sup.findingId) } : {}) };
+        }
+      }
+      return { ...snap, ...(Object.keys(suppressions).length ? { suppressions } : {}) };
+    }
+    catch { return null; }
+  }
+
+  uiReviewSnapshot(): UiReviewSnapshot | null {
+    const nowMs = this.now().getTime();
+    let value: UiReviewSnapshot | null;
+    if (this.uiSnapshotCache && nowMs - this.uiSnapshotCache.at < PENDING_TTL_MS) value = this.uiSnapshotCache.value;
+    else {
+      try {
+        value = this.deps.uiReview?.snapshot?.() ?? null;
+        this.uiSnapshotCache = { at: nowMs, value };
+      } catch { return null; }
+    }
+    // 方案挂载放在缓存之后：方案的处理状态（待审 / 已修）随时在变，不能跟着 60 秒缓存走
+    if (!value) return value;
+    const validRuns = new Set(this.store.state.checks.filter((c) => c.runId !== "migrate").map((c) => c.runId));
+    return { ...value, todayTop: { ...value.todayTop, pages: value.todayTop.pages.map((p) => {
+      if (p.report && validRuns.has(p.report.runId)) return p;
+      const round = p.reviewAt ? this.rounds(30).find((r) => this.uiReviewForRun(r.runId, r.startedAt, r.finishedAt)?.at === p.reviewAt) : undefined;
+      return { ...p, report: round ? { runId: round.runId, focus: `ui:${p.route}` } : undefined };
+    }) }, rulings: this.store.uiRulings(), latestRun: this.withUiFindings(value.latestRun), recentRuns: value.recentRuns.map((r) => this.withUiFindings(r)!) };
+  }
+
+  uiReviewForRun(runId: string, startedAt: string, finishedAt: string | null): NormalizedUiReviewRun | null {
+    try { return this.withUiFindings(this.deps.uiReview?.forRun?.(runId, startedAt, finishedAt) ?? null); }
+    catch { return null; }
+  }
+
+  /** 「已出方案」的行要能点开看方案：按「页面 + 升级到的提交」找到当时落库的那条 UI 结论，整条挂在行上（同一套结论视图）。 */
+  private withUiFindings(run: NormalizedUiReviewRun | null): NormalizedUiReviewRun | null {
+    if (!run || !run.reviewed.some((e) => e.status === "plan")) return run;
+    const all = this.store.state.findings;
+    const byId = new Map(all.map((f) => [f.id, f]));
+    const children = new Map<string, Finding[]>();
+    for (const f of all) if (f.parentId) children.set(f.parentId, [...(children.get(f.parentId) ?? []), f]);
+    return {
+      ...run,
+      reviewed: run.reviewed.map((e) => {
+        if (e.status !== "plan") return e;
+        const hit = all.find((f) => f.source === "ui" && f.uiContext?.route === e.route && !!e.to && !!f.uiContext.sourceCommit && f.uiContext.sourceCommit.startsWith(e.to));
+        // 已并入同类的子项，看母条（母条才是人在页面上决定的那一条）
+        const f = hit?.parentId ? byId.get(hit.parentId) ?? hit : hit;
+        if (!f) return e;
+        return {
+          ...e,
+          finding: {
+            ...f, boardName: boardById(f.board)?.name ?? f.board, deployReady: awaitingDeploy(f),
+            children: (children.get(f.id) ?? []).map((x) => ({ id: x.id, title: x.title, key: x.key, result: x.result, updatedAt: x.updatedAt }))
+          }
+        };
+      })
+    };
   }
 
   readMetricBundle(alertId: string): MetricAlertBundle | null {
@@ -451,7 +755,7 @@ export class SelfHealService {
     const checkOf = (board: BoardId): Check => {
       let c = checks.get(board);
       if (!c) {
-        c = { id: `${runId}-${board}`, runId, board, trigger: "metric", startedAt: startedAt.toISOString(), status: "running", scanned: 0, ignored: 0, summary: "", findingIds: [], costUsd: 0 };
+        c = { id: `${runId}-${board}`, runId, board, trigger: "metric", startedAt: startedAt.toISOString(), status: "running", doctors: [{ stage: "policy", name: "自愈分流引擎", runtime: "rules", status: "ok", startedAt: startedAt.toISOString(), detail: "按来源、去重与冷却规则筛选本轮候选" }], scanned: 0, ignored: 0, summary: "", findingIds: [], costUsd: 0 };
         checks.set(board, c);
       }
       return c;
@@ -544,7 +848,7 @@ export class SelfHealService {
     const checkOf = (board: BoardId): Check => {
       let c = checks.get(board);
       if (!c) {
-        c = { id: `${runId}-${board}`, runId, board, trigger, startedAt: startedAt.toISOString(), status: "running", scanned: 0, ignored: 0, summary: "", findingIds: [], costUsd: 0 };
+        c = { id: `${runId}-${board}`, runId, board, trigger, startedAt: startedAt.toISOString(), status: "running", doctors: [{ stage: "policy", name: "自愈分流引擎", runtime: "rules", status: "ok", startedAt: startedAt.toISOString(), detail: "按来源、去重与冷却规则筛选本轮候选" }], scanned: 0, ignored: 0, summary: "", findingIds: [], costUsd: 0 };
         checks.set(board, c);
       }
       return c;
@@ -587,10 +891,13 @@ export class SelfHealService {
       } catch (e) { this.deps.log?.(`服务端事件采集失败（本轮跳过）：${(e as Error).message}`); }
       // 第 2 层 UI 自愈：高访问量页面升级了界面才核对；失败只记一笔，不拖垮整轮夜检
       try {
-        const ui = await this.deps.uiReview?.collect({ settings: store.boardSettings("design") });
+        const ui = await this.deps.uiReview?.collect({ settings: store.boardSettings("design"), runId, rulings: store.uiRulings(), onRulingHits: (ids) => store.hitUiRulings(ids) });
         if (ui) {
           items.push(...ui.items);
-          checkOf("design").scanned += ui.scanned; checkOf("design").costUsd = round6(checkOf("design").costUsd + ui.costUsd);
+          const designCheck = checkOf("design");
+          designCheck.uiScanned = (designCheck.uiScanned ?? 0) + ui.scanned;
+          designCheck.costUsd = round6(designCheck.costUsd + ui.costUsd);
+          this.uiSnapshotCache = null;
           this.deps.log?.(`UI 巡检：${ui.note}`);
         }
       } catch (e) { this.deps.log?.(`UI 巡检失败（本轮跳过）：${(e as Error).message}`); }
@@ -652,7 +959,7 @@ export class SelfHealService {
         const findings = c.findingIds.map((id) => store.finding(id)).filter((f): f is Finding => !!f);
         const count = (r: Result) => findings.filter((f) => f.result === r).length;
         // 板块里所有还等着的结论（含往轮积压，不含已并入的同类子项）：一句话里既要说明这一轮，也要说明积压
-        const backlog = store.state.findings.filter((f) => f.board === c.board && !f.parentId && (f.result === "awaiting-human" || f.result === "failed")).length;
+        const backlog = store.state.findings.filter((f) => f.board === c.board && !f.parentId && (f.result === "awaiting-human" || f.result === "failed" || f.uiPreview?.status === "generating")).length;
         c.status = analysisNote ? "failed" : "ok"; c.finishedAt = finishedAt;
         // 口径：「新增待处理」是本轮真正要分析的，「已知重复」是被已有结论吸收的——
         // 不再把「这段时间出现 N 条报错」写成「检查了 N 条」，那会把旧账说成这一轮的工作量。
@@ -714,8 +1021,11 @@ export class SelfHealService {
     const { store } = this.deps;
     const reused = store.reusable(item.board, item.key, now);
     if (reused) {
+      // 先基于旧影响面和旧基准判定是否需要打破 no-fix 重开，再写入最新影响面（避免 touchImpact 先覆盖旧频次）
+      const reopen = this.shouldReopenNoFix(reused, item, now);
       store.touchImpact(reused, item.impact);
       // 簇键合并：同一现象的新指纹挂到已有结论上，不再另起一条
+      if (item.doctors?.length) reused.doctors = [...(reused.doctors ?? []), ...item.doctors].slice(-100);
       if (store.addMembers(reused, item.members) && reused.analysis.length < 40) {
         reused.analysis.push(`又出现同类：${[...new Set(item.members ?? [])].join("、") || item.key}（簇键 ${item.key}）`);
       }
@@ -730,7 +1040,7 @@ export class SelfHealService {
       const humanDecided = reused.resultReason.startsWith("你决定不修复");
       // 修复中 / 评估中的不重新评估：否则 14 天前的老结论会在有会话跑着的时候被再开一个
       const inFlight = reused.result === "fixing" || reused.result === "evaluating";
-      const stale = !humanDecided && !inFlight && !awaitingDeploy(reused) && roiStale(reused.roi, reused.impact, now);
+      const stale = !humanDecided && !inFlight && !awaitingDeploy(reused) && (roiStale(reused.roi, reused.impact, now) || reopen.reopen);
       if (failed || queued || stale) {
         const attempts = reused.failedAttempts ?? 0;
         const blocked = failed ? this.retryBlock(reused) : undefined;
@@ -739,14 +1049,22 @@ export class SelfHealService {
           store.mutate(() => undefined);
           return { finding: reused, created: false };
         }
+        if (item.source === "metric" || item.source === "cache") {
+          reused.title = item.title;
+          reused.conclusion = item.reason;
+          if (item.plan.proposal.length || item.plan.acceptance.length) reused.plan = item.plan;
+          for (const ref of item.refs ?? []) {
+            if (!reused.tasks.some((t) => t.href && ref.href && t.href === ref.href)) store.addTask(reused, ref);
+          }
+        }
         if (failed || queued) reused.analysis.push(`第 ${attempts + 1} 次尝试处理（上次：${clip(reused.resultReason, 80)}）`);
-        if (stale) reused.analysis.push(failed || queued ? "重新算一次分析账" : "满 14 天或次数翻倍，重新看收益");
+        if (stale) reused.analysis.push(failed || queued ? "重新算一次分析账" : (reopen.reason ?? "满 14 天或次数翻倍，重新看收益"));
         store.setResult(reused, "evaluating", failed || queued ? `准备第 ${attempts + 1} 次处理` : "重新评估");
         const out = await this.dispose(reused, item, check, budget, rank, allowLaunch);
         store.mutate(() => undefined);
         return { finding: reused, created: false, ...out };
       }
-      // 处理中 / 已分析过：只更新影响面和收益（频次变了要能排前一点），不重复花钱分析
+      // 处理中 / 已分析过：只更新影响面和排序收益，不覆写判定基准频次（防止温和增长冲掉翻倍判定）
       if (reused.roi) this.revalue(reused);
       store.mutate(() => undefined);
       return { finding: reused, created: false };
@@ -764,15 +1082,18 @@ export class SelfHealService {
     const at = now.toISOString();
     const finding: Finding = {
       id: randomUUID().slice(0, 10), board: item.board, source: item.source, key: item.key, title: item.title,
-      conclusion: item.reason, analysis: item.analysis, verdict: item.verdict, confidence: item.confidence, fixClass: "none",
+      conclusion: item.reason, analysis: item.analysis, doctors: item.doctors ? [...item.doctors] : [], verdict: item.verdict, confidence: item.confidence, fixClass: "none",
       result: "no-fix", resultReason: "", tasks: [], history: [], createdAt: at, updatedAt: at, failedAttempts: 0,
       ...(item.plan.proposal.length || item.plan.acceptance.length ? { plan: item.plan } : {}),
+      ...(item.uiContext ? { uiContext: item.uiContext } : {}),
+      ...(item.uiIssues?.length ? { uiIssues: item.uiIssues } : {}),
       ...(item.members?.length ? { members: [...new Set(item.members)] } : {})
     };
     store.touchImpact(finding, item.impact);
     for (const ref of item.refs ?? []) store.addTask(finding, ref);
-    const out = await this.dispose(finding, item, check, budget, rank, allowLaunch);
     store.mutate((s) => { s.findings.push(finding); });
+    const out = await this.dispose(finding, item, check, budget, rank, allowLaunch);
+    store.mutate(() => undefined);
     return { finding, created: true, ...out };
   }
 
@@ -787,7 +1108,7 @@ export class SelfHealService {
     // UI 自愈的方案：界面改动都是用户可感知的，不判损耗档也不分类，直接交人审核（批准后才开修复会话）
     if (item.source === "ui") {
       finding.fixClass = "perceptible";
-      store.setResult(finding, "awaiting-human", "界面升级后有不符合设计原则的地方，新设计方案已准备好，请审核");
+      if (!finding.uiPreview) await this.startUiPreview(finding);
       return {};
     }
     // 一、收益
@@ -803,13 +1124,15 @@ export class SelfHealService {
       }, this.now);
       check.costUsd = round6(check.costUsd + judged.costUsd);
       tally.judged++; tally.fresh++;
+      if (judged.doctor) (finding.doctors ??= []).push(judged.doctor);
       if (!judged.ok) {
         // 判不出来不硬丢：照原判定继续，但把原因写进分析过程
         finding.analysis.push(`没能判收益（${clip(judged.error, 120)}），这条按原判定继续`);
       } else {
+        const occ = Math.max(1, finding.impact?.occurrences ?? 0);
         const entry: RoiEntry = {
           lossTier: judged.value.lossTier, lossReason: judged.value.reason,
-          occurrences: Math.max(1, finding.impact?.occurrences ?? 0), benefit: benefitOf(finding.impact, judged.value.lossTier),
+          occurrences: occ, baseOccurrences: occ, benefit: benefitOf(finding.impact, judged.value.lossTier),
           at: this.now().toISOString(), model: judged.model
         };
         finding.roi = entry;
@@ -817,7 +1140,7 @@ export class SelfHealService {
       }
     } else {
       tally.judged++;
-      if (finding.roi) this.revalue(finding);
+      if (finding.roi) this.revalue(finding, { updateBaseline: true });
     }
     // 二、收益太小：不修，但满 14 天或次数翻倍会自己回来。
     // 次数未知（用户上报这类）不按频次卡：没有频次就没法算收益，硬丢等于把线索丢了。
@@ -839,6 +1162,7 @@ export class SelfHealService {
     }
     const cfg = store.boardSettings(item.board);
     const c = await classify(this.deps.port, cfg, item.plan, this.now);
+    if (c.doctor) (finding.doctors ??= []).push(c.doctor);
     check.costUsd = round6(check.costUsd + c.costUsd);
     if (!c.ok) {
       store.setResult(finding, "awaiting-human", `没能判断改动类别（${clip(c.error, 120)}），交给你判断`);
@@ -864,21 +1188,36 @@ export class SelfHealService {
       store.setResult(finding, "awaiting-human", blocked);
       return {};
     }
-    // 无感知且没碰核心路径：不按方案预测规模，让会话先修、提交后按实际改动核对（小块通过才自动上线）
+    // 无感知且没碰核心路径：不按方案预测规模，让会话先修、提交后按实际改动核对（小块通过才自动上线；声明了部署须人工确认的条目固定走 confirm）
     if (v.size === "small" || !v.touchesCore) {
       if (!allowLaunch) {
         store.setResult(finding, "awaiting-human", "需要开一个修复会话，这一轮不自动开（迁移 / 手动安排），交给你");
         return {};
       }
+      if (item.requireDeployConfirm) {
+        return { launch: { finding, plan: item.plan, mode: "confirm", why: "无感知修复，自动开修复会话（部署前需人类确认）", check } };
+      }
       return { launch: { finding, plan: item.plan, mode: "gated", why: v.size === "small" ? "无感知小修，先修再按实际改动核对" : "无感知但方案较大，让会话只做能自动上线的一小块，按实际改动核对", check } };
     }
     store.setResult(finding, "evaluating", "改动较大，正在请多个模型分别评估风险和收益");
-    const verdict = await evaluateRisk(this.deps.port, item.plan, this.now);
+    const reviewers = this.deps.riskReviewers ? await this.deps.riskReviewers() : undefined;
+    const verdict = await evaluateRisk(item.plan, this.now, reviewers);
     check.costUsd = round6(check.costUsd + verdict.costUsd);
-    store.addTask(finding, { type: "evaluation", label: verdict.go ? "多模型评估：风险收益合适" : "多模型评估：不建议直接做" });
+    const noQuotaSkip = !verdict.go && verdict.votes.length === 0 && !verdict.failed.length && !!verdict.skipped?.length;
+    store.addTask(finding, {
+      type: "evaluation",
+      label: verdict.go ? "多模型评估：风险收益合适" : noQuotaSkip ? "多模型评估：备选模型均无可用额度" : "多模型评估：不建议直接做"
+    });
+    if (verdict.doctors?.length) (finding.doctors ??= []).push(...verdict.doctors);
     finding.analysis.push(`多模型风险收益评估：\n${verdict.summary}`);
     if (!verdict.go) {
-      store.setResult(finding, "awaiting-human", `多模型评估认为风险收益不合适（或评估不完整），交给你决定：${clip(verdict.summary, 200)}`);
+      store.setResult(
+        finding,
+        "awaiting-human",
+        noQuotaSkip
+          ? `多模型评估跳过（备选模型均不可用或无额度），交给你决定：${clip(verdict.summary, 200)}`
+          : `多模型评估认为风险收益不合适（或评估不完整），交给你决定：${clip(verdict.summary, 200)}`
+      );
       return {};
     }
     if (!allowLaunch) {
@@ -917,10 +1256,12 @@ export class SelfHealService {
       const judged = await judgeLoss(this.deps.port, store.boardSettings(f.board), { title: f.title, conclusion: f.conclusion, analysis: f.analysis, ...(f.impact ? { impact: f.impact } : {}) }, this.now);
       check.costUsd = round6(check.costUsd + judged.costUsd);
       tally.judged++; tally.fresh++;
+      if (judged.doctor) (f.doctors ??= []).push(judged.doctor);
       if (!judged.ok) { f.analysis.push(`没能判收益（${clip(judged.error, 120)}）`); continue; }
+      const occ = Math.max(1, f.impact?.occurrences ?? 0);
       const entry: RoiEntry = {
         lossTier: judged.value.lossTier, lossReason: judged.value.reason,
-        occurrences: Math.max(1, f.impact?.occurrences ?? 0), benefit: benefitOf(f.impact, judged.value.lossTier),
+        occurrences: occ, baseOccurrences: occ, benefit: benefitOf(f.impact, judged.value.lossTier),
         at: this.now().toISOString(), model: judged.model
       };
       f.roi = entry;
@@ -987,12 +1328,13 @@ export class SelfHealService {
   }
 
   /** 频次变了：收益和 ROI 跟着重算（损耗档不重问模型，省一倍钱）。 */
-  private revalue(f: Finding): void {
+  private revalue(f: Finding, opts: { updateBaseline?: boolean } = {}): void {
     if (!f.roi) return;
     const occurrences = Math.max(1, f.impact?.occurrences ?? 0);
     const benefit = occurrences * f.roi.lossTier;
-    if (f.roi.occurrences === occurrences && f.roi.benefit === benefit) return;
-    f.roi = { ...f.roi, occurrences, benefit, ...(f.roi.costTier !== undefined ? { roi: roiOf(benefit, f.roi.costTier) } : {}) };
+    const baseOccurrences = opts.updateBaseline ? occurrences : (f.roi.baseOccurrences ?? f.roi.occurrences);
+    if (f.roi.occurrences === occurrences && f.roi.benefit === benefit && f.roi.baseOccurrences === baseOccurrences) return;
+    f.roi = { ...f.roi, occurrences, baseOccurrences, benefit, ...(f.roi.costTier !== undefined ? { roi: roiOf(benefit, f.roi.costTier) } : {}) };
   }
 
   private setCost(f: Finding, costTier: CostTier, costReason: string): void {
@@ -1007,14 +1349,16 @@ export class SelfHealService {
    */
   private async launch(finding: Finding, plan: Plan, mode: FixMode, why: string, origin: NonNullable<Finding["notifyOrigin"]> = "nightly"): Promise<boolean> {
     try {
-      const { sessionId } = await this.deps.launchFix({ findingId: finding.id, attempt: finding.tasks.filter((t) => t.type === "session").length + 1, board: finding.board, title: `自愈：${clip(plan.title, 30)}`, prompt: fixPrompt(finding, plan, mode) });
+      const launched = await this.deps.launchFix({ findingId: finding.id, attempt: finding.tasks.filter((t) => t.type === "session").length + 1, board: finding.board, title: `自愈：${clip(plan.title, 30)}`, prompt: fixPrompt(finding, plan, mode) });
+      const { sessionId } = launched;
+      (finding.doctors ??= []).push({ stage: "execution", name: "修复执行医生", runtime: launched.runtime ?? "unknown", model: launched.model, requestedModel: launched.requestedModel, effort: launched.effort, sessionId, startedAt: this.now().toISOString(), status: "running" });
       delete finding.transientFailures; delete finding.retryMode; // 起来了：暂时性失败的计数清零
       finding.notifyOrigin = origin;
       this.store.addTask(finding, { type: "session", label: mode === "gated" ? GATED_LABEL : "修复会话（修完等你确认部署）", ref: sessionId, href: `#/rt/${sessionId}`, status: "running" });
       this.store.setResult(finding, "fixing", `${why}；修复会话已开始`);
       finding.analysis.push(mode === "gated"
         ? "处置：无感知的修复，自动开修复会话；提交后平台按实际改动核对（文件数 / 核心路径 / 样式 / 回归测试），通过才让会话部署，不通过交你确认。"
-        : "处置：多模型评估通过，自动开修复会话，修完不自动部署，等你确认。");
+        : "处置：自动开修复会话，修完提交后不自动部署，等你确认部署。");
       return true;
     } catch (e) {
       const message = (e as Error).message;
@@ -1058,6 +1402,18 @@ export class SelfHealService {
 
   /* ------------------------------ 对账 ------------------------------ */
 
+  private deployCache = new Map<string, DeployRequestLike>();
+  /** 读一次部署队列（只读文件，很轻）：之后同步构造页面视图时用。读不到当「没有请求」。 */
+  async refreshDeploy(): Promise<void> {
+    try { this.deployCache = (await this.deps.deployRequests?.()) ?? new Map(); } catch { this.deployCache = new Map(); }
+  }
+  /** 页面视图里每条结论多带的部署字段：部署中才有 deploying / deploy。 */
+  private deployFields(f: Finding): { deploying?: true; deploy?: DeployView } {
+    if (!deployingOf(f)) return {};
+    const task = [...f.tasks].reverse().find((t) => t.type === "session");
+    return { deploying: true, deploy: deployViewOf(task?.ref ? this.deployCache.get(task.ref) : undefined) };
+  }
+
   /** 修复中的结论：看会话结束了没有、结果如何。人的决定全在自愈里，不再跟待办对账。 */
   async reconcile(opts: { collectNotes?: Array<{ id: string; text: string }> } = {}): Promise<number> {
     // 5 分钟一轮 + 手动触发可能重叠：改动核对后要往会话里发消息，不能发两遍
@@ -1069,16 +1425,87 @@ export class SelfHealService {
       let changed = 0;
       const now = this.now();
       for (const f of store.state.findings) {
-        if (f.result === "fixing") changed += (await this.reconcileFixing(f, now, opts.collectNotes)) ? 1 : 0;
+        if (f.source === "ui" && !f.parentId && f.result === "awaiting-human" && f.uiPreview?.status === "pending" && /ENOENT|no such file|worktree.*(?:清理|不存在)/.test(f.uiPreview.error ?? "")) {
+          const reason = f.uiPreview.sessionId ? this.deps.inspectSession(f.uiPreview.sessionId)?.previewFailureReason : undefined;
+          if (reason && reason !== f.uiPreview.error) { this.uiPreviewPending(f, reason); changed++; }
+        }
+        if (f.source === "ui" && !f.parentId && f.result === "evaluating" && f.uiPreview?.status === "generating") changed += (await this.reconcileUiPreview(f)) ? 1 : 0;
+        else if (f.result === "fixing") changed += (await this.reconcileFixing(f, now, opts.collectNotes)) ? 1 : 0;
         // 人批准后修完提交、又在会话里部署上线了：不能一直停在「等你确认部署」
         else if (f.result === "awaiting-human") changed += this.reconcileDeployed(f, opts.collectNotes) ? 1 : 0;
         // 会话当时被中断、被记成「不需要改动」，之后自动续跑才写出提交：回头改正
         else if (f.result === "no-fix" && RESTORABLE_REASON.test(f.resultReason) && f.tasks.some((t) => t.type === "session")) changed += this.reconcileLateCommit(f, now, opts.collectNotes) ? 1 : 0;
+        if (f.source === "ui" && !f.parentId && awaitingDeploy(f)) changed += this.reconcileUiAcceptance(f) ? 1 : 0;
       }
       if (changed) store.mutate(() => undefined);
+      await this.reclaimWorktrees(now);
       if (!opts.collectNotes) this.flushPendingDigest();
       return changed;
     } finally { this.reconciling = false; }
+  }
+
+  /**
+   * 回收已不再需要 worktree 的自愈内部会话（归档并删除目录与分支，保留会话记录）：
+   * - UI 预览 / 补验收：截图冻结成 ready、失败/超时回 pending、被重跑替换或拒绝修复后回收；
+   * - 主修复会话：已合入上线（fixed）、用户点不修复（reject）、确定无提交的 no-fix、或已被新修复会话替换且无未合并提交时回收；
+   * - 明确保护：fixing（含中断等续跑）、awaitingDeploy、generating、reconcileLateCommit 窗内可能续跑/未合入提交、以及任何未合并提交（除非用户明确 reject）。
+   */
+  private async reclaimWorktrees(now: Date): Promise<void> {
+    if (!this.deps.archiveSession) return;
+    const findings = this.store.state.findings;
+    const protectedIds = new Set<string>();
+    const rejectOnlyIds = new Set<string>();
+    const nonRejectIds = new Set<string>();
+    const candidates = new Set<string>();
+
+    const recordOwner = (sid: string, rejected: boolean) => {
+      candidates.add(sid);
+      if (rejected) rejectOnlyIds.add(sid);
+      else nonRejectIds.add(sid);
+    };
+
+    for (const f of findings) {
+      const rejected = f.result === "no-fix" && f.resultReason.startsWith("你决定不修复");
+      for (const t of f.tasks) {
+        if ((t.type === "session" || t.type === "evaluation") && t.ref) recordOwner(t.ref, rejected);
+      }
+      if (f.uiPreview?.sessionId) recordOwner(f.uiPreview.sessionId, rejected);
+      if (f.uiAcceptance?.sessionId) recordOwner(f.uiAcceptance.sessionId, rejected);
+      if (f.uiAcceptance?.fixSessionId) recordOwner(f.uiAcceptance.fixSessionId, rejected);
+
+      // 1. 正在生成中的预览 / 补验收会话，必须保留 worktree 等导入截图
+      if (f.uiPreview?.status === "generating" && f.uiPreview.sessionId) protectedIds.add(f.uiPreview.sessionId);
+      if (f.uiAcceptance?.status === "generating" && f.uiAcceptance.sessionId) protectedIds.add(f.uiAcceptance.sessionId);
+
+      // 2. 主修复会话保护判断（仅最新一条修复会话可能仍需要 worktree）
+      const latestFix = [...f.tasks].reverse().find((t) => t.type === "session")?.ref;
+      if (!latestFix || rejected) continue;
+      if (!f.parentId && (f.result === "fixing" || awaitingDeploy(f))) {
+        protectedIds.add(latestFix);
+        continue;
+      }
+      if (f.result === "no-fix" && RESTORABLE_REASON.test(f.resultReason) && now.getTime() - Date.parse(f.updatedAt) <= LATE_COMMIT_WINDOW_MS) {
+        const out = this.deps.inspectSession(latestFix);
+        // 仅正常 completed 且 0 提交时不再等续跑；中断或已有未合并提交的仍在保护窗内
+        if (!out || out.active || out.lastTurn === "interrupted" || (out.commits && !out.merged)) {
+          protectedIds.add(latestFix);
+        }
+      }
+    }
+
+    for (const sid of candidates) {
+      if (protectedIds.has(sid)) continue;
+      const out = this.deps.inspectSession(sid);
+      if (!out || out.active || out.gone) continue;
+      // 除用户明确点「不修复」外，永不自动删除仍有未合并提交的分支
+      const onlyRejected = rejectOnlyIds.has(sid) && !nonRejectIds.has(sid);
+      if (out.commits && !out.merged && !onlyRejected) continue;
+      try {
+        await this.deps.archiveSession(sid);
+      } catch (e) {
+        this.deps.log?.(`回收自愈会话 ${sid} worktree 失败：${(e as Error).message}`);
+      }
+    }
   }
 
   /** 「修完等你确认部署」的结论：人去会话里部署、合进 main 之后，自动收尾成「已修复」。 */
@@ -1220,11 +1647,17 @@ export class SelfHealService {
     if (!task?.ref || !out) throw new SelfHealError("修复会话已经不存在，没法让它部署；提交还在分支上，请手动处理", "SESSION_GONE", 409);
     if (out.active) throw new SelfHealError("修复会话还在运行，等它结束再确认部署", "SESSION_ACTIVE", 409);
     if (out.gone || !out.commits) throw new SelfHealError("修复分支已经清理或没有提交，没法部署", "NO_COMMITS", 409);
+    if (f.source === "ui" && !out.merged) {
+      this.reconcileUiAcceptance(f);
+      this.store.mutate(() => undefined);
+      if (!this.uiAcceptanceComplete(f)) throw new SelfHealError("实际修复验收截图待补，补齐后才能确认部署", "UI_ACCEPTANCE_PENDING", 409);
+    }
     f.notifyOrigin = "human";
     if (out.merged) {
       this.store.setResult(f, "fixed", "修复已提交并合入 main");
       this.publishResult(f);
       this.store.mutate(() => undefined);
+      await this.reclaimWorktrees(this.now());
       return f;
     }
     const prev = { label: task.label, status: task.status, reason: f.resultReason };
@@ -1246,17 +1679,190 @@ export class SelfHealService {
 
   /* ------------------------------ 人的决定 ------------------------------ */
 
+  private async startUiPreview(f: Finding): Promise<void> {
+    const attempt = (f.uiPreview?.attempt ?? 0) + 1;
+    const excludeRuntimes = f.uiPreview?.excludeRuntimes;
+    f.uiPreview = { status: "generating", attempt, startedAt: this.now().toISOString(), ...(excludeRuntimes?.length ? { excludeRuntimes } : {}) };
+    this.store.setResult(f, "evaluating", "正在隔离预览中生成 Before / After 对比图");
+    // 重启时能恢复 generating 状态，预览会话不登记成修复 session，避免被误判为已修复或可部署。
+    this.store.mutate(() => undefined);
+    try {
+      if (!f.uiContext) throw new Error("缺少待审核页面版本，请重新巡检生成方案");
+      const launched = await this.deps.launchFix({ findingId: f.id, purpose: "ui-preview", attempt, board: f.board,
+        title: `UI 方案预览：${clip(f.title, 30)}`, prompt: uiPreviewPrompt(f, previewRun(f.id, attempt, f.uiPreview.startedAt)), ...(excludeRuntimes?.length ? { excludeRuntimes } : {}) });
+      const { sessionId } = launched;
+      (f.doctors ??= []).push({ stage: "preview", name: "界面预览医生", runtime: launched.runtime ?? "unknown", model: launched.model, requestedModel: launched.requestedModel, effort: launched.effort, sessionId, startedAt: this.now().toISOString(), status: "running" });
+      f.uiPreview.sessionId = sessionId;
+      this.store.addTask(f, { type: "evaluation", label: "隔离方案预览", ref: sessionId, href: `#/rt/${sessionId}` });
+    } catch (e) { this.uiPreviewPending(f, (e as Error).message); }
+  }
+
+  private uiPreviewPending(f: Finding, error: string): void {
+    f.uiPreview = { ...f.uiPreview!, status: "pending", error: clip(error, 300) };
+    this.store.setResult(f, "awaiting-human", `对比图待补：${clip(error, 160)}。补齐后才能批准修复`);
+  }
+
+  private async reconcileUiPreview(f: Finding): Promise<boolean> {
+    const preview = f.uiPreview!;
+    const out = preview.sessionId ? this.deps.inspectSession(preview.sessionId) : undefined;
+    const expired = this.now().getTime() - Date.parse(preview.startedAt) > 60 * 60_000;
+    if (out?.active && !expired) return false;
+    if (!out && !expired) return false;
+    try {
+      if (expired) throw new Error("预览超过 60 分钟未完成，请结束旧预览后重试");
+      if (!out || out.gone || out.lastTurn !== "completed") {
+        const reason = out?.previewFailureReason || out?.failureReason || "预览会话未完成或已不存在";
+        // 预览会话因额度 / 服务暂时不可用没跑完：等它恢复可能要几个小时，直接换一个运行时重做。
+        if (out && !out.gone && classifyFailure(out.failureReason ?? reason, out.quotaFailure) !== "code" && await this.switchUiPreviewRuntime(f, out)) return true;
+        throw new Error(out && !out.gone ? friendlyPreviewFailure(reason, out.quotaFailure) : reason);
+      }
+      if (out.commits || (out.worktreeHead ?? out.head) !== f.uiContext?.sourceCommit) throw new Error("预览代码版本不匹配或预览会话提交了代码");
+      if (!this.deps.readUiPreview) throw new Error("截图导入能力没有接上");
+      const images = this.deps.readUiPreview(f);
+      f.uiPreview = { ...preview, ...images, status: "ready" };
+      if (!this.uiImagesComplete(f)) throw new Error("对比截图文件缺失或已改变");
+      this.store.setResult(f, "awaiting-human", "Before / After 对比图已齐，请查看建议修正后的预览再决定");
+    } catch (e) {
+      const missing = ["ENOENT", "UI_EVIDENCE_MISSING"].includes((e as NodeJS.ErrnoException).code ?? "");
+      this.uiPreviewPending(f, missing ? out?.previewFailureReason || "预览会话已结束，但未交付完整对比图；请查看预览会话后重试" : (e as Error).message);
+    }
+    return true;
+  }
+
+  /** 预览会话因额度 / 服务问题中断：把它用的运行时排除，用另一个运行时重新生成（每条结论最多自动换 2 次）。 */
+  private async switchUiPreviewRuntime(f: Finding, out: SessionOutcome): Promise<boolean> {
+    const preview = f.uiPreview!;
+    const excluded = [...new Set([...(preview.excludeRuntimes ?? []), ...(out.runtime ? [out.runtime] : [])])];
+    if (!out.runtime || excluded.length > 2) return false;
+    const doctor = (f.doctors ?? []).find((d) => d.stage === "preview" && d.sessionId === preview.sessionId);
+    if (doctor) { doctor.status = "failed"; doctor.finishedAt = this.now().toISOString(); doctor.detail = `${out.runtime} 额度或服务暂时不可用，已换运行时重做`; }
+    f.uiPreview = { ...preview, excludeRuntimes: excluded };
+    await this.startUiPreview(f);
+    return true;
+  }
+
+  private uiImagesComplete(f: Finding): boolean {
+    return !!f.uiPreview?.comparisons?.length && f.uiPreview.comparisons.every((_, index) =>
+      !!this.uiPreviewImage(f.id, index, "before") && !!this.uiPreviewImage(f.id, index, "after"));
+  }
+
+  uiPreviewImage(id: string, index: number, phase: "before" | "after"): Buffer | undefined {
+    const f = this.store.finding(id);
+    return f?.uiPreview ? readUiPreviewImage(dirname(this.store.file), id, f.uiPreview, index, phase) : undefined;
+  }
+
+  /** 待部署只核对正式修复的证据；不能改变修复结果或把补图会话登记为修复会话。 */
+  private reconcileUiAcceptance(f: Finding): boolean {
+    const task = [...f.tasks].reverse().find((t) => t.type === "session");
+    const out = task?.ref ? this.deps.inspectSession(task.ref) : undefined;
+    if (!task?.ref || !out?.head || !out.baseCommit || out.active || out.gone) return false;
+    const commit = f.tasks.filter((t) => t.type === "commit").at(-1);
+    if (commit?.ref !== out.head) this.store.addTask(f, { type: "commit", label: `提交 ${out.head.slice(0, 7)}（未合入 main）`, ref: out.head });
+    const old = f.uiAcceptance;
+    const same = old?.head === out.head && old.baseCommit === out.baseCommit && old.fixSessionId === task.ref;
+    // 历史条目缺上下文时，即使之前已失败，也应恢复上下文并重新导入已有交付。
+    const missingContext = !f.uiContext;
+    if (missingContext) f.uiContext = this.deps.recoverUiContext?.(f);
+    if (same && old.status === "pending" && !missingContext) return false;
+    if (same && old.status === "ready" && this.uiAcceptanceComplete(f)) return false;
+    // 正式修复完成时直接尝试导入；旧条目没有交付文件则保持待补，不重新启动预览。
+    const evidence = same ? old : {
+      status: "pending" as const, attempt: (old?.attempt ?? 0) + 1, startedAt: this.now().toISOString(),
+      baseCommit: out.baseCommit, head: out.head, fixSessionId: task.ref, sessionId: task.ref
+    };
+    f.uiAcceptance = evidence;
+    try {
+      if (!f.uiContext) throw new Error("缺少原始 UI 巡检上下文，无法从原始巡检记录恢复页面与来源版本");
+      if (evidence.status === "generating") {
+        const capture = evidence.sessionId ? this.deps.inspectSession(evidence.sessionId) : undefined;
+        if (this.now().getTime() - Date.parse(evidence.startedAt) > 60 * 60_000) throw new Error("补验收超过 60 分钟，请结束旧会话后重试");
+        if (!capture || capture.active) return false;
+        if (capture.gone || capture.lastTurn !== "completed") throw new Error(capture.failureReason || "补验收会话未完成或已不存在");
+        if ((capture.worktreeHead ?? capture.head) !== evidence.head) throw new Error("补验收会话代码版本与修复提交不匹配");
+      }
+      if (!this.deps.readUiAcceptance) throw new Error("实际修复截图导入能力没有接上");
+      const images = this.deps.readUiAcceptance(f);
+      f.uiAcceptance = { ...evidence, ...images, status: "ready" };
+      delete f.uiAcceptance.error;
+      if (!this.uiAcceptanceComplete(f)) throw new Error("实际修复截图文件缺失或已改变");
+    } catch (e) {
+      f.uiAcceptance = { ...evidence, status: "pending", error: (e as NodeJS.ErrnoException).code === "ENOENT"
+        ? "这次修复还没有完整验收截图，请补齐后再确认部署。" : clip((e as Error).message, 300) };
+    }
+    return true;
+  }
+
+  private uiAcceptanceComplete(f: Finding): boolean {
+    return f.uiAcceptance?.status === "ready" && !!f.uiAcceptance.comparisons?.length && f.uiAcceptance.comparisons.every((_, i) =>
+      !!this.uiAcceptanceImage(f.id, i, "before") && !!this.uiAcceptanceImage(f.id, i, "after"));
+  }
+
+  uiAcceptanceImage(id: string, index: number, phase: "before" | "after"): Buffer | undefined {
+    const f = this.store.finding(id), evidence = f?.uiAcceptance;
+    const commit = f?.tasks.filter((t) => t.type === "commit").at(-1);
+    return evidence && commit?.ref === evidence.head ? readUiPreviewImage(dirname(this.store.file), id, evidence, index, phase, "acceptance") : undefined;
+  }
+
+  async retryUiAcceptance(id: string): Promise<Finding> {
+    const f = this.store.finding(id);
+    if (!f || f.source !== "ui") throw new SelfHealError("没有这条 UI 结论", "FINDING_NOT_FOUND", 404);
+    if (f.parentId || !awaitingDeploy(f)) throw new SelfHealError("这条修复现在不处于待部署阶段", "FINDING_NOT_DEPLOYABLE", 409);
+    if (!f.uiContext) {
+      f.uiContext = this.deps.recoverUiContext?.(f);
+      this.store.mutate(() => undefined);
+      if (!f.uiContext) throw new SelfHealError("缺少原始 UI 巡检上下文，无法核实验收页面与来源版本；请先恢复原始巡检记录", "UI_CONTEXT_MISSING", 409);
+    }
+    if (f.uiAcceptance?.sessionId && this.deps.inspectSession(f.uiAcceptance.sessionId)?.active) throw new SelfHealError("验收会话仍在运行，请稍后刷新", "UI_ACCEPTANCE_RUNNING", 409);
+    if (f.uiAcceptance?.status === "generating") throw new SelfHealError("验收截图仍在生成，请稍后刷新", "UI_ACCEPTANCE_RUNNING", 409);
+    const task = [...f.tasks].reverse().find((t) => t.type === "session");
+    const out = task?.ref ? this.deps.inspectSession(task.ref) : undefined;
+    if (!task?.ref || !out || out.active || out.gone || !out.commits || !out.head || !out.baseCommit) throw new SelfHealError("无法核实修复分支和起点，请查看修复会话", "UI_ACCEPTANCE_VERSION_MISSING", 409);
+    f.uiAcceptance = { status: "generating", attempt: (f.uiAcceptance?.attempt ?? 0) + 1, startedAt: this.now().toISOString(),
+      baseCommit: out.baseCommit, head: out.head, fixSessionId: task.ref };
+    this.store.mutate(() => undefined);
+    try {
+      const launched = await this.deps.launchFix({ findingId: f.id, purpose: "ui-acceptance", attempt: f.uiAcceptance.attempt, board: f.board,
+        title: `补齐修复验收：${clip(f.title, 30)}`, prompt: uiAcceptancePrompt(f, out.baseCommit, out.head) });
+      const { sessionId } = launched;
+      (f.doctors ??= []).push({ stage: "acceptance", name: "修复验收医生", runtime: launched.runtime ?? "unknown", model: launched.model, requestedModel: launched.requestedModel, effort: launched.effort, sessionId, startedAt: this.now().toISOString(), status: "running" });
+      f.uiAcceptance.sessionId = sessionId;
+      this.store.addTask(f, { type: "evaluation", label: "实际修复验收", ref: sessionId, href: `#/rt/${sessionId}` });
+    } catch (e) { f.uiAcceptance = { ...f.uiAcceptance, status: "pending", error: clip((e as Error).message, 300) }; }
+    this.store.mutate(() => undefined);
+    await this.reclaimWorktrees(this.now());
+    return f;
+  }
+
+  async retryUiPreview(id: string): Promise<Finding> {
+    const f = this.store.finding(id);
+    if (!f || f.source !== "ui") throw new SelfHealError("没有这条 UI 结论", "FINDING_NOT_FOUND", 404);
+    if (f.parentId || f.result === "no-fix" || f.result === "fixed" || f.result === "fixing" || awaitingDeploy(f)) throw new SelfHealError("这条结论不需要生成预览", "FINDING_NOT_PENDING", 409);
+    if (f.uiPreview?.sessionId && this.deps.inspectSession(f.uiPreview.sessionId)?.active) throw new SelfHealError("隔离预览仍在运行，请稍后刷新", "UI_PREVIEW_RUNNING", 409);
+    if (f.uiPreview?.status === "generating") throw new SelfHealError("隔离预览仍在生成，请稍后刷新", "UI_PREVIEW_RUNNING", 409);
+    if (f.uiPreview) delete f.uiPreview.excludeRuntimes; // 人手动重试：之前因额度排除的运行时可能已经恢复
+    await this.startUiPreview(f);
+    this.store.mutate(() => undefined);
+    await this.reclaimWorktrees(this.now());
+    return f;
+  }
+
   /** 待人类审核的结论：批准（开修复会话，修完等确认部署）或不修复。 */
-  async decide(findingId: string, decision: "approve" | "reject"): Promise<Finding> {
+  async decide(findingId: string, decision: "approve" | "reject", opts: { reason?: UiRulingReason; note?: string } = {}): Promise<Finding> {
     const f = this.store.finding(findingId);
     if (!f) throw new SelfHealError("没有这条结论", "FINDING_NOT_FOUND", 404);
     if (f.parentId) throw new SelfHealError("这条已并入同类结论，请在那条上一起决定", "FINDING_ABSORBED", 409);
-    if (f.result !== "awaiting-human" && f.result !== "failed") throw new SelfHealError("这条结论已经在处理或已有结果，不需要再决定", "FINDING_NOT_PENDING", 409);
+    if (f.result !== "awaiting-human" && f.result !== "failed" && !(decision === "reject" && f.result === "evaluating" && f.uiPreview?.status === "generating")) throw new SelfHealError("这条结论已经在处理或已有结果，不需要再决定", "FINDING_NOT_PENDING", 409);
+    if (decision === "approve" && awaitingDeploy(f)) throw new SelfHealError("这条修复已提交，请在验收后确认部署", "FINDING_NOT_PENDING", 409);
     if (decision === "reject") {
-      this.store.setResult(f, "no-fix", "你决定不修复");
+      if (f.uiPreview?.status === "generating") f.uiPreview = { ...f.uiPreview, status: "pending", error: "你决定不修复" };
+      // 界面结论的「不修复」= 这类问题可以接受：沉淀成界面裁定，夜检评审时放行同类（已修好等部署的「不上线」不算）
+      const ruled = f.source === "ui" && !awaitingDeploy(f) ? this.recordUiRulings(f, opts) : 0;
+      this.store.setResult(f, "no-fix", `你决定不修复${opts.reason ? `：${UI_RULING_REASON_LABEL[opts.reason]}` : ""}${ruled ? `；已记入界面裁定（${ruled} 处），夜检遇到同类问题不再出方案` : ""}`);
       this.store.mutate(() => undefined);
+      await this.reclaimWorktrees(this.now());
       return f;
     }
+    if (f.source === "ui" && (f.uiPreview?.status !== "ready" || !this.uiImagesComplete(f))) throw new SelfHealError("Before / After 对比图待补，补齐后才能批准修复", "UI_PREVIEW_PENDING", 409);
     const plan = this.planOf(f);
     f.failedAttempts = 0; // 人明确要再试一次：不受自动重试上限约束
     delete f.transientFailures;
@@ -1264,6 +1870,28 @@ export class SelfHealService {
     if (!await this.launch(f, plan, "confirm", "你批准修复", "human")) { this.store.mutate(() => undefined); throw new SelfHealError(f.resultReason, "LAUNCH_FAILED", 502); }
     this.store.mutate(() => undefined);
     return f;
+  }
+
+  /** 把这条 UI 结论的每一处问题记成界面裁定：原因选「规范该调整」放行全站，否则只放行这个页面。返回记了几条。 */
+  private recordUiRulings(f: Finding, opts: { reason?: UiRulingReason; note?: string }): number {
+    const issues = uiIssuesOf(f);
+    const route = f.uiContext?.route;
+    if (!issues.length || !route) return 0;
+    const note = opts.note?.trim().slice(0, 120);
+    this.store.addUiRulings(issues.map((i) => ({
+      route, routeName: routeNameOf(route), scope: opts.reason === "rule-change" ? "global" as const : "page" as const,
+      principle: i.principle, element: i.element, problem: i.problem,
+      ...(opts.reason ? { reason: opts.reason } : {}), ...(note ? { note } : {}), findingId: f.id
+    })));
+    this.uiSnapshotCache = null;
+    return issues.length;
+  }
+
+  /** 撤销一条界面裁定：之后夜检遇到同类问题照常出方案。 */
+  removeUiRuling(id: string): boolean {
+    const ok = this.store.removeUiRuling(id);
+    if (ok) this.uiSnapshotCache = null;
+    return ok;
   }
 
   /** 从结论里还原方案（人批准时用）：分析过程里存的是文字，这里优先取错误统计 / 链路分诊里的原始结构。
@@ -1643,12 +2271,16 @@ export class SelfHealService {
       pending: this.store.state.lastPending ?? null,
       /** 最近一次没跑的原因（不发通知，但页面要说清） */
       lastSkip: this.store.lastSkip() ?? null,
-      backlog: this.store.state.findings.filter((f) => !f.parentId && (f.result === "awaiting-human" || f.result === "failed")).length,
+      backlog: this.store.state.findings.filter((f) => !f.parentId && (f.result === "awaiting-human" || f.result === "failed" || f.uiPreview?.status === "generating")).length,
       /** 积压里「修复已提交、等你点确认部署」的条数：它们不属于任何一轮的结论，每日体检里看不到，要在顶部单独提醒 */
       backlogDeploy: this.store.state.findings.filter((f) => !f.parentId && awaitingDeploy(f)).length,
       migratedAt: this.store.state.migratedAt ?? null,
+      /** 第 1 层「主机进程自愈」实时快照（com.pi-agent.web 进程守护 + 硬盘容量守护） */
+      hostGuard: this.hostGuardSnapshot(),
       /** 第 5 层「指标自愈」实时水位快照（CI 部署近 20 次 + 会话缓存近 5 次） */
       metrics: this.metricsSnapshot(),
+      /** 第 2 层「UI 自愈」巡检快照（限额、待查排队与最近巡检明细） */
+      uiReview: this.uiReviewSnapshot(),
       boards: BOARDS.map((b) => {
         const s = summaries.find((x) => x.board === b.id)!;
         return { ...b, settings: this.store.state.settings.boards[b.id] ?? {}, lastCheck: s.lastCheck ?? null, open: s.open, total: s.total };
@@ -1669,7 +2301,11 @@ export class SelfHealService {
       if (!c.runId || c.runId === "migrate") continue;
       groups.set(c.runId, [...(groups.get(c.runId) ?? []), c]);
     }
-    return [...groups.entries()].map(([id, checks]) => roundOf(id, checks, findings))
+    return [...groups.entries()].map(([id, checks]) => {
+      const startedAt = checks.reduce((a, c) => (!a || c.startedAt < a ? c.startedAt : a), "");
+      const finishedAt = checks.every((c) => !!c.finishedAt) ? checks.reduce((a, c) => (c.finishedAt! > a ? c.finishedAt! : a), "") : null;
+      return roundOf(id, checks, findings, this.uiReviewForRun(id, startedAt, finishedAt));
+    })
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
       .slice(0, Math.max(1, limit));
   }
@@ -1682,12 +2318,23 @@ export class SelfHealService {
     const findings = new Map(this.store.state.findings.map((f) => [f.id, f]));
     const children = new Map<string, Finding[]>();
     for (const f of this.store.state.findings) if (f.parentId) children.set(f.parentId, [...(children.get(f.parentId) ?? []), f]);
-    const round = roundOf(runId, checks, findings);
+    const startedAt = checks.reduce((a, c) => (!a || c.startedAt < a ? c.startedAt : a), "");
+    const finishedAt = checks.every((c) => !!c.finishedAt) ? checks.reduce((a, c) => (c.finishedAt! > a ? c.finishedAt! : a), "") : null;
+    const uiReview = this.uiReviewForRun(runId, startedAt, finishedAt);
+    const round = roundOf(runId, checks, findings, uiReview);
     // 判定快照只留最近一次：是最近一轮才把它挂上，别把今晚的判定安到前天的轮次上
     const latest = this.rounds(1)[0]?.runId === runId ? this.store.state.lastPending ?? null : null;
     return {
       round,
+      doctors: [...checks.flatMap((c) => c.doctors ?? []), ...(uiReview?.reviewed.flatMap((e) => e.doctor ? [e.doctor] : []) ?? []),
+        ...[...new Set(checks.flatMap((c) => c.findingIds))].flatMap((id) => {
+          const f = findings.get(id); return (f?.doctors ?? []).map((d) => {
+            const out = d.sessionId ? this.deps.inspectSession(d.sessionId) : undefined;
+            return { ...d, findingId: id, ...(out?.model ? { model: out.model } : {}), ...(out?.effort ? { effort: out.effort } : {}), ...(out?.runtime ? { runtime: out.runtime } : {}), ...(out ? { status: out.active ? "running" : out.lastTurn === "completed" ? "ok" : "failed" } : {}) };
+          });
+        })],
       pending: latest,
+      uiReview,
       maxAutoFixPerRun: this.deps.maxAutoFix ?? MAX_AUTO_FIX_PER_RUN,
       // 待决定在前：先按影响，再按分析账 ROI（和人平时「先修哪条」的判断顺序一致）
       findings: [...new Set(checks.flatMap((c) => c.findingIds))]
@@ -1696,11 +2343,11 @@ export class SelfHealService {
         .map((f) => ({
           ...f, boardName: boardById(f.board)?.name ?? f.board,
           // 修完等你确认部署的那类：按钮是「确认部署 / 不上线」，与板块详情同一口径
-          deployReady: awaitingDeploy(f),
+          deployReady: awaitingDeploy(f), ...this.deployFields(f),
           children: (children.get(f.id) ?? []).map((x) => ({ id: x.id, title: x.title, key: x.key, result: x.result, updatedAt: x.updatedAt }))
         })),
       checks: checks.map((c) => ({
-        board: c.board, boardName: boardById(c.board)?.name ?? c.board, status: c.status,
+        board: c.board, boardName: boardById(c.board)?.name ?? c.board, status: c.status, startedAt: c.startedAt, finishedAt: c.finishedAt,
         scanned: c.scanned, newItems: c.newItems ?? 0, absorbed: c.absorbed ?? 0, ignored: c.ignored,
         summary: c.summary, costUsd: c.costUsd, roi: c.roi ?? null
       }))
@@ -1713,16 +2360,26 @@ export class SelfHealService {
     const children = new Map<string, Finding[]>();
     for (const f of this.store.state.findings) if (f.parentId) children.set(f.parentId, [...(children.get(f.parentId) ?? []), f]);
     const findings = this.store.state.findings
-      .filter((f) => !f.parentId && (f.result === "awaiting-human" || f.result === "failed"))
+      .filter((f) => !f.parentId && (f.result === "awaiting-human" || f.result === "failed" || f.uiPreview?.status === "generating"))
       .sort((a, b) => Number(awaitingDeploy(b)) - Number(awaitingDeploy(a)) || (b.impact?.occurrences ?? 0) - (a.impact?.occurrences ?? 0) || (b.roi?.roi ?? -1) - (a.roi?.roi ?? -1) || b.updatedAt.localeCompare(a.updatedAt))
       .map((f) => ({
         ...f,
         boardName: boardById(f.board)?.name ?? f.board,
-        deployReady: awaitingDeploy(f),
+        deployReady: awaitingDeploy(f), ...this.deployFields(f),
         children: (children.get(f.id) ?? []).map((x) => ({ id: x.id, title: x.title, key: x.key, result: x.result, updatedAt: x.updatedAt }))
       }));
     const deployCount = findings.filter((f) => f.deployReady).length;
-    return { total: findings.length, deployCount, findings };
+    // 处理中（修复会话在跑 / 在部署 / 多模型评估）：不要你操作，但页面要让人看得见它走到了哪一步
+    const inProgress = this.store.state.findings
+      .filter((f) => !f.parentId && (f.result === "fixing" || (f.result === "evaluating" && f.uiPreview?.status !== "generating")))
+      .sort((a, b) => Number(deployingOf(b)) - Number(deployingOf(a)) || b.updatedAt.localeCompare(a.updatedAt))
+      .map((f) => ({
+        ...f,
+        boardName: boardById(f.board)?.name ?? f.board,
+        deployReady: false, ...this.deployFields(f),
+        children: (children.get(f.id) ?? []).map((x) => ({ id: x.id, title: x.title, key: x.key, result: x.result, updatedAt: x.updatedAt }))
+      }));
+    return { total: findings.length, deployCount, findings, inProgress };
   }
 
   boardDetail(id: BoardId, limit = 30): Record<string, unknown> {
@@ -1737,16 +2394,16 @@ export class SelfHealService {
       board: def, settings: this.store.state.settings.boards[id] ?? {}, ignore: this.store.state.settings.ignore.filter((r) => r.board === id),
       // 现在还等你办的结论（待审核 / 处理失败 / 等你确认部署）：不管它出在哪一次检查里都列在页面顶部，
       // 否则老检查里的结论得一层层点进历史才找得到，页面上看起来「全都已处理」
-      open: this.store.state.findings.filter((f) => f.board === id && !f.parentId && (f.result === "awaiting-human" || f.result === "failed"))
+      open: this.store.state.findings.filter((f) => f.board === id && !f.parentId && (f.result === "awaiting-human" || f.result === "failed" || f.uiPreview?.status === "generating"))
         .sort((a, b) => (b.impact?.occurrences ?? 0) - (a.impact?.occurrences ?? 0) || (b.roi?.roi ?? -1) - (a.roi?.roi ?? -1) || b.updatedAt.localeCompare(a.updatedAt))
-        .map((f) => ({ ...f, boardName: def.name, deployReady: awaitingDeploy(f), children: (children.get(f.id) ?? []).map((x) => ({ id: x.id, title: x.title, key: x.key, result: x.result, updatedAt: x.updatedAt })) })),
+        .map((f) => ({ ...f, boardName: def.name, deployReady: awaitingDeploy(f), ...this.deployFields(f), children: (children.get(f.id) ?? []).map((x) => ({ id: x.id, title: x.title, key: x.key, result: x.result, updatedAt: x.updatedAt })) })),
       // 已并入的同类结论只作为子项挂在主条目下，不再单独列一遍
       checks: checks.map((c) => ({
         ...c,
         // 待处理的按分析账 ROI 从高到低排（人先看性价比高的那条），其余按最近更新
         findings: c.findingIds.map((fid) => findings.get(fid)).filter((f): f is Finding => !!f && !f.parentId)
           .sort((a, b) => rankWaiting(b) - rankWaiting(a) || (b.roi?.roi ?? -1) - (a.roi?.roi ?? -1) || b.updatedAt.localeCompare(a.updatedAt))
-          .map((f) => ({ ...f, deployReady: awaitingDeploy(f), children: (children.get(f.id) ?? []).map((x) => ({ id: x.id, title: x.title, key: x.key, result: x.result, updatedAt: x.updatedAt })) }))
+          .map((f) => ({ ...f, deployReady: awaitingDeploy(f), ...this.deployFields(f), children: (children.get(f.id) ?? []).map((x) => ({ id: x.id, title: x.title, key: x.key, result: x.result, updatedAt: x.updatedAt })) }))
       })),
       // 门禁自动隔离：只读状态块（同一文件反复被隔离才有结论，见 flakyRules）
       ...(flaky && id === "ci-deploy" ? { flaky: flaky().status } : {})
@@ -1848,7 +2505,9 @@ export class SelfHealError extends Error {
 export function startSelfHealScheduler(options: {
   service: SelfHealService; isServing: () => Promise<boolean>; log?: (m: string) => void; now?: () => Date; catchUpDelayMs?: number;
   peak?: (at: Date) => boolean; offPeak?: (at: Date) => Date; reconcileEveryMs?: number;
-  /** 指标自愈轮询间隔（默认每 5 分钟检查一次 CI 部署近 20 次窗口，超标即时触发，带 30 分钟冷却） */ metricPollEveryMs?: number;
+  /** 指标自愈轮询间隔（默认每 5 分钟检查 CI 部署近 20 次与连接线路 / 外部写入近 1 小时窗口，超标即时触发，带 30 分钟冷却） */ metricPollEveryMs?: number;
+  /** 主机进程与硬盘容量守护轮询间隔（默认每 5 分钟） */ hostGuardPollEveryMs?: number;
+  /** 启动后首次主机守护采样延迟（默认 15 秒）；传 0 跳过首次采样 */ hostGuardInitialDelayMs?: number;
   /** 失败后重试间隔（只重试一次）；测试用 */ retryDelayMs?: number;
   /** 不在线时的重看间隔与最多重看次数 */ servingRetryEveryMs?: number; servingRetryMax?: number;
 }): () => void {
@@ -1860,13 +2519,18 @@ export function startSelfHealScheduler(options: {
   });
   registerPlatformScheduledTask({
     id: "metric-self-heal", schedule: "RRULE:FREQ=MINUTELY;INTERVAL=5", app: "平台", scene: "指标自愈", name: "核心指标巡检",
-    description: "每 5 分钟巡检过去 20 次 CI 部署成功率（<80%）与次均成功耗时（>10 分钟），并与会话缓存近 5 次首调命中率监控联动（累计 2 次低于基线即时触发），超标立即发起指标自愈分析（同指标 30 分钟冷却）。",
+    description: "每 5 分钟巡检过去 20 次 CI 部署成功率（<80%）与次均成功耗时（>10 分钟），并与会话缓存近 5 次首调命中率监控联动（累计 2 次低于基线即时触发），外部写入按 runtime 分组近 1 小时 ≥3 次独立冲突即时触发，超标立即发起指标自愈分析（同指标 30 分钟冷却）。",
     source: "apps/web/src/self-heal/metrics.ts"
+  });
+  registerPlatformScheduledTask({
+    id: "disk-guard", schedule: "RRULE:FREQ=MINUTELY;INTERVAL=5", app: "平台", scene: "主机守护", name: "硬盘容量守护",
+    description: "每 5 分钟检查主机硬盘水位：可用 < 20 GB 或使用率 ≥ 88% 时按白名单安全清理（回升至 ≥ 25 GB 且 < 85% 停止），清理后仍 < 10 GB 或 ≥ 93% 发严重告警。",
+    source: "apps/web/src/self-heal/host-guard.ts"
   });
   const retryDelay = options.retryDelayMs ?? RUN_RETRY_DELAY_MS;
   const servingEvery = options.servingRetryEveryMs ?? 2 * 60_000;
   const servingMax = options.servingRetryMax ?? 15;
-  let timer: NodeJS.Timeout | undefined, catchUp: NodeJS.Timeout | undefined, reconcile: NodeJS.Timeout | undefined, metricPoll: NodeJS.Timeout | undefined, retry: NodeJS.Timeout | undefined, serving: NodeJS.Timeout | undefined, stopped = false;
+  let timer: NodeJS.Timeout | undefined, catchUp: NodeJS.Timeout | undefined, reconcile: NodeJS.Timeout | undefined, metricPoll: NodeJS.Timeout | undefined, hostGuardPoll: NodeJS.Timeout | undefined, hostGuardInit: NodeJS.Timeout | undefined, retry: NodeJS.Timeout | undefined, serving: NodeJS.Timeout | undefined, stopped = false;
 
   const fire = async (trigger: RunTrigger, state: { servingRetries: number; retried: boolean } = { servingRetries: 0, retried: false }): Promise<void> => {
     if (stopped) return;
@@ -1912,11 +2576,23 @@ export function startSelfHealScheduler(options: {
     void (async () => { if (await options.isServing()) await options.service.reconcile(); })().catch((e) => options.log?.(`自愈对账失败：${(e as Error).message}`));
   }, options.reconcileEveryMs ?? 5 * 60_000);
   reconcile.unref?.();
-  // 指标自愈巡检：每 5 分钟检查 CI 部署近 20 次指标（命中异常且未在冷却中则立即发起指标检测）
+  // 指标自愈巡检：每 5 分钟检查 CI 部署 / 连接线路 / 外部写入指标（命中异常且未在冷却中则立即发起指标检测）
   metricPoll = setInterval(() => {
     void (async () => { if (await options.isServing()) await options.service.runMetricCheck({ reason: "periodic" }); })().catch((e) => options.log?.(`指标自愈巡检失败：${(e as Error).message}`));
   }, options.metricPollEveryMs ?? 5 * 60_000);
   metricPoll.unref?.();
+  // 第 1 层主机进程与硬盘容量守护：每 5 分钟巡检一次（仅在线槽位执行）
+  const runHostGuard = () => {
+    if (stopped) return;
+    void (async () => { if (await options.isServing()) await options.service.runHostGuardCheck("periodic"); })().catch((e) => options.log?.(`主机与硬盘守护巡检失败：${(e as Error).message}`));
+  };
+  hostGuardPoll = setInterval(runHostGuard, options.hostGuardPollEveryMs ?? HOST_GUARD_THRESHOLDS.pollIntervalMs);
+  hostGuardPoll.unref?.();
+  const initialHostDelay = options.hostGuardInitialDelayMs ?? 15_000;
+  if (initialHostDelay > 0) {
+    hostGuardInit = setTimeout(runHostGuard, initialHostDelay);
+    hostGuardInit.unref?.();
+  }
   schedule();
-  return () => { stopped = true; clearTimeout(timer); clearTimeout(catchUp); clearTimeout(retry); clearTimeout(serving); clearInterval(reconcile); clearInterval(metricPoll); };
+  return () => { stopped = true; clearTimeout(timer); clearTimeout(catchUp); clearTimeout(retry); clearTimeout(serving); clearTimeout(hostGuardInit); clearInterval(reconcile); clearInterval(metricPoll); clearInterval(hostGuardPoll); };
 }

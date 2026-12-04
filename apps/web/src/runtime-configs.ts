@@ -308,6 +308,7 @@ function defaultConfigDir(kind: RuntimeKind, home: string): string {
   if (kind === "pi") return process.env["PI_CODING_AGENT_DIR"] ?? join(home, ".pi", "agent");
   if (kind === "claude-code") return process.env["CLAUDE_CONFIG_DIR"] ?? join(home, ".claude");
   if (kind === "antigravity") return join(home, ".gemini", "antigravity-cli");
+  if (kind === "qodercn") return join(home, ".qoder-cn");
   return process.env["CODEX_HOME"] ?? join(home, ".codex");
 }
 
@@ -410,6 +411,21 @@ function scanCodex(dir: string, items: Map<RuntimeConfigKind, RuntimeConfigEntry
   addNote(notes, "workflow", "Codex 工作流来自 hooks 与 automations；AGENTS.md 作为提示词列出，项目级 .codex 未扫描");
 }
 
+function scanQoderCn(dir: string, items: Map<RuntimeConfigKind, RuntimeConfigEntry[]>, seen: Set<string>, notes: Map<RuntimeConfigKind, string[]>): void {
+  const settingsPath = join(dir, "settings.json");
+  const settings = readJson(settingsPath, notes) ?? {};
+  const mcpPath = join(dir, "mcp.json");
+  addNamesFromObject(items, seen, "mcp", readJson(mcpPath, notes)?.["mcpServers"], mcpPath, "mcp.json");
+  addNamesFromObject(items, seen, "mcp", settings["mcpServers"], settingsPath, "settings.json mcpServers");
+  addNamesFromObject(items, seen, "workflow", settings["hooks"], settingsPath, "settings.json hooks");
+  addDirectory(items, seen, notes, "skill", join(dir, "skills"), "skills/");
+  addDirectory(items, seen, notes, "extension", join(dir, "extensions"), "extensions/");
+  addDirectory(items, seen, notes, "extension", join(dir, "plugins"), "plugins/");
+  addDirectory(items, seen, notes, "other", join(dir, "memories"), "memories/");
+  addConfigFile(items, seen, settingsPath);
+  addConfigFile(items, seen, mcpPath);
+}
+
 function scanRuntime(kind: RuntimeKind, dir: string, home: string, piOptions?: PiRuntimeResourceOptions): RuntimeConfigRuntime {
   const items = newItems();
   const seen = new Set<string>();
@@ -427,6 +443,7 @@ function scanRuntime(kind: RuntimeKind, dir: string, home: string, piOptions?: P
     try {
       if (kind === "pi") scanPi(dir, home, items, seen, notes);
       else if (kind === "claude-code") scanClaude(dir, home, items, seen, notes);
+      else if (kind === "qodercn") scanQoderCn(dir, items, seen, notes);
       else scanCodex(dir, items, seen, notes);
     } catch {
       state = "unreadable";
@@ -451,7 +468,7 @@ function scanRuntime(kind: RuntimeKind, dir: string, home: string, piOptions?: P
     if (items.get("tool")!.length) addNote(notes, "tool", "按已安装包与装配配置列出，适用于普通 pi-ask 模式；不是当前会话的实时工具清单。只读、评测及历史会话的工具可能不同");
     addNote(notes, "other", "用户配置与 pi-runtime 装配分别标识来源；用户配置存在不表示已被隔离运行时加载");
   }
-  if (kind !== "pi") {
+  if (kind !== "pi" && kind !== "qodercn") {
     const desktop = scanDesktopRuntimeResources(kind, dir, home);
     for (const entry of desktop.entries) {
       // Bound and sanitize through the same path as user configuration entries.

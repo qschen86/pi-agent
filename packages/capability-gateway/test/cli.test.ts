@@ -136,7 +136,7 @@ it('lists what the credential can see so the user can narrow the resources',asyn
  const cloudflare=gatewayFor('cloudflare',new CliCredentials({run:async()=>({stdout:''}),home:claim()}),claim());
  const t=gatewayFor('cloudflare',new CliCredentials({run:async()=>({stdout:''}),home:claim()}),claim(),fakeCf().cf);
  expect(await t.gateway.availableResources({cli:'cf'})).toEqual(['zone:'+'a'.repeat(32),'account:'+'b'.repeat(32)]);
- expect(cloudflare.gateway.services().map(x=>x.id)).toEqual(['github','cloudflare','google']);
+ expect(cloudflare.gateway.services().map(x=>x.id)).toEqual(['github','cloudflare','google','aliyun']);
 });
 
 it('migrates v1 rows to the api mode and stays idempotent',async()=>{

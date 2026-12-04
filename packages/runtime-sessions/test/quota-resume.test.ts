@@ -363,3 +363,41 @@ describe("额度用尽后自动续聊", () => {
     } finally { antiMgr.shutdown(); }
   });
 });
+
+describe("QoderCN 额度用尽：只提示升级 / 充值，不排自动续聊", () => {
+  let dir: string, ws: string, mgr: RuntimeSessionManager, driver: FakeDriver;
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), "rt-quota-topup-")); ws = join(dir, "work"); mkdirSync(ws);
+    driver = new FakeDriver("qodercn");
+    driver.rateLimits = async () => ({
+      windows: [{ label: "套餐", usedPercent: 100, resetsAt: new Date(Date.now() + 20 * 24 * H).toISOString() }, { label: "加量", usedPercent: 100, resetsAt: null }],
+      source: "fake", sampledAt: new Date().toISOString(), available: true
+    });
+    mgr = new RuntimeSessionManager({ dataDir: join(dir, "data"), drivers: { qodercn: driver }, skipRecovery: true });
+    mgr.updateSettings({ workspaceRoots: [ws] }, "local"); await mgr.probe("qodercn");
+  });
+  afterEach(async () => { mgr.shutdown(); await tick(35); rmSync(dir, { recursive: true, force: true }); });
+
+  it("marks the turn interrupted, keeps the upgrade link, and never schedules a resume", async () => {
+    const reason = "QoderCN 额度已用尽：套餐和加量包都没有可用用量了，升级套餐或购买加量包后再重试：https://qoder.com.cn/pricing?client=qoder";
+    const { session } = await mgr.create({ idempotencyKey: `q-${randomUUID()}`, runtimeKind: "qodercn", workspace: ws, title: "q", prompt: "第一轮", confirmedProfileVersion: mgr.profile("qodercn")!.checkedAt }, "local");
+    const id = session.platformSessionId;
+    await until(() => driver.turns.length === 1);
+    const t = driver.turns[0]!;
+    driver.fingerprints.set(t.nativeId, "fp-1");
+    t.finish({ status: "failed", reason, code: "usageLimitExceeded", terminalObserved: true });
+    await until(() => mgr.store.binding(id)?.status === "interrupted");
+    await tick(150);
+    const b = mgr.store.binding(id)!;
+    expect(b.quotaResume).toBeUndefined();
+    expect(b.turns.at(-1)?.quotaFailure).toBe(true);
+    expect(b.statusReason).toContain("https://qoder.com.cn/pricing?client=qoder");
+    // 列表照常「被中断」，但不带自动续聊倒计时
+    const entry = (await mgr.directory()).entries.find(e => e.id === id)!;
+    expect(entry.status).toBe("interrupted");
+    expect(entry.quotaResumeNext).toBeUndefined();
+    // 额度失败照常记账（运行时配置里的「上次调用额度不足」提示要用）
+    expect(mgr.profile("qodercn")?.lastQuotaFailure?.code).toBe("usageLimitExceeded");
+    expect(driver.turns).toHaveLength(1);
+  });
+});

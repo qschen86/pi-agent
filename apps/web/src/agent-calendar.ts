@@ -111,7 +111,7 @@ function plistInteger(text: string, key: string): number | undefined {
 }
 
 interface LaunchdInterval { hour?: number; minute?: number; weekday?: number; day?: number; month?: number }
-interface LaunchdTask { label: string; source: string; rules: string[]; }
+interface LaunchdTask { label: string; source: string; rules: string[]; keepAlive?: boolean; }
 
 function launchdIntervals(text: string): LaunchdInterval[] {
   const at = text.search(/<key>StartCalendarInterval<\/key>/i);
@@ -183,7 +183,8 @@ function scanLaunchd(dir: string, warnings: string[]): Map<string, LaunchdTask> 
         ? `RRULE:FREQ=SECONDLY;INTERVAL=${Math.max(1, Math.floor(startInterval))}`
         : `RRULE:FREQ=HOURLY;INTERVAL=${Math.max(1, Math.round(startInterval / 3_600))}`);
     }
-    if (rules.length) out.set(label, { label, source: path, rules });
+    const keepAlive = /<key>KeepAlive<\/key>\s*<true\s*\/>/i.test(text);
+    if (rules.length || keepAlive) out.set(label, { label, source: path, rules, ...(keepAlive ? { keepAlive: true } : {}) });
   }
   return out;
 }
@@ -233,7 +234,7 @@ export function scanAgentScheduledTasks(options: AgentCalendarScanOptions = {}):
   }
 
   for (const [label, task] of [...launchd].sort(([a], [b]) => a.localeCompare(b))) {
-    if (knownLabels.has(label)) continue;
+    if (knownLabels.has(label) || !task.rules.length) continue;
     task.rules.forEach((schedule, index) => {
       tasks.push({
         id: `pi-agent:${label}${task.rules.length > 1 ? `:${index + 1}` : ""}`,

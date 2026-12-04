@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { UI_DRAFT_INTENT, UI_SKILL_ID } from "./ui-report-check.js";
 
 /**
  * 平台级技能：仓库 skills/platform/<id>/SKILL.md。与 skills/information-design 那类「钉进执行计划」的技能不同，
@@ -122,15 +123,32 @@ function mentioned(prompt: string, skills: LoadedSkill[]): LoadedSkill[] {
 export interface SkillExpansion { prompt: string; skills: PlatformSkillInfo[] }
 
 /**
+ * 按用户原话自动调用的技能：命中就和用户写 `/技能名` 一样整段展开到这一轮提示词前面，
+ * 不靠模型看着首轮目录自己想起来去读（会话首轮只是 review 时，后面一句「给出设计稿」模型就会走回老路手写）。
+ * 只对用户自己的话生效；平台自动发的检查反馈（【平台强约束检查未通过】开头）由调用方关掉。
+ */
+const AUTO_INVOKE: ReadonlyArray<{ id: string; test: RegExp; reason: string }> = [
+  { id: UI_SKILL_ID, test: UI_DRAFT_INTENT, reason: "用户这句话要设计稿 / 原型 / 方案，平台已自动调用这个技能；出稿必须走它的脚本，不要手写稿子" }
+];
+
+/**
  * 把提示词里调用的平台技能展开成「技能说明 + 用户原文」。没有调用时原样返回（同一个字符串）。
  * 用户原文逐字保留（含 `/技能名` 那一行），说明放在前面，由 runtime 的模型读取并执行。
  */
-export function expandPlatformSkills(prompt: string, root = PLATFORM_SKILLS_ROOT, disabled: DisabledSkills = []): SkillExpansion {
-  const used = mentioned(prompt, enabledSkills(root, disabled));
+export function expandPlatformSkills(prompt: string, root = PLATFORM_SKILLS_ROOT, disabled: DisabledSkills = [], opts: { auto?: boolean } = {}): SkillExpansion {
+  const enabled = enabledSkills(root, disabled);
+  const used = mentioned(prompt, enabled);
+  const autoReason = new Map<string, string>();
+  if (opts.auto) {
+    for (const a of AUTO_INVOKE) {
+      const skill = enabled.find((s) => s.id === a.id);
+      if (skill && !used.includes(skill) && a.test.test(prompt)) { used.push(skill); autoReason.set(skill.id, a.reason); }
+    }
+  }
   if (!used.length) return { prompt, skills: [] };
   const blocks = used.map((s) => [
     `【平台技能：${s.name}】`,
-    `用户在消息里用 ${s.trigger} 调用了这个平台技能。请先完整阅读下面的技能说明，再按它完成用户的请求；说明里的技能目录占位符已替换为真实路径；技能目录（只读）：${s.dir}。`,
+    `${autoReason.has(s.id) ? autoReason.get(s.id) : `用户在消息里用 ${s.trigger} 调用了这个平台技能`}。请先完整阅读下面的技能说明，再按它完成用户的请求；说明里的技能目录占位符已替换为真实路径；技能目录（只读）：${s.dir}。`,
     "<<<技能说明开始>>>",
     s.body,
     "<<<技能说明结束>>>"
@@ -158,10 +176,10 @@ export interface PreparedPrompt extends SkillExpansion { indexed: PlatformSkillI
  * 派发前的提示词加工：`/技能名` 整段展开；首轮再补一份技能目录（排除已展开的技能）。
  * 非首轮、没有可列技能时原样返回。用户原文始终逐字保留在末尾。
  */
-export function preparePlatformPrompt(prompt: string, opts: { firstTurn: boolean; root?: string; /** 首轮目录里不列出的技能 id（评测的「没装这个技能」基线用；用户自己写 /技能名 仍会展开） */ exclude?: readonly string[]; /** 用户在设置里禁用的技能 id：和不存在一样（连 `/技能名` 也不展开） */ disabled?: DisabledSkills }): PreparedPrompt {
+export function preparePlatformPrompt(prompt: string, opts: { firstTurn: boolean; root?: string; /** 按用户原话自动调用技能（默认开；平台自己发的提示词要关掉） */ autoInvoke?: boolean; /** 首轮目录里不列出的技能 id（评测的「没装这个技能」基线用；用户自己写 /技能名 仍会展开） */ exclude?: readonly string[]; /** 用户在设置里禁用的技能 id：和不存在一样（连 `/技能名` 也不展开） */ disabled?: DisabledSkills }): PreparedPrompt {
   const root = opts.root ?? PLATFORM_SKILLS_ROOT;
   const disabled = opts.disabled ?? [];
-  const expansion = expandPlatformSkills(prompt, root, disabled);
+  const expansion = expandPlatformSkills(prompt, root, disabled, { auto: opts.autoInvoke !== false });
   if (!opts.firstTurn) return { ...expansion, indexed: [] };
   const skip = [...expansion.skills.map((k) => k.id), ...(opts.exclude ?? [])];
   const index = platformSkillIndex(root, skip, disabled);

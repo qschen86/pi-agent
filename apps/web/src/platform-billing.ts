@@ -2,24 +2,28 @@ import { appData } from "./app-data.js";
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { BEIJING_OFFSET_MS, beijingDateKey } from "./platform-time.js";
+import type { RateLimitSnapshot } from "@pi-agent/runtime-sessions";
+import { creditCharges } from "./credit-billing.js";
 
 /**
  * 「今日消耗」的计费口径：
  * - API 计费（Pi 走 DeepSeek）：当日 token × 官方单价，由 deepseek-usage 给出，这里不重算；
  * - 订阅（Claude Code / Codex）：月费按「当月天数 × 24」平摊到每小时，乘以今天（北京时间）已过去的小时数。
+ * - QoderCN：每期 ¥60 按套餐 credits 消耗比例的增量入账，剩余在套餐到期当天核销。
  * 月费与币种可在数据目录的 runtime-billing.json 里覆盖；非美元的费用按当日汇率换成美元。
  */
-export type BillingRuntime = "pi" | "claude-code" | "codex";
-export type RuntimeBilling = { mode: "api" } | { mode: "subscription"; monthly: number; currency: string };
+export type BillingRuntime = "pi" | "claude-code" | "codex" | "qodercn";
+export type RuntimeBilling = { mode: "api" } | { mode: "subscription" | "credits"; monthly: number; currency: string };
 export type BillingConfig = Record<BillingRuntime, RuntimeBilling>;
 
-export const BILLING_RUNTIMES: readonly BillingRuntime[] = ["pi", "claude-code", "codex"];
+export const BILLING_RUNTIMES: readonly BillingRuntime[] = ["pi", "claude-code", "codex", "qodercn"];
 export const BILLING_FILE = "runtime-billing.json";
 
 export const DEFAULT_BILLING: BillingConfig = {
   pi: { mode: "api" },
   "claude-code": { mode: "subscription", monthly: 20, currency: "USD" },
-  codex: { mode: "subscription", monthly: 20, currency: "USD" }
+  codex: { mode: "subscription", monthly: 20, currency: "USD" },
+  qodercn: { mode: "credits", monthly: 60, currency: "CNY" }
 };
 
 /** 默认配置 + 数据目录里的覆盖；文件缺失、损坏或某项不合法时，那一项沿用默认值。 */
@@ -32,9 +36,9 @@ export function readBilling(dataDir: string): BillingConfig {
     const item = (raw as Record<string, unknown>)[runtime] as Record<string, unknown> | undefined;
     if (!item || typeof item !== "object") continue;
     if (item["mode"] === "api") config[runtime] = { mode: "api" };
-    else if (item["mode"] === "subscription" && typeof item["monthly"] === "number" && item["monthly"] >= 0 && Number.isFinite(item["monthly"])) {
+    else if ((item["mode"] === "subscription" || item["mode"] === "credits") && typeof item["monthly"] === "number" && item["monthly"] >= 0 && Number.isFinite(item["monthly"])) {
       const currency = typeof item["currency"] === "string" && /^[A-Za-z]{3}$/.test(item["currency"]) ? item["currency"].toUpperCase() : "USD";
-      config[runtime] = { mode: "subscription", monthly: item["monthly"], currency };
+      config[runtime] = { mode: item["mode"], monthly: item["monthly"], currency };
     }
   }
   return config;
@@ -117,7 +121,7 @@ export async function usdRate(currency: string, dataDir: string, now: Date, fetc
 /* ------------------------------ 今日消耗 ------------------------------ */
 
 export interface TodayCostRuntime {
-  mode: "api" | "subscription";
+  mode: "api" | "subscription" | "credits";
   /** 折算成美元的今日消耗；订阅费用换不了汇率时为 null */
   usd: number | null;
   /** 订阅的月费原值（原币种） */
@@ -130,7 +134,7 @@ export interface TodayCostRuntime {
 export interface TodayCost {
   day: string;
   currency: "USD";
-  /** 三个 runtime 里已算出的美元合计 */
+  /** 各 runtime 里已算出的美元合计 */
   total: number;
   /** 有 runtime 没算出来（汇率不可用）或 API 用量里含未知单价模型时为 true */
   partial: boolean;
@@ -141,6 +145,7 @@ export async function todayCost(input: {
   billing: BillingConfig; now: Date; dataDir: string;
   /** API 计费 runtime 的今日美元消耗（Pi：DeepSeek 用量 × 单价）与其是否只覆盖了已定价部分 */
   apiUsd: Partial<Record<BillingRuntime, { usd: number; partial: boolean }>>;
+  creditSamples?: RateLimitSnapshot[];
   fetchImpl?: FetchLike;
 }): Promise<TodayCost> {
   const runtimes = {} as Record<BillingRuntime, TodayCostRuntime>;
@@ -153,10 +158,14 @@ export async function todayCost(input: {
       total += api.usd; partial ||= api.partial;
       continue;
     }
+    const base: TodayCostRuntime = { mode: plan.mode, usd: null, monthly: plan.monthly, currency: plan.currency };
+    const credits = plan.mode === "credits" ? creditCharges(input.creditSamples ?? [], plan.monthly, input.now) : undefined;
+    if (credits?.partial) { runtimes[runtime] = base; partial = true; continue; }
     const fx = await usdRate(plan.currency, input.dataDir, input.now, input.fetchImpl);
-    const base: TodayCostRuntime = { mode: "subscription", usd: null, monthly: plan.monthly, currency: plan.currency };
     if (!fx) { runtimes[runtime] = base; partial = true; continue; }
-    const usd = subscriptionAccrued(plan.monthly, input.now) * fx.rate;
+    const amount = credits ? credits.charges.filter(r => r.day === beijingDateKey(input.now)).reduce((n, r) => n + r.amount, 0)
+      : subscriptionAccrued(plan.monthly, input.now);
+    const usd = amount * fx.rate;
     runtimes[runtime] = { ...base, usd, ...(plan.currency !== "USD" ? { fxDay: fx.day, fxStale: fx.stale } : {}) };
     total += usd;
   }

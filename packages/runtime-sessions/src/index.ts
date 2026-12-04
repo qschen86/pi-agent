@@ -8,6 +8,7 @@ export { RuntimeStore, DEFAULT_SETTINGS, mergeEvent } from "./store.js";
 export { CodexDriver, CODEX_PERMISSIONS, projectItem, codexUsage, underRoots } from "./codex.js";
 export { CodexAppServerClient, allowlistedEnv } from "./codex-client.js";
 export { AntigravityDriver, antigravityUsage } from "./antigravity.js";
+export { QoderCnDriver, qodercnUsage, parseQoderCnModels, parseQoderCnStatus, parseQoderCnQuota, encodeQoderProjectDir, readQoderCnTranscript, QODERCN_PARSER } from "./qodercn.js";
 export { RuntimeAuthFlowManager, validateOfficialAuthUrl, extractOfficialAuthUrl } from "./runtime-auth.js";
 export type { AuthFlowMode, AuthFlowPhase, RuntimeAuthFlowSnapshot, RuntimeAuthSubmitInput, RuntimeAuthFlowOptions } from "./runtime-auth.js";
 export { ClaudeDriver, sdkVersions, projectSessionMessage, claudeUsage, claudeUsageLimits } from "./claude.js";
@@ -19,7 +20,7 @@ export type { GitWorkspaceInfo, LaneDiff } from "./worktree.js";
 
 export * from "./permissions.js";
 export { planQuotaResume, stillExhaustedUntil, QUOTA_RESUME_MAX_STREAK, QUOTA_RESUME_PROMPT } from "./quota-resume.js";
-export { assessCacheHandoff, cacheTtl, estimateContextTokens, CACHE_HANDOFF_DEFAULT_TOKENS, CACHE_HANDOFF_CLAUDE_DEFAULT_TOKENS, cacheHandoffDefaultThreshold } from "./cache-handoff.js";
+export { RELAY_PROMPT, assessCacheHandoff, cacheTtl, estimateContextTokens, CACHE_HANDOFF_DEFAULT_TOKENS, CACHE_HANDOFF_CLAUDE_DEFAULT_TOKENS, cacheHandoffDefaultThreshold } from "./cache-handoff.js";
 export type { CacheHandoffAssessment } from "./cache-handoff.js";
 export { buildTurnContextStats, inferModelContextWindow, type BuildTurnContextStatsInput } from "./context-stats.js";
 export {

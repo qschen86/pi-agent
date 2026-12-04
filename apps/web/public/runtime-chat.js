@@ -642,10 +642,10 @@ function rtSessionMentionInput(attrs, currentId = "") {
 const RT_FAMILIES = [
   { id: "claude", label: "Claude", test: /claude|anthropic/i },
   { id: "openai", label: "OpenAI", test: /^(openai\/)?(gpt|o\d|codex|chatgpt)|openai/i },
-  { id: "deepseek", label: "DeepSeek", test: /deepseek/i },
-  { id: "zhipu", label: "智谱 GLM", test: /glm|zhipu|z-ai|chatglm/i },
-  { id: "qwen", label: "通义千问", test: /qwen|dashscope|tongyi|alibaba/i },
-  { id: "kimi", label: "Kimi", test: /kimi|moonshot/i },
+  { id: "deepseek", label: "DeepSeek", test: /deepseek|^dmodel\b|^dfmodel\b/i },
+  { id: "zhipu", label: "智谱 GLM", test: /glm|zhipu|z-ai|chatglm|^gmodel|^gfmodel\b/i },
+  { id: "qwen", label: "通义千问", test: /qwen|dashscope|tongyi|alibaba|^qmodel|^qfmodel\b/i },
+  { id: "kimi", label: "Kimi", test: /kimi|moonshot|^kmodel/i },
   { id: "gemini", label: "Gemini", test: /gemini|google/i },
   { id: "doubao", label: "豆包", test: /doubao|volc|bytedance/i }
 ];
@@ -661,6 +661,13 @@ function rtFamily(model, kind) {
 
 /** 模型名去掉 provider 前缀：deepseek/deepseek-flash → deepseek-flash */
 function rtModelShort(model) { return model ? String(model).split("/").pop() : ""; }
+/** Resolve internal model IDs within their runtime; preserve the full ID if no label is available. */
+function rtModelName(kind, model) {
+  if (!model) return "";
+  const raw = String(model);
+  const profile = (ui.rt?.profiles || []).find(p => p.runtimeKind === kind);
+  return profile?.models?.find(m => m.id === raw)?.label || raw;
+}
 
 /** 图标地址：logos.js 内联后随列表立即出现；没加载到内联文件时退回静态资源，行为不变。 */
 function rtLogoSrc(id) { return typeof piLogoSrc === "function" ? piLogoSrc(id) : `/logos/${id}.svg`; }
@@ -674,7 +681,7 @@ function rtAvatar(kind, model, size) {
     h("span", { class: `rt-runtime-badge ${kind}` },
       kind === "codex" ? h("img", { src: rtLogoSrc("codexmark"), alt: "", draggable: "false" })
         : kind === "claude-code" ? h("img", { src: rtLogoSrc("claudecode"), alt: "", draggable: "false" })
-          : kind === "antigravity" ? "A" : "π"));
+          : kind === "antigravity" ? "A" : kind === "qodercn" ? "Q" : "π"));
 }
 
 /**
@@ -719,6 +726,12 @@ function rtServicePinned(e) {
   return !!(e?.serviceNotifications && typeof rtUnread === "function" && rtUnread(e));
 }
 
+/** 平铺排序：有未读的通知服务固定置顶；其余按最近轮次开始或结束时间倒序（无轮次时间时退回最近活动，已读通知服务按 max(最后通知时间, 已读时间)）。 */
+function rtSortEntries(entries) {
+  return [...entries].sort((a, b) => Number(rtServicePinned(b)) - Number(rtServicePinned(a))
+    || rtOrderMs(rtEntryOrderAt(b)) - rtOrderMs(rtEntryOrderAt(a)));
+}
+
 /**
  * 按工作目录分组：有未读的通知服务固定置顶；其余组按最近轮次开始或结束时间排序（无轮次时间时退回最近活动，
  * 已读通知服务按 max(最后通知时间, 已读时间)）；显示名用目录最后一段，同名时带上父目录。
@@ -739,7 +752,7 @@ function rtGroupByWorkspace(entries) {
   const latest = (list) => list.reduce((m, e) => Math.max(m, rtOrderMs(rtEntryOrderAt(e))), -1);
   return [...map.entries()]
     .map(([key, list]) => ({
-      key, path: key === "\0service" ? "" : key, entries: list,
+      key, path: key === "\0service" ? "" : key, entries: rtSortEntries(list),
       label: key === "\0service" ? "通知服务" : !key ? "未知目录" : counts.get(base(key)) > 1 ? parts(key).slice(-2).join("/") : base(key)
     }))
     .sort((a, b) => Number(pinned(b.entries)) - Number(pinned(a.entries)) || latest(b.entries) - latest(a.entries));
@@ -811,7 +824,7 @@ function rtMessageSessionReference(label, target, tail = "") {
 function rtMessageSessionChip(ref) {
   const name = ref.label.slice(1);
   const entry = ref.href.startsWith("#") ? ui.rt?.dir?.entries?.find(e => e.id === ref.sessionId) : null;
-  const recordedKind = /(?:^|[；;])\s*运行时[：:]\s*(codex|claude-code|pi|antigravity)(?=\s*(?:[；;]|$))/.exec(ref.details)?.[1];
+  const recordedKind = /(?:^|[；;])\s*运行时[：:]\s*(codex|claude-code|pi|antigravity|qodercn)(?=\s*(?:[；;]|$))/.exec(ref.details)?.[1];
   const kind = entry?.runtimeKind || recordedKind || "";
   const avatar = rtAvatar(kind, entry?.model, "sm");
   if (!kind) {

@@ -8,6 +8,7 @@ import {GatewayStore} from './store.js';
 import {FileVault} from './vault.js';
 import {CliCredentials,CLI_SPECS,type CliProbe} from './cli-credentials.js';
 import {CloudflareCliTokens} from './cf-token.js';
+import {AliyunCli,aliyunProfile,aliyunCommand} from './aliyun-cli.js';
 import {WorkspaceCli,BRIDGE_SPECS,bridgeCommand,type BridgeProbe} from './workspace-cli.js';
 import {GatewayError,text,onlyKeys,resourceId,isExpired,type Provider,type Grant,type Connection,type ConnectionView,type ExecutionContext,type Execution,type ImportCli} from './contracts.js';
 const ajv=new Ajv({strict:true,allErrors:false});
@@ -20,7 +21,7 @@ function scrub(value:unknown,token:string):unknown{
  return value;
 }
 export class CapabilityGateway {
- constructor(readonly store:GatewayStore,private vault:FileVault,private adapters=new RestAdapters(),private redact:(s:string)=>string=s=>s,private cli=new CliCredentials(),private cf=new CloudflareCliTokens(),private workspace=new WorkspaceCli()) {
+ constructor(readonly store:GatewayStore,private vault:FileVault,private adapters=new RestAdapters(),private redact:(s:string)=>string=s=>s,private cli=new CliCredentials(),private cf=new CloudflareCliTokens(),private workspace=new WorkspaceCli(),private aliyun=new AliyunCli()) {
   for(const c of CONNECTORS)store.put('connectors',c);for(const c of CATALOG)store.put('capabilities',c);
   // A process restart never resumes an unconfirmed write.
   for(const a of store.list<{id:string;state:string}>('approval_requests'))if(a.state==='pending')store.put('approval_requests',{...a,state:'expired'});
@@ -47,8 +48,10 @@ export class CapabilityGateway {
  }
  /** Import a credential the user already authorized in a local CLI (gh / cf). */
  async connectCli(raw:unknown,actor:string){
-  onlyKeys(raw,['provider','cli','label','resources','connectionId']);const provider=raw.provider;if(provider!=='github'&&provider!=='cloudflare'&&provider!=='google')throw new GatewayError('INVALID_PROVIDER');
-  const cli=raw.cli;if(cli==='gwscli')return this.connectBridge(raw,actor);
+  onlyKeys(raw,['provider','cli','label','resources','connectionId','profile']);const provider=raw.provider;if(provider!=='github'&&provider!=='cloudflare'&&provider!=='google'&&provider!=='aliyun')throw new GatewayError('INVALID_PROVIDER');
+  const cli=raw.cli;if(cli==='aliyun')return this.connectAliyun(raw,actor);
+  if(raw.profile!==undefined)throw new GatewayError('INVALID_INPUT');
+  if(cli==='gwscli')return this.connectBridge(raw,actor);
   if(cli!=='gh'&&cli!=='cf')throw new GatewayError('UNKNOWN_CLI');
   if(CLI_SPECS[cli].provider!==provider)throw new GatewayError('CLI_PROVIDER_MISMATCH');
   if(!Array.isArray(raw.resources)||!raw.resources.length||raw.resources.length>20)throw new GatewayError('INVALID_RESOURCE');
@@ -69,6 +72,30 @@ export class CapabilityGateway {
   // 旧令牌已换下来，立即撒销，避免账号里堆一堆可用令牌。
   if(previous?.cliTokenRef&&previous.cliTokenRef!==minted?.tokenId)void this.cf.revoke(previous.cliTokenRef).catch(()=>{});
   this.store.audit({event:'connection.import',actor,connectionId:id,outcome:'connected'});return this.connections().find(c=>c.id===id)!;
+ }
+ async connectAliyun(raw:Record<string,unknown>,actor:string){
+  if(raw.provider!=='aliyun'||raw.cli!=='aliyun')throw new GatewayError('CLI_PROVIDER_MISMATCH');
+  const profile=aliyunProfile(raw.profile);
+  if(!Array.isArray(raw.resources)||!raw.resources.length||raw.resources.length>20)throw new GatewayError('INVALID_RESOURCE');
+  const resources=[...new Set(raw.resources.map(x=>resourceId('aliyun',x)))];
+  const previous=raw.connectionId?this.store.connection(text(raw.connectionId)):undefined;
+  if(raw.connectionId&&(!previous||previous.provider!=='aliyun'))throw new GatewayError('UNKNOWN_CONNECTION');
+  const label=text(raw.label??'个人阿里云',80);
+  let account:string;
+  try{
+   account=await this.aliyun.identity(profile);
+   for(let at=0;at<resources.length;at+=4)await Promise.all(resources.slice(at,at+4).map(async r=>{
+    const kind=r.split(':')[0];
+    const result=await this.aliyun.run(`aliyun.${kind}.read`,r,{},profile);
+    if((Array.isArray(result)&&!result.length)||(result&&typeof result==='object'&&'instances' in result&&!(result as {instances:unknown[]}).instances.length))throw new GatewayError('INVALID_RESOURCE');
+   }));
+  }catch(e){this.store.audit({event:'connection.verify',actor,connectionId:previous?.id,outcome:e instanceof GatewayError?e.code:'FAILED'});throw e;}
+  if(previous&&this.store.connection(previous.id)?.revision!==previous.revision)throw new GatewayError('CONNECTION_CHANGED');
+  const id=previous?.id??randomUUID();
+  const connection:Connection={id,provider:'aliyun',label,account,resources,status:'connected',verifiedAt:new Date().toISOString(),revision:(previous?.revision??0)+1,mode:'cli',source:{kind:'cli',label:'阿里云 CLI'},cliName:'aliyun',cliProfile:profile};
+  this.store.put('connections',connection);
+  this.store.audit({event:'connection.connect',actor,connectionId:id,outcome:'connected'});
+  return this.connections().find(c=>c.id===id)!;
  }
  /**
   * Connect a bridge CLI (Google Workspace CLI). The CLI owns the OAuth token, so nothing is imported
@@ -116,6 +143,7 @@ export class CapabilityGateway {
  async refreshCli(id:string,actor:string){
   const c=this.store.connection(text(id));if(!c)throw new GatewayError('UNKNOWN_CONNECTION');
   if(c.mode!=='cli'||!c.cliName)throw new GatewayError('NOT_A_CLI_CONNECTION');
+  if(c.cliName==='aliyun')return this.connectAliyun({provider:c.provider,cli:'aliyun',profile:c.cliProfile,label:c.label,resources:c.resources,connectionId:c.id},actor);
   if(c.cliName==='gwscli'){this.workspace.invalidate();return this.connectBridge({provider:c.provider,cli:'gwscli',label:c.label,resources:c.resources,connectionId:c.id},actor);}
   return this.connectCli({provider:c.provider,cli:c.cliName,label:c.label,resources:c.resources,connectionId:c.id},actor);
  }
@@ -138,19 +166,25 @@ export class CapabilityGateway {
    const bridge:BridgeProbe=await this.workspace.probe().catch(()=>({cli:'gwscli' as const,...BRIDGE_SPECS.gwscli,detected:false,reason:'not-installed' as const}));
    return {cli:'gwscli',provider:'google',label:bridge.label,detected:bridge.detected,...(bridge.account?{account:bridge.account}:{}),...(bridge.reason?{reason:bridge.reason}:{}),hint:BRIDGE_SPECS.gwscli.hint} as Record<string,unknown>;
   };
-  return Promise.all([...(Object.entries(CLI_SPECS) as [ImportCli,(typeof CLI_SPECS)[ImportCli]][]).map(([cli,spec])=>probeOne(cli,spec)),bridgeOne()]);
+  return Promise.all([...(Object.entries(CLI_SPECS) as [ImportCli,(typeof CLI_SPECS)[ImportCli]][]).map(([cli,spec])=>probeOne(cli,spec)),bridgeOne(),this.aliyun.probe()]);
  }
  /** Resources the credential itself can see. The user still chooses which ones to allow. */
  async availableResources(raw:unknown):Promise<string[]>{
-  onlyKeys(raw,['cli','connectionId']);
+  onlyKeys(raw,['cli','connectionId','profile','region','kind']);
   if(raw.cli!==undefined){
-   const cli=raw.cli;if(cli==='gwscli')return this.workspace.listResources();
+   const cli=raw.cli;if(cli==='aliyun'){
+    if(raw.kind!==undefined&&raw.kind!=='domain')throw new GatewayError('INVALID_INPUT');
+    return raw.kind==='domain'?this.aliyun.domains(aliyunProfile(raw.profile)):this.aliyun.listResources(aliyunProfile(raw.profile),raw.region===undefined?undefined:text(raw.region));
+   }
+   if(raw.profile!==undefined||raw.region!==undefined||raw.kind!==undefined)throw new GatewayError('INVALID_INPUT');
+   if(cli==='gwscli')return this.workspace.listResources();
    if(cli!=='gh'&&cli!=='cf')throw new GatewayError('UNKNOWN_CLI');
    // cf 不导出令牌，所以用它的只读命令列出账号与域名区域。
    if(cli==='cf')return this.cf.listResources();
    const credential=await this.cli.credential(cli);return this.adapters.listResources(CLI_SPECS[cli].provider,credential.token,AbortSignal.timeout(20000));
   }
   const c=this.store.connection(text(raw.connectionId));if(!c)throw new GatewayError('UNKNOWN_CONNECTION');
+  if(c.cliName==='aliyun')return this.aliyun.listResources(c.cliProfile??'pi-agent');
   if(!c.credentialRef)throw new GatewayError('NOT_A_TOKEN_CONNECTION');
   return this.adapters.listResources(c.provider,this.vault.read(c.credentialRef),AbortSignal.timeout(20000));
  }
@@ -197,11 +231,12 @@ export class CapabilityGateway {
   try{
    onlyKeys(raw,['connectionId','capabilityId','resource','input']);const connectionId=text(raw.connectionId),capabilityId=text(raw.capabilityId),resource=text(raw.resource);
    if(!/^[a-f0-9-]{36}$/.test(connectionId)||!/^([a-z]+)\.([a-z]+)\.([a-z]+)$/.test(capabilityId))throw new GatewayError('INVALID_INPUT');
-   const safeResource=/^(repo:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+|(zone|account):[a-f0-9]{32}|calendar:[A-Za-z0-9._%+#@-]{1,200}|mailbox:me)$/.test(resource)?resource:'[invalid]';
+   const safeResource=SERVICES.some(s=>{try{resourceId(s.id,resource);return true;}catch{return false;}})?resource:'[invalid]';
    execution={id:executionId,sessionId:context.sessionId,turnId:context.turnId,connectionId,capabilityId,resource:safeResource,state:'denied',createdAt:new Date().toISOString()};
    const cap=CATALOG.find(c=>c.id===capabilityId),c=this.store.connection(connectionId);if(!cap||!c||cap.provider!==c.provider)throw new GatewayError('UNKNOWN_CAPABILITY');
    const input=structuredClone(raw.input??{});if(!validators.get(cap.id)!(input))throw new GatewayError('INVALID_INPUT');
    resourceId(c.provider,resource);
+   if(!resource.startsWith(cap.resourceKind+':'))throw new GatewayError('INVALID_RESOURCE');
    // Bridge capabilities never build an HTTP request: the only argv comes from the fixed command table.
    const bridge=cap.transport==='cli';
    const call=bridge?undefined:prepareCall(cap,resource,input as Record<string,unknown>),scope=this.allowed(context,c,cap.id,resource);
@@ -209,7 +244,7 @@ export class CapabilityGateway {
    if(cap.risk!=='read'||scope.policy.approval==='REVIEW'){
     // Reads under REVIEW still require approval; AUTO is available for explicitly granted read capabilities.
     if(!context.approve)throw new GatewayError('APPROVAL_REQUIRED');
-    const id=randomUUID(),params={connectionId,account:c.account,capabilityId,resource,request:call??{command:bridgeCommand(cap.id),resource},consequence:cap.risk==='read'?'读取外部资料':cap.id==='cloudflare.dns.update'?'将影响域名解析与线上流量':cap.id==='google.mailbox.send'?'将以你的身份发出邮件':'将在目标服务创建发布、部署或拉取请求'};
+    const id=randomUUID(),params={connectionId,account:c.account,capabilityId,resource,request:call??{command:cap.provider==='aliyun'?aliyunCommand(cap.id):bridgeCommand(cap.id),profile:c.cliProfile,resource,input},consequence:cap.provider==='aliyun'&&cap.risk!=='read'?'将改变指定实例的运行状态，可能中断服务；启动后按云端计费规则计费，停止采用保留资源模式，仍可能计费':cap.risk==='read'?'读取外部资料':cap.id==='cloudflare.dns.update'?'将影响域名解析与线上流量':cap.id==='google.mailbox.send'?'将以你的身份发出邮件':'将在目标服务创建发布、部署或拉取请求'};
     const approval={id,executionId,digest:digest(params),state:'pending' as const,createdAt:new Date().toISOString()};
     execution.state='pending';this.store.execution(execution);this.store.approval(approval);this.store.audit({event:'approval.request',actor:context.sessionId,connectionId,capabilityId,resource,executionId,outcome:'pending'});
     let approved=false;try{approved=await context.approve({id,title:cap.title+' · '+c.label,action:JSON.stringify(params,null,2),scope:resource,params},context.signal);}finally{this.store.approval({...approval,state:approved?'approved':'denied'});this.store.audit({event:'approval.decision',actor:context.sessionId,connectionId,capabilityId,resource,executionId,outcome:approved?'approved':'denied'});}
@@ -222,7 +257,13 @@ export class CapabilityGateway {
    const signal=context.signal?AbortSignal.any([context.signal,AbortSignal.timeout(cap.timeoutMs)]):AbortSignal.timeout(cap.timeoutMs);
    let result:unknown;
    if(bridge){
-    result=await this.workspace.run(cap.id,resource,input as Record<string,unknown>,signal);
+    if(cap.provider==='aliyun'){
+     if(await this.aliyun.identity(c.cliProfile??'pi-agent',signal)!==c.account)throw new GatewayError('CLI_ACCOUNT_CHANGED');
+     const current=this.store.connection(connectionId);
+     if(!current||current.revision!==c.revision)throw new GatewayError('CONNECTION_CHANGED');
+     this.allowed(context,current,cap.id,resource);
+     result=await this.aliyun.run(cap.id,resource,input as Record<string,unknown>,c.cliProfile??'pi-agent',signal);
+    }else result=await this.workspace.run(cap.id,resource,input as Record<string,unknown>,signal);
    }else{
     const token=this.vault.read(c.credentialRef!);
     result=scrub(await this.adapters.request(c.provider,token,call!,signal),token);

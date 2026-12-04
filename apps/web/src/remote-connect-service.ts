@@ -31,6 +31,7 @@ import {
   type RemoteDeviceRecord,
   type SavedRoute,
 } from "./remote-connect-store.js";
+import type { ActiveRouteHint, RouteMetricEvent, TunnelRouteEnv } from "./self-heal/route-metrics.js";
 
 export type RemoteConnectionUiState = "lan" | "p2p" | "relay" | "recovering" | "quota_exceeded" | "offline";
 
@@ -131,6 +132,8 @@ export interface RemoteConnectServiceOptions {
   iceServers?: readonly string[];
   /** 通道延迟探测间隔，默认 30 秒；0 关闭（测试用）。 */
   rttIntervalMs?: number;
+  /** 连接线路中断 / 测速 / 延迟事件监听（第 5 层指标自愈接入用）。 */
+  onRouteMetric?: (event: RouteMetricEvent) => void;
 }
 
 const STATE_LABELS: Record<RemoteConnectionUiState, string> = {
@@ -155,14 +158,57 @@ export class RemoteConnectService {
   private closed = false;
   private readonly usageCache = new Map<string, { at: number; value: RelayUsageView | null; inflight: boolean }>();
   private rttTimer: ReturnType<typeof setInterval> | null = null;
+  private onRouteMetric: ((event: RouteMetricEvent) => void) | null = null;
 
   constructor(private readonly options: RemoteConnectServiceOptions) {
+    this.onRouteMetric = options.onRouteMetric ?? null;
     this.cleanupDuplicateDevices();
     this.syncTunnels();
     const interval = options.rttIntervalMs ?? 30_000;
     if (interval > 0) {
       this.rttTimer = setInterval(() => this.probeAllRtt(), interval);
       this.rttTimer.unref?.();
+    }
+  }
+
+  setOnRouteMetric(listener: ((event: RouteMetricEvent) => void) | null): void {
+    this.onRouteMetric = listener;
+  }
+
+  /** 当前已连上的常驻线路提示：即使近 1 小时 0 中断、暂无大响应，指标卡也显示正常而不是暂无数据。 */
+  activeRouteHints(): ActiveRouteHint[] {
+    const out: ActiveRouteHint[] = [];
+    for (const t of this.tunnels.values()) {
+      if (t.directActive) {
+        out.push({ env: t.directPathKind === "lan" ? "lan" : "p2p", deviceId: t.deviceId });
+      }
+      if (t.peerOnline || t.state === "connected" || t.state === "peer_online") {
+        const host = this.relayHostOf(t.relayUrl);
+        out.push({
+          env: this.relayEnvOf(t.relayUrl),
+          ...(host ? { host } : {}),
+          deviceId: t.deviceId,
+        });
+      }
+    }
+    return out;
+  }
+
+  private relayEnvOf(relayUrl: string): "public_relay" | "custom_relay" {
+    return isOfficialRelayUrl(relayUrl, this.options.store.defaultRelayUrl) ? "public_relay" : "custom_relay";
+  }
+
+  private relayHostOf(relayUrl: string): string | undefined {
+    const host = relayUrl.replace(/^wss?:\/\//i, "").split("/")[0]?.trim().toLowerCase();
+    return host || undefined;
+  }
+
+  private emitRouteMetric(event: Omit<RouteMetricEvent, "at">): void {
+    if (!this.onRouteMetric) return;
+    try {
+      this.onRouteMetric({ at: new Date().toISOString(), ...event });
+    } catch {
+      /* 指标回调异常不影响主连接 */
     }
   }
 
@@ -677,9 +723,22 @@ export class RemoteConnectService {
     return undefined;
   }
 
-  private onTransfer(tunnel: LiveDeviceTunnel, bytes: number, ms: number): void {
+  private onTransfer(tunnel: LiveDeviceTunnel, bytes: number, ms: number, viaDirect = false): void {
     const kbps = Math.round(bytes / 1024 / (ms / 1000));
     tunnel.kbps = tunnel.kbps === null ? kbps : Math.round(tunnel.kbps * 0.5 + kbps * 0.5);
+    const env: TunnelRouteEnv = viaDirect
+      ? (tunnel.directPathKind === "lan" ? "lan" : "p2p")
+      : this.relayEnvOf(tunnel.relayUrl);
+    const host = viaDirect ? undefined : this.relayHostOf(tunnel.relayUrl);
+    this.emitRouteMetric({
+      kind: "speed",
+      env,
+      ...(host ? { host } : {}),
+      deviceId: tunnel.deviceId,
+      kbps,
+      bytes,
+      ms,
+    });
   }
 
   /** 通道刚建立后稍等片刻再测一次，让列表很快有数，不用等下一个周期。 */
@@ -717,8 +776,18 @@ export class RemoteConnectService {
     // 通道切换（中继 ↔ 直连）后旧路径的数据不再代表当前质量。
     if (tunnel.lastRttPath !== sent.path) tunnel.rtts = [];
     tunnel.lastRttPath = sent.path;
-    tunnel.rtts.push(Math.max(1, Date.now() - sent.sentAt));
+    const rttMs = Math.max(1, Date.now() - sent.sentAt);
+    tunnel.rtts.push(rttMs);
     if (tunnel.rtts.length > RTT_KEEP) tunnel.rtts.shift();
+    const env: TunnelRouteEnv = sent.path === "relay" ? this.relayEnvOf(tunnel.relayUrl) : sent.path;
+    const host = sent.path === "relay" ? this.relayHostOf(tunnel.relayUrl) : undefined;
+    this.emitRouteMetric({
+      kind: "rtt",
+      env,
+      ...(host ? { host } : {}),
+      deviceId: tunnel.deviceId,
+      rttMs,
+    });
     const now = Date.now();
     if (now - tunnel.lastQualityPersistAt >= QUALITY_PERSIST_MS) {
       tunnel.lastQualityPersistAt = now;
@@ -775,6 +844,8 @@ export class RemoteConnectService {
   }
 
   private tearDownDirect(tunnel: LiveDeviceTunnel, reason = "direct_reset"): void {
+    const wasActive = tunnel.directActive;
+    const prevKind = tunnel.directPathKind;
     tunnel.directAttemptId = null;
     tunnel.directActive = false;
     tunnel.directPathKind = null;
@@ -788,6 +859,14 @@ export class RemoteConnectService {
     adapter?.close(reason);
     channel?.close();
     link?.close(reason);
+    if (wasActive && reason !== "revoked_or_stopped" && reason !== "superseded") {
+      this.emitRouteMetric({
+        kind: "disconnect",
+        env: prevKind === "lan" ? "lan" : "p2p",
+        deviceId: tunnel.deviceId,
+        reason,
+      });
+    }
   }
 
   private startDeviceTunnel(device: RemoteDeviceRecord, hostPriv: Buffer): void {
@@ -868,8 +947,21 @@ export class RemoteConnectService {
       role: "host",
       roomSeed,
       pingIntervalMs: this.options.pingIntervalMs,
-      onStateChange: (next) => {
+      onStateChange: (next, detail) => {
+        const prev = tunnel.state;
         tunnel.state = next;
+        const wasEstablished = prev === "connected" || prev === "peer_online";
+        const isDrop = next === "reconnecting" || next === "quota_exceeded";
+        if (wasEstablished && isDrop && detail?.reason !== "period_rollover") {
+          const host = this.relayHostOf(device.relayUrl);
+          this.emitRouteMetric({
+            kind: "disconnect",
+            env: this.relayEnvOf(device.relayUrl),
+            ...(host ? { host } : {}),
+            deviceId: device.id,
+            reason: detail?.reason || (next === "quota_exceeded" ? "quota_exceeded" : "relay_disconnect"),
+          });
+        }
       },
       onPeerPresence: (online) => {
         tunnel.peerOnline = online;
@@ -925,7 +1017,7 @@ export class RemoteConnectService {
           fetchImpl: this.options.fetchImpl,
           resolveDeviceToken: (pubKey) => this.resolveDeviceTokenFor(pubKey),
           onControl: handleRelayControl,
-          onTransfer: (bytes, ms) => this.onTransfer(tunnel, bytes, ms),
+          onTransfer: (bytes, ms) => this.onTransfer(tunnel, bytes, ms, false),
         });
         this.kickRtt(tunnel);
       } catch {
@@ -1042,7 +1134,7 @@ export class RemoteConnectService {
           targetOrigin: this.options.targetOrigin,
           fetchImpl: this.options.fetchImpl,
           resolveDeviceToken: (pubKey) => this.resolveDeviceTokenFor(pubKey),
-          onTransfer: (bytes, ms) => this.onTransfer(tunnel, bytes, ms),
+          onTransfer: (bytes, ms) => this.onTransfer(tunnel, bytes, ms, true),
           onControl: (raw) => {
             const ctrl = parseP2pControlMessage(raw);
             if (!ctrl) return;

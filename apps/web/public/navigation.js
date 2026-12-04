@@ -121,14 +121,30 @@ function sessionReadingCapture(box, atBottom) {
   const row = rows.find(x => x.getBoundingClientRect().bottom > top);
   return { atBottom, top: box.scrollTop, seq: row ? Number(row.dataset.roomSeq || row.dataset.evSeq) : null, offset: row ? row.getBoundingClientRect().top - top : 0 };
 }
+function sessionScrollTo(box, target) {
+  if (!box) return false;
+  const max = Math.max(0, (Number(box.scrollHeight) || 0) - (Number(box.clientHeight) || 0));
+  const clamped = Math.max(0, Math.min(Number(target) || 0, max));
+  if (Math.abs(clamped - (Number(box.scrollTop) || 0)) <= 1) return false;
+  box.scrollTop = clamped;
+  return true;
+}
+function sessionScrollToBottom(box) {
+  if (!box) return false;
+  return sessionScrollTo(box, (Number(box.scrollHeight) || 0) - (Number(box.clientHeight) || 0));
+}
 function sessionReadingRestore(box, reading) {
   if (!box || !reading) return;
-  if (reading.atBottom) { box.scrollTop = box.scrollHeight; return; }
-  if (reading.seq == null) { box.scrollTop = reading.top || 0; return; }
+  if (reading.atBottom) { sessionScrollToBottom(box); return; }
+  if (reading.seq == null) { sessionScrollTo(box, reading.top || 0); return; }
   const rows = [...box.querySelectorAll('[data-room-seq], [data-ev-seq]')];
   const row = rows.find(x => Number(x.dataset.roomSeq || x.dataset.evSeq) === reading.seq) || rows.find(x => Number(x.dataset.roomSeq || x.dataset.evSeq) > reading.seq);
-  if (row) box.scrollTop += row.getBoundingClientRect().top - box.getBoundingClientRect().top - (reading.offset || 0);
-  else box.scrollTop = reading.top || 0;
+  if (row) {
+    const delta = row.getBoundingClientRect().top - box.getBoundingClientRect().top - (reading.offset || 0);
+    if (Math.abs(delta) >= 1) sessionScrollTo(box, box.scrollTop + delta);
+  } else {
+    sessionScrollTo(box, reading.top || 0);
+  }
 }
 function sessionReadingWatch(box, reading) {
   sessionReadingRestore(box, reading);

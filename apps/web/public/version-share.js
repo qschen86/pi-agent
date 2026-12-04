@@ -1,7 +1,7 @@
 "use strict";
 /* Safe version-page share model. Never clone the private page DOM. */
 (() => {
-  const RUNTIMES = { codex: "Codex", "claude-code": "Claude Code", pi: "Pi", antigravity: "Antigravity", unknown: "未知" };
+  const RUNTIMES = { codex: "Codex", "claude-code": "Claude Code", pi: "Pi", antigravity: "Antigravity", qodercn: "QoderCN", unknown: "未知" };
   const STATES = { ok: "成功", failed: "失败", cancelled: "已取消", expired: "等待超时", "already-live": "已在线上" };
   const count = value => typeof value === "number" && Number.isFinite(value) ? Math.max(0, Math.floor(value)) : 0;
   const runtime = value => Object.hasOwn(RUNTIMES, value) ? value : "unknown";

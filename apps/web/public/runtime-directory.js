@@ -23,14 +23,15 @@ function rtArchiveScroll(box) {
   const last = state.pages.at(-1);
   if (!last || (last.nextCursor && box.scrollHeight - box.scrollTop - box.clientHeight < 240)) void rtArchiveLoad(state.pages.length);
 }
-function rtArchivePageNodes(group) {
+function rtArchivePageNodes(renderEntries) {
   if (ui.rt.access?.history === false) return h("p", { class: "muted small rt-pad" }, "当前入口未启用会话查看");
   const state = rtArchiveState();
   const nodes = state.pages.map((page, index) => {
+    const folded = page.entries ? (typeof roomFold === 'function' ? roomFold(rtcFold(rtArchiveDisplayEntries(page.entries, true, index === 0))) : rtcFold(rtArchiveDisplayEntries(page.entries, true, index === 0))) : null;
     const node = h("div", {
       "data-archive-page": String(index),
       "aria-hidden": page.entries ? null : "true"
-    }, page.entries ? rtGroupByWorkspace(typeof roomFold === 'function' ? roomFold(rtcFold(rtArchiveDisplayEntries(page.entries, true, index === 0))) : rtcFold(rtArchiveDisplayEntries(page.entries, true, index === 0))).map(group) : null);
+    }, folded ? renderEntries(folded) : null);
     // CSSOM properties work with style-src 'self'; a style attribute is blocked by CSP.
     if (!page.entries) node.style.height = `${page.height || 3600}px`;
     return node;
@@ -166,13 +167,16 @@ const RT_SUMMARY_TONE_RANK = { "": 0, ok: 1, warn: 2, bad: 3 };
 function rtSummaryQuotaNodes(rl, kind = "", model) {
   const compact = kind === "antigravity" && rl.windows.some(w => w.group);
   const modelShort = compact && typeof rtQuotaModelShort === "function" ? rtQuotaModelShort(kind, model) : "";
+  // QoderCN 月套餐共享额度：同样在窗口名前标当前模型的两位代号（完整名称在悬停说明里）
+  const modelTag = kind === "qodercn" && typeof rtQuotaModelCode === "function" ? rtQuotaModelCode(kind, model) : "";
+  const modelName = kind === "qodercn" && typeof rtQuotaModelShort === "function" ? rtQuotaModelShort(kind, model) : "";
   rl = rtQuotaForModel(rl, kind, model);
   if (!rl.windows.length) return [h("span", { class: "rt-rt-sum-item" }, "额度待确认")];
   const row = (w) => {
     const tone = rtSummaryTone(w.usedPercent), word = RT_SUMMARY_TONE_WORD[tone];
     return h("span", { class: "rt-rt-sum-item", "data-tone": tone,
-      title: [`${rtQuotaWindowName(w)} 已用 ${rtQuotaPctText(w.usedPercent, "未知")}${word ? `（${word}）` : ""}`, w.resetsAt ? (!compact && w.group ? rtQuotaResetTime(w.resetsAt) : rtCountdown(w.resetsAt, "long")) : ""].filter(Boolean).join("\n") },
-      h("span", { class: "rt-rt-sum-key" }, [modelShort, rtQuotaShortLabel(w.label)].filter(Boolean).join(" ")),
+      title: [`${modelTag ? `当前模型：${modelName}（${modelTag}）\n` : ""}${rtQuotaWindowName(w)} 已用 ${rtQuotaPctText(w.usedPercent, "未知")}${word ? `（${word}）` : ""}`, w.resetsAt ? (!compact && w.group ? rtQuotaResetTime(w.resetsAt) : rtCountdown(w.resetsAt, "long")) : ""].filter(Boolean).join("\n") },
+      h("span", { class: "rt-rt-sum-key" }, [modelShort || modelTag, rtQuotaShortLabel(w.label)].filter(Boolean).join(" ")),
       h("span", { class: "rt-rt-sum-value" }, rtQuotaPctText(w.usedPercent)),
       w.resetsAt ? rtResetIn(w.resetsAt, "tiny", "rt-rt-sum-reset", !compact && !!w.group) : null);
   };
@@ -243,7 +247,7 @@ function rtRuntimesCards(data) {
       "aria-label": unavailable ? `${RT_KIND[kind]} ${status}` : `用 ${RT_KIND[kind]} 新建会话`, title: `${RT_KIND[kind]}\n${detail}`,
       onclick: () => rtSummaryStart(kind) },
       h("span", { class: "rt-sum-card-head" },
-        h("span", { class: "rt-sum-card-icon", "aria-hidden": "true" }, RT_ACCOUNT_LOGO[kind] ? rtAccountLogo(RT_ACCOUNT_LOGO[kind]) : "π"),
+        h("span", { class: `rt-sum-card-icon ${kind}`, "aria-hidden": "true" }, rtRuntimeBrandIcon(kind)),
         h("span", { class: "rt-sum-card-name" }, RT_SHORT[kind]),
         status ? badge(status, tone) : null),
       body || (unavailable ? null : h("span", { class: "rt-quota-strip rt-sum-card-empty" }, "—")));
@@ -253,7 +257,7 @@ function rtRuntimesCards(data) {
 }
 /**
  * PC「用量栏置顶」模式的方框：一行三个，两行高（一行一个窗口 / 一个服务商余额）。
- * 方框左边是 runtime 图标（和手机输入区的账户胶囊同一套 logo；Pi 没有单独的 logo，用 π），整个方框可点，直接用这个 runtime 新建会话。
+ * 方框左边复用新建会话的 runtime 图标与品牌色，整个方框可点，直接用这个 runtime 新建会话。
  * 运行时不可执行时方框变灰、不可点，只写「不可用」。
  */
 function rtRuntimesSummary({ top = false } = {}) {
@@ -270,17 +274,24 @@ function rtRuntimesSummary({ top = false } = {}) {
     const lines = unavailable
       ? [h("span", { class: "rt-rt-sum-item", "data-tone": "bad" }, h("span", { class: "rt-rt-sum-value" }, "不可用"))]
       : d.balances ? rtSummaryBalanceNodes(d.balances) : d.rateLimit ? rtSummaryQuotaNodes(d.rateLimit, kind) : [h("span", { class: "rt-rt-sum-item rt-rt-sum-empty" }, "—")];
-    // 方框整体的状态 = 最差的那一项：图标和描边跟着它变色
+    // 默认按最差项着色；Qoder 的余额池可接续使用，全部耗尽才整卡标红。
     const tones = unavailable ? ["bad"] : d.balances ? d.balances.slice(0, 2).map(({ balance: b }) => rtBalanceText(b).empty ? "bad" : b.status === "ok" ? "ok" : "")
       : d.rateLimit ? rtQuotaForModel(d.rateLimit, kind).windows.map((w) => rtSummaryTone(w.usedPercent)) : [""];
-    const tone = tones.reduce((worst, t) => RT_SUMMARY_TONE_RANK[t] > RT_SUMMARY_TONE_RANK[worst] ? t : worst, "");
+    let tone = tones.reduce((worst, t) => RT_SUMMARY_TONE_RANK[t] > RT_SUMMARY_TONE_RANK[worst] ? t : worst, "");
+    if (!unavailable && kind === "qodercn" && d.rateLimit?.windows?.length) {
+      const exhausted = rtRuntimeQuotaExhausted(kind, d);
+      tone = exhausted ? "bad"
+        : tones.reduce((best, t) => RT_SUMMARY_TONE_RANK[t] < RT_SUMMARY_TONE_RANK[best] ? t : best, tones[0]);
+      // 尚有余量时最多提示紧张，不能因各池都达到 95% 就提前标红。
+      if (tone === "bad" && !exhausted) tone = "warn";
+    }
     const detail = [
       d.rateLimit ? `账户额度${d.rateLimit.stale ? "（非实时）" : ""}` : d.balances ? "账户余额" : "",
       unavailable ? "当前不可执行" : "点一下用它新建会话",
       !d.rateLimit && !d.balances ? "还没读到这台机器上的额度或余额" : "",
       d.cached ? "本机上次读到的数值" : ""
     ].filter(Boolean).join("\n");
-    const icon = RT_ACCOUNT_LOGO[kind] ? rtAccountLogo(RT_ACCOUNT_LOGO[kind]) : h("span", { class: "rt-rt-sum-pi", "aria-hidden": "true" }, "π");
+    const icon = rtRuntimeBrandIcon(kind);
     return h("button", { type: "button", class: "rt-rt-sum-row", "data-tone": tone, "data-runtime": kind, disabled: unavailable,
       "aria-label": unavailable ? `${RT_KIND[kind]} 不可用` : `用 ${RT_KIND[kind]} 新建会话`, title: `${RT_KIND[kind]}\n${detail}`,
       onclick: () => rtSummaryStart(kind) },
@@ -353,6 +364,92 @@ if (!window.piRtToday) {
   const refresh = () => { if (typeof rtDirectoryVisible === "function" && rtDirectoryVisible()) rtDirectoryRenderListOnly(); };
   window.addEventListener("pi-rt-today-change", refresh);
   window.addEventListener("storage", (ev) => { if (ev.key === RT_TODAY_HIDDEN_KEY) refresh(); });
+}
+/**
+ * 会话列表最底下弱化的一行「最近 待办 · 股票 · 笔记」：按最近访问时间倒序取未隐藏的应用 / 小游戏（不过滤置顶），最多 3 个。
+ * 设置 → 会话列表里可关（本机键 pi.rt.recentHidden，默认显示）；一行放不下的靠样式藏到第二行之外，不换行也不横滑。
+ * 开关的读写与广播（pi-rt-recent-change）同样在设置页里有一份，不靠模块先后加载。
+ */
+const RT_RECENT_HIDDEN_KEY = "pi.rt.recentHidden";
+function rtRecentHidden() {
+  try { return localStorage.getItem(RT_RECENT_HIDDEN_KEY) === "true"; } catch { return false; }
+}
+if (!window.piRtRecent) {
+  window.piRtRecent = {
+    hidden: rtRecentHidden,
+    setHidden(hidden) {
+      try { if (hidden) localStorage.setItem(RT_RECENT_HIDDEN_KEY, "true"); else localStorage.removeItem(RT_RECENT_HIDDEN_KEY); } catch { /* 存不下就只对本次生效 */ }
+      window.dispatchEvent(new CustomEvent("pi-rt-recent-change", { detail: { hidden: !!hidden } }));
+      return !!hidden;
+    },
+  };
+  const refresh = () => { if (typeof rtDirectoryVisible === "function" && rtDirectoryVisible()) rtDirectoryRenderListOnly(); };
+  window.addEventListener("pi-rt-recent-change", refresh);
+  window.addEventListener("storage", (ev) => { if (ev.key === RT_RECENT_HIDDEN_KEY) refresh(); });
+}
+/**
+ * 设置 → 会话及回复 → 会话列表里的「按文件夹分组」开关（本机，默认关闭：平铺展示全部会话）。
+ * 设置页先加载时直接读写同一份本机键并广播 pi-rt-folder-grouping-change，不依赖加载顺序。
+ */
+const RT_FOLDER_GROUPING_KEY = "pi.rt.folderGrouping";
+function rtFolderGroupingEnabled() {
+  try { return localStorage.getItem(RT_FOLDER_GROUPING_KEY) === "true"; } catch { return false; }
+}
+if (!window.piRtFolderGrouping) {
+  window.piRtFolderGrouping = {
+    enabled: rtFolderGroupingEnabled,
+    setEnabled(on) {
+      const enabled = !!on;
+      try { if (enabled) localStorage.setItem(RT_FOLDER_GROUPING_KEY, "true"); else localStorage.removeItem(RT_FOLDER_GROUPING_KEY); } catch { /* 存不下就只对本次生效 */ }
+      window.dispatchEvent(new CustomEvent("pi-rt-folder-grouping-change", { detail: { enabled } }));
+      return enabled;
+    },
+  };
+  const refresh = () => { if (typeof rtDirectoryVisible === "function" && rtDirectoryVisible()) rtDirectoryRenderListOnly(); };
+  window.addEventListener("pi-rt-folder-grouping-change", refresh);
+  window.addEventListener("storage", (ev) => { if (ev.key === RT_FOLDER_GROUPING_KEY) refresh(); });
+}
+/**
+ * PC 会话列表头下面的快捷入口（日程 / 待办 / 笔记）：和手机顶栏第二行是同一排入口、同一份数字角标与同一个开关
+ * （设置 → 会话及回复 →「顶栏快捷栏」）；手机上不在这里画，它在顶栏里。数字读 nav-mode.js 的缓存，读到新数字再就地刷新。
+ */
+function rtQuickRow() {
+  if (rtPhone.matches || !window.piNavMode?.quickNavVisible?.()) return null;
+  const items = window.piNavMode.quickItems?.() || [];
+  if (!items.length) return null;
+  void window.piNavMode.loadBadges?.();
+  return h("nav", { class: "rt-quick-row", "aria-label": "快捷入口", "data-key": "rt-quick-row" },
+    items.map((it) => {
+      const icon = h("span", { class: "rt-quick-icon", "aria-hidden": "true" });
+      icon.innerHTML = it.icon;
+      return h("button", { type: "button", class: "rt-quick-tab", "data-quick-kind": it.kind, title: `打开${it.label}`, "aria-label": `打开${it.label}`, onclick: () => window.piNavMode.openQuick(it.kind) },
+        icon, h("span", { class: "rt-quick-label" }, it.label));
+    }));
+}
+function rtQuickPaint() {
+  const row = document.querySelector(".rt-quick-row");
+  if (!row || !window.piNavMode?.quickBadge) return;
+  for (const tab of row.querySelectorAll(".rt-quick-tab")) {
+    const kind = tab.dataset.quickKind, label = tab.querySelector(".rt-quick-label")?.textContent || "";
+    const text = window.piNavMode.quickBadge(kind), current = tab.querySelector(".rt-quick-count");
+    if (!text) { current?.remove(); tab.title = `打开${label}`; tab.setAttribute("aria-label", `打开${label}`); continue; }
+    const count = current || tab.appendChild(h("span", { class: "rt-quick-count" }));
+    if (count.textContent !== text) count.textContent = text;
+    tab.title = `${label}：${text}`; tab.setAttribute("aria-label", `打开${label}（${text}）`);
+  }
+}
+if (!window.piRtQuickBound) {
+  window.piRtQuickBound = true;
+  window.addEventListener("pi-quick-badges-change", rtQuickPaint);
+  window.addEventListener("pi-quick-nav-change", () => { if (typeof rtDirectoryVisible === "function" && rtDirectoryVisible()) rtDirectoryRenderListOnly(); });
+}
+function rtRecentAppsSegment() {
+  if (rtRecentHidden()) return null;
+  const visits = window.piNav?.recentVisits?.(3) || [];
+  if (!visits.length) return null;
+  return h("nav", { class: "rt-recent-apps", "aria-label": "最近访问的应用", "data-key": "rt-recent-apps" },
+    h("span", { class: "rt-recent-label" }, "最近"),
+    visits.map((v) => h("button", { type: "button", class: "rt-recent-chip", "data-recent-id": v.id, title: v.name, "aria-label": v.name, onclick: () => v.open() }, h("span", { class: "rt-recent-chip-label" }, v.name))));
 }
 /** 当前设备记住整个今日区域的展开状态；存储不可用时仍能在本页切换。 */
 function rtTodaySegment() {
@@ -435,53 +532,8 @@ function rtListResizer() {
   return el;
 }
 
-/** 顶端下拉只撑开内容区内的留白，标题、导航和浮动操作不参与位移。 */
-function rtListPullFeedback(box) {
-  if (!box) return;
-  const spacer = h("div", { class: "rt-list-pull-spacer", "aria-hidden": "true" });
-  box.prepend(spacer);
-  let start = null, active = false, releaseTimer = null, suppressClick = false;
-  const finish = () => {
-    start = null;
-    box.removeEventListener("touchmove", move);
-    box.classList.remove("rt-list-pulling");
-    spacer.style.height = "";
-    if (!active) return;
-    active = false;
-    // 回弹结束前不让状态推送替换列表；结束后的点击恢复正常。
-    clearTimeout(releaseTimer);
-    releaseTimer = setTimeout(() => { delete box.dataset.listPulling; suppressClick = false; }, 260);
-  };
-  const move = (ev) => {
-    if (!start || ev.touches.length !== 1) { finish(); return; }
-    const touch = ev.touches[0], dx = touch.clientX - start.x, dy = touch.clientY - start.y;
-    if (Math.max(Math.abs(dx), Math.abs(dy)) < 6) return;
-    if (dy <= 0 || (!active && Math.abs(dx) >= dy) || box.scrollTop > 1 || !ev.cancelable) { finish(); return; }
-    active = true; suppressClick = true;
-    box.dataset.listPulling = "";
-    box.classList.add("rt-list-pulling");
-    // 上限 44px，越往下拉增长越慢；只消耗顶端的向下拖动。
-    spacer.style.height = `${44 * (1 - Math.exp(-dy / 130))}px`;
-    ev.preventDefault();
-  };
-  box.addEventListener("touchstart", (ev) => {
-    finish();
-    if (!rtPhone.matches || ev.touches.length !== 1 || box.scrollTop > 1) return;
-    if (ev.target.closest("input, textarea, select, [contenteditable]")) return;
-    clearTimeout(releaseTimer); delete box.dataset.listPulling; suppressClick = false;
-    start = { x: ev.touches[0].clientX, y: ev.touches[0].clientY };
-    box.addEventListener("touchmove", move, { passive: false });
-  }, { passive: true });
-  box.addEventListener("touchend", finish);
-  box.addEventListener("touchcancel", finish);
-  box.addEventListener("click", (ev) => {
-    if (suppressClick) { ev.preventDefault(); ev.stopImmediatePropagation(); suppressClick = false; }
-  }, true);
-}
-
 function rtList() {
   const el = rtListBase();
-  rtListPullFeedback(el.querySelector(".rt-items"));
   el.append(rtListResizer());
   return el;
 }
@@ -496,7 +548,7 @@ function rtListBase() {
   const searchOpen = !!(ui.rt.searchOpen || f.q || f.runtime);
   const chipIcon = (id) => typeof piLogoSrc === "function" ? piLogoSrc(id) : `/logos/${id}.svg`;
   const chip = (v, label) => h("button", { type: "button", class: `rt-chip${f.runtime === v ? " active" : ""}`, "aria-pressed": String(f.runtime === v), onclick: () => setFilter({ runtime: v }) },
-    v === "codex" ? h("img", { src: chipIcon("codex"), alt: "" }) : v === "claude-code" ? h("img", { src: chipIcon("claudecode"), alt: "" }) : v === "pi" ? h("span", { class: "rt-chip-pi", "aria-hidden": "true" }, "π") : v === "antigravity" ? h("img", { src: chipIcon("gemini"), alt: "" }) : null, label);
+    v === "codex" ? h("img", { src: chipIcon("codex"), alt: "" }) : v === "claude-code" ? h("img", { src: chipIcon("claudecode"), alt: "" }) : v === "pi" ? h("span", { class: "rt-chip-pi", "aria-hidden": "true" }, "π") : v === "antigravity" ? h("img", { src: chipIcon("gemini"), alt: "" }) : v === "qodercn" ? h("img", { src: chipIcon("qoderapp"), alt: "" }) : null, label);
   const localEntries = rtArchiveDisplayEntries(d?.entries || [], false);
   const entries = f.q ? localEntries.filter(e => rtDirMatches(e, f.q)) : localEntries;
   rtReadSync(entries);
@@ -511,6 +563,7 @@ function rtListBase() {
   // 时钟上的计数与预约弹窗同一口径：所有可读的未归档预约消息，不随搜索 / 运行时筛选变化
   const scheduledCount = Math.max(0, Number(d?.scheduledCount) || 0);
   const shown = showArchived ? archived : live;
+  const folderGrouped = rtFolderGroupingEnabled();
   const group = (g) => {
     if (g.entries.every(e => e.serviceNotifications)) return h("ul", { class: "rt-ul" }, g.entries.map(e => rtListItem(e, a)));
     // 两个视图的同名目录各记各的收起状态
@@ -524,6 +577,11 @@ function rtListBase() {
         !open && g.entries.some(rtUnread) ? h("span", { class: "rt-unread-dot", title: "有未读", "aria-label": "有未读" }) : null,
         h("span", { class: "rt-group-count" }, String(g.entries.length))),
       open ? h("ul", { class: "rt-ul" }, g.entries.map((e) => rtListItem(e, a))) : null);
+  };
+  const renderEntries = (list) => {
+    if (folderGrouped) return rtGroupByWorkspace(list).map(group);
+    const ordered = typeof rtSortEntries === "function" ? rtSortEntries(list) : list;
+    return ordered.length ? h("ul", { class: "rt-ul rt-flat-ul" }, ordered.map((e) => rtListItem(e, a))) : null;
   };
   const usageTop = rtUsageTopActive(a);
   return h("aside", { class: `rt-list${searchOpen ? " search-open" : ""}`, "aria-label": "会话列表" },
@@ -574,6 +632,7 @@ function rtListBase() {
         oninput: (ev) => { if (!ev.isComposing) search(ev.target.value); },
         oncompositionend: (ev) => search(ev.target.value),
         onkeydown: (ev) => { if (ev.key === "Escape") { ev.preventDefault(); rtToggleSearch(false, setFilter); } } })) : null,
+    rtQuickRow(),
     // 单个会话、对比多个、群聊共用一个入口：新建页里切换，按上次用的模式打开。
     // 手机上是右下角圆形「＋」：单击新建会话；按住后上滑松手，快速进入待办记录并聚焦输入框。
     usageTop ? (() => { const top = rtRuntimesSummary({ top: true }); if (top) rtSummaryWatch(top.querySelector(".rt-rt-sum-grid") || top); return top; })()
@@ -654,19 +713,19 @@ function rtListBase() {
       return el;
     })() : null,
     // 运行时筛选跟着搜索一起出现 / 收起：不搜索时列表上方只留标题行，把高度让给会话
-    searchOpen ? h("div", { class: "rt-chips rt-strip", id: "rt-runtime-filters", role: "group", "aria-label": "按运行时筛选", "data-keep-scroll-x": "rt-runtime-filters" }, chip("", "全部"), RT_KINDS.map((k) => chip(k, RT_SHORT[k]))) : null,
-    rtArchiveFlash(),
+    searchOpen ? h("div", { class: "rt-chips rt-strip", id: "rt-runtime-filters", role: "group", "aria-label": "按运行时筛选", "data-keep-scroll-x": "rt-runtime-filters" }, chip("", "全部"), (typeof rtRuntimePriorityList === "function" ? rtRuntimePriorityList() : RT_KINDS).map((k) => chip(k, RT_SHORT[k]))) : null,
     !showArchived && typeof rtBgJobsNode === "function" ? rtBgJobsNode() : null,
     !showArchived && ui.rt.dirError ? h("p", { class: "field-error" }, ui.rt.dirError) : null,
     d && d.restricted ? h("p", { class: "muted small" }, d.restricted) : null,
     h("div", { class: "rt-items", "data-keep-scroll": "rt-items", onscroll: (ev) => rtArchiveScroll(ev.currentTarget) },
-      showArchived ? rtArchivePageNodes(group) : !d ? h("p", { class: "muted small rt-pad" }, "加载中…")
+      showArchived ? rtArchivePageNodes(renderEntries) : !d ? h("p", { class: "muted small rt-pad" }, "加载中…")
         : !shown.length ? h("p", { class: "muted small rt-pad" }, f.q || f.runtime ? "没有符合条件的会话" : showArchived ? "没有已归档的会话。" : "还没有会话。新建一个，和 Codex、Claude Code、Pi 或 Antigravity 对话。")
-          : rtGroupByWorkspace(shown).map(group),
+          : renderEntries(shown),
       !showArchived && d && d.total > entries.length ? h("p", { class: "muted small rt-pad" }, `共 ${d.total} 项，已显示最近 ${entries.length} 项；用搜索缩小范围`) : null,
       // 会话列表到底之后先交代三个 runtime 的额度 / 余额，再看下面的今日日程与推荐
       !showArchived && !usageTop ? (() => { const summary = rtRuntimesSummary(); if (summary) rtSummaryWatch(summary.querySelector(".rt-rt-sum-grid") || summary); return summary; })() : null,
-      rtTodaySegment()));
+      rtTodaySegment(),
+      rtRecentAppsSegment()));
 }
 
 /**
@@ -729,65 +788,9 @@ function rtArchiveDisplayEntries(entries, archived, includeFailures = true) {
   return [...rows.values()].filter(e => !rtArchivePending.has(e.id));
 }
 function rtArchiveBusy(id) { return rtArchivePending.has(id); }
-// 同一条提示被局部重绘时不再重播入场动画；换成新提示才重新滑入。
-let rtFlashShownFor = null;
-/** 提示条高度随换行变化：量出来写给轻提示栈，让它排在条的下面。 */
-function rtFlashMeasure(node) {
-  requestAnimationFrame(() => {
-    const root = document.documentElement.style;
-    if (node && node.isConnected) root.setProperty("--rt-flash-h", `${node.offsetHeight}px`);
-    else if (!document.querySelector(".rt-flash")) root.removeProperty("--rt-flash-h");
-    if (typeof piToastLayout === "function") piToastLayout();
-  });
-}
-/** 关掉提示浮层：状态清空后局部重绘，列表不再为它留出行高。 */
-function rtFlashDismiss(f) {
-  clearTimeout(ui.rt.flashTimer);
-  if (!f || ui.rt.archiveFlash === f) ui.rt.archiveFlash = null;
-  rtFlashShownFor = null;
-  rtRenderListOnly();
-}
-/**
- * 提示浮层的上滑关闭：跟手往上走并淡出，松手超过阈值就消失，不够阈值弹回原位。
- * 往下拖带阻尼（推不走那一边），撤销 / 关闭按钮上的按下不参与拖动。
- */
-function rtFlashSwipe(node, dismiss) {
-  const THRESHOLD = 36;
-  let id = null, startY = 0, dy = 0;
-  const settle = () => { node.classList.remove("swiping"); node.style.transform = ""; node.style.opacity = ""; };
-  node.addEventListener("pointerdown", (ev) => {
-    if (ev.pointerType === "mouse" && ev.button !== 0) return;
-    if (ev.target instanceof Element && ev.target.closest("button")) return;
-    id = ev.pointerId; startY = ev.clientY; dy = 0;
-    node.classList.add("swiping");
-    clearTimeout(ui.rt.flashTimer);
-    try { node.setPointerCapture(id); } catch { /* 不支持捕获时同一元素的 pointerup 仍然可用 */ }
-  });
-  node.addEventListener("pointermove", (ev) => {
-    if (id === null || ev.pointerId !== id) return;
-    const raw = ev.clientY - startY;
-    dy = raw < 0 ? raw : raw / 4;
-    node.style.transform = `translateY(${dy}px)`;
-    node.style.opacity = String(Math.max(0, 1 + Math.min(0, dy) / 96));
-  });
-  const end = (ev) => {
-    if (id === null || (ev && ev.pointerId !== id)) return;
-    const dismissNow = dy <= -THRESHOLD;
-    try { node.releasePointerCapture(id); } catch { /* 已经释放 */ }
-    id = null;
-    if (dismissNow) {
-      node.classList.add("leaving");
-      node.style.transform = ""; node.style.opacity = "";
-      setTimeout(dismiss, 160);
-      return;
-    }
-    settle();
-    // 没推走：重新开始计时，别让弹回的提示紧接着就自动消失
-    clearTimeout(ui.rt.flashTimer);
-    ui.rt.flashTimer = setTimeout(dismiss, 6000);
-  };
-  node.addEventListener("pointerup", end);
-  node.addEventListener("pointercancel", end);
+/** 归档 / 恢复的结果走统一通知条：同一个 key，后到的替换先到的（一次只留一条），不跟着列表重绘。 */
+function rtArchiveNotice(options) {
+  return globalThis.piNotice?.show({ key: "archive", scene: "archive", ...options });
 }
 /** 列表里排第一的（未归档、符合当前筛选的）条目；没有则为 null。 */
 function rtLatestListEntry(excludeId) {
@@ -795,7 +798,9 @@ function rtLatestListEntry(excludeId) {
   const local = rtArchiveDisplayEntries(ui.rt.dir?.entries || [], false).filter((e) => e.id !== excludeId);
   const entries = f.q ? local.filter((e) => rtDirMatches(e, f.q)) : local;
   const folded = typeof roomFold === "function" ? roomFold(rtcFold(entries)) : rtcFold(entries);
-  return rtGroupByWorkspace(folded.filter((e) => !e.archived))[0]?.entries[0] || null;
+  const live = folded.filter((e) => !e.archived);
+  if (rtFolderGroupingEnabled()) return rtGroupByWorkspace(live)[0]?.entries[0] || null;
+  return (typeof rtSortEntries === "function" ? rtSortEntries(live) : live)[0] || null;
 }
 /**
  * 归档了正在看的会话之后去哪：手机回会话列表；PC 需要展示详情，默认打开列表里最新的一条，
@@ -835,22 +840,25 @@ async function rtArchive(e, archived, btn) {
       if (e.id === rtId()) { ui.rt.sendKey = null; ui.rt.queueKey = null; }
     }
     const removed = result && result.worktree && result.worktree.removedAt;
-    // 成功不播报（避免顶部提示噪音），只在条上留撤销入口；worktree 被删的后果仍然要说。
-    ui.rt.archiveFlash = { note: removed ? "worktree 已删除，恢复后不含代码改动" : undefined, undo: { ...e, archived }, undoLabel: removed && archived ? "恢复到列表" : archived ? "撤销归档" : "撤销恢复" };
-    announce(archived ? `已归档：${e.title}` : `已恢复：${e.title}`);
+    // 归档 / 恢复成功：统一满宽标准通知条，保留简短状态文案与撤销入口；worktree 被删时附上说明。
+    const undoEntry = { ...e, archived };
+    rtArchiveNotice({
+      tone: "success",
+      text: archived ? "已归档" : "已恢复",
+      note: removed ? "worktree 已删除，恢复后不含代码改动" : "",
+      say: archived ? `已归档：${e.title}` : `已恢复：${e.title}`,
+      action: { label: removed && archived ? "恢复到列表" : archived ? "撤销归档" : "撤销恢复", run: () => { void rtArchive(undoEntry, !undoEntry.archived); } },
+    });
     done = true;
   } catch (err) {
     // 服务端明确拒绝（部署还没结束）：状态没变，列表里的真实行还在，不留失败快照；说清楚等什么
-    if (err.code === "RT_DEPLOY_PENDING") ui.rt.archiveFlash = { text: `暂时不能归档「${e.title}」：${err.message}`, error: true };
+    if (err.code === "RT_DEPLOY_PENDING") rtArchiveNotice({ tone: "error", text: `暂时不能归档「${e.title}」：${err.message}` });
     else {
       rtArchiveFailures.set(e.id, e);
-      ui.rt.archiveFlash = { text: `${archived ? "归档" : "恢复"}未完成「${e.title}」：${err.message}，可在列表重试`, error: true };
+      rtArchiveNotice({ tone: "error", text: `${archived ? "归档" : "恢复"}未完成「${e.title}」：${err.message}，可在列表重试` });
     }
-    announce(ui.rt.archiveFlash.text);
   } finally {
     rtArchivePending.delete(e.id);
-    clearTimeout(ui.rt.flashTimer);
-    ui.rt.flashTimer = setTimeout(() => { ui.rt.archiveFlash = null; rtRenderListOnly(); }, 6000);
     rtRenderListOnly();
   }
   // Neither list reconciliation nor detail loading holds up another archive action.
@@ -861,31 +869,6 @@ async function rtArchive(e, archived, btn) {
     void rtLoadView(e.id, gen).then(() => { if (rtReadCurrent(e.id, gen)) rtRenderSoft(); });
   }
 }
-function rtArchiveFlash() {
-  const source = ui.rt.archiveFlash;
-  // One notice at a time: concurrent completions must not add a second row.
-  // 归档 / 恢复成功不再出文案，条上只留撤销入口（compact，只有撤销与关闭）。
-  if (!source) { rtFlashShownFor = null; rtFlashMeasure(null); return null; }
-  // 设置 → 通知 → toast 通知里关掉「归档与恢复」：成功条只保留撤销入口（没有撤销就整条不出），
-  // 失败与阻止照旧说话——那些是必须知道的异常，不是一个可静音的确认。
-  const quiet = !source.error && !window.piToastSettings?.enabled?.('archive');
-  const f = quiet ? (source.undo ? { ...source, text: "", note: "" } : null) : source;
-  if (!f) { rtFlashShownFor = null; rtFlashMeasure(null); return null; }
-  const fresh = rtFlashShownFor !== source;
-  rtFlashShownFor = source;
-  const dismiss = () => rtFlashDismiss(f);
-  const body = f.text || f.note ? h("span", { class: "rt-flash-body", title: [f.text, f.note].filter(Boolean).join("\n") },
-    f.text ? h("span", { class: "rt-flash-text" }, f.text) : null,
-    f.note ? h("span", { class: "rt-flash-note" }, f.note) : null) : null;
-  const node = h("div", { class: `rt-flash${f.error ? " bad" : ""}${body ? "" : " compact"}${fresh ? "" : " settled"}`, role: "status" },
-    body,
-    f.undo ? h("button", { type: "button", class: "rt-flash-undo", onclick: (ev) => void rtArchive(f.undo, !f.undo.archived, ev.currentTarget) }, f.undoLabel || "撤销") : null,
-    h("button", { type: "button", class: "rt-flash-x", "aria-label": "关闭提示", onclick: dismiss }, "×"));
-  rtFlashSwipe(node, dismiss);
-  rtFlashMeasure(node);
-  return node;
-}
-
 /** 会话里还有没发出的文字或图片草稿：列表在状态标签前显示「草稿」 */
 function rtSessionHasDraft(id) {
   if (!id) return false;
@@ -1014,7 +997,7 @@ function rtSessionListContent(e) {
           h("span", { class: "rt-item-title" }, unread ? h("span", { class: "sr-only" }, "未读：") : null, e.title),
           h("time", { class: "rt-item-time", datetime: knownTime ? orderAt : null, title: knownTime ? `最近轮次开始或结束：${rtTime(orderAt)}` : "暂无轮次时间" }, knownTime ? rtAgo(orderAt).replace(" 分钟前", " 分钟").replace(" 小时前", " 小时") : "—")),
         h("span", { class: "rt-item-sub" },
-          h("span", { class: "rt-item-model" }, e.serviceNotifications ? e.preview : rtModelShort(e.model) || RT_KIND[e.runtimeKind] || e.runtimeKind),
+          h("span", { class: "rt-item-model", title: e.serviceNotifications ? null : rtModelName(e.runtimeKind, e.model) || null }, e.serviceNotifications ? e.preview : rtModelName(e.runtimeKind, e.model) || RT_KIND[e.runtimeKind] || e.runtimeKind),
           rtSessionLinkIcon(e),
           rtDraftBadge(e.id),
           // 等待审批 / 待审批数改由头像上的黄点表示，这里不再重复
@@ -1119,6 +1102,7 @@ function rtSwipeRow(li, item) {
   const onActEnd = (ev) => {
     const press = actPress;
     if (!press || ev.pointerId !== press.id) return;
+    press.el.classList.remove("is-pressed");
     actPress = null;
     detachAct();
     rtRowPress(false);
@@ -1136,6 +1120,7 @@ function rtSwipeRow(li, item) {
   };
   const onActCancel = (ev) => {
     if (!actPress || (ev && ev.pointerId !== actPress.id)) return;
+    actPress.el.classList.remove("is-pressed");
     actPress = null;
     detachAct();
     rtRowPress(false);
@@ -1148,9 +1133,11 @@ function rtSwipeRow(li, item) {
     // 新的一按从头开始：上一次的抬起被系统吞掉（三指截图 / 系统返回手势 / 通知栏）时 pid、拖动标记会留在旧值上，
     // 同一个指针号再用上来就会被当成上一手势的移动——行跟着跳一下、这次点击被吞掉，看起来就是要按两次。
     reset();
+    onActCancel(null);
     // 按在归档 / 恢复入口上：这是点按，不接管滑动；按住期间也别让列表重绘把这颗按钮换掉
     const act = actOf(ev.target);
-    if (act) {
+    if (act && !act.disabled) {
+      act.classList.add("is-pressed");
       touching = touch;
       actPress = { el: act, id: ev.pointerId, x: ev.clientX, y: ev.clientY };
       rtRowPress(true);
@@ -1178,6 +1165,10 @@ function rtSwipeRow(li, item) {
     dragger?.setAttribute("draggable", "false");
   });
   li.addEventListener("pointermove", (ev) => {
+    if (actPress && ev.pointerId === actPress.id &&
+      (Math.abs(ev.clientX - actPress.x) > RT_ACT_TAP_SLOP || Math.abs(ev.clientY - actPress.y) > RT_ACT_TAP_SLOP)) {
+      actPress.el.classList.remove("is-pressed");
+    }
     if (ev.pointerId !== pid) return;
     const dx = ev.clientX - startX, dy = ev.clientY - startY;
     if (!axis) {
@@ -1221,7 +1212,7 @@ function rtSwipeRow(li, item) {
 }
 
 /**
- * 长按会话行弹出菜单（现在只有「引用发起新会话」）：新建会话，首条消息带这个会话的引用 chip，和输入框里 @ 会话是同一种引用。
+ * 长按会话行弹出菜单（引用发起新会话 / 接力干活 / 改造）：新建会话，首条消息带这个会话的引用 chip，和输入框里 @ 会话是同一种引用。
  * 手指移动（滚动 / 左滑）就不算长按；长按松手后补发的那次 click 要拦掉，否则会顺手打开这个会话。
  */
 const RT_ROW_LONG_PRESS_MS = 500;
@@ -1233,11 +1224,83 @@ function rtQuoteSessionToNew(entry) {
   const quoted = draft && typeof rtSessionReferenceDraft === "function" && rtSessionReferenceDraft(draft.text || "").references.some(ref => ref.entry.id === entry.id);
   rtStartNewSession(quoted ? "" : rtSessionReference(entry), null);
 }
+/**
+ * 「接力干活」：新开一个会话（可以换 runtime）接管这个会话的工作目录 / 分支 / 待办，旧会话归档；
+ * 服务端走的是缓存变冷自动续聊同一套（handoffSession），只是不看缓存冷不冷。
+ */
+function rtRelayUnavailable(entry) {
+  if (entry.archived) return "已归档的会话不能接力";
+  if (entry.roomRef || entry.comparisonRef || entry.projectRef || entry.serviceNotifications) return "群聊、对比、项目会话不能接力";
+  if (entry.conflict) return "会话有写入冲突，先处理冲突";
+  if (["creating", "running", "waiting-input", "stopping"].includes(entry.status)) return "会话正在运行，等这一轮结束再接力";
+  return "";
+}
+/** 目标 runtime 的模型 / 推理强度 / 权限：和新建会话页同一套继承（最近一次选择 > 服务端默认 > 内置默认），再按当前可用配置校正 */
+function rtRelayOptions(kind) {
+  const p = (ui.rt.profiles || []).find((x) => x.runtimeKind === kind);
+  let model = rtDraftValue(kind, "model") || "", effort = rtDraftValue(kind, "effort") || "", permissionMode = rtDraftValue(kind, "permissionMode") || "";
+  if (p) {
+    const selectable = rtSelectableModels(kind, p);
+    if (model && !selectable.models.some((m) => m.id === model)) model = "";
+    if (!model && !selectable.defaultAllowed && selectable.models.length) model = selectable.models[0].id;
+    if (effort && !(rtModelOption(p, model)?.efforts || []).includes(effort)) effort = "";
+    if (p.permissionOptions?.length && !p.permissionOptions.some((x) => x.id === permissionMode)) permissionMode = p.permissionOptions[0].id;
+  }
+  return { ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(permissionMode ? { permissionMode } : {}) };
+}
+function rtRelayDialogOpen(entry) {
+  document.querySelectorAll("dialog.rt-relay").forEach((el) => el.remove());
+  const key = `rl-${entry.id}-${Date.now().toString(36)}`.slice(0, 80);
+  let kind = RT_KINDS.includes(entry.runtimeKind) ? entry.runtimeKind : RT_KINDS[0], busy = false;
+  const close = () => { try { dialog.close(); } catch { /* 已经关了 */ } dialog.remove(); };
+  const unavailable = (k) => { const st = rtRuntimesSummaryData(k).state; return !!st && st !== "executable"; };
+  if (unavailable(kind)) kind = RT_KINDS.find((k) => !unavailable(k)) || kind;
+  const error = h("p", { class: "rt-relay-error small", role: "alert", hidden: true });
+  const start = h("button", { type: "button", class: "btn primary", "data-key": "rt-relay-start" }, "开始接力");
+  const list = h("div", { class: "rt-relay-kinds", role: "radiogroup", "aria-label": "接力用哪个 runtime" });
+  const paint = () => {
+    list.replaceChildren(...rtOrderedNewKinds((ui.rt.dir?.runtimes || [])).map((k) => {
+      const off = unavailable(k), on = k === kind;
+      return h("button", { type: "button", class: `rt-relay-kind${on ? " selected" : ""}`, role: "radio", "aria-checked": String(on), "data-runtime": k, disabled: off || busy,
+        onclick: () => { kind = k; paint(); } },
+        h("span", { class: `rt-sum-card-icon ${k}`, "aria-hidden": "true" }, rtRuntimeBrandIcon(k)),
+        h("span", { class: "rt-relay-kind-name" }, RT_KIND[k]),
+        off ? h("span", { class: "muted small" }, (RT_PROFILE_STATE[rtRuntimesSummaryData(k).state] || ["不可用"])[0]) : (k === entry.runtimeKind ? h("span", { class: "muted small" }, "当前") : null));
+    }));
+  };
+  start.addEventListener("click", async () => {
+    if (busy) return;
+    busy = true; start.disabled = true; start.textContent = "接力中…"; error.hidden = true; paint();
+    try {
+      const out = await api(`/api/runtime-sessions/${encodeURIComponent(entry.id)}/relay`, { method: "POST", body: JSON.stringify({ idempotencyKey: key, runtimeKind: kind, ...rtRelayOptions(kind) }) });
+      close();
+      const nid = out?.session?.platformSessionId;
+      if (typeof announce === "function") announce(`已接力到新会话：${out?.session?.title || entry.title}`);
+      if (nid) location.hash = `#/rt/${encodeURIComponent(nid)}`;
+    } catch (e) {
+      busy = false; start.disabled = false; start.textContent = "重试"; error.hidden = false; error.textContent = `接力没成功：${e.message || e}`; paint();
+    }
+  });
+  const dialog = h("dialog", { class: "rt-row-menu rt-relay", "aria-label": `接力干活：${entry.title || entry.id}` },
+    h("div", { class: "rt-row-menu-body" },
+      h("p", { class: "rt-row-menu-title" }, `接力干活 · ${entry.title || entry.id}`),
+      h("p", { class: "muted small rt-relay-hint" }, "新会话接管这个会话的工作目录、分支和待办，旧会话归档。选新会话用哪个 runtime："),
+      list, error,
+      h("div", { class: "rt-relay-actions" },
+        h("button", { type: "button", class: "btn", onclick: close }, "取消"), start)));
+  dialog.addEventListener("cancel", (ev) => { ev.preventDefault(); if (!busy) close(); });
+  dialog.addEventListener("click", (ev) => { if (ev.target === dialog && !busy) close(); });
+  paint();
+  document.body.append(dialog); dialog.showModal();
+}
 function rtRowMenuOpen(entry, at, li) {
   document.querySelectorAll("dialog.rt-row-menu").forEach(el => el.remove());
   const opened = Date.now();
   const close = () => { try { dialog.close(); } catch { /* 已经关了 */ } dialog.remove(); };
   const quote = h("button", { type: "button", class: "rt-row-menu-item", role: at ? "menuitem" : null, "data-key": "rt-row-menu-quote", onclick: () => { close(); rtQuoteSessionToNew(entry); } }, "引用发起新会话");
+  const relayWhy = rtRelayUnavailable(entry);
+  const relay = h("button", { type: "button", class: `rt-row-menu-item${relayWhy ? " has-why" : ""}`, role: at ? "menuitem" : null, "data-key": "rt-row-menu-relay", disabled: !!relayWhy, title: relayWhy || null,
+    onclick: () => { close(); rtRelayDialogOpen(entry); } }, "接力干活", relayWhy ? h("span", { class: "rt-row-menu-why muted small" }, relayWhy) : null);
   const remodel = h("button", {
     type: "button", class: "rt-row-menu-item", role: at ? "menuitem" : null, "data-key": "rt-row-menu-remodel",
     onclick: () => {
@@ -1251,6 +1314,7 @@ function rtRowMenuOpen(entry, at, li) {
     h("div", { class: "rt-row-menu-body", role: at ? "menu" : null },
       at ? null : h("p", { class: "rt-row-menu-title" }, entry.title || entry.id),
       quote,
+      relay,
       remodel,
       at ? null : h("button", { type: "button", class: "rt-row-menu-item cancel", onclick: close }, "取消")));
   dialog.addEventListener("cancel", (ev) => { ev.preventDefault(); close(); });
@@ -1333,9 +1397,9 @@ function rtSessionRow(id, item, act, note, entry) {
     onclick: (ev) => {
       ev.preventDefault(); ev.stopPropagation();
       rtSwipeCloseRow(li, item);
-      window.piToast?.(note, { tone: "warn", attrs: { "data-rt-archive-note": "" } });
+      window.piToast?.(note, { scene: "archive", tone: "warn", attrs: { "data-rt-archive-note": "" } });
     }
-  }, "归档") : null;
+  }, h("span", { class: "rt-item-act-label" }, "归档")) : null;
   const li = h("li", { class: `rt-li${swipe ? " rt-swipeable" : ""}`, "data-id": id }, item, act || blocked);
   if (act || blocked) rtSwipeRow(li, item);
   if (entry) rtRowLongPress(li, entry);
@@ -1360,8 +1424,8 @@ function rtListItem(e, a) {
   const unread = rtUnread(e);
   const busy = ["creating", "running", "waiting-input", "stopping"].includes(e.status);
   const canArchive = !e.serviceNotifications && a && a.control && !busy;
-  const canSwipe = !e.serviceNotifications && a && a.control;
-  const note = canSwipe && busy ? rtArchiveBlockedNote(e) || "会话正在运行，停止后才能归档" : "";
+  const canSwipe = e.serviceNotifications || a && a.control;
+  const note = e.serviceNotifications ? "通知服务会话不能归档" : canSwipe && busy ? rtArchiveBlockedNote(e) || "会话正在运行，停止后才能归档" : "";
   const item = h("a", { class: `rt-item${current ? " active" : ""}${unread ? " unread" : ""}`, href: e.href, draggable: e.archived || e.serviceNotifications ? "false" : "true",
     ondragstart: ev => {
       if (e.archived || e.serviceNotifications || !ev.dataTransfer) { ev.preventDefault(); return; }
@@ -1376,7 +1440,7 @@ function rtListItem(e, a) {
     disabled: rtArchiveBusy(e.id),
     // 点左滑露出的入口直接归档（完成后列表里收起 + 顶部提示可撤销）
     onclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); void rtArchive(e, !e.archived, ev.currentTarget); }
-  }, rtArchiveBusy(e.id) ? (e.archived ? "恢复中…" : "归档中…") : e.archived ? "恢复" : "归档") : null;
+  }, h("span", { class: "rt-item-act-label" }, rtArchiveBusy(e.id) ? (e.archived ? "恢复中…" : "归档中…") : e.archived ? "恢复" : "归档")) : null;
   // 已归档的会话不能再被引用，不接长按菜单
   return rtSessionRow(e.id, item, act, note, e.archived || e.serviceNotifications ? null : e);
 }
@@ -1425,7 +1489,7 @@ function rtCenter() {
             h("img", { class: "rt-heji-logo rt-heji-logo-dark", src: "/icons/heji-logo-dark.png", alt: "合己 heji" }),
             h("span", { class: "rt-heji-sparkle s1", "aria-hidden": "true" }, "✦"),
             h("span", { class: "rt-heji-sparkle s2", "aria-hidden": "true" }, "✦")),
-          h("h1", {}, "想让合己做什么？"),
+          h("h1", {}, "想让", h("span", { class: "rt-brand-word" }, "合己"), "做什么？"),
           h("p", { class: "rt-heji-sub" }, "正在准备即用输入区，也可直接新建或从左侧继续会话")),
         h("a", { class: "btn primary rt-empty-cta", href: rtNewModeHref(), onclick: () => { if (typeof rtMarkNewEntry === "function") rtMarkNewEntry("list"); } }, "＋ 开始新对话"));
     }

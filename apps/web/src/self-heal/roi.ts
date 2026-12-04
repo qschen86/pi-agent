@@ -12,6 +12,7 @@
  */
 import { invokeStructured, type ModelInvocationPort, type RoleModelConfig } from "@pi-agent/model-port";
 import { deepSeekCostUsd } from "../deepseek-usage.js";
+import { invocationDoctor, type HealDoctor } from "./doctors.js";
 import { roleConfig, type Classification } from "./policy.js";
 import type { BoardSettings, Impact } from "./store.js";
 
@@ -38,8 +39,10 @@ export interface RoiEntry {
   /** 单次损耗档 0–3 */
   lossTier: LossTier;
   lossReason: string;
-  /** 判定当时的频次（用于判断「频次翻倍」，也让人看得出收益是怎么算的） */
+  /** 判定当时的频次（当前影响面频次，排序与展示用） */
   occurrences: number;
+  /** 上次真正判收益/处置时的基准频次（用于判断「频次翻倍」，避免 revalue() 增量刷新时覆盖基准） */
+  baseOccurrences?: number;
   /** 收益 = max(1, 频次) × 损耗档 */
   benefit: number;
   /** 投入档：改动分类出来之后才有 */
@@ -66,11 +69,20 @@ export function roiOf(benefit: number, costTier: CostTier): number {
   return Math.round((benefit / costTier) * 10) / 10;
 }
 
-/** 这条分析账该不该重算：满 14 天，或者频次翻倍（问题变严重了）。 */
+/** 这条分析账该不该重算：满 14 天，或者频次相对上次判定基准翻倍（问题变严重了）。 */
 export function roiStale(e: RoiEntry | undefined, impact: Impact | undefined, now: Date): boolean {
   if (!e) return true;
   if (now.getTime() - Date.parse(e.at) >= ROI_RECHECK_MS) return true;
-  return (impact?.occurrences ?? 0) >= Math.max(2, (e.occurrences || 1) * 2);
+  const base = e.baseOccurrences ?? e.occurrences ?? 1;
+  return (impact?.occurrences ?? 0) >= Math.max(2, base * 2);
+}
+
+/** 此前因「收益太小」判不修，但按最新频次算出的收益已经达到门槛（≥ ROI_MIN_BENEFIT），应立刻重评。 */
+export function benefitCrossedThreshold(e: RoiEntry | undefined, impact: Impact | undefined, resultReason: string): boolean {
+  if (!e || !resultReason.startsWith("收益太小")) return false;
+  const occ = impact?.occurrences ?? 0;
+  if (occ <= 0) return false;
+  return benefitOf(impact, e.lossTier) >= ROI_MIN_BENEFIT;
 }
 
 /** 页面 / 摘要用的一句话：收益 92（46 次 × 损耗档 2）÷ 投入 1（只改一处）= ROI 92。 */
@@ -123,7 +135,7 @@ const lossText = (i: LossInput) => JSON.stringify({
   分析过程: i.analysis.slice(0, 8).map((x) => x.slice(0, 300))
 });
 
-export type LossOutcome = { ok: true; value: { lossTier: LossTier; reason: string }; costUsd: number; model: string } | { ok: false; error: string; costUsd: number };
+export type LossOutcome = ({ doctor?: HealDoctor } & ( { ok: true; value: { lossTier: LossTier; reason: string }; costUsd: number; model: string } | { ok: false; error: string; costUsd: number }));
 
 /** 判一次「单次损耗档」。没模型 / 判不出来时返回失败，由调用方决定怎么兜（默认按拿不准处理，不硬丢）。 */
 export async function judgeLoss(port: ModelInvocationPort | undefined, settings: BoardSettings | undefined, input: LossInput, now: () => Date): Promise<LossOutcome> {
@@ -131,7 +143,8 @@ export async function judgeLoss(port: ModelInvocationPort | undefined, settings:
   const config: RoleModelConfig = roleConfig("selfHealBenefit", settings);
   const result = await invokeStructured<Record<string, any>>(port, config, { system: LOSS_SYSTEM, prompt: `${LOSS_OUTPUT}\n\n问题（数据）：${lossText(input)}` }, validateLoss, now);
   const costUsd = result.usage ? deepSeekCostUsd(config.model, result.usage, now()) : 0;
-  if (!result.ok) return { ok: false, error: (result.attempts ?? []).map((a) => a.error).filter(Boolean).join("; ").slice(0, 300) || "判收益失败", costUsd };
+  const doctor = invocationDoctor("benefit", "收益分析医生", config, result);
+  if (!result.ok) return { doctor, ok: false, error: (result.attempts ?? []).map((a) => a.error).filter(Boolean).join("; ").slice(0, 300) || "判收益失败", costUsd };
   const v = result.value!;
-  return { ok: true, value: { lossTier: v["lossTier"] as LossTier, reason: String(v["reason"]).trim() }, costUsd, model: `${config.provider}/${config.model}` };
+  return { doctor, ok: true, value: { lossTier: v["lossTier"] as LossTier, reason: String(v["reason"]).trim() }, costUsd, model: `${config.provider}/${config.model}` };
 }

@@ -1,7 +1,8 @@
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { CacheHealthSummary, OperationRecord, SessionBinding, UsageRecord } from "@pi-agent/runtime-sessions";
+import type { CacheHealthSummary, OperationRecord, RateLimitSnapshot, SessionBinding, UsageRecord } from "@pi-agent/runtime-sessions";
+import { creditCharges } from "./credit-billing.js";
 import { usageTime } from "@pi-agent/runtime-sessions";
 import { runtimeDeepSeekChannel, type DeepSeekDailyRow, type DeepSeekDeviceOf } from "./deepseek-usage.js";
 import { parseDeployHistoryLine, type DeployHistoryEntry } from "./deploy-history.js";
@@ -200,6 +201,7 @@ export function sessionStats(input: { bindings: SessionBinding[]; deviceAt: Devi
 export async function costStats(input: {
   bindings: SessionBinding[]; usage: Record<string, UsageRecord[]>; deviceAt: DeviceAt; table: Table;
   deepseek: DeepSeekDailyRow[]; billing: BillingConfig; activity: SessionActivity; now: Date; dataDir: string;
+  creditSamples?: RateLimitSnapshot[];
 }): Promise<{ partial: boolean }> {
   const { table, now } = input;
   let partial = false;
@@ -231,6 +233,21 @@ export async function costStats(input: {
   const today = beijingDateKey(now);
   for (const runtime of BILLING_RUNTIMES) {
     const plan = input.billing[runtime as BillingRuntime];
+    if (plan.mode === "credits") {
+      // 未使用该运行时且没有任何采样，不影响其它运行时的统计完整性。
+      if (!input.creditSamples?.length && !input.activity.firstDay.has(runtime)) continue;
+      const credits = creditCharges(input.creditSamples ?? [], plan.monthly, now);
+      partial ||= credits.partial;
+      if (!credits.charges.some(r => table.has(r.day))) continue;
+      const fx = await usdRate(plan.currency, input.dataDir, now);
+      if (!fx) { partial = true; continue; }
+      for (const r of credits.charges) {
+        // 账户额度可能包含平台外消耗，不猜测所属会话或设备。
+        const app = r.kind === "expiry" ? "Qoder · 到期核销" : r.kind === "opening" ? "Qoder · 历史补记" : "Qoder · 套餐消耗";
+        table.add(r.day, "usd", r.amount * fx.rate, { runtime, app, device: "unknown" });
+      }
+      continue;
+    }
     if (plan.mode !== "subscription") continue;
     const fx = await usdRate(plan.currency, input.dataDir, now);
     if (!fx) { partial = true; continue; }
@@ -313,6 +330,7 @@ export interface StatsSources {
   origins: TurnOrigins;
   deepseekRows: (deviceOf: DeepSeekDeviceOf) => DeepSeekDailyRow[];
   billing: () => BillingConfig;
+  creditSamples?: () => RateLimitSnapshot[];
   dataDir: string;
   deployRoot?: string;
   cacheHealth?: (now: Date) => CacheHealthSummary;
@@ -347,9 +365,11 @@ export class StatsService {
       } else {
         const { partial } = await costStats({
           bindings, usage: this.src.usage(), deviceAt, table, deepseek: this.src.deepseekRows(deviceAt),
-          billing: this.src.billing(), activity, now, dataDir: this.src.dataDir
+          billing: this.src.billing(), activity, now, dataDir: this.src.dataDir,
+          creditSamples: this.src.creditSamples?.()
         });
         notes.push("费用单位为美元，是估算而非账单：Pi 按 DeepSeek 官方单价（含平台自身调用）；Claude Code / Codex 按订阅月费摊到每天，今天只算已过去的小时。",
+          "QoderCN 每期 ¥60，按套餐 credits 已用比例的增量计费；剩余在套餐到期日一次性核销，每期合计不超过 ¥60。首次采样的累计用量单列历史补记，之后按采样日记增量；加量包不计入此套餐费用。QoderCN 按 credit 计量，不按 token 与缓存计费，服务端也不返回 token 与缓存明细，所以 token 视图里没有它的数据。",
           "token 含缓存读写。Codex 只提供会话累计值、没有每次请求的时间，不能分到某一天，所以没有 token 趋势。");
         if (partial) notes.push("有部分费用暂缺（汇率不可用或含未知单价的模型），合计偏低。");
       }

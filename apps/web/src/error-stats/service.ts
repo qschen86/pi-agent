@@ -39,7 +39,7 @@ export const MAX_NEW_TODOS_PER_RUN = 8;
 export const MAX_ASSESS_PER_RUN = 12;
 export const ASSESS_BUDGET_USD = 0.5;
 const DAY_MS = 86_400_000;
-const RUNTIME_NAME: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex", pi: "Pi", antigravity: "Antigravity", unknown: "未知" };
+const RUNTIME_NAME: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex", pi: "Pi", antigravity: "Antigravity", qodercn: "QoderCN", unknown: "未知" };
 
 export type Trigger = "cross-runtime" | "memory-single" | "gate-flaky";
 /** recent7：门禁 flaky 要看近 7 天的次数（统计窗口是 30 天），其余类型不用。 */
@@ -111,7 +111,7 @@ export class ErrorStatsService {
     const map = new Map<string, { runtime: StatsRuntime; title?: string }>();
     try {
       const file = join(this.options.runtimeDir, "bindings.json");
-      if (existsSync(file)) for (const [id, b] of Object.entries(JSON.parse(readFileSync(file, "utf8")) as Record<string, { runtimeKind?: string; title?: string }>)) if (b.runtimeKind === "pi" || b.runtimeKind === "claude-code" || b.runtimeKind === "codex" || b.runtimeKind === "antigravity") map.set(id, { runtime: b.runtimeKind, ...(b.title ? { title: b.title } : {}) });
+      if (existsSync(file)) for (const [id, b] of Object.entries(JSON.parse(readFileSync(file, "utf8")) as Record<string, { runtimeKind?: string; title?: string }>)) if (b.runtimeKind === "pi" || b.runtimeKind === "claude-code" || b.runtimeKind === "codex" || b.runtimeKind === "antigravity" || b.runtimeKind === "qodercn") map.set(id, { runtime: b.runtimeKind, ...(b.title ? { title: b.title } : {}) });
     } catch { /* 读不到就只靠日志里自带的 runtime */ }
     return { runtimeOf: (id) => map.get(id)?.runtime ?? "unknown", titleOf: (id) => map.get(id)?.title };
   }

@@ -12,8 +12,8 @@
  */
 import { compareVersions, isStableVersion, parseAgyChangelog, parseAgyChangelogPage, parseReleasesAtom, parseSectionedChangelog, parseVersion } from "./versions.js";
 
-export type UpdateKind = "pi" | "claude-code" | "codex" | "antigravity";
-export const UPDATE_KINDS: UpdateKind[] = ["pi", "claude-code", "codex", "antigravity"];
+export type UpdateKind = "pi" | "claude-code" | "codex" | "antigravity" | "qodercn";
+export const UPDATE_KINDS: UpdateKind[] = ["pi", "claude-code", "codex", "antigravity", "qodercn"];
 
 export interface ReleaseInfo { version: string; publishedAt?: string; url?: string; notes: string }
 export interface SourceResult { latest: string; releases: ReleaseInfo[] }
@@ -23,7 +23,8 @@ export const SOURCES: Record<UpdateKind, { label: string; npm?: string; homepage
   pi: { label: "Pi", npm: "@earendil-works/pi-coding-agent", homepage: "https://github.com/earendil-works/pi/releases" },
   "claude-code": { label: "Claude Code（Agent SDK）", npm: "@anthropic-ai/claude-agent-sdk", homepage: "https://github.com/anthropics/claude-agent-sdk-typescript/blob/main/CHANGELOG.md" },
   codex: { label: "Codex", homepage: "https://github.com/openai/codex/releases" },
-  antigravity: { label: "Antigravity", homepage: "https://antigravity.google/docs/changelog" }
+  antigravity: { label: "Antigravity", homepage: "https://antigravity.google/docs/changelog" },
+  qodercn: { label: "QoderCN", homepage: "https://docs.qoder.cn/cli/what-is-qoder-cli-cn" }
 };
 
 export const AGY_MANIFEST_BASE = "https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests";
@@ -63,6 +64,31 @@ function fromGithub(list: GhRelease[], tagPattern: RegExp): ReleaseInfo[] {
 export interface FetchSourceExtras {
   /** 已装 agy 的 `agy changelog` 输出；读不到（没装、超时）就当空 */
   agyChangelog?: () => Promise<string>;
+  /** 已装 qodercn 的 `qodercn update --check` 输出（与本机检测版本号） */
+  qodercnCheck?: () => Promise<string>;
+}
+
+/** 解析 `qodercn update --check` 输出里的最新稳定版本号。 */
+export function parseQoderCnUpdateCheck(output: string): { latest?: string; notes: string } {
+  const text = String(output ?? "").trim();
+  if (!text) return { notes: "" };
+  const arrow = /(?:->|→|to)\s*v?(\d+\.\d+\.\d+)\b/i.exec(text)?.[1];
+  const latestTag = /(?:latest version|new version|update available|available version)[^\d]{0,20}v?(\d+\.\d+\.\d+)\b/i.exec(text)?.[1];
+  const all = [...text.matchAll(/\bv?(\d+\.\d+\.\d+)\b/g)].map((m) => m[1]!).filter((v) => isStableVersion(v));
+  const bestFromAll = all.sort((a, b) => compareVersions(b, a))[0];
+  const latest = [arrow, latestTag, bestFromAll].find((v): v is string => !!v && isStableVersion(v));
+  return { ...(latest ? { latest } : {}), notes: text.slice(0, NOTES_LIMIT) };
+}
+
+async function fetchQoderCn(extras: FetchSourceExtras): Promise<SourceResult> {
+  if (!extras.qodercnCheck) throw new Error("未配置 QoderCN 本地版本检查命令（qodercn update --check）");
+  const raw = await extras.qodercnCheck();
+  const parsed = parseQoderCnUpdateCheck(raw);
+  if (!parsed.latest) throw new Error(`未从 qodercn update --check 输出中解析到稳定版本号${raw.trim() ? `：${raw.trim().slice(0, 120)}` : ""}`);
+  return {
+    latest: parsed.latest,
+    releases: [{ version: parsed.latest, url: SOURCES.qodercn.homepage, notes: parsed.notes }]
+  };
 }
 
 async function fetchAntigravity(fetchText: FetchText, extras: FetchSourceExtras): Promise<SourceResult> {
@@ -89,6 +115,7 @@ async function fetchAntigravity(fetchText: FetchText, extras: FetchSourceExtras)
 
 export async function fetchSource(kind: UpdateKind, fetchText: FetchText, githubToken?: string, extras: FetchSourceExtras = {}): Promise<SourceResult> {
   if (kind === "antigravity") return fetchAntigravity(fetchText, extras);
+  if (kind === "qodercn") return fetchQoderCn(extras);
   let releases: ReleaseInfo[];
   let latest: string | undefined;
   if (kind === "codex") {

@@ -26,7 +26,7 @@ import { dirname, join } from "node:path";
 import * as sdk from "@anthropic-ai/claude-agent-sdk";
 import type { Options, PermissionResult, Query, SDKMessage, SDKUserMessage, SessionMessage } from "@anthropic-ai/claude-agent-sdk";
 import { allowlistedEnv } from "./codex-client.js";
-import { cap, DriverStageError } from "./driver.js";
+import { cap, capabilitySignature, DriverStageError } from "./driver.js";
 import { claudeCapabilityMcp, capabilityHttpEnv } from "./mcp-access.js";
 import type { DriverEvent, HistoryItem, HistoryRead, ProbeOutcome, RuntimeDriver, StartTurnArgs, TurnHandle, TurnResult, TurnSink } from "./driver.js";
 import { underRoots } from "./codex.js";
@@ -103,6 +103,9 @@ const CLAUDE_FORCE_CLOSE_GRACE_MS = 8_000;
 
 export class ClaudeDriver implements RuntimeDriver {
   readonly kind = "claude-code" as const;
+  readonly capabilitySignature = capabilitySignature([
+    "create", "read", "stream", "resume", "interrupt", "approval", "usage", "rateLimits", "roleInstructions", "imageInput"
+  ]);
   private readonly sdk: ClaudeSdkPort;
   private readonly live = new Set<Query>();
 

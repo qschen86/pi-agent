@@ -206,7 +206,7 @@ function roomMemberEditor(member, index, onRemove) {
 }
 function roomMemberPayload(m) { const p = (ui.rt.profiles || []).find((p) => p.runtimeKind === m.runtimeKind); return { alias: m.alias, runtimeKind: m.runtimeKind, ...(m.model ? { model: m.model } : {}), ...(m.effort ? { effort: m.effort } : {}), ...(m.permissionMode ? { permissionMode: m.permissionMode } : {}), confirmedProfileVersion: p?.checkedAt }; }
 /** 可写成员可选的权限（不越出工作区，和对比组 worktree 的规则一致）；空串 = 只读 */
-const ROOM_WRITE_MODES = { codex: ["ask", "auto-review"], "claude-code": ["default", "acceptEdits"], pi: ["pi-ask"], antigravity: ["default", "acceptEdits", "auto"] };
+const ROOM_WRITE_MODES = { codex: ["ask", "auto-review"], "claude-code": ["default", "acceptEdits"], pi: ["pi-ask"], antigravity: ["default", "acceptEdits", "auto"], qodercn: ["default", "acceptEdits", "auto"] };
 function roomPermLabel(kind, mode) {
   if (!mode) return "只读";
   const p = (ui.rt.profiles || []).find((x) => x.runtimeKind === kind), opt = p && p.permissionOptions ? p.permissionOptions.find((x) => x.id === mode) : null;
@@ -218,7 +218,7 @@ function roomPermSelect(m, label, onChange) {
   el.value = m.permissionMode || ""; return el;
 }
 function roomListToggle() { return h("button", { type: "button", class: "btn small rt-list-toggle", "aria-expanded": String(ui.rt.listOpen), onclick: () => { ui.rt.listOpen = !ui.rt.listOpen; renderMain(); } }, "会话列表"); }
-const ROOM_KIND_ALIAS = { codex: "codex", "claude-code": "claude", pi: "pi", antigravity: "agy" };
+const ROOM_KIND_ALIAS = { codex: "codex", "claude-code": "claude", pi: "pi", antigravity: "agy", qodercn: "qodercn" };
 function roomNewSave() {
   const f = ui.room.new;
   try { localStorage.setItem(ROOM_NEW_KEY, JSON.stringify({ version: 1, members: f.members.map(({ alias, aliasAuto, runtimeKind, model, effort, permissionMode }) => ({ alias, aliasAuto, runtimeKind, model, effort, permissionMode })), settings: f.settings })); } catch { /* 存储不可用时只保留页面内的草稿 */ }

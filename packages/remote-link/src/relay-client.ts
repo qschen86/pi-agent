@@ -17,6 +17,11 @@ export type RelayConnectionState =
   | "quota_exceeded"
   | "closed";
 
+export interface RelayStateChangeDetail {
+  reason?: string;
+  code?: number;
+}
+
 export interface RelayClientOptions {
   relayUrl: string;
   role: "host" | "client";
@@ -24,7 +29,7 @@ export interface RelayClientOptions {
   pingIntervalMs?: number;
   reconnectBaseMs?: number;
   reconnectMaxMs?: number;
-  onStateChange?: (state: RelayConnectionState) => void;
+  onStateChange?: (state: RelayConnectionState, detail?: RelayStateChangeDetail) => void;
   onPeerPresence?: (online: boolean) => void;
   onQuotaExceeded?: (reason: string) => void;
 }
@@ -89,10 +94,10 @@ export class RelayWebSocketLink implements BinaryFrameLink {
     this.listeners.clear();
   }
 
-  private setState(next: RelayConnectionState): void {
+  private setState(next: RelayConnectionState, detail?: RelayStateChangeDetail): void {
     if (this.state === next) return;
     this.state = next;
-    this.options.onStateChange?.(next);
+    this.options.onStateChange?.(next, detail);
   }
 
   private clearTimers(): void {
@@ -185,17 +190,17 @@ export class RelayWebSocketLink implements BinaryFrameLink {
       const reason = typeof ev?.reason === "string" ? ev.reason : "";
       if (code === RELAY_QUOTA_CLOSE_CODE) {
         if (reason.includes("rate_limited")) {
-          this.setState("reconnecting");
+          this.setState("reconnecting", { reason: reason || "rate_limited", code });
           this.reconnectDelay = Math.max(this.reconnectDelay, RATE_LIMIT_RECONNECT_MS);
           this.reconnectTimer = setTimeout(() => this.connect(), RATE_LIMIT_RECONNECT_MS);
           return;
         }
-        this.setState("quota_exceeded");
+        this.setState("quota_exceeded", { reason: reason || "daily_quota_exceeded", code });
         this.options.onQuotaExceeded?.(reason || "daily_quota_exceeded");
         this.reconnectTimer = setTimeout(() => this.connect(), QUOTA_RECONNECT_MS);
         return;
       }
-      this.setState("reconnecting");
+      this.setState("reconnecting", { ...(reason ? { reason } : {}), ...(code ? { code } : {}) });
       const delay = this.reconnectDelay;
       this.reconnectDelay = Math.min(this.options.reconnectMaxMs ?? 30_000, Math.round(delay * 1.7));
       this.reconnectTimer = setTimeout(() => this.connect(), delay);

@@ -14,7 +14,7 @@ import { liveCommit, readRequests, watcherPid, whenIdleDirs } from "../../../scr
  */
 export type DeployState = "ok" | "failed" | "cancelled" | "expired" | "already-live" | "unknown";
 export type DeployCounts = Record<DeployState, number>;
-export type DeployRuntime = "codex" | "claude-code" | "pi" | "antigravity" | "unknown";
+export type DeployRuntime = "codex" | "claude-code" | "pi" | "antigravity" | "qodercn" | "unknown";
 export type DeployRuntimeCounts = Record<DeployRuntime, number>;
 export interface DeployPeriodStats {
   total: number;
@@ -112,7 +112,7 @@ function stateOf(outcome: string): DeployState {
 }
 
 function runtimeOf(value: string | undefined): DeployRuntime {
-  return value === "codex" || value === "claude-code" || value === "pi" || value === "antigravity" ? value : "unknown";
+  return value === "codex" || value === "claude-code" || value === "pi" || value === "antigravity" || value === "qodercn" ? value : "unknown";
 }
 
 function dayKeyOffset(days: number, timeZone?: string): string {
@@ -207,7 +207,7 @@ const SNAPSHOT_FILE = "stats-snapshot.json";
 const memorySnapshots = new Map<string, StatsSnapshot>();
 
 const emptyCounts = (): DeployCounts => ({ ok: 0, failed: 0, cancelled: 0, expired: 0, "already-live": 0, unknown: 0 });
-const emptyRuntimeStats = (): Record<DeployRuntime, DeployPeriodStats> => ({ codex: emptyPeriod(), "claude-code": emptyPeriod(), pi: emptyPeriod(), antigravity: emptyPeriod(), unknown: emptyPeriod() });
+const emptyRuntimeStats = (): Record<DeployRuntime, DeployPeriodStats> => ({ codex: emptyPeriod(), "claude-code": emptyPeriod(), pi: emptyPeriod(), antigravity: emptyPeriod(), qodercn: emptyPeriod(), unknown: emptyPeriod() });
 const emptySnapshot = (): StatsSnapshot => ({ version: SNAPSHOT_VERSION, offset: 0, lines: 0, tail: "", total: 0, counts: emptyCounts(), runtimeStats: emptyRuntimeStats(), days: {}, updatedAt: "" });
 const tailHash = (bytes: Buffer): string => createHash("sha1").update(bytes).digest("hex");
 
@@ -230,12 +230,12 @@ function foldEntry(snapshot: StatsSnapshot, entry: DeployHistoryEntry, timeZone?
     : entry.at.slice(0, 10);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) return;
   let day = snapshot.days[date];
-  if (!day) { day = { total: 0, ok: 0, failed: 0, runtimes: { codex: 0, "claude-code": 0, pi: 0, antigravity: 0, unknown: 0 }, runtimeStats: emptyRuntimeStats() }; snapshot.days[date] = day; }
+  if (!day) { day = { total: 0, ok: 0, failed: 0, runtimes: { codex: 0, "claude-code": 0, pi: 0, antigravity: 0, qodercn: 0, unknown: 0 }, runtimeStats: emptyRuntimeStats() }; snapshot.days[date] = day; }
   addRuntime(day.runtimeStats ??= emptyRuntimeStats());
   day.total++;
   if (entry.state === "ok") day.ok++;
   else if (entry.state === "failed") day.failed++;
-  day.runtimes[entry.runtimeKind]++;
+  day.runtimes[entry.runtimeKind] = (day.runtimes[entry.runtimeKind] ?? 0) + 1;
 }
 
 function readBytes(file: string, from: number, to: number): Buffer {
@@ -440,7 +440,7 @@ export function readDeployHistory(root?: string, options: DeployHistoryOptions =
     counts,
     calendar,
     periods,
-    runtimePeriods: Object.fromEntries((["codex", "claude-code", "pi", "antigravity", "unknown"] as const).map(runtime => [runtime, periodsOf(stats, timeZone, runtime)])) as Record<DeployRuntime, DeployPeriods>,
+    runtimePeriods: Object.fromEntries((["codex", "claude-code", "pi", "antigravity", "qodercn", "unknown"] as const).map(runtime => [runtime, periodsOf(stats, timeZone, runtime)])) as Record<DeployRuntime, DeployPeriods>,
     active,
     total: stats.total,
     statsAt: stats.updatedAt || undefined,

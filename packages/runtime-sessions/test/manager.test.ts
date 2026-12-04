@@ -514,6 +514,19 @@ describe("审批（V28-07）", () => {
     expect(mgr.store.binding(a.session.platformSessionId)!.status).toBe("running");
   });
 
+  it("审批通过后，会话和这一轮一起回到运行中（列表计时依赖这一轮是 running）", async () => {
+    const a = await create(); await until(() => codex.turns.length === 1);
+    const sid = a.session.platformSessionId;
+    const p = codex.turns[0].sink.approval({ nativeRequestId: "r-turn", kind: "command", title: "运行命令", action: "npm test", scope: "", source: "Codex", params: { command: "npm test" } });
+    const ap = mgr.pendingApprovals()[0]!;
+    expect(mgr.store.binding(sid)!.turns.at(-1)!.status).toBe("waiting-input");
+    mgr.decideApproval(sid, ap.approvalId, { approve: true, paramsDigest: ap.paramsDigest, turnNo: 1 }, "t");
+    await expect(p).resolves.toMatchObject({ approve: true });
+    const b = mgr.store.binding(sid)!;
+    expect(b.status).toBe("running");
+    expect(b.turns.at(-1)).toMatchObject({ status: "running", startedAt: expect.any(String) });
+  });
+
   it("默认审批与问询等待人类，30 天后仍可处理，取消仍撤回请求", async () => {
     const a = await create(); await until(() => codex.turns.length === 1);
     const sid = a.session.platformSessionId, sink = codex.turns[0].sink;
@@ -800,6 +813,8 @@ describe("外部写入冲突（V28-24）", () => {
     codex.fingerprints.set(t.nativeId, "v1");
     t.finish({ status: "completed" });
     await until(() => mgr.store.binding(session.platformSessionId)!.nativeFingerprint?.value === "v1", 4000);
+    const conflicts: unknown[] = [];
+    mgr.on("external-write", (event) => conflicts.push(event));
     codex.fingerprints.set(t.nativeId, "v2-cli");
     const rev = mgr.store.binding(session.platformSessionId)!.bindingRevision;
     await expect(mgr.sendTurn(session.platformSessionId, { idempotencyKey: key(), prompt: "继续", expectedRevision: rev }, "t")).rejects.toMatchObject({ code: "RT_EXTERNAL_WRITE" });
@@ -807,6 +822,11 @@ describe("外部写入冲突（V28-24）", () => {
     expect(b.conflict).toBeDefined();
     expect(mgr.sessionView(session.platformSessionId).readOnly).toBe(true);
     await expect(mgr.sendTurn(session.platformSessionId, { idempotencyKey: key(), prompt: "继续", expectedRevision: b.bindingRevision }, "t")).rejects.toMatchObject({ code: "RT_EXTERNAL_WRITE" });
+    expect(conflicts).toHaveLength(1);
+    const audit = readFileSync(join(mgr.store.dir, "audit.jsonl"), "utf8").trim().split("\n").map(line => JSON.parse(line)).filter(e => e.type === "external-write");
+    expect(audit).toHaveLength(1);
+    expect(audit[0]).toMatchObject({ platformSessionId: session.platformSessionId, runtimeKind: "codex", evidence: "上次核对 v1 → 现在 v2-cli" });
+    expect(audit[0].conflictId).toBeTruthy();
     const resumed = await mgr.resumeWrites(session.platformSessionId, mgr.store.binding(session.platformSessionId)!.bindingRevision, "t");
     expect(resumed.conflict).toBeUndefined();
     await mgr.sendTurn(session.platformSessionId, { idempotencyKey: key(), prompt: "继续", expectedRevision: resumed.bindingRevision }, "t");
@@ -2466,4 +2486,70 @@ it('forwards runtime-owned grant listing and revocation without creating a platf
   expect(mgr.store.binding(sid)?.approvalGrant).toBeUndefined();
   await expect(mgr.revokeRuntimeGrant(sid,'owner','../escape')).rejects.toThrow(/授权/);
   await mgr.revokeRuntimeGrant(sid,'owner');expect((await mgr.permissionGrants(sid)).grants).toEqual([]);
+});
+
+it("auto-reprobes previously probed runtimes on startup when driver capabilitySignature changes", async () => {
+  mgr.shutdown();
+  const dataDir = join(dir, "cap-upgrade-data");
+  const qOld = new FakeDriver("qodercn");
+  qOld.capabilitySignature = "approval,create,interrupt,read,resume,stream,usage";
+  const baseOldProbe = qOld.probe.bind(qOld);
+  qOld.probe = async () => {
+    const out = await baseOldProbe();
+    out.capabilities.rateLimits = { status: "unsupported", reason: "old driver" };
+    delete out.rateLimit;
+    return out;
+  };
+  const notInstalled = new FakeDriver("pi");
+  notInstalled.probeState = "not-installed";
+  notInstalled.capabilitySignature = "v1";
+
+  mgr = new RuntimeSessionManager({ dataDir, drivers: { qodercn: qOld, pi: notInstalled }, skipRecovery: true });
+  const initial = await mgr.probe("qodercn");
+  expect(initial.capabilities.rateLimits.status).toBe("unsupported");
+  expect(initial.driverCapabilitySignature).toBe(qOld.capabilitySignature);
+  await mgr.probe("pi");
+  expect(mgr.profile("pi")?.state).toBe("not-installed");
+  mgr.shutdown();
+
+  let qNewProbes = 0;
+  let piNewProbes = 0;
+  let unprobedCalls = 0;
+  const qNew = new FakeDriver("qodercn");
+  qNew.capabilitySignature = "approval,create,interrupt,rateLimits,read,resume,stream,usage";
+  const baseNewProbe = qNew.probe.bind(qNew);
+  qNew.probe = async () => { qNewProbes++; return baseNewProbe(); };
+
+  const piNew = new FakeDriver("pi");
+  piNew.capabilitySignature = "v2";
+  const basePiProbe = piNew.probe.bind(piNew);
+  piNew.probe = async () => { piNewProbes++; return basePiProbe(); };
+
+  const unprobed = new FakeDriver("antigravity");
+  unprobed.capabilitySignature = "v2";
+  const baseUnprobed = unprobed.probe.bind(unprobed);
+  unprobed.probe = async () => { unprobedCalls++; return baseUnprobed(); };
+
+  mgr = new RuntimeSessionManager({ dataDir, drivers: { qodercn: qNew, pi: piNew, antigravity: unprobed } });
+  await mgr.recovered;
+  await until(() => mgr.profile("qodercn")?.driverCapabilitySignature === qNew.capabilitySignature);
+  expect(qNewProbes).toBe(1);
+  expect(mgr.profile("qodercn")?.capabilities.rateLimits.status).toBe("supported");
+  expect(mgr.profiles().find((p) => p.runtimeKind === "qodercn")?.rateLimit?.available).toBe(true);
+  // 未安装或从未探测过的 runtime 不自动探测
+  await tick(80);
+  expect(piNewProbes).toBe(0);
+  expect(unprobedCalls).toBe(0);
+  mgr.shutdown();
+
+  // 签名未再变化时重启不重复探测
+  let thirdProbes = 0;
+  const qSame = new FakeDriver("qodercn");
+  qSame.capabilitySignature = qNew.capabilitySignature;
+  const baseSameProbe = qSame.probe.bind(qSame);
+  qSame.probe = async () => { thirdProbes++; return baseSameProbe(); };
+  mgr = new RuntimeSessionManager({ dataDir, drivers: { qodercn: qSame, pi: piNew, antigravity: unprobed } });
+  await mgr.recovered;
+  await tick(80);
+  expect(thirdProbes).toBe(0);
 });

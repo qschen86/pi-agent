@@ -1,5 +1,5 @@
 import type {ApprovalLevel} from '@pi-agent/domain';
-export type Provider='github'|'cloudflare'|'google';
+export type Provider='github'|'cloudflare'|'google'|'aliyun';
 export type Risk='read'|'write'|'destructive';
 /** How a service is connected. These are labels on a service, not separate product concepts. */
 export type ServiceMode='cli'|'mcp'|'api';
@@ -7,7 +7,7 @@ export type ServiceMode='cli'|'mcp'|'api';
  * platform-scoped token instead (cf). */
 export type ImportCli='gh'|'cf';
 /** Official CLIs that execute against their own token store; the platform never holds the token. */
-export type BridgeCli='gwscli';
+export type BridgeCli='gwscli'|'aliyun';
 export type CliName=ImportCli|BridgeCli;
 /** rest = platform builds a fixed request; cli = platform runs a fixed argv and parses stdout JSON. */
 export type CapabilityTransport='rest'|'cli';
@@ -15,9 +15,9 @@ export interface ServiceModeSpec {kind:ServiceMode;label:string;available:boolea
 /** A service (GitHub, Cloudflare, Gmail…) plus the ways it can be authorized. */
 export interface Service {id:Provider;name:string;description:string;modes:ServiceModeSpec[]}
 export interface Connector {id:Provider;name:string;installed:boolean;transport:CapabilityTransport}
-export type ResourceKind='repo'|'zone'|'account'|'calendar'|'mailbox';
+export type ResourceKind='repo'|'zone'|'account'|'calendar'|'mailbox'|'region'|'ecs'|'swas'|'domain';
 export interface Capability {id:string;provider:Provider;title:string;risk:Risk;resourceKind:ResourceKind;inputSchema:Record<string,unknown>;timeoutMs:number;transport:CapabilityTransport}
-export interface Connection {id:string;provider:Provider;label:string;account:string;/** Absent for bridge CLIs: the credential lives in the CLI's own store, never in our vault. */credentialRef?:string;resources:string[];status:'connected'|'disconnected'|'invalid';verifiedAt:string;revision:number;/** Label only: cli / mcp / api. */mode:ServiceMode;source:{kind:'cli'|'token'|'mcp';label:string};cliName?:CliName;expiresAt?:string;/** 平台为 cf 创建的 API Token ID，只用于刷新/撤销，不下发浏览器。 */cliTokenRef?:string}
+export interface Connection {id:string;provider:Provider;label:string;account:string;/** Absent for bridge CLIs: the credential lives in the CLI's own store, never in our vault. */credentialRef?:string;resources:string[];status:'connected'|'disconnected'|'invalid';verifiedAt:string;revision:number;/** Label only: cli / mcp / api. */mode:ServiceMode;source:{kind:'cli'|'token'|'mcp';label:string};cliName?:CliName;cliProfile?:string;expiresAt?:string;/** 平台为 cf 创建的 API Token ID，只用于刷新/撤销，不下发浏览器。 */cliTokenRef?:string}
 /** What the settings page may show: never includes the credential ref. */export type ConnectionView=Omit<Connection,'credentialRef'|'cliTokenRef'>&{expired:boolean}
 /** Exact canonical IDs only, no implicit wildcards. */
 export interface Grant {id:string;subject:string;connectionId:string;capabilities:string[];resources:string[];approval:ApprovalLevel;expiresAt?:string;revokedAt?:string}
@@ -35,6 +35,7 @@ const RESOURCE_PATTERNS:Record<Provider,RegExp>={
  github:/^repo:[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/,
  cloudflare:/^(zone|account):[a-f0-9]{32}$/,
  // Calendar IDs may contain @ # + . % and a group suffix; mailbox is the single delegated user.
+ aliyun:/^(region:[a-z][a-z0-9]*(?:-[a-z0-9]+)+|(ecs|swas):[a-z][a-z0-9]*(?:-[a-z0-9]+)+:[A-Za-z0-9][A-Za-z0-9-]{0,99}|domain:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/,
  google:/^(calendar:(primary|[A-Za-z0-9._%+#@-]{1,200})|mailbox:me)$/,
 };
 export function resourceId(provider:Provider,value:unknown):string{

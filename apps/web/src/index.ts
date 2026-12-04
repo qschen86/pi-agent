@@ -17,6 +17,7 @@ export * from "./artifact-collections.js";
 export * from "./artifact-collection-routes.js";
 export * from "./stock-ledger-routes.js";
 export * from "./challenge-store.js";
+export * from "./footprints-store.js";
 export * from "./challenge-routes.js";
 export * from "./challenge-poem.js";
 export * from "./navigation-preferences.js";

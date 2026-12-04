@@ -30,9 +30,11 @@
     return el;
   };
 
-  function toast(text) {
+  // 同步点击的结果（已加入、已恢复、标签已更新）不出提示条：按钮和标签本身已经翻转；
+  // 这里只留没有就地位置的结果和失败。
+  function toast(text, options) {
     const fn = window.piToast || window.announce;
-    if (typeof fn === "function") fn(text, window.piToast ? { scene: "action" } : undefined);
+    if (typeof fn === "function") fn(text, window.piToast ? { scene: "action", ...options } : undefined);
   }
 
   function emit() {
@@ -258,7 +260,7 @@
         });
         item = data.item || findBySource(source);
         options.onDone?.(data, item);
-      } catch (error) { toast(error?.message || "标签移除失败，请重试"); }
+      } catch (error) { toast(error?.message || "标签移除失败，请重试", { tone: "error" }); }
       finally { busy = false; draw(); }
     }
 
@@ -326,12 +328,11 @@
           body: JSON.stringify({ title, source, ...(excerpt ? { excerpt } : {}), ...(image?.data ? { image } : {}) }),
         });
         item = data.item || null;
-        const names = (data.tags || []).map((tag) => tag.secondary || tag.primary).filter(Boolean);
-        toast(names.length ? `已加入产物：${names.join("、")}` : "已加入产物");
+        window.announce?.("已加入产物");
         options.onDone?.(data, item);
       } catch (error) {
         errorText = error?.message || "打标失败，请重试";
-        toast(errorText);
+        toast(errorText, { tone: "error" });
       } finally { busy = false; draw(); }
     }
 
@@ -343,13 +344,13 @@
         const data = await apiJson(`/api/artifact-collections/items/${encodeURIComponent(snapshot.id)}`, { method: "DELETE" });
         item = null;
         removed = snapshot;
-        toast("已移出产物");
+        window.announce?.("已移出产物");  // 撤销入口就在卡片上（「已移出产物 撤销」/ 紧凑态的「撤销移出」），不再重复弹条
         options.onDone?.(data, null);
         clearTimeout(undoTimer);
         undoTimer = setTimeout(() => { removed = null; draw(); }, 6000);
       } catch (error) {
         errorText = error?.message || "移出失败";
-        toast(errorText);
+        toast(errorText, { tone: "error" });
       } finally { busy = false; draw(); }
     }
 
@@ -364,11 +365,11 @@
         });
         item = data.item || null;
         clearUndo();
-        toast("已恢复产物");
+        window.announce?.("已恢复产物");
         options.onDone?.(data, item);
       } catch (error) {
         errorText = error?.message || "撤销失败";
-        toast(errorText);
+        toast(errorText, { tone: "error" });
       } finally { busy = false; draw(); }
     }
 
@@ -404,7 +405,7 @@
       options.onDone?.(data, data.item || null);
       return data.item || null;
     } catch (error) {
-      toast(error?.message || "打标失败，请重试");
+      toast(error?.message || "打标失败，请重试", { tone: "error" });
       return null;
     }
   }
@@ -496,7 +497,7 @@
         });
         state.item = data.item || state.item;
         close();
-        toast("标签已更新");
+        window.announce?.("标签已更新");
         options.onChange?.(data, state.item);
       } catch (error) {
         state.error = error?.message || "保存失败";
@@ -773,19 +774,19 @@
 
   async function returnToSession(value) {
     const source = value?.source || value;
-    if (!source?.sessionId) { toast("这条产物没有会话位置"); return false; }
+    if (!source?.sessionId) { toast("这条产物没有会话位置", { tone: "warn" }); return false; }
     try {
       await api(`/api/runtime-sessions/${encodeURIComponent(source.sessionId)}?detail=summary`);
     } catch (error) {
-      toast(error?.status === 404 ? "原会话已删除，产物仍然保留" : "会话暂时打不开，请稍后重试");
+      toast(error?.status === 404 ? "原会话已删除，产物仍然保留" : "会话暂时打不开，请稍后重试", { tone: "warn" });
       return false;
     }
     if (typeof window.piRevealSessionEvent === "function") {
       try {
         const ok = await window.piRevealSessionEvent(source.sessionId, eventTarget(source) || {});
-        if (!ok) toast("已打开会话，但没有找到那条消息");
+        if (!ok) toast("已打开会话，但没有找到那条消息", { tone: "warn" });
         return !!ok;
-      } catch { toast("已打开会话，但没有找到那条消息"); return false; }
+      } catch { toast("已打开会话，但没有找到那条消息", { tone: "warn" }); return false; }
     }
     location.hash = "#/rt/" + encodeURIComponent(source.sessionId);
     return true;

@@ -11,11 +11,11 @@
  */
 import { parseDeployHistoryLine } from "../deploy-history.js";
 
-export type StatsRuntime = "pi" | "claude-code" | "codex" | "antigravity";
-export const RUNTIMES: readonly StatsRuntime[] = ["pi", "claude-code", "codex", "antigravity"];
+export type StatsRuntime = "pi" | "claude-code" | "codex" | "antigravity" | "qodercn";
+export const RUNTIMES: readonly StatsRuntime[] = ["pi", "claude-code", "codex", "antigravity", "qodercn"];
 /** parserVersion 前缀 → runtime；认不出的（新 runtime 上线）会被采集账点名告警，不再静默丢弃。 */
 export const PARSER_PREFIXES: ReadonlyArray<readonly [string, StatsRuntime]> = [
-  ["pi-rpc", "pi"], ["claude-agent-sdk", "claude-code"], ["codex-app-server", "codex"], ["antigravity", "antigravity"]
+  ["pi-rpc", "pi"], ["claude-agent-sdk", "claude-code"], ["codex-app-server", "codex"], ["antigravity", "antigravity"], ["qodercn", "qodercn"]
 ];
 export type ErrorKind = "tool" | "deploy" | "memory" | "flaky";
 

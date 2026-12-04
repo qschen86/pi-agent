@@ -23,7 +23,7 @@ export const MIN_INTERVAL_MS = 20 * 3_600_000;
 /** 「落后超过 10 个稳定版」才考虑自动升级 */
 export const AUTO_UPGRADE_THRESHOLD = 10;
 /** 自动升级只碰这两个：Claude Code 每次升级都带一次部署，交给人工决定；Codex 跟随 ChatGPT.app。 */
-export const AUTO_UPGRADE_KINDS: UpdateKind[] = ["pi", "antigravity"];
+export const AUTO_UPGRADE_KINDS: UpdateKind[] = ["pi", "antigravity", "qodercn"];
 /** 夜间窗口：北京时间 03:00 开始，05:30 前还没空闲就顺延到第二天 */
 export const AUTO_UPGRADE_HOUR = 3;
 export const AUTO_UPGRADE_WINDOW_END_MINUTE = 5 * 60 + 30;
@@ -39,6 +39,8 @@ export interface RuntimeUpdatesOptions {
   githubToken?: string;
   /** 已装 agy 的 `agy changelog` 输出（离线、与已装版本同源）；不接就只读公开页 */
   agyChangelog?: () => Promise<string>;
+  /** 已装 qodercn 的 `qodercn update --check` 输出 */
+  qodercnCheck?: () => Promise<string>;
   /** pi-agent 主仓库路径：升级会话的工作目录 */
   repo?: () => string | undefined;
   /** 夜间自动升级前研判「现在有没有会话在跑」；不接就当永远忙、不自动升级 */
@@ -118,6 +120,16 @@ export function upgradeGuide(kind: UpdateKind, latest: string): UpgradeGuide {
       "到「运行时配置」点「检查」，确认 Antigravity 版本与能力无变化、额度（/usage）仍能读出"
     ],
     note: "Antigravity 是单个二进制，不走 npm；升级前后都不用部署，已在运行的 agy 进程不受影响，下一轮会话才用新版。"
+  };
+  if (kind === "qodercn") return {
+    command: "qodercn update",
+    steps: [
+      "执行 qodercn update，再用 qodercn --version 核对版本",
+      "验证登录与 ACP：qodercn status -o json 返回 logged_in=true，再跑 npx vitest run packages/runtime-sessions/test/qodercn.test.ts",
+      "任何一步失败或版本不对，执行 qodercn rollback 回滚到上一版",
+      "到「运行时配置」点「检查」，确认 QoderCN 版本、模型列表与能力无变化"
+    ],
+    note: "QoderCN 是独立二进制，不走 npm；升级前后都不用部署，支持 qodercn rollback 一键回滚。"
   };
   return {
     steps: [
@@ -203,7 +215,10 @@ export class RuntimeUpdatesService {
     this.store.save();
     try {
       this.syncInstalled();
-      const results = await Promise.allSettled(UPDATE_KINDS.map((k) => fetchSource(k, this.fetchText(), this.options.githubToken, { ...(this.options.agyChangelog ? { agyChangelog: this.options.agyChangelog } : {}) })));
+      const results = await Promise.allSettled(UPDATE_KINDS.map((k) => fetchSource(k, this.fetchText(), this.options.githubToken, {
+        ...(this.options.agyChangelog ? { agyChangelog: this.options.agyChangelog } : {}),
+        ...(this.options.qodercnCheck ? { qodercnCheck: this.options.qodercnCheck } : {})
+      })));
       const at = this.now().toISOString();
       const installed = this.options.installed();
       results.forEach((result, i) => {

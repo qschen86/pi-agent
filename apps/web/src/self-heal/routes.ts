@@ -8,7 +8,8 @@
  * - POST /api/self-heal/intake                  独立进程的定时任务投递一条候选（不再自己建待办），夜检时一起处理
  * - PUT  /api/self-heal/boards/:id/settings     这个板块的分析模型与推理强度
  * - POST /api/self-heal/boards/:id/ignore、DELETE /api/self-heal/ignore/:id   屏蔽 / 恢复一类报错
- * - POST /api/self-heal/findings/:id/decision   待人类审核的结论：批准修复 / 不修复
+ * - POST /api/self-heal/findings/:id/decision   待人类审核的结论：批准修复 / 不修复（UI 结论的不修复可带 reason / note，沉淀成界面裁定）
+ * - DELETE /api/self-heal/ui-rulings/:id   撤销一条界面裁定
  * - POST /api/self-heal/findings/:id/deploy     修复已提交、等你确认部署的结论：让修复会话部署上线
  * - POST /api/self-heal/findings/merge-clusters 把同一根因被指纹拆开的待审结论合并成一条（其余沉为子项）
  * - POST /api/self-heal/migrate-debug           一次性：旧「平台 / debug」待办 → 结论，然后删掉那些待办（先备份 JSON）
@@ -20,7 +21,7 @@ import { scanAgentScheduledTasks } from "../agent-calendar.js";
 import type { ServerDiagnostics } from "../diagnostics/server-diagnostics.js";
 import { boardById, boardOfTask, isBoardId } from "./boards.js";
 import type { IntakeItem, IntakeSource } from "./intake.js";
-import type { TaskRef } from "./store.js";
+import { UI_RULING_REASON_LABEL, type TaskRef, type UiRulingReason } from "./store.js";
 import { SELF_HEAL_LAYERS, layerById, layerOfTask } from "./layers.js";
 import { SelfHealError } from "./service.js";
 
@@ -79,10 +80,24 @@ export function mountSelfHealRoutes(app: Hono, diagnostics: ServerDiagnostics | 
       unlayeredTaskIds: unlayered
     });
   });
-  app.get("/api/self-heal/pending", (c) => {
+  app.get("/api/self-heal/pending", async (c) => {
     c.header("Cache-Control", "private, no-store");
     const s = service(); if (!s) return off(c);
+    await s.reconcile();
+    await s.refreshDeploy();
     return c.json(s.pendingDecisions());
+  });
+  app.get("/api/self-heal/host-guard", (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const s = service(); if (!s) return off(c);
+    const snap = s.hostGuardSnapshot();
+    return snap ? c.json(snap) : c.json({ error: "主机与硬盘守护没有接上", code: "SELF_HEAL_HOST_GUARD_OFF" }, 404);
+  });
+  app.post("/api/self-heal/host-guard/check", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const s = service(); if (!s) return off(c);
+    const snap = await s.runHostGuardCheck("manual");
+    return snap ? c.json({ ok: true, hostGuard: snap }) : c.json({ error: "主机与硬盘守护没有接上", code: "SELF_HEAL_HOST_GUARD_OFF" }, 404);
   });
   app.get("/api/self-heal/metrics", (c) => {
     c.header("Cache-Control", "private, no-store");
@@ -109,17 +124,19 @@ export function mountSelfHealRoutes(app: Hono, diagnostics: ServerDiagnostics | 
     const bundle = s.readMetricBundle(c.req.param("id"));
     return bundle ? c.json(bundle) : c.json({ error: "没有这个指标证据包", code: "METRIC_ALERT_NOT_FOUND" }, 404);
   });
-  app.get("/api/self-heal/rounds/:runId", (c) => {
+  app.get("/api/self-heal/rounds/:runId", async (c) => {
     c.header("Cache-Control", "private, no-store");
     const s = service(); if (!s) return off(c);
-    try { return c.json(s.roundDetail(c.req.param("runId"))); }
+    try { await s.reconcile(); await s.refreshDeploy(); return c.json(s.roundDetail(c.req.param("runId"))); }
     catch (e) { return fail(c, e); }
   });
-  app.get("/api/self-heal/boards/:id", (c) => {
+  app.get("/api/self-heal/boards/:id", async (c) => {
     c.header("Cache-Control", "private, no-store");
     const s = service(); if (!s) return off(c);
     const id = c.req.param("id");
     if (!isBoardId(id)) return c.json({ error: "没有这个板块", code: "BOARD_NOT_FOUND" }, 404);
+    await s.reconcile();
+    await s.refreshDeploy();
     return c.json({ ...s.boardDetail(id), running: s.isRunning(), tasks: tasksOfBoard(id) });
   });
   app.post("/api/self-heal/run", async (c) => {
@@ -211,6 +228,11 @@ export function mountSelfHealRoutes(app: Hono, diagnostics: ServerDiagnostics | 
     const reason = typeof b["reason"] === "string" ? b["reason"].trim().slice(0, 200) : "";
     return c.json({ rule: s.store.addIgnore(id, match, reason) }, 201);
   });
+  app.delete("/api/self-heal/ui-rulings/:id", (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const s = service(); if (!s) return off(c);
+    return s.removeUiRuling(c.req.param("id")) ? c.json({ ok: true }) : c.json({ error: "没有这条界面裁定", code: "UI_RULING_NOT_FOUND" }, 404);
+  });
   app.delete("/api/self-heal/ignore/:id", (c) => {
     c.header("Cache-Control", "private, no-store");
     const s = service(); if (!s) return off(c);
@@ -229,12 +251,49 @@ export function mountSelfHealRoutes(app: Hono, diagnostics: ServerDiagnostics | 
     const board = typeof b["board"] === "string" && isBoardId(b["board"]) ? b["board"] : undefined;
     return c.json(s.mergeClusters(board ? { board } : {}));
   });
+  app.post("/api/self-heal/findings/:id/preview", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const s = service(); if (!s) return off(c);
+    try { return c.json({ finding: await s.retryUiPreview(c.req.param("id")) }); }
+    catch (e) { return fail(c, e); }
+  });
+  app.get("/api/self-heal/findings/:id/preview/:index/:phase", (c) => {
+    c.header("Cache-Control", "private, no-store");
+    c.header("X-Content-Type-Options", "nosniff");
+    const s = service(); if (!s) return off(c);
+    const phase = c.req.param("phase"), index = c.req.param("index");
+    if (!/^(0|[1-9]\d?)$/.test(index) || (phase !== "before" && phase !== "after")) return c.notFound();
+    const data = s.uiPreviewImage(c.req.param("id"), Number(index), phase);
+    if (!data) return c.notFound();
+    c.header("Content-Type", "image/png");
+    return c.body(new Uint8Array(data));
+  });
+  app.post("/api/self-heal/findings/:id/acceptance", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const s = service(); if (!s) return off(c);
+    try { return c.json({ finding: await s.retryUiAcceptance(c.req.param("id")) }); }
+    catch (e) { return fail(c, e); }
+  });
+  app.get("/api/self-heal/findings/:id/acceptance/:index/:phase", (c) => {
+    c.header("Cache-Control", "private, no-store");
+    c.header("X-Content-Type-Options", "nosniff");
+    const s = service(); if (!s) return off(c);
+    const phase = c.req.param("phase"), index = c.req.param("index");
+    if (!/^(0|[1-9]\d?)$/.test(index) || (phase !== "before" && phase !== "after")) return c.notFound();
+    const data = s.uiAcceptanceImage(c.req.param("id"), Number(index), phase);
+    if (!data) return c.notFound();
+    c.header("Content-Type", "image/png");
+    return c.body(new Uint8Array(data));
+  });
   app.post("/api/self-heal/findings/:id/decision", async (c) => {
     c.header("Cache-Control", "private, no-store");
     const s = service(); if (!s) return off(c);
     const b = await body(c);
     if (b["decision"] !== "approve" && b["decision"] !== "reject") return c.json({ error: "decision 只能是 approve 或 reject", code: "SELF_HEAL_DECISION_INPUT" }, 400);
-    try { return c.json({ finding: await s.decide(c.req.param("id"), b["decision"]) }); }
+    const reason = b["reason"];
+    if (reason !== undefined && !(typeof reason === "string" && reason in UI_RULING_REASON_LABEL)) return c.json({ error: "reason 不合法", code: "SELF_HEAL_DECISION_INPUT" }, 400);
+    const note = typeof b["note"] === "string" ? b["note"] : undefined;
+    try { return c.json({ finding: await s.decide(c.req.param("id"), b["decision"], { ...(reason ? { reason: reason as UiRulingReason } : {}), ...(note ? { note } : {}) }) }); }
     catch (e) { return fail(c, e); }
   });
   app.post("/api/self-heal/findings/:id/deploy", async (c) => {

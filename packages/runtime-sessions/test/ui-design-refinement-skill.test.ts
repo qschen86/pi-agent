@@ -110,8 +110,48 @@ describe("preview.mjs: standalone HTML/CSS multi-viewport prototype bundler", ()
     expect(git("status", "--porcelain")).toBe("");    // 预览产物不污染 git 工作区
   });
 
-  it("rejects external http(s) assets that break inside the offline preview sandbox", () => {
-    const proto = join(runs, "proto-ext");
+  it("draft.mjs marks this round's changes and wires hold-to-compare against the previous draft", () => {
+    const proto = join(runs, "proto-upgrade");
+    mkdirSync(proto, { recursive: true });
+    const manifest = { appId: "heji-web", appName: "Heji 主界面", title: "顶栏微调", requirement: "更清爽", viewports: ["mobile"], themes: ["light"],
+      directions: [{ id: "A", name: "克制风", screens: [{ id: "home", label: "首页", file: "a.html" }] }] };
+    writeFileSync(join(proto, "manifest.json"), JSON.stringify(manifest));
+    writeFileSync(join(proto, "a.html"), "<!doctype html><html><body><h1>第一版顶栏</h1></body></html>");
+    const first = spawnSync("node", [script("draft.mjs"), "--manifest", join(proto, "manifest.json"), "--run", RUN, "--no-serve", "--runs-dir", runs], { cwd: repo, encoding: "utf8" });
+    expect(first.status, first.stderr).toBe(0);
+    const firstOut = JSON.parse(first.stdout);
+    expect(firstOut.changeCount).toBe(0);
+    expect(firstOut.baseline).toBeNull();                 // 全新稿子不做前后对比
+    expect(firstOut.previewPath).toBe(`.ui-refinement-runs/${RUN}/preview.html`);
+
+    // 第二版：给改过的元素加 data-changed，自动认上一版做对比
+    const RUN2 = "ui-20261124-1905-v2up";
+    writeFileSync(join(proto, "a.html"), '<!doctype html><html><body><nav data-changed="顶栏高度 56→48"><h1>第二版顶栏</h1></nav></body></html>');
+    const second = spawnSync("node", [script("draft.mjs"), "--manifest", join(proto, "manifest.json"), "--run", RUN2, "--no-serve", "--runs-dir", runs], { cwd: repo, encoding: "utf8" });
+    expect(second.status, second.stderr).toBe(0);
+    const secondOut = JSON.parse(second.stdout);
+    expect(secondOut.changeCount).toBe(1);
+    expect(secondOut.baseline.runId).toBe(RUN);
+    const html = readFileSync(join(repo, ".ui-refinement-runs", RUN2, "preview.html"), "utf8");
+    expect(html).toContain("按住看上一版");
+    expect(html).toContain("第一版顶栏");                 // 上一版屏已内嵌，可按住对比
+    expect(html).toContain("顶栏高度 56→48");             // 改动说明进了标记臂
+    expect(html).toContain("pi-ui-marks");               // 标记开关桥接
+    const meta = JSON.parse(readFileSync(join(repo, ".ui-refinement-runs", RUN2, "preview.json"), "utf8"));
+    expect(meta.schemaVersion).toBe(3);
+    expect(meta.changeCount).toBe(1);
+    expect(meta.baseline.runId).toBe(RUN);
+    expect(meta.directions[0].screens[0].changes).toEqual(["顶栏高度 56→48"]);
+
+    // 升级稿不打改动标记 → 直接拦住，不产生可交付的稿子
+    writeFileSync(join(proto, "a.html"), "<!doctype html><html><body><h1>第三版顶栏</h1></body></html>");
+    const third = spawnSync("node", [script("draft.mjs"), "--manifest", join(proto, "manifest.json"), "--run", "ui-20261124-1910-v3up", "--no-serve", "--runs-dir", runs], { cwd: repo, encoding: "utf8" });
+    expect(third.status).toBe(2);
+    expect(JSON.parse(third.stdout).problems.join(" ")).toContain("data-changed");
+    expect(git("status", "--porcelain")).toBe("");      // 改动标记与屏快照不污染 git 工作区
+  });
+
+  it("rejects external http(s) assets that break inside the offline preview sandbox", () => {    const proto = join(runs, "proto-ext");
     mkdirSync(proto, { recursive: true });
     writeFileSync(join(proto, "bad.html"), '<!doctype html><html><body><img src="https://example.com/a.png"></body></html>');
     writeFileSync(join(proto, "manifest.json"), JSON.stringify({
@@ -176,14 +216,15 @@ describe("demo fixtures, static target serving, review/deliver reports, and safe
     const tmpData = mkdtempSync(join(tmpdir(), "heji-demo-"));
     try {
       const mod = await import(pathToFileURL(join(SKILL, "scripts/lib/fixtures.mjs")).href) as {
-        seedHejiDemoFixtures: (dir: string) => { sessions: number; notes: number };
+        seedHejiDemoFixtures: (dir: string) => { sessions: number; notes: number; sampleSessionRoute: string };
       };
       const info = mod.seedHejiDemoFixtures(tmpData);
       expect(info.sessions).toBeGreaterThanOrEqual(3);
       expect(info.notes).toBeGreaterThanOrEqual(3);
       const bindings = JSON.parse(readFileSync(join(tmpData, "runtime/bindings.json"), "utf8"));
-      expect(Object.keys(bindings)).toContain("rt-demo-design-01");
-      expect(existsSync(join(tmpData, "runtime/events/rt-demo-design-01.jsonl"))).toBe(true);
+      expect(Object.keys(bindings)).toContain("rt-0000000000000001");
+      expect(info.sampleSessionRoute).toBe("/#/rt/rt-0000000000000001");
+      expect(existsSync(join(tmpData, "runtime/events/rt-0000000000000001.jsonl"))).toBe(true);
       const notes = JSON.parse(readFileSync(join(tmpData, "notes.json"), "utf8"));
       expect(notes.length).toBe(info.notes);
     } finally {
@@ -225,6 +266,7 @@ describe("demo fixtures, static target serving, review/deliver reports, and safe
       appId: "demo-app", mode: "deliver", status: "completed", verification: "passed", inspection: "browser",
       summary: "已更新标题层级并通过验收",
       verificationEvidence: [{ kind: "screenshot", detail: "390x844 改前后截图已对照", receiptId: "rc-a1" }],
+      usabilityChecks: [{ route: "/", viewport: "390x844", theme: "light", state: "initial", automatic: { status: "passed", detail: "标题与控件布局回归通过" }, visual: { status: "passed", detail: "无重叠或遮挡", receiptId: "rc-a1" } }],
       findings: []
     }));
     const gen = node("generate-report.mjs", ["--run", RUN]);

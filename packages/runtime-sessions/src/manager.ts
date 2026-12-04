@@ -3,7 +3,7 @@ import type {CapabilityHttpAccess} from './capability-access.js';
 import {capabilityPointerPath} from './mcp-access.js';
 import {startSessionCapabilityMcp} from '@pi-agent/capability-gateway';
 import type {CapabilityGateway, SessionCapabilityMcp} from '@pi-agent/capability-gateway';
-import {startPlatformBrowser, verifyScreenshotReceipt, screenshotReportProblems} from "./platform-browser.js";
+import {startPlatformBrowser, verifyScreenshotReceipt, screenshotReportProblems, type AcceptanceAuthProvider} from "./platform-browser.js";
 import {SCREENSHOT_INSTRUCTIONS} from "../../pi-runtime/src/screenshot-policy.mjs";
 import {LINK_READ_INSTRUCTIONS} from "./public-link-reader.js";
 import { webActivity, type WebActivityItem } from "./web-activity.js";
@@ -42,6 +42,7 @@ import { buildTurnContextStats } from "./context-stats.js";
 import { PiDriver } from "./pi.js";
 import { ClaudeDriver } from "./claude.js";
 import { AntigravityDriver, ANTIGRAVITY_IDENTITY_SOURCE, ANTIGRAVITY_IDENTITY_FINGERPRINT } from "./antigravity.js";
+import { QoderCnDriver } from "./qodercn.js";
 import { CodexDriver, underRoots } from "./codex.js";
 import { DriverStageError } from "./driver.js";
 import type { ApprovalDecision, DriverApproval, DriverEvent, HistoryItem, HistoryRead, NativeFingerprint, RuntimeDriver, TurnHandle, TurnResult, TurnSink } from "./driver.js";
@@ -339,6 +340,11 @@ export function backfillSessionNoteRefs(store: RuntimeStore, lookup: (quote: Not
 const AUTH_CODES = new Set(["authentication_failed", "oauth_org_not_allowed", "account_on_hold"]);
 const QUOTA_CODES = new Set(["usageLimitExceeded", "rateLimitExceeded", "sessionBudgetExceeded", "rate_limit", "billing_error"]);
 const QUOTA_FAILURE = /usage limit|rate limit|session limit|hit your (?:\w+ )?limit|quota|out of credits|额度/i;
+/**
+ * 额度用尽后只能靠人升级 / 充值才能恢复的运行时：本轮照常记「被中断」并提示升级 / 充值，
+ * 但不排自动续聊——qoder 的套餐窗口要到期才重置（可能一个月），等它没意义，只会让人以为平台会自己续上。
+ */
+const QUOTA_MANUAL_TOPUP: ReadonlySet<string> = new Set(["qodercn"]);
 /** runtime 报告的认证失败（令牌过期、未登录、被拒） */
 const AUTH_FAILURE = /\b401\b|authenticat|oauth|access token|not logged in|log ?in required|re-?authenticate|invalid api key|unauthori[sz]ed/i;
 const RATE_STALE_MS = 15 * 60_000;
@@ -442,6 +448,9 @@ export class RuntimeSessionManager extends EventEmitter {
   setCapabilityGateway(gateway:CapabilityGateway|(()=>CapabilityGateway)):void {this.capabilityGateway=typeof gateway==='function'?gateway:()=>gateway;}
   private recordAccessProvider?: (binding: SessionBinding, turnId: string) => {contextFile:string;clientPath:string};
   setRecordAccessProvider(provider: (binding:SessionBinding,turnId:string)=>{contextFile:string;clientPath:string}): void {this.recordAccessProvider=provider;}
+  private acceptanceAuthProvider?: AcceptanceAuthProvider;
+  /** 验收浏览器登录：宿主进程内签发短期令牌，只写进平台浏览器的 Cookie，不经过模型。 */
+  setAcceptanceAuthProvider(provider: AcceptanceAuthProvider): void {this.acceptanceAuthProvider=provider;}
 
   readonly store: RuntimeStore;
   readonly drivers: Record<RuntimeKind, RuntimeDriver>;
@@ -502,6 +511,8 @@ export class RuntimeSessionManager extends EventEmitter {
   /** runtime 二进制升级自检：上一轮看到的指纹（连续两轮不变才动手，避免升级写文件到一半就探测）与已自动探测过的指纹（同一指纹只探一次） */
   private binarySeen = new Map<RuntimeKind, string>();
   private binaryProbed = new Map<RuntimeKind, string>();
+  /** 驱动能力升级自检：同一 (runtime, capabilitySignature) 只自动重检一次 */
+  private capabilityProbed = new Map<RuntimeKind, string>();
   private binaryWatchTimer?: NodeJS.Timeout;
   /** 正在等 runtime 应答的插话：`${pid}|${messageId}` */
   private steeringInFlight = new Set<string>();
@@ -549,7 +560,7 @@ export class RuntimeSessionManager extends EventEmitter {
     }
     this.attachments.cleanup();
     this.sharedSlots = new SharedSlots(opts.sharedSlotsDir ?? join(this.store.dir, "shared-slots"));
-    this.drivers = { codex: opts.drivers?.codex ?? new CodexDriver({ evaluationRoot: join(this.store.dir, "codex-evaluation") }), "claude-code": opts.drivers?.["claude-code"] ?? new ClaudeDriver({ evaluationRoot: join(this.store.dir, "claude-evaluation") }), pi: opts.drivers?.pi ?? new PiDriver({ sessionDir: join(this.store.dir, "pi-sessions") }), antigravity: opts.drivers?.antigravity ?? new AntigravityDriver({ stateDir: join(this.store.dir, "antigravity-probe") }) };
+    this.drivers = { codex: opts.drivers?.codex ?? new CodexDriver({ evaluationRoot: join(this.store.dir, "codex-evaluation") }), "claude-code": opts.drivers?.["claude-code"] ?? new ClaudeDriver({ evaluationRoot: join(this.store.dir, "claude-evaluation") }), pi: opts.drivers?.pi ?? new PiDriver({ sessionDir: join(this.store.dir, "pi-sessions") }), antigravity: opts.drivers?.antigravity ?? new AntigravityDriver({ stateDir: join(this.store.dir, "antigravity-probe") }), qodercn: opts.drivers?.qodercn ?? new QoderCnDriver({ stateDir: join(this.store.dir, "qodercn-probe") }) };
     this.approvalTtlMs = opts.approvalTtlMs ?? 0;
     this.stallGuard = { ...STALL_GUARD, ...(opts.stallGuard ?? {}) };
     this.authAutoVerifyDelayMs = opts.authAutoVerifyDelayMs ?? AUTH_AUTO_VERIFY_DELAY_MS;
@@ -615,7 +626,9 @@ export class RuntimeSessionManager extends EventEmitter {
     this.drivers[kind] = driver;
     this.binarySeen.delete(kind);
     this.binaryProbed.delete(kind);
+    this.capabilityProbed.delete(kind);
     this.emit("profiles", {});
+    this.reprobeIfCapabilitiesChanged(kind);
   }
 
   updateSettings(next: Omit<Partial<RuntimeSettings>, "history"> & { history?: Partial<RuntimeSettings["history"]> }, actor: string): RuntimeSettings {
@@ -711,10 +724,36 @@ export class RuntimeSessionManager extends EventEmitter {
     }
   }
 
+  /**
+   * 驱动代码能力升级后自动重新检测：仅处理已经探测过且非「未安装 / 待登录」的 runtime。
+   * 驱动新增或调整能力签名（例如 QoderCN 新增 rateLimits）后，服务重启或热替换驱动时
+   * 自动异步重检一次，刷新 profiles.json 与额度快照，避免停留在旧快照上。
+   */
+  private reprobeIfCapabilitiesChanged(kind: RuntimeKind): void {
+    if (this.shuttingDown) return;
+    const sig = this.drivers[kind]?.capabilitySignature;
+    const prev = this.profile(kind);
+    if (!sig || !prev) return;
+    if (prev.state === "not-installed" || prev.state === "needs-login") return;
+    if (prev.driverCapabilitySignature === sig) return;
+    if (this.capabilityProbed.get(kind) === sig) return;
+    this.capabilityProbed.set(kind, sig);
+    void this.probe(kind).then((next) => {
+      this.store.audit({ type: "runtime-driver-capabilities-changed", runtimeKind: kind, from: prev.driverCapabilitySignature ?? null, to: sig, state: next.state });
+    }).catch((e) => {
+      this.store.audit({ type: "runtime-driver-reprobe-failed", runtimeKind: kind, from: prev.driverCapabilitySignature ?? null, to: sig, reason: bounded(String(e), 200).text });
+    });
+  }
+
+  private reprobeChangedDrivers(): void {
+    for (const kind of RUNTIME_KINDS) this.reprobeIfCapabilitiesChanged(kind);
+  }
+
   /** 只读兼容性/认证检查：不执行模型任务 */
   async probe(kind: RuntimeKind, opts: { reloggedIn?: boolean; autoVerify?: boolean } = {}): Promise<RuntimeProfile> {
     const failureBeforeProbe = this.profile(kind)?.lastAuthFailure;
-    const out = await this.driver(kind).probe();
+    const driver = this.driver(kind);
+    const out = await driver.probe();
     const prev = this.profile(kind);
     // A failed/logged-out probe is not evidence of an account switch. Keep the
     // last partition for recovery, but the non-executable state still blocks use.
@@ -725,7 +764,7 @@ export class RuntimeSessionManager extends EventEmitter {
     const sameFailure = prev?.lastAuthFailure?.at === failureBeforeProbe?.at
       && prev?.lastAuthFailure?.platformSessionId === failureBeforeProbe?.platformSessionId
       && prev?.lastAuthFailure?.message === failureBeforeProbe?.message;
-    const recovered = sameFailure && (kind === "claude-code" || kind === "antigravity" ? authenticated && out.authVerified === true : opts.reloggedIn === true);
+    const recovered = sameFailure && (kind === "claude-code" || kind === "antigravity" || kind === "qodercn" ? authenticated && out.authVerified === true : opts.reloggedIn === true);
     const authFailure = recovered ? undefined : prev?.lastAuthFailure;
     if (recovered && prev?.lastAuthFailure) this.store.audit({ type: opts.reloggedIn ? "auth-relogin-confirmed" : "auth-recovered", runtimeKind: kind, ...(opts.autoVerify ? { auto: true } : {}) });
     if (opts.autoVerify && !recovered && prev?.state === "needs-login") {
@@ -734,7 +773,7 @@ export class RuntimeSessionManager extends EventEmitter {
       out.stateReason = `真实调用认证失败（${authFailure?.message ?? "认证失败"}）；自动复核在线认证未通过（${bounded(out.stateReason ?? out.state, 160).text}）。请在本机重新登录 ${RUNTIME_LABEL[kind]} 后点"已重新登录，重新检查"`;
     } else if (authFailure && out.state === "executable") {
       out.state = "needs-login";
-      out.stateReason = kind === "claude-code" || kind === "antigravity"
+      out.stateReason = kind === "claude-code" || kind === "antigravity" || kind === "qodercn"
         ? `最近一次真实调用认证失败（${authFailure.message.slice(0, 160)}）。在线认证尚未确认恢复；请在本机重新登录后点击检查。`
         : `最近一次真实调用认证失败（${authFailure.message.slice(0, 160)}）。请在本机重新登录 ${RUNTIME_LABEL[kind]}，再点"已重新登录，重新检查"`;
     }
@@ -742,10 +781,11 @@ export class RuntimeSessionManager extends EventEmitter {
       profileId: this.profileId(kind), runtimeKind: kind, hostId: this.store.host.hostId, hostLabel: this.store.host.label,
       ...(identity ? { identity } : {}),
       ...(out.binaryPath ? { binaryPath: out.binaryPath } : {}), ...(out.binaryVersion ? { binaryVersion: out.binaryVersion } : {}), ...(out.sdkVersion ? { sdkVersion: out.sdkVersion } : {}),
-      transport: kind === "codex" ? "app-server-stdio" : kind === "pi" ? "pi-rpc" : kind === "antigravity" ? "acp-stdio" : "agent-sdk",
+      transport: kind === "codex" ? "app-server-stdio" : kind === "pi" ? "pi-rpc" : kind === "antigravity" || kind === "qodercn" ? "acp-stdio" : "agent-sdk",
       state: out.state, stateReason: out.stateReason, capabilities: out.capabilities, models: out.models,
       ...(out.browserProfiles ? { browserProfiles: out.browserProfiles } : {}),
       permissions: out.permissions, ...(out.permissionOptions ? { permissionOptions: out.permissionOptions } : {}), configSummary: out.configSummary, checkedAt: new Date().toISOString(),
+      ...(driver.capabilitySignature ? { driverCapabilitySignature: driver.capabilitySignature } : {}),
       ...(authFailure ? { lastAuthFailure: authFailure } : {}),
       ...(prev?.lastQuotaFailure ? { lastQuotaFailure: prev.lastQuotaFailure } : {})
     };
@@ -755,7 +795,7 @@ export class RuntimeSessionManager extends EventEmitter {
     }
     this.store.saveProfile(profile);
     if (profile.state !== "needs-login" || !profile.lastAuthFailure) this.cancelAuthVerify(kind);
-    if (authenticated && identity && out.rateLimit) this.store.saveRateLimit({ ...out.rateLimit, identityScopeId: identity.identityScopeId, runtimeKind: kind });
+    if (authenticated && identity && out.rateLimit) this.saveRateLimit({ ...out.rateLimit, identityScopeId: identity.identityScopeId, runtimeKind: kind });
     this.emit("profiles", {});
     return profile;
   }
@@ -810,6 +850,13 @@ export class RuntimeSessionManager extends EventEmitter {
     return this.startRateLimitRefresh(kind, scope);
   }
 
+  /** 所有额度来源走同一个变更事件，消费者可比较同账号的前后快照。 */
+  private saveRateLimit(current: RateLimitSnapshot): void {
+    const previous = this.store.rateLimits()[current.identityScopeId];
+    this.store.saveRateLimit(current);
+    this.emit("rate-limit", { previous, current });
+  }
+
   /** 单飞的原生额度查询；成功 / 失败都会更新快照与失败标记，并通知页面刷新。 */
   private startRateLimitRefresh(kind: RuntimeKind, scope: string): Promise<RateLimitSnapshot | undefined> {
     const pending = this.rateLimitRequests.get(scope);
@@ -822,7 +869,7 @@ export class RuntimeSessionManager extends EventEmitter {
         if (this.shuttingDown || this.profile(kind)?.identity?.identityScopeId !== scope) return undefined;
         if (!rl) throw new RuntimeError("runtime 没有返回账户额度快照", 503, "RT_QUOTA_UNAVAILABLE");
         const snap: RateLimitSnapshot = { ...rl, identityScopeId: scope, runtimeKind: kind };
-        this.store.saveRateLimit(snap);
+        this.saveRateLimit(snap);
         this.rateLimitFailures.delete(scope);
         this.emit("profiles", { rateLimit: true });
         return snap;
@@ -980,7 +1027,7 @@ export class RuntimeSessionManager extends EventEmitter {
       ...(input.evaluationPolicyHash ? { evaluationPolicyHash: input.evaluationPolicyHash } : {}),
       ...(role ? { role: {
         definitionRef: role.definitionRef, templateVersion: role.templateVersion, instructionsHash: `sha256:${createHash("sha256").update(role.instructions, "utf8").digest("hex")}`,
-        injection: input.runtimeKind === "codex" ? "codex.developerInstructions" as const : input.runtimeKind === "pi" ? "pi.appendSystemPrompt" as const : input.runtimeKind === "antigravity" ? "antigravity.systemPrompt.append" as const : "claude.systemPrompt.append" as const,
+        injection: input.runtimeKind === "codex" ? "codex.developerInstructions" as const : input.runtimeKind === "pi" ? "pi.appendSystemPrompt" as const : input.runtimeKind === "antigravity" ? "antigravity.systemPrompt.append" as const : input.runtimeKind === "qodercn" ? "qodercn.systemPrompt.append" as const : "claude.systemPrompt.append" as const,
         evidence: { requested: true as const, runtimeConfirmed: "not_collected" as const }
       } } : {}),
       createdAt: { at: now, source: "platform" }, lastActivityAt: { at: now, source: "platform" },
@@ -988,8 +1035,8 @@ export class RuntimeSessionManager extends EventEmitter {
       observation: "live", turns: deferFirstTurn ? [] : [turn], coverage: "complete",
       ...(scheduledFor ? { scheduledCreate: true as const, outbox: [{ messageId: createHash("sha256").update(`first:${key}`).digest("hex").slice(0, 32), prompt, scheduledFor, actor, createdAt: now, ...(attachments.length ? { attachments } : {}), ...(effort ? { effort } : {}) }] } : {})
     };
-    // Claude：平台预先分配原生会话 ID，响应丢失或重启后可按 ID 核对，不会建第二份
-    const presetSessionId = input.runtimeKind !== "codex" && input.runtimeKind !== "antigravity" ? randomUUID() : undefined;
+    // Claude / Pi：平台预先分配原生会话 ID，响应丢失或重启后可按 ID 核对，不会建第二份
+    const presetSessionId = input.runtimeKind !== "codex" && input.runtimeKind !== "antigravity" && input.runtimeKind !== "qodercn" ? randomUUID() : undefined;
     const op: OperationRecord = {
       operationId, idempotencyKey: key, inputHash, ...(attachments.length ? { imageInput: { prompt, attachmentIds: attachments.map(a => a.attachmentId), owner: actor, model, effort } } : {}), kind: "create", platformSessionId, state: "prepared", createdAt: now, updatedAt: now, turnNo: 1,
       ...(presetSessionId ? { presetNativeId: presetSessionId } : {}),
@@ -1041,7 +1088,7 @@ export class RuntimeSessionManager extends EventEmitter {
   preflightCreate(input: Omit<CreateInput, "idempotencyKey">): void { this.validateCreate(input); }
 
   private validateCreate(input: Omit<CreateInput, "idempotencyKey">) {
-    if (!RUNTIME_KINDS.includes(input.runtimeKind)) throw new RuntimeError("runtimeKind 只能是 codex、claude-code、pi 或 antigravity", 400, "RT_INPUT");
+    if (!RUNTIME_KINDS.includes(input.runtimeKind)) throw new RuntimeError("runtimeKind 只能是 codex、claude-code、pi、antigravity 或 qodercn", 400, "RT_INPUT");
     const profile = this.profile(input.runtimeKind);
     if (input.browserProfileId !== undefined && (input.runtimeKind !== "pi" || typeof input.browserProfileId !== "string" || !profile?.browserProfiles?.some(p => p.id === input.browserProfileId))) throw new RuntimeError("所选浏览器配置不可用，请重新检查运行时配置", 400, "RT_INPUT");
     if (!profile) throw new RuntimeError(`还没检查过 ${RUNTIME_LABEL[input.runtimeKind]} 的连接`, 409, "RT_PROFILE");
@@ -1181,7 +1228,7 @@ export class RuntimeSessionManager extends EventEmitter {
     const isolation = input.isolation ?? "read-only";
     if (isolation !== "read-only" && isolation !== "worktree") throw new RuntimeError("isolation 只能是 read-only 或 worktree", 400, "RT_INPUT");
     const normalized: ComparisonLane[] = lanes.map((l, i) => {
-      if (!RUNTIME_KINDS.includes(l?.runtimeKind)) throw new RuntimeError(`通道 ${i + 1}：runtimeKind 只能是 codex、claude-code、pi 或 antigravity`, 400, "RT_INPUT");
+      if (!RUNTIME_KINDS.includes(l?.runtimeKind)) throw new RuntimeError(`通道 ${i + 1}：runtimeKind 只能是 codex、claude-code、pi、antigravity 或 qodercn`, 400, "RT_INPUT");
       const ro = readOnlyPermissionMode(l.runtimeKind);
       let mode: PermissionMode = ro;
       if (isolation === "worktree") {
@@ -1869,8 +1916,14 @@ export class RuntimeSessionManager extends EventEmitter {
   }
 
   private markConflict(platformSessionId: string, reason: string, evidence: string): void {
-    this.store.updateBinding(platformSessionId, (x) => { x.conflict = { detectedAt: new Date().toISOString(), reason, evidence }; });
-    this.store.audit({ type: "external-write", platformSessionId, reason });
+    const current = this.store.binding(platformSessionId);
+    if (current?.conflict) return;
+    const at = new Date().toISOString();
+    const conflictId = randomUUID();
+    this.store.updateBinding(platformSessionId, (x) => { x.conflict = { detectedAt: at, reason, evidence }; });
+    this.store.audit({ type: "external-write", at, platformSessionId, runtimeKind: current?.runtimeKind, conflictId, reason, evidence });
+    // 审计先持久化，指标监听器只异步发起检测，不解除冲突或恢复写入。
+    this.emit("external-write", { platformSessionId, conflictId });
     void this.backfill(platformSessionId).catch(() => {});
     this.emit("session", { platformSessionId });
   }
@@ -2199,7 +2252,7 @@ export class RuntimeSessionManager extends EventEmitter {
         && !(b.roomRef && b.permissionMode === readOnlyPermissionMode(b.runtimeKind));
       const skillsOn = this.platformSkillsRoot !== undefined && platformPromptOn;
       const skillPrep = skillsOn
-        ? preparePlatformPrompt(input.prompt, { firstTurn: turnNo === 1, root: this.platformSkillsRoot!, ...(this.platformSkillSwitches?.disabledIds().length ? { disabled: this.platformSkillSwitches.disabledIds() } : {}), ...(b.platformSkillsExclude?.length ? { exclude: b.platformSkillsExclude } : {}) })
+        ? preparePlatformPrompt(input.prompt, { firstTurn: turnNo === 1, root: this.platformSkillsRoot!, autoInvoke: !input.prompt.startsWith(ENFORCEMENT_PROMPT_MARK), ...(this.platformSkillSwitches?.disabledIds().length ? { disabled: this.platformSkillSwitches.disabledIds() } : {}), ...(b.platformSkillsExclude?.length ? { exclude: b.platformSkillsExclude } : {}) })
         : { prompt: input.prompt, skills: [] as PlatformSkillInfo[], indexed: [] as PlatformSkillInfo[] };
       // 平台公共记忆：只在会话首轮、同样不进自动化 / 评估会话；失败只是不注入，不影响派发。
       let dispatchPrompt = skillPrep.prompt;
@@ -2218,7 +2271,7 @@ export class RuntimeSessionManager extends EventEmitter {
       const recordAccess = this.profile(recordBinding.runtimeKind)?.capabilities.roleInstructions?.status === "supported" && !recordBinding.evaluation && !(recordBinding.roomRef && recordBinding.permissionMode === readOnlyPermissionMode(recordBinding.runtimeKind)) ? this.recordAccessProvider?.(recordBinding,turn.clientMessageId) : undefined;
       if(recordAccess)roleInstructions=[roleInstructions,runtimeRecordInstructions(recordAccess)].filter(Boolean).join("\n\n");
       if (!b.evaluation && !(b.roomRef && b.permissionMode === readOnlyPermissionMode(b.runtimeKind))) {
-        platformBrowser = await startPlatformBrowser({sessionId:pid,turnId:turn.clientMessageId,workspace:b.workspace,outputDir:join(b.workspace,".platform-browser",pid),event:e=>sink.event(e)});
+        platformBrowser = await startPlatformBrowser({sessionId:pid,turnId:turn.clientMessageId,workspace:b.workspace,outputDir:join(b.workspace,".platform-browser",pid),event:e=>sink.event(e),...(this.acceptanceAuthProvider?{acceptanceAuth:this.acceptanceAuthProvider}:{})});
         run.closeBrowser=platformBrowser.dispose;
         roleInstructions=[roleInstructions,SCREENSHOT_INSTRUCTIONS,LINK_READ_INSTRUCTIONS,PROCESS_CLEANUP_INSTRUCTIONS].filter(Boolean).join("\n\n");
       }
@@ -2252,7 +2305,7 @@ export class RuntimeSessionManager extends EventEmitter {
             runtimeKind: b.runtimeKind,
             ...(roleInstructions ? { roleInstructions } : {}),
             ...(platformBrowser ? { platformBrowser: platformBrowser.access } : {}),
-            ...(capabilityAccess ? {capabilityGateway:{...capabilityAccess.access,...(b.runtimeKind === 'antigravity' ? {pointerPath: capabilityPointerPath(pid)} : {})}}:{}),
+            ...(capabilityAccess ? {capabilityGateway:{...capabilityAccess.access,...(b.runtimeKind === 'antigravity' || b.runtimeKind === 'qodercn' ? {pointerPath: capabilityPointerPath(pid)} : {})}}:{}),
             readOnlyRoom,
             ...(selectedModel ?? b.effectiveModel ?? b.requestedModel ? { model: selectedModel ?? b.effectiveModel ?? b.requestedModel } : {}),
             platformSha: this.platformSha,
@@ -2512,7 +2565,10 @@ export class RuntimeSessionManager extends EventEmitter {
     if (authFailure) { this.noteAuthFailure(b.runtimeKind, pid, r.reason ?? r.code ?? "认证失败"); this.scheduleAuthVerify(b.runtimeKind); }
     else if (quotaFailure) this.noteQuotaFailure(b.runtimeKind, pid, r.reason ?? r.code ?? "额度不足", r.code);
     else if (status === "completed") this.clearQuotaFailure(b.runtimeKind);
-    if (quotaFailure && status === "interrupted") void this.armQuotaResume(pid, turnNo).catch((e) => this.store.audit({ type: "quota-resume-arm-failed", platformSessionId: pid, reason: bounded(String(e), 200).text }));
+    if (quotaFailure && status === "interrupted") {
+      if (QUOTA_MANUAL_TOPUP.has(b.runtimeKind)) this.store.audit({ type: "quota-manual-topup", runtimeKind: b.runtimeKind, platformSessionId: pid, turnNo });
+      else void this.armQuotaResume(pid, turnNo).catch((e) => this.store.audit({ type: "quota-resume-arm-failed", platformSessionId: pid, reason: bounded(String(e), 200).text }));
+    }
     // 快捷回复：本轮正常结束就预先生成，打开会话时按钮已就绪（结果只在内存缓存）
     if (status === "completed") setTimeout(() => { void this.finalQuickReplies(pid).catch(() => {}); }, 300).unref();
     // 记录原生指纹：之后的外部写入据此判断（结束记录可能稍后落盘，延迟一点再取）
@@ -2754,7 +2810,7 @@ export class RuntimeSessionManager extends EventEmitter {
 
   private shouldAuthVerify(kind: RuntimeKind): boolean {
     const p = this.profile(kind);
-    return !this.shuttingDown && (kind === "claude-code" || kind === "antigravity") && p?.state === "needs-login" && !!p.lastAuthFailure;
+    return !this.shuttingDown && (kind === "claude-code" || kind === "antigravity" || kind === "qodercn") && p?.state === "needs-login" && !!p.lastAuthFailure;
   }
 
   /**
@@ -2802,36 +2858,51 @@ export class RuntimeSessionManager extends EventEmitter {
     return assessCacheHandoff(b, this.store.usageFor(platformSessionId), { now: Date.now(), ...(cfg?.thresholdTokens !== undefined ? { thresholdTokens: cfg.thresholdTokens } : {}), ...(cfg?.enabled !== undefined ? { enabled: cfg.enabled } : {}) });
   }
 
+  /** 手动接力的可用性：不看缓存，只看会话本身能不能被接走（普通单会话、没归档、没冲突） */
+  private relayAssessment(b: SessionBinding): { eligible: boolean; skip?: string; idleMs?: number; contextTokens?: number } {
+    if (b.archived) return { eligible: false, skip: "archived" };
+    if (b.roomRef || b.comparisonRef || b.projectRef || b.evaluation) return { eligible: false, skip: "not-plain-session" };
+    if (b.conflict) return { eligible: false, skip: "conflict" };
+    if (b.outbox?.length) return { eligible: false, skip: "outbox-pending" };
+    return { eligible: true };
+  }
+
   /**
    * 新开一个会话接续旧会话并归档旧会话：新会话沿用旧会话的 runtime、模型、权限、工作目录、worktree 与分支、待办关联，
    * 首条消息 = 接续说明（旧会话记录位置 + 最近一问一答）+ 本次要发的内容。不调用任何模型做摘要。
    * 新会话建成之后才归档旧会话；建不成就什么都不动，调用方照常续旧会话。
    */
-  async handoffSession(platformSessionId: string, input: { idempotencyKey: string; prompt: string; attachmentIds?: string[]; effort?: string; reason: "quota-resume" | "manual"; quotaResumeStreak?: number; quotaMismatchRechecked?: boolean }, actor: string): Promise<{ session: SessionBinding; operation: OperationRecord; replayed: boolean; handedOffFrom: string; archiveError?: string }> {
+  async handoffSession(platformSessionId: string, input: { idempotencyKey: string; prompt: string; attachmentIds?: string[]; effort?: string; reason: "quota-resume" | "manual" | "relay"; relay?: { runtimeKind: RuntimeKind; model?: string; effort?: string; permissionMode?: PermissionMode }; quotaResumeStreak?: number; quotaMismatchRechecked?: boolean }, actor: string): Promise<{ session: SessionBinding; operation: OperationRecord; replayed: boolean; handedOffFrom: string; archiveError?: string }> {
     // 同一个请求键重放（网络重试）：直接返回已建好的新会话，不再检查旧会话（它这时已经归档了）
     const prior = this.store.operationByKey(String(input.idempotencyKey ?? "").trim());
     if (prior?.kind === "create") return { session: this.store.binding(prior.platformSessionId)!, operation: prior, replayed: true, handedOffFrom: platformSessionId };
     const old = this.managed(platformSessionId);
-    const a = this.cacheHandoff(platformSessionId);
+    // 手动接力不看缓存冷不冷，也不要求旧会话有原生会话（可以换 runtime）：只要是普通单会话、没归档、没冲突
+    const a = input.relay ? this.relayAssessment(old) : this.cacheHandoff(platformSessionId);
     if (!a.eligible) throw new RuntimeError(`这个会话现在不能新开接续（${a.skip}）`, 409, "RT_HANDOFF_UNAVAILABLE");
     if (this.running.has(platformSessionId) || old.turns.some((t) => ["queued", "running", "waiting-input"].includes(t.status))) throw new RuntimeError("会话正在运行，不能新开接续", 409, "RT_BUSY");
-    const profile = this.profile(old.runtimeKind);
+    const target = input.relay?.runtimeKind ?? old.runtimeKind;
+    const sameRuntime = target === old.runtimeKind;
+    const profile = this.profile(target);
     const events = this.store.events(platformSessionId);
     const dir = join(this.store.dir, "handoffs");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const transcriptPath = join(dir, `${platformSessionId}.md`);
     writeFileSync(transcriptPath, buildTranscript(old.title, events), { mode: 0o600 });
-    const preamble = handoffPreamble({ title: old.title, platformSessionId, transcriptPath, ...(a.idleMs !== undefined ? { idleMs: a.idleMs } : {}), ...(a.contextTokens !== undefined ? { contextTokens: a.contextTokens } : {}), tail: handoffTail(events) });
-    const effort = input.effort ?? old.requestedEffort;
+    const preamble = handoffPreamble({ title: old.title, platformSessionId, transcriptPath, ...(a.idleMs !== undefined ? { idleMs: a.idleMs } : {}), ...(a.contextTokens !== undefined ? { contextTokens: a.contextTokens } : {}), ...(input.relay ? { relay: { fromRuntime: old.runtimeKind, toRuntime: target } } : {}), tail: handoffTail(events) });
+    // 接力：模型 / 推理强度 / 权限由调用方按新建会话的偏好给（没给就用 runtime 默认）；其余沿用旧会话
+    const model = input.relay ? input.relay.model : old.requestedModel;
+    const effort = input.relay ? (input.relay.effort || undefined) : (input.effort ?? old.requestedEffort);
+    const permissionMode = input.relay ? input.relay.permissionMode : old.permissionMode;
     const at = new Date().toISOString();
     const created = await this.create({
-      idempotencyKey: input.idempotencyKey, runtimeKind: old.runtimeKind, workspace: old.workspace,
+      idempotencyKey: input.idempotencyKey, runtimeKind: target, workspace: old.workspace,
       prompt: `${preamble}\n${input.prompt}`, title: handoffTitle(old),
-      ...(old.requestedModel ? { model: old.requestedModel } : {}), ...(effort ? { effort } : {}),
-      ...(old.permissionMode ? { permissionMode: old.permissionMode } : {}),
+      ...(model ? { model } : {}), ...(effort ? { effort } : {}),
+      ...(permissionMode ? { permissionMode } : {}),
       confirmedProfileVersion: profile?.checkedAt ?? "",
       ...(input.attachmentIds?.length ? { attachmentIds: input.attachmentIds } : {}),
-      ...(old.browserProfileId ? { browserProfileId: old.browserProfileId } : {}),
+      ...(old.browserProfileId && sameRuntime ? { browserProfileId: old.browserProfileId } : {}),
       ...(old.noteRef ? { noteRef: old.noteRef } : {}),
       ...(old.recordSourceRefs ? { recordSourceRefs: old.recordSourceRefs } : {}),
       ...(old.platformSkillsExclude?.length ? { platformSkillsExclude: old.platformSkillsExclude } : {}),
@@ -2844,7 +2915,7 @@ export class RuntimeSessionManager extends EventEmitter {
     const newId = created.session.platformSessionId;
     if (created.replayed) return { ...created, handedOffFrom: platformSessionId };
     if (input.quotaResumeStreak) this.store.updateBinding(newId, (x) => { x.quotaResumeStreak = input.quotaResumeStreak; if (input.quotaMismatchRechecked) x.quotaMismatchRechecked = true; }, undefined, { bump: false });
-    this.store.audit({ type: "cache-handoff", platformSessionId, newPlatformSessionId: newId, reason: input.reason, idleMs: a.idleMs ?? null, contextTokens: a.contextTokens ?? null, ttlMs: a.ttlMs, actor });
+    this.store.audit({ type: "cache-handoff", platformSessionId, newPlatformSessionId: newId, reason: input.reason, idleMs: a.idleMs ?? null, contextTokens: a.contextTokens ?? null, ttlMs: "ttlMs" in a ? a.ttlMs : null, actor });
     let archiveError: string | undefined;
     try {
       await this.archive(platformSessionId, true, actor, { handoff: true });
@@ -3089,7 +3160,7 @@ export class RuntimeSessionManager extends EventEmitter {
       rateLimit: (s) => {
         const b = this.store.binding(pid);
         if (!b) return;
-        this.store.saveRateLimit({ ...mergeSampledRateLimit(this.store.rateLimits()[b.identityScopeId], s), identityScopeId: b.identityScopeId, runtimeKind: b.runtimeKind });
+        this.saveRateLimit({ ...mergeSampledRateLimit(this.store.rateLimits()[b.identityScopeId], s), identityScopeId: b.identityScopeId, runtimeKind: b.runtimeKind });
         this.emit("profiles", {});
       },
       status: (s) => {
@@ -3369,7 +3440,12 @@ export class RuntimeSessionManager extends EventEmitter {
     const b = this.store.binding(a.platformSessionId);
     if (b?.status === "waiting-input" && !this.store.allApprovals().some((x) => x.platformSessionId === b.platformSessionId && x.state === "pending")) {
       if (this.running.has(b.platformSessionId)) {
-        this.store.updateBinding(b.platformSessionId, (x) => { x.status = "running"; x.statusReason = "本轮运行中"; });
+        this.store.updateBinding(b.platformSessionId, (x) => {
+          x.status = "running"; x.statusReason = "本轮运行中";
+          // 请求授权时这一轮被一起标成 waiting-input；审批处理完要一起还原，否则列表拿不到「运行中」的计时起点
+          const t = x.turns.find((y) => y.turnNo === a.turnNo);
+          if (t?.status === "waiting-input") t.status = "running";
+        });
       } else {
         this.store.updateBinding(b.platformSessionId, (x) => {
           if (x.status === "waiting-input") {
@@ -4518,6 +4594,7 @@ export class RuntimeSessionManager extends EventEmitter {
     for (const kind of RUNTIME_KINDS) {
       if (this.shouldAuthVerify(kind)) this.scheduleAuthVerify(kind, this.authAutoVerifyRetryMs);
     }
+    this.reprobeChangedDrivers();
   }
 
   /** 部署排空解除（部署取消/失败）后，把因排空压住的首条消息接着发出去。 */
@@ -4557,7 +4634,7 @@ export class RuntimeSessionManager extends EventEmitter {
     const turn = b.turns[b.turns.length - 1];
     // Claude 预分配 ID：从操作记录里取回
     const preset = op?.presetNativeId ?? this.store.operation(b.creationOperationId)?.presetNativeId;
-    const nativeId = b.nativeSessionId ?? (b.runtimeKind !== "codex" && b.runtimeKind !== "antigravity" ? preset : undefined);
+    const nativeId = b.nativeSessionId ?? (b.runtimeKind !== "codex" && b.runtimeKind !== "antigravity" && b.runtimeKind !== "qodercn" ? preset : undefined);
     if (!nativeId) {
       if (op?.state === "dispatching") this.store.stepOperation(op.operationId, "restart", `${reason}；没有收到原生 ID，无法确认是否已在 runtime 创建（不自动重发）`, "unknown", "结果未知");
       this.store.updateBinding(pid, (x) => {
@@ -4663,7 +4740,7 @@ export function resumeCommand(kind: RuntimeKind, nativeId: string, workspace: st
   const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
   const nativeArg = /^[A-Za-z0-9_-]+$/.test(nativeId) ? nativeId : q(nativeId);
   const codex = binaryPath && binaryPath.startsWith("/") ? q(binaryPath) : "codex";
-  return kind === "codex" ? `cd ${q(workspace)} && ${codex} resume ${nativeArg}` : kind === "antigravity" ? `cd ${q(workspace)} && ${binaryPath ? q(binaryPath) : "agy"} --conversation ${nativeArg}` : kind === "pi" ? `cd ${q(workspace)} && ${binaryPath ? q(binaryPath) : "pi"} --session ${q(nativeSessionPath ?? nativeId)}` : `cd ${q(workspace)} && claude --resume ${nativeArg}`;
+  return kind === "codex" ? `cd ${q(workspace)} && ${codex} resume ${nativeArg}` : kind === "antigravity" ? `cd ${q(workspace)} && ${binaryPath ? q(binaryPath) : "agy"} --conversation ${nativeArg}` : kind === "qodercn" ? `cd ${q(workspace)} && ${binaryPath ? q(binaryPath) : "qodercn"} --resume ${nativeArg}` : kind === "pi" ? `cd ${q(workspace)} && ${binaryPath ? q(binaryPath) : "pi"} --session ${q(nativeSessionPath ?? nativeId)}` : `cd ${q(workspace)} && claude --resume ${nativeArg}`;
 }
 
 function digest(v: unknown): string {

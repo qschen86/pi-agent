@@ -1,5 +1,5 @@
 /**
- * 股票持仓行情刷新：美股收盘后抓一次东财日线 + CBOE VIX，出了新交易日就提交并登记空闲部署。
+ * 股票策略行情刷新：美股收盘后抓一次东财日线 + CBOE VIX，出了新交易日就提交并登记空闲部署。
  *
  * 时间选北京时间 06:10：美股 16:00 收盘，冬令时（EST）是北京 05:00、夏令时（EDT）是 04:00，
  * 06:10 在两种时制下都留够东财出日线的余量，同时不打扰深夜的会话。
@@ -13,6 +13,8 @@
  * - 纽约周末、美股盘中不抓（盘中日线不是收盘价），也不发通知；
  * - 休市日「没有新交易日」只写日志：周末和假日天天发失败通知等于噪音，数据多日不更新的问题由面板自己的 48h 时效规则暴露。
  */
+import { execFile } from "node:child_process";
+import { join } from "node:path";
 import { dailyBeijingSchedule, registerPlatformScheduledTask } from "./platform-scheduled-tasks.js";
 import { beijingDateKey, beijingRunToday, nextBeijingRunAt } from "./platform-time.js";
 import { TASK_ID } from "../../../scripts/position-guard-data-refresh.mjs";
@@ -67,7 +69,7 @@ export function positionGuardNotice(result: PositionGuardRefreshResult, now: Dat
   const updated = result.status === "updated";
   return {
     id: `position-guard-data:${updated ? "updated" : "failed"}:${day}`,
-    app: "股票持仓",
+    app: "股票策略",
     scene: "position-guard-data" as const,
     title: updated ? "行情已更新，已登记部署" : "行情刷新失败",
     body: updated
@@ -76,6 +78,36 @@ export function positionGuardNotice(result: PositionGuardRefreshResult, now: Dat
     href: "#/position-guard",
     at: now.toISOString()
   };
+}
+
+/**
+ * 在子进程里跑刷新脚本，结果取输出里最后一行 JSON。
+ * 必须异步：脚本要抓东财 / CBOE 行情，一次近一分钟；用 spawnSync 会把整个后端事件循环堵住那么久——
+ * 所有接口无响应（页面「读取超时」），部署脚本问「有没有会话在跑」也拿不到答案（返回 000）而整次部署失败。
+ * 每次部署后新进程 5 分钟补跑一次，所以每次部署都会撞上。
+ */
+export function runPositionGuardRefreshScript(
+  repo: string,
+  opts: { script?: string; timeoutMs?: number } = {}
+): Promise<PositionGuardRefreshResult> {
+  const script = opts.script ?? join(repo, "scripts", "position-guard-data-refresh.mjs");
+  return new Promise((resolve) => {
+    execFile(
+      process.execPath, [script],
+      { cwd: repo, encoding: "utf8", timeout: opts.timeoutMs ?? 20 * 60_000, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, PI_AGENT_REPO: repo } },
+      (error, stdout, stderr) => {
+        const line = String(stdout ?? "").split("\n").map((l) => l.trim()).filter((l) => l.startsWith("{")).pop();
+        if (!line) {
+          const code = (error as (NodeJS.ErrnoException & { killed?: boolean }) | null)?.code;
+          const killed = (error as { killed?: boolean } | null)?.killed;
+          resolve({ status: "failed", detail: String(stderr ?? "").trim().slice(-300) || (killed ? "刷新脚本超时被终止" : `刷新脚本退出码 ${code ?? "?"}`) });
+          return;
+        }
+        try { resolve(JSON.parse(line) as PositionGuardRefreshResult); }
+        catch { resolve({ status: "failed", detail: "刷新脚本输出解析失败" }); }
+      }
+    );
+  });
 }
 
 export function startPositionGuardDataScheduler(options: PositionGuardDataSchedulerOptions): () => void {
@@ -89,7 +121,7 @@ export function startPositionGuardDataScheduler(options: PositionGuardDataSchedu
     schedule: dailyBeijingSchedule(RUN_HOUR, RUN_MINUTE),
     app: "产物",
     scene: "数据更新",
-    name: "股票持仓行情刷新",
+    name: "股票策略行情刷新",
     description: "美股收盘后抓东方财富日线 + CBOE VIX/VIX3M；出了新交易日就提交 js/data.js 并登记空闲部署，假期跳过。",
     source: "apps/web/src/position-guard-data.ts"
   });

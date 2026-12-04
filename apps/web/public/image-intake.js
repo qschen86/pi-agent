@@ -78,11 +78,13 @@
     if (typeof item.load !== 'function') throw new Error('图片已失效，请重新粘贴或上传');
     return await item.load();
   }
-  /** 加号上的快捷气泡显示时不画卡片，报错只能走轻提示；成功类文案仍只走 announce。 */
+  /** 失败直接写在卡片上；卡片不画（手机、快捷按钮、加号气泡）时没有就地位置，才兜底走通知条；成功类文案只走 announce。 */
   const bubbleShown = () => !!document.querySelector('.image-intake-bubble:not([hidden])');
   // 与手机浮动「＋」使用同一断点；检测可能早于气泡脚本 / 页面按钮就绪。
   const phoneLayout = window.matchMedia('(max-width: 760px)');
-  function status(text, tone) { notice = text; if (typeof announce === 'function') announce(text); if (tone && bubbleShown()) window.piToast?.(text, { scene: 'image', tone }); paint(); }
+  /** 截图卡片这一刻会不会画出来：手机、快捷按钮、气泡显示时都不画。 */
+  const cardVisible = () => !(!pending || hidden || (pending.source === 'clipboard' && (phoneLayout.matches || pending.kind !== 'link' && document.querySelector('.rt-clipboard-shortcut') || bubbleShown() || pending.kind === 'link' && typeof ui !== 'undefined' && ui.view === 'web-x')));
+  function status(text, tone) { notice = text; if (typeof announce === 'function') announce(text); if (tone && !cardVisible()) window.piToast?.(text, { scene: 'image', tone }); paint(); }
   function button(label, action) {
     const el = document.createElement('button'); el.type = 'button'; el.className = 'btn small'; el.textContent = label;
     el.disabled = importing; el.addEventListener('click', () => { void Promise.resolve().then(action).catch(error => status(error.message || '图片导入失败，请重试')); }); return el;
@@ -92,7 +94,7 @@
     document.getElementById('image-intake-prompt')?.remove();
     if (previewUrl) { URL.revokeObjectURL(previewUrl); previewUrl = null; }
     document.getElementById('image-intake-status')?.remove();
-    if (!pending || hidden || (pending.source === 'clipboard' && (phoneLayout.matches || pending.kind !== 'link' && document.querySelector('.rt-clipboard-shortcut') || bubbleShown() || pending.kind === 'link' && typeof ui !== 'undefined' && ui.view === 'web-x'))) return;
+    if (!cardVisible()) return;
     const panel = document.createElement('aside'); panel.id = 'image-intake-prompt'; panel.className = 'image-intake-prompt'; panel.setAttribute('aria-label', '截图快捷创建');
     if (pending.kind === 'link') {
       panel.classList.add('link-intake-prompt'); panel.setAttribute('aria-label', '剪贴板链接');
@@ -290,7 +292,7 @@
           if (!item) { if (pending?.imageSource === 'album') { cancelDismiss(); pending = null; paint(); } return; }
           if (pending?.source === 'share') return false;
           cancelDismiss(); notice = ''; pending = { ...item, source: 'clipboard', imageSource: 'album' }; hidden = false; paint();
-        }, onUnavailable: text => { window.piToast?.(text, { scene: 'image', tone: 'warn' }); } });
+        } });
         const owner = await authorize(); if (epoch !== generation) return;
         if (binding && binding !== owner) { await invalidate({ remote: true }); return; }
         binding = owner; lastBinding = owner;
@@ -401,7 +403,7 @@
       await rtAddImages(key, [file], { intakeId: item.intakeId, isCurrent: () => epoch === generation, signal: controller.signal, cancel: () => controller.abort() });
     } catch (error) {
       const message = error.message || '图片导入失败，请重试';
-      window.piToast?.(message, { scene: 'image', tone: 'warn' }); status(message);
+      status(message, 'warn');
     }
     finally { sessionUploads.delete(controller); importing = false; paint(); }
   }

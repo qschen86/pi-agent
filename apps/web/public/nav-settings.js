@@ -218,21 +218,22 @@ function initNavSettings() {
       e.el.querySelector('.tab-label').textContent = name; e.el.title = name; e.el.setAttribute('aria-label',name);
       e.el.toggleAttribute('data-recent', false);
       // 会话在会话区，不进产物区；产物固定在产物区最后一位；应用 = 置顶的 + 最近激活的 1 个未置顶的。
-      // 手机上会话不占底栏：它是盖在所有应用上方的一层，下拉进入、在列表里上推退出（session-drawer.js）。
+      // 手机上隐藏底栏，会话列表与产物区由 session-drawer.js 的下拉 / 上滑切换。
       if (item.id === 'rt') { e.el.hidden = false; e.el.toggleAttribute('data-drawer', bottom); continue; }
-      const isRecent = e.app && !pinned(item.id) && item.position !== 'hidden' && recent?.kind === 'app' && item.id === recent.id;
+      const isRecent = bottom && e.app && !pinned(item.id) && item.position !== 'hidden' && recent?.kind === 'app' && item.id === recent.id;
       const show = e.available && (item.id === 'artifacts' || (e.app && (pinned(item.id) || isRecent)));
       e.el.hidden = !show;
       e.el.toggleAttribute('data-recent', isRecent);
       if (show) shown.push(e.el); else hiddenBox.append(e.el);
     }
+    // 「最近打开的 1 个未置顶项」只在手机底栏里临时出现；PC 竖栏 / 顶栏不放，它的「最近」在会话列表底部。
     // 产物区顺序：手机底栏是 置顶的内置应用 → 置顶的小游戏等 → 最近激活的 1 个（未置顶）→ 产物（固定最后一项）；
     // 宽屏竖栏 / 顶栏仍按 产物 → 应用 → 小游戏 → 最近，只改手机底栏。
     const rank = el => bottom
       ? (el.dataset.view === 'artifacts' ? 3 : el.hasAttribute('data-recent') ? -1 : el.hasAttribute('data-game') ? 1 : 0)
       : (el.dataset.view === 'artifacts' ? 0 : el.hasAttribute('data-recent') ? 3 : el.hasAttribute('data-game') ? 2 : 1);
     const wanted = new Set(pinnedGames.map(g => g.id));
-    const recentGame = recent?.kind === 'game' && !wanted.has(recent.id) ? recent : null;
+    const recentGame = bottom && recent?.kind === 'game' && !wanted.has(recent.id) ? recent : null;
     for (const [id, el] of gameTabs) if (!wanted.has(id) && id !== recentGame?.id) { el.remove(); gameTabs.delete(id); }
     for (const g of pinnedGames) { const el = gameTab(g); el.hidden = false; el.toggleAttribute('data-recent', false); shown.push(el); }
     if (recentGame) { const el = gameTab(recentGame); el.hidden = false; el.toggleAttribute('data-recent', true); shown.push(el); }
@@ -243,7 +244,6 @@ function initNavSettings() {
     recentSplit.hidden = !recentEl;
     if (recentEl && recentEl.nextSibling !== recentSplit) nav.insertBefore(recentSplit, recentEl.nextSibling);
     syncActive();
-    window.piSessionDrawer?.refresh();
     const theme = document.querySelector('.theme-toggle');
     if (bottom) {
       // 底部：直接展示的入口排成标签栏，最右是「全部产物」；放不下的从「全部产物」进，夜间 / 设置 / 连接状态收在会话页头部的菜单里。
@@ -465,14 +465,58 @@ function initNavSettings() {
     else ctrlAt = now;
   }, true);
   const setRecent = next => { recent = next; saveRecent(); apply(); };
+  // 会话列表底部「最近」那一行用的访问记录：按时间倒序、最多 8 条、只记引用（应用 id / 小游戏的名字与图标），
+  // 置顶与否、改名、是否还在用都在读的时候再解析。跟底栏最左那一格（只记 1 个未置顶项）是两份独立的记录。
+  const visitsKey = 'pi-agent:nav:visits:v1', VISITS_MAX = 8;
+  const readVisits = () => {
+    try {
+      const raw = JSON.parse(localStorage.getItem(visitsKey));
+      if (Array.isArray(raw)) return raw.filter(v => v && (v.kind === 'app' || v.kind === 'game') && typeof v.id === 'string' && v.id).slice(0, VISITS_MAX);
+    } catch { /* 读不到就当没有 */ }
+    // 第一次：用产物页已经记着的应用访问顺序垫个底，升级后这一行不是空的
+    try {
+      const old = JSON.parse(localStorage.getItem('pi-artifact-recent:v1') || '[]');
+      return (Array.isArray(old) ? old : []).filter(r => r?.kind === 'app' && entries.some(e => e.app && e.id === r.id)).slice(0, VISITS_MAX).map(r => ({ kind: 'app', id: r.id }));
+    } catch { return []; }
+  };
+  const noteVisit = visit => {
+    const list = [visit, ...readVisits().filter(v => v.kind !== visit.kind || v.id !== visit.id)].slice(0, VISITS_MAX);
+    try { localStorage.setItem(visitsKey, JSON.stringify(list)); } catch { /* 存不下就只对本次生效 */ }
+  };
   window.navNoteVisit = view => {
     const e = entries.find(x => x.id === view);
-    if (!e?.app || saved.find(x => x.id === view)?.position === 'main' || (recent?.kind === 'app' && recent.id === view)) return;
+    if (!e?.app) return;
+    noteVisit({ kind: 'app', id: view });
+    if (saved.find(x => x.id === view)?.position === 'main' || (recent?.kind === 'app' && recent.id === view)) return;
     setRecent({ kind: 'app', id: view });
   };
   window.navNoteGame = item => {
-    if (!item?.id || !/^[a-z][a-z0-9-]*$/.test(item.category || '') || pinnedGames.some(g => g.id === item.id) || (recent?.kind === 'game' && recent.id === item.id)) return;
+    if (!item?.id || !/^[a-z][a-z0-9-]*$/.test(item.category || '')) return;
+    noteVisit({ kind: 'game', id: item.id, category: item.category, name: String(item.name || item.id).slice(0, 40), emoji: item.emoji || '' });
+    if (pinnedGames.some(g => g.id === item.id) || (recent?.kind === 'game' && recent.id === item.id)) return;
     setRecent({ kind: 'game', id: item.id, category: item.category, name: String(item.name || item.id).slice(0, 40), emoji: item.emoji || '' });
+  };
+  /** 会话列表底部「最近」：按最近访问时间倒序取未隐藏的应用 / 小游戏（不过滤置顶），最多 limit 个；每项自带打开动作。 */
+  const recentVisitList = (limit = 4) => {
+    const out = [];
+    for (const v of readVisits()) {
+      if (out.length >= limit) break;
+      if (v.kind === 'app') {
+        const e = entries.find(x => x.app && x.id === v.id), it = saved.find(x => x.id === v.id);
+        if (!e || !e.available || !it || it.position === 'hidden') continue;
+        out.push({ kind: 'app', id: v.id, name: it.label || e.name, open: () => {
+          if (window.piRouter?.openMiniApp && window.piRouter.BUILTIN_MINIAPPS?.has(v.id)) window.piRouter.openMiniApp(v.id);
+          else location.hash = '#/' + v.id;
+        } });
+      } else {
+        const targetHash = '#/artifacts/' + v.category + '/' + v.id;
+        out.push({ kind: 'game', id: v.id, name: v.name || v.id, open: () => {
+          if (window.piRouter?.openMiniApp) window.piRouter.openMiniApp(`artifact:${v.category}/${v.id}`, { targetHash });
+          else location.hash = targetHash;
+        } });
+      }
+    }
+    return out;
   };
   // 本机先生效，再写服务端；断网时标记待同步，联网后补传（和导航编辑器保存同一套）。
   const persist = () => {
@@ -499,6 +543,7 @@ function initNavSettings() {
     return true;
   };
   window.piNav = {
+    recentVisits: recentVisitList,
     apps: () => entries.filter(e => e.app && e.available).map(e => {
       const it = saved.find(x => x.id === e.id), position = it?.position || 'more';
       const peers = saved.filter(x => x.position === position && entries.find(entry => entry.id === x.id)?.app);

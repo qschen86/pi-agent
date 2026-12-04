@@ -2,6 +2,10 @@
 import type { Plan } from "./policy.js";
 import { SMALL_MAX_FILES } from "./policy.js";
 import type { Finding } from "./store.js";
+import { fileURLToPath } from "node:url";
+
+// 使用服务端随版本发布的启动器；worktree checkout 到旧版本后仍有备用域名入口能力。
+const previewStarter = fileURLToPath(new URL("../../../../skills/platform/ui-design-refinement/scripts/start-target.mjs", import.meta.url));
 
 /** gated：先提交，平台按实际改动核对范围，通过才让会话部署；confirm：大改，提交即可，上线等人确认。 */
 export type FixMode = "gated" | "confirm";
@@ -16,6 +20,7 @@ export function fixPrompt(finding: Finding, plan: Plan, mode: FixMode): string {
     plan.impact ? `影响：${plan.impact}` : "",
     `方案：\n${list(plan.proposal)}`,
     `验收：\n${list(plan.acceptance)}`,
+    finding.uiPreview?.summary ? `已审核的预览改动：${finding.uiPreview.summary}` : "",
     plan.risk ? `已知风险：${plan.risk}` : "",
     "",
     "硬性要求：",
@@ -28,10 +33,13 @@ export function fixPrompt(finding: Finding, plan: Plan, mode: FixMode): string {
         "- 提交即可，现在不要部署：平台核对通过后会在这个会话里再发一条消息，让你按约定部署。"
       ].join("\n")
       : [
-        "- 不改变用户可感知的功能、界面、交互和文案；严格按已通过多模型评估的方案与范围修复，不自行扩大范围。需要超出方案时停下来说明，交给人审核。",
+        finding.source === "ui"
+          ? "- 用户已在审核页批准这份 UI 方案，只按批准的方案修正界面，保留现有功能与入口；超出方案时交人审核。隔离预览仅为参考，不直接合并预览分支。"
+          : "- 不改变用户可感知的功能、界面、交互和文案；严格按已通过多模型评估的方案与范围修复，不自行扩大范围。需要超出方案时停下来说明，交给人审核。",
         "- 提交即可，不要部署：这是较大的改动，上线要等人确认。"
       ].join("\n"),
-    "- 验收和对外链接一律使用 console.example.com。",
+    finding.source === "ui" ? acceptanceInstructions(finding) : "",
+    finding.source === "ui" ? "- 截图验收使用上述本地脱敏隔离实例；对外入口链接使用 console.example.com。" : "- 验收和对外链接一律使用 console.example.com。",
     "",
     "收尾：最后一条消息单独一行写结论，格式 `自愈结果：已修复 | 无需修复 | 需要人处理 — 一句话原因`。",
     `（自愈结论编号 ${finding.id}，来源板块 ${finding.board}）`
@@ -52,4 +60,46 @@ export function deployPrompt(files: readonly string[], by: "auto" | "human" = "a
     "部署通知说「不用部署 / 已经在线上」时，先核对你的修复提交是否真的在 main 里（git merge-base --is-ancestor <提交> main）；不在就是请求登记错了提交，如实报告「需要人处理」，不要写已修复。",
     "最后一条消息单独一行写结论，格式 `自愈结果：已修复 | 无需修复 | 需要人处理 — 一句话原因`。"
   ].filter(Boolean).join("\n");
+}
+
+/** 只生成可审核的隔离预览，不走修复、提交或部署流程。 */
+export function uiPreviewPrompt(finding: Finding, run: string): string {
+  return [
+    `[UI 自愈 · 隔离方案预览] ${finding.title}`,
+    "用户已授权自动生成方案预览，正式修复仍须在审核页批准。只在当前独立 worktree 中生成预览，不提交、不合并、不推送、不部署，不读写生产数据。",
+    `结论编号：${finding.id}；页面：${finding.uiContext?.route}；待审核代码版本：${finding.uiContext?.sourceCommit}`,
+    `涉及文件：${finding.uiContext?.files.join("、")}`,
+    `问题：${finding.plan?.rootCause || finding.conclusion}`,
+    `建议改动：${finding.plan?.proposal.join("；")}`,
+    "Before 指待审核版本的当前问题界面，After 指按建议调整后的界面，不是上次巡检版本与本次升级的差异。",
+    "先 git checkout --detach 上述待审核代码版本；不允许换用线上页面当 Before。仅在此 worktree 做最小预览改动。",
+    `使用已安装版本的启动器（不要改用检出旧版本中的脚本）：node ${JSON.stringify(previewStarter)} --app heji-web --run ${run} --cwd "$PWD" --runs-dir "$PWD/.ui-refinement-runs"。启动器自动使用临时 GUI 根目录与脱敏演示数据、PI_AGENT_WEB_PROXY_PORT=1，不继承正式部署身份与登录文件；同一次服务保持相同数据。`,
+    "所有截图必须使用 platform_browser（MCP 名为 browser）：先 inspect 再交互，禁止自写 Playwright/Puppeteer/Selenium/截图脚本。工具不可用则说明失败，不伪造图和回执。",
+    "本任务的截图验收直接使用启动结果 url（http://127.0.0.1:临时端口/），在末尾附加页面 hash 路由。先 inspect 核实脱敏演示数据，再截图。截图生成不依赖公网预览入口、代理规则或部署；不得用生产页面冒充。本机 url 只用于工具验收，不作为给用户的入口链接；交付图片与工作区内文件路径即可。对外入口链接仍使用备用域名 console.example.com。",
+    "修改预览代码之前拍 Before；完成预览改动后在相同页面、相同脱敏数据、相同滚动与交互状态下拍 After。路由有 :id 时使用真实演示条目；全局导航至少检查一级导航和二级页关闭胶囊。",
+    "每个问题页面必须有 390x844、1280x800，light / dark 四组完整对比；全局导航的一级、二级页分别四组。图片使用 PNG，平台截图 path 指定当前 worktree 内的绝对路径。",
+    `用 record-capture.mjs --run ${run} --runs-dir "$PWD/.ui-refinement-runs" --phase before|after --route '#/实际路由' --viewport 390x844 --theme light --state default --receipt '<平台回执>' --path '<平台返回原路径>' --sha256 '<平台返回哈希>' 登记每张图。必须保留原始 path、receiptId、sha256，不能以拷贝路径冒充原始路径。`,
+    `完成后写 .ui-refinement-runs/${run}/comparison.json：JSON 对象包含 findingId=${JSON.stringify(finding.id)}、sourceCommit=${JSON.stringify(finding.uiContext?.sourceCommit)}、summary（具体改动说明）、fixture（共用演示数据说明）；截图在同目录 captures.json。仅全部成功后才写 comparison.json。`,
+    `失败时写 .ui-refinement-runs/${run}/failure.json：{findingId:${JSON.stringify(finding.id)},sourceCommit:${JSON.stringify(finding.uiContext?.sourceCommit)},status:"failed",stage:"失败步骤",reason:"具体失败原因"}，最终回复以「预览失败：具体原因」开头，不写成功 manifest。结束时用同一已安装启动器 --stop --run ${run} --cwd "$PWD" --runs-dir "$PWD/.ui-refinement-runs" 停止页面服务及转发网关，保留截图、登记与预览文件，不清理 worktree。`,
+    "本任务仅做预览，审核通过后平台另开正式修复会话。"
+  ].join("\n");
+}
+
+/** 正式修复与补验收共用契约：版本来自 git 事实，绝不复用方案预览截图。 */
+function acceptanceInstructions(f: Finding, baseCommit = "修复 worktree 创建时的 baseCommit", head = "本次修复完成并提交后的完整 HEAD SHA"): string {
+  return [
+    "实际修复验收：用 git 事实核实下列两个版本，Before 必须是修复起点，After 必须是实际修复提交。不得使用方案预览代替实际修复。",
+    `Before：${baseCommit}；After：${head}。`,
+    `在当前独立 worktree 内用两个独立目录分别检出上述提交；不要改动原修复分支，不提交、不合并、不推送、不部署。使用已安装启动器 node ${JSON.stringify(previewStarter)} --app heji-web --run <ui-YYYYMMDD-HHMM-xxxx> --cwd <检出目录> --runs-dir "$PWD/.ui-refinement-runs" 分别启动隔离服务。启动器强制临时数据与隔离部署身份；以输出 url（本机临时端口）直接访问各自实例，禁止读写生产数据。`,
+    "截图仅使用 platform_browser（MCP browser），先 inspect 再交互；不可自写 Playwright/Puppeteer/Selenium 截图脚本。本地隔离截图不依赖公网入口或部署，不能拍生产页面冒充。本机 url 仅用于工具验收；对外入口链接使用 console.example.com。",
+    `页面 ${f.uiContext?.route}：相同脱敏数据、滚动与交互状态，每个页面都要 390x844、1280x800 的 light/dark 四组 Before/After PNG；全局导航至少一级、二级两页。`,
+    `交付到 .self-heal-acceptance/${f.id}/：captures.json 为 {captures:[{phase,route,viewport,theme,state,path,receiptId,sha256}]}，保留平台原始路径、回执和哈希，截图路径须在当前 worktree 内。`,
+    `全部完成后写同目录 comparison.json：{findingId:${JSON.stringify(f.id)},sourceCommit:${JSON.stringify(f.uiContext?.sourceCommit)},baseCommit:"完整修复起点 SHA",head:"完整实际修复 SHA",summary:"实际改了什么",fixture:"共用脱敏数据说明"}。缺图或版本不匹配不得写成功 manifest。`,
+    `按启动时记录的精确 PID 停止临时服务；截图与 manifest 交付完成后删除临时检出的 Before / After 源码副本目录，仅保留 .self-heal-acceptance/${f.id}/ 下的交付文件、截图和当前 worktree。`
+  ].join("\n");
+}
+
+export function uiAcceptancePrompt(f: Finding, baseCommit: string, head: string): string {
+  return [`[UI 自愈 · 补齐实际修复验收] ${f.title}`, "用户仅授权补齐待部署修复的验收截图；不重新设计、不修改实际修复代码，不提交、不合并、不推送、不部署。",
+    `先在当前独立 worktree 执行 git checkout --detach ${head}，结束时 HEAD 仍为此提交。`, acceptanceInstructions(f, baseCommit, head)].join("\n");
 }

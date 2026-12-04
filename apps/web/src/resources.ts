@@ -325,7 +325,7 @@ export function serviceStatus(input: {
  * 也不冒充服务商账单；只给脱敏身份摘要，不含任何凭据。
  */
 /** 订阅账号在资源页上的名字；Pi 不在此列 */
-export const RUNTIME_QUOTA_LABEL: Record<string, string> = { "claude-code": "Claude（订阅）", codex: "OpenAI（ChatGPT 订阅）", antigravity: "Google（AI Pro 订阅）" };
+export const RUNTIME_QUOTA_LABEL: Record<string, string> = { "claude-code": "Claude（订阅）", codex: "OpenAI（ChatGPT 订阅）", antigravity: "Google（AI Pro 订阅）", qodercn: "QoderCN（订阅）" };
 
 export function runtimeQuotaServices(
   profiles: Array<RuntimeProfile & { rateLimit?: RateLimitSnapshot & { stale: boolean } }>,

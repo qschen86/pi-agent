@@ -2,11 +2,21 @@ import type {Capability,CapabilityTransport,Provider,ResourceKind,Risk,Service} 
 const str={type:'string',minLength:1,maxLength:10000};
 function capability(provider:Provider,resource:string,action:string,title:string,risk:Risk='read',properties:Record<string,unknown>={},required:string[]=[],kind?:ResourceKind):Capability{
  const resourceKind:ResourceKind=kind??(provider==='github'?'repo':resource==='zone'||resource==='dns'?'zone':'account');
- const transport:CapabilityTransport=provider==='google'?'cli':'rest';
+ const transport:CapabilityTransport=(provider==='google'||provider==='aliyun')?'cli':'rest';
  // The bridge spawns a process, so it gets a little more headroom than a plain HTTP read.
  return {id:`${provider}.${resource}.${action}`,provider,title,risk,resourceKind,timeoutMs:transport==='cli'?30000:20000,transport,inputSchema:{type:'object',additionalProperties:false,properties,required}};
 }
+const ALIYUN_CAPABILITIES:Capability[]=[
+ capability('aliyun','region','read','查看阿里云地域','read',{},[],'region'),
+ capability('aliyun','domain','read','查看域名状态与到期时间','read',{},[],'domain'),
+ ...(['ecs','swas'] as const).flatMap(kind=>[
+  capability('aliyun',kind,'list',`列出${kind==='ecs'?' ECS ':'轻量应用服务器'}实例与到期时间`,'read',{},[],'region'),
+  capability('aliyun',kind,'read',`查看${kind==='ecs'?' ECS ':'轻量服务器'}实例`,'read',{},[],kind),
+  ...(['start','stop','reboot'] as const).map(action=>capability('aliyun',kind,action,`${({start:'启动',stop:'停止',reboot:'重启'})[action]}${kind==='ecs'?' ECS ':'轻量服务器'}实例`,'write',{},[],kind)),
+ ]),
+];
 export const CATALOG:Capability[]=[
+ ...ALIYUN_CAPABILITIES,
  capability('github','repo','read','读取仓库'),capability('github','pr','read','读取拉取请求'),
  capability('github','issue','read','读取议题'),capability('github','workflow','read','读取工作流运行'),capability('github','release','read','读取发布'),
  capability('github','pr','create','创建拉取请求','write',{title:str,head:str,base:str,body:str,draft:{type:'boolean'}},['title','head','base']),
@@ -38,7 +48,8 @@ export const SERVICES:Service[]=[
   {kind:'cli',label:'Google Workspace CLI',available:true},
   {kind:'mcp',label:'官方远端 MCP',available:false,note:'后续阶段'},
  ]},
+ {id:'aliyun',name:'阿里云',description:'ECS、轻量服务器与域名',modes:[{kind:'cli',label:'阿里云 CLI',available:true}]},
 ];
-export const CONNECTORS=SERVICES.map(s=>({id:s.id,name:s.name,installed:true,transport:(s.id==='google'?'cli':'rest') as CapabilityTransport}));
+export const CONNECTORS=SERVICES.map(s=>({id:s.id,name:s.name,installed:true,transport:(s.id==='google'||s.id==='aliyun'?'cli':'rest') as CapabilityTransport}));
 export function serviceOf(provider:Provider):Service|undefined{return SERVICES.find(s=>s.id===provider);}
 export function modeLabel(provider:Provider,mode:'cli'|'mcp'|'api'):string{return serviceOf(provider)?.modes.find(m=>m.kind===mode)?.label??mode;}

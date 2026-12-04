@@ -30,7 +30,7 @@ function sleepSync(ms: number) { Atomics.wait(sleepCell, 0, 0, ms); }
 
 export const DEFAULT_SETTINGS: RuntimeSettings = {
   workspaceRoots: [],
-  history: { codex: { enabled: false, roots: [] }, "claude-code": { enabled: false, roots: [] }, pi: { enabled: false, roots: [] }, antigravity: { enabled: false, roots: [] } },
+  history: { codex: { enabled: false, roots: [] }, "claude-code": { enabled: false, roots: [] }, pi: { enabled: false, roots: [] }, antigravity: { enabled: false, roots: [] }, qodercn: { enabled: false, roots: [] } },
   publicControl: false,
   publicHistory: false,
   maxRunningPerProfile: 2
@@ -361,8 +361,32 @@ export class RuntimeStore {
     });
   }
   rateLimits(): Record<string, RateLimitSnapshot> { return readJson(join(this.dir, "rate-limits.json"), {}); }
+  /** Qoder 套餐用量历史供费用核算；旧数据至少保留最后一次真实采样。 */
+  creditSamples(): RateLimitSnapshot[] {
+    const rows: RateLimitSnapshot[] = [];
+    try {
+      for (const line of readFileSync(join(this.dir, "credit-samples.jsonl"), "utf8").split("\n")) {
+        if (!line.trim()) continue;
+        try { rows.push(JSON.parse(line) as RateLimitSnapshot); } catch { /* 跳过中断写入的一行 */ }
+      }
+    } catch { /* 首次升级还没有历史 */ }
+    return [...rows, ...Object.values(this.rateLimits()).filter(s => s.runtimeKind === "qodercn")];
+  }
   saveRateLimit(s: RateLimitSnapshot): void {
     const all = this.rateLimits();
+    if (s.runtimeKind === "qodercn") {
+      const prev = all[s.identityScopeId];
+      const plan = s.windows.find(w => w.label === "套餐");
+      const old = prev?.windows.find(w => w.label === "套餐");
+      // 同一天、同一比例的重复刷新无需追加；跨天保留采样，便于判断覆盖范围。
+      if (prev?.available && old && (!s.available || !plan)) {
+        // 一次失败刷新也不能抹掉升级前尚未记入历史的有效快照。
+        appendFileSync(join(this.dir, "credit-samples.jsonl"), JSON.stringify(prev) + "\n", { mode: 0o600 });
+      } else if (s.available && plan && (plan.usedPercent !== old?.usedPercent || plan.resetsAt !== old?.resetsAt || s.sampledAt.slice(0, 10) !== prev?.sampledAt.slice(0, 10))) {
+        appendFileSync(join(this.dir, "credit-samples.jsonl"),
+          [...(prev?.available ? [prev] : []), s].map(row => JSON.stringify(row)).join("\n") + "\n", { mode: 0o600 });
+      }
+    }
     all[s.identityScopeId] = s;
     writeJson(join(this.dir, "rate-limits.json"), all);
   }

@@ -182,6 +182,8 @@ export interface ProbeOutcome {
 
 export interface RuntimeDriver {
   readonly kind: RuntimeKind;
+  /** 驱动代码声明的能力签名：驱动升级新增/调整能力时变化，供管理器启动时自动重检刷新旧快照 */
+  readonly capabilitySignature?: string;
   /** Complete host-owned evaluation policy; absent while any effective tool channel is unknown. */
   evaluationPolicy?(): { version: string; channels: string[] } | undefined;
   probe(): Promise<ProbeOutcome>;
@@ -216,4 +218,9 @@ export const iso = (ms: number | null | undefined): string | undefined =>
 
 export function cap(status: Capability["status"], reason: string, version?: string): Capability {
   return { status, reason, ...(version ? { version } : {}) };
+}
+
+/** 根据驱动代码支持的能力列表生成稳定签名；驱动新增或移除能力时签名自动变化，重启后触发一次自动重检。 */
+export function capabilitySignature(capabilities: readonly CapabilityName[]): string {
+  return [...new Set(capabilities)].sort().join(",");
 }

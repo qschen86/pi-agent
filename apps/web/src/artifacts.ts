@@ -52,12 +52,12 @@ const product = (id: string): ArtifactProduct => {
 
 const SOURCES: Source[] = [
   {
-    // 股票持仓面板不登记在 artifact-products.ts：那份清单是待办分类器的实体词表（一律归入「小游戏」组），
+    // 股票策略面板不登记在 artifact-products.ts：那份清单是待办分类器的实体词表（一律归入「小游戏」组），
     // 把金融应用塞进去会污染分类结果。这里单独一条，产物库里仍然只有这一处登记。
     // category "apps" = 跟待办 / 通讯录 / 股票这些内置应用同住产物库的「应用」页签（前端内置，不占分类）。
     id: "position-guard",
     category: "apps",
-    name: "股票持仓",
+    name: "股票策略",
     emoji: "📊",
     accent: "#4d9cff",
     summary: "港美股策略看板 · 三态 → 姿态 → 目标仓位 → 分 3 批执行",

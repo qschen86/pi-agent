@@ -279,7 +279,7 @@ function renderRtNew(opts = {}) {
   if (ui.rt.busy !== "create" && !ui.rt.confirm && rtImageDraft("new").pending) ui.rt.confirm = rtImageDraft("new").pending;
   if (ui.rt.confirm) return rtConfirmView(ui.rt.confirm);
   const set = (k) => (ev) => { f[k] = ev.target.value; if (k === "prompt") rtSaveImageDraft("new", f.prompt); ui.rt.formError = ""; };
-  const permissions = p && p.permissionOptions && p.permissionOptions.length ? p.permissionOptions : [{ id: rtDefaultPermission(f.runtimeKind), label: f.runtimeKind === "codex" ? "Ask for approval" : f.runtimeKind === "pi" ? "原生工具权限" : f.runtimeKind === "antigravity" ? "自动审批" : "默认审批", detail: "检查连接后显示该运行时支持的权限模式。" }];
+  const permissions = p && p.permissionOptions && p.permissionOptions.length ? p.permissionOptions : [{ id: rtDefaultPermission(f.runtimeKind), label: f.runtimeKind === "codex" ? "Ask for approval" : f.runtimeKind === "pi" ? "原生工具权限" : f.runtimeKind === "antigravity" || f.runtimeKind === "qodercn" ? "自动审批" : "默认审批", detail: "检查连接后显示该运行时支持的权限模式。" }];
   const selectable = rtSelectableModels(f.runtimeKind, p);
   if (p && f.model && !selectable.models.some((m) => m.id === f.model)) f.model = "";
   // 默认模型没被勾选：落到第一个可选模型，而不是让运行时用未授权的默认模型
@@ -319,7 +319,7 @@ function renderRtNew(opts = {}) {
           h("img", { class: "rt-heji-logo rt-heji-logo-dark", src: "/icons/heji-logo-dark.png", alt: "合己 heji" }),
           h("span", { class: "rt-heji-sparkle s1", "aria-hidden": "true" }, "✦"),
           h("span", { class: "rt-heji-sparkle s2", "aria-hidden": "true" }, "✦")),
-        h("h1", {}, "想让合己做什么？"),
+        h("h1", {}, "想让", h("span", { class: "rt-brand-word" }, "合己"), "做什么？"),
         h("p", { class: "rt-heji-sub" }, home ? "选一个运行时直接开始，或从左侧继续进行中的会话" : "按当前余量优先级排序，点选即可开始"))),
     h("section", { class: "rt-new-dock", "aria-label": home ? "合己即用输入框" : "新建运行时会话" },
       rtNewModeSwitch(),
@@ -339,7 +339,7 @@ function renderRtNew(opts = {}) {
               h("span", { class: "rt-runtime-name" },
                 typeof rtRuntimeBrandIcon === "function" ? rtRuntimeBrandIcon(kind) : h("span", { class: `rt-glyph ${kind}`, "aria-hidden": "true" }, RT_GLYPH[kind]),
                 // 手机新版卡片用单色品牌图标（与会话列表底部小卡同源），彩色图标仅桌面显示，由 CSS 二选一
-                h("span", { class: "rt-name-mono", "aria-hidden": "true" }, RT_ACCOUNT_LOGO[kind] ? rtAccountLogo(RT_ACCOUNT_LOGO[kind]) : "π"),
+                h("span", { class: `rt-name-mono ${kind}`, "aria-hidden": "true" }, RT_ACCOUNT_LOGO[kind] ? rtAccountLogo(RT_ACCOUNT_LOGO[kind]) : (RT_GLYPH[kind] || "π")),
                 h("span", { class: "rt-name-full" }, RT_KIND[kind]),
                 h("span", { class: "rt-name-short", "aria-hidden": "true" }, RT_SHORT[kind]),
                 loadingLabel ? h("span", { class: "rt-runtime-loading", role: "status", title: loadingLabel }, h("span", { class: "rt-note-launch-spinner", "aria-hidden": "true" }), h("span", { class: "sr-only" }, loadingLabel)) : null),

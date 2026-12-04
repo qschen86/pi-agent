@@ -91,6 +91,8 @@ const TASK_BOARDS: Record<string, BoardId> = {
   "nightly-regression": "ci-deploy",
   "nightly-regression-check": "ci-deploy",
   "deploy-review": "ci-deploy",
+  "web-supervisor": "other",
+  "disk-guard": "other",
   "health-guard": "remote-access",
   "backup-host-activation": "remote-access",
   "codex-reset-nightly": "runtime",

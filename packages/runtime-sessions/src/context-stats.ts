@@ -15,11 +15,12 @@ export function inferModelContextWindow(
   }
   const m = String(model ?? "").trim().toLowerCase();
   if (/\[1m\]|\b1m\b|gemini/.test(m)) return 1_000_000;
-  if (/deepseek|glm/.test(m)) return 128_000;
+  if (/deepseek|glm|qwen|qmodel|qfmodel|dmodel|dfmodel|gmodel|gfmodel|kmodel|mmodel|jmodel|kimi|minimax|step-/.test(m)) return 128_000;
   if (/claude/.test(m)) return totalTokens > 200_000 ? 1_000_000 : 200_000;
   if (/gpt-5/.test(m)) return totalTokens > 272_000 ? 1_000_000 : 272_000;
   if (/\b(?:o1|o3|o4|gpt-4)/.test(m)) return 200_000;
   if (runtimeKind === "antigravity") return 1_000_000;
+  if (runtimeKind === "qodercn") return 128_000;
   if (runtimeKind === "claude-code") return totalTokens > 200_000 ? 1_000_000 : 200_000;
   if (runtimeKind === "codex") return totalTokens > 272_000 ? 1_000_000 : 272_000;
   return undefined;

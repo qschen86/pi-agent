@@ -7,8 +7,10 @@
  * 独立进程的定时任务（每晚全部测试这类）通过 POST /api/self-heal/intake 落到自愈 state 里（InboundItem），夜检开始时一起取走。
  * 去重键沿用各来源自己的指纹，保证同一根因不会因为来源不同而开两条结论。
  */
+import type { HealDoctor } from "./doctors.js";
+import type { UiContext } from "./ui-preview.js";
 import type { Assessment } from "../error-stats/store.js";
-import type { Impact } from "./store.js";
+import type { Impact, UiIssueRecord } from "./store.js";
 import { boardOfFingerprint, type BoardId } from "./boards.js";
 import type { Plan } from "./policy.js";
 import type { TaskRef } from "./store.js";
@@ -30,6 +32,7 @@ export interface InboundItem {
 
 /** 一条结论候选：谁发现的、属于哪个板块、去重键、方案与证据。 */
 export interface IntakeItem {
+  doctors?: HealDoctor[];
   board: BoardId;
   source: IntakeSource;
   /** 去重键：错误统计指纹 / 链路 finding 指纹（传输层报错用固定簇键，见 cluster.ts）/ 缓存告警 dedupKey / 测试文件 */
@@ -43,12 +46,17 @@ export interface IntakeItem {
   confidence: "high" | "medium" | "low";
   reason: string;
   plan: Plan;
+  uiContext?: UiContext;
+  /** UI 巡检的问题清单（结构化，点「不修复」时据此记界面裁定） */
+  uiIssues?: UiIssueRecord[];
   /** 分析过程：默认折叠，点开才看 */
   analysis: string[];
   /** 只读引用（证据包、测试文件、会话），不再指向待办 */
   refs?: Array<Omit<TaskRef, "id" | "at">>;
   /** 另一路来源已经覆盖这个根因时，填那条结论的去重键，不再另起一条 */
   coveredBy?: string;
+  /** 允许自动开修复会话，但修完提交后必须等人类确认才部署（不走改动核对自动上线） */
+  requireDeployConfirm?: boolean;
 }
 
 export interface IntakeSink {
@@ -98,6 +106,7 @@ export const toItems = (item: IntakeItem | undefined): IntakeItem[] => (item ? [
 /** 错误统计的评估 → 自愈候选（夜检投递和旧待办迁移共用）。 */
 export function statsItem(fingerprint: string, a: Assessment, rule?: string): IntakeItem {
   return {
+    doctors: [{ stage: "analysis", name: "报错分析医生", runtime: "model-port", ...(a.model ? { model: a.model } : {}), status: "ok", startedAt: a.at }],
     board: boardOfFingerprint(fingerprint), source: "stats", key: fingerprint,
     title: a.title.slice(0, 60), impact: { occurrences: a.total, runtimeCount: a.runtimes }, verdict: a.verdict, confidence: a.confidence, reason: a.reason,
     plan: { title: a.title, rootCause: a.rootCause, impact: a.impact, proposal: a.proposal, benefit: a.benefit, cost: a.cost, risk: a.risk, acceptance: a.acceptance },

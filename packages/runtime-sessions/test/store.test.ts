@@ -6,6 +6,31 @@ import { mergeEvent, RuntimeStore } from "../src/store.js";
 
 const dirs: string[] = [];
 afterEach(() => dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })));
+it("preserves Qoder credit samples across refresh, renewal and restart", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rt-credits-")); dirs.push(dir);
+  const store = new RuntimeStore(dir);
+  const sample = (usedPercent: number, sampledAt: string, resetsAt = "2026-12-04T16:00:00Z") => ({
+    identityScopeId: "qoder-account", runtimeKind: "qodercn" as const, available: true,
+    source: "test", sampledAt, windows: [{ label: "套餐", usedPercent, resetsAt }]
+  });
+  store.saveRateLimit(sample(25, "2026-12-01T01:00:00Z"));
+  store.saveRateLimit(sample(50, "2026-12-02T01:00:00Z"));
+  store.saveRateLimit(sample(0, "2026-12-05T01:00:00Z", "2027-01-04T16:00:00Z"));
+  const rows = new RuntimeStore(dir).creditSamples();
+  expect(rows.some(s => s.windows[0]?.usedPercent === 25)).toBe(true);
+  expect(rows.some(s => s.windows[0]?.usedPercent === 50)).toBe(true);
+  expect(rows.at(-1)?.windows[0]?.usedPercent).toBe(0);
+});
+it("keeps a legacy Qoder quota snapshot when the first refresh fails", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rt-credits-failed-")); dirs.push(dir);
+  const store = new RuntimeStore(dir);
+  const legacy = { identityScopeId: "qoder", runtimeKind: "qodercn" as const, available: true,
+    sampledAt: "2026-12-02T01:00:00Z", source: "test",
+    windows: [{ label: "套餐", usedPercent: 50, resetsAt: "2026-12-04T16:00:00Z" }] };
+  writeFileSync(join(store.dir, "rate-limits.json"), JSON.stringify({ qoder: legacy }));
+  store.saveRateLimit({ ...legacy, available: false, windows: [], sampledAt: "2026-12-03T01:00:00Z" });
+  expect(new RuntimeStore(dir).creditSamples()).toContainEqual(legacy);
+});
 it("loads legacy history without losing settings and keeps Pi history unauthorized", () => {
   const dir = mkdtempSync(join(tmpdir(), "rt-legacy-")); dirs.push(dir);
   const store = new RuntimeStore(dir);

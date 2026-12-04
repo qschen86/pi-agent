@@ -6,11 +6,11 @@ import { boundedJson, redactStack, redactText, shapePath } from "./redact.js";
 export const EVENT_NAMES = new Set([
   "js_error", "unhandled_rejection", "resource_error", "request_failed", "request_slow",
   "op_start", "op_success", "op_failure", "op_timeout", "op_cancelled", "op_recovered",
-  "app_visibility_changed", "app_resumed", "page_ready", "startup_stage", "sw_update_detected", "sw_controller_changed",
+  "app_visibility_changed", "app_resumed", "page_ready", "page_view", "startup_stage", "sw_update_detected", "sw_controller_changed",
   "telemetry_dropped", "report_opened", "network_window"
 ]);
 /** 可淘汰的明细：当天容量到 80% 后先停写这一类 */
-const SUCCESS_CLASS = new Set(["op_start", "op_success", "request_slow", "app_visibility_changed", "app_resumed", "page_ready", "startup_stage", "sw_update_detected", "sw_controller_changed", "report_opened", "network_window"]);
+const SUCCESS_CLASS = new Set(["op_start", "op_success", "request_slow", "app_visibility_changed", "app_resumed", "page_ready", "page_view", "startup_stage", "sw_update_detected", "sw_controller_changed", "report_opened", "network_window"]);
 const ENTRIES = new Set(['primary', 'backup', 'local', 'unknown']);
 /** Labels only, never persist a raw host, origin, IP, or user-supplied URL. Not an authorization check. */
 export function ingressEntry(host: string | undefined): string {

@@ -21,7 +21,7 @@ export interface AuthSessionRecord {
   revokedAt?: string;
   revokeReason?: string;
   userAgent: string;
-  kind?: "browser" | "device";
+  kind?: "browser" | "device" | "acceptance";
   /** 手机 App 的稳定安装标识：同一台手机重新配对时复用同一条设备会话，不新增记录。 */
   deviceId?: string;
 }
@@ -35,6 +35,8 @@ const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 export const normalizeDeviceId = (raw: unknown): string | undefined =>
   typeof raw === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(raw) ? raw : undefined;
 const DEVICE_WINDOW_MS = 90 * 24 * 3600_000;
+/** 验收登录态：只给平台浏览器用的短期登录，绝对期限固定，不续期（见 issueAcceptance）。 */
+export const ACCEPTANCE_TTL_MS = 60 * 60_000;
 
 export class AuthSessions {
   private records: Record<string, AuthSessionRecord> = {};
@@ -68,6 +70,34 @@ export class AuthSessions {
     this.prune();
     this.save(true);
     return { token, record };
+  }
+
+  /**
+   * 验收专用登录：平台浏览器在备用域名上验收时用，令牌只在宿主进程内流转，模型拿不到。
+   * 绝对期限 ACCEPTANCE_TTL_MS、不续期；不进登录列表；服务端另拒绝它访问 /api/auth/*（见 server.ts）。
+   * `label` 只写会话标识，不写令牌。
+   */
+  issueAcceptance(label: string): { token: string; record: AuthSessionRecord } {
+    const token = randomBytes(32).toString("base64url");
+    const now = Date.now();
+    const record: AuthSessionRecord = {
+      id: `la-${randomUUID().slice(0, 12)}`, tokenHash: hash(token), passwordTag: this.passwordTag,
+      createdAt: new Date(now).toISOString(), expiresAt: new Date(now + ACCEPTANCE_TTL_MS).toISOString(), lastSeenAt: new Date(now).toISOString(),
+      kind: "acceptance", userAgent: `platform-acceptance ${label}`.slice(0, 160)
+    };
+    this.records[record.id] = record;
+    this.prune();
+    this.save(true);
+    return { token, record };
+  }
+
+  /** 启动清扫：上个进程崩溃或重启时没来得及作废的验收登录一律作废（浏览器随进程一起没了）。 */
+  revokeAllAcceptance(reason: string): number {
+    if (this.opts.file) this.inspectFresh(undefined);
+    let n = 0;
+    for (const r of Object.values(this.records)) if (r.kind === "acceptance" && !r.revokedAt) { r.revokedAt = new Date().toISOString(); r.revokeReason = reason; n++; }
+    if (n) this.save(true);
+    return n;
   }
 
   /** 有效则返回记录并刷新最后使用时间；过期、闲置超时、吊销、改过密码都返回 undefined */
@@ -200,7 +230,7 @@ export class AuthSessions {
   list(): Array<Omit<AuthSessionRecord, "tokenHash" | "passwordTag"> & { active: boolean }> {
     if (this.opts.file) this.inspectFresh(undefined);
     const now = Date.now();
-    return Object.values(this.records).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 50).map(({ tokenHash: _t, passwordTag, ...r }) => ({
+    return Object.values(this.records).filter((r) => r.kind !== "acceptance").sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 50).map(({ tokenHash: _t, passwordTag, ...r }) => ({
       ...r, active: !r.revokedAt && passwordTag === this.passwordTag && Date.parse(r.expiresAt) > now && Date.parse(r.lastSeenAt) + (r.kind === 'device' ? DEVICE_WINDOW_MS : this.idleMs) > now
     }));
   }

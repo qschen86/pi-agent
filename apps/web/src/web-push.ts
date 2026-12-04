@@ -8,6 +8,7 @@ import { join } from "node:path";
 import webpush from "web-push";
 import { withHostMutex } from "@pi-agent/runtime-sessions";
 import type { ProjectedEvent, RuntimeSessionManager, SessionBinding } from "@pi-agent/runtime-sessions";
+import { isSelfHealSession } from './session-push-policy.js';
 
 export type NotificationKind = "reply" | "completed" | "failed" | "approval" | "reminder";
 export interface NotificationPreferences {
@@ -251,7 +252,7 @@ export class WebPushService {
     return b && this.eligible(b) ? b : undefined;
   }
   private eligible(b: SessionBinding): boolean {
-    return !b.archived && !b.evaluation && b.sourceMode === "platform-managed";
+    return !b.archived && !b.evaluation && b.sourceMode === "platform-managed" && !isSelfHealSession(this.opts.runtime.store, b);
   }
   private relevant(e: ProjectedEvent): boolean {
     return e.source !== "history" && !e.subagent && !e.partial && (

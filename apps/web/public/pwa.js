@@ -132,20 +132,20 @@
   // A connection change is a recovery boundary, rather than an ordinary background
   // update: finish checking and applying in this page, without waiting for another tap.
   const RECOVERY_DELAYS = [1500, 3000, 6000, 12000];
-  let recovering = false, recoveryBusy = false, recoveryStep = 0, recoveryTimer, recoveryNotice, recoveryPhase = '';
+  let recovering = false, recoveryBusy = false, recoveryStep = 0, recoveryTimer, recoveryPhase = '';
   // 真假恢复：只有确实断开过（浏览器报过 offline、上一次恢复还没收尾）才算「连接恢复」，才播提示；
   // 回到前台、页面重载、线路角标变化触发的只是常规版本核对，核对成功就静默。
   let offlineSeen = typeof navigator !== 'undefined' && navigator.onLine === false;
   function recoveryStatus(phase, text) {
     recoveryPhase = phase;
-    clearTimeout(recoveryNotice?._toastTimer);
-    recoveryNotice?.remove();
-    recoveryNotice = text ? window.piToast(text, { scene: 'connection', ms: phase === 'ready' ? 4000 : 2147483647, tone: phase === 'failed' || phase === 'blocked' ? 'warn' : '', attrs: { 'data-connection-recovery': phase } }) : null;
-    if (phase === 'failed' && recoveryNotice) {
-      const retry = document.createElement('button'); retry.type = 'button'; retry.className = 'btn small'; retry.textContent = '重试连接';
-      retry.addEventListener('click', () => void recoverConnection(true, 'recover'));
-      recoveryNotice.insertBefore(retry, recoveryNotice.lastElementChild);
-    }
+    if (!text) { globalThis.piNotice?.dismiss('connection-recovery'); return; }
+    // 同一个 key 原地更新：恢复中 → 已恢复是同一条在变；只有失败带「重试连接」，要用户处理的不自动消失
+    globalThis.piNotice?.show({
+      key: 'connection-recovery', scene: 'connection', text, ttl: phase === 'ready' ? 4000 : Infinity,
+      tone: phase === 'failed' || phase === 'blocked' ? 'warn' : phase === 'ready' ? 'success' : 'info',
+      attrs: { 'data-connection-recovery': phase },
+      action: phase === 'failed' ? { label: '重试连接', run: () => void recoverConnection(true, 'recover') } : undefined,
+    });
   }
   function retryRecovery() {
     if (recoveryTimer || !recovering) return;
@@ -249,12 +249,11 @@
   async function prepareInBackground(m) {
     if (!silent || !m || nativePrep === m.release || downloaded(m)) return;
     nativePrep = m.release;
-    tip(`有最新更新，正在后台下载（${fmtVersion(m.version) || '新版本'}）`);
+    // 下载中、下载失败都在更新面板里就地展示（状态文案 + 失败后露出「有更新」入口），不弹提示条；只有「已准备好」是用户不在面板时的结果通知。
     try {
       if (await prepare(m)) tip('有最新更新，已准备好，切换页面后生效');
     } catch (error) {
       failure(error, '');
-      tip('有最新更新，后台下载没完成，稍后会再试', 'warn');
     } finally { if (!downloaded(candidate)) nativePrep = ''; settleView(); }
   }
   // 下一次「刷新这个前端模块」的机会：切换路由或从后台回到前台。有草稿 / 提交中就先不动。
@@ -721,9 +720,16 @@
       if (recovering && recoveryPhase === 'blocked' && !protection()) retryRecovery();
     }, 1000);
     window.addEventListener('pagehide', e => { if (!e.persisted) { clearTimeout(recoveryTimer); clearTimeout(deferredCheck); clearInterval(poll); clearInterval(guardTimer); channel?.close(); } });
-    // 线路/入口换过（__heji_connection）要立刻核对并换上当前版本；只是从壳的缓存里启动（data-pi-shell）就静默核对。
-    if (new URL(location.href).searchParams.has('__heji_connection')) void recoverConnection(true, 'recover');
-    else if (document.documentElement.dataset.piShell) void recoverConnection(true, 'verify');
+    // 线路/入口参数（__heji_connection / __heji_release）只用于本次请求绕过旧缓存：启动后立刻从地址栏清掉，
+    // 避免留在历史栈里，之后系统返回或页面重载又误判成「刚重连」；核对统一走静默 verify，只有真的断过（offline）才弹「连接已恢复」。
+    const entryUrl = new URL(location.href);
+    const hasConnectionEntry = entryUrl.searchParams.has('__heji_connection');
+    if (hasConnectionEntry || entryUrl.searchParams.has('__heji_release')) {
+      entryUrl.searchParams.delete('__heji_connection');
+      entryUrl.searchParams.delete('__heji_release');
+      try { history.replaceState(history.state, '', entryUrl.pathname + entryUrl.search + entryUrl.hash); } catch {}
+    }
+    if (hasConnectionEntry || document.documentElement.dataset.piShell) void recoverConnection(true, 'verify');
     else setTimeout(() => void check(), 5000);
   }
   window.piPwa = { current, check, apply, inspect, recoverConnection, protection, blockers, state: () => ({ recovery: recoveryPhase, recoveryBusy, downloaded: downloaded(candidate), checking, applying, inspecting, upToDate, native, candidate: candidate?.release ?? null, latest: latest?.m.release ?? null, percent: job?.percent ?? null }) };

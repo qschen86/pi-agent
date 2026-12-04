@@ -22,7 +22,7 @@ import { readAntigravityContinuation } from "./antigravity-continuation.js";
 import { allowlistedEnv, RpcError } from "./codex-client.js";
 import type { NotificationMsg, ServerRequestMsg } from "./codex-client.js";
 import { underRoots } from "./codex.js";
-import { cap, DriverStageError } from "./driver.js";
+import { cap, capabilitySignature, DriverStageError } from "./driver.js";
 import type { DriverApproval, DriverEvent, HistoryItem, HistoryRead, NativeFingerprint, ProbeOutcome, RuntimeDriver, StartTurnArgs, TurnHandle, TurnResult, TurnSink } from "./driver.js";
 import { defaultPermissionMode, permissionOption, permissionOptions } from "./permissions.js";
 import { elicitationForm, questionsText } from "./questions.js";
@@ -95,6 +95,9 @@ interface BackgroundContinuationChannel {
 
 export class AntigravityDriver implements RuntimeDriver {
   readonly kind = "antigravity" as const;
+  readonly capabilitySignature = capabilitySignature([
+    "create", "read", "stream", "resume", "interrupt", "approval", "usage", "rateLimits", "roleInstructions", "imageInput"
+  ]);
   private turnClient?: AcpClient;
   private bypassTurnClient?: AcpClient;
   private historyClient?: AcpClient;

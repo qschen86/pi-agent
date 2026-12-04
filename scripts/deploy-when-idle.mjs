@@ -278,12 +278,21 @@ const ASSET_TAG_LINE = /^\s*<(?:script|link)\b[^>]*(?:src|href)="\/([^"?]+\.(?:j
 const assetTagPath = line => ASSET_TAG_LINE.exec(line)?.[1] ?? "";
 
 /**
- * 冲突块能不能自动合并：只允许「各自往同一处追加资源标签」和「同一标签只差 ?v=」。
+ * 冲突块能不能自动合并：
+ * - 三方合并：一侧相对 base 只差 ?v=（只是为自己改的资源重算了版本号），冲突全是另一侧的真实改动 →
+ *   原样采用另一侧（含删标签、改依赖属性），版本号随后统一重算；两侧都有真实改动则不动；
+ * - 否则只允许「各自往同一处追加资源标签」和「同一标签只差 ?v=」。
  * 有 base 段（git 用 diff3 样式）时要求 base 里的标签两侧都还在；没有 base 段时只认两侧同一批资源、逐行只差版本号。
  */
 function mergedAssetTags(ours, theirs, base, hasBase) {
-  if (!ours.length || !theirs.length) return undefined;
   const strip = line => line.replace(/(\?v=)[^"]*/g, "$1");
+  if (hasBase && base.length) {
+    const sameAs = (side, ref) => side.length === ref.length && side.every((line, k) => strip(line) === strip(ref[k]));
+    // 两侧都只差版本号时 ours 先判：取 theirs 或 ours 结果一样（版本号随后重算）
+    if (sameAs(ours, base)) return theirs;
+    if (sameAs(theirs, base)) return ours;
+  }
+  if (!ours.length || !theirs.length) return undefined;
   if (!hasBase) {
     if (ours.length !== theirs.length) return undefined;
     return ours.every((line, k) => /(?:src|href)="\/[^"?]+\.(?:js|css)\?v=/.test(line) && strip(line) === strip(theirs[k])) ? ours : undefined;
@@ -308,12 +317,47 @@ function integratedAssetVersions(path, text) {
   });
 }
 
+/**
+ * 目标提交自己的 index.html 里 js/css 版本号是否已经和该提交里的文件字节对不上（改了资源没跑 version-web-assets）。
+ * 直接读 git 对象，不碰任何工作区；读不到文件时当作没过期，留给门禁自己报。
+ */
+function staleAssetVersions(repo, target) {
+  const html = git(repo, "show", `${target}:apps/web/public/index.html`);
+  if (html === undefined) return false;
+  let stale = false;
+  html.replace(/((?:src|href)="\/(?:[^"?]+\.(?:js|css)))\?v=([^"]*)"/g, (m, prefix, v) => {
+    const r = spawnSync("git", ["-C", repo, "show", `${target}:apps/web/public${prefix.slice(prefix.indexOf('"') + 1)}`], { encoding: "buffer" });
+    if (r.status === 0 && createHash("sha256").update(r.stdout).digest("hex").slice(0, 12) !== v) stale = true;
+    return m;
+  });
+  return stale;
+}
+
+/**
+ * 设计 harness 变更日志检查（docs/design/CHANGELOG.md）：候选相对 main 当前提交的改动里，规范性设计文件有改动却没有日志条目覆盖，就不让它进部署。
+ * 为什么放在集成这一步：部署门禁跑在槽位克隆里，那里的 main 可能已经等于候选本身，对比不出差异，会话分支里的同名测试等于摆设；
+ * 老分支（切出时还没有这条门禁）合进来也只有在这里能被拦住。用宿主自己的 design-changelog.mjs 按提交读文件，不执行候选里的任何脚本。
+ * 控制目录里没有这个脚本（控制器还没升级）或脚本跑不出结果时不拦，只当没检查。
+ * @returns {{ok:false, conflicts:string[], detail:string}|null} 缺记录时的失败结果；通过或无法判定返回 null
+ */
+export function designChangelogGap(repo, baseline, sha) {
+  const script = fileURLToPath(new URL("./design-changelog.mjs", import.meta.url));
+  if (!existsSync(script) || !baseline || !sha) return null;
+  const r = spawnSync(process.execPath, [script, "--json", "--cwd", repo, "--base", baseline, "--head", sha], { encoding: "utf8", timeout: 30_000, maxBuffer: 4 * 1024 * 1024 });
+  let result;
+  try { result = JSON.parse(r.stdout); } catch { return null; }
+  if (result?.status !== "missing" || !Array.isArray(result.missing) || !result.missing.length) return null;
+  return { ok: false, conflicts: [], detail: `设计 harness 变更日志缺记录：${result.missing.join("、")} 相对 ${branchLabel(baseline)} 有改动，但 docs/design/CHANGELOG.md 没有新增条目覆盖它们。在 CHANGELOG.md 顶部补一条「## YYYY-MM-DD · 标题」（「文件」里用反引号列出这些路径，写清为什么和依据），提交后再请求部署` };
+}
+const branchLabel = (sha) => `main（${String(sha).slice(0, 7)}）`;
+
 /** Build a disposable host-owned candidate. Never modify a session worktree or main before gates pass. */
 export function integrateDeploy({ repo, target, live, branch = "main", root = ROOT }) {
   const baseline = git(repo, "rev-parse", "--verify", `refs/heads/${branch}^{commit}`);
   if (!baseline) return { ok: false, conflicts: [], detail: `找不到 ${branch} 分支` };
-  if ([baseline, live].filter(Boolean).every(sha => isAncestor(repo, sha, target)))
-    return { ok: true, sha: target, branch, cleanup() {} };
+  // 目标已包含 main 和线上时本可原样上线；但它自己的资源版本号过期（部署门禁 v27-assets 必红）就走下面的集成，由宿主重算后补一个提交
+  if ([baseline, live].filter(Boolean).every(sha => isAncestor(repo, sha, target)) && !staleAssetVersions(repo, target))
+    return designChangelogGap(repo, baseline, target) ?? { ok: true, sha: target, branch, cleanup() {} };
   const home = whenIdleDirs(root).home;
   mkdirSync(home, { recursive: true });
   const parent = mkdtempSync(join(home, "integration-"));
@@ -360,6 +404,8 @@ export function integrateDeploy({ repo, target, live, branch = "main", root = RO
     }
     const sha = git(path, "rev-parse", "HEAD");
     if (![baseline, live, target].filter(Boolean).every(s => isAncestor(repo, s, sha))) throw new Error("集成提交未包含全部输入版本");
+    const gap = designChangelogGap(repo, baseline, sha);
+    if (gap) { cleanup(); return gap; }
     return { ok: true, sha, branch, cleanup };
   } catch (e) { cleanup(); return { ok: false, conflicts: [], detail: e.message }; }
 }

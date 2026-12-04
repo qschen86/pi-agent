@@ -130,3 +130,31 @@ it('gives structured diagnostics instead of a bare timeout, queries read-only, a
   expect((await call({action:'click',selector:'a',waitMs:99999})).error).toContain('参数错误');
  }finally{await tool.dispose();await new Promise<void>(yes=>server.close(()=>yes()));rmSync(dir,{recursive:true,force:true});}
 });
+
+it('验收登录：只在打开备用域名时写 Cookie，临近到期才重新签发，浏览器关闭即作废；没有 provider 时不写',async()=>{
+ const dir=mkdtempSync(join(tmpdir(),'browser-accept-'));
+ const cookies:any[]=[],gotos:string[]=[];let closed=0,now=Date.now();
+ const page={unroute:async()=>{},route:async()=>{},goto:async(u:string)=>{gotos.push(u);},url:()=>'https://console.example.com/',context:()=>({addCookies:async(c:any[])=>{cookies.push(...c);}})};
+ const browser={newContext:async()=>({setDefaultTimeout(){},newPage:async()=>page}),close:async()=>{closed++;}} as unknown as Browser;
+ const issued:Array<{value:string;revoked:boolean;expiresAtMs:number}>=[];
+ const acceptanceAuth=(sessionId:string)=>{expect(sessionId).toBe('acc');const a={value:'tok'+issued.length,revoked:false,expiresAtMs:now+60*60_000};issued.push(a);return {value:a.value,expiresAtMs:a.expiresAtMs,revoke:()=>{a.revoked=true;}};};
+ const service=await startPlatformBrowser({sessionId:'acc',turnId:'t',workspace:dir,outputDir:dir,event:()=>{},launch:async()=>browser,acceptanceAuth});
+ const call=(args:unknown)=>new Promise<any>((yes,no)=>{const s=createConnection(service.access.socketPath);let data='';s.on('connect',()=>s.write(JSON.stringify(args)+'\n'));s.on('data',c=>data+=c);s.on('end',()=>yes(JSON.parse(data.split('\n')[0])));s.on('error',no);});
+ try{
+  expect((await call({action:'open',url:'http://127.0.0.1:8780/'})).ok).toBe(true);
+  expect(issued).toHaveLength(0);
+  expect((await call({action:'open',url:'https://console.example.com/'})).ok).toBe(true);
+  expect(cookies).toHaveLength(1);
+  expect(cookies[0]).toMatchObject({name:'pi_agent_session',value:'tok0',domain:'console.example.com',httpOnly:true,secure:true,path:'/'});
+  expect((await call({action:'open',url:'https://console.example.com/#/notes'})).ok).toBe(true);
+  expect(issued).toHaveLength(1);
+  const realNow=Date.now;Date.now=()=>realNow()+40*60_000;
+  try{expect((await call({action:'open',url:'https://console.example.com/'})).ok).toBe(true);}finally{Date.now=realNow;}
+  expect(issued.map(a=>a.revoked)).toEqual([true,false]);
+  expect(cookies[1].value).toBe('tok1');
+  expect((await call({action:'close'})).ok).toBe(true);
+  expect(issued.map(a=>a.revoked)).toEqual([true,true]);
+ }finally{await service.dispose();rmSync(dir,{recursive:true,force:true});}
+ const plain=await startPlatformBrowser({sessionId:'plain',turnId:'t',workspace:dir,outputDir:mkdtempSync(join(tmpdir(),'browser-accept2-')),event:()=>{},launch:async()=>browser});
+ try{const before=cookies.length;await new Promise<void>((yes,no)=>{const s=createConnection(plain.access.socketPath);s.on('connect',()=>s.write(JSON.stringify({action:'open',url:'https://console.example.com/'})+'\n'));s.on('data',()=>{});s.on('end',()=>yes());s.on('error',no);});expect(cookies.length).toBe(before);}finally{await plain.dispose();}
+});

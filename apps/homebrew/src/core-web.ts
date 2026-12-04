@@ -258,7 +258,7 @@ export async function createCore({ root, port, payloadRoot, networkInspector, co
 
   const authFlows = new RuntimeAuthFlowManager({
     cwd: workspace,
-    resolveBinary: kind => isComponentInstalled(root, kind) ? componentBinary(root, kind) : undefined,
+    resolveBinary: kind => isOptionalKind(kind) && isComponentInstalled(root, kind) ? componentBinary(root, kind) : undefined,
     envFor: kind => kind === 'antigravity' ? agyEnv : env,
     verifyProfile: async kind => {
       const profile = await runtime.probe(kind, { reloggedIn: true });
@@ -286,7 +286,7 @@ export async function createCore({ root, port, payloadRoot, networkInspector, co
 
   const capFor = (kind: RuntimeKind): RuntimeAuthCapability => {
     const enabled = enabledSet().has(kind);
-    const installed = kind === 'pi' ? true : isComponentInstalled(root, kind);
+    const installed = kind === 'pi' ? true : isOptionalKind(kind) ? isComponentInstalled(root, kind) : false;
     return {
       managedInstall: isOptionalKind(kind) && Boolean(componentInstall),
       requiresNetworkGate: isOptionalKind(kind) && Boolean(networkInspector),
@@ -294,7 +294,7 @@ export async function createCore({ root, port, payloadRoot, networkInspector, co
       enabled,
       isolatedCredentials: true,
       supportsApiKey: kind === 'pi' || kind === 'codex',
-      loginMode: kind === 'pi' ? 'api-key' : kind === 'codex' ? 'callback' : kind === 'antigravity' ? 'code-paste' : 'hybrid',
+      loginMode: kind === 'pi' ? 'api-key' : kind === 'codex' ? 'callback' : kind === 'antigravity' ? 'code-paste' : kind === 'qodercn' ? 'terminal' : 'hybrid',
     };
   };
 
@@ -306,6 +306,7 @@ export async function createCore({ root, port, payloadRoot, networkInspector, co
         'claude-code': capFor('claude-code'),
         pi: capFor('pi'),
         antigravity: capFor('antigravity'),
+        qodercn: capFor('qodercn'),
       }
     }),
     ...(networkInspector ? {

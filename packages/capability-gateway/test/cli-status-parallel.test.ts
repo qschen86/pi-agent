@@ -17,11 +17,11 @@ it('cliStatus 并行探测各 CLI：总耗时取最慢一个而不是累加，�
  };
  const workspace={probe:async()=>{await wait(200);return {cli:'gwscli',label:'Google Workspace CLI',hint:'',detected:false,reason:'not-installed'};}};
  const adapters=new RestAdapters((async()=>{await wait(200);return new Response(JSON.stringify({login:'owner',name:'owner'}));}) as unknown as typeof fetch);
- const gateway=new CapabilityGateway(store,new FileVault(join(root,'vault')),adapters,undefined,cli as never,undefined,workspace as never);
+ const gateway=new CapabilityGateway(store,new FileVault(join(root,'vault')),adapters,undefined,cli as never,undefined,workspace as never,{probe:async()=>{await wait(200);return {cli:'aliyun',detected:false};}} as never);
  const started=Date.now();
  const list=await gateway.cliStatus();
  const elapsed=Date.now()-started;
- expect(list.map(x=>x.cli)).toEqual(['gh','cf','gwscli']);
+ expect(list.map(x=>x.cli)).toEqual(['gh','cf','gwscli','aliyun']);
  expect(list[0]).toMatchObject({detected:true,account:'owner'});
  // 串行至少 200×3 + 200 = 800ms；并行约 400ms。
  expect(elapsed).toBeLessThan(650);

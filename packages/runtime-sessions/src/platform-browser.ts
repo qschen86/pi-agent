@@ -11,6 +11,10 @@ import type {DriverEvent} from './driver.js';
 import {readChatGPTShare} from './chatgpt-share.js';
 import {readPublicLink} from './public-link-reader.js';
 import {stableBridgePath} from './stable-bridge-path.js';
+/** 验收登录态：令牌只在宿主进程里流转，由本服务写进浏览器 Cookie，不经过模型；revoke 在浏览器关闭时调用。 */
+export interface AcceptanceAuth {value:string;expiresAtMs:number;revoke():void}
+export type AcceptanceAuthProvider=(sessionId:string)=>AcceptanceAuth;
+const ACCEPTANCE_HOST='console.example.com',ACCEPTANCE_COOKIE='pi_agent_session',ACCEPTANCE_RENEW_BEFORE_MS=30*60_000;
 export interface BrowserAccess {socketPath: string; pointerPath?: string; bridgePath: string; hookPath: string}
 const rawBrowserBridgePath=fileURLToPath(new URL('../../pi-runtime/src/platform-browser-mcp.mjs',import.meta.url));
 export const stableBrowserBridgePath=stableBridgePath;
@@ -21,14 +25,25 @@ export function verifyScreenshotReceipt(receipt:ScreenshotReceipt,sessionId:stri
  if(receipt.sessionId!==sessionId||!events.some(e=>e.source!=='platform'&&/platform_browser(?:__|\.)browser|^platform_browser$/.test(e.tool?.name??'')&&/completed|success/.test(e.tool?.status??'')&&/"action"\s*:\s*"screenshot"/.test(e.tool?.input??'')&&e.tool?.output?.includes(receipt.receiptId)))return false;
  try{return createHash('sha256').update(readFileSync(receipt.path)).digest('hex')===receipt.sha256;}catch{return false;}
 }
-export async function startPlatformBrowser(options:{sessionId:string;turnId:string;workspace:string;outputDir:string;event(e:DriverEvent):void;launch?:()=>Promise<Browser>;linkOnly?:boolean}) {
+export async function startPlatformBrowser(options:{sessionId:string;turnId:string;workspace:string;outputDir:string;event(e:DriverEvent):void;launch?:()=>Promise<Browser>;linkOnly?:boolean;acceptanceAuth?:AcceptanceAuthProvider}) {
  const tag=createHash('sha256').update(options.sessionId).digest('hex').slice(0,12);
  const dir=mkdtempSync(join(tmpdir(),`pb-${tag}-`)), socketPath=join(dir,'b.sock'), pointer=join(tmpdir(),`pb-${tag}.sock`);
  // Pin the guard bytes outside the agent workspace for this turn.
  for(const name of ['screenshot-policy-hook.mjs','screenshot-policy.mjs']){copyFileSync(fileURLToPath(new URL('../../pi-runtime/src/'+name,import.meta.url)),join(dir,name));chmodSync(join(dir,name),0o400);}
  let browser:Browser|undefined,page:Page|undefined,opening:Promise<Page>|undefined,closed=false,busy=false,theme='light';
  const sockets=new Set<Socket>(),receipts:ScreenshotReceipt[]=[];
- async function closeBrowser(){page=undefined;const pending=opening;opening=undefined;await pending?.catch(()=>undefined);await browser?.close();browser=undefined;}
+ let acceptance:AcceptanceAuth|undefined;
+ function revokeAcceptance(){const a=acceptance;acceptance=undefined;try{a?.revoke();}catch{}}
+ async function closeBrowser(){page=undefined;const pending=opening;opening=undefined;await pending?.catch(()=>undefined);await browser?.close();browser=undefined;revokeAcceptance();}
+ /** 打开备用域名前确保 Cookie 有效：没有或剩余不足 30 分钟就重新签发（旧的作废）；只给备用域名写，本机地址本来免登录。 */
+ async function ensureAcceptanceCookie(current:Page,url:URL){
+  if(!options.acceptanceAuth||url.hostname!==ACCEPTANCE_HOST)return;
+  if(acceptance&&acceptance.expiresAtMs-Date.now()>ACCEPTANCE_RENEW_BEFORE_MS)return;
+  const next=options.acceptanceAuth(options.sessionId);
+  try{await current.context().addCookies([{name:ACCEPTANCE_COOKIE,value:next.value,domain:ACCEPTANCE_HOST,path:'/',httpOnly:true,secure:true,sameSite:'Lax',expires:Math.floor(next.expiresAtMs/1000)}]);}
+  catch(error){try{next.revoke();}catch{}throw error;}
+  const previous=acceptance;acceptance=next;try{previous?.revoke();}catch{}
+ }
  async function getPage(){
   if(closed)throw new Error('Browser service closed');
   if(!page){theme='light';opening??=(async()=>{browser=await(options.launch?.()??chromium.launch({headless:true}));if(closed){await browser.close();throw new Error('Browser service closed');}const context=await browser.newContext({viewport:{width:390,height:844},colorScheme:'light',serviceWorkers:'block'});context.setDefaultTimeout(DEFAULT_WAIT_MS);return context.newPage();})();page=await opening;}
@@ -51,7 +66,7 @@ export async function startPlatformBrowser(options:{sessionId:string;turnId:stri
   const act=async(run:(l:Locator,o:{timeout:number})=>Promise<unknown>)=>{try{await run(selector(),{timeout:waitMs});}catch(e){if((e as Error).name==='TimeoutError')throw new Error(await diagnoseFailure(current,p,(e as Error).message));throw e;}};
   const value=()=>{if(typeof p.value!=='string'||p.value.length>10000)throw new Error('value required');return p.value;};
   switch(p.action){
-   case 'open':assertUrl(String(p.url));await current.unroute('**/*');await current.route('**/*',route=>{if(route.request().isNavigationRequest())try{assertUrl(route.request().url());}catch{return route.abort();}return route.continue();});await current.goto(String(p.url),{waitUntil:'domcontentloaded',timeout:20000});break;
+   case 'open':assertUrl(String(p.url));await ensureAcceptanceCookie(current,new URL(String(p.url)));await current.unroute('**/*');await current.route('**/*',route=>{if(route.request().isNavigationRequest())try{assertUrl(route.request().url());}catch{return route.abort();}return route.continue();});await current.goto(String(p.url),{waitUntil:'domcontentloaded',timeout:20000});break;
    case 'inspect':return {ok:true,url:current.url(),dom:(await current.locator('body').ariaSnapshot()).slice(0,24000)};
    case 'query':if(!hasLocator(p))throw new Error('参数错误：query 需要 selector 或 role / text / label');return queryElements(current,p);
    case 'click':await act((l,o)=>l.click(o));break;

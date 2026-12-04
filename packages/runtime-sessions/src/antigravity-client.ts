@@ -12,7 +12,15 @@ import { createInterface } from "node:readline";
 import { allowlistedEnv, RpcError } from "./codex-client.js";
 import type { JsonRpcId, NotificationMsg, ServerRequestMsg } from "./codex-client.js";
 
-export interface AcpClientOptions { binaryPath: string; cwd?: string; args?: string[]; env?: Record<string, string>; requestTimeoutMs?: number }
+export interface AcpClientOptions {
+  binaryPath: string;
+  cwd?: string;
+  args?: string[];
+  env?: Record<string, string>;
+  requestTimeoutMs?: number;
+  label?: string;
+  clientCapabilities?: Record<string, unknown>;
+}
 
 /**
  * 事件：
@@ -30,6 +38,8 @@ export class AcpClient extends EventEmitter {
 
   constructor(private readonly opts: AcpClientOptions) { super(); }
 
+  private get label(): string { return this.opts.label ?? "Antigravity ACP"; }
+
   get alive(): boolean { return !!this.proc && !this.exited; }
 
   async start(): Promise<Record<string, unknown>> {
@@ -44,7 +54,9 @@ export class AcpClient extends EventEmitter {
     createInterface({ input: proc.stdout }).on("line", (line) => this.onLine(line));
     const init = await this.request("initialize", {
       // elicitation.form：要求 agy 的 ask_question 走 ACP 表单提问（平台渲染成选项面板）；不声明它 agy 会退回在聊天里问
-      protocolVersion: 1, clientCapabilities: { elicitation: { form: {} } }, clientInfo: { name: "pi_agent", title: "pi-agent", version: "3.0.0" }
+      protocolVersion: 1,
+      clientCapabilities: this.opts.clientCapabilities ?? { elicitation: { form: {} } },
+      clientInfo: { name: "pi_agent", title: "pi-agent", version: "3.0.0" }
     }) as Record<string, unknown>;
     this.initializeResult = init;
     return init;
@@ -54,7 +66,7 @@ export class AcpClient extends EventEmitter {
     if (this.exited) return;
     this.exited = true;
     const tail = err ? `${err}\n${this.stderrTail}` : this.stderrTail;
-    for (const [, p] of this.pending) { if (p.timer) clearTimeout(p.timer); p.reject(new RpcError(`Antigravity ACP 进程已退出（${code ?? signal ?? "?"}）：${p.method}`)); }
+    for (const [, p] of this.pending) { if (p.timer) clearTimeout(p.timer); p.reject(new RpcError(`${this.label} 进程已退出（${code ?? signal ?? "?"}）：${p.method}`)); }
     this.pending.clear();
     this.emit("exit", { code, signal, stderrTail: tail.slice(-2000) });
   }
@@ -70,7 +82,7 @@ export class AcpClient extends EventEmitter {
       if (p.timer) clearTimeout(p.timer);
       if ("error" in msg) {
         const e = msg["error"] as { message?: string; code?: number; data?: unknown };
-        p.reject(new RpcError(e?.message ?? "agy 返回错误", e?.code, e?.data));
+        p.reject(new RpcError(e?.message ?? `${this.label} 返回错误`, e?.code, e?.data));
       } else p.resolve(msg["result"]);
       return;
     }
@@ -81,7 +93,7 @@ export class AcpClient extends EventEmitter {
   }
 
   private write(obj: unknown): void {
-    if (!this.proc || this.exited) throw new RpcError("Antigravity ACP 未运行");
+    if (!this.proc || this.exited) throw new RpcError(`${this.label} 未运行`);
     this.proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", ...(obj as object) })}\n`);
   }
 
@@ -92,7 +104,7 @@ export class AcpClient extends EventEmitter {
       const ms = timeoutMs ?? this.opts.requestTimeoutMs ?? 60_000;
       const timer = ms > 0 ? setTimeout(() => {
         this.pending.delete(id);
-        reject(new RpcError(`Antigravity ACP 请求超时：${method}`));
+        reject(new RpcError(`${this.label} 请求超时：${method}`));
       }, ms) : undefined;
       this.pending.set(id, { resolve, reject, ...(timer ? { timer } : {}), method });
       try { this.write({ id, method, params }); }

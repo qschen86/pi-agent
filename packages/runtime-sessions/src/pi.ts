@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import { buildPiEnvironment, BUILTIN_PROVIDER_ENV, defaultPiConfigDir, preparePiRuntime, providerCredentialPresent, SeatbeltRuntimeGuard } from "@pi-agent/adapter-pi";
 import type { RuntimeGuardProvider } from "@pi-agent/runtime-contracts";
-import { cap, DriverStageError, type DriverApproval, type HistoryRead, type ProbeOutcome, type RuntimeDriver, type StartTurnArgs, type TurnHandle, type TurnResult, type TurnSink } from "./driver.js";
+import { cap, capabilitySignature, DriverStageError, type DriverApproval, type HistoryRead, type ProbeOutcome, type RuntimeDriver, type StartTurnArgs, type TurnHandle, type TurnResult, type TurnSink } from "./driver.js";
 import { CAPABILITIES, type ModelOption } from "./types.js";
 import { defaultPermissionMode, permissionOption, permissionOptions } from "./permissions.js";
 import { PiRpcClient, type PiClientOptions, type PiRpcEvent } from "./pi-client.js";
@@ -52,6 +52,9 @@ function atomicCopy(source: string, file: string): void {
 
 export class PiDriver implements RuntimeDriver {
   readonly kind = "pi" as const;
+  readonly capabilitySignature = capabilitySignature([
+    "create", "read", "stream", "resume", "interrupt", "approval", "usage", "roleInstructions", "imageInput"
+  ]);
   readonly sessionDir: string;
   private readonly source: string;
   private clients = new Set<PiRpcClient>();

@@ -1,4 +1,6 @@
 export const STATIC: Record<string, string> = {
+  "/design-harness.css": "design-harness.css",
+  "/design-harness.js": "design-harness.js",
   "/open-source-release.css": "open-source-release.css",
   "/open-source-release.js": "open-source-release.js",
   "/communications.js": "communications.js",
@@ -28,6 +30,10 @@ export const STATIC: Record<string, string> = {
   "/ledger.js": "ledger.js",
   "/position-guard.js": "position-guard.js",
   "/stats.js": "stats.js",
+  "/footprints.js": "footprints.js",
+  "/footprints-geo.js": "footprints-geo.js",
+  "/footprints.css": "footprints.css",
+  "/footprint-store.js": "footprint-store.js",
   "/web-x.js": "web-x.js",
   "/memory-public.js": "memory-public.js",
   "/memory-architecture.js": "memory-architecture.js",
@@ -39,14 +45,11 @@ export const STATIC: Record<string, string> = {
   "/nav-settings.js": "nav-settings.js",
   "/app-swipe.js": "app-swipe.js",
   "/session-drawer.js": "session-drawer.js",
-  "/close-capsule.js": "close-capsule.js",
   "/phone-subpage.js": "phone-subpage.js",
   "/app-back.js": "app-back.js",
   "/router-stack.js": "router-stack.js",
-  "/session-island.js": "session-island.js",
   "/host-stats.js": "host-stats.js",
   "/settings.js": "settings.js",
-  "/page-outline.js": "page-outline.js",
   "/version-share.js": "version-share.js",
   "/share-image-renderer.js": "share-image-renderer.js",
   "/element-remodel.js": "element-remodel.js",
@@ -79,6 +82,7 @@ export const STATIC: Record<string, string> = {
   "/keyboard.js": "keyboard.js",
   "/overlay-history.js": "overlay-history.js",
   "/seg-indicator.js": "seg-indicator.js",
+  "/tab-history.js": "tab-history.js",
   "/splash.js": "splash.js",
   "/splash.css": "splash.css",
   "/apple-touch-icon.png": "apple-touch-icon.png",
@@ -91,5 +95,5 @@ export const STATIC: Record<string, string> = {
   "/icons/icon-512.png": "icons/icon-512.png",
   "/icons/icon-maskable-512.png": "icons/icon-maskable-512.png",
   // 模型系列与运行时图标（logos/NOTICE.md）
-  ...Object.fromEntries(["openai", "claude", "deepseek", "zhipu", "qwen", "kimi", "gemini", "doubao", "codex", "claudecode"].map((n) => [`/logos/${n}.svg`, `logos/${n}.svg`]))
+  ...Object.fromEntries(["openai", "claude", "deepseek", "zhipu", "qwen", "kimi", "gemini", "doubao", "codex", "claudecode", "qoder", "qoderapp"].map((n) => [`/logos/${n}.svg`, `logos/${n}.svg`]))
 };

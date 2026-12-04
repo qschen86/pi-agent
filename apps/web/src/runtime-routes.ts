@@ -24,7 +24,7 @@ import { DirectoryFeed } from "./directory-feed.js";
 import { ReadState } from "./read-state.js";
 import type { Context, Hono } from "hono";
 import { streamSSE } from "hono/streaming";
-import { AttachmentError, IMAGE_LIMITS, PlatformSkillSwitchError, RuntimeError, RUNTIME_KINDS, defaultPermissionMode, listPlatformSkills, permissionOption } from "@pi-agent/runtime-sessions";
+import { AttachmentError, DEFAULT_RUNTIME_PRIORITY, IMAGE_LIMITS, PlatformSkillSwitchError, RELAY_PROMPT, RuntimeError, RUNTIME_KINDS, defaultPermissionMode, listPlatformSkills, permissionOption } from "@pi-agent/runtime-sessions";
 import type { AuthFlowMode, DirectoryEntry, PermissionMode, RuntimeAuthFlowSnapshot, RuntimeAuthSubmitInput, RuntimeKind, RuntimeSessionManager, RuntimeSettings } from "@pi-agent/runtime-sessions";
 import {factAuditQuery} from './memory/facts.js';
 import { readFileSync } from "node:fs";
@@ -151,7 +151,7 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     }
   };
   const kindOf = (v: string): RuntimeKind => {
-    if (!(RUNTIME_KINDS as readonly string[]).includes(v)) throw new RuntimeError("runtime 只能是 codex、claude-code、pi 或 antigravity", 400, "RT_INPUT");
+    if (!(RUNTIME_KINDS as readonly string[]).includes(v)) throw new RuntimeError("runtime 只能是 codex、claude-code、pi、antigravity 或 qodercn", 400, "RT_INPUT");
     return v as RuntimeKind;
   };
   /** 受管会话的读取：对外入口要求控制或查看任一已开启；已发现历史要求查看授权 */
@@ -305,30 +305,67 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     return mgr.updateSettings({ maxRunningPerProfile: body.maxRunningPerProfile }, ctx.actor(c));
   }));
   /**
-   * 新建会话最近一次选择（工作目录、上次 runtime、逐运行时模型/强度/审批）：
+   * 新建会话最近一次选择（工作目录、上次 runtime、运行时优先级、逐运行时模型/强度/审批）：
    * 落盘到服务端 settings.json，手机（公网/局域网/中继）和电脑共用一份；前端 localStorage 仅作首帧缓存。
    */
   app.put("/api/runtime-settings/preferences", guard("control"), (c) => run(c, async () => {
     const raw = await c.req.json<unknown>().catch(() => null);
     if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new RuntimeError("新建偏好格式无效", 400, "RT_INPUT");
     const body = raw as Record<string, unknown>;
-    const lastRuntimeKind = body.lastRuntimeKind === undefined || body.lastRuntimeKind === ""
-      ? undefined
-      : (typeof body.lastRuntimeKind === "string" && (RUNTIME_KINDS as readonly string[]).includes(body.lastRuntimeKind)
-        ? (body.lastRuntimeKind as RuntimeKind)
-        : (() => { throw new RuntimeError("不支持的运行时类型", 400, "RT_INPUT"); })());
-    let lastWorkspace = "";
-    if (body.lastWorkspace !== undefined && body.lastWorkspace !== null) {
-      if (typeof body.lastWorkspace !== "string" || body.lastWorkspace.length > 8192 || /[\0\r\n]/.test(body.lastWorkspace)) {
-        throw new RuntimeError("工作目录格式无效", 400, "RT_INPUT");
+    const prev = mgr.settings().newSessionPreferences;
+    const lastRuntimeKind = body.lastRuntimeKind === undefined
+      ? prev?.lastRuntimeKind
+      : (body.lastRuntimeKind === "" || body.lastRuntimeKind === null
+        ? undefined
+        : (typeof body.lastRuntimeKind === "string" && (RUNTIME_KINDS as readonly string[]).includes(body.lastRuntimeKind)
+          ? (body.lastRuntimeKind as RuntimeKind)
+          : (() => { throw new RuntimeError("不支持的运行时类型", 400, "RT_INPUT"); })()));
+    let lastWorkspace = prev?.lastWorkspace ?? "";
+    if (body.lastWorkspace !== undefined) {
+      if (body.lastWorkspace === null) {
+        lastWorkspace = "";
+      } else {
+        if (typeof body.lastWorkspace !== "string" || body.lastWorkspace.length > 8192 || /[\0\r\n]/.test(body.lastWorkspace)) {
+          throw new RuntimeError("工作目录格式无效", 400, "RT_INPUT");
+        }
+        lastWorkspace = body.lastWorkspace;
       }
-      lastWorkspace = body.lastWorkspace;
     }
-    const drafts: NonNullable<RuntimeSettings["newSessionPreferences"]>["drafts"] = {};
+    let runtimePriority: RuntimeKind[] | undefined = prev?.runtimePriority;
+    if (body.runtimePriority !== undefined) {
+      if (body.runtimePriority === null) {
+        runtimePriority = undefined;
+      } else {
+        if (!Array.isArray(body.runtimePriority) || body.runtimePriority.length === 0) {
+          throw new RuntimeError("runtimePriority 必须是非空的运行时数组，或 null（恢复默认）", 400, "RT_INPUT");
+        }
+        const seen = new Set<RuntimeKind>();
+        const ordered: RuntimeKind[] = [];
+        for (const item of body.runtimePriority) {
+          if (typeof item !== "string" || !(RUNTIME_KINDS as readonly string[]).includes(item)) {
+            throw new RuntimeError("runtimePriority 包含不支持的运行时类型", 400, "RT_INPUT");
+          }
+          const kind = item as RuntimeKind;
+          if (!seen.has(kind)) {
+            seen.add(kind);
+            ordered.push(kind);
+          }
+        }
+        for (const kind of DEFAULT_RUNTIME_PRIORITY) {
+          if (!seen.has(kind)) {
+            seen.add(kind);
+            ordered.push(kind);
+          }
+        }
+        runtimePriority = ordered;
+      }
+    }
+    let drafts: NonNullable<RuntimeSettings["newSessionPreferences"]>["drafts"] = prev?.drafts ? { ...prev.drafts } : {};
     if (body.drafts !== undefined) {
       if (!body.drafts || typeof body.drafts !== "object" || Array.isArray(body.drafts)) {
         throw new RuntimeError("drafts 必须是对象", 400, "RT_INPUT");
       }
+      drafts = {};
       const rawDrafts = body.drafts as Record<string, unknown>;
       for (const kind of RUNTIME_KINDS) {
         const entry = rawDrafts[kind];
@@ -360,6 +397,7 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
       antigravityPermissionPolicyVersion: 1,
       ...(lastRuntimeKind ? { lastRuntimeKind } : {}),
       lastWorkspace,
+      ...(runtimePriority ? { runtimePriority } : {}),
       drafts,
       updatedAt: new Date().toISOString()
     };
@@ -1283,6 +1321,17 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     const b = await c.req.json<Record<string, unknown>>();
     return mgr.resumeWrites(param(c, "id"), Number(b["expectedRevision"]), ctx.actor(c));
   }));
+  // 手动「接力干活」：新开一个会话（可换 runtime）接管旧会话的 worktree 和待办，旧会话归档；流程同缓存变冷后的自动接续
+  app.post("/api/runtime-sessions/:id/relay", guard("control"), (c) => run(c, async () => {
+    const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+    const kind = kindOf(String(b["runtimeKind"] ?? ""));
+    const str = (k: string) => typeof b[k] === "string" && b[k] ? String(b[k]) : undefined;
+    const model = str("model"), effort = str("effort"), permissionMode = str("permissionMode") as PermissionMode | undefined; // 具体值由 create 的 validateCreate 校验
+    return mgr.handoffSession(param(c, "id"), {
+      idempotencyKey: String(b["idempotencyKey"] ?? ""), prompt: RELAY_PROMPT, reason: "relay",
+      relay: { runtimeKind: kind, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(permissionMode ? { permissionMode } : {}) }
+    }, ctx.actor(c));
+  }, 201));
   app.post("/api/runtime-sessions/:id/backfill", guard("control"), (c) => run(c, () => mgr.backfill(param(c, "id"))));
   app.post("/api/runtime-sessions/:id/archive", guard("control"), (c) => run(c, async () => {
     const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));

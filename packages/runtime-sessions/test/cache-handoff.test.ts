@@ -38,6 +38,15 @@ describe("上下文大小", () => {
     ];
     expect(estimateContextTokens(records)).toEqual({ tokens: 315_020, source: "last-request" });
   });
+  it("最后一条是被额度限流拒绝的全 0 请求记录时，跳过它取上一条真实请求（否则自动续跑会误判成上下文未知）", () => {
+    const records = [
+      rec({ input: 2, cachedInput: 110_459, cacheCreation: 945, sampledAt: new Date(NOW - 3 * H).toISOString() }),
+      rec({ input: 0, cachedInput: 0, cacheCreation: 0, sampledAt: new Date(NOW - 2 * H).toISOString() })
+    ];
+    expect(estimateContextTokens(records)).toEqual({ tokens: 111_406, source: "last-request" });
+    expect(assessCacheHandoff(plain({ endedAgoMs: 2 * H }), records, { now: NOW }).due).toBe(true);
+    expect(estimateContextTokens([rec({ input: 0, cachedInput: 0, cacheCreation: 0 })])).toBeUndefined();
+  });
   it("驱动直接报了 contextTokens 就用最新那条（Codex last 用量、Antigravity usage_update）", () => {
     const records = [rec({ usageScope: "session", counterMode: "cumulative", input: 9_999_999, contextTokens: 120_000, sampledAt: new Date(NOW - 2 * H).toISOString() }),
       rec({ usageScope: "session", counterMode: "cumulative", input: 9_999_999, contextTokens: 480_000, sampledAt: new Date(NOW - H).toISOString() })];
@@ -218,6 +227,44 @@ describe("handoffSession：新开会话接续并归档旧会话", () => {
     await expect(mgr.handoffSession(id, { idempotencyKey: key(), prompt: "x", reason: "manual" }, "local")).rejects.toMatchObject({ code: expect.stringMatching(/RT_HANDOFF_UNAVAILABLE|RT_BUSY/) });
     expect(binding(id).archived).toBeFalsy();
     expect(mgr.store.allBindings()).toHaveLength(1);
+  });
+});
+
+describe("手动接力：不看缓存冷不冷，可以换 runtime", () => {
+  it("缓存还热的会话也能接力；换成 claude-code，worktree 转给新会话不删，首条消息说明是手动接力，模型权限不沿用旧会话", async () => {
+    const claude = new FakeDriver("claude-code");
+    mgr.shutdown();
+    mgr = new RuntimeSessionManager({ dataDir: join(dir, "data2"), drivers: { codex: driver, "claude-code": claude }, skipRecovery: true });
+    mgr.updateSettings({ workspaceRoots: [ws] }, "local"); await mgr.probe("codex"); await mgr.probe("claude-code");
+    const id = await startSession({ noteRef: { noteId: "note-9" }, model: undefined });
+    end(1, { status: "completed" }); await until(() => binding(id).status === "idle");
+    const wt = join(dir, "wt2"); mkdirSync(wt); const marker = join(wt, "unsaved.txt"); writeFileSync(marker, "未提交");
+    mgr.store.updateBinding(id, (x) => { x.worktree = { repoRoot: ws, path: wt, branch: "pi/rt-aaaaaaaaaaaaaaaa", baseRef: "main", baseCommit: "abc", subdir: "" }; }, undefined, { bump: false });
+    expect(mgr.cacheHandoff(id)).toMatchObject({ due: false });
+
+    const archivedEvents: Array<{ noteId?: string }> = [];
+    mgr.on("archived", (e: { noteId?: string }) => archivedEvents.push(e));
+    const r = await mgr.handoffSession(id, { idempotencyKey: key(), prompt: "接着做", reason: "relay", relay: { runtimeKind: "claude-code" } }, "local");
+    const nid = r.session.platformSessionId;
+    expect(binding(nid)).toMatchObject({ runtimeKind: "claude-code", noteRef: { noteId: "note-9" }, handoff: { reason: "relay", from: { platformSessionId: id } } });
+    expect(binding(nid).worktree).toMatchObject({ path: wt, branch: "pi/rt-aaaaaaaaaaaaaaaa" });
+    await until(() => claude.turns.length === 1);
+    const prompt = claude.turns[0]!.args.prompt;
+    expect(prompt).toContain("【平台接力】"); expect(prompt).toContain("codex 换成 claude-code"); expect(prompt).not.toContain("缓存已经过期");
+    expect(binding(id).archived).toBe(true);
+    expect(binding(id).worktree).toBeUndefined();
+    expect(binding(id).handoff?.to?.platformSessionId).toBe(nid);
+    expect(existsSync(marker)).toBe(true);
+    expect(archivedEvents).toEqual([{ platformSessionId: id }]); // 待办不当成做完
+  });
+
+  it("运行中、已归档的会话不能接力，什么都不会改", async () => {
+    const id = await startSession();
+    await expect(mgr.handoffSession(id, { idempotencyKey: key(), prompt: "x", reason: "relay", relay: { runtimeKind: "codex" } }, "local")).rejects.toMatchObject({ code: "RT_BUSY" });
+    expect(mgr.store.allBindings()).toHaveLength(1);
+    end(1, { status: "completed" }); await until(() => binding(id).status === "idle");
+    await mgr.archive(id, true, "local");
+    await expect(mgr.handoffSession(id, { idempotencyKey: key(), prompt: "x", reason: "relay", relay: { runtimeKind: "codex" } }, "local")).rejects.toMatchObject({ code: "RT_HANDOFF_UNAVAILABLE" });
   });
 });
 

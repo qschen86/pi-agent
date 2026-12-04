@@ -26,7 +26,7 @@ export interface BridgeProbe {
  hint:string;
 }
 
-export const BRIDGE_SPECS:{[K in BridgeCli]:{provider:Provider;label:string;hint:string}}={
+export const BRIDGE_SPECS:{[K in Exclude<BridgeCli,'aliyun'>]:{provider:Provider;label:string;hint:string}}={
  gwscli:{
   provider:'google',
   label:'Google Workspace CLI',

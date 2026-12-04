@@ -8,7 +8,7 @@ import type { UpdateKind } from "./sources.js";
 
 export type UpgradeExecutor = "pi" | "claude-code";
 /** 升级谁 → 由谁来执行 */
-export const UPGRADE_EXECUTOR: Partial<Record<UpdateKind, UpgradeExecutor>> = { pi: "claude-code", "claude-code": "pi", antigravity: "claude-code" };
+export const UPGRADE_EXECUTOR: Partial<Record<UpdateKind, UpgradeExecutor>> = { pi: "claude-code", "claude-code": "pi", antigravity: "claude-code", qodercn: "claude-code" };
 
 export interface UpgradePlan {
   target: UpdateKind; from: string; to: string;
@@ -33,12 +33,28 @@ function context(analysis: AnalysisRecord | null, breaking: string[]): string {
 }
 
 export function buildUpgradePlan(input: {
-  target: "pi" | "claude-code" | "antigravity"; from: string; to: string; workspace: string; analysis: AnalysisRecord | null; breaking: string[];
+  target: "pi" | "claude-code" | "antigravity" | "qodercn"; from: string; to: string; workspace: string; analysis: AnalysisRecord | null; breaking: string[];
 }): UpgradePlan {
   const { target, from, to } = input;
   const extra = context(input.analysis, input.breaking);
-  const subject = target === "pi" ? "Pi CLI（@earendil-works/pi-coding-agent）" : target === "antigravity" ? "Antigravity CLI（agy）" : "Claude Agent SDK（@anthropic-ai/claude-agent-sdk）";
-  const header = `你是执行者：把 pi-agent 平台依赖的 ${subject} 从 ${from} 升级到 ${to}。用户已在「设置 → 运行时更新」点了升级，这就是授权，不用再逐步确认。你运行在${target === "pi" || target === "antigravity" ? "Claude Code" : "Pi"}上，不是被升级的对象，所以可以直接操作它。`;
+  const subject = target === "pi" ? "Pi CLI（@earendil-works/pi-coding-agent）" : target === "antigravity" ? "Antigravity CLI（agy）" : target === "qodercn" ? "QoderCN CLI（qodercn）" : "Claude Agent SDK（@anthropic-ai/claude-agent-sdk）";
+  const header = `你是执行者：把 pi-agent 平台依赖的 ${subject} 从 ${from} 升级到 ${to}。用户已在「设置 → 运行时更新」点了升级，这就是授权，不用再逐步确认。你运行在${target === "pi" || target === "antigravity" || target === "qodercn" ? "Claude Code" : "Pi"}上，不是被升级的对象，所以可以直接操作它。`;
+  if (target === "qodercn") {
+    const prompt = [
+      header, "",
+      "qodercn 是独立 CLI（位于 ~/.qoder-cn/entry/qodercn 与 ~/.qoder-cn/bin/qoderclicn），不走 npm，升级后不用改代码也不用部署。任何一步失败就回滚，不要留下半成品。步骤：",
+      `1. 记下现状：which qodercn、qodercn --version（应为 ${from}）与 qodercn status -o json`,
+      `2. 升级：qodercn update；再 qodercn --version 核对是否为 ${to}。若版本不符或升级失败，执行 qodercn rollback 回滚并汇报`,
+      "3. 验证：qodercn status -o json 应返回 logged_in=true；再跑 npx vitest run packages/runtime-sessions/test/qodercn.test.ts（工作目录是 pi-agent 仓库）",
+      "4. 核对 ACP 面：qodercn --acp 握手、session/new 返回会话 ID 与模型列表、session/resume 可用（见第 6 步探针）",
+      `5. 任何一步失败：执行 qodercn rollback 并用 qodercn --version 核对回到 ${from}，把失败命令与输出原样汇报`,
+      "6. 全部通过后尝试 curl -s -X POST http://127.0.0.1:8780/api/runtime-profiles/qodercn/probe 刷新平台的 QoderCN 检查；调不通就在汇报里提醒用户到「设置 → 运行时配置」点「检查」",
+      "",
+      "不要改仓库代码、不要提交、不要部署；已在运行的 qodercn 进程空闲 10 分钟会自行退出。结束时用几行汇报：版本变化、验证结果、是否需要用户后续动作。",
+      extra ? `\n${extra}` : ""
+    ].join("\n").trimEnd();
+    return { target, from, to, executor: "claude-code", workspace: input.workspace, title: `升级 QoderCN ${from} → ${to}`, prompt, permissionMode: "bypassPermissions", worktree: false };
+  }
   if (target === "antigravity") {
     const bak = `/tmp/agy-${from}-backup`;
     const prompt = [

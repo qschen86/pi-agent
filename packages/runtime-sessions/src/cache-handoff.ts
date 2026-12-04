@@ -30,6 +30,7 @@ export function cacheTtl(kind: RuntimeKind, model?: string): CacheTtl {
       ? { ttlMs: 6 * HOUR, basis: "DeepSeek 磁盘缓存数小时起（不保证）" }
       : { ttlMs: HOUR, basis: "智谱缓存有效期不定，按 1 小时" };
     case "antigravity": return { ttlMs: HOUR, basis: "Gemini 隐式缓存没有保留保证，按 1 小时" };
+    case "qodercn": return { ttlMs: HOUR, basis: "QoderCN 模型提示缓存没有明确保留保证，按 1 小时" };
   }
 }
 
@@ -45,10 +46,10 @@ export function estimateContextTokens(records: UsageRecord[]): { tokens: number;
   const own = records.filter((r) => !r.aggregate && !r.subagent);
   const reported = own.filter((r) => typeof r.contextTokens === "number" && r.contextTokens > 0).sort((a, b) => at(b) - at(a))[0];
   if (reported) return { tokens: reported.contextTokens!, source: "reported" };
-  const last = own.filter((r) => r.usageScope === "request" && r.counterMode === "delta").sort((a, b) => at(b) - at(a))[0];
-  if (!last) return undefined;
-  const tokens = (last.input ?? 0) + (last.cachedInput ?? 0) + (last.cacheCreation ?? 0);
-  return tokens > 0 ? { tokens, source: "last-request" } : undefined;
+  // 被额度限流拒绝的请求会留一条全 0 的记录，它不代表上下文大小：跳过，取最近一条真有 token 的请求
+  const requestTokens = (r: UsageRecord): number => (r.input ?? 0) + (r.cachedInput ?? 0) + (r.cacheCreation ?? 0);
+  const last = own.filter((r) => r.usageScope === "request" && r.counterMode === "delta" && requestTokens(r) > 0).sort((a, b) => at(b) - at(a))[0];
+  return last ? { tokens: requestTokens(last), source: "last-request" } : undefined;
 }
 
 export interface CacheHandoffAssessment {
@@ -139,10 +140,15 @@ export function handoffTail(events: ProjectedEvent[]): { user?: string; assistan
   return { ...(lastUser ? { user: cut(lastUser.text!.trim(), 3000) } : {}), ...(lastAssistant ? { assistant: cut(lastAssistant.text!.trim(), 4000) } : {}) };
 }
 
-export function handoffPreamble(o: { title: string; platformSessionId: string; transcriptPath: string; idleMs?: number; contextTokens?: number; tail: { user?: string; assistant?: string } }): string {
+/** 手动「接力干活」的首条消息：和额度恢复自动续聊同一种口气，不让用户填 */
+export const RELAY_PROMPT = "用户手动接力（无需再确认）。请先看旧会话最近的几轮对话，再核对工作目录里的当前改动和进度，已经完成的部分不用重做，然后接着做完。";
+
+export function handoffPreamble(o: { title: string; platformSessionId: string; transcriptPath: string; idleMs?: number; contextTokens?: number; relay?: { fromRuntime: string; toRuntime: string }; tail: { user?: string; assistant?: string } }): string {
   const hours = o.idleMs !== undefined ? `（空闲约 ${o.idleMs >= 3_600_000 ? `${(o.idleMs / 3_600_000).toFixed(1)} 小时` : `${Math.round(o.idleMs / 60_000)} 分钟`}${o.contextTokens ? `，上下文约 ${Math.round(o.contextTokens / 1000)}k token` : ""}）` : "";
   return [
-    `【平台接续】这是从会话「${o.title}」（${o.platformSessionId}）接续的新会话${hours}：旧会话的缓存已经过期，继续用它每一步都要重新读很长的上下文，所以平台改成新开会话。旧会话已归档，工作目录、分支和待办关联已经转到本会话，直接接着做。`,
+    o.relay
+      ? `【平台接力】这是用户手动从会话「${o.title}」（${o.platformSessionId}）接力过来的新会话${o.relay.fromRuntime === o.relay.toRuntime ? "" : `（runtime 从 ${o.relay.fromRuntime} 换成 ${o.relay.toRuntime}）`}：旧会话已归档，工作目录、分支和待办关联已经转到本会话，直接接着做。`
+      : `【平台接续】这是从会话「${o.title}」（${o.platformSessionId}）接续的新会话${hours}：旧会话的缓存已经过期，继续用它每一步都要重新读很长的上下文，所以平台改成新开会话。旧会话已归档，工作目录、分支和待办关联已经转到本会话，直接接着做。`,
     `旧会话的完整对话（只含人的消息和助手的文字回复，不含工具输出）在：${o.transcriptPath}`,
     "不要整份读：先看最后几轮（例如 tail -c 20000），需要某个细节时再 grep 关键词，读多了会白白消耗额度。",
     ...(o.tail.user ? ["", "旧会话里用户最近一条消息：", o.tail.user] : []),

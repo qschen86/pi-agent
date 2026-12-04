@@ -13,7 +13,7 @@ import { randomUUID } from "node:crypto";
 import { CodexAppServerClient, allowlistedEnv, type NotificationMsg } from "./codex-client.js";
 import type { RuntimeKind, RuntimeProfile } from "./types.js";
 
-export type AuthFlowMode = "callback" | "code-paste" | "hybrid" | "api-key";
+export type AuthFlowMode = "callback" | "code-paste" | "hybrid" | "api-key" | "terminal";
 export type AuthFlowPhase =
   | "starting"
   | "awaiting-auth"
@@ -77,6 +77,7 @@ const OFFICIAL_AUTH_HOSTS: Record<Exclude<RuntimeKind, "pi">, ReadonlySet<string
   codex: new Set(["auth.openai.com", "chatgpt.com"]),
   "claude-code": new Set(["claude.ai", "claude.com", "console.anthropic.com", "platform.claude.com"]),
   antigravity: new Set(["accounts.google.com"]),
+  qodercn: new Set(["qoder.com.cn", "qoder.cn"]),
 };
 
 const DEFAULT_TIMEOUT_MS = 6 * 60_000;
@@ -188,7 +189,7 @@ export class RuntimeAuthFlowManager {
     const snapshot: RuntimeAuthFlowSnapshot = {
       flowId,
       runtimeKind: kind,
-      mode: kind === "pi" ? "api-key" : kind === "codex" ? "callback" : kind === "antigravity" ? "code-paste" : "hybrid",
+      mode: kind === "pi" ? "api-key" : kind === "codex" ? "callback" : kind === "antigravity" ? "code-paste" : kind === "qodercn" ? "terminal" : "hybrid",
       phase: kind === "pi" ? "awaiting-auth" : "starting",
       message: kind === "pi"
         ? "请填写模型服务商的 API Key，平台会直连官方接口验证可用性"
@@ -225,6 +226,9 @@ export class RuntimeAuthFlowManager {
     flow.timer.unref();
 
     if (kind === "pi") return { ...flow.snapshot };
+    if (kind === "qodercn") {
+      return this.fail(flow, "QoderCN 暂不支持网页内一键登录，请在本机终端运行 qodercn login 完成浏览器登录后，再回到页面点击「重新检查」");
+    }
     if (kind === "codex") return this.startCodex(flow);
     if (kind === "claude-code") return this.startCliOauth(flow, "claude-code", ["auth", "login"]);
     return this.startCliOauth(flow, "antigravity", ["acp", "--login"]);
@@ -482,7 +486,7 @@ export class RuntimeAuthFlowManager {
       return {
         flowId: flowId || `verify-${randomUUID()}`,
         runtimeKind: kind,
-        mode: kind === "pi" ? "api-key" : kind === "codex" ? "callback" : kind === "antigravity" ? "code-paste" : "hybrid",
+        mode: kind === "pi" ? "api-key" : kind === "codex" ? "callback" : kind === "antigravity" ? "code-paste" : kind === "qodercn" ? "terminal" : "hybrid",
         phase: profile.state === "executable" ? "succeeded" : "failed",
         message: profile.state === "executable" ? "账号连接已通过" : (profile.stateReason || "尚未检测到有效登录"),
         ...(profile.state === "executable" ? {} : { error: profile.stateReason || "尚未检测到有效登录" }),

@@ -8,3 +8,4 @@ export * from './cf-token.js';
 export * from './workspace-cli.js';
 export * from './gateway.js';
 export * from './mcp-server.js';
+export * from './aliyun-cli.js';

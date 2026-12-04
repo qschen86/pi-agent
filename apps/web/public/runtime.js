@@ -70,16 +70,43 @@ function rtServiceMarkRead() {
   if (read && typeof rtRenderListOnly === "function" && document.querySelector(".rt-list")) rtRenderListOnly();
 }
 
-const RT_KIND = { codex: "Codex Desktop", "claude-code": "Claude Code CLI", pi: "Pi", antigravity: "Antigravity CLI" };
-const RT_KINDS = ["codex", "claude-code", "pi", "antigravity"];
-/** 新建会话运行时展示优先级：有额度时 Codex → Antigravity → Claude Code → Pi（DeepSeek）；无额度自动后置 */
-const RT_NEW_PRIORITY = ["codex", "antigravity", "claude-code", "pi"];
-const RT_GLYPH = { codex: "◎", "claude-code": "✳", pi: "π", antigravity: "△" };
+const RT_KIND = { codex: "Codex Desktop", "claude-code": "Claude Code CLI", pi: "Pi", antigravity: "Antigravity CLI", qodercn: "QoderCN" };
+const RT_KINDS = ["codex", "claude-code", "pi", "antigravity", "qodercn"];
+/** 新建会话运行时默认展示优先级：有额度时 Codex → Antigravity → Claude Code → QoderCN → Pi（DeepSeek）；无额度自动后置 */
+const RT_NEW_PRIORITY = ["codex", "antigravity", "claude-code", "qodercn", "pi"];
+function rtNormalizeRuntimePriority(raw, fallbackToDefault = true) {
+  if (!Array.isArray(raw) || !raw.length) return fallbackToDefault ? [...RT_NEW_PRIORITY] : null;
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (typeof item === "string" && RT_KINDS.includes(item) && !seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  if (!out.length) return fallbackToDefault ? [...RT_NEW_PRIORITY] : null;
+  for (const kind of RT_NEW_PRIORITY) {
+    if (!seen.has(kind)) {
+      seen.add(kind);
+      out.push(kind);
+    }
+  }
+  return out;
+}
+function rtRuntimePriorityList() {
+  const prefs = typeof rtReadPreferences === "function" ? rtReadPreferences() : null;
+  return rtNormalizeRuntimePriority(prefs?.runtimePriority, true);
+}
+function rtIsDefaultRuntimePriority(order = rtRuntimePriorityList()) {
+  const normalized = rtNormalizeRuntimePriority(order, true);
+  return normalized.length === RT_NEW_PRIORITY.length && normalized.every((k, i) => k === RT_NEW_PRIORITY[i]);
+}
+const RT_GLYPH = { codex: "◎", "claude-code": "✳", pi: "π", antigravity: "△", qodercn: "Q" };
 /** 窄处用的短名（手机输入区卡片、筛选条） */
-const RT_SHORT = { codex: "Codex", "claude-code": "Claude", pi: "Pi", antigravity: "Antigravity" };
-/** 运行时品牌图标：优先用内联 SVG Logo（codexmark / claude / gemini），Pi 保留 π 字符 */
+const RT_SHORT = { codex: "Codex", "claude-code": "Claude", pi: "Pi", antigravity: "Antigravity", qodercn: "QoderCN" };
+/** 运行时品牌图标：优先用内联 SVG Logo（codexmark / claude / gemini / Qoder 绿底 Q 标），Pi 保留 π 字符 */
 function rtRuntimeBrandIcon(kind) {
-  const logoId = kind === "codex" ? "codexmark" : kind === "claude-code" ? "claude" : kind === "antigravity" ? "gemini" : "";
+  const logoId = kind === "codex" ? "codexmark" : kind === "claude-code" ? "claude" : kind === "antigravity" ? "gemini" : kind === "qodercn" ? "qoderapp" : "";
   if (logoId && typeof piLogoSrc === "function") {
     return h("span", { class: `rt-glyph rt-glyph-brand ${kind}`, "aria-hidden": "true" },
       h("img", { class: "rt-glyph-logo", src: piLogoSrc(logoId), alt: "" }));
@@ -106,18 +133,21 @@ function rtRuntimeQuotaExhausted(kind, profile) {
   const windows = scoped?.windows || [];
   if (!windows.length) return false;
   const now = Date.now();
+  // QoderCN 的套餐与加量包是叠加余额池：只要任意一个池未耗尽即可继续使用；其余订阅的多窗口（如 5h + 周）任一用满即受限。
+  if (kind === "qodercn") return windows.every((w) => rtQuotaWindowUnavailable(w, now));
   return windows.some((w) => rtQuotaWindowUnavailable(w, now));
 }
-/** 新建页运行时排序：第 0 档可执行且有额度，第 1 档可执行但无额度（后置），第 2 档未就绪；同档内按 RT_NEW_PRIORITY */
-function rtRuntimeSortRank(kind, profile) {
-  const pri = RT_NEW_PRIORITY.indexOf(kind);
+/** 新建页运行时排序：第 0 档可执行且有额度，第 1 档可执行但无额度（后置），第 2 档未就绪；同档内按用户设置的优先级（默认 RT_NEW_PRIORITY） */
+function rtRuntimeSortRank(kind, profile, priority = rtRuntimePriorityList()) {
+  const pri = priority.indexOf(kind);
   const base = pri >= 0 ? pri : 99;
   if (!profile || profile.state !== "executable") return 200 + base;
   return rtRuntimeQuotaExhausted(kind, profile) ? 100 + base : base;
 }
 function rtOrderedNewKinds(profiles) {
   const byKind = new Map((profiles || []).map((p) => [p.runtimeKind, p]));
-  return [...RT_KINDS].sort((a, b) => rtRuntimeSortRank(a, byKind.get(a)) - rtRuntimeSortRank(b, byKind.get(b)));
+  const priority = rtRuntimePriorityList();
+  return [...RT_KINDS].sort((a, b) => rtRuntimeSortRank(a, byKind.get(a), priority) - rtRuntimeSortRank(b, byKind.get(b), priority));
 }
 /**
  * 选 runtime 的横滑条（新建页卡片、列表筛选、列表底部方框）都用这一套：条数不固定，放不下时只在条内左右滑，页面本身不横向动。
@@ -1070,7 +1100,7 @@ async function rtLoadNewer({ keepAnchor = false } = {}) {
     ui.rt.reading = settleAtBottom ? { atBottom: true } : reading;
     renderMain();
     const box2 = document.querySelector(".rt-transcript");
-    if (box2 && settleAtBottom) box2.scrollTop = box2.scrollHeight;
+    if (box2 && settleAtBottom) rtScrollToBottom(box2);
     rtRenderNavStatus(); rtPatchNewCount();
   } catch (e) { if (e?.name !== "AbortError" && rtReadCurrent(id, gen)) { ui.rt.error = e.message; rtRenderNavStatus(); } }
   finally { ui.rt.loadingNewer = false; }
@@ -1422,35 +1452,76 @@ function rtPatchBlock(box, e, isNew) {
   for (const n of old) rtRememberFolds(n);
   // 展开状态以页面上的为准（toggle 事件是异步的，紧接着到达的更新不能把刚展开的块收起）
   if (block.steps && [...old].some((n) => n.classList.contains("rt-steps") && n.open)) (ui.rt.openSteps ||= {})[block.steps[0].key] = true;
-  const node = rtBlockNode(block);
+  const node = rtBlockNode(block, rtId(), box);
   const maxSeq = items[items.length - 1].seq;
   const first = [...old][0];
   if (first) first.replaceWith(node);
   for (const n of old) if (n !== first) n.remove();
   if (!first) {
     const after = [...box.children].find((x) => x.dataset.evSeq && Number(x.dataset.evSeq) > maxSeq);
-    const tail = box.querySelector(".rt-tail");
+    const tail = box.querySelector("[data-outgoing], [data-thinking], [data-verify-status], [data-deploy-status]:not([data-deploy-before])") || box.querySelector(".rt-tail");
     if (after) box.insertBefore(node, after); else if (tail) tail.before(node); else box.append(node);
     const empty = box.querySelector(".rt-empty"); if (empty) empty.remove();
   }
-  if (ui.rt.atBottom) box.scrollTop = box.scrollHeight;
+  if (ui.rt.atBottom) rtScrollToBottom(box);
   else if (isNew) rtPatchNewCount();
   rtPatchOutgoing();
+}
+function rtScrollToBottom(box) {
+  if (!box) return false;
+  if (typeof sessionScrollToBottom === "function") return sessionScrollToBottom(box);
+  const max = Math.max(0, (Number(box.scrollHeight) || 0) - (Number(box.clientHeight) || 0));
+  if (Math.abs(max - (Number(box.scrollTop) || 0)) <= 1) return false;
+  box.scrollTop = max;
+  return true;
+}
+function rtNextSeqSibling(node) {
+  let cur = node?.nextElementSibling;
+  while (cur && !cur.dataset?.evSeq) cur = cur.nextElementSibling;
+  return cur || null;
 }
 function rtRerenderTranscript(box) {
   rtRememberFolds(box);
   const keep = box.scrollTop;
+  const sid = rtId();
   const openGroups = [...box.querySelectorAll(".rt-steps[open]")];
-  const rows = rtBlocks(ui.rt.events).map((b) => {
+  const byKey = new Map();
+  for (const n of [...box.children]) {
+    if (!n.dataset?.evSeq) continue;
+    const key = n.rtBlockKey || (n.dataset.stepsKey ? `steps:${n.dataset.stepsKey}` : n.dataset.evKey ? `ev:${n.dataset.evKey}` : "");
+    if (key && !byKey.has(key)) byKey.set(key, n);
+  }
+  const canReuse = typeof rtBlockKey === "function" && typeof rtBlockSignature === "function";
+  const entries = rtBlocks(ui.rt.events).map((b) => {
     // 窗口裁剪改变首键时，仍按剩余事件的交集保留原组展开状态。
     if (b.steps && openGroups.some(group => b.steps.some(e => group.rtStepKeys?.has(e.key)))) (ui.rt.openSteps ||= {})[b.steps[0].key] = true;
-    return rtBlockNode(b);
+    const key = canReuse ? rtBlockKey(b) : "";
+    const old = key ? byKey.get(key) : null;
+    const sig = canReuse ? rtBlockSignature(b, sid, box) : "";
+    const stepsOpenOk = !b.steps || b.steps.length <= 1 || !!old?.open === !!(ui.rt.openSteps || {})[b.steps[0].key];
+    if (old && old.rtBlockSig === sig && stepsOpenOk) return { node: old, replaced: null };
+    return { node: rtBlockNode(b, sid, box), replaced: old || null };
   });
-  for (const n of [...box.children]) if (n.dataset.evSeq) n.remove();
-  const tail = box.querySelector(".rt-tail");
-  for (const n of rows) { if (tail) tail.before(n); else box.append(n); }
+  // 原地替换变化的块，再移除滑出窗口的旧块，避免整段清空导致滚动高度瞬间归零。
+  const rows = entries.map((x) => x.node);
+  const keepSet = new Set(rows);
+  for (const { node, replaced } of entries) {
+    if (replaced && replaced !== node && replaced.parentElement === box) replaced.replaceWith(node);
+  }
+  for (const n of [...box.children]) if (n.dataset?.evSeq && !keepSet.has(n)) n.remove();
+  const tailAnchor = box.querySelector("[data-outgoing], [data-thinking], [data-verify-status], [data-deploy-status]:not([data-deploy-before])") || box.querySelector(".rt-tail");
+  let nextSeq = null;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const node = rows[i];
+    if (node.parentElement === box && rtNextSeqSibling(node) === nextSeq) { nextSeq = node; continue; }
+    if (nextSeq) nextSeq.before(node);
+    else if (tailAnchor) tailAnchor.before(node);
+    else box.append(node);
+    nextSeq = node;
+  }
   const empty = box.querySelector(".rt-empty"); if (empty && rows.length) empty.remove();
-  box.scrollTop = ui.rt.atBottom ? box.scrollHeight : keep;
+  if (ui.rt.atBottom) rtScrollToBottom(box);
+  else if (Math.abs((Number(box.scrollTop) || 0) - keep) > 1) box.scrollTop = keep;
   rtPatchOutgoing();
 }
 /** 消息区是否已经贴底：以真实滚动位置为准，避免被陈旧的 atBottom/trimmedTail 误判成「不在最新」。 */
@@ -1505,6 +1576,8 @@ function rtFillNewerIfShort() {
 function rtFillEarlierIfShort() {
   const r = ui.rt;
   if (!rtConversationVisible() || !r.hasMoreBefore || r.loadingEarlier || r.earlierError || !r.events.length) return;
+  // 贴底跟随模式下窗口上限是 200 条：已满上限再补读会被下一条新事件立刻裁回 200 条，形成振荡。
+  if (r.atBottom && r.events.length >= 200) return;
   const box = document.querySelector(".rt-transcript");
   if (!box || !box.isConnected || box.clientHeight <= 0) return;
   const noMessage = !r.events.some((e) => e.kind === "message");
@@ -1526,7 +1599,7 @@ async function rtJumpLatest() {
   }
   ui.rt.atBottom = true; ui.rt.reading = { atBottom: true };
   const box = document.querySelector(".rt-transcript");
-  if (box) box.scrollTop = box.scrollHeight;
+  if (box) rtScrollToBottom(box);
   rtPatchNewCount(); rtRenderNavStatus();
 }
 
@@ -1576,7 +1649,7 @@ function rtSyncChrome() {
   const subpage = window.piPhoneSubpage
     ? window.piPhoneSubpage.resolve({ hash: location.hash, view: ui.view, declared: document.body.dataset.appSubpage || "", phone: rtPhone.matches })
     : false;
-  const home = rtPhone.matches && !subpage && (listing || notes || ui.view === "resources" || ui.view === "ledger" || ui.view === "position-guard" || ui.view === "communications" || ui.view === "web-x" || ui.view === "open-source-release" || (ui.view === "memory" && !location.hash.startsWith("#/memory/")) || (ui.view === "artifacts" && !ui.artifactEval && (!ui.artifactGame || inlineApp)));
+  const home = rtPhone.matches && !subpage && (listing || notes || ui.view === "resources" || ui.view === "ledger" || ui.view === "position-guard" || ui.view === "communications" || ui.view === "web-x" || ui.view === "open-source-release" || ui.view === "footprints" || (ui.view === "memory" && !location.hash.startsWith("#/memory/")) || (ui.view === "artifacts" && !ui.artifactEval && (!ui.artifactGame || inlineApp)));
   const homeChanged = document.body.classList.contains("primary-phone") !== home;
   document.body.classList.toggle("primary-phone", home);
   // 手机一级页的入口是底部标签栏，最右「更多」收其余入口与设置。
@@ -1603,6 +1676,7 @@ const rtPageHeaderSelectors = {
   communications: ".communications > .com-heading",
   'web-x': ".web-x-head",
   'open-source-release': ".open-source-release > .open-source-release__head",
+  footprints: ".footprints-page > .footprints-head",
   memory: ".pi-memory-panel:not(.pm-settings-page) > .pi-memory-head",
   notes: ".notes-column > .notes-head",
   settings: ".settings-home > .settings-app-head",
@@ -2017,8 +2091,6 @@ function rtRenderNavStatus() {
   if (attention) nav.append(h("span", { class: "rt-nav-attention", "aria-hidden": "true" }, attention > 99 ? "99+" : String(attention)));
   if (running) (nav.querySelector(".tab-label") || nav).append(h("span", { class: "rt-nav-running", "aria-hidden": "true" }, String(running)));
   nav.setAttribute("aria-label", ["会话", attention ? `${attention} 条待处理` : "", running ? `${running} 个会话运行中` : ""].filter(Boolean).join("，"));
-  // 手机上会话不在底栏：别处新来的未读用顶部的悬浮胶囊提醒（session-island.js）
-  window.piSessionIsland?.sync(entries);
 }
 /** 角标跨页面保持更新：取未筛选的普通对话目录（不读历史，开销小），列表的搜索 / 筛选不影响计数 */
 const rtUnreadState={timer:null,flight:null,lastAttempt:null,failed:false,failures:0,again:false,boot:Date.now()+1500};
@@ -2830,8 +2902,14 @@ function rtQuotaSelectedModel(kind) {
   const selected = ui.view === "rt-new" && ui.rt.form?.runtimeKind === kind ? rtForm().model : rtDraftValue(kind, "model");
   return selected || rtModelOption(profile, "")?.id || (kind === "antigravity" ? "gemini-4-neon" : "");
 }
-/** Antigravity 额度按模型分池：在紧凑额度行前放当前选中/默认模型的短词简写（参考 Pi 的 DS / OR） */
+/** Antigravity 额度按模型分池：在紧凑额度行前放当前选中/默认模型的短词简写（参考 Pi 的 DS / OR）；QoderCN 的月度套餐额度共享，但同样前缀当前模型 */
 function rtQuotaModelShort(kind, model) {
+  if (kind === "qodercn") {
+    const raw = String(model || rtQuotaSelectedModel(kind)).trim();
+    const profile = (ui.rt?.profiles || []).find(p => p.runtimeKind === kind);
+    const mo = typeof rtModelOption === "function" ? rtModelOption(profile, raw) : null;
+    return mo?.label || raw;
+  }
   if (kind !== "antigravity") return "";
   const raw = String(model || rtQuotaSelectedModel(kind)).trim();
   const profile = (ui.rt?.profiles || []).find(p => p.runtimeKind === kind);
@@ -2855,7 +2933,21 @@ function rtQuotaModelShort(kind, model) {
  * Neon / Carbon / Argon / Hydrogen 正好是元素符号，两个字母既好认也不撑宽卡片。
  */
 const RT_QUOTA_MODEL_CODE = { Argon: "AR", Neon: "NE", Carbon: "CA", Hydro: "HY", Flash: "FL", Opus: "OP", Sonnet: "SO", Haiku: "HA", Fable: "FA", GPT: "GP", Gemini: "GM" };
-function rtQuotaModelCode(kind, model) { return RT_QUOTA_MODEL_CODE[rtQuotaModelShort(kind, model)] || ""; }
+/** QoderCN 月套餐可切换模型：额度是账户共享池，卡片前缀只标当前模型，两位代号按模型 id 固定 */
+const RT_QODER_MODEL_CODE = { auto: "AU", fast: "FA", qmodel_latest: "Q4", qmodel_38max: "Q3", qfmodel: "QF", jmodel: "S5", dmodel: "DS", dfmodel: "DS", gmodel_latest: "GL", gmodel: "G3", gfmodel: "GF", kmodel_latest: "K3", kmodel: "K2", mmodel: "MM" };
+function rtQoderModelCode(model) {
+  const raw = String(model || rtQuotaSelectedModel("qodercn")).trim();
+  if (RT_QODER_MODEL_CODE[raw.toLowerCase()]) return RT_QODER_MODEL_CODE[raw.toLowerCase()];
+  // 新模型没进表：用「首字母 + 版本号」兜底（Qwen5-Max → Q5），仍然保持两位
+  const label = rtQuotaModelShort("qodercn", raw);
+  const head = (label.match(/[A-Za-z]/) || [""])[0].toUpperCase();
+  const version = (label.match(/\d/) || [""])[0];
+  return head && version ? `${head}${version}` : head ? label.slice(0, 2).toUpperCase() : "";
+}
+function rtQuotaModelCode(kind, model) {
+  if (kind === "qodercn") return rtQoderModelCode(model);
+  return RT_QUOTA_MODEL_CODE[rtQuotaModelShort(kind, model)] || "";
+}
 /** 紧凑位置只取一个模型组、至多两个窗口；未识别模型不冒用其他模型的额度。 */
 function rtQuotaForModel(rl, kind, model) {
   if (kind !== "antigravity" || !rl?.windows?.some(w => w.group)) return rl;
@@ -2903,6 +2995,19 @@ function rtResetIn(iso, style, cls, beijing = false) {
   else if (style !== "long") el.title = rtCountdown(iso, "long");
   return el;
 }
+/** 倒计时放不下时退回只留一个单位（↻2d），不让时间被省略号截断；横向空间恢复后还原两单位 */
+function rtFitQuotaResetText(root) {
+  const scope = root?.querySelectorAll ? root : document;
+  for (const el of scope.querySelectorAll(".rt-quota-reset[data-reset-at]")) {
+    const style = el.dataset.resetStyle;
+    if (style !== "short" && style !== "tiny") continue;
+    el.dataset.resetStyle = "short";
+    el.textContent = rtCountdown(el.dataset.resetAt, "short");
+    if (el.scrollWidth <= el.clientWidth + 1) continue;
+    el.dataset.resetStyle = "tiny";
+    el.textContent = rtCountdown(el.dataset.resetAt, "tiny");
+  }
+}
 function rtTickCountdowns() {
   if (document.visibilityState === "hidden") return;
   for (const el of document.querySelectorAll("[data-reset-at]")) {
@@ -2941,9 +3046,9 @@ function rtPatchQuotaViews() {
     const select = choice?.querySelector(".rt-runtime-select");
     const strip = rtQuotaStrip(p.rateLimit, "short", "", "", p.runtimeKind, undefined, true), old = select?.querySelector(".rt-quota-strip");
     if (old && strip) old.replaceWith(strip); else if (old) old.remove(); else if (select && strip) select.append(strip);
-    if (p.runtimeKind === "antigravity" && p.rateLimit?.available && typeof rtSummaryQuotaNodes === "function") {
-      const summary = document.querySelector('.rt-rt-sum-row[data-runtime="antigravity"] .rt-rt-sum-lines');
-      if (summary) summary.replaceChildren(...rtSummaryQuotaNodes(p.rateLimit, p.runtimeKind));
+    if ((p.runtimeKind === "antigravity" || p.runtimeKind === "qodercn") && p.rateLimit?.available && typeof rtSummaryQuotaNodes === "function") {
+      const summary = document.querySelector(`.rt-rt-sum-row[data-runtime="${p.runtimeKind}"] .rt-rt-sum-lines`);
+      if (summary) summary.replaceChildren(...rtSummaryQuotaNodes(p.rateLimit, p.runtimeKind, p.runtimeKind === "qodercn" ? rtQuotaSelectedModel("qodercn") : undefined));
     }
     for (const el of document.querySelectorAll(`[data-quota-kind="${p.runtimeKind}"]`)) {
       if (el.dataset.quotaScope && el.dataset.quotaScope !== p.rateLimit?.identityScopeId) continue;
@@ -3031,27 +3136,33 @@ async function rtRefreshQuotas() {
 function rtQuotaStrip(rl, resetStyle = "short", wideResetStyle = "", note = "", kind = "", model, brief = false) {
   if (!rl || !rl.available || !rl.windows || !rl.windows.length) return null;
   const compact = kind === "antigravity" && rl.windows.some(w => w.group);
-  const modelShort = compact ? rtQuotaModelShort(kind, model) : "";
-  const modelTag = compact ? (brief ? rtQuotaModelCode(kind, model) : modelShort) : "";
+  // QoderCN 是月度套餐共享额度，不分组，但一样在窗口名前标当前模型（两位代号），完整名称留在悬停说明
+  const isQoder = kind === "qodercn";
+  const modelShort = compact || isQoder ? rtQuotaModelShort(kind, model) : "";
+  const modelTag = compact ? (brief ? rtQuotaModelCode(kind, model) : modelShort) : isQoder ? rtQuotaModelCode(kind, model) : "";
 
-  const modelName = modelShort && brief ? `${modelShort}（${modelTag}）` : modelShort;
+  const modelName = modelShort && modelTag !== modelShort ? `${modelShort}（${modelTag}）` : modelShort;
   rl = rtQuotaForModel(rl, kind, model);
   if (!rl.windows.length) return h("span", { class: "rt-quota-strip rt-quota-compact", title: "尚未取得当前模型对应的额度组，请查看额度详情" }, "额度待确认");
   const detail = rl.windows.map((w) => `${rtQuotaWindowName(w)} 已用 ${rtQuotaPctText(w.usedPercent, "未知")}${!compact && w.group && w.resetsAt ? `，${rtQuotaResetTime(w.resetsAt)}重置` : ""}`).join("\n");
   const row = (w) => h("span", { class: `rt-quota-item${rtQuotaTone(w.usedPercent)}` },
     h("span", { class: "rt-quota-label" },
-      modelTag ? h("span", { class: "rt-quota-model", title: modelShort ? `当前模型：${modelName}` : null }, brief ? `${modelTag} ` : modelTag) : null,
+      modelTag ? h("span", { class: "rt-quota-model", title: modelShort ? `当前模型：${modelName}` : null }, brief || isQoder ? `${modelTag} ` : modelTag) : null,
       rtQuotaShortLabel(w.label)),
     h("span", { class: "rt-quota-bar", role: "meter", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(rtQuotaUsedPct(w.usedPercent) ?? 0), "aria-label": `${rtQuotaWindowName(w)} 已用` }, rtFill(w.usedPercent)),
     h("span", { class: "rt-quota-pct" }, rtQuotaPctText(w.usedPercent)),
     w.resetsAt ? rtResetIn(w.resetsAt, resetStyle, `rt-quota-reset${wideResetStyle ? " rt-narrow" : ""}`, !compact && !!w.group) : null,
     w.resetsAt && wideResetStyle ? rtResetIn(w.resetsAt, wideResetStyle, "rt-quota-reset rt-wide", !compact && !!w.group) : null);
   // note：这份数值来自本机缓存（上次数值，正在刷新）时的说明，替换默认的「已陈旧」
-  return h("span", { class: `rt-quota-strip${compact ? " rt-quota-compact" : ""}${rl.stale ? " stale" : ""}`, title: compact ? detail : `账户额度${rl.stale ? `（${note || "已陈旧"}）` : ""}\n${detail}\n采样于 ${rtAgo(rl.sampledAt)}` },
+  const strip = h("span", { class: `rt-quota-strip${compact ? " rt-quota-compact" : ""}${rl.stale ? " stale" : ""}`, title: compact ? detail : `账户额度${rl.stale ? `（${note || "已陈旧"}）` : ""}\n${detail}\n采样于 ${rtAgo(rl.sampledAt)}` },
     compact ? rl.windows.map(row) : rtQuotaGroups(rl.windows).map(g => g.name ? h("span", { class: "rt-quota-group-strip" }, h("span", { class: "rt-quota-group-name" }, g.name), g.windows.map(row)) : g.windows.map(row)),
     !compact && rl.stale && rl.windows.some(w => w.group) ? h("span", { class: "rt-quota-stale warn-text" }, "已过期，等待刷新") : null,
     // 有可用 reset 卡时跟着额度条一起排（同一套小标，数据就在这份快照里）
     rtResetDot(kind, rl));
+  // 挂载后按实际列宽决定倒计时写两单位还是只留一个单位（卡片窄时 ↻2d3h 会被省略号截断）
+  if (typeof queueMicrotask === "function") queueMicrotask(() => rtFitQuotaResetText(strip));
+  if (typeof ResizeObserver === "function") new ResizeObserver(() => rtFitQuotaResetText(strip)).observe(strip);
+  return strip;
 }
 
 /* ------------------------------ 模型服务余额（Pi 用到的 DeepSeek / OpenRouter…） ------------------------------ */
@@ -3256,7 +3367,7 @@ function rtComposeAccountData(v) {
   return snap ? { kind, balances: snap.balances, rateLimit: snap.rateLimit, cached: true } : { kind, balances: null, rateLimit: null, cached: false };
 }
 /** 输入区的额度：账户 logo + 窗口。手机上下两行「窗口名 百分比 倒计时」，所有窗口默认带倒计时；桌面横排，每个窗口一圈细环 + 百分比 + 倒计时 */
-function rtComposeQuotaStrip(kind, rl, note, modelShort = "") {
+function rtComposeQuotaStrip(kind, rl, note, modelShort = "", modelName = "") {
   const detail = rl.windows.map((w) => `${rtQuotaWindowName(w)} 已用 ${rtQuotaPctText(w.usedPercent, "未知")}`).join("\n");
   const logo = RT_ACCOUNT_LOGO[kind];
   return h("span", { class: `rt-quota-strip rt-quota-rings${rl.stale ? " stale" : ""}`, title: `账户额度${rl.stale ? `（${note || "已陈旧"}）` : ""}\n${detail}\n采样于 ${rtAgo(rl.sampledAt)}` },
@@ -3264,7 +3375,7 @@ function rtComposeQuotaStrip(kind, rl, note, modelShort = "") {
     h("span", { class: "rt-quota-rows" }, rl.windows.map((w) => h("span", { class: `rt-quota-item${rtQuotaTone(w.usedPercent)}` },
       rtQuotaRing(w.usedPercent),
       h("span", { class: "rt-quota-label" },
-        modelShort ? h("span", { class: "rt-quota-model" }, modelShort) : null,
+        modelShort ? h("span", { class: "rt-quota-model", title: modelName ? `当前模型：${modelName}` : null }, modelShort) : null,
         rtQuotaShortLabel(w.label)),
       h("span", { class: "rt-quota-bar", role: "meter", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(rtQuotaUsedPct(w.usedPercent) ?? 0), "aria-label": `${w.label} 已用` }, rtFill(w.usedPercent)),
       h("span", { class: "rt-quota-pct" }, rtQuotaPctText(w.usedPercent)),
@@ -3305,15 +3416,16 @@ function rtComposeAccount(v) {
   }
   if (data.rateLimit && data.rateLimit.available && data.rateLimit.windows && data.rateLimit.windows.length) {
     const rl = data.cached ? { ...data.rateLimit, stale: true } : data.rateLimit;
-    const model = data.kind === "antigravity" ? (v.session.effectiveModel || v.session.requestedModel || rtQuotaSelectedModel(data.kind)) : "";
+    const model = data.kind === "antigravity" || data.kind === "qodercn" ? (v.session.effectiveModel || v.session.requestedModel || rtQuotaSelectedModel(data.kind)) : "";
     const selected = data.kind === "antigravity" ? rtQuotaForModel(rl, data.kind, model) : rl;
-    const modelShort = data.kind === "antigravity" ? rtQuotaModelShort(data.kind, model) : "";
+    const modelShort = data.kind === "antigravity" ? rtQuotaModelShort(data.kind, model) : data.kind === "qodercn" ? rtQuotaModelCode(data.kind, model) : "";
+    const modelName = data.kind === "qodercn" ? rtQuotaModelShort(data.kind, model) : "";
     const windows = selected.windows.slice(0, 2);
     if (!windows.length) return h("span", { class: "rt-compose-account", hidden: true });
     const spoken = rl.windows.map((w) => `${rtQuotaWindowName(w)} 已用 ${rtQuotaPctText(w.usedPercent, "未知")}${w.resetsAt ? `，${rtQuotaResetTime(w.resetsAt)}重置` : ""}`).join("；");
     return h("button", { type: "button", class: `rt-compose-account${windows.length > 1 ? " multi" : ""}${data.cached ? " cached" : ""}`, "data-account": "quota",
       "aria-label": `账户额度${rl.stale ? `（${note || "已陈旧"}）` : ""}：${spoken}。查看详情`,
-      onclick: () => { if (rtPhone.matches) rtSetInfoOpen(true); } }, rtComposeQuotaStrip(data.kind, { ...rl, windows }, note, modelShort));
+      onclick: () => { if (rtPhone.matches) rtSetInfoOpen(true); } }, rtComposeQuotaStrip(data.kind, { ...rl, windows }, note, modelShort, modelName));
   }
   return h("span", { class: "rt-compose-account", hidden: true });
 }
@@ -3480,7 +3592,7 @@ const RT_MINI_PATHS = {
 };
 /** 权限用图形、短名与颜色共同表达；原生模式沿用 runtime 设置，不作为错误标红。 */
 const RT_PERMISSION_ICON = {
-  "read-only": "eye", "pi-read-only": "eye",
+  "read-only": "eye", "pi-read-only": "eye", dontAsk: "eye",
   ask: "message", default: "message", "pi-ask": "message",
   "auto-review": "shieldCheck", auto: "shieldCheck",
   acceptEdits: "pencil",
@@ -3489,7 +3601,7 @@ const RT_PERMISSION_ICON = {
   "pi-native": "sliders",
 };
 const RT_PERMISSION_ICON_LABEL = {
-  "read-only": "只读", "pi-read-only": "只读", ask: "询问", default: "询问", "pi-ask": "询问",
+  "read-only": "只读", "pi-read-only": "只读", dontAsk: "免问", ask: "询问", default: "询问", "pi-ask": "询问",
   "auto-review": "审核", auto: "自动", acceptEdits: "编辑", plan: "计划",
   "full-access": "全权", bypassPermissions: "全权", "pi-native": "原生",
 };
@@ -3516,7 +3628,7 @@ function rtQuotaRing(pct) {
   if (used > 0) svg.append(rtSvgNode("circle", { cx: 12, cy: 12, r: 9, "stroke-dasharray": `${(C * used / 100).toFixed(2)} ${C.toFixed(2)}`, transform: "rotate(-90 12 12)" }));
   return svg;
 }
-const RT_ACCOUNT_LOGO = { codex: "codexmark", "claude-code": "claudecode", antigravity: "gemini" };
+const RT_ACCOUNT_LOGO = { codex: "codexmark", "claude-code": "claudecode", antigravity: "gemini", qodercn: "qoder" };
 const RT_PROVIDER_LOGO = { deepseek: "deepseek" };
 function rtAccountLogo(id) {
   const node = h("span", { class: "rt-account-logo", "aria-hidden": "true" });
@@ -3595,9 +3707,10 @@ function rtEffortSelect(mo, value, onChange, key, compact, disabled = false) {
   }
   return compact ? h("label", { class: "rt-effort-compact small", title: "下一轮的推理强度" }, h("span", { class: "rt-effort-label", "aria-hidden": "true" }, rtMiniIcon(RT_MINI_PATHS.sliders, { className: "rt-new-field-icon", size: 11 }), "强度"), sel) : h("label", { class: "rt-field" }, "推理强度", sel);
 }
-function rtDefaultPermission(kind) { return kind === "codex" ? "ask" : kind === "pi" ? "pi-native" : kind === "antigravity" ? "auto" : "default"; }
+function rtDefaultPermission(kind) { return kind === "codex" ? "ask" : kind === "pi" ? "pi-native" : kind === "antigravity" || kind === "qodercn" ? "auto" : "default"; }
 const RT_PREFERENCES_KEY = "pi-agent.runtime-chat.preferences.v1";
 let rtPrefSyncTimer = 0;
+let rtPrefSyncSeq = 0;
 function rtReadLocalPreferences() {
   try {
     const data = JSON.parse(localStorage.getItem(RT_PREFERENCES_KEY) || "null");
@@ -3611,37 +3724,100 @@ function rtReadPreferences() {
   return server && server.version === 1 && server.drafts && typeof server.drafts === "object" ? server : {};
 }
 function rtPushPreferencesToServer(payload) {
-  if (typeof api !== "function") return;
+  if (typeof api !== "function") return Promise.resolve(null);
   clearTimeout(rtPrefSyncTimer);
-  rtPrefSyncTimer = setTimeout(() => {
-    rtPrefSyncTimer = 0;
-    void api("/api/runtime-settings/preferences", { method: "PUT", body: JSON.stringify(payload) })
-      .then((saved) => {
-        if (saved && typeof saved === "object" && ui.rt.settings && typeof ui.rt.settings === "object") {
-          ui.rt.settings.newSessionPreferences = saved;
-          rtWriteCache();
-        }
-      })
-      .catch(() => { /* 离线或只读入口时静默保留本地缓存 */ });
-  }, 200);
+  const seq = ++rtPrefSyncSeq;
+  return new Promise((resolve) => {
+    rtPrefSyncTimer = setTimeout(() => {
+      rtPrefSyncTimer = 0;
+      void api("/api/runtime-settings/preferences", { method: "PUT", body: JSON.stringify(payload) })
+        .then((saved) => {
+          if (seq !== rtPrefSyncSeq) { resolve(null); return; }
+          if (saved && typeof saved === "object") {
+            if (ui.rt.settings && typeof ui.rt.settings === "object") {
+              ui.rt.settings.newSessionPreferences = saved;
+              rtWriteCache();
+            }
+            try { localStorage.setItem(RT_PREFERENCES_KEY, JSON.stringify(saved)); } catch { /* 忽略缓存写失败 */ }
+          }
+          resolve(saved);
+        })
+        .catch(() => { /* 离线或只读入口时静默保留本地缓存 */ resolve(null); });
+    }, 200);
+  });
+}
+function rtRefreshPriorityViews() {
+  if (document.querySelector(".rt-runtime-choices") || document.querySelector(".rt-runtimes-summary")) {
+    rtPatchQuotaViews();
+  }
+  if (document.querySelector("#rt-runtime-filters") && typeof rtDirectoryVisible === "function" && rtDirectoryVisible() && typeof rtDirectoryRenderListOnly === "function") {
+    rtDirectoryRenderListOnly();
+  }
+}
+function rtSetRuntimePriority(nextOrder) {
+  const isReset = nextOrder === null;
+  const normalized = isReset ? null : rtNormalizeRuntimePriority(nextOrder, true);
+  const prefs = rtReadPreferences();
+  const nextLocal = {
+    version: 1,
+    piPermissionPolicyVersion: 1,
+    antigravityPermissionPolicyVersion: 1,
+    ...(prefs.lastRuntimeKind ? { lastRuntimeKind: prefs.lastRuntimeKind } : {}),
+    lastWorkspace: typeof prefs.lastWorkspace === "string" ? prefs.lastWorkspace : "",
+    ...(normalized ? { runtimePriority: normalized } : {}),
+    drafts: prefs.drafts && typeof prefs.drafts === "object" ? prefs.drafts : {},
+  };
+  ui.rt.prefsDirty = true;
+  if (ui.rt.settings && typeof ui.rt.settings === "object") ui.rt.settings.newSessionPreferences = nextLocal;
+  try { localStorage.setItem(RT_PREFERENCES_KEY, JSON.stringify(nextLocal)); }
+  catch { /* Storage may be disabled; in-page order remains usable. */ }
+  const activeOrder = rtRuntimePriorityList();
+  window.dispatchEvent(new CustomEvent("pi-rt-priority-change", { detail: { order: activeOrder } }));
+  rtRefreshPriorityViews();
+  const payload = { runtimePriority: isReset ? null : normalized };
+  return rtPushPreferencesToServer(payload).then((saved) => ({ order: activeOrder, synced: !!saved }));
+}
+if (!window.piRuntimePriority) {
+  window.piRuntimePriority = Object.freeze({
+    DEFAULT: Object.freeze([...RT_NEW_PRIORITY]),
+    list: rtRuntimePriorityList,
+    normalize: rtNormalizeRuntimePriority,
+    isDefault: rtIsDefaultRuntimePriority,
+    set: (order) => rtSetRuntimePriority(order),
+    reset: () => rtSetRuntimePriority(null),
+  });
+}
+if (!window.__rtPriorityBound) {
+  window.__rtPriorityBound = true;
+  window.addEventListener("pi-rt-priority-change", () => rtRefreshPriorityViews());
+  window.addEventListener("storage", (ev) => {
+    if (ev.key !== RT_PREFERENCES_KEY) return;
+    window.dispatchEvent(new CustomEvent("pi-rt-priority-change", { detail: { order: rtRuntimePriorityList() } }));
+  });
 }
 function rtSyncPreferencesFromServer(serverPrefs) {
   if (serverPrefs && serverPrefs.version === 1 && serverPrefs.drafts && typeof serverPrefs.drafts === "object") {
     if (ui.rt.prefsDirty) return;
     const prev = rtReadLocalPreferences();
-    const prevJson = prev ? JSON.stringify({ lastRuntimeKind: prev.lastRuntimeKind || "", lastWorkspace: prev.lastWorkspace || "", drafts: prev.drafts || {} }) : "";
-    const nextJson = JSON.stringify({ lastRuntimeKind: serverPrefs.lastRuntimeKind || "", lastWorkspace: serverPrefs.lastWorkspace || "", drafts: serverPrefs.drafts || {} });
+    const prevPri = prev ? rtNormalizeRuntimePriority(prev.runtimePriority, false) : null;
+    const nextPri = rtNormalizeRuntimePriority(serverPrefs.runtimePriority, false);
+    const prevJson = prev ? JSON.stringify({ lastRuntimeKind: prev.lastRuntimeKind || "", lastWorkspace: prev.lastWorkspace || "", runtimePriority: prevPri, drafts: prev.drafts || {} }) : "";
+    const nextJson = JSON.stringify({ lastRuntimeKind: serverPrefs.lastRuntimeKind || "", lastWorkspace: serverPrefs.lastWorkspace || "", runtimePriority: nextPri, drafts: serverPrefs.drafts || {} });
+    const priorityChanged = JSON.stringify(prevPri || RT_NEW_PRIORITY) !== JSON.stringify(nextPri || RT_NEW_PRIORITY);
     try { localStorage.setItem(RT_PREFERENCES_KEY, JSON.stringify(serverPrefs)); } catch { /* 忽略缓存写失败 */ }
     const nextWorkspace = typeof serverPrefs.lastWorkspace === "string" && serverPrefs.lastWorkspace.length <= 8192 ? serverPrefs.lastWorkspace : "";
     const changed = prevJson !== nextJson || (typeof ui.rt.workspace === "string" && ui.rt.workspace !== nextWorkspace) || (ui.rt.form && RT_KINDS.includes(serverPrefs.lastRuntimeKind) && ui.rt.form.runtimeKind !== serverPrefs.lastRuntimeKind);
     ui.rt.workspace = nextWorkspace;
     ui.rt.draftsByRuntime = {};
     if (ui.rt.form && RT_KINDS.includes(serverPrefs.lastRuntimeKind)) ui.rt.form.runtimeKind = serverPrefs.lastRuntimeKind;
+    if (priorityChanged) {
+      window.dispatchEvent(new CustomEvent("pi-rt-priority-change", { detail: { order: rtRuntimePriorityList() } }));
+    }
     if (changed && (ui.view === "rt-new" || ui.view === "rt-room-new") && typeof renderMain === "function") renderMain();
     return;
   }
   const local = rtReadLocalPreferences();
-  if (local && !ui.rt.prefsMigrated && (local.lastWorkspace || local.lastRuntimeKind || Object.keys(local.drafts || {}).length > 0)) {
+  if (local && !ui.rt.prefsMigrated && (local.lastWorkspace || local.lastRuntimeKind || local.runtimePriority || Object.keys(local.drafts || {}).length > 0)) {
     ui.rt.prefsMigrated = true;
     rtPushPreferencesToServer(local);
   }
@@ -3650,7 +3826,8 @@ function rtSavePreferences() {
   const prefs = rtReadPreferences(), drafts = { ...prefs.drafts, ...ui.rt.draftsByRuntime };
   if (prefs.piPermissionPolicyVersion !== 1 && !ui.rt.draftsByRuntime?.pi && drafts.pi?.permissionMode === "pi-ask") drafts.pi = { ...drafts.pi, permissionMode: "pi-native" };
   if (prefs.antigravityPermissionPolicyVersion !== 1 && !ui.rt.draftsByRuntime?.antigravity && drafts.antigravity?.permissionMode === "default" && drafts.antigravity?.explicit?.permissionMode !== true) drafts.antigravity = { ...drafts.antigravity, permissionMode: "auto" };
-  const payload = { version: 1, piPermissionPolicyVersion: 1, antigravityPermissionPolicyVersion: 1, lastRuntimeKind: ui.rt.form?.runtimeKind || "codex", lastWorkspace: ui.rt.workspace ?? prefs.lastWorkspace ?? "", drafts };
+  const customPriority = rtNormalizeRuntimePriority(prefs.runtimePriority, false);
+  const payload = { version: 1, piPermissionPolicyVersion: 1, antigravityPermissionPolicyVersion: 1, lastRuntimeKind: ui.rt.form?.runtimeKind || "codex", lastWorkspace: ui.rt.workspace ?? prefs.lastWorkspace ?? "", ...(customPriority ? { runtimePriority: customPriority } : {}), drafts };
   ui.rt.prefsDirty = true;
   if (ui.rt.settings && typeof ui.rt.settings === "object") ui.rt.settings.newSessionPreferences = payload;
   try { localStorage.setItem(RT_PREFERENCES_KEY, JSON.stringify(payload)); }
@@ -4106,6 +4283,7 @@ async function rtBgRun(job) {
       }
     }
     const id = res.session.platformSessionId;
+    job.createdId = id;
     // 预约会话：条目在会话列表里就先把位置量下来，重绘后它就不在了
     const flyFrom = r.scheduledFor ? rtBgJobRect(job) : null;
     // 从今天卡片发起的推荐任务：待办页可能已经返回并停在屏幕上，就地刷新推荐栏。
@@ -4226,7 +4404,7 @@ function rtSceneLabel(hash) {
     if (parts[1] === "compare") return "对比";
     return "会话";
   }
-  const labels = { resources: "资源", notes: "待办", artifacts: "产物", ledger: "股票", communications: "通讯录", memory: "记忆", "web-x": "AI 浏览器", settings: "设置", stats: "统计", "open-source-release": "开源发布" };
+  const labels = { resources: "资源", notes: "待办", artifacts: "产物", ledger: "股票", communications: "通讯录", memory: "记忆", "web-x": "AI 浏览器", settings: "设置", stats: "统计", "open-source-release": "开源发布", footprints: "年度足迹" };
   return labels[top] || "之前的页面";
 }
 /** 提交时交出这次会话的发起场景：从会话列表或直接打开新建页进来时没有来处，返回 null。 */

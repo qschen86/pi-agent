@@ -22,7 +22,7 @@ import { join, sep } from "node:path";
 import { promisify } from "node:util";
 import { allowlistedEnv, CodexAppServerClient, RpcError } from "./codex-client.js";
 import type { CodexClientOptions, NotificationMsg, ServerRequestMsg } from "./codex-client.js";
-import { cap, DriverStageError, iso } from "./driver.js";
+import { cap, capabilitySignature, DriverStageError, iso } from "./driver.js";
 import type { DriverApproval, DriverEvent, HistoryItem, HistoryRead, ProbeOutcome, RuntimeDriver, StartTurnArgs, TurnHandle, TurnResult, TurnSink } from "./driver.js";
 import { bounded, LIMITS, maskEmail, stringifyInput } from "./redact.js";
 import { codexCapabilityMcp } from "./mcp-access.js";
@@ -111,6 +111,9 @@ export interface CodexDriverOptions {
 
 export class CodexDriver implements RuntimeDriver {
   readonly kind = "codex" as const;
+  readonly capabilitySignature = capabilitySignature([
+    "create", "read", "stream", "resume", "interrupt", "approval", "usage", "rateLimits", "roleInstructions", "imageInput"
+  ]);
   private client?: CodexAppServerClient;
   private starting?: Promise<CodexAppServerClient>;
   private startingClient?: CodexAppServerClient;

@@ -23,6 +23,7 @@ import { buildCatalog, projectAliasesOf, canonicalProjectOf } from './memory/pub
 import { mountPublicMemoryRoutes } from './memory/public/routes.js';
 import { PipelineService, needsInstantIntake, pipelineRoot } from './memory/public/pipeline/service.js';
 import { memoryPendingNotice } from './memory/public/pending-notice.js';
+import { watchQuotaRecovery } from './runtime-quota-notifications.js';
 import { mountArchitectureRoutes } from './memory/architecture/routes.js';
 import { captureSessions } from './memory/public/pipeline/capture.js';
 import { PipelineStore } from './memory/public/pipeline/store.js';
@@ -82,6 +83,7 @@ import { mountAndroidReleaseRoutes } from "./android-release-routes.js";
 import { resolveAndroidConfig } from "./android-config.js";
 import { loadProbeKey, mountLanNetworkRoute, probePort } from "./lan-probe.js";
 import { mountHostStatsRoute } from "./host-stats.js";
+import { mountDesignHarness } from "./design-harness.js";
 import type { CodexResetService } from "./codex-reset/service.js";
 import { mountCodexResetRoutes } from "./codex-reset/routes.js";
 import type { RuntimeUpdatesService } from "./runtime-updates/service.js";
@@ -116,6 +118,7 @@ import { AppSwitchError, AppSwitches } from './app-switches.js';
 import { appOfArtifact, isPathOfApps } from './app-manifest.mjs';
 import { ChallengeStore } from './challenge-store.js';
 import { mountChallengeRoutes } from './challenge-routes.js';
+import { FootprintStore, mountFootprintRoutes } from './footprints-store.js';
 import { ChallengeIconService } from './challenge-icon.js';
 import { ChallengePoemService } from './challenge-poem.js';
 import { WrongBookStore } from './wrong-book-store.js';
@@ -126,6 +129,7 @@ import { GameCompanionError, GameCompanionService } from './game-companion.js';
 import type { ServerDiagnostics } from './diagnostics/server-diagnostics.js';
 import { diagnosticsOf, mountDiagnosticsRoutes, mountRequestIds, requestIdOf } from './diagnostics/routes.js';
 import { mountSelfHealRoutes } from './self-heal/routes.js';
+import { mountUiPreviewProxy } from './ui-preview-proxy.js';
 import type { CacheAlertService } from './cache-alerts.js';
 import { RepairSessions, type RuntimeLike as RepairRuntime } from './diagnostics/repair.js';
 
@@ -254,6 +258,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
   /** V1.4 故障诊断：请求 ID、服务端事件、前端事件与证据包（main.ts 创建；不传则只有请求 ID） */
   memorySyncEnabled?: boolean; diagnostics?: ServerDiagnostics; cacheAlerts?: CacheAlertService } = {}): Hono & { appSwitches: AppSwitches | null; remoteConnect: RemoteConnectService | null } {
   const app = new Hono();
+  if (options.runtime && svc.serviceNotifications) watchQuotaRecovery(options.runtime, svc.serviceNotifications, options.shutdownSignal);
   // 日历服务按需创建：通知等测试替身没有 dataDir，不应因为无关接口而报错。
   let googleCalendar: GoogleCalendarService | undefined = options.googleCalendar;
   const calendarService = (): GoogleCalendarService => {
@@ -283,6 +288,8 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     : null;
   // 心愿挑战岛：打卡记录、照片、积分都落在 Mac Mini 的数据目录，换设备不会丢。
   const challenge = ledgerDir ? new ChallengeStore(ledgerDir) : null;
+  // 年度足迹：手机扫描相册后把坐标点同步过来，电脑 / 其它设备只读展示同一份。
+  const footprints = ledgerDir ? new FootprintStore(ledgerDir) : null;
   // 卡上的四句小诗：只把心愿与相框主题发给模型，照片不出本机。
   const challengePoem = challenge ? new ChallengePoemService({ port: options.challengePoemPort }) : null;
   // 图标：同上，只把名字和类别发给模型。
@@ -309,6 +316,14 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
   const allowedHosts = new Set([...localPorts.flatMap((p) => [`127.0.0.1:${p}`, `localhost:${p}`]), ...publicHosts]);
   const allowedOrigins = new Set([...localPorts.flatMap((p) => [`http://127.0.0.1:${p}`, `http://localhost:${p}`]), ...publicHosts.flatMap((h) => [`https://${h}`, `http://${h}`])]);
   const publicHostSet = new Set(publicHosts);
+  // 临时预览使用独立随机能力 URL 与 opaque sandbox；不使用正式站点的登录 Cookie。
+  // 必须在登录跳转之前接入，否则 sandbox 的无凭据接口请求会被重定向到正式登录页。
+  if (options.runtime) mountUiPreviewProxy(app, {
+    binding: id => options.runtime!.store.binding(id),
+    // 国内备用入口的 Caddy 会改写 Host；与正式入口共用受信配置，不能只认外部域名。
+    allowedHosts: new Set([...allowedHosts, 'console.example.com']),
+    enabled: () => !!options.runtime?.settings().publicControl
+  });
   // V2.8：每次登录一个随机 token，服务端可让它过期、单独吊销（旧的密码派生固定 token 不再有效）
   const auth = options.login ? new AuthSessions({
     password: options.login.password,
@@ -316,6 +331,16 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     ...(options.login.sessionTtlMs ? { ttlMs: options.login.sessionTtlMs } : {}),
     ...(options.login.sessionIdleMs ? { idleMs: options.login.sessionIdleMs } : {})
   }) : undefined;
+  // 验收登录态：上个进程没来得及作废的一律作废；本进程按会话签发、由平台浏览器写进自己的 Cookie，模型拿不到令牌。
+  if (auth) {
+    const swept = auth.revokeAllAcceptance("服务启动清扫");
+    if (swept) console.log(`作废遗留验收登录 ${swept} 条`);
+    options.runtime?.setAcceptanceAuthProvider?.((platformSessionId) => {
+      const { token, record } = auth.issueAcceptance(`session=${platformSessionId}`);
+      console.log(`[acceptance-login] issue ${record.id} session=${platformSessionId}`);
+      return { value: token, expiresAtMs: Date.parse(record.expiresAt), revoke: () => { if (auth.revoke(record.id, "验收浏览器关闭")) console.log(`[acceptance-login] revoke ${record.id} session=${platformSessionId}`); } };
+    });
+  }
   // 诊断：每次因登录无效拒绝请求都记一行（不含 token），同一原因/登录/路径每分钟最多一行。
   // 槽位与进程号用来对照部署时间线（两个槽位各自持有一份登录记录）。
   const authLogAt = new Map<string, number>();
@@ -419,8 +444,14 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
       const target = notificationReturn(c), shareId = imageShareReturn(c);
       return c.redirect(devicePairReturn(c) ? `/device-pair?id=${devicePairReturn(c)}` : shareId ? `/?shareId=${shareId}#/notes` : target ? `/?notification-session=${target}#/rt/${target}` : "/", 303);
     }
-    const checked = auth.inspect(getCookie(c, SESSION_COOKIE));
-    if (checked.ok) { c.set("authSession" as never, checked.record.id as never); return next(); }
+    // 令牌可能由另一个进程（部署时的另一槽位）刚签发：内存里没有但磁盘上有，就从磁盘重读一次再判断
+    let checked = auth.inspect(getCookie(c, SESSION_COOKIE));
+    if (!checked.ok && checked.reason === "unknown-in-memory") checked = auth.inspectFresh(getCookie(c, SESSION_COOKIE));
+    if (checked.ok) {
+      // 验收登录态只用来看和操作页面：不许新增设备、退出或吊销别的登录
+      if (checked.record.kind === "acceptance" && (path.startsWith("/api/auth/") || path.startsWith("/device-pair"))) return c.json({ error: "验收登录态无权访问登录管理" }, 403);
+      c.set("authSession" as never, checked.record.id as never); return next();
+    }
     if (path === "/login") return c.html(loginPage(undefined, notificationReturn(c), imageShareReturn(c), devicePairReturn(c)), 200, LOGIN_HEADERS);
     if (path.startsWith("/api/")) { logAuthFailure(c, "api-401", checked.reason, checked.id); return c.json({ error: "请先登录" }, 401); }
     logAuthFailure(c, "page-login", checked.reason, checked.id);
@@ -466,6 +497,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     return c.json({ binding: authId(c) ?? localIntakeBinding });
   });
   app.get("/api/auth/sessions", (c) => { c.header('Cache-Control', 'private, no-store'); return c.json({ enabled: !!auth, public: isPublic(c), current: authId(c) ?? null, sessions: auth ? auth.list() : [] }); });
+  mountDesignHarness(app, c => !isPublic(c) || !!options.runtime?.settings().publicControl);
   app.post('/api/auth/device-session/renew', c => {
     c.header('Cache-Control', 'private, no-store');
     const id = authId(c);
@@ -753,6 +785,16 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
         ];
         return list.find((p): p is string => !!p && existsSync(p));
       }
+      if (kind === "qodercn") {
+        const list = [
+          process.env["PI_AGENT_QODERCN_BIN"],
+          join(home, ".qoder-cn/entry/qodercn"),
+          join(home, ".local/bin/qoderclicn"),
+          join(home, ".qoder-cn/bin/qoderclicn/qoderclicn"),
+          ...pathDirs.flatMap((d) => [join(d, "qodercn"), join(d, "qoderclicn")]),
+        ];
+        return list.find((p): p is string => !!p && existsSync(p));
+      }
       const list = [
         process.env["PI_AGENT_CLAUDE_BIN"],
         join(home, ".local/bin/claude"), "/opt/homebrew/bin/claude", "/usr/local/bin/claude",
@@ -775,7 +817,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
         enabled: true,
         isolatedCredentials: false,
         supportsApiKey: kind === "pi" || kind === "codex",
-        loginMode: kind === "pi" ? "api-key" : kind === "codex" ? "callback" : kind === "antigravity" ? "code-paste" : "hybrid",
+        loginMode: kind === "pi" ? "api-key" : kind === "codex" ? "callback" : kind === "antigravity" ? "code-paste" : kind === "qodercn" ? "terminal" : "hybrid",
       });
       return {
         capabilities: () => ({
@@ -785,6 +827,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
             "claude-code": capOf("claude-code"),
             pi: capOf("pi"),
             antigravity: capOf("antigravity"),
+            qodercn: capOf("qodercn"),
           },
         }),
         startLogin: (kind) => flows.start(kind),
@@ -942,6 +985,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     const [sessions, signature] = deepseekRuntimeInput();
     return handle(c, () => todayCost({
       billing: readBilling(ledgerDir), now: new Date(), dataDir: ledgerDir,
+      creditSamples: options.runtime?.store.creditSamples(),
       apiUsd: { pi: svc.deepseekTodayCost(sessions, signature) }
     }));
   });
@@ -961,11 +1005,13 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
         return runtime.store.allBindings().map((binding) => ({ binding, records: usage[binding.platformSessionId] ?? [] }));
       }, deviceOf),
       billing: () => readBilling(dataDir),
+      creditSamples: () => runtime.store.creditSamples(),
       dataDir,
       cacheHealth: (now) => runtime.cacheHealthSummary(7, now),
       signature: () => [
         stamp(join(runtime.store.dir, "usage.json")), stamp(join(runtime.store.dir, "bindings.json")), stamp(join(runtime.store.dir, "turn-origins.jsonl")),
         stamp(join(runtime.store.dir, "cache-monitor-samples.jsonl")),
+        stamp(join(runtime.store.dir, "credit-samples.jsonl")), stamp(join(runtime.store.dir, "rate-limits.json")),
         stamp(appData(dataDir, "resources").path("deepseek-usage.jsonl")), stamp(appData(dataDir, "resources").foreign("shell", "runtime-billing.json")),
         stamp(join(process.env["PI_AGENT_GUI_ROOT"] ?? join(homedir(), ".pi-agent-gui"), "when-idle", "history.log"))
       ].join("|")
@@ -1407,6 +1453,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     ...(artifactTagger ? { tagging: artifactTagger } : {}),
   });
   if (stockLedger) mountStockLedgerRoutes(app, stockLedger, { chat: new LedgerChatService(stockLedger, options.ledgerChatPort) });
+  if (footprints) mountFootprintRoutes(app, footprints);
   // Codex reset 卡：每晚扫描一次（service 由 main.ts 创建并挂调度器），这里只挂读取与手动扫描。
   mountCodexResetRoutes(app, options.codexReset);
   // runtime 版本更新：每天检测 Pi / Claude Code / Codex 的新稳定版（只检测与提示，升级由人手动做）。

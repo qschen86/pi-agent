@@ -77,7 +77,7 @@ export function defaultPlatformScheduledTasks(): PlatformScheduledTaskDefinition
       scene: "指标自愈",
       name: "核心指标巡检",
       schedule: "RRULE:FREQ=MINUTELY;INTERVAL=5",
-      description: "每 5 分钟巡检过去 20 次 CI 部署成功率（<80%）与次均成功耗时（>10 分钟），并与会话缓存近 5 次首调命中率监控联动（累计 2 次低于基线即时触发），超标立即发起指标自愈分析（同指标 30 分钟冷却）。",
+      description: "每 5 分钟巡检过去 20 次 CI 部署成功率（<80%）与次均成功耗时（>10 分钟）、近 1 小时连接线路中断次数与网速/延迟（含 Web/自有域名 SSE，按网络环境分档，自动修复但部署前须人类确认），并与会话缓存近 5 次首调命中率监控联动，超标立即发起指标自愈分析（同指标 30 分钟冷却）。",
       source: "apps/web/src/self-heal/metrics.ts"
     },
     {
@@ -124,6 +124,25 @@ export function defaultPlatformScheduledTasks(): PlatformScheduledTaskDefinition
       source: "com.pi-agent.deploy-review"
     },
     {
+      id: "web-supervisor",
+      launchdLabel: "com.pi-agent.web",
+      app: "平台",
+      scene: "可用性",
+      name: "主进程守护",
+      schedule: "KEEPALIVE",
+      description: "launchd 常驻监督进程（com.pi-agent.web），Web 槽位进程异常退出后自动拉起并留痕，配合健康守护兜底。",
+      source: "com.pi-agent.web"
+    },
+    {
+      id: "disk-guard",
+      app: "平台",
+      scene: "主机守护",
+      name: "硬盘容量守护",
+      schedule: "RRULE:FREQ=MINUTELY;INTERVAL=5",
+      description: "每 5 分钟检查主机硬盘水位：可用 < 20 GB 或使用率 ≥ 88% 时按白名单安全清理（回升至 ≥ 25 GB 且 < 85% 停止），清理后仍 < 10 GB 或 ≥ 93% 发严重告警。",
+      source: "apps/web/src/self-heal/host-guard.ts"
+    },
+    {
       id: "health-guard",
       launchdLabel: "com.pi-agent.health-guard",
       app: "平台",
@@ -154,7 +173,7 @@ const registered = new Map<string, PlatformScheduledTaskRegistration>();
  */
 export function registerPlatformScheduledTask(task: PlatformScheduledTaskRegistration): void {
   if (!task || typeof task.id !== "string" || !task.id.trim()) return;
-  if (typeof task.schedule !== "string" || !/^RRULE:/i.test(task.schedule.trim())) return;
+  if (typeof task.schedule !== "string" || !/^(?:RRULE:|KEEPALIVE$)/i.test(task.schedule.trim())) return;
   registered.set(task.id, { ...task, id: task.id.trim(), schedule: task.schedule.trim() });
 }
 

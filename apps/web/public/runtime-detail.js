@@ -332,7 +332,8 @@ function rtHandoffTag(s) {
   const toNew = !from;
   const lead = toNew ? "已转到" : "接续自", label = toNew ? "新会话" : "旧会话";
   const title = ref.title || ref.platformSessionId;
-  const why = toNew ? "缓存已过期，这个会话已归档" : "缓存已过期，旧会话已归档";
+  const relayed = s.handoff?.reason === "relay";
+  const why = relayed ? (toNew ? "已手动接力，这个会话已归档" : "手动接力自旧会话，旧会话已归档") : toNew ? "缓存已过期，这个会话已归档" : "缓存已过期，旧会话已归档";
   const href = `#/rt/${encodeURIComponent(ref.platformSessionId)}`;
   const open = !!ui.rt.handoffOpen;
   const jump = () => { rtToggleHandoff(false); location.hash = href; };
@@ -542,11 +543,7 @@ async function rtDeployAsk(s, { direct = false, info = null, auto = false, faile
   // 还在这个会话页就写在页面上；已经切走就用列表顶部的提示条说明结果，别写进现在看的会话。
   const note = (kind, msg) => {
     if (current()) { ui.rt[kind] = msg; return; }
-    announce(msg);
-    ui.rt.archiveFlash = { text: `「${s.title || "会话"}」${msg}`, error: kind === "error" };
-    clearTimeout(ui.rt.flashTimer);
-    ui.rt.flashTimer = setTimeout(() => { ui.rt.archiveFlash = null; rtRenderListOnly(); }, 6000);
-    if (typeof rtRenderListOnly === "function") rtRenderListOnly();
+    globalThis.piNotice?.show({ key: `deploy-result:${id}`, scene: "deploy", tone: kind === "error" ? "error" : "info", text: `「${s.title || "会话"}」${msg}`, ttl: 8000 });
   };
   st.busy = true;
   if (current()) { ui.rt.error = ""; ui.rt.flash = ""; rtRenderSoft(); }
@@ -636,7 +633,7 @@ function rtShownWorkspace(s) {
 
 /** 会话副标题：模型 / 运行时 / 工作目录 / 状态；手机上默认收起，点「模型/运行时」展开。 */
 function rtSubText(s, model, v) {
-  return [rtModelShort(model) || "模型未知", RT_KIND[s.runtimeKind], rtShownWorkspace(s), s.worktree ? `独立 worktree ${s.worktree.branch}` : "", rtStatusReasonText(s, v)].filter(Boolean).join(" · ");
+  return [rtModelName(s.runtimeKind, model) || "模型未知", RT_KIND[s.runtimeKind], rtShownWorkspace(s), s.worktree ? `独立 worktree ${s.worktree.branch}` : "", rtStatusReasonText(s, v)].filter(Boolean).join(" · ");
 }
 /** 状态标签显示的文字：和 rtStatusBadge 同一套，空闲时优先显示最后一轮的结果。 */
 function rtStatusLabel(s, v) {
@@ -915,27 +912,55 @@ function rtOutgoing(id = rtId()) {
   if (rtOutgoingBeyondWindow(out)) { delete ui.rt.outgoing[id]; return null; }
   return out;
 }
-function rtOutgoingNode() {
+function rtOutgoingSpec() {
   if (ui.rt.trimmedTail) return null;
   const out = rtOutgoing();
-  return out ? h("div", { class: "rt-row user rt-outgoing", "data-outgoing": "1" },
-    h("div", { class: "rt-bubble user" }, rtText(out.text, rtId()), rtAttachmentHistory(out.images, rtId())),
-    h("div", { class: "rt-row-meta" }, h("span", { class: "muted small rt-outgoing-state" }, out.accepted ? "已发送" : "发送中…"))) : null;
+  if (!out) return null;
+  const id = rtId();
+  const sig = JSON.stringify(["outgoing", id, out.text || "", !!out.accepted, out.images || null]);
+  return {
+    sig,
+    build: () => {
+      const node = h("div", { class: "rt-row user rt-outgoing", "data-outgoing": "1" },
+        h("div", { class: "rt-bubble user" }, rtText(out.text, id), rtAttachmentHistory(out.images, id)),
+        h("div", { class: "rt-row-meta" }, h("span", { class: "muted small rt-outgoing-state" }, out.accepted ? "已发送" : "发送中…")));
+      node.rtStatusSig = sig;
+      return node;
+    },
+  };
+}
+function rtOutgoingNode() {
+  const spec = rtOutgoingSpec();
+  return spec ? spec.build() : null;
 }
 /**
  * 本轮运行中在时间线末尾显示「思考中」，免得两段回复之间看起来像已经结束。
  * 等待审批有审批卡片、停止中单独提示；停在历史窗口（未追到最新）时不显示。
  */
-function rtThinkingNode() {
+function rtThinkingSpec() {
   if (ui.rt.trimmedTail) return null;
+  const id = rtId();
   const s = ui.rt.view?.session;
-  if (!s || s.platformSessionId !== rtId()) return null;
-  const label = s.status === "creating" ? "正在创建会话" : s.status === "queued" ? "等待运行" : s.status === "running" ? (ui.rt.events.some(e => e.role === "assistant") ? "思考中" : "等待回复") : s.status === "stopping" ? "正在停止" : null;
+  if (!s || s.platformSessionId !== id) return null;
+  const label = s.status === "creating" ? "正在创建会话" : s.status === "queued" ? "等待运行" : s.status === "running" ? (ui.rt.events.some(e => e.role === "assistant") ? "正在思考" : "等待回复") : s.status === "stopping" ? "正在停止" : null;
   if (!label) return null;
-  return h("div", { class: "rt-row assistant rt-thinking", "data-thinking": "1", role: "status" },
-    h("span", { class: "rt-thinking-dot", "aria-hidden": "true" }),
-    h("span", { class: "rt-thinking-label" }, label),
-    h("span", { class: "rt-thinking-ellipsis", "aria-hidden": "true" }, h("i"), h("i"), h("i")));
+  const sig = JSON.stringify(["thinking", id, label]);
+  return {
+    sig,
+    build: () => {
+      const node = h("div", { class: "rt-row assistant rt-thinking", "data-thinking": "1", role: "status" },
+        rtSvg("svg", { class: "rt-thinking-ring", width: "18", height: "18", viewBox: "0 0 24 24", fill: "none", "aria-hidden": "true", focusable: "false" },
+          rtSvg("circle", { cx: "12", cy: "12", r: "9", stroke: "currentColor", "stroke-opacity": ".15", "stroke-width": "2" }),
+          rtSvg("path", { d: "M12 3a9 9 0 0 1 9 9", stroke: "currentColor", "stroke-width": "2", "stroke-linecap": "round" })),
+        h("span", { class: "rt-thinking-label" }, label));
+      node.rtStatusSig = sig;
+      return node;
+    },
+  };
+}
+function rtThinkingNode() {
+  const spec = rtThinkingSpec();
+  return spec ? spec.build() : null;
 }
 /**
  * 部署状态行：请求登记后在消息列表末尾显示真实发布阶段，点击可看进度，结束后改成成功 / 失败。
@@ -997,7 +1022,7 @@ function rtDeployStatusRow({ title, tone, summary, detail, sha, at, key, state, 
 }
 /** 时间线末尾的部署状态行是否在显示（聊天页，且没在翻更早的记录）：部署说明只在它和悬停提示里出现 */
 function rtDeployStatusVisible() { return !ui.rt.trimmedTail; }
-function rtDeployStatusNode(includeHistory = false) {
+function rtDeployStatusSpec(includeHistory = false) {
   if (!rtDeployStatusVisible()) return null;
   const id = rtId();
   if (!id || ui.rt.view?.session?.platformSessionId !== id) return null;
@@ -1006,6 +1031,7 @@ function rtDeployStatusNode(includeHistory = false) {
   if (!d) return null;
   const mine = rtDeployMine(d, id);
   const gateTarget = rtDeployGateTarget(id, includeHistory);
+  const canControl = !!ui.rt.access?.control;
   if (mine) {
     // 结果通知已到达、只是排队文件还没被下一次轮询清掉：不要同时显示「部署中」和结果消息
     if (rtDeployNoticeDone(mine.sha, mine.requestedAt, mine.id)) return null;
@@ -1013,45 +1039,62 @@ function rtDeployStatusNode(includeHistory = false) {
     const ready = mine.progress?.phase === "ready";
     const what = `${rtSha(mine.sha)}${mine.subject ? `（${mine.subject}）` : ""}`;
     const gate = gateTarget?.kind === "mine" ? gateTarget.verify : null;
-    return rtDeployStatusRow({
-      extra: gate ? () => rtVerifyGateSection(gate, id) : null,
-      // 门禁失败后自动重试的部署：标题上直接带第几次，累计和分段耗时在折叠里
-      title: rtDeployLabel(mine) + (d.gateRetry ? ` · 第${d.gateRetry.attempts.length}次重试` : ""),
-      sha: rtSha(mine.sha),
-      request: mine,
-      tone: started && !["idle", "waiting"].includes(mine.progress?.phase) ? "accent" : "warn",
-      // 一行就能看完的短语：排队说在等什么，部署中说到哪一步；完整说明在折叠里
-      summary: (d.gateRetry ? `自动重试第 ${d.gateRetry.attempts.length} 次 · ` : "") + (started ? (mine.progress?.detail || "正在确认发布阶段") : (mine.wait?.short || "等所有会话停下来")),
-      detail: (started
-        ? `${rtDeployWaitText(mine)}。点击「查看部署进度」看每一步。`
-        : `已登记部署 ${what}${mine.wait?.detail ? `：${mine.wait.detail}` : "：等所有会话停下来后开始"}。结果会更新到这条消息。`) + rtGateRetryTail(d),
-      at: mine.progress?.since || mine.startedAt || mine.requestedAt,
-      key: `deploy:${mine.id}:${started ? "started" : "pending"}`,
-      state: started ? "started" : "pending",
-      timed: !mine.ended && !ready,
-      totalMs: ready ? rtDeployTotal(mine.progress, mine.timeline || mine.progress?.staging) : undefined,
-    });
+    const sig = JSON.stringify(["mine", id, mine, d.gateRetry || null, gate, canControl]);
+    return {
+      sig,
+      deployBefore: null,
+      build: () => {
+        const node = rtDeployStatusRow({
+          extra: gate ? () => rtVerifyGateSection(gate, id) : null,
+          // 成功后重试次数只留在详情里；进行中的重试仍在标题上显示。
+          title: rtDeployLabel(mine) + (!ready && d.gateRetry ? ` · 第${d.gateRetry.attempts.length}次重试` : ""),
+          sha: rtSha(mine.sha),
+          request: mine,
+          tone: started && !["idle", "waiting"].includes(mine.progress?.phase) ? "accent" : "warn",
+          // 一行就能看完的短语：排队说在等什么，部署中说到哪一步；完整说明在折叠里
+          summary: (!ready && d.gateRetry ? `自动重试第 ${d.gateRetry.attempts.length} 次 · ` : "") + (started ? (mine.progress?.detail || "正在确认发布阶段") : (mine.wait?.short || "等所有会话停下来")),
+          detail: (started
+            ? `${rtDeployWaitText(mine)}。点击「查看部署进度」看每一步。`
+            : `已登记部署 ${what}${mine.wait?.detail ? `：${mine.wait.detail}` : "：等所有会话停下来后开始"}。结果会更新到这条消息。`) + rtGateRetryTail(d),
+          at: mine.progress?.since || mine.startedAt || mine.requestedAt,
+          key: `deploy:${mine.id}:${started ? "started" : "pending"}`,
+          state: started ? "started" : "pending",
+          timed: !mine.ended && !ready,
+          totalMs: ready ? rtDeployTotal(mine.progress, mine.timeline || mine.progress?.staging) : undefined,
+        });
+        node.rtStatusSig = sig;
+        return node;
+      },
+    };
   }
   const ar = d.autoResolve;
   if (ar && ar.phase !== "queued") {
     const gate = gateTarget?.kind === "autoResolve" ? gateTarget.verify : null;
-    return rtDeployStatusRow({
-      extra: gate ? () => rtVerifyGateSection(gate, id) : null,
-      title: ar.phase === "resolving" ? (ar.stage === "gate" ? `自动修复重试 ${ar.attempts}/${ar.max || 3}` : "解决部署冲突中") : "部署待处理",
-      tone: ar.phase === "resolving" ? "accent" : "bad",
-      summary: ar.phase === "resolving" ? "这一轮结束后自动重新提交部署" : `自动部署需要你处理：${ar.reason || (ar.conflicts || []).join("、") || "会话没能自动解决冲突"}`,
-      detail: ar.phase === "resolving" ? `${rtAutoResolveText(d)}。` : rtAutoResolveText(d),
-      at: ar.at,
-      key: `deploy:auto:${ar.phase}:${ar.attempts}:${ar.at}`,
-      state: ar.phase,
-      timed: ar.phase === "resolving",
-    });
+    const sig = JSON.stringify(["autoResolve", id, ar, gate, canControl]);
+    return {
+      sig,
+      deployBefore: null,
+      build: () => {
+        const node = rtDeployStatusRow({
+          extra: gate ? () => rtVerifyGateSection(gate, id) : null,
+          title: ar.phase === "resolving" ? (ar.stage === "gate" ? `自动修复重试 ${ar.attempts}/${ar.max || 3}` : "解决部署冲突中") : "部署待处理",
+          tone: ar.phase === "resolving" ? "accent" : "bad",
+          summary: ar.phase === "resolving" ? "这一轮结束后自动重新提交部署" : `自动部署需要你处理：${ar.reason || (ar.conflicts || []).join("、") || "会话没能自动解决冲突"}`,
+          detail: ar.phase === "resolving" ? `${rtAutoResolveText(d)}。` : rtAutoResolveText(d),
+          at: ar.at,
+          key: `deploy:auto:${ar.phase}:${ar.attempts}:${ar.at}`,
+          state: ar.phase,
+          timed: ar.phase === "resolving",
+        });
+        node.rtStatusSig = sig;
+        return node;
+      },
+    };
   }
   const lastState = rtDeployLastState(d, includeHistory);
   if (!lastState) return null;
   const { last, resultMs, historical, next } = lastState;
   const [title, tone] = RT_DEPLOY_DONE_LABEL[last.state] || RT_DEPLOY_DONE_LABEL.unknown;
-  const what = `${rtSha(last.sha)}${last.subject ? `（${last.subject}）` : ""}`;
   // 提交号提到标题旁（与自动部署通知同口径），说明只在正文里说事
   const summary = {
     ok: `已上线${historical ? "。" : "，现在跑的就是这一版。"}`,
@@ -1061,24 +1104,70 @@ function rtDeployStatusNode(includeHistory = false) {
     expired: "等空闲超时，已放弃。",
   }[last.state] || "部署结果未知。";
   const gate = gateTarget?.kind === "last" ? gateTarget.verify : null;
-  const node = rtDeployStatusRow({ title, tone, sha: rtSha(last.deployedSha || last.sha), summary, at: resultMs ? new Date(resultMs).toISOString() : last.at, key: `deploy:${last.sha}:${last.state}:${last.at}`, state: last.state, totalMs: last.durationMs, extra: gate ? () => rtVerifyGateSection(gate, id) : null });
-  if (historical) node.dataset.deployBefore = String(next.seq);
-  return node;
+  const deployBefore = historical ? String(next.seq) : null;
+  const sig = JSON.stringify(["last", id, last, resultMs, historical, deployBefore, d.live?.sha || null, gate, canControl]);
+  return {
+    sig,
+    deployBefore,
+    build: () => {
+      const node = rtDeployStatusRow({ title, tone, sha: rtSha(last.deployedSha || last.sha), summary, at: resultMs ? new Date(resultMs).toISOString() : last.at, key: `deploy:${last.sha}:${last.state}:${last.at}`, state: last.state, totalMs: last.durationMs, extra: gate ? () => rtVerifyGateSection(gate, id) : null });
+      if (deployBefore) node.dataset.deployBefore = deployBefore;
+      node.rtStatusSig = sig;
+      return node;
+    },
+  };
 }
-/** 进行中的状态放在末尾，历史结果按时间插回记录之间；事件重绘或部署轮询后重新对齐。 */
-function rtPatchDeployStatus(box = document.querySelector(".rt-transcript")) {
-  if (!box) return;
-  box.querySelector("[data-deploy-status]")?.remove();
-  const node = rtDeployStatusNode(true);
-  if (!node) return;
-  if (node.dataset.deployBefore) {
-    const next = [...box.children].find(row => row.hasAttribute("data-ev-seq") && Number(row.dataset.evSeq) >= Number(node.dataset.deployBefore));
-    if (next) next.before(node);
-    return;
+function rtDeployStatusNode(includeHistory = false) {
+  const spec = rtDeployStatusSpec(includeHistory);
+  return spec ? spec.build() : null;
+}
+/** 进行中的状态放在末尾，历史结果按时间插回记录之间；按签名幂等对齐，无变化时不删插节点。 */
+function rtPatchDeployStatus(box = document.querySelector(".rt-transcript"), { deferScroll = false } = {}) {
+  if (!box) return false;
+  const existingAll = [...box.querySelectorAll("[data-deploy-status]")];
+  const existing = existingAll[0] || null;
+  let changed = false;
+  for (let i = 1; i < existingAll.length; i++) { existingAll[i].remove(); changed = true; }
+  const spec = rtDeployStatusSpec(true);
+  if (!spec) {
+    if (existing) { existing.remove(); changed = true; }
+    return changed;
+  }
+  if (spec.deployBefore) {
+    const next = [...box.children].find(row => row.hasAttribute("data-ev-seq") && Number(row.dataset.evSeq) >= Number(spec.deployBefore));
+    if (!next) {
+      if (existing) { existing.remove(); changed = true; }
+      return changed;
+    }
+    if (existing && existing.rtStatusSig === spec.sig) {
+      if (existing.nextElementSibling === next) return changed;
+      next.before(existing);
+      return true;
+    }
+    const node = spec.build();
+    if (existing && existing.nextElementSibling === next) existing.replaceWith(node);
+    else { existing?.remove(); next.before(node); }
+    return true;
   }
   const tail = box.querySelector(".rt-tail");
-  if (tail) tail.before(node); else box.append(node);
-  if (ui.rt.atBottom) box.scrollTop = box.scrollHeight;
+  const inPlace = !!existing && (tail ? existing.nextElementSibling === tail : existing === box.lastElementChild);
+  if (existing && existing.rtStatusSig === spec.sig) {
+    if (!inPlace) {
+      if (tail) tail.before(existing); else box.append(existing);
+      changed = true;
+    }
+  } else {
+    const node = spec.build();
+    if (inPlace) existing.replaceWith(node);
+    else { existing?.remove(); if (tail) tail.before(node); else box.append(node); }
+    changed = true;
+  }
+  if (changed && !deferScroll && ui.rt.atBottom) {
+    if (typeof rtScrollToBottom === "function") rtScrollToBottom(box);
+    else if (typeof sessionScrollToBottom === "function") sessionScrollToBottom(box);
+    else box.scrollTop = box.scrollHeight;
+  }
+  return changed;
 }
 const RT_VERIFY_STEP_ZH = { starting: "启动中", running: "运行中", succeeded: "通过", failed: "失败", timed_out: "超时", cancelled: "已取消", interrupted: "中断" };
 function rtVerifyNoticeDone(jobId) {
@@ -1214,20 +1303,35 @@ function rtVerifyGateSection(v, id) {
 /** 时间线里的「自动部署通知」折叠展开时附带对应的已结束 deploy-gate 详情。 */
 function rtDeployNoticeGateSection(e, sid) {
   const target = rtDeployGateTarget(sid);
-  return target && target.kind === "notice" && target.eventKey === e.key ? rtVerifyGateSection(target.verify, sid) : null;
+  if (!target || target.kind !== "notice" || target.eventKey !== e.key) return null;
+  const node = rtVerifyGateSection(target.verify, sid);
+  node.rtGateSig = JSON.stringify(["notice-gate", sid, target.eventKey, target.verify, !!ui.rt.access?.control]);
+  return node;
 }
-/** 验证数据异步到达或更新时，同步刷新已展开的「自动部署通知」里的门禁小节。 */
+/** 验证数据异步到达或更新时，同步刷新已展开的「自动部署通知」里的门禁小节（无变化时跳过）。 */
 function rtPatchDeployNoticeGate(box, id, target) {
-  for (const old of box.querySelectorAll(".rt-deployment-notice .rt-deploy-gate")) old.remove();
-  if (!target || target.kind !== "notice") return;
-  const row = [...box.querySelectorAll(".rt-deployment-notice")].find((n) => n.dataset.evKey === target.eventKey);
+  const gateSig = target && target.kind === "notice" ? JSON.stringify(["notice-gate", id, target.eventKey, target.verify, !!ui.rt.access?.control]) : "";
+  const row = gateSig ? [...box.querySelectorAll(".rt-deployment-notice")].find((n) => n.dataset.evKey === target.eventKey) : null;
   const details = row?.querySelector("details.rt-system-details");
-  if (!details?.open) return;
-  const body = [...details.children].find((el) => el.tagName !== "SUMMARY");
-  if (!body) return;
+  const body = details?.open ? [...details.children].find((el) => el.tagName !== "SUMMARY") : null;
+  const allGates = [...box.querySelectorAll(".rt-deployment-notice .rt-deploy-gate")];
+  if (!body) {
+    if (!allGates.length) return false;
+    for (const old of allGates) old.remove();
+    return true;
+  }
+  const existing = body.querySelector(":scope > .rt-deploy-gate");
+  let changed = false;
+  for (const old of allGates) { if (old !== existing) { old.remove(); changed = true; } }
+  if (existing && existing.rtGateSig === gateSig) return changed;
   const gateNode = rtVerifyGateSection(target.verify, id);
-  const flags = body.querySelector(":scope > .rt-row-flags");
-  if (flags) flags.before(gateNode); else body.append(gateNode);
+  gateNode.rtGateSig = gateSig;
+  if (existing) existing.replaceWith(gateNode);
+  else {
+    const flags = body.querySelector(":scope > .rt-row-flags");
+    if (flags) flags.before(gateNode); else body.append(gateNode);
+  }
+  return true;
 }
 /** 会话详情时间线末尾的验证状态行：完全复用部署状态行的单行折叠样式。 */
 function rtVerifyStatusRow(v) {
@@ -1263,7 +1367,7 @@ function rtVerifyStatusRow(v) {
 function rtDeployGateMerged(id) {
   return !!rtDeployGateTarget(id);
 }
-function rtVerifyStatusNode() {
+function rtVerifyStatusSpec() {
   if (!rtDeployStatusVisible()) return null;
   const id = rtId();
   if (!id || ui.rt.view?.session?.platformSessionId !== id) return null;
@@ -1272,36 +1376,104 @@ function rtVerifyStatusNode() {
   if (!v.active && v.profile === "deploy-gate") return null;
   if (!v.active && rtVerifyNoticeDone(v.jobId)) return null;
   if (rtDeployGateMerged(id)) return null;
-  return rtVerifyStatusRow(v);
+  if (!rtVerifyMeta(v)) return null;
+  const sig = JSON.stringify(["verify", id, v, !!ui.rt.access?.control]);
+  return {
+    sig,
+    build: () => {
+      const node = rtVerifyStatusRow(v);
+      if (node) node.rtStatusSig = sig;
+      return node;
+    },
+  };
 }
-function rtPatchVerifyStatus(box = document.querySelector(".rt-transcript")) {
-  if (!box) return;
-  box.querySelector("[data-verify-status]")?.remove();
+function rtVerifyStatusNode() {
+  const spec = rtVerifyStatusSpec();
+  return spec ? spec.build() : null;
+}
+function rtPatchVerifyStatus(box = document.querySelector(".rt-transcript"), { deferScroll = false, skipDeploy = false } = {}) {
+  if (!box) return false;
   const id = rtId();
   const target = rtDeployGateTarget(id);
+  let changed = false;
   // 门禁验证并在部署状态行里：验证数据变了要重绘部署行；若原本并入、现在切回独立验证，也同步清理残留门禁小节
-  if ((target && ["mine", "autoResolve", "last"].includes(target.kind)) || box.querySelector("[data-deploy-status] .rt-deploy-gate")) {
-    rtPatchDeployStatus(box);
+  if (!skipDeploy && ((target && ["mine", "autoResolve", "last"].includes(target.kind)) || box.querySelector("[data-deploy-status] .rt-deploy-gate"))) {
+    if (rtPatchDeployStatus(box, { deferScroll: true })) changed = true;
   }
-  rtPatchDeployNoticeGate(box, id, target);
-  const node = rtVerifyStatusNode();
-  if (!node) return;
-  const anchor = box.querySelector("[data-deploy-status]:not([data-deploy-before])") || box.querySelector(".rt-tail");
-  if (anchor) anchor.before(node); else box.append(node);
-  if (ui.rt.atBottom) box.scrollTop = box.scrollHeight;
+  if (rtPatchDeployNoticeGate(box, id, target)) changed = true;
+  const existingAll = [...box.querySelectorAll("[data-verify-status]")];
+  const existing = existingAll[0] || null;
+  for (let i = 1; i < existingAll.length; i++) { existingAll[i].remove(); changed = true; }
+  const spec = rtVerifyStatusSpec();
+  if (!spec) {
+    if (existing) { existing.remove(); changed = true; }
+  } else {
+    const anchor = box.querySelector("[data-deploy-status]:not([data-deploy-before])") || box.querySelector(".rt-tail");
+    const inPlace = !!existing && (anchor ? existing.nextElementSibling === anchor : existing === box.lastElementChild);
+    if (existing && existing.rtStatusSig === spec.sig) {
+      if (!inPlace) {
+        if (anchor) anchor.before(existing); else box.append(existing);
+        changed = true;
+      }
+    } else {
+      const node = spec.build();
+      if (node) {
+        if (inPlace) existing.replaceWith(node);
+        else { existing?.remove(); if (anchor) anchor.before(node); else box.append(node); }
+        changed = true;
+      } else if (existing) {
+        existing.remove();
+        changed = true;
+      }
+    }
+  }
+  if (changed && !deferScroll && ui.rt.atBottom) {
+    if (typeof rtScrollToBottom === "function") rtScrollToBottom(box);
+    else if (typeof sessionScrollToBottom === "function") sessionScrollToBottom(box);
+    else box.scrollTop = box.scrollHeight;
+  }
+  return changed;
 }
-/** 把占位气泡、「思考中」与部署状态维持在时间线末尾（真实行之前）：真实消息到达或发送失败后由 rtOutgoing 自动消失 */
+/** 把占位气泡、「思考中」与部署状态维持在时间线末尾（真实行之前）：按签名幂等对齐，无变化时不动 DOM。 */
 function rtPatchOutgoing() {
   const box = document.querySelector(".rt-transcript");
   if (!box) return;
-  box.querySelectorAll("[data-outgoing], [data-thinking]").forEach((n) => n.remove());
-  const nodes = [rtOutgoingNode(), rtThinkingNode()].filter(Boolean);
+  let changed = rtPatchDeployStatus(box, { deferScroll: true });
+  if (rtPatchVerifyStatus(box, { deferScroll: true, skipDeploy: true })) changed = true;
   // 状态行先占住末尾之前的位置；占位气泡与「思考中」紧贴状态行，不插到它后面
-  const anchor = box.querySelector("[data-verify-status], [data-deploy-status]:not([data-deploy-before])") || box.querySelector(".rt-tail");
-  for (const node of nodes) { if (anchor) anchor.before(node); else box.append(node); }
-  rtPatchDeployStatus(box);
-  rtPatchVerifyStatus(box);
-  if (ui.rt.atBottom) box.scrollTop = box.scrollHeight;
+  let ref = box.querySelector("[data-verify-status], [data-deploy-status]:not([data-deploy-before])") || box.querySelector(".rt-tail");
+  const slots = [
+    { sel: "[data-thinking]", spec: rtThinkingSpec() },
+    { sel: "[data-outgoing]", spec: rtOutgoingSpec() },
+  ];
+  for (const { sel, spec } of slots) {
+    const all = [...box.querySelectorAll(sel)];
+    const existing = all[0] || null;
+    for (let i = 1; i < all.length; i++) { all[i].remove(); changed = true; }
+    if (!spec) {
+      if (existing) { existing.remove(); changed = true; }
+      continue;
+    }
+    const inPlace = !!existing && (ref ? existing.nextElementSibling === ref : existing === box.lastElementChild);
+    if (existing && existing.rtStatusSig === spec.sig) {
+      if (!inPlace) {
+        if (ref) ref.before(existing); else box.append(existing);
+        changed = true;
+      }
+      ref = existing;
+    } else {
+      const node = spec.build();
+      if (inPlace) existing.replaceWith(node);
+      else { existing?.remove(); if (ref) ref.before(node); else box.append(node); }
+      changed = true;
+      ref = node;
+    }
+  }
+  if (changed && ui.rt.atBottom) {
+    if (typeof rtScrollToBottom === "function") rtScrollToBottom(box);
+    else if (typeof sessionScrollToBottom === "function") sessionScrollToBottom(box);
+    else box.scrollTop = box.scrollHeight;
+  }
 }
 
 function rtTranscript(v) {
@@ -1318,9 +1490,10 @@ function rtTranscript(v) {
       if (at !== ui.rt.atBottom) { ui.rt.atBottom = at; if (at) { ui.rt.newCount = 0; rtRenderNavStatus(); } }
       rtPatchNewCount();
       if (el.rtNavigating) return;
-      // 接近顶部就自动续读更早的记录（不需要先顶到最上面再人手下拉）；提前量比旧版更大，滚到顶前就备好
+      // 接近顶部就自动续读更早的记录（不需要先顶到最上面再人手下拉）；仅在离开底部向上翻阅时触发，
+      // 避免大量工具调用折叠导致内容偏短时，贴底也反复触发预取并与 200 条上限互相振荡。
       const scrollable = el.scrollHeight > el.clientHeight + 160;
-      if (scrollable && el.scrollTop < rtEarlierPrefetchGap(el) && ui.rt.hasMoreBefore && !ui.rt.loadingEarlier && !ui.rt.earlierError) void rtLoadEarlier();
+      if (!at && scrollable && el.scrollTop < rtEarlierPrefetchGap(el) && ui.rt.hasMoreBefore && !ui.rt.loadingEarlier && !ui.rt.earlierError) void rtLoadEarlier();
       // 上拉到已加载消息的底部时继续把更新的记录补进来。内容略高于视口（不足 160px 溢出）时
       // 旧条件会漏掉续读、让「跳到最新」入口一直挂着；只要确有溢出且未在翻页就补读，
       // loadingNewer/loadingEarlier 与 hasMoreAfter 共同兜住重复翻页。
@@ -1334,8 +1507,8 @@ function rtTranscript(v) {
   rtOutgoingNode(),
   rtThinkingNode(),
   h("div", { class: "rt-tail" }));
-  rtPatchDeployStatus(box);
-  rtPatchVerifyStatus(box);
+  rtPatchDeployStatus(box, { deferScroll: true });
+  rtPatchVerifyStatus(box, { deferScroll: true, skipDeploy: true });
   // 手机下拉／PC 向上滚：在消息区顶端加载更早的记录，别让浏览器整页刷新
   sessionPullEarlier(box, { hasMore: () => !!ui.rt.hasMoreBefore, onLoad: () => rtLoadEarlier({ manual: true }) });
   // 首次渲染：跟随底部
@@ -1644,7 +1817,7 @@ function rtComposer(v, recoveryText, directOpts) {
       ui.rt.cacheChoice = null;
       const envelope = pending || {key, prompt: text, attachmentIds: isQuick ? [] : rtImageIds(id), expectedRevision: s.bindingRevision, ...(effort ? {effort} : {}), ...(coldChoice ? {cacheHandoff: coldChoice} : {})};
       if (!isQuick) { rtImageDraft(id).pending = envelope; rtSaveImageDraft(id); }
-      const accepted=await api(`/api/runtime-sessions/${id}/turns`, { method: "POST", onDeploymentWait: () => { void rtLoadDeploymentQueue(id, sendGen).then(() => { if (rtReadCurrent(id, sendGen)) rtRenderSoft(); }); submitOp?.cancel('deploy-queued'); if (!isQuick) ui.rt.deployWait = { id, key }; if (rtReadCurrent(id, sendGen)) { ui.rt.flash = isQuick && window.piToastSettings?.enabled?.("deploy") !== false ? "消息已排队，部署完成后自动发送" : ""; rtRenderSoft(); } }, body: JSON.stringify({ idempotencyKey: key, prompt: envelope.prompt, attachmentIds: envelope.attachmentIds, expectedRevision: envelope.expectedRevision, ...(effort ? { effort } : {}), ...(envelope.cacheHandoff ? { cacheHandoff: envelope.cacheHandoff } : {}) }) });
+      const accepted=await api(`/api/runtime-sessions/${id}/turns`, { method: "POST", onDeploymentWait: () => { void rtLoadDeploymentQueue(id, sendGen).then(() => { if (rtReadCurrent(id, sendGen)) rtRenderSoft(); }); submitOp?.cancel('deploy-queued'); if (!isQuick) ui.rt.deployWait = { id, key }; if (rtReadCurrent(id, sendGen)) { ui.rt.flash = isQuick ? "消息已排队，部署完成后自动发送" : ""; rtRenderSoft(); } }, body: JSON.stringify({ idempotencyKey: key, prompt: envelope.prompt, attachmentIds: envelope.attachmentIds, expectedRevision: envelope.expectedRevision, ...(effort ? { effort } : {}), ...(envelope.cacheHandoff ? { cacheHandoff: envelope.cacheHandoff } : {}) }) });
       submitOp?.success();
       await rtLoadDeploymentQueue(id, sendGen);
       if (ui.rt.deployWait?.id === id && ui.rt.deployWait.key === key) ui.rt.deployWait = null;

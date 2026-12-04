@@ -40,6 +40,8 @@ export class FakeDriver implements RuntimeDriver {
 
   /** 测试：模拟 CLI 二进制指纹（不设就没有独立二进制） */
   binaryStamp?: () => { path: string; mtimeMs: number } | undefined;
+  /** 测试：模拟驱动能力签名变化（不设就不触发启动自动重检） */
+  capabilitySignature?: string;
 
   constructor(readonly kind: RuntimeKind) {}
 

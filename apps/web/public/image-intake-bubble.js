@@ -12,6 +12,8 @@
   const OFFSET = { left: [-REACH, 0], right: [REACH, 0], up: [0, -REACH], down: [0, REACH] };
   const isLink = () => window.imageIntake?.clipboardPending?.()?.kind === 'link';
   let bubble, img, previewKey, previewUrl = '', menu = null, gesture = null, observer = null, raf = 0, page = '';
+  // 导入中再次长按：气泡上抖一下（反馈留在对象上，不再弹提示条）
+  const nudge = () => { bubble.classList.remove('is-nudge'); void bubble.offsetWidth; bubble.classList.add('is-nudge'); };
   const buzz = pattern => { try { navigator.vibrate?.(pattern); } catch { /* 不支持震动的设备静默跳过 */ } };
   const GLYPH = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#8a8a85" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="14" rx="2.5"/><circle cx="12" cy="13" r="3.5"/><path d="M8 6l1.4-2h5.2L16 6"/></svg>');
 
@@ -166,7 +168,7 @@
     if (ev.pointerType === 'mouse' && ev.button !== 0) return;
     closeMenu();
     if (window.piOtherTouchDown?.(ev)) return; // 多指（三指截图）不是长按
-    if (bubble.classList.contains('is-busy')) { buzz(8); window.piToast?.('上一张图片还在导入，请稍候', { scene: 'image', tone: 'warn' }); return; }
+    if (bubble.classList.contains('is-busy')) { buzz(8); nudge(); window.announce?.('上一张图片还在导入，请稍候'); return; }
     const startX = ev.clientX, startY = ev.clientY, pointerId = ev.pointerId;
     let holding = false, timer = 0;
     const finish = () => {

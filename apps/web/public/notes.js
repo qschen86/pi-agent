@@ -1356,8 +1356,8 @@ function noteAnswer(message) {
 // 人的日历不含 Agent 日程，Agent 卡片的「更多」进入只看 Agent 的日历。
 
 const NOTE_AGENT_ACTIVE_STATUS = new Set(["creating", "running", "waiting-input", "stopping"]);
-const NOTE_AGENT_RUNTIME_ORDER = ["pi", "claude-code", "codex", "antigravity"];
-const NOTE_RUNTIME_LABEL = { pi: "Pi", codex: "Codex", "claude-code": "Claude", antigravity: "Antigravity" };
+const NOTE_AGENT_RUNTIME_ORDER = ["pi", "claude-code", "codex", "antigravity", "qodercn"];
+const NOTE_RUNTIME_LABEL = { pi: "Pi", codex: "Codex", "claude-code": "Claude", antigravity: "Antigravity", qodercn: "QoderCN" };
 const NOTE_AGENT_READ_TIMEOUT_MS = 8000;
 
 /** 当前展示哪张卡片：人的卡片是默认，只有明确选过 Agent 才切过去。 */
@@ -4957,11 +4957,13 @@ function noteCalendarRange(monthDate) {
 
 function noteCalendarState() {
   if (!ui.notesCalendar) {
+    // 进入日程没有指向某一天时默认选中今天，下面只列今天的日程；点右上的 × 或再点今天才看全部。
+    const today = noteWallDateKey(noteCalendarTodayDate());
     ui.notesCalendar = {
       month: noteMonthKey(), data: null, status: null, calendars: null, calendarsError: "",
       loading: false, error: "", settingsOpen: false, notice: "", busy: "",
       // 默认显示本地与外部日历，Agent 可在来源筛选中显式开启。
-      scope: "human", view: "week", dateFilter: "", anchorToday: true,
+      scope: "human", view: "week", selected: today, dateFilter: today, anchorToday: true,
       sheetOpen: false, hiddenSources: [], pickerOpen: false, pickerYear: 0,
       clientIdDraft: "", clientSecretDraft: "", calendarIdsDraft: "", sharedUrlsDraft: "", token: 0,
       agentTasks: 0, agentWarnings: []
@@ -5328,7 +5330,8 @@ function noteCalendarCell(st, d, byDay, selected, monthDate, plan, column, hidde
   const dayEvents = byDay.get(key) || [];
   const isToday = key === noteDateKey(new Date());
   const outside = !!monthDate && d.getMonth() !== monthDate.getMonth();
-  const isSelected = noteCalendarInlineOpen() ? key === st.dateFilter : key === noteWallDateKey(selected);
+  // 内嵌日历没有指向某一天（没有日期筛选）时默认选中今天；列表仍是整段并停在今天，不会被过滤。
+  const isSelected = noteCalendarInlineOpen() ? key === (st.dateFilter || noteDateKey(new Date())) : key === noteWallDateKey(selected);
   // 格子下面是这一天的 24 小时时间轴：最左 = 当天 00:00，最右 = 当天 24:00，事件按开始时刻和时长画成一小段；
   // 跨天事件在相邻格子里首尾相接。两条行道放不下的重叠事件退回成圆点，按来源着色。
   const lanes = plan ? plan.lanes : [];

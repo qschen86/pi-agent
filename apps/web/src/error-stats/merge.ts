@@ -16,7 +16,7 @@ export const MERGE_CONFIG: RoleModelConfig = {
 const MAX_ITEMS = 60;
 const MAX_CHARS = 30_000;
 
-const SYSTEM = `你是 pi-agent 平台的故障归并助手。输入是一批「报错指纹」：工具报错（来自 Claude Code、Codex、Pi、Antigravity 四个 runtime 的工具调用失败）和部署报错。
+const SYSTEM = `你是 pi-agent 平台的故障归并助手。输入是一批「报错指纹」：工具报错（来自 Claude Code、Codex、Pi、Antigravity、QoderCN 五个 runtime 的工具调用失败）和部署报错。
 同一个根因在不同 runtime 里文案常常不一样（比如 Claude 报 "String to replace not found in file"，Pi 报 "Could not find edits[<n>] in <path>"），规则归一化没法把它们合并。你的任务是判断哪些指纹其实是同一个错误，把它们归成一组。
 判断标准：根因相同、而且修复方向相同，才算同一个错误。只是同一个工具、或同一类大问题，但具体原因不同，不要合并。
 - 同一条报错信息被不同命令打印出来（git merge、git add、git status 都输出同一条冲突），算同一个错误。

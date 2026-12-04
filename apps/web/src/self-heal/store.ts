@@ -9,10 +9,12 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
+import type { HealDoctor } from "./doctors.js";
 import type { BoardId } from "./boards.js";
 import { BOARDS } from "./boards.js";
 import type { InboundItem, IntakeItem, ReplayEntry } from "./intake.js";
 import type { Plan } from "./policy.js";
+import type { UiContext, UiPreview, UiAcceptance } from "./ui-preview.js";
 import type { RoiEntry } from "./roi.js";
 
 /** 结果状态：每次检查最终都要落到其中一个。 */
@@ -50,6 +52,7 @@ export interface Impact {
 }
 
 export interface Finding {
+  doctors?: HealDoctor[];
   id: string;
   board: BoardId;
   source: "stats" | "trace" | "report" | "cache" | "metric" | "flaky" | "server" | "host" | "task" | "ui";
@@ -69,6 +72,11 @@ export interface Finding {
   impact?: Impact;
   /** 修复方案：创建时落库，人批准时直接用（cache / flaky / 用户上报这类回不到上游捞方案） */
   plan?: Plan;
+  uiContext?: UiContext;
+  /** UI 巡检指出的问题清单（结构化）：点「不修复」时据此记界面裁定 */
+  uiIssues?: UiIssueRecord[];
+  uiPreview?: UiPreview;
+  uiAcceptance?: UiAcceptance;
   /** 分析账：收益档 / 投入档 / ROI。每晚名额按它排序，已分析的不重复花钱，频次翻倍或满 14 天才重算 */
   roi?: RoiEntry;
   fixClass: FixClass;
@@ -90,6 +98,7 @@ export interface Finding {
 }
 
 export interface Check {
+  doctors?: HealDoctor[];
   id: string;
   runId: string;
   board: BoardId;
@@ -99,6 +108,8 @@ export interface Check {
   status: "running" | "ok" | "failed";
   /** 本次检查覆盖的报错条数（上次检查至今，含已知重复） */
   scanned: number;
+  /** 本轮 UI 自愈实际核对的页面数（仅 design 板块有；与报错条数分开统计） */
+  uiScanned?: number;
   /** 被屏蔽规则过滤掉的结论数 */
   ignored: number;
   summary: string;
@@ -147,7 +158,30 @@ export interface SkipRecord {
 
 export interface IgnoreRule { id: string; board: BoardId; match: string; reason: string; createdAt: string }
 export interface BoardSettings { model?: string; effort?: string }
-export interface Settings { boards: Partial<Record<BoardId, BoardSettings>>; ignore: IgnoreRule[] }
+/** UI 结论里的一处问题（结构化保留：「不修复」时按它沉淀裁定，不靠解析文字） */
+export interface UiIssueRecord { principle: string; element: string; problem: string; suggestion: string }
+/** 点「不修复」时选的原因：有意为之 / 影响太小 / 规范该调整（全站放行）/ 其他 */
+export type UiRulingReason = "intentional" | "minor" | "rule-change" | "other";
+export const UI_RULING_REASON_LABEL: Record<UiRulingReason, string> = { intentional: "有意为之", minor: "影响太小", "rule-change": "规范该调整", other: "其他" };
+/** 界面裁定：用户判过「这类问题可以接受」。夜检评审时作为先例喂给模型，命中的问题直接放行，不再出方案。 */
+export interface UiRuling {
+  id: string;
+  route: string;
+  routeName: string;
+  /** page = 只在这个页面放行；global = 全站放行（原因选了「规范该调整」） */
+  scope: "page" | "global";
+  principle: string;
+  element: string;
+  problem: string;
+  reason?: UiRulingReason;
+  note?: string;
+  findingId: string;
+  createdAt: string;
+  /** 夜检评审时被这条裁定放行的次数 */
+  hits?: number;
+}
+export const UI_RULINGS_MAX = 200;
+export interface Settings { boards: Partial<Record<BoardId, BoardSettings>>; ignore: IgnoreRule[]; uiRulings?: UiRuling[] }
 
 /** 每晚全部测试（nightly-regression.json）的只读状态摘要。 */
 export interface NightlyRegressionStatus {
@@ -213,6 +247,8 @@ const MAX_INBOUND = 30;
 const KEEP_REPLAY_DAYS = 7;
 const MAX_REPLAY = 200;
 const replayId = (i: IntakeItem) => `${i.source}\u0001${i.board}\u0001${i.key}`;
+/** 元素描述只比较文字：去空白与标点，大小写不敏感。 */
+export const normalizeElement = (v: string): string => v.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
 const empty = (): State => ({ version: 1, settings: { boards: {}, ignore: [] }, checks: [], findings: [] });
 
 export class SelfHealStore {
@@ -233,7 +269,7 @@ export class SelfHealStore {
       this.mtime = statSync(this.file).mtimeMs;
       const s = JSON.parse(readFileSync(this.file, "utf8")) as State;
       if (!s || s.version !== 1) return empty();
-      return { ...empty(), ...s, settings: { boards: s.settings?.boards ?? {}, ignore: s.settings?.ignore ?? [] } };
+      return { ...empty(), ...s, settings: { boards: s.settings?.boards ?? {}, ignore: s.settings?.ignore ?? [], uiRulings: s.settings?.uiRulings ?? [] } };
     } catch { return empty(); }
   }
 
@@ -285,6 +321,36 @@ export class SelfHealStore {
 
   removeIgnore(id: string): boolean {
     return this.mutate((s) => { const n = s.settings.ignore.length; s.settings.ignore = s.settings.ignore.filter((r) => r.id !== id); return s.settings.ignore.length < n; });
+  }
+
+  /* ------------------------------ 界面裁定 ------------------------------ */
+
+  uiRulings(): UiRuling[] { this.refresh(); return [...(this.state.settings.uiRulings ?? [])]; }
+
+  /** 记界面裁定：同页面 + 同原则 + 同元素只留一条（后一次覆盖原因）；总数超限丢最旧的。 */
+  addUiRulings(entries: Array<Omit<UiRuling, "id" | "createdAt" | "hits">>): UiRuling[] {
+    return this.mutate((s) => {
+      const list = (s.settings.uiRulings ??= []);
+      const out: UiRuling[] = [];
+      for (const e of entries) {
+        const same = list.find((r) => r.route === e.route && r.principle === e.principle && normalizeElement(r.element) === normalizeElement(e.element));
+        if (same) { Object.assign(same, e, { createdAt: this.now().toISOString() }); out.push(same); continue; }
+        const rule: UiRuling = { ...e, id: randomUUID().slice(0, 8), createdAt: this.now().toISOString() };
+        list.push(rule); out.push(rule);
+      }
+      if (list.length > UI_RULINGS_MAX) list.splice(0, list.length - UI_RULINGS_MAX);
+      return out;
+    });
+  }
+
+  removeUiRuling(id: string): boolean {
+    return this.mutate((s) => { const n = s.settings.uiRulings?.length ?? 0; s.settings.uiRulings = (s.settings.uiRulings ?? []).filter((r) => r.id !== id); return s.settings.uiRulings.length < n; });
+  }
+
+  /** 评审放行了几处：给对应裁定记命中次数。 */
+  hitUiRulings(ids: string[]): void {
+    if (!ids.length) return;
+    this.mutate((s) => { for (const r of s.settings.uiRulings ?? []) if (ids.includes(r.id)) r.hits = (r.hits ?? 0) + 1; });
   }
 
   /** 这条结论命中了哪条屏蔽规则（按去重键或标题包含匹配）。 */

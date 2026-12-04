@@ -36,6 +36,11 @@ const RT_AUTH_META = {
     hint: "在浏览器用 Google 账号完成授权，然后将回调页上的授权码（或跳转后的完整网址）粘贴到这里。",
     codePlaceholder: "粘贴授权码或 https://antigravity.google/oauth-callback?…",
   },
+  qodercn: {
+    title: "QoderCN（终端登录）",
+    hint: "请在运行服务的主机终端执行 qodercn login 完成浏览器登录，完成后点下方「立即检查」刷新连接状态。",
+    codePlaceholder: "",
+  },
   pi: {
     title: "Pi（API Key）",
     hint: "填写模型服务商的 API Key，平台将直连官方只读接口验证并隔离保存在本机。",
@@ -155,7 +160,7 @@ function rtAuthModal() {
     enabled: true,
     isolatedCredentials: !!ui.rt.authCaps?.isolatedCredentials,
     supportsApiKey: kind === "pi" || kind === "codex",
-    loginMode: kind === "pi" ? "api-key" : kind === "codex" ? "callback" : kind === "antigravity" ? "code-paste" : "hybrid",
+    loginMode: kind === "pi" ? "api-key" : kind === "codex" ? "callback" : kind === "antigravity" ? "code-paste" : kind === "qodercn" ? "terminal" : "hybrid",
   };
   const profile = (ui.rt.profiles || []).find((x) => x.runtimeKind === kind);
   const needsNetwork = !!cap.requiresNetworkGate;
@@ -332,7 +337,7 @@ function rtAuthModal() {
   steps.push(h("section", { class: `rt-auth-step${succeeded ? " is-done" : loginReady ? " is-active" : " is-locked"}` },
     h("div", { class: "rt-auth-step-head" },
       h("span", { class: "rt-auth-num" }, succeeded ? "✓" : String(stepNo)),
-      h("h3", {}, kind === "pi" ? "配置 API Key" : "网页官方登录"),
+      h("h3", {}, kind === "pi" ? "配置 API Key" : cap.loginMode === "terminal" ? "终端登录（状态检测）" : "网页官方登录"),
       badge(succeeded ? "已连接" : flowRunning ? "进行中" : "待完成", succeeded ? "ok" : flowRunning ? "accent" : "warn")),
     succeeded
       ? h("div", { class: "rt-auth-success" },
@@ -351,7 +356,17 @@ function rtAuthModal() {
                 oninput: (ev) => { m.apiKey = ev.target.value; const btn = document.querySelector("[data-key='rt-auth-pi-submit']"); if (btn) btn.disabled = !!m.busy || !m.apiKey.trim(); },
               }),
               h("button", { type: "submit", class: "btn primary", "data-key": "rt-auth-pi-submit", disabled: !!m.busy || !m.apiKey.trim() }, m.busy === "submit" ? "验证中…" : "验证并保存")))
-        : !flowRunning
+        : cap.loginMode === "terminal"
+          ? [
+              h("p", { class: "muted small" }, meta.hint),
+              h("pre", { class: "rt-code small" }, h("code", {}, "qodercn login")),
+              !cap.installed && !cap.managedInstall
+                ? h("p", { class: "warn-text small" }, `当前机器尚未检测到 ${RT_KIND[kind]} 可执行文件。`)
+                : null,
+              h("div", { class: "rt-auth-actions" },
+                h("button", { type: "button", class: "btn primary", disabled: !!m.busy, onclick: verifyNow }, m.busy === "verify" ? "检查中…" : "已登录？立即检查")),
+            ]
+          : !flowRunning
           ? [
               h("p", { class: "muted small" }, meta.hint),
               !cap.installed && !cap.managedInstall
@@ -492,6 +507,20 @@ function rtProfileDefaultPermission(kind, p) {
   return { options, activeId, active, saved: saved || "" };
 }
 
+// 下拉框和模型列表共用同一份有效默认值，避免平台设置与运行时推荐混淆。
+function rtProfileModelDefaults(kind, p) {
+  if (!p) return null;
+  const cur = ui.rt.settings?.defaultSessionByRuntime?.[kind];
+  const sel = typeof rtSelectableModels === "function" ? rtSelectableModels(kind, p) : { models: p.models || [], defaultAllowed: true };
+  let model = cur?.model ?? "";
+  if (model && !sel.models.some((m) => m.id === model)) model = "";
+  if (!model && !sel.defaultAllowed && sel.models.length) model = sel.models[0].id;
+  const mo = typeof rtModelOption === "function" ? rtModelOption(p, model) : p.models?.find((m) => m.id === model);
+  let effort = cur?.effort ?? "";
+  if (effort && !(mo?.efforts || []).includes(effort)) effort = "";
+  return { sel, model, mo, effort };
+}
+
 function rtProfileCard(kind, p, a) {
   const probing = ui.rt.busy === `probe-${kind}` || ui.rt.busy === "probe-all";
   const permBusy = ui.rt.busy === `perm-${kind}`;
@@ -509,18 +538,7 @@ function rtProfileCard(kind, p, a) {
   };
   const perm = p ? rtProfileDefaultPermission(kind, p) : null;
   // 服务端「新建会话默认配置」当前值：模型 / 强度必须仍在可选范围内，否则按运行时默认处理
-  const defs = (() => {
-    if (!p) return null;
-    const cur = ui.rt.settings?.defaultSessionByRuntime?.[kind];
-    const sel = typeof rtSelectableModels === "function" ? rtSelectableModels(kind, p) : { models: p.models || [], defaultAllowed: true };
-    let model = cur?.model ?? "";
-    if (model && !sel.models.some((m) => m.id === model)) model = "";
-    if (!model && !sel.defaultAllowed && sel.models.length) model = sel.models[0].id;
-    const mo = typeof rtModelOption === "function" ? rtModelOption(p, model) : p.models?.find((m) => m.id === model);
-    let effort = cur?.effort ?? "";
-    if (effort && !(mo?.efforts || []).includes(effort)) effort = "";
-    return { sel, model, mo, effort };
-  })();
+  const defs = rtProfileModelDefaults(kind, p);
   const saveDefaults = async (patch, label) => {
     if (!p || !perm || !defs) return;
     const next = { model: defs.model, effort: defs.effort, permissionMode: perm.activeId, ...patch };
@@ -556,7 +574,9 @@ function rtProfileCard(kind, p, a) {
     ? "启用并连接"
     : kind === "pi"
       ? (p?.state === "executable" ? "更换 Key" : "配置 API Key")
-      : (p?.state === "executable" && !p?.lastAuthFailure ? "重新登录" : "网页登录");
+      : authCap?.loginMode === "terminal"
+        ? "登录指引"
+        : (p?.state === "executable" && !p?.lastAuthFailure ? "重新登录" : "网页登录");
   const visualAuthPrimary = needsInstall || needsLogin;
   const friendlyReason = (() => {
     if (!p) return "";
@@ -564,6 +584,9 @@ function rtProfileCard(kind, p, a) {
       return "尚未启用此运行时，点击「启用并连接」可在界面中完成网络检查、组件安装与官方登录。";
     }
     if (canVisualAuth && (p.state === "needs-login" || p.lastAuthFailure)) {
+      if (authCap?.loginMode === "terminal") {
+        return "尚未登录或登录已过期，请在本机终端运行 qodercn login 完成登录后点「检查」。";
+      }
       return kind === "pi"
         ? "尚未配置可用的模型 API Key，点击「配置 API Key」即可验证并隔离保存。"
         : "尚未登录或登录已过期，点击「网页登录」即可在浏览器完成官方授权，无需打开终端。";
@@ -684,7 +707,12 @@ function rtModelAllowlist(kind, p, a) {
   const current = drafts[kind] || savedIds;
   const editable = !!(a && a.control);
   const busy = ui.rt.busy === `models-${kind}`;
-  const def = p.models.find((m) => m.isDefault);
+  const def = rtProfileModelDefaults(kind, p)?.mo;
+  const isDefault = (m) => m.id === def?.id;
+  const modelTags = (m) => [
+    isDefault(m) ? h("span", { class: "rt-chip-tag" }, "默认") : null,
+    kind === "codex" && m.isDefault ? h("span", { class: "rt-chip-tag" }, "运行时推荐") : null,
+  ];
   const close = () => { delete drafts[kind]; editing[kind] = false; renderMain(); };
   const save = async (value) => {
     ui.rt.busy = `models-${kind}`; ui.rt.error = ""; renderMain();
@@ -705,10 +733,9 @@ function rtModelAllowlist(kind, p, a) {
     const LIMIT = 6;
     return h("div", { class: "rt-model-allow" }, head,
       h("div", { class: "rt-chips" },
-        chips.slice(0, LIMIT).map((m) => h("span", { class: `rt-chip${m.isDefault ? " default" : ""}`, title: m.id }, m.label, m.isDefault ? h("span", { class: "rt-chip-tag" }, "默认") : null)),
+        chips.slice(0, LIMIT).map((m) => h("span", { class: `rt-chip${isDefault(m) ? " default" : ""}`, title: m.id }, m.label, modelTags(m))),
         chips.length > LIMIT ? h("span", { class: "rt-chip more", title: chips.slice(LIMIT).map((m) => m.label).join("、") }, `+${chips.length - LIMIT}`) : null,
-        !saved ? h("span", { class: "muted small" }, def ? "等全部模型" : "未限定") : null),
-      saved && def && !saved.includes(def.id) ? h("p", { class: "muted small" }, `默认模型 ${def.label} 未勾选：新建会话会预选第一个可选模型。`) : null);
+        !saved ? h("span", { class: "muted small" }, def ? "等全部模型" : "未限定") : null));
   }
   const toggle = (id, on) => { drafts[kind] = allIds.filter((x) => on ? x === id || current.includes(x) : x !== id && current.includes(x)); renderMain(); };
   const filters = ui.rt.modelFilter || (ui.rt.modelFilter = {});
@@ -729,7 +756,7 @@ function rtModelAllowlist(kind, p, a) {
     h("div", { class: "rt-model-list", "data-keep-scroll": `rt-models-${kind}` },
       shown.length ? shown.map((m) => h("label", { class: "rt-check", title: m.id },
         h("input", { type: "checkbox", "data-key": `rt-model-${kind}-${m.id}`, disabled: busy, checked: current.includes(m.id), onchange: (ev) => toggle(m.id, ev.target.checked) }),
-        h("span", { class: "rt-check-label" }, m.label), m.isDefault ? h("span", { class: "rt-chip-tag" }, "默认") : null)) : h("p", { class: "muted small" }, "没有匹配的模型")),
+        h("span", { class: "rt-check-label" }, m.label), modelTags(m))) : h("p", { class: "muted small" }, "没有匹配的模型")),
     h("div", { class: "rt-actions" },
       h("button", { type: "button", class: "btn small primary", disabled: busy || !current.length || !dirty, onclick: () => save(current.length === allIds.length && !saved ? null : current) }, busy ? "保存中…" : "保存"),
       h("button", { type: "button", class: "btn small", disabled: busy, onclick: close }, "取消"),
@@ -751,7 +778,7 @@ function rtHistoryCard(a, active = true) {
   return h("section", { class: "card rt-history-card rt-config-pane", id: "rt-sec-history", "data-rt-pane": "history", "data-rt-pane-active": String(active) },
     h("div", { class: "rt-profile-head" }, h("h2", {}, "本机历史（只读）"),
       a && !a.history ? null : h("button", { type: "button", class: "btn small", disabled: !!(hist && hist.loading), onclick: load }, hist && hist.entries ? "刷新" : "查看历史会话")),
-    h("p", { class: "muted small" }, "授权目录里 Codex / Claude Code / Pi / Antigravity 已有的本机会话，只能查看，不能续聊。授权范围在上方「设置与授权」里调整。"),
+    h("p", { class: "muted small" }, "授权目录里 Codex / Claude Code / Pi / Antigravity / QoderCN 已有的本机会话，只能查看，不能续聊。授权范围在上方「设置与授权」里调整。"),
     a && !a.history ? h("p", { class: "muted small" }, "当前入口没有开启历史查看") : null,
     !hist ? null : hist.loading ? h("p", { class: "muted small" }, "加载中…") : hist.error ? h("p", { class: "field-error" }, hist.error) : [
       notes.length ? h("p", { class: "muted small" }, notes.join("；")) : null,
@@ -774,7 +801,7 @@ function rtUsageCard(active = true) {
     h("h2", {}, "用量汇总（近 14 天）"),
     !u ? h("p", { class: "muted small" }, ui.rt.usageError || "加载中…") : [
       u.days.length ? h("div", { class: "rt-table-wrap rt-usage-wrap", "data-keep-scroll-x": "rt-usage-table" }, h("table", { class: "rt-table rt-usage-table" },
-        h("thead", {}, h("tr", {}, h("th", {}, `日期（${u.timeZone}）`), h("th", {}, "Claude Code 输入 / 输出"), h("th", {}, "Codex 输入 / 输出"), h("th", {}, "Pi 输入 / 输出"), h("th", {}, "Antigravity 输入 / 输出"))),
+        h("thead", {}, h("tr", {}, h("th", {}, `日期（${u.timeZone}）`), h("th", {}, "Claude Code 输入 / 输出"), h("th", {}, "Codex 输入 / 输出"), h("th", {}, "Pi 输入 / 输出"), h("th", {}, "Antigravity 输入 / 输出"), h("th", {}, "QoderCN 输入 / 输出"))),
         h("tbody", {}, u.days.map((d) => {
           const any = RT_KINDS.some((k) => !!d.byRuntime[k]);
           return h("tr", { ...(any ? {} : { "data-all-empty": "true" }) },
@@ -782,7 +809,8 @@ function rtUsageCard(active = true) {
             cell("Claude Code", d.byRuntime["claude-code"]),
             cell("Codex", d.byRuntime.codex),
             cell("Pi", d.byRuntime.pi),
-            cell("Antigravity", d.byRuntime.antigravity));
+            cell("Antigravity", d.byRuntime.antigravity),
+            cell("QoderCN", d.byRuntime.qodercn));
         })))) : h("p", { class: "muted small" }, "这段时间没有可按日期归属的用量"),
       u.unattributed.length ? h("p", { class: "small" }, "不分日期（只有会话累计值）：", u.unattributed.map((x) => `${RT_KIND[x.runtimeKind]} ${x.sessions} 个会话，合计 ${rtNum(x.total)} tokens`).join("；")) : null,
       h("ul", { class: "muted small" }, u.notes.map((n) => h("li", {}, n)))
@@ -793,7 +821,8 @@ const RT_HIST_NOTE = {
   codex: "经 Codex app-server 的 thread/list、thread/read 读取；历史用量从授权根内的 rollout 文件末尾回退读取。不读取认证文件或 Desktop 私有数据库。",
   "claude-code": "经 Claude Agent SDK 的 listSessions、getSessionMessages 读取。撤销授权清理平台缓存，不删除原文件。",
   pi: "只读解析授权项目的 Pi 原生会话记录；撤销授权清理平台索引，不删除原文件。",
-  antigravity: "经 agy acp 的 session/list、session/load 读取；回放只含消息与工具调用，不含 token 用量。撤销授权清理平台缓存，不删除原文件。"
+  antigravity: "经 agy acp 的 session/list、session/load 读取；回放只含消息与工具调用，不含 token 用量。撤销授权清理平台缓存，不删除原文件。",
+  qodercn: "只读解析 ~/.qoder-cn/projects 原生 JSONL 记录（兜底经 qodercn --acp 的 session/load 回放）。撤销授权清理平台缓存，不删除原文件。"
 };
 
 /**

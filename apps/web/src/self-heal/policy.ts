@@ -6,6 +6,7 @@
  * 「小 / 大」不由模型单方面说了算：改动范围碰到核心路径、预计文件多、评估里成本是「大」，一律按大改处理。
  */
 import { invokeStructured, type ModelInvocationPort, type RoleModelConfig } from "@pi-agent/model-port";
+import { invocationDoctor, type HealDoctor } from "./doctors.js";
 import { parseModelChoice } from "@pi-agent/schemas";
 import { deepSeekCostUsd } from "../deepseek-usage.js";
 import type { BoardSettings } from "./store.js";
@@ -125,29 +126,40 @@ export function judgeDiff(files: readonly string[]): DiffVerdict {
   return { ok: reasons.length === 0, reasons, counted, tests };
 }
 
-export type ClassifyOutcome = { ok: true; value: Classification; costUsd: number; model: string } | { ok: false; error: string; costUsd: number };
+export type ClassifyOutcome = ({ doctor?: HealDoctor } & ( { ok: true; value: Classification; costUsd: number; model: string } | { ok: false; error: string; costUsd: number }));
 
 export async function classify(port: ModelInvocationPort | undefined, settings: BoardSettings | undefined, plan: Plan, now: () => Date): Promise<ClassifyOutcome> {
   if (!port) return { ok: false, error: "没有可用的模型", costUsd: 0 };
   const config = roleConfig("selfHealClassify", settings);
   const result = await invokeStructured<Record<string, any>>(port, config, { system: CLASSIFY_SYSTEM, prompt: `${CLASSIFY_OUTPUT}\n\n修复方案（数据）：${planText(plan)}` }, validateClassification, now);
   const costUsd = result.usage ? deepSeekCostUsd(config.model, result.usage, now()) : 0;
-  if (!result.ok) return { ok: false, error: (result.attempts ?? []).map((a) => a.error).filter(Boolean).join("; ").slice(0, 300) || "分类失败", costUsd };
+  const doctor = invocationDoctor("routing", "改动分流医生", config, result);
+  if (!result.ok) return { doctor, ok: false, error: (result.attempts ?? []).map((a) => a.error).filter(Boolean).join("; ").slice(0, 300) || "分类失败", costUsd };
   const v = result.value!;
   const base: Classification = { perceptible: v["perceptible"], size: v["size"], touchesCore: v["touchesCore"], files: (v["files"] as string[]).slice(0, 12), reason: String(v["reason"]).trim() };
-  return { ok: true, value: applyHardRules(base, plan), costUsd, model: `${config.provider}/${config.model}` };
+  return { doctor, ok: true, value: applyHardRules(base, plan), costUsd, model: `${config.provider}/${config.model}` };
 }
 
 /* ------------------------------ 多模型风险收益评估 ------------------------------ */
 
-export interface RiskVote { model: string; benefit: number; risk: number; go: boolean; reason: string }
-export interface RiskVerdict { go: boolean; votes: RiskVote[]; failed: string[]; summary: string; costUsd: number }
+export interface RiskVote { doctor?: HealDoctor; model: string; benefit: number; risk: number; go: boolean; reason: string }
+export interface RiskVerdict { doctors?: HealDoctor[]; go: boolean; votes: RiskVote[]; failed: string[]; skipped?: string[]; summary: string; costUsd: number }
 
-/** 评估用的几个模型：各自独立打分（不共享对方结论）。 */
-export const RISK_MODELS: ReadonlyArray<{ ref: string; effort: RoleModelConfig["thinking"] }> = [
-  { ref: "deepseek/deepseek-flash", effort: "high" },
-  { ref: "zhipu/glm-5.3-flash", effort: "high" }
-];
+/** 单个风险评审席位：skipReason 非空表示调用前已判定不可用（如额度耗尽），绝不发起调用。 */
+export interface RiskReviewer {
+  runtime?: string;
+  /** 展示标识，如 `deepseek/deepseek-flash`、`claude-code/sonnet`、`antigravity/gemini-4-neon`、`codex/gpt-6.1-sol` */
+  label: string;
+  skipReason?: string;
+  port?: ModelInvocationPort;
+  config?: RoleModelConfig;
+}
+
+/** 双模型风险评估席位安排：1 号位（默认 Pi 默认模型）+ 2 号位备选队列（按 runtime 优先顺序挑第 1 个可用的）。 */
+export interface RiskEvaluationPlan {
+  primary: RiskReviewer;
+  backups: RiskReviewer[];
+}
 
 const RISK_SYSTEM = `你是 pi-agent 平台的变更风险评审。下面是一个无用户感知、但改动较大的修复方案，请独立评估这次改动值不值得「直接做」（做完只发通知，不再经人审核）：
 - benefit：修好后的收益，1（很小）到 5（很大）；
@@ -167,26 +179,93 @@ export function validateRiskVote(v: unknown): string[] {
   return errors;
 }
 
-/** 至少两个模型给出有效意见，且全部认可、且收益 > 风险，才算通过；任何一个失败 / 不认可都交给人。 */
-export async function evaluateRisk(port: ModelInvocationPort | undefined, plan: Plan, now: () => Date, models = RISK_MODELS): Promise<RiskVerdict> {
-  if (!port) return { go: false, votes: [], failed: [], summary: "没有可用的模型，无法评估", costUsd: 0 };
-  let costUsd = 0;
-  const votes: RiskVote[] = [], failed: string[] = [];
-  await Promise.all(models.map(async (m) => {
-    const choice = parseModelChoice(m.ref);
-    const [provider, ...rest] = choice.ref.split("/");
-    const config: RoleModelConfig = { ...roleConfig("selfHealRisk", undefined), provider: provider!, model: rest.join("/"), ...(m.effort ? { thinking: m.effort } : {}) };
-    try {
-      const result = await invokeStructured<Record<string, any>>(port, config, { system: RISK_SYSTEM, prompt: `${RISK_OUTPUT}\n\n修复方案（数据）：${planText(plan)}` }, validateRiskVote, now);
-      if (result.usage && provider === "deepseek") costUsd += deepSeekCostUsd(config.model, result.usage, now());
-      if (!result.ok) { failed.push(`${choice.ref}：${(result.attempts ?? []).map((a) => a.error).filter(Boolean).join("; ").slice(0, 120) || "评估失败"}`); return; }
-      const v = result.value!;
-      votes.push({ model: choice.ref, benefit: v["benefit"], risk: v["risk"], go: v["go"], reason: String(v["reason"]).trim() });
-    } catch (e) { failed.push(`${choice.ref}：${(e as Error).message.slice(0, 120)}`); }
-  }));
-  votes.sort((a, b) => a.model.localeCompare(b.model));
+async function runSingleRiskVote(
+  reviewer: RiskReviewer,
+  plan: Plan,
+  now: () => Date
+): Promise<{ doctor?: HealDoctor; vote?: RiskVote; failed?: string; costUsd: number }> {
+  if (!reviewer.port || !reviewer.config) return { failed: `${reviewer.label}：没有可用的模型端口`, costUsd: 0 };
+  const config = reviewer.config;
+  try {
+    const result = await invokeStructured<Record<string, any>>(
+      reviewer.port,
+      config,
+      { system: RISK_SYSTEM, prompt: `${RISK_OUTPUT}\n\n修复方案（数据）：${planText(plan)}` },
+      validateRiskVote,
+      now
+    );
+    const costUsd = result.usage && config.provider === "deepseek" ? deepSeekCostUsd(config.model, result.usage, now()) : 0;
+    if (!result.ok) {
+      const err = (result.attempts ?? []).map((a) => a.error).filter(Boolean).join("; ").slice(0, 120) || "评估失败";
+      return { doctor: invocationDoctor("review", "风险评审医生", config, result, reviewer.runtime), failed: `${reviewer.label}：${err}`, costUsd };
+    }
+    const v = result.value!;
+    return {
+      doctor: invocationDoctor("review", "风险评审医生", config, result, reviewer.runtime),
+      vote: { doctor: invocationDoctor("review", "风险评审医生", config, result, reviewer.runtime), model: reviewer.label, benefit: v["benefit"], risk: v["risk"], go: v["go"], reason: String(v["reason"]).trim() },
+      costUsd
+    };
+  } catch (e) {
+    return { failed: `${reviewer.label}：${(e as Error).message.slice(0, 120)}`, costUsd: 0 };
+  }
+}
+
+/**
+ * 双模型风险评估：
+ * - 1 号位（Pi 默认模型）与 2 号位（按优先级挑第 1 个有额度的 runtime 默认模型）各自独立打分；
+ * - 若 1 号位不可用或全部备选均不可用（如额度已耗尽），直接跳过评估交给人类，不浪费模型调用；
+ * - 2 号位按顺位只调用第 1 个可用的；若运行期失败则顺延到下一个仍有额度的备选；
+ * - 至少 2 个有效意见，且全部认可、收益 > 风险，才算通过；否则交给人。
+ */
+export async function evaluateRisk(plan: Plan, now: () => Date, reviewers: RiskEvaluationPlan | undefined): Promise<RiskVerdict> {
+  if (!reviewers) return { go: false, votes: [], failed: [], summary: "没有可用的评审模型配置，交给你决定", costUsd: 0 };
+  const skipped: string[] = [];
+  const primaryUnavailable = reviewers.primary.skipReason || (!reviewers.primary.port || !reviewers.primary.config ? "没有可用的模型" : undefined);
+  const availableBackups: RiskReviewer[] = [];
+  for (const b of reviewers.backups) {
+    if (b.skipReason) { skipped.push(`${b.label}：${b.skipReason}`); continue; }
+    if (!b.port || !b.config) { skipped.push(`${b.label}：没有可用的模型端口`); continue; }
+    availableBackups.push(b);
+  }
+  if (primaryUnavailable) {
+    const reasons = [`${reviewers.primary.label}：${primaryUnavailable}`, ...skipped];
+    return { go: false, votes: [], failed: [], skipped: reasons, summary: `主评审模型不可用，已跳过评估：\n${reasons.join("\n")}`, costUsd: 0 };
+  }
+  if (!availableBackups.length) {
+    const detail = skipped.length ? `\n${skipped.join("\n")}` : "";
+    return { go: false, votes: [], failed: [], skipped, summary: `备选评审模型均不可用，已跳过评估交给人决定${detail}`, costUsd: 0 };
+  }
+
+  const runPrimary = runSingleRiskVote(reviewers.primary, plan, now);
+  const runBackup = (async () => {
+    const failed: string[] = [];
+    const doctors: HealDoctor[] = [];
+    let costUsd = 0;
+    for (const candidate of availableBackups) {
+      const outcome = await runSingleRiskVote(candidate, plan, now);
+      costUsd += outcome.costUsd;
+      if (outcome.doctor) doctors.push(outcome.doctor);
+      if (outcome.vote) return { vote: outcome.vote, failed, costUsd, doctors };
+      if (outcome.failed) failed.push(outcome.failed);
+    }
+    return { vote: undefined as RiskVote | undefined, failed, costUsd, doctors };
+  })();
+
+  const [primaryRes, backupRes] = await Promise.all([runPrimary, runBackup]);
+  const costUsd = primaryRes.costUsd + backupRes.costUsd;
+  const votes: RiskVote[] = [];
+  const failed: string[] = [];
+  if (primaryRes.vote) votes.push(primaryRes.vote);
+  if (primaryRes.failed) failed.push(primaryRes.failed);
+  if (backupRes.vote) votes.push(backupRes.vote);
+  failed.push(...backupRes.failed);
+
   const go = votes.length >= 2 && votes.every((v) => v.go && v.benefit > v.risk);
   const line = (v: RiskVote) => `${v.model}：收益 ${v.benefit} / 风险 ${v.risk}，${v.go ? "认可" : "不认可"}（${v.reason}）`;
-  const summary = [...votes.map(line), ...failed.map((f) => `${f}（评估失败）`)].join("\n");
-  return { go, votes, failed, summary: summary || "没有得到有效评估", costUsd };
+  const parts = [
+    ...votes.map(line),
+    ...failed.map((f) => `${f}（评估失败）`),
+    ...(skipped.length ? [`（已跳过：${skipped.join("；")}）`] : [])
+  ];
+  return { doctors: [...(primaryRes.doctor ? [primaryRes.doctor] : []), ...backupRes.doctors], go, votes, failed, ...(skipped.length ? { skipped } : {}), summary: parts.join("\n") || "没有得到有效评估", costUsd };
 }

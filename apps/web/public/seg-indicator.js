@@ -77,6 +77,9 @@
 (() => {
   if (window.piTabSwipe) return;
   const specs = [
+    ['.dh-primary-tabs', '.dh-app', '.dh-content'],
+    ['.dh-subnav', '.dh-content', '#section-panel'],
+    ['.fp-city-tabs', '.fp-cities', ':scope > [role="tabpanel"]:not([hidden])'],
     ['.com-tabs', '.communications', ':scope > :not(.com-heading):not(.com-tabs)'],
     ['.pm-viewtabs', '.pm-page', '.pi-memory-content'],
     ['.resource-filters', '.resources', ':scope > .resource-section, :scope > .resource-empty'],
@@ -87,6 +90,7 @@
     ['.rt-config-nav', '.rt-config', ':scope > .rt-config-pane[data-rt-pane-active="true"]'],
     ['.rtc-lane-tabs', '.rtc-side, .room-round', '.rtc-cards, .room-round-cards'],
     ['.rt-tabs', '.rtc-page, .rt-center, .room-round', ':scope > :not(:has(.rt-tabs)):not(.rt-tabs)'],
+    ['.sh2-metric-tabs', '.sh2-metrics', '.sh2-metric-panel:not([hidden])'],
     // 产物保留已有跟手 / 动画实现，这里只补应用级仲裁，不安装第二套手势。
     ['.artifact-tabs', '.artifacts-page', '.artifact-swipe', true]
   ];

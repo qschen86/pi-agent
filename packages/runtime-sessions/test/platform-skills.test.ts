@@ -189,6 +189,33 @@ describe("skill index (first-turn self-invocation)", () => {
   });
 });
 
+describe("auto-invoke: the user's own words ask for a draft", () => {
+  const ui = () => skill("ui", "name: 界面打磨\nid: ui-design-refinement\ndescription: 做界面设计", "出稿跑 <SKILL_DIR>/scripts/draft.mjs");
+  it("expands 界面打磨 in full on 设计稿 / 原型 wording even without a slash, on any turn, and records why", () => {
+    ui();
+    for (const firstTurn of [true, false]) {
+      const out = preparePlatformPrompt("给出设计稿", { firstTurn, root });
+      expect(out.skills.map((k) => k.id)).toEqual(["ui-design-refinement"]);
+      expect(out.prompt.startsWith("【平台技能：界面打磨】")).toBe(true);
+      expect(out.prompt).toContain("平台已自动调用");
+      expect(out.prompt).toContain("draft.mjs");
+      expect(userVisiblePrompt(out.prompt)).toBe("给出设计稿");
+    }
+  });
+  it("does not fire on unrelated words, when switched off, when disabled, or when the system wrote the prompt", () => {
+    ui();
+    expect(preparePlatformPrompt("这个接口为什么慢", { firstTurn: false, root }).skills).toEqual([]);
+    expect(preparePlatformPrompt("给出设计稿", { firstTurn: false, root, autoInvoke: false }).skills).toEqual([]);
+    expect(preparePlatformPrompt("给出设计稿", { firstTurn: false, root, disabled: ["ui-design-refinement"] }).skills).toEqual([]);
+  });
+  it("an explicit /界面打磨 together with those words is expanded once", () => {
+    ui();
+    const out = preparePlatformPrompt("/界面打磨 帮我出设计稿", { firstTurn: true, root });
+    expect(out.prompt.split("【平台技能：界面打磨】").length - 1).toBe(1);
+    expect(out.prompt).not.toContain("平台已自动调用");
+  });
+});
+
 describe("repository skill 产品宣传视频", () => {
   it("is registered at platform level and every <SKILL_DIR> path it names exists", () => {
     const [promo] = listPlatformSkills().filter((s) => s.id === "product-promo-video");

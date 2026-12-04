@@ -279,8 +279,8 @@
   panel.append(heading, status, actions);
   const closePanel = () => { panel.hidePopover?.(); if (!panel.showPopover) panel.hidden = true; };
 
-  function toast(text) {
-    window.piToast(text, { scene: "action" });
+  function toast(text, options) {
+    window.piToast(text, { scene: "action", ...options });
   }
 
   function syncTrigger() {
@@ -340,7 +340,7 @@
       markSeen(item.id, item.version);
       toast(item.name + " 已更新到新版本");
     } catch {
-      toast("更新失败，可以稍后重试");
+      toast("更新失败，可以稍后重试", { tone: "error" });
     } finally {
       STATE.applying = false; STATE.pending = null; syncTrigger();
       repaint();
@@ -592,14 +592,6 @@
         if (body && typeof ResizeObserver === "function") new ResizeObserver(fit).observe(body);
       } catch { /* 同上 */ }
     });
-  }
-
-  /* 产物在 iframe 里，父页的下拉手势接不到；同源就把 iframe 文档里的下拉桥接回会话抽屉（内容在顶部继续下拉 = 进智力球）。 */
-  function bindDrawerGesture(frame) {
-    const attach = () => window.piSessionDrawer?.bindFrame?.(frame);
-    frame.addEventListener("load", attach);
-    attach();
-    return frame;
   }
 
   function renderPlayer(item) {
@@ -923,7 +915,7 @@
       }
     }
     const ref = window.piArtifactCollect.sourceRef?.(item.source);
-    if (!ref || typeof openFilePreview !== "function") { toast("这个产物暂时打不开（原会话文件可能已删除）"); return; }
+    if (!ref || typeof openFilePreview !== "function") { toast("这个产物暂时打不开（原会话文件可能已删除）", { tone: "warn" }); return; }
     noteRecent("collection", item.id);
     openFilePreview(ref, { sessionId: item.source.sessionId, artifactSource: item.source }, null);
   }

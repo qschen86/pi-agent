@@ -45,6 +45,12 @@ export const COMPAT_NOTES: Record<UpdateKind, string[]> = {
     "外部写入检测读 ~/.gemini/antigravity-cli/conversations/<会话 ID>.db（SQLite，steps 表的条数 + 最大 idx 作指纹）；库结构或位置变化会让「别处也在写这个会话」的拦截失效。",
     "agy 会在后台自动更新自己，已装版本通常紧跟最新版；平台不会在会话进行中替换它，升级由 Claude Code 会话执行 agy update，失败按备份回滚，升级不需要改代码或部署。",
     "更新日志里没有 Breaking 标记，请按条目内容判断是否碰到 acp、/usage、会话库、权限模式（default / accept-edits / auto / plan）这几处。"
+  ],
+  qodercn: [
+    "平台通过 `qodercn --acp`（Agent Client Protocol，stdio JSON-RPC）驱动 QoderCN CLI（qoderclicn），入口通常在 ~/.qoder-cn/entry/qodercn，可用 PI_AGENT_QODERCN_BIN 固定。",
+    "依赖的 CLI 与 ACP 行为：qodercn status -o json（读取登录态与账号信息）、qodercn -i /usage（伪终端读取套餐/加量包 credits 与到期时间）、session/new（返回原生 sessionId、权限模式 default/acceptEdits/auto/dontAsk/yolo 与动态模型列表）、session/resume、session/load、session/set_mode、session/set_model、session/request_permission、session/prompt 与 session/cancel。",
+    "历史记录与外部写入检测直接读取 ~/.qoder-cn/projects/<encoded-cwd>/<sessionId>.jsonl（user / assistant / active-leaf / last-prompt）；目录或 JSONL 字段变化会影响历史回放与外部写入指纹。",
+    "升级由 Claude Code 会话执行 `qodercn update`（失败走 `qodercn rollback`），不涉及平台代码改动与部署。"
   ]
 };
 
