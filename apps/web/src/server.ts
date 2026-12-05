@@ -64,7 +64,9 @@ import { agentCalendarEvents, scanAgentScheduledTasks, type AgentCalendarScanOpt
 import { GoogleCalendarService } from "./google-calendar.js";
 import { noteRefLookup } from "./note-ref-backfill.js";
 import { AuthSessions, type AuthFailureReason } from "./auth-sessions.js";
-import { RuntimeAuthFlowManager, allowlistedEnv, type RuntimeKind, type RuntimeSessionManager, type UsageRecord } from "@pi-agent/runtime-sessions";
+import { createDesignDriftChecker, withDesignDriftStats } from "./design-drift-checker.js";
+import { RuntimeAuthFlowManager, allowlistedEnv, readDesignDriftEvents, summarizeDesignDrift, type RuntimeKind, type RuntimeSessionManager, type UsageRecord } from "@pi-agent/runtime-sessions";
+import { diagnosticsDir } from "./diagnostics/server-diagnostics.js";
 import { mountRuntimeRoutes, type RuntimeAuthCapability, type RuntimeAuthService } from "./runtime-routes.js";
 import { mountUploadRequestDiagnostics } from "./upload-diagnostics.js";
 import { launchTimingLine, mountDocumentLog, mountSlowRequestLog } from "./slow-diagnostics.js";
@@ -497,7 +499,10 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     return c.json({ binding: authId(c) ?? localIntakeBinding });
   });
   app.get("/api/auth/sessions", (c) => { c.header('Cache-Control', 'private, no-store'); return c.json({ enabled: !!auth, public: isPublic(c), current: authId(c) ?? null, sessions: auth ? auth.list() : [] }); });
-  mountDesignHarness(app, c => !isPublic(c) || !!options.runtime?.settings().publicControl);
+  mountDesignHarness(app, c => !isPublic(c) || !!options.runtime?.settings().publicControl, undefined, async () => {
+    // 漂移统计（v4.25）：近 14 天回合内棘轮命中的条数、规则与文件；读不到就当没有数据，不影响页面。
+    try { return summarizeDesignDrift(readDesignDriftEvents(join(diagnosticsDir(ledgerDir), "design-drift"), 14), 14); } catch { return null; }
+  });
   app.post('/api/auth/device-session/renew', c => {
     c.header('Cache-Control', 'private, no-store');
     const id = authId(c);
@@ -847,6 +852,12 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
         for (const ref of refs) { const r = await checkPreviewFile(scope, ref.path, ref.hints); if (!r.ok) bad.push({ ref: ref.path, reason: r.reason }); }
         return bad;
       });
+    }
+    // 设计漂移守护：宿主的棘轮（scripts/design-ratchet.mjs）不可用时不启用，不影响会话
+    if (options.runtime && typeof options.runtime.setDesignDriftChecker === 'function') {
+      const mgr = options.runtime;
+      const driftDir = join(diagnosticsDir(ledgerDir), "design-drift");
+      void createDesignDriftChecker().then((checker) => { if (checker) mgr.setDesignDriftChecker(withDesignDriftStats(checker, driftDir)); }).catch(() => {});
     }
     mountRuntimeRoutes(app, options.runtime, {
       serviceNotifications: svc.serviceNotifications,

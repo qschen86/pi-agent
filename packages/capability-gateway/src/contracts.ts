@@ -18,7 +18,12 @@ export interface Connector {id:Provider;name:string;installed:boolean;transport:
 export type ResourceKind='repo'|'zone'|'account'|'calendar'|'mailbox'|'region'|'ecs'|'swas'|'domain';
 export interface Capability {id:string;provider:Provider;title:string;risk:Risk;resourceKind:ResourceKind;inputSchema:Record<string,unknown>;timeoutMs:number;transport:CapabilityTransport}
 export interface Connection {id:string;provider:Provider;label:string;account:string;/** Absent for bridge CLIs: the credential lives in the CLI's own store, never in our vault. */credentialRef?:string;resources:string[];status:'connected'|'disconnected'|'invalid';verifiedAt:string;revision:number;/** Label only: cli / mcp / api. */mode:ServiceMode;source:{kind:'cli'|'token'|'mcp';label:string};cliName?:CliName;cliProfile?:string;expiresAt?:string;/** 平台为 cf 创建的 API Token ID，只用于刷新/撤销，不下发浏览器。 */cliTokenRef?:string}
-/** What the settings page may show: never includes the credential ref. */export type ConnectionView=Omit<Connection,'credentialRef'|'cliTokenRef'>&{expired:boolean}
+/** What the settings page may show: never includes the credential ref. *//**
+ * 连接级账户白名单（P0-a）：只保存明确的 Capability ID 与目标，并记下授权时的目录版本。
+ * 之后新增到目录里的能力不会自动进入任何已有 policy —— 这就是快照的全部意义。
+ */
+export interface ConnectionPolicy {id:string;connectionId:string;allowedTargets:string[];allowedCapabilityIds:string[];catalogVersion:number;approvalPolicy:ApprovalLevel;revision:number;createdAt:string}
+export type ConnectionView=Omit<Connection,'credentialRef'|'cliTokenRef'>&{expired:boolean;/** False when a delegated CLI signed in without exposing a stable account, so calls cannot be tied to an identity. */identityVerified:boolean}
 /** Exact canonical IDs only, no implicit wildcards. */
 export interface Grant {id:string;subject:string;connectionId:string;capabilities:string[];resources:string[];approval:ApprovalLevel;expiresAt?:string;revokedAt?:string}
 export interface Binding {id:string;appId:string;connectionId:string;grantId:string}

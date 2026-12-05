@@ -2,7 +2,7 @@ import {createHash,randomUUID} from 'node:crypto';
 import Ajv from 'ajv';
 import {mergeCapabilityPermissions,type PermissionLayer} from '@pi-agent/domain';
 import {boundedJSON} from '@pi-agent/broker-transport';
-import {CATALOG,CONNECTORS,SERVICES,modeLabel} from './catalog.js';
+import {CATALOG,CATALOG_VERSION,CONNECTORS,SERVICES,modeLabel} from './catalog.js';
 import {RestAdapters,prepareCall} from './adapters.js';
 import {GatewayStore} from './store.js';
 import {FileVault} from './vault.js';
@@ -10,9 +10,11 @@ import {CliCredentials,CLI_SPECS,type CliProbe} from './cli-credentials.js';
 import {CloudflareCliTokens} from './cf-token.js';
 import {AliyunCli,aliyunProfile,aliyunCommand} from './aliyun-cli.js';
 import {WorkspaceCli,BRIDGE_SPECS,bridgeCommand,type BridgeProbe} from './workspace-cli.js';
-import {GatewayError,text,onlyKeys,resourceId,isExpired,type Provider,type Grant,type Connection,type ConnectionView,type ExecutionContext,type Execution,type ImportCli} from './contracts.js';
+import {GatewayError,text,onlyKeys,resourceId,isExpired,type Provider,type Grant,type Connection,type ConnectionPolicy,type ConnectionView,type Capability,type Risk,type ExecutionContext,type Execution,type ImportCli} from './contracts.js';
 const ajv=new Ajv({strict:true,allErrors:false});
 const validators=new Map(CATALOG.map(c=>[c.id,ajv.compile(c.inputSchema)]));
+/** 能力校验器按需编译（测试会临时往目录里加一条能力）；未知能力不会因此变得可用。 */
+function validatorOf(cap:Capability){const hit=validators.get(cap.id);if(hit)return hit;const compiled=ajv.compile(cap.inputSchema);validators.set(cap.id,compiled);return compiled;}
 const digest=(value:unknown)=>createHash('sha256').update(JSON.stringify(value)).digest('hex');
 function scrub(value:unknown,token:string):unknown{
  if(typeof value==='string')return value.split(token).join('[已脱敏]');
@@ -23,12 +25,28 @@ function scrub(value:unknown,token:string):unknown{
 export class CapabilityGateway {
  constructor(readonly store:GatewayStore,private vault:FileVault,private adapters=new RestAdapters(),private redact:(s:string)=>string=s=>s,private cli=new CliCredentials(),private cf=new CloudflareCliTokens(),private workspace=new WorkspaceCli(),private aliyun=new AliyunCli()) {
   for(const c of CONNECTORS)store.put('connectors',c);for(const c of CATALOG)store.put('capabilities',c);
+  // 升级前的连接没有账户级白名单：在升级这一刻按当时的目录生成一次显式快照，之后不再自动扩展。
+  for(const c of store.connections())this.policyOf(c);
   // A process restart never resumes an unconfirmed write.
   for(const a of store.list<{id:string;state:string}>('approval_requests'))if(a.state==='pending')store.put('approval_requests',{...a,state:'expired'});
  }
  catalog(){return CATALOG;}
  services(){return SERVICES;}
- connections():ConnectionView[]{return this.store.connections().map(({credentialRef,cliTokenRef,...c})=>({...c,expired:isExpired(c)}));}
+ connections():ConnectionView[]{return this.store.connections().map(({credentialRef,cliTokenRef,...c})=>({...c,expired:isExpired(c),identityVerified:c.provider!=='google'||c.account.includes('@')}));}
+ /** 账户级白名单（显式能力 + 目标 + 目录版本）：前端只用来展示，不能回写。 */
+ policies():ConnectionPolicy[]{return this.store.policies();}
+ /**
+  * 一条连接的账户级白名单。首次建立时按当时的目录快照，之后只跟随用户改目标，
+  * 绝不因为目录新增能力而自动变大（V2 §6「新增 Capability 默认不可用」）。
+  */
+ private policyOf(c:Connection):ConnectionPolicy{return this.store.policy(c.id)??this.writePolicy(c);}
+ private writePolicy(c:Connection):ConnectionPolicy{
+  const existing=this.store.policy(c.id),now=new Date().toISOString();
+  // 目录里已不存在的能力从快照里自然脱落；但不会因此回填成「全量」。
+  const allowedCapabilityIds=(existing?.allowedCapabilityIds??CATALOG.filter(x=>x.provider===c.provider).map(x=>x.id)).filter(id=>CATALOG.some(x=>x.id===id&&x.provider===c.provider));
+  const policy:ConnectionPolicy={id:'policy:'+c.id,connectionId:c.id,allowedTargets:[...c.resources],allowedCapabilityIds,catalogVersion:existing?.catalogVersion??CATALOG_VERSION,approvalPolicy:existing?.approvalPolicy??'AUTO',revision:(existing?.revision??0)+1,createdAt:existing?.createdAt??now};
+  this.store.put('connection_policies',policy);return policy;
+ }
  grants(){return this.store.grants();}
  audits(connectionId?:string,sessionId?:string){return this.store.list<import('./contracts.js').AuditRecord>('audit_records').filter(a=>(!connectionId||a.connectionId===connectionId)&&(!sessionId||a.actor===sessionId)).slice(0,300);}
  async connect(raw:unknown,actor:string){
@@ -42,7 +60,7 @@ export class CapabilityGateway {
   if(previous && this.store.connection(previous.id)?.revision!==previous.revision)throw new GatewayError('CONNECTION_CHANGED');
   const ref=this.vault.put(token),id=previous?.id??randomUUID();
   const connection:Connection={id,provider,label,account:account.split(token).join('[已脱敏]'),credentialRef:ref,resources,status:'connected',verifiedAt:new Date().toISOString(),revision:(previous?.revision??0)+1,mode:'api',source:{kind:'token',label:modeLabel(provider,'api')}};
-  try{this.store.put('connections',connection);}catch(e){this.vault.remove(ref);throw e;}
+  try{this.store.put('connections',connection);this.writePolicy(connection);}catch(e){this.vault.remove(ref);throw e;}
   if(previous?.credentialRef)this.vault.remove(previous.credentialRef);
   this.store.audit({event:'connection.connect',actor,connectionId:id,outcome:'connected'});return this.connections().find(c=>c.id===id)!;
  }
@@ -67,7 +85,7 @@ export class CapabilityGateway {
   if(previous&&this.store.connection(previous.id)?.revision!==previous.revision){if(minted)void this.cf.revoke(minted.tokenId).catch(()=>{});throw new GatewayError('CONNECTION_CHANGED');}
   const ref=this.vault.put(token),id=previous?.id??randomUUID();
   const connection:Connection={id,provider,label:label.split(token).join('[已脱敏]'),account:account.split(token).join('[已脱敏]'),credentialRef:ref,resources,status:'connected',verifiedAt:new Date().toISOString(),revision:(previous?.revision??0)+1,mode:'cli',source:{kind:'cli',label:modeLabel(provider,'cli')},cliName:cli,...(credential.expiresAt?{expiresAt:credential.expiresAt}:{}),...(minted?{cliTokenRef:minted.tokenId}:{})};
-  try{this.store.put('connections',connection);}catch(e){this.vault.remove(ref);if(minted)void this.cf.revoke(minted.tokenId).catch(()=>{});throw e;}
+  try{this.store.put('connections',connection);this.writePolicy(connection);}catch(e){this.vault.remove(ref);if(minted)void this.cf.revoke(minted.tokenId).catch(()=>{});throw e;}
   if(previous?.credentialRef)this.vault.remove(previous.credentialRef);
   // 旧令牌已换下来，立即撒销，避免账号里堆一堆可用令牌。
   if(previous?.cliTokenRef&&previous.cliTokenRef!==minted?.tokenId)void this.cf.revoke(previous.cliTokenRef).catch(()=>{});
@@ -94,6 +112,7 @@ export class CapabilityGateway {
   const id=previous?.id??randomUUID();
   const connection:Connection={id,provider:'aliyun',label,account,resources,status:'connected',verifiedAt:new Date().toISOString(),revision:(previous?.revision??0)+1,mode:'cli',source:{kind:'cli',label:'阿里云 CLI'},cliName:'aliyun',cliProfile:profile};
   this.store.put('connections',connection);
+  this.writePolicy(connection);
   this.store.audit({event:'connection.connect',actor,connectionId:id,outcome:'connected'});
   return this.connections().find(c=>c.id===id)!;
  }
@@ -117,6 +136,7 @@ export class CapabilityGateway {
   const id=previous?.id??randomUUID();
   const connection:Connection={id,provider,label,account,resources,status:'connected',verifiedAt:new Date().toISOString(),revision:(previous?.revision??0)+1,mode:'cli',source:{kind:'cli',label:modeLabel(provider,'cli')},cliName:'gwscli'};
   this.store.put('connections',connection);
+  this.writePolicy(connection);
   if(previous?.credentialRef)this.vault.remove(previous.credentialRef);
   this.store.audit({event:'connection.connect',actor,connectionId:id,outcome:'connected'});return this.connections().find(c=>c.id===id)!;
  }
@@ -132,6 +152,16 @@ export class CapabilityGateway {
    }));
   }
   return text(probe.account??'Google 账号',100);
+ }
+ /**
+  * 委托型驱动的身份复校：连接时存的账号就是本次调用的预期身份。
+  * 拿不到稳定身份时只能拒绝高风险操作（V2 §5），只读调用仍可继续。
+  */
+ private async verifyBridgeIdentity(c:Connection,risk:Risk,signal?:AbortSignal):Promise<void>{
+  const identity=await this.workspace.identity(signal);
+  const pinned=c.account.includes('@');
+  if(identity&&pinned&&identity.toLowerCase()!==c.account.toLowerCase())throw new GatewayError('CLI_ACCOUNT_CHANGED');
+  if((!identity||!pinned)&&risk!=='read')throw new GatewayError('AUTH_IDENTITY_UNVERIFIED');
  }
  /** 为 cf 连接建一个平台专属令牌；账号 ID 取自连接资源，没有就用 cf 列出的账号。 */
  private async mintCfToken(resources:string[]):Promise<{token:string;tokenId:string;expiresAt:string}>{
@@ -192,8 +222,10 @@ export class CapabilityGateway {
  grant(raw:unknown,actor:string){
   onlyKeys(raw,['subject','connectionId','capabilities','resources','expiresAt','approval']);const subject=text(raw.subject),connectionId=text(raw.connectionId),c=this.store.connection(connectionId);
   if(!c||c.status!=='connected')throw new GatewayError('UNKNOWN_CONNECTION');
-  if(!Array.isArray(raw.capabilities)||!raw.capabilities.length||raw.capabilities.length>CATALOG.length||!raw.capabilities.every(id=>CATALOG.some(x=>x.id===id&&x.provider===c.provider)))throw new GatewayError('INVALID_CAPABILITY');
-  if(!Array.isArray(raw.resources)||!raw.resources.length||!raw.resources.every(r=>c.resources.includes(String(r))))throw new GatewayError('INVALID_RESOURCE');
+  // 显式 Grant 也只能在账户级白名单里选：不能借一条 Grant 把快照外的新能力拿回来。
+  const policy=this.policyOf(c);
+  if(!Array.isArray(raw.capabilities)||!raw.capabilities.length||raw.capabilities.length>CATALOG.length||!raw.capabilities.every(id=>policy.allowedCapabilityIds.includes(id)&&CATALOG.some(x=>x.id===id&&x.provider===c.provider)))throw new GatewayError('INVALID_CAPABILITY');
+  if(!Array.isArray(raw.resources)||!raw.resources.length||!raw.resources.every(r=>c.resources.includes(String(r))&&policy.allowedTargets.includes(String(r))))throw new GatewayError('INVALID_RESOURCE');
   if(raw.expiresAt!==undefined&&(!Number.isFinite(Date.parse(String(raw.expiresAt)))||Date.parse(String(raw.expiresAt))<=Date.now()))throw new GatewayError('INVALID_EXPIRY');
   // DUAL cannot be weakened to a single reviewer. It remains fail-closed until two-party identity exists.
   const approval=raw.approval??'AUTO';if(!['AUTO','REVIEW','DUAL'].includes(String(approval)))throw new GatewayError('INVALID_APPROVAL');
@@ -204,26 +236,36 @@ export class CapabilityGateway {
  private allowed(context:ExecutionContext,c:Connection,capabilityId:string,resource:string){
   if(context.signal?.aborted)throw new GatewayError('CANCELLED');
   if(c.status!=='connected'||isExpired(c)||!c.resources.includes(resource))throw new GatewayError('POLICY_DENIED');
+  // 账户级白名单是显式快照：建立连接之后才加进目录的能力不在这里，必须先显式授权。
+  const policy=this.policyOf(c);
+  const operations=policy.allowedCapabilityIds.filter(id=>CATALOG.some(x=>x.id===id&&x.provider===c.provider));
+  const targets=c.resources.filter(r=>policy.allowedTargets.includes(r));
+  if(!operations.includes(capabilityId)||!targets.includes(resource))throw new GatewayError('POLICY_DENIED');
   const own=this.grants().filter(g=>g.subject===context.sessionId&&g.connectionId===c.id);
   const grants=own.filter(g=>!g.revokedAt&&(!g.expiresAt||Date.parse(g.expiresAt)>Date.now())&&g.capabilities.includes(capabilityId)&&g.resources.includes(resource));
-  // Platform-level authorization: a connected account is usable by every runtime session within its declared resources, so no per-session grant is needed.
+  // Platform-level authorization: a connected account serves every runtime session, but only within the
+  // policy snapshot above — the connection authorizes exactly what the user saw when connecting.
   // Sessions that already carry explicit (legacy) grants stay bound to them, revoked ones included, so a deliberate revoke is never widened.
   // Writes still need per-call approval (cap.risk), disconnecting revokes at once, and the owner browser identity never inherits it.
-  const platformGrant:Grant={id:`connection:${c.id}`,subject:context.sessionId,connectionId:c.id,capabilities:CATALOG.filter(x=>x.provider===c.provider).map(x=>x.id),resources:c.resources,approval:'AUTO'};
+  const platformGrant:Grant={id:`connection:${c.id}`,subject:context.sessionId,connectionId:c.id,capabilities:operations,resources:targets,approval:policy.approvalPolicy};
   const implicit=!own.length&&context.sessionId!=='platform-owner';
   if(!grants.length&&!implicit)throw new GatewayError('POLICY_DENIED');
   // One complete grant must cover the invocation. Never combine unrelated grants into a broader scope.
   const g=grants[0]??platformGrant;const layers:PermissionLayer[]=[
-   {name:'connection',capabilities:{connections:[c.id],operations:CATALOG.filter(x=>x.provider===c.provider).map(x=>x.id),resources:c.resources}},
+   {name:'connection',capabilities:{connections:[c.id],operations,resources:targets}},
    {name:'grant',capabilities:{connections:[g.connectionId],operations:g.capabilities,resources:g.resources},approvals:{sideEffects:g.approval}},
    {name:'host-context',capabilities:{connections:[c.id],operations:[capabilityId],resources:[resource]}}
   ];const p=mergeCapabilityPermissions(layers);if(!p.connections.includes(c.id)||!p.operations.includes(capabilityId)||!p.resources.includes(resource))throw new GatewayError('POLICY_DENIED');return {grant:g,policy:p};
  }
  search(context:ExecutionContext,query=''){
-  const q=query.toLowerCase().slice(0,200);return this.store.connections().flatMap(c=>CATALOG.filter(cap=>cap.provider===c.provider&&`${cap.id} ${cap.title}`.toLowerCase().includes(q)).flatMap(cap=>{
-   const resources=c.resources.filter(r=>{try{this.allowed(context,c,cap.id,r);return r.startsWith(cap.resourceKind+':');}catch{return false;}});
-   return resources.length?[{connectionId:c.id,account:c.account,label:c.label,capability:cap.id,title:cap.title,risk:cap.risk,resources}]:[];
-  }));
+  const q=query.toLowerCase().slice(0,200);return this.store.connections().flatMap(c=>{
+   // 只遍历账户级白名单里的能力：目录新增的能力不会自己出现在搜索结果里。
+   const policy=this.policyOf(c),targets=c.resources.filter(r=>policy.allowedTargets.includes(r));
+   return CATALOG.filter(cap=>policy.allowedCapabilityIds.includes(cap.id)&&cap.provider===c.provider&&`${cap.id} ${cap.title}`.toLowerCase().includes(q)).flatMap(cap=>{
+    const resources=targets.filter(r=>{try{this.allowed(context,c,cap.id,r);return r.startsWith(cap.resourceKind+':');}catch{return false;}});
+    return resources.length?[{connectionId:c.id,account:c.account,label:c.label,capability:cap.id,title:cap.title,risk:cap.risk,resources}]:[];
+   });
+  });
  }
  describe(context:ExecutionContext,id:string){if(!this.search(context).some(x=>x.capability===id))throw new GatewayError('POLICY_DENIED');return CATALOG.find(c=>c.id===id)!;}
  async invoke(context:ExecutionContext,raw:unknown){
@@ -234,7 +276,7 @@ export class CapabilityGateway {
    const safeResource=SERVICES.some(s=>{try{resourceId(s.id,resource);return true;}catch{return false;}})?resource:'[invalid]';
    execution={id:executionId,sessionId:context.sessionId,turnId:context.turnId,connectionId,capabilityId,resource:safeResource,state:'denied',createdAt:new Date().toISOString()};
    const cap=CATALOG.find(c=>c.id===capabilityId),c=this.store.connection(connectionId);if(!cap||!c||cap.provider!==c.provider)throw new GatewayError('UNKNOWN_CAPABILITY');
-   const input=structuredClone(raw.input??{});if(!validators.get(cap.id)!(input))throw new GatewayError('INVALID_INPUT');
+   const input=structuredClone(raw.input??{});if(!validatorOf(cap)(input))throw new GatewayError('INVALID_INPUT');
    resourceId(c.provider,resource);
    if(!resource.startsWith(cap.resourceKind+':'))throw new GatewayError('INVALID_RESOURCE');
    // Bridge capabilities never build an HTTP request: the only argv comes from the fixed command table.
@@ -263,7 +305,14 @@ export class CapabilityGateway {
      if(!current||current.revision!==c.revision)throw new GatewayError('CONNECTION_CHANGED');
      this.allowed(context,current,cap.id,resource);
      result=await this.aliyun.run(cap.id,resource,input as Record<string,unknown>,c.cliProfile??'pi-agent',signal);
-    }else result=await this.workspace.run(cap.id,resource,input as Record<string,unknown>,signal);
+    }else{
+     // Google 与阿里云同标：调用前重新确认本机 CLI 里还是连接时那个账号，换了就停下。
+     await this.verifyBridgeIdentity(c,cap.risk,signal);
+     const current=this.store.connection(connectionId);
+     if(!current||current.revision!==c.revision)throw new GatewayError('CONNECTION_CHANGED');
+     this.allowed(context,current,cap.id,resource);
+     result=await this.workspace.run(cap.id,resource,input as Record<string,unknown>,signal);
+    }
    }else{
     const token=this.vault.read(c.credentialRef!);
     result=scrub(await this.adapters.request(c.provider,token,call!,signal),token);

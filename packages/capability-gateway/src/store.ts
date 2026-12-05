@@ -2,9 +2,9 @@ import {createRequire} from 'node:module';
 import {mkdirSync,chmodSync} from 'node:fs';
 import {dirname} from 'node:path';
 import {randomUUID} from 'node:crypto';
-import type {Connection,Grant,Execution,ApprovalRequest,AuditRecord} from './contracts.js';
+import type {Connection,ConnectionPolicy,Grant,Execution,ApprovalRequest,AuditRecord} from './contracts.js';
 const {DatabaseSync}=createRequire(import.meta.url)('node:sqlite') as typeof import('node:sqlite');
-const TABLES=['connectors','connections','capabilities','grants','app_bindings','executions','approval_requests','subscriptions','sync_cursors','sync_events','audit_records'] as const;
+const TABLES=['connectors','connections','connection_policies','capabilities','grants','app_bindings','executions','approval_requests','subscriptions','sync_cursors','sync_events','audit_records'] as const;
 type Table=typeof TABLES[number];
 export class GatewayStore {
  readonly db:InstanceType<typeof DatabaseSync>;
@@ -32,6 +32,9 @@ export class GatewayStore {
  list<T>(table:Table):T[]{return this.db.prepare(`SELECT data FROM ${table} ORDER BY rowid DESC LIMIT 5000`).all().map(row=>JSON.parse(String(row.data)) as T);}
  connection(id:string){return this.get<Connection>('connections',id);}
  connections(){return this.list<Connection>('connections');}
+ /** 一条连接一条 policy，id 固定为 `policy:<connectionId>`，因此不需要扫描全表。 */
+ policy(connectionId:string){return this.get<ConnectionPolicy>('connection_policies','policy:'+connectionId);}
+ policies(){const rows=this.list<ConnectionPolicy>('connection_policies');return rows.sort((a,b)=>a.connectionId.localeCompare(b.connectionId));}
  grants(){return this.list<Grant>('grants');}
  execution(value:Execution){this.put('executions',value);}
  approval(value:ApprovalRequest){this.put('approval_requests',value);}

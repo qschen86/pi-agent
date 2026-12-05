@@ -5482,6 +5482,7 @@
     if(/NOT_A_TOKEN_CONNECTION/.test(code))return "这个连接由本机 CLI 持有凭据，没有可读取的访问令牌。";
     if(/AUTH_FAILED/.test(code))return "凭据无效、已过期，或没有所选资源的权限。请核对令牌与资源授权后重试。";
     if(/CLI_ACCOUNT_CHANGED/.test(code))return "本机 CLI 的账号已更换，请重新验证连接。";
+    if(/AUTH_IDENTITY_UNVERIFIED/.test(code))return "本机 CLI 没有给出可确认的账号，写入类操作已被拒绝。重新登录后再刷新连接。";
     if(/INVALID_PROFILE/.test(code))return "请选择有效的阿里云登录配置。";
     if(/INVALID_RESOURCE/.test(code))return "资源范围不正确，请核对所选地域、实例、域名或其他资源 ID。";
     if(/INVALID_TOKEN|INVALID_INPUT/.test(code))return "请核对账号名称、令牌和资源内容。";
@@ -5698,6 +5699,7 @@
         h("p",{class:"connection-account"},`${connectionLabel(c.provider)} · ${c.account}${c.cliProfile?` · ${c.cliProfile}`:""}`),
         h("div",{class:"connection-modes"},h("span",{class:`connection-mode ${c.mode||"api"}`},connectionSourceOf(c))),
         h("span",{class:`connection-state ${c.status==="connected"&&!c.expired?"connected":""}`},c.expired?"本机 CLI 凭据已过期，需要重新导入":c.status==="connected"?"账号与资源验证通过":c.status==="invalid"?"需要重新连接":"已断开"),
+        c.identityVerified===false?h("p",{class:"connection-note"},"身份待确认：本机 CLI 没有暴露可核对的账号，平台无法确认这次调用用的还是同一个账号。只读能力照常可用，写入类操作会被拒绝；重新登录后再刷新连接。"):null,
         h("p",{class:"muted small"},`最近验证：${when(c.verifiedAt)}`),
         h("div",{class:"connection-resources"},c.resources.map(r=>h("div",{class:"connection-resource-row"},connectionResourceLabel(r)))),
         h("p",{class:"connection-note"},"已验证账号身份及所选资源的基础读取权限。Issue、PR、DNS 等具体能力仍受令牌权限限制，创建与修改前需逐次确认。"),

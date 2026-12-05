@@ -32,6 +32,9 @@ export const CATALOG:Capability[]=[
  capability('google','mailbox','threads','搜索邮件会话','read',{query:{type:'string',minLength:1,maxLength:200},maxResults:{type:'integer',minimum:1,maximum:50}},[],'mailbox')
 ];
 // No generic execute, arbitrary URL, shell, Code Mode, or third-party MCP dispatch.
+// 目录版本：增删或改变能力语义时 +1。连接建立时把版本写进 ConnectionPolicy，
+// 新增能力因此不会自动出现在已授权连接里（P0-a）。
+export const CATALOG_VERSION=1;
 // A service is connectable only when it offers an auth-bearing entry: CLI login, MCP with auth, or an API token.
 export const SERVICES:Service[]=[
  {id:'github',name:'GitHub',description:'仓库、Issue、PR 与发布',modes:[

@@ -47,6 +47,10 @@ export { QUICK_REPLY_CONFIG, QUICK_REPLY_POLICY_VERSION, MAX_REPLIES, AUTO_REDEP
 export type { QuickReply, QuickReplyResult } from "./quick-replies.js";
 export { PlatformSkillSwitches, PlatformSkillSwitchError, type PlatformSkillSwitchesView } from "./platform-skill-switches.js";
 export { PLATFORM_SKILLS_ROOT, PLATFORM_SKILL_MAX_CHARS, listPlatformSkills, mentionedPlatformSkills, expandPlatformSkills, platformSkillIndex, preparePlatformPrompt, prependPlatformPreamble, userVisiblePrompt, USER_MESSAGE_MARK } from "./platform-skills.js";
+export { DESIGN_CONTEXT_MARK, designContextBlock, hasDesignSystem, isDesignUiFile } from "./design-drift.js";
+export type { DesignDriftChecker, DesignDriftMeta, DesignDriftProblem } from "./design-drift.js";
+export { appendDesignDriftEvent, bjDate, designDriftEvent, readDesignDriftEvents, summarizeDesignDrift } from "./design-drift-stats.js";
+export type { DesignDriftEvent, DesignDriftSummary } from "./design-drift-stats.js";
 export type { PlatformSkillInfo, SkillExpansion, PreparedPrompt } from "./platform-skills.js";
 export { webActivity, webActivityItem, classifyWebTool } from "./web-activity.js";
 export type { WebActivityItem, WebActivityKind, WebActivityStatus, WebActivityResult } from "./web-activity.js";

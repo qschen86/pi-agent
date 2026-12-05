@@ -141,6 +141,21 @@ export class WorkspaceCli {
  /** Drop the cached probe so the settings page can re-read the CLI on demand. */
  invalidate(){this.cache=undefined;}
 
+ /**
+  * 调用前重新读一次当前登录账号（主日历 ID 就是账号地址）。
+  * 不复用缓存：换账号是宿主看不见的事件，只能每次现查。拿不到稳定身份则返回 undefined。
+  */
+ async identity(signal?:AbortSignal):Promise<string|undefined>{
+  if(signal?.aborted)throw new GatewayError('CANCELLED');
+  try{
+   const data=this.parse((await this.exec(['calendar','list_calendars'],this.options.probeTimeoutMs??15000,signal)).stdout);
+   return primaryCalendar(data);
+  }catch(e){
+   if(signal?.aborted||(e as {name?:unknown})?.name==='AbortError')throw new GatewayError('CANCELLED');
+   return undefined;
+  }
+ }
+
  async run(capabilityId:string,resource:string,input:Record<string,unknown>,signal?:AbortSignal):Promise<unknown>{
   const spec=COMMANDS[capabilityId];
   if(!spec)throw new GatewayError('UNKNOWN_CAPABILITY');

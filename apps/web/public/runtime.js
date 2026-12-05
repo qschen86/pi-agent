@@ -710,7 +710,8 @@ async function rtLoadVisibleWeb(force = false) {
       }
     } finally {
       state.loading = false; rtWebFlights.delete(key);
-      if (rtReadCurrent(id, gen) && rtWebVisible()) rtPatchMemoryCard();
+      // 详情模块还没加载完（首次打开失败 / 正在重试）时 rtPatchMemoryCard 还没有定义，迟到的响应不该在控制台报错。
+      if (rtReadCurrent(id, gen) && rtWebVisible() && typeof rtPatchMemoryCard === 'function') rtPatchMemoryCard();
     }
   })();
   rtWebFlights.set(key, flight);
@@ -749,7 +750,7 @@ async function rtLoadVisibleInjection(force = false) {
       }
     } finally {
       state.loading = false; rtInjectionFlights.delete(key);
-      if (rtReadCurrent(id, gen) && rtInjectionVisible()) rtPatchMemoryCard();
+      if (rtReadCurrent(id, gen) && rtInjectionVisible() && typeof rtPatchMemoryCard === 'function') rtPatchMemoryCard();
     }
   })();
   rtInjectionFlights.set(key, flight);

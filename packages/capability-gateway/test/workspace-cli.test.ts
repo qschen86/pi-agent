@@ -169,3 +169,16 @@ it('disconnects a bridge connection without touching a vault it never used',asyn
  expect(t.gateway.connections().find(c=>c.id===connection.id)).toMatchObject({status:'disconnected'});
  expect(readdirSync(join(t.root,'vault'))).toEqual([]);
 });
+
+it('re-reads the signed-in account before a call and reports "no identity" instead of guessing',async()=>{
+ const {workspace,calls}=fakeCli(args=>args[0]==='version'?{stdout:'1.0.0'}:{stdout:calendars});
+ expect(await workspace.identity()).toBe('me@example.com');
+ // 每次都要现查，不能复用 probe 的缓存。
+ expect(await workspace.identity()).toBe('me@example.com');
+ expect(calls).toEqual([['calendar','list_calendars'],['calendar','list_calendars']]);
+
+ const mailOnly=fakeCli(args=>args[0]==='version'?{stdout:'1.0.0'}:{code:2});
+ expect(await mailOnly.workspace.identity()).toBeUndefined();
+ const controller=new AbortController();controller.abort();
+ await expect(workspace.identity(controller.signal)).rejects.toMatchObject({code:'CANCELLED'});
+});

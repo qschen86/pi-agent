@@ -5,7 +5,7 @@ import {defaultPermissionMode,readOnlyPermissionMode} from '@pi-agent/runtime-se
 export function mountCapabilityRoutes(app:Hono,gateway:()=>CapabilityGateway,runtime:RuntimeSessionManager|undefined,legacy:()=>unknown[],access:(c:Context,write:boolean)=>boolean=()=>true){
  const actor='platform-owner';
  const run=async(c:Context,work:()=>unknown|Promise<unknown>)=>{c.header('Cache-Control','private, no-store');if(!access(c,c.req.method!=='GET'))return c.json({ok:false,error:'当前入口未授权管理外部连接'},403);try{return c.json(await work() as never);}catch(e){return c.json({ok:false,code:e instanceof GatewayError?e.code:'INTERNAL_ERROR',error:e instanceof GatewayError?e.code:'外部连接服务暂不可用'},e instanceof GatewayError?400:500);}};
- app.get('/api/capabilities/connections',c=>run(c,async()=>({connections:gateway().connections(),services:gateway().services(),connectors:gateway().services().map(s=>({id:s.id,name:s.name,installed:true})),cli:await gateway().cliStatus(),legacy:legacy()})));
+ app.get('/api/capabilities/connections',c=>run(c,async()=>({connections:gateway().connections(),services:gateway().services(),connectors:gateway().services().map(s=>({id:s.id,name:s.name,installed:true})),policies:gateway().policies(),cli:await gateway().cliStatus(),legacy:legacy()})));
  app.post('/api/capabilities/connections',c=>run(c,async()=>gateway().connect(await c.req.json(),actor)));
  app.post('/api/capabilities/connections/cli',c=>run(c,async()=>gateway().connectCli(await c.req.json(),actor)));
  app.post('/api/capabilities/connections/:id/refresh',c=>run(c,async()=>gateway().refreshCli(c.req.param('id'),actor)));

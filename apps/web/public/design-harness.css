@@ -23,6 +23,17 @@
 .dh-app .panel{border:1px solid var(--border);border-radius:var(--r-lg);background:var(--surface);padding:var(--sp-4);margin-top:var(--sp-4)}
 .dh-app details>summary{min-height:var(--touch);align-content:center;cursor:pointer;color:var(--accent);font-size:var(--fs-md)}
 .dh-app details p{margin:var(--sp-3) 0}.dh-app .dh-all-files{background:transparent;border:0;border-top:1px solid var(--border);border-radius:0;padding:var(--sp-2) 0 0;margin-top:var(--sp-5)}
+.dh-app .dh-drift{margin:0 0 var(--sp-5)}
+.dh-app .dh-drift-nums{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--sp-2);margin:0}
+.dh-app .dh-drift-nums>div{border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface);padding:var(--sp-3);min-width:0}
+.dh-app .dh-drift-nums dt{color:var(--muted);font-size:var(--fs-sm)}
+.dh-app .dh-drift-nums dd{margin:0;font-size:var(--fs-h2);font-variant-numeric:tabular-nums}
+.dh-app .dh-drift-list{list-style:none;margin:0 0 var(--sp-3);padding:0}
+.dh-app .dh-drift-list li{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-3);padding:var(--sp-2) 0;border-top:1px solid var(--border);min-width:0}
+.dh-app .dh-drift-list li:first-child{border-top:0}
+.dh-app .dh-drift-list span{min-width:0;overflow-wrap:anywhere;font-size:var(--fs-md)}
+.dh-app .dh-drift-list b{flex-shrink:0;color:var(--muted);font-weight:400;font-size:var(--fs-sm)}
+.dh-app .dh-drift-note{font-size:var(--fs-sm);margin-top:var(--sp-2)}
 .dh-app .dh-all-files>summary{color:var(--muted)}.dh-app .dh-recent{margin:0 0 var(--sp-5)}.dh-app .latest{display:block;width:100%;text-align:left;border:1px solid var(--border);border-radius:var(--r-lg);background:var(--surface);padding:var(--sp-4)}
 .dh-app :is(.latest,.log-item) time{display:block;color:var(--muted);font-size:var(--fs-sm);margin-bottom:var(--sp-2)}.dh-app .latest p{color:var(--muted);font-size:var(--fs-md);margin-top:var(--sp-2);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .dh-app .latest footer{display:flex;justify-content:space-between;gap:var(--sp-3);margin-top:var(--sp-3);padding-top:var(--sp-3);border-top:1px solid var(--border);font-size:var(--fs-sm);color:var(--muted)}.dh-app .latest footer span:last-child{color:var(--accent)}
