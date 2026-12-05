@@ -248,6 +248,26 @@ describe("demo fixtures, static target serving, review/deliver reports, and safe
 
   it("rejects modified workspace in review mode; supports deliver mode with before/after shots and safe rollback", () => {
     expect(node("snapshot.mjs", ["--workspace", repo, "--run", RUN]).status).toBe(0);
+    // 先列维度（不带 --select 不生成草稿），再按「用户勾选」生成并锁定：手机 + 浅色 + 首屏
+    const menu = node("inspection-plan.mjs", ["--run", RUN, "--app", "demo-app", "--routes", '["/"]']);
+    expect(menu.status, menu.stderr).toBe(0);
+    expect(JSON.parse(menu.stdout).needSelection).toBe(true);
+    writeFileSync(join(runs, RUN, "user-selection.json"), JSON.stringify({ routes: ["/"], viewports: ["390x844"], themes: ["light"], states: ["initial"] }));
+    const picked = node("inspection-plan.mjs", ["--run", RUN, "--app", "demo-app", "--routes", '["/"]', "--select", '{"viewports":["phone"],"themes":["light"],"states":["initial"]}']);
+    expect(picked.status, picked.stderr).toBe(0);
+    const confirmedRules = node("inspection-plan.mjs", ["--run", RUN, "--confirm-rules", "{}"]);
+    expect(confirmedRules.status, confirmedRules.stderr).toBe(0);
+    writeFileSync(join(runs, RUN, "user-rules-confirmed.json"), JSON.stringify({ rulesDigest: JSON.parse(confirmedRules.stdout).rulesDigest }));
+    expect(node("inspection-plan.mjs", ["--run", RUN, "--lock"]).status).toBe(0);
+    const plan = JSON.parse(readFileSync(join(runs, RUN, "inspection-plan.json"), "utf8")).plan;
+    const coverage = {
+      // 勾选后必须全部检完，不接受 not_run；本测试只验证报告生成与回滚，所以用已登记的改后截图把每条都记成 failed
+      ruleChecks: plan.rules.map((r: { id: string; applicable: boolean; reason: string }) => r.applicable
+        ? { id: r.id, status: "failed", detail: "测试夹具：只验证报告生成与回滚", evidence: ["receipt:rc-a1"] }
+        : { id: r.id, status: "not_applicable", detail: r.reason }),
+      usabilityChecks: plan.scenarios.filter((s: { applicable: boolean }) => s.applicable).map((s: { route: string; viewport: string; theme: string; state: string }) => ({ route: s.route, viewport: s.viewport, theme: s.theme, state: s.state,
+        automatic: { status: "failed", detail: "测试夹具：未执行浏览器回归" }, visual: { status: "failed", detail: "测试夹具：未进行视觉验收", receiptId: "rc-a1" } }))
+    };
     const f1 = join(runs, "before.png"), f2 = join(runs, "after.png");
     writeFileSync(f1, PNG_1X1); writeFileSync(f2, Buffer.concat([PNG_1X1, Buffer.from("x")]));
     expect(node("record-capture.mjs", ["--run", RUN, "--phase", "before", "--route", "/", "--viewport", "390x844", "--theme", "light", "--receipt", "rc-b1", "--path", f1]).status).toBe(0);
@@ -263,11 +283,10 @@ describe("demo fixtures, static target serving, review/deliver reports, and safe
     // 改为 deliver 模式并登记改后截图 → 正常产出报告与回滚记录
     expect(node("record-capture.mjs", ["--run", RUN, "--phase", "after", "--route", "/", "--viewport", "390x844", "--theme", "light", "--receipt", "rc-a1", "--path", f2]).status).toBe(0);
     writeFileSync(join(runs, RUN, "report.draft.json"), JSON.stringify({
-      appId: "demo-app", mode: "deliver", status: "completed", verification: "passed", inspection: "browser",
-      summary: "已更新标题层级并通过验收",
+      appId: "demo-app", mode: "deliver", status: "partial", verification: "failed", inspection: "browser",
+      summary: "已更新标题；测试夹具把全部检查记为失败，只验证报告生成与回滚",
       verificationEvidence: [{ kind: "screenshot", detail: "390x844 改前后截图已对照", receiptId: "rc-a1" }],
-      usabilityChecks: [{ route: "/", viewport: "390x844", theme: "light", state: "initial", automatic: { status: "passed", detail: "标题与控件布局回归通过" }, visual: { status: "passed", detail: "无重叠或遮挡", receiptId: "rc-a1" } }],
-      findings: []
+      ...coverage, findings: []
     }));
     const gen = node("generate-report.mjs", ["--run", RUN]);
     expect(gen.status, gen.stderr).toBe(0);

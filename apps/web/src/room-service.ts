@@ -4,7 +4,7 @@ import { realpathSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { addWorktree, applyPatch, bounded, COMPARE_DIR, COMPARE_WORKTREE_PERMISSION_MODES, gitWorkspaceInfo, insideRepo, laneDiff, readOnlyPermissionMode, removeWorktree, RuntimeError, RUNTIME_KINDS, underRoots } from "@pi-agent/runtime-sessions";
 import type { LaneDiff } from "@pi-agent/runtime-sessions";
-import type { CreateInput, RuntimeSessionManager } from "@pi-agent/runtime-sessions";
+import type { CreateInput, RuntimeSessionManager, TurnRecord } from "@pi-agent/runtime-sessions";
 import type { Room, RoomCreateInput, RoomDelivery, RoomMember, RoomMemberInput, RoomMessage, RoomPostInput, RoomRound, RoomSettings } from "./room-types.js";
 import { renderRoomDelivery, roomHash, roomInstructions } from "./room-prompts.js";
 import { checkSnapshotPath, deleteRoomSnapshot, ROUND_DONE, writeRoomSnapshot } from "./room-snapshot.js";
@@ -13,7 +13,8 @@ const now = () => new Date().toISOString();
 const id = (prefix: string) => `${prefix}-${randomUUID().replace(/-/g, "").slice(0, 16)}`;
 const fail = (message: string, status: 400 | 404 | 409 | 410 = 400, code = "ROOM_INPUT"): never => { throw new RuntimeError(message, status, code); };
 const keyOf = (key: string) => { if (!/^[A-Za-z0-9_-]{8,80}$/.test(key ?? "")) fail("缺少有效的 idempotencyKey"); return key; };
-const activeTurn = (s: string) => ["queued", "running", "waiting-input"].includes(s);
+// 原生执行结束后，交付检查仍属于本轮；不能提前投递、采用或清理。
+const activeTurn = (turn: TurnRecord) => !!turn.completionPending || ["queued", "running", "waiting-input"].includes(turn.status);
 
 export class RoomService {
   private displayRevisions = new WeakMap<RoomMessage, {hash:string;revision:number}>();
@@ -180,7 +181,7 @@ export class RoomService {
     for (const member of room.members) {
       const pid = member.platformSessionId;
       if (member.removedAt || this.pumping.has(pid)) continue;
-      const b = this.mgr.store.binding(pid); if (!b || b.turns.some((t) => activeTurn(t.status)) || b.status === "unknown") continue;
+      const b = this.mgr.store.binding(pid); if (!b || b.turns.some((t) => activeTurn(t)) || b.status === "unknown") continue;
       const d = room.messages.flatMap((m) => m.deliveries).find((d) => d.memberId === member.memberId && d.status === "queued"); if (!d) continue;
       // 不绕过同一成员的未核对操作。
       if (room.messages.some((m) => m.deliveries.some((x) => x.memberId === member.memberId && ["dispatching", "running", "unknown"].includes(x.status)))) continue;
@@ -200,7 +201,7 @@ export class RoomService {
       if (d.status !== "running" && d.status !== "unknown") continue;
       const member = room.members.find((m) => m.memberId === d.memberId)!;
       const b = this.mgr.store.binding(member.platformSessionId), turn = b?.turns.find((t) => t.turnNo === d.turnNo);
-      if (!turn || activeTurn(turn.status) || (d.status === "unknown" && turn.status === "unknown")) continue;
+      if (!turn || activeTurn(turn) || (d.status === "unknown" && turn.status === "unknown")) continue;
       const events = this.mgr.store.events(member.platformSessionId).filter((e) => e.turnNo === turn.turnNo);
       const answer = events.filter((e) => e.kind === "message" && e.role === "assistant" && !e.subagent && !e.partial && e.text).at(-1);
       const successful = turn.status === "completed" && !!answer;
@@ -281,7 +282,7 @@ export class RoomService {
     return this.serial(async () => {
       const { room, member, wt } = this.writer(roomId, memberId);
       if (typeof patchHash !== "string" || !patchHash.startsWith("sha256:")) fail("缺少查看时的 patchHash");
-      if (this.mgr.store.binding(member.platformSessionId)?.turns.some((t) => activeTurn(t.status))) fail(`@${member.alias} 还在运行，结束后再采用`, 409, "RT_BUSY");
+      if (this.mgr.store.binding(member.platformSessionId)?.turns.some((t) => activeTurn(t))) fail(`@${member.alias} 还在运行，结束后再采用`, 409, "RT_BUSY");
       let d: LaneDiff;
       try { d = await laneDiff(wt.repoRoot, member.worktree!.path, wt.baseCommit); }
       catch (e) { return fail((e as Error).message, 409, "ROOM_WORKTREE"); }
@@ -324,7 +325,7 @@ export class RoomService {
       this.save();
       if (this.mgr.store.binding(member.platformSessionId)?.turns.some((t) => t.status === "queued")) await this.mgr.interrupt(member.platformSessionId, actor);
       // 移出的可写成员：没在运行就删掉它的 worktree（未采用的改动随之删除）；还在运行的留到归档或删除群聊时清理
-      if (member.worktree && room.worktree && !this.mgr.store.binding(member.platformSessionId)?.turns.some((t) => activeTurn(t.status))) await removeWorktree(room.worktree.repoRoot, member.worktree.path).catch(() => undefined);
+      if (member.worktree && room.worktree && !this.mgr.store.binding(member.platformSessionId)?.turns.some((t) => activeTurn(t))) await removeWorktree(room.worktree.repoRoot, member.worktree.path).catch(() => undefined);
       writeRoomSnapshot(room, this.mgr); this.notify(roomId, "member-status"); return member;
     });
   }
@@ -339,7 +340,7 @@ export class RoomService {
     });
   }
   private checkIdle(room: Room): void {
-    if (room.members.some((m) => this.pumping.has(m.platformSessionId) || this.mgr.store.binding(m.platformSessionId)?.turns.some((t) => activeTurn(t.status))) || room.messages.some((m) => m.deliveries.some((d) => ["dispatching", "running"].includes(d.status)))) fail("请先停止所有成员，再归档或删除", 409, "RT_BUSY");
+    if (room.members.some((m) => this.pumping.has(m.platformSessionId) || this.mgr.store.binding(m.platformSessionId)?.turns.some((t) => activeTurn(t))) || room.messages.some((m) => m.deliveries.some((d) => ["dispatching", "running"].includes(d.status)))) fail("请先停止所有成员，再归档或删除", 409, "RT_BUSY");
   }
   archive(roomId: string, archived: boolean, actor: string) {
     return this.serial(async () => {

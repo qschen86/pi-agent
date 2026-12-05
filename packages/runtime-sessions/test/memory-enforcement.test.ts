@@ -283,6 +283,51 @@ describe("manager: 回合结束校验强约束", () => {
     expect(driver.turns[1]!.args.prompt).toContain(ENFORCEMENT_PROMPT_MARK);
   });
 
+  it("自动补齐只展示一个轮次，核验期间没有完成态，最终只发布一次完成", async () => {
+    const ended: number[] = [];
+    mgr.setPublicMemoryObserver({ turnEnded: e => { ended.push(e.turnNo); } });
+    const pid = await start();
+    say(0, "已改好。", true);
+    driver.turns[0]!.finish({ status: "completed" });
+    await until(() => !!mgr.store.binding(pid)!.turns[0]?.completionPending);
+    expect(mgr.sessionView(pid).session).toMatchObject({ status: "running", turns: [{ status: "running", displayTurnNo: 1 }] });
+    expect(mgr.sessionView(pid).session.turns[0]!.endedAt).toBeUndefined();
+    expect(ended).toEqual([]);
+    expect((await mgr.directory({ includeHistory: false })).entries.find(e => e.id === pid)?.latestTurn).toMatchObject({ status: "running" });
+    await until(() => driver.turns.length === 2, 12000);
+    expect(mgr.store.binding(pid)!.turns).toHaveLength(2);
+    expect(mgr.store.binding(pid)!.turns[1]!.continuationOf).toBe(1);
+    expect(mgr.sessionView(pid).session.turns).toHaveLength(1);
+    expect((await mgr.directory({ includeHistory: false })).entries.find(e => e.id === pid)?.latestTurn).toMatchObject({ turnNo: 1, status: "running" });
+    expect(mgr.sessionView(pid).session.turns[0]).toMatchObject({ displayTurnNo: 1, executionTurnNos: [1, 2], promptPreview: "改一下样式" });
+    expect(ended).toEqual([]);
+    say(1, TABLE);
+    driver.turns[1]!.finish({ status: "completed" });
+    await until(() => ended.length === 1, 12000);
+    expect(ended).toEqual([2]);
+    expect(mgr.sessionView(pid).session.turns).toHaveLength(1);
+    expect(mgr.sessionView(pid).session.turns[0]).toMatchObject({ status: "completed", displayTurnNo: 1 });
+    expect(mgr.store.events(pid).filter(e => e.kind === "turn-status" && e.status === "completed" && !e.completionPending)).toHaveLength(1);
+    // 用户新输入才开启可见的下一轮；内部执行号仍可追溯。
+    await mgr.sendTurn(pid, { idempotencyKey: "logical-next-user", prompt: "下一件事", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+    expect(mgr.sessionView(pid).session.turns.map(t => t.displayTurnNo)).toEqual([1, 2]);
+  }, 30000);
+
+  it("检查期间停止后，即使判定模型迟到返回失败也不会重启", async () => {
+    let resolve!: (v: { applies: boolean; pass: boolean; problem: string; fix: string }) => void;
+    let judging = false;
+    mgr.setPublicMemoryProvider(() => ({ text: "规则", count: 1, rules: [{ ...RULE, ruleId: modelRuleId("stop-test"), spec: { node: "turn-end", scope: "本轮", criteria: "符合要求", feedback: "补齐" } }] }));
+    mgr.setModelRuleJudge(() => { judging = true; return new Promise(r => { resolve = r; }); });
+    const pid = await start();
+    say(0, "好了"); driver.turns[0]!.finish({ status: "completed" });
+    await until(() => judging, 12000);
+    expect((await mgr.interrupt(pid, "test")).noop).toBe(false);
+    resolve({ applies: true, pass: false, problem: "缺项", fix: "补齐" });
+    await tick(300);
+    expect(driver.turns).toHaveLength(1);
+    expect(mgr.sessionView(pid).session.turns[0]!.status).toBe("cancelled");
+  }, 15000);
+
   it("没做到：自动把反馈发给同一会话；补齐后通过，会话里留下通知", async () => {
     const pid = await start();
     say(0, "已改好。", true);

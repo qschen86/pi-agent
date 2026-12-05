@@ -222,7 +222,7 @@ export class RuntimeStore {
       return{session:this.bindings[incoming.platformSessionId]!,operation:this.operations[op.operationId]!,replayed:false};
     });
   }
-  appendSessionOperation(id:string,expectedRevision:number,update:(binding:SessionBinding)=>void,operation:OperationRecord): {session:SessionBinding;operation:OperationRecord;replayed:boolean} {
+  appendSessionOperation(id:string,expectedRevision:number,update:(binding:SessionBinding)=>void,operation:OperationRecord,options: { continueTurn?: number } = {}): {session:SessionBinding;operation:OperationRecord;replayed:boolean} {
     const op=structuredClone(operation);
     return this.exclusive(()=>{
       const b=this.refreshBindings(),o=this.refreshOperations(),existing=Object.values(o).find(record=>record.idempotencyKey===op.idempotencyKey);
@@ -230,8 +230,16 @@ export class RuntimeStore {
       const before=b[id];if(!before)throw Object.assign(new Error(`会话不存在：${id}`),{code:"RT_NOT_FOUND"});
       if(before.bindingRevision!==expectedRevision||o[op.operationId]||op.kind!=="turn"||op.platformSessionId!==id||before.turns.some(turn=>["queued","running","waiting-input"].includes(turn.status)))throw conflict();
       const next=structuredClone(before);update(next);next.bindingRevision=before.bindingRevision+1;
+      const previousTurns = structuredClone(before.turns);
+      if (options.continueTurn !== undefined) {
+        const parent = previousTurns.at(-1), child = next.turns.at(-1);
+        if (!parent?.completionPending || parent.turnNo !== options.continueTurn || child?.continuationOf !== (parent.continuationOf ?? parent.turnNo) || child.turnNo !== op.turnNo) throw conflict();
+        parent.continuedBy = child.turnNo; delete parent.completionPending;
+        const nextParent = next.turns.at(-2)!;
+        nextParent.continuedBy = child.turnNo; delete nextParent.completionPending;
+      }
       const identity=["platformSessionId","runtimeKind","runtimeProfileId","browserProfileId","hostId","identityScopeId","nativeSessionId","sourceMode","executionMode","workspace","role","evaluation","evaluationPolicyHash","projectRef","admissionClass","permissionMode","permissionLabel","piPermissionPolicyVersion","requestedModel","creationOperationId"] as const;
-      if(identity.some(key=>JSON.stringify(next[key])!==JSON.stringify(before[key]))||next.turns.length!==before.turns.length+1||JSON.stringify(next.turns.slice(0,-1))!==JSON.stringify(before.turns))throw conflict();
+      if(identity.some(key=>JSON.stringify(next[key])!==JSON.stringify(before[key]))||next.turns.length!==before.turns.length+1||JSON.stringify(next.turns.slice(0,-1))!==JSON.stringify(previousTurns))throw conflict();
       this.publishSession(next,op,before);this.activity.delete(id);
       return{session:this.bindings[id]!,operation:this.operations[op.operationId]!,replayed:false};
     });

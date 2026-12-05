@@ -31,7 +31,7 @@ export function mountNativeNotificationRoutes(app:Hono,options:{config?:NativePu
  if(!push)return;
  const collectSession=(id:string)=>{
   if(!readable(id))return;const b=runtime.store.binding(id)!;
-  for(const turn of b.turns.slice(-20))if((turn.status==='completed'||turn.status==='failed')&&turn.endedAt){const at=Date.parse(turn.endedAt);push.enqueue({eventId:`turn:${id}:${turn.turnNo}:${turn.status}`,sessionId:id,kind:turn.status,at,expiresAt:at+NATIVE_SESSION_TTL_MS});}
+  for(const turn of b.turns.slice(-20))if(!turn.completionPending&&!turn.continuedBy&&(turn.status==='completed'||turn.status==='failed')&&turn.endedAt){const at=Date.parse(turn.endedAt);push.enqueue({eventId:`turn:${id}:${turn.turnNo}:${turn.status}`,sessionId:id,kind:turn.status,at,expiresAt:at+NATIVE_SESSION_TTL_MS});}
   for(const a of runtime.pendingApprovals().filter(a=>a.platformSessionId===id)){
    const at=Date.parse(a.createdAt);push.enqueue({eventId:`approval:${a.approvalId}`,sessionId:id,kind:'approval',at,expiresAt:Math.min(a.expiresAt?Date.parse(a.expiresAt):Infinity,at+NATIVE_SESSION_TTL_MS)});
   }

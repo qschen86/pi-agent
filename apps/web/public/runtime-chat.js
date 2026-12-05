@@ -86,14 +86,14 @@ function rtEnforcementNotice(event) {
         r.fix ? `怎么改：${r.fix}` : null
       ].filter(Boolean).join("\n"))].filter(Boolean).join("\n\n");
     });
-    return { title: "强约束校验", counts, tone: counts.failed ? "warn" : "", summary: `通过 ${counts.passed} · 未通过 ${counts.failed} · 跳过 ${counts.skipped}${groups.some(rtEnforcementFeedback) ? " · 已自动启动下一轮补齐" : ""}`, detail: details.join("\n\n") };
+    return { title: groups.some(e => e.remediation) ? "本轮自动补齐" : "强约束校验", counts, tone: counts.failed ? "warn" : "", summary: `通过 ${counts.passed} · 未通过 ${counts.failed} · 跳过 ${counts.skipped}${groups.some(rtEnforcementFeedback) ? " · 本轮内自动补齐" : ""}`, detail: details.join("\n\n") };
   }
   if (event.kind !== "message" || event.role !== "user" || event.attachments?.length) return null;
   const text = String(event.text || "");
   if (!text.startsWith(RT_ENFORCEMENT_MARK)) return null;
   // 自动补救消息只携带失败项；没有通过和跳过的数据时不把未知数量写成零。
   const count = [...text.matchAll(/(?:^|\n)（\d+）记忆「/g)].length;
-  return { title: "强约束检测", tone: "warn", summary: count ? `未通过 ${count}` : "未通过", detail: text.slice(RT_ENFORCEMENT_MARK.length).trim() };
+  return { title: event.remediation ? "本轮自动补齐" : "强约束检测", tone: "warn", summary: count ? `未通过 ${count}` : "未通过", detail: text.slice(RT_ENFORCEMENT_MARK.length).trim() };
 }
 /*
  * 多运行时 chat 的展示部件：模型系列图标 + 运行时角标、按工作目录分组、助手回复的 Markdown 排版。

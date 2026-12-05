@@ -202,6 +202,15 @@ describe("auto-invoke: the user's own words ask for a draft", () => {
       expect(userVisiblePrompt(out.prompt)).toBe("给出设计稿");
     }
   });
+  it("also expands on 体检 / 验收 wording, with the plan-first reason; discussing the harness itself does not trigger it", () => {
+    ui();
+    for (const text of ["帮我体检一下设置页面", "对首页做一次界面验收", "你review下开源发布应用的设计问题"]) {
+      const out = preparePlatformPrompt(text, { firstTurn: false, root });
+      expect(out.skills.map((k) => k.id), text).toEqual(["ui-design-refinement"]);
+      expect(out.prompt).toContain("检查清单");
+    }
+    expect(preparePlatformPrompt("检查 harness 页面检测逻辑", { firstTurn: false, root }).skills).toEqual([]);
+  });
   it("does not fire on unrelated words, when switched off, when disabled, or when the system wrote the prompt", () => {
     ui();
     expect(preparePlatformPrompt("这个接口为什么慢", { firstTurn: false, root }).skills).toEqual([]);

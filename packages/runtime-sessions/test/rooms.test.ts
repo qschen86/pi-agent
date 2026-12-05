@@ -26,6 +26,9 @@ it("群聊先绑定、不运行；第一条人类投递才创建原生会话，�
   expect(driver.turns[0]!.args.roleInstructions).toBe(input.role.instructions);
   expect(driver.turns[0]!.args.permissionMode).toBe("pi-read-only");
   driver.turns[0]!.finish({ status: "completed" }); await until(() => session.turns[0]?.status === "completed");
+  // 原生执行已结束，但交付核验完成前仍不能开始下一轮。
+  await expect(mgr.sendTurn(session.platformSessionId, { idempotencyKey: "room-checking-123", prompt: "提前答辩", expectedRevision: session.bindingRevision, roomDelivery: true }, "t")).rejects.toMatchObject({ code: "RT_BUSY" });
+  await until(() => !session.turns[0]?.completionPending);
   await mgr.sendTurn(session.platformSessionId, { idempotencyKey: "room-message-456", prompt: "答辩", expectedRevision: session.bindingRevision, roomDelivery: true }, "t");
   await until(() => driver.turns.length === 2);
   expect(driver.turns[1]!.args.roleInstructions).toBe(input.role.instructions);

@@ -88,7 +88,7 @@ describe("manager: enforceDeliverables", () => {
     const good = await start("做图");
     await until(() => driver.turns.length === 1);
     say(0, "图在 ![ok](ok.png)");
-    await tick(150);
+    await until(() => mgr.store.binding(good)?.status === "idle" && !mgr.store.binding(good)?.turns.at(-1)?.completionPending);
     expect(driver.turns).toHaveLength(1);
 
     // 不存在的文件 + 本机地址：自动反馈，且不在时间线留给用户的提示
@@ -106,7 +106,7 @@ describe("manager: enforceDeliverables", () => {
     say(2, "还是 ![gone](shots/gone.png)");
     await until(() => driver.turns.length === 4);
     say(3, "依然 ![gone](shots/gone.png)");
-    await tick(200);
+    await until(() => mgr.store.binding(bad)?.status === "idle" && !mgr.store.binding(bad)?.turns.at(-1)?.completionPending);
     expect(driver.turns).toHaveLength(4);
     expect(mgr.store.events(bad).some((e) => e.kind === "notice" && /交付物|仍未/.test(e.text ?? ""))).toBe(false);
     void good;

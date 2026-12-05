@@ -1,7 +1,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { UI_DRAFT_INTENT, UI_SKILL_ID } from "./ui-report-check.js";
+import { UI_DRAFT_INTENT, UI_REVIEW_INTENT, UI_SKILL_ID } from "./ui-report-check.js";
 
 /**
  * 平台级技能：仓库 skills/platform/<id>/SKILL.md。与 skills/information-design 那类「钉进执行计划」的技能不同，
@@ -128,7 +128,7 @@ export interface SkillExpansion { prompt: string; skills: PlatformSkillInfo[] }
  * 只对用户自己的话生效；平台自动发的检查反馈（【平台强约束检查未通过】开头）由调用方关掉。
  */
 const AUTO_INVOKE: ReadonlyArray<{ id: string; test: RegExp; reason: string }> = [
-  { id: UI_SKILL_ID, test: UI_DRAFT_INTENT, reason: "用户这句话要设计稿 / 原型 / 方案，平台已自动调用这个技能；出稿必须走它的脚本，不要手写稿子" }
+  { id: UI_SKILL_ID, test: new RegExp(`${UI_DRAFT_INTENT.source}|${UI_REVIEW_INTENT.source}`), reason: "用户这句话要设计稿 / 原型 / 方案，或要对页面做体检 / 验收，平台已自动调用这个技能；出稿必须走它的脚本，体检和验收必须先生成并锁定检查清单、再用 generate-report.mjs 出报告，不要手写" }
 ];
 
 /**

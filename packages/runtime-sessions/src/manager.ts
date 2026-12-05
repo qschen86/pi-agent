@@ -1,3 +1,4 @@
+import { visibleBinding, visibleTurns } from "./turn-presentation.js";
 import {startCapabilityAccess} from './capability-access.js';
 import type {CapabilityHttpAccess} from './capability-access.js';
 import {capabilityPointerPath} from './mcp-access.js';
@@ -16,6 +17,8 @@ import { sessionImageIndex } from "./image-index.js";
 import { PLATFORM_SKILLS_ROOT, preparePlatformPrompt, prependPlatformPreamble, type PlatformSkillInfo } from "./platform-skills.js";
 import { PlatformSkillSwitches } from "./platform-skill-switches.js";
 import { UI_REPORT_FIX, UI_SKILL_ID, uiReportProblems } from "./ui-report-check.js";
+import { confirmScopeRules, doneCard, inspectionText, inspectionTrigger, inspectionUpdates, outputPath, progressCard, recentLockRecords, recentRunFiles, scopeCardFromMenu, scopeCardWithRules, startedCard, submitScopeSelection, supersededCard } from "./ui-inspection-card.js";
+import type { PlatformInspection } from "./types.js";
 import { DELIVERABLE_FIX, deliverableProblems, type DeliverableFileChecker } from "./deliverable-check.js";
 import { evaluationPermission, normalizeEvaluation } from "./evaluation.js";
 import type { EvaluationBoundary } from "./evaluation.js";
@@ -210,6 +213,8 @@ export interface SessionView {
   readOnlyReason?: string;
   usage: UsageSummary;
   approvals: ApprovalRequest[];
+  /** 可变体检卡不受最新消息分页窗口限制。只包含展示字段。 */
+  inspectionUpdates?: ProjectedEvent[];
   rateLimit?: RateLimitSnapshot & { stale: boolean };
   profile?: Pick<RuntimeProfile, "profileId" | "state" | "binaryVersion" | "sdkVersion" | "permissions" | "hostLabel">;
   /** 续聊时可选的推理强度（本会话模型报告的） */
@@ -1000,7 +1005,7 @@ export class RuntimeSessionManager extends EventEmitter {
     }
     const operationId = `op-${randomUUID().replace(/-/g, "").slice(0, 16)}`;
     const clientMessageId = randomUUID();
-    const turn: TurnRecord = { turnNo: 1, status: "queued", operationId, promptPreview: bounded(prompt, LIMITS.preview).text, clientMessageId, ...(effort ? { effort } : {}) };
+    const turn: TurnRecord = { completionManaged: true, turnNo: 1, status: "queued", operationId, promptPreview: bounded(prompt, LIMITS.preview).text, clientMessageId, ...(effort ? { effort } : {}) };
     const binding: SessionBinding = {
       platformSessionId, runtimeKind: input.runtimeKind, runtimeProfileId: profile.profileId, hostId: profile.hostId,
       identityScopeId: identity.identityScopeId, sourceMode: "platform-managed", executionMode: "runtime-native",
@@ -1063,6 +1068,7 @@ export class RuntimeSessionManager extends EventEmitter {
     if (publication.replayed) return publication;
     this.attachments.attach(attachments.map(a => a.attachmentId), actor, platformSessionId);
     const userEvent = this.store.upsertEvent(platformSessionId, {
+      displayTurnNo: 1,
       key: `user:${clientMessageId}`, kind: "message", role: "user", text: bounded(prompt, LIMITS.message).text, ...(attachments.length ? { attachments } : {}),
       source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", recordedAt: now, occurredAt: now, turnNo: 1
     });
@@ -1316,8 +1322,9 @@ export class RuntimeSessionManager extends EventEmitter {
       const events = this.store.events(b.platformSessionId);
       const usage = summarizeUsage(this.store.usageFor(b.platformSessionId));
       const ms = (t: TurnRecord) => t.startedAt && t.endedAt ? Math.max(0, Date.parse(t.endedAt) - Date.parse(t.startedAt)) : undefined;
-      const finished = b.turns.map(ms).filter((x): x is number => x !== undefined);
-      const latest = b.turns[b.turns.length - 1];
+      const display = visibleBinding(b);
+      const finished = display.turns.map(ms).filter((x): x is number => x !== undefined);
+      const latest = display.turns.at(-1);
       const tools = events.filter((e) => e.kind === "tool" && !e.subagent);
       const replies = events.filter((e) => e.kind === "message" && e.role === "assistant" && !e.subagent && e.text);
       const inLatest = latest ? replies.filter((e) => e.turnNo === latest.turnNo) : [];
@@ -1326,7 +1333,7 @@ export class RuntimeSessionManager extends EventEmitter {
       return {
         ...lane,
         session: {
-          platformSessionId: b.platformSessionId, status: b.status, ...(b.statusReason ? { statusReason: b.statusReason } : {}),
+          platformSessionId: b.platformSessionId, status: display.status, ...(display.statusReason ? { statusReason: display.statusReason } : {}),
           ...(b.requestedModel ? { requestedModel: b.requestedModel } : {}), ...(b.effectiveModel ? { effectiveModel: b.effectiveModel } : {}),
           ...(b.requestedEffort ? { requestedEffort: b.requestedEffort } : {}), ...(b.effectiveEffort ? { effectiveEffort: b.effectiveEffort } : {}),
           permissionLabel: b.permissionLabel, bindingRevision: b.bindingRevision, ...(b.archived ? { archived: true } : {}),
@@ -1336,7 +1343,7 @@ export class RuntimeSessionManager extends EventEmitter {
         ...(qp ? { queuePosition: qp } : {}),
         approvals: this.store.allApprovals().filter((a) => a.platformSessionId === b.platformSessionId && a.state === "pending"),
         metrics: {
-          turns: b.turns.length,
+          turns: display.turns.length,
           ...(latest ? { latestTurn: { turnNo: latest.turnNo, status: latest.status, ...(latest.startedAt ? { startedAt: latest.startedAt } : {}), ...(latest.endedAt ? { endedAt: latest.endedAt } : {}), ...(ms(latest) !== undefined ? { durationMs: ms(latest)! } : {}) } } : {}),
           ...(finished.length ? { totalDurationMs: finished.reduce((x, y) => x + y, 0) } : {}),
           toolCalls: tools.length,
@@ -1500,6 +1507,8 @@ export class RuntimeSessionManager extends EventEmitter {
       return { session: this.store.binding(platformSessionId)!, operation: existing, replayed: true };
     }
     const b = this.managed(platformSessionId);
+    const isRemediation = ["system:memory-enforcement", "system:ui-report-enforcement", "system:deliverable-enforcement"].includes(actor);
+    if (b.turns.at(-1)?.completionPending && !isRemediation) throw new RuntimeError("本轮还在检查并补齐交付；草稿已保留", 409, "RT_BUSY");
     if (this.draining && !(this.finishQueuedOnDrain && input.outbox)) throw new RuntimeError("服务即将重启（部署排空中），暂停新的续聊；草稿已保留", 503, "RT_DRAINING");
     if (b.roomRef && !input.roomDelivery) throw new RuntimeError("请通过群聊的人类消息投递给成员", 409, "ROOM_OWNED");
     if (b.archived) throw new RuntimeError("会话已归档，请先恢复", 409, "RT_STATE");
@@ -1569,7 +1578,10 @@ export class RuntimeSessionManager extends EventEmitter {
         x.outbox!.splice(i, 1);
         if (!x.outbox!.length) delete x.outbox;
       }
-      x.turns.push({ turnNo, ...(scheduledFor ? { scheduledFor } : {}), status: "queued", operationId, promptPreview: bounded(prompt, LIMITS.preview).text, clientMessageId, ...(effort ? { effort } : {}) });
+      const previousTurn = x.turns.at(-1);
+      if (isRemediation && (previousTurn?.turnNo !== b.turns.at(-1)?.turnNo || !previousTurn?.completionPending)) throw new RuntimeError("本轮检查已停止或被更新，不再自动补齐", 409, "RT_STATE");
+      const continuationOf = isRemediation && previousTurn ? previousTurn.continuationOf ?? previousTurn.turnNo : undefined;
+      x.turns.push({ completionManaged: true, ...(continuationOf !== undefined ? { continuationOf } : {}), turnNo, ...(scheduledFor ? { scheduledFor } : {}), status: "queued", operationId, promptPreview: bounded(prompt, LIMITS.preview).text, clientMessageId, ...(effort ? { effort } : {}) });
       // 预约首条到点才产生第 1 轮：创建时因为还没有输入而失败的标题任务，改用这条用户消息重试一次。
       if (input.outbox && turnNo === 1 && x.titleGeneration?.state === "failed" && x.titleGeneration.errorCode === "TITLE_EMPTY_INPUT") {
         x.titleGeneration = pendingSessionTitle(bounded(prompt, LIMITS.message).text);
@@ -1588,10 +1600,12 @@ export class RuntimeSessionManager extends EventEmitter {
       } else { delete x.quotaResumeStreak; delete x.quotaMismatchRechecked; }
       if (effort) x.requestedEffort = effort;
       x.status = "running"; x.statusReason = "提交中"; x.lastActivityAt = { at: now, source: "platform" };
-    }, operation);
+    }, operation, isRemediation ? { continueTurn: b.turns.at(-1)!.turnNo } : {});
     if (publication.replayed) return publication;
     this.attachments.attach(attachments.map(a => a.attachmentId), actor, platformSessionId);
     const userEvent = this.store.upsertEvent(platformSessionId, {
+      displayTurnNo: visibleTurns(this.store.binding(platformSessionId)!.turns).at(-1)?.displayTurnNo,
+      ...(isRemediation ? { remediation: { afterTurnNo: turnNo - 1, rootTurnNo: this.store.binding(platformSessionId)!.turns.at(-1)!.continuationOf! } } : {}),
       key: `user:${clientMessageId}`, kind: "message", role: "user", text: bounded(prompt, LIMITS.message).text, ...(attachments.length ? { attachments } : {}),
       source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", recordedAt: now, occurredAt: now, turnNo
     });
@@ -1871,7 +1885,7 @@ export class RuntimeSessionManager extends EventEmitter {
       for (let attempt = 0; attempt < 4; attempt++) {
         const b = this.store.binding(pid), head = b?.outbox?.find(m => !m.scheduledFor || Date.parse(m.scheduledFor) <= Date.now());
         if (!b || !head || b.outboxPaused || b.archived || b.conflict || head.steering) return;
-        if (this.running.has(pid) || b.status !== "idle" || b.turns.some(t => ["queued", "running", "waiting-input"].includes(t.status))) return;
+        if (this.running.has(pid) || b.turns.at(-1)?.completionPending || b.status !== "idle" || b.turns.some(t => ["queued", "running", "waiting-input"].includes(t.status))) return;
         try {
           const r = await this.sendTurn(pid, { idempotencyKey: `q-${head.messageId}`, prompt: head.prompt, attachmentIds: (head.attachments ?? []).map(a => a.attachmentId), expectedRevision: b.bindingRevision, ...(head.effort ? { effort: head.effort } : {}), outbox: { messageId: head.messageId, digest: outboxDigest(head) } }, head.actor);
           this.store.audit({ type: "outbox-sent", platformSessionId: pid, messageId: head.messageId, turnNo: r.operation.turnNo ?? null });
@@ -2009,8 +2023,14 @@ export class RuntimeSessionManager extends EventEmitter {
       this.continuationFinalizers.delete(pid);
       try {
         const sent = await this.enforceMemoryRules(pid, turnNo, stopRequested) || await this.enforceUiReport(pid, turnNo, stopRequested) || await this.enforceDeliverables(pid, turnNo, stopRequested);
-        if (!sent) await this.drainOutbox(pid);
-      } catch { await this.drainOutbox(pid); }
+        if (!sent) {
+          const latest = this.store.binding(pid);
+          if (latest?.nativeSessionId && this.driver(latest.runtimeKind).continuationState?.(latest.nativeSessionId)?.active) {
+            this.continuationFinalizers.set(pid, { turnNo, stopRequested }); this.watchNativeContinuation(pid); return;
+          }
+          this.publishTurnCompletion(pid, turnNo); await this.drainOutbox(pid);
+        }
+      } catch { this.publishTurnCompletion(pid, turnNo); await this.drainOutbox(pid); }
       // A notification arriving during asynchronous evidence collection defers checks again.
       const cur = this.store.binding(pid);
       if (cur?.turns.at(-1)?.turnNo === turnNo && cur.nativeSessionId && this.driver(cur.runtimeKind).continuationState?.(cur.nativeSessionId)?.active) {
@@ -2520,6 +2540,28 @@ export class RuntimeSessionManager extends EventEmitter {
     }, undefined, { bump: !b.nativeSessionId }); // Titles are metadata; do not invalidate a pending turn's operation revision.
   }
 
+  /** 只有交付检查结束且未续发内部执行时，才发布一次用户完成态。 */
+  private publishTurnCompletion(pid: string, turnNo: number): void {
+    const b = this.store.binding(pid), turn = b?.turns.at(-1);
+    if (!b || turn?.turnNo !== turnNo || !turn.completionPending || turn.continuedBy || this.running.has(pid)) return;
+    const endedAt = new Date().toISOString();
+    this.store.updateBinding(pid, x => { const t = x.turns.at(-1)!; delete t.completionPending; t.endedAt = endedAt; x.status = "idle"; x.statusReason = "本轮完成"; }, undefined, { bump: false });
+    const end = this.store.events(pid).find(e => e.kind === "turn-status" && e.turnNo === turnNo && e.completionPending);
+    if (end) {
+      const event = this.store.upsertEvent(pid, { ...end, completionPending: false, occurredAt: endedAt });
+      if (event) this.emit("event", { platformSessionId: pid, event });
+    }
+    this.emit("session", { platformSessionId: pid }); this.emit("directory", {});
+    try { this.publicMemoryObserver?.turnEnded?.({ platformSessionId: pid, runtimeKind: b.runtimeKind, turnNo, status: turn.status }); } catch { /* observer */ }
+    void this.finalQuickReplies(pid).catch(() => {});
+  }
+
+  private abortCompletionCheck(pid: string, turnNo: number, reason: string, status: "interrupted" | "cancelled" = "interrupted"): void {
+    const b = this.store.binding(pid), turn = b?.turns.at(-1);
+    if (!b || turn?.turnNo !== turnNo || !turn.completionPending) return;
+    this.finishTurn(pid, turnNo, { status, reason }, status === "cancelled");
+  }
+
   private finishTurn(pid: string, turnNo: number, r: TurnResult, stopRequested: boolean, cacheProbe?: Running["cacheProbe"]): void {
     // 本轮结束：看门狗计时随本轮失效，不能跨轮累计
     this.stalls.delete(pid);
@@ -2539,29 +2581,32 @@ export class RuntimeSessionManager extends EventEmitter {
       const t = x.turns.find((y) => y.turnNo === turnNo);
       if (status === "completed") { delete x.quotaResumeStreak; delete x.quotaMismatchRechecked; }
       delete x.quotaResume;
-      if (t) { t.status = status; t.endedAt = now; if (r.reason || stopRequested) t.statusReason = stopRequested ? "已按请求停止" : r.reason; if (quotaFailure) t.quotaFailure = true; }
+      if (t) { t.completionPending = status === "completed" && !stopRequested && !!x.nativeSessionId; t.status = status; t.endedAt = now; if (r.reason || stopRequested) t.statusReason = stopRequested ? "已按请求停止" : r.reason; if (quotaFailure) t.quotaFailure = true; }
       // 普通 turn 结束后会话回 idle；没有终态的中断标 interrupted；结果未知标 unknown
-      x.status = status === "interrupted" ? "interrupted" : status === "unknown" ? "unknown" : x.nativeSessionId ? "idle" : "failed";
+      x.status = t?.completionPending ? "running" : status === "interrupted" ? "interrupted" : status === "unknown" ? "unknown" : x.nativeSessionId ? "idle" : "failed";
       x.statusReason = status === "completed" ? "本轮完成" : status === "cancelled" ? "已按请求停止本轮" : status === "failed" ? `本轮失败${r.reason ? `：${r.reason}` : ""}` : status === "interrupted" ? `本轮被中断${r.reason ? `：${r.reason}` : ""}` : `本轮结果未知${r.reason ? `：${r.reason}` : ""}`;
       x.lastActivityAt = { at: now, source: "platform" };
       // 排队消息只在正常结束后自动接着发；停止 / 失败 / 未知时暂停，等人确认
       if (x.outbox?.length && status !== "completed" && !x.outboxPaused) x.outboxPaused = { at: now, reason: status === "cancelled" ? "已停止本轮" : status === "failed" ? "本轮失败" : status === "interrupted" ? "本轮被中断" : "本轮结果未知" };
     });
+    if (b.turns.find(t => t.turnNo === turnNo)?.completionPending) this.store.updateBinding(pid, x => { x.statusReason = "正在检查并补齐本轮交付"; }, undefined, { bump: false });
     this.clearUndeliveredSteers(pid);
     const nt = b.turns.find((t) => t.turnNo === turnNo)?.nativeTurnId;
     const cacheStats = status === "completed" && cacheProbe ? this.observeTurnCache(pid, turnNo, cacheProbe, Date.parse(now)) : undefined;
     const contextStats = this.observeTurnContext(pid, turnNo, cacheProbe, cacheStats);
     this.store.upsertEvent(pid, {
       // 与原生历史里的 turn 结束记录同 key：回补时合并，不重复显示
-      key: nt ? `turn:${nt}` : `platform:turn-end:${turnNo}`, kind: "turn-status", status, text: b.statusReason ?? "", turnNo,
+      key: nt ? `turn:${nt}` : `platform:turn-end:${turnNo}`, kind: "turn-status", status, text: status === "completed" ? "本轮完成" : b.statusReason ?? "", turnNo,
       source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", recordedAt: now, occurredAt: now,
+      completionPending: b.turns.find(t => t.turnNo === turnNo)?.completionPending === true,
+      displayTurnNo: visibleTurns(b.turns).find(t => t.executionTurnNos?.includes(turnNo))?.displayTurnNo,
       ...(cacheStats ? { cacheStats } : {}),
       ...(contextStats ? { contextStats } : {})
     });
     this.emitEvent(pid);
     this.emit("session", { platformSessionId: pid });
     this.emit("directory", {});
-    try { this.publicMemoryObserver?.turnEnded?.({ platformSessionId: pid, runtimeKind: b.runtimeKind, turnNo, status }); } catch { /* 同上 */ }
+    if (!b.turns.find(t => t.turnNo === turnNo)?.completionPending) try { this.publicMemoryObserver?.turnEnded?.({ platformSessionId: pid, runtimeKind: b.runtimeKind, turnNo, status }); } catch { /* 同上 */ }
     if (authFailure) { this.noteAuthFailure(b.runtimeKind, pid, r.reason ?? r.code ?? "认证失败"); this.scheduleAuthVerify(b.runtimeKind); }
     else if (quotaFailure) this.noteQuotaFailure(b.runtimeKind, pid, r.reason ?? r.code ?? "额度不足", r.code);
     else if (status === "completed") this.clearQuotaFailure(b.runtimeKind);
@@ -2570,7 +2615,7 @@ export class RuntimeSessionManager extends EventEmitter {
       else void this.armQuotaResume(pid, turnNo).catch((e) => this.store.audit({ type: "quota-resume-arm-failed", platformSessionId: pid, reason: bounded(String(e), 200).text }));
     }
     // 快捷回复：本轮正常结束就预先生成，打开会话时按钮已就绪（结果只在内存缓存）
-    if (status === "completed") setTimeout(() => { void this.finalQuickReplies(pid).catch(() => {}); }, 300).unref();
+    if (status === "completed" && !b.turns.at(-1)?.completionPending) setTimeout(() => { void this.finalQuickReplies(pid).catch(() => {}); }, 300).unref();
     // 记录原生指纹：之后的外部写入据此判断（结束记录可能稍后落盘，延迟一点再取）
     // 指纹刷新后再发排队消息：否则自己这轮的写入会被当成外部写入
     if (b.nativeSessionId) {
@@ -2579,7 +2624,7 @@ export class RuntimeSessionManager extends EventEmitter {
       setTimeout(() => {
         const prev = this.store.binding(pid)?.nativeFingerprint?.value;
         void this.driver(b.runtimeKind).fingerprint(id, { workspace: b.workspace, ...(prev ? { previous: prev } : {}) }).then((fp) => {
-          if (!fp) { this.fingerprintPending.delete(pid); this.pauseOutbox(pid, "无法核对原生会话状态，排队消息未自动发送"); return; }
+          if (!fp) { this.fingerprintPending.delete(pid); this.abortCompletionCheck(pid, turnNo, "无法核对原生会话状态，本轮交付尚未验收"); this.pauseOutbox(pid, "无法核对原生会话状态，排队消息未自动发送"); return; }
           if (fp.note) this.noteFingerprint(pid, fp.note);
           const cur = this.store.binding(pid);
           if (!cur || cur.conflict || this.running.has(pid)) { this.fingerprintPending.delete(pid); return; }
@@ -2587,7 +2632,7 @@ export class RuntimeSessionManager extends EventEmitter {
           this.fingerprintPending.delete(pid);
           this.watchNativeContinuation(pid);
           if (status === "completed") void this.completeIdleTurn(pid, turnNo, stopRequested);
-        }).catch(() => { this.fingerprintPending.delete(pid); this.pauseOutbox(pid, "无法核对原生会话状态，排队消息未自动发送"); });
+        }).catch(() => { this.fingerprintPending.delete(pid); this.abortCompletionCheck(pid, turnNo, "无法核对原生会话状态，本轮交付尚未验收"); this.pauseOutbox(pid, "无法核对原生会话状态，排队消息未自动发送"); });
       }, 1500).unref();
     }
   }
@@ -2601,7 +2646,7 @@ export class RuntimeSessionManager extends EventEmitter {
   private async enforceUiReport(pid: string, turnNo: number, stopRequested: boolean): Promise<boolean> {
     try {
       const b = this.store.binding(pid);
-      if (!b || this.platformSkillsRoot === undefined || stopRequested || this.shuttingDown || this.draining || b.archived || b.conflict || b.outbox?.length || b.turns.at(-1)?.turnNo !== turnNo) return false;
+      if (!b || this.platformSkillsRoot === undefined || stopRequested || this.shuttingDown || this.draining || b.archived || b.conflict || b.turns.at(-1)?.status !== "completed" || b.turns.at(-1)?.turnNo !== turnNo) return false;
       if (b.evaluation || b.projectRef || b.role || (b.roomRef && b.permissionMode === readOnlyPermissionMode(b.runtimeKind))) return false;
       if (this.platformSkillSwitches && !this.platformSkillSwitches.enabled(UI_SKILL_ID)) return false;
       const events = this.store.events(pid);
@@ -2625,6 +2670,7 @@ export class RuntimeSessionManager extends EventEmitter {
         "检查项：「界面打磨」交付交互原型（preview.html）或验收报告（report.html）时，必须由技能脚本生成并校验通过", `问题：${problems.join("\n")}`, `怎么改：\n${UI_REPORT_FIX}`,
         "请按上面的步骤补齐后重新汇报；不需要道歉或解释，也不要重复已经完成的内容。"
       ].join("\n\n");
+      if (!this.store.binding(pid)?.turns.find(t => t.turnNo === turnNo)?.completionPending) return false;
       const r = await this.sendTurn(pid, { idempotencyKey: key, prompt, expectedRevision: b.bindingRevision }, "system:ui-report-enforcement");
       if (r.operation.turnNo !== undefined) this.uiReportEnforcement.set(pid, { turnNo: r.operation.turnNo, attempt: attempt + 1, since });
       this.store.audit({ type: "ui-report-enforcement-sent", platformSessionId: pid, turnNo, attempt });
@@ -2640,7 +2686,7 @@ export class RuntimeSessionManager extends EventEmitter {
   private async enforceDeliverables(pid: string, turnNo: number, stopRequested: boolean): Promise<boolean> {
     try {
       const b = this.store.binding(pid);
-      if (!b || stopRequested || this.shuttingDown || this.draining || b.archived || b.conflict || b.outbox?.length || b.turns.at(-1)?.turnNo !== turnNo) return false;
+      if (!b || stopRequested || this.shuttingDown || this.draining || b.archived || b.conflict || b.turns.at(-1)?.status !== "completed" || b.turns.at(-1)?.turnNo !== turnNo) return false;
       if (b.evaluation || b.projectRef || b.role || (b.roomRef && b.permissionMode === readOnlyPermissionMode(b.runtimeKind))) return false;
       const events = this.store.events(pid);
       const start = unfinishedChainStart(b.turns, turnNo);
@@ -2659,6 +2705,7 @@ export class RuntimeSessionManager extends EventEmitter {
         "检查项：回复里给用户的文件路径和链接，用户在手机上点开必须能打开", `问题：\n${problems.slice(0, 10).join("\n")}`, `怎么改：\n${DELIVERABLE_FIX}`,
         "请按上面的步骤补齐后重新汇报；不需要道歉或解释，也不要重复已经完成的内容。"
       ].join("\n\n");
+      if (!this.store.binding(pid)?.turns.find(t => t.turnNo === turnNo)?.completionPending) return false;
       const r = await this.sendTurn(pid, { idempotencyKey: key, prompt, expectedRevision: b.bindingRevision }, "system:deliverable-enforcement");
       if (r.operation.turnNo !== undefined) this.deliverableEnforcement.set(pid, { turnNo: r.operation.turnNo, attempt: attempt + 1, since });
       this.store.audit({ type: "deliverable-enforcement-sent", platformSessionId: pid, turnNo, attempt });
@@ -2674,7 +2721,7 @@ export class RuntimeSessionManager extends EventEmitter {
   private async enforceMemoryRules(pid: string, turnNo: number, stopRequested: boolean): Promise<boolean> {
     try {
       const b = this.store.binding(pid);
-      if (!b || stopRequested || this.shuttingDown || this.draining || b.archived || b.conflict || b.outbox?.length || b.turns.at(-1)?.turnNo !== turnNo) return false;
+      if (!b || stopRequested || this.shuttingDown || this.draining || b.archived || b.conflict || b.turns.at(-1)?.status !== "completed" || b.turns.at(-1)?.turnNo !== turnNo) return false;
       const events = this.store.events(pid), active = [...activeRulesOf(events)];
       if(!b.evaluation && !(b.roomRef && b.permissionMode === readOnlyPermissionMode(b.runtimeKind)))active.push({topicId:"platform-browser",ruleId:"platform-screenshot-provenance",topic:"平台浏览器截图",statement:SCREENSHOT_INSTRUCTIONS});
       if (!active.length) { this.workspaceBaselines.delete(pid); this.probeBaselines.delete(pid); return false; }
@@ -2719,6 +2766,7 @@ export class RuntimeSessionManager extends EventEmitter {
       }
       record("failed", `强约束检查未通过：${names}，已自动反馈给模型要求补齐（第 ${attempt + 1} 次）`, failedRules);
       const key = `me-${pid}-${turnNo}-${attempt}`.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
+      if (!this.store.binding(pid)?.turns.find(t => t.turnNo === turnNo)?.completionPending) return false;
       const r = await this.sendTurn(pid, { idempotencyKey: key, prompt: composeFeedback(failed, attempt), expectedRevision: b.bindingRevision }, "system:memory-enforcement");
       if (r.operation.turnNo !== undefined) this.enforcement.set(pid, { turnNo: r.operation.turnNo, attempt: attempt + 1, since });
       this.store.audit({ type: "memory-enforcement-sent", platformSessionId: pid, turnNo, attempt, rules: failed.map((f) => f.rule.ruleId) });
@@ -3189,7 +3237,9 @@ export class RuntimeSessionManager extends EventEmitter {
     if (e.kind === "tool" && e.partial) this.touchStall(pid, e);
     const b = this.store.binding(pid);
     const tn = turnNo ?? (e.nativeTurnId ? b?.turns.find((t) => t.nativeTurnId === e.nativeTurnId || t.clientMessageId === e.nativeTurnId)?.turnNo : undefined);
-    const out = this.store.upsertEvent(pid, { ...e, recordedAt: new Date().toISOString(), ...(tn !== undefined ? { turnNo: tn } : {}) }, seqHint);
+    const execution = b?.turns.find(t => t.turnNo === tn);
+    const pendingEnd = e.kind === "turn-status" && e.status === "completed" && execution?.completionManaged && (execution.completionPending || execution.continuedBy || !execution.endedAt);
+    const out = this.store.upsertEvent(pid, { ...e, ...(pendingEnd ? { completionPending: true } : {}), recordedAt: new Date().toISOString(), ...(tn !== undefined ? { turnNo: tn, displayTurnNo: b ? visibleTurns(b.turns).find(t => t.executionTurnNos?.includes(tn))?.displayTurnNo : undefined } : {}) }, seqHint);
     if (!out) return;
     if (out.kind === "tool" && out.tool?.input && this.publicMemoryObserver?.tool && b) {
       try { this.publicMemoryObserver.tool({ platformSessionId: pid, runtimeKind: b.runtimeKind, key: out.key, ...(out.tool.name ? { name: out.tool.name } : {}), input: out.tool.input }); } catch { /* 同上 */ }
@@ -3209,10 +3259,110 @@ export class RuntimeSessionManager extends EventEmitter {
       return;
     }
     this.emit("event", { platformSessionId: pid, event: out });
+    if (out.kind === "tool") this.syncInspectionCard(pid, out, tn);
     // 最后活动时间：内存里即时更新，落盘最多每 2 秒一次
     this.store.updateBinding(pid, (x) => { x.lastActivityAt = { at: out.occurredAt ?? out.recordedAt, source: out.occurredAt ? "runtime" : "platform" }; }, undefined, { bump: false, persist: false });
     this.armBindingFlush();
   }
+  /**
+   * 界面体检状态卡：看到技能脚本的锁定清单 / 登记截图 / 生成报告三类工具事件，就由平台自己读运行目录，
+   * 画「体检已启动」「进度」「体检结果」卡片给用户；任何读取失败都只是没有卡片，不影响事件入库。
+   */
+  private syncInspectionCard(pid: string, tool: ProjectedEvent, turnNo?: number): void {
+    try {
+      const t = tool.tool;
+      if (!t?.input || tool.partial || (t.status !== "completed" && t.exitCode !== 0)) return;
+      const trigger = inspectionTrigger(t.input, t.output);
+      if (!trigger) return;
+      const base = { source: "platform" as const, parserVersion: PROJECTION_VERSION, availability: "recorded" as const };
+      const put = (k: string, inspection: PlatformInspection) => this.ingest(pid, { key: k, kind: "notice", text: inspectionText(inspection), inspection, ...base }, turnNo);
+      // 列维度：生成「体检范围」卡片（同一张卡之后会变成进度卡、结果卡）；同应用没出结果的旧卡定格为已取代
+      // 卡片内容优先读脚本写进运行目录的文件：Antigravity 会截断长输出、Codex 会把输出再转义，输出不可靠
+      const workspace = this.store.binding(pid)?.workspace;
+      const since = Date.parse(tool.occurredAt ?? tool.recordedAt ?? "") - 5 * 60_000;
+      const fileTexts = (name: string) => (workspace && Number.isFinite(since) ? recentRunFiles(workspace, name, since) : []);
+      if (trigger.kind === "menu") {
+        const known = new Set(this.store.events(pid).filter((e) => e.inspection).map((e) => e.inspection!.runId));
+        const texts = [...fileTexts("scope-menu.json").map((f) => f.text), ...(t.output ? [t.output] : [])];
+        for (const text of texts) {
+          const card = scopeCardFromMenu(text);
+          if (!card || known.has(card.runId)) continue;
+          known.add(card.runId);
+          put(`ui-inspection:${card.runId}`, card);
+          this.supersedeOtherCards(pid, card, put);
+        }
+        return;
+      }
+      // --confirm-rules：同一张卡进入「确认规范适用性」（用户还没提交勾选就不动）
+      if (trigger.kind === "rules") {
+        const texts = [...fileTexts("scope-rules.json").map((f) => f.text), ...(t.output ? [t.output] : [])];
+        for (const existing of this.store.events(pid).filter((e) => e.inspection?.phase === "scoping" && (!trigger.runId || e.inspection.runId === trigger.runId))) {
+          for (const text of texts) {
+            const next = scopeCardWithRules(existing.inspection!, text);
+            if (next) { put(existing.key, next); break; }
+          }
+        }
+        return;
+      }
+      if (trigger.kind === "lock") {
+        const locked = outputPath(t.output, "locked");
+        let cards = (locked ? [startedCard(dirname(locked))] : []).filter((c): c is PlatformInspection => !!c);
+        if (!cards.length) {
+          // 锁定命令的输出被重定向 / 截断：从脚本写的旁路记录里找刚锁定的运行（已有卡的不重建）
+          const workspace = this.store.binding(pid)?.workspace;
+          const since = Date.parse(tool.occurredAt ?? tool.recordedAt ?? "") - 5 * 60_000;
+          const known = new Set(this.store.events(pid).filter((e) => e.inspection && e.inspection.phase !== "scoping").map((e) => e.inspection!.runId));
+          cards = (workspace && Number.isFinite(since) ? recentLockRecords(workspace, since) : [])
+            .filter((r) => !known.has(r.runId)).map((r) => startedCard(r.runDir)).filter((c): c is PlatformInspection => !!c);
+        }
+        for (const card of cards) {
+          put(`ui-inspection:${card.runId}`, card);
+          this.supersedeOtherCards(pid, card, put);
+        }
+        return;
+      }
+      // 登记截图 / 生成报告：更新本会话里对应的体检卡（登记输出里没有 run 编号的旧脚本，就更新所有进行中的卡）
+      const cards = this.store.events(pid).filter((e) => e.inspection && (trigger.runId ? e.inspection.runId === trigger.runId : e.inspection.phase === "running"));
+      for (const card of cards) {
+        const existing = card.inspection!;
+        if (trigger.kind === "capture") {
+          const next = existing.phase === "running" ? progressCard(existing) : undefined;
+          if (next) put(card.key, next);
+          continue;
+        }
+        // 输出被截断 / 转义拿不到报告路径时，读卡片自己记着的运行目录里的 report.json
+        const reportJson = outputPath(t.output, "reportJson") ?? (existing.runDir ? join(existing.runDir, "report.json") : undefined);
+        const done = reportJson ? doneCard(existing, reportJson, this.store.binding(pid)?.workspace) : undefined;
+        if (done) put(card.key, done);
+      }
+    } catch { /* 状态卡只是展示增强 */ }
+  }
+  /** 同一个会话、同一应用的新一轮体检出现后：上一轮没出结果（勾选中 / 进行中）的卡定格成「已被新一轮取代」。 */
+  private supersedeOtherCards(pid: string, card: PlatformInspection, put: (key: string, inspection: PlatformInspection) => void): void {
+    for (const old of this.store.events(pid).filter((e) => e.inspection && e.inspection.phase !== "done" && e.inspection.appId === card.appId && e.inspection.runId !== card.runId)) {
+      put(old.key, supersededCard(old.inspection!, card.runId));
+    }
+  }
+
+  /**
+   * 用户在「体检范围」卡片上的操作：提交勾选 / 确认规范适用性。平台把用户的选择写进运行目录
+   * （脚本 --select / --lock 只认这两份文件），更新同一张卡，并把要发给模型的话交给前端走正常发消息的路径。
+   */
+  async inspectionScopeAction(pid: string, key: string, body: { action: unknown; selection?: unknown; rulesDigest?: unknown }): Promise<{ card: PlatformInspection; message: string }> {
+    const b = this.store.binding(pid);
+    if (!b) throw new RuntimeError("会话不存在", 404, "RT_NOT_FOUND");
+    const event = this.store.events(pid).find((e) => e.key === key && e.inspection?.phase === "scoping");
+    if (!event?.inspection) throw new RuntimeError("找不到这张体检范围卡片，或它已经不在勾选阶段", 404, "RT_NOT_FOUND");
+    let out: { card: PlatformInspection; message: string };
+    try {
+      out = body.action === "select" ? submitScopeSelection(event.inspection, body.selection, b.workspace)
+        : body.action === "confirm-rules" ? confirmScopeRules(event.inspection, body.rulesDigest, b.workspace)
+        : (() => { throw new Error("不认识的操作"); })();
+    } catch (error) { throw new RuntimeError(error instanceof Error ? error.message : String(error), 400, "RT_INPUT"); }
+    this.ingest(pid, { key, kind: "notice", text: inspectionText(out.card), inspection: out.card, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, event.turnNo);
+    return out;
+  }
+
   private flushTimer: NodeJS.Timeout | undefined;
   private armBindingFlush(): void {
     if (this.flushTimer || this.shuttingDown) return;
@@ -3343,6 +3493,12 @@ export class RuntimeSessionManager extends EventEmitter {
       this.finishTurn(platformSessionId, queued.turnNo, { status: "cancelled", reason: "排队中被取消" }, true);
       this.store.audit({ type: "interrupt", platformSessionId, actor, turnNo: queued.turnNo, queued: true });
       return { ok: true, noop: false, message: "已取消排队中的一轮（未执行）", session: this.store.binding(platformSessionId)! };
+    }
+    if (!run && b.turns.at(-1)?.completionPending) {
+      const turnNo = b.turns.at(-1)!.turnNo;
+      this.abortCompletionCheck(platformSessionId, turnNo, "已停止本轮检查与自动补齐", "cancelled");
+      this.pauseOutbox(platformSessionId, "已停止本轮");
+      return { ok: true, noop: false, message: "已停止本轮", session: this.store.binding(platformSessionId)! };
     }
     if (!run) return { ok: true, noop: true, message: "当前没有运行中的一轮，无需停止", session: b };
     if (run.stopRequested) return { ok: true, noop: true, message: "已在停止中", session: b };
@@ -3579,7 +3735,7 @@ export class RuntimeSessionManager extends EventEmitter {
    */
   async quickReplies(platformSessionId: string): Promise<QuickReplyResult> {
     const b = this.managed(platformSessionId);
-    if (b.roomRef || b.comparisonRef || b.projectRef || b.evaluation || b.archived) return { state: "none", replies: [] };
+    if (b.roomRef || b.comparisonRef || b.projectRef || b.evaluation || b.archived || b.turns.at(-1)?.completionPending) return { state: "none", replies: [] };
     if (this.running.has(platformSessionId) || b.turns.some(t => t.status === "queued" || t.status === "running" || t.status === "waiting-input")) return { state: "none", replies: [] };
     const events = this.store.events(platformSessionId);
     const lastTurn = b.turns.at(-1);
@@ -3824,9 +3980,10 @@ export class RuntimeSessionManager extends EventEmitter {
         permissionOptions: this.sessionPermissionOptions(b),
         ...(mo?.efforts?.length ? { effortOptions: { efforts: mo.efforts, ...(mo.defaultEffort ? { defaultEffort: mo.defaultEffort } : {}) } } : {}),
         ...(b.nativeSessionId ? { resumeCommand: resumeCommand(b.runtimeKind, b.nativeSessionId, b.workspace, profile?.binaryPath, b.runtimeKind === "pi" ? (this.drivers.pi as PiDriver).nativeSessionPath?.(b.nativeSessionId, b.workspace) : undefined) } : {}),
-        session: b, readOnly: !!b.conflict || !!b.roomRef, ...(b.roomRef ? { readOnlyReason: "请回到群聊，通过引用和 @ 投递人类指令" } : {}), ...(b.conflict ? { readOnlyReason: `外部写入：${b.conflict.reason}` } : {}),
+        session: visibleBinding(b), readOnly: !!b.conflict || !!b.roomRef, ...(b.roomRef ? { readOnlyReason: "请回到群聊，通过引用和 @ 投递人类指令" } : {}), ...(b.conflict ? { readOnlyReason: `外部写入：${b.conflict.reason}` } : {}),
         usage: options.includeUsage === false ? { coverage: "unknown", semantics: "打开用量面板后读取", totals: {}, byModel: [], notes: [] } : summarizeUsage(this.store.usageFor(id)),
         approvals: this.store.allApprovals().filter((a) => a.platformSessionId === id).sort((x, y) => y.createdAt.localeCompare(x.createdAt)).slice(0, 20),
+        inspectionUpdates: inspectionUpdates(this.store.events(id), b),
         ...(rl ? { rateLimit: rl } : {}),
         ...(profile ? { profile: { profileId: profile.profileId, state: profile.state, ...(profile.binaryVersion ? { binaryVersion: profile.binaryVersion } : {}), ...(profile.sdkVersion ? { sdkVersion: profile.sdkVersion } : {}), permissions: profile.permissions, hostLabel: profile.hostLabel } } : {}),
         ...(qp ? { queuePosition: qp } : {}), notes,
@@ -4155,8 +4312,9 @@ export class RuntimeSessionManager extends EventEmitter {
       // 预约被撤销后仍按 scheduledCreate 保持隐藏，直到真正发出第一轮（turns 出现）才回到列表。
       // 旧数据没有 scheduledCreate 标记，用队首预约消息兜底。
       if (!b.archived && !b.turns.length && (b.scheduledCreate || b.outbox?.[0]?.scheduledFor)) continue;
-      const latest = b.turns[b.turns.length - 1];
-      const lastEnded = [...b.turns].reverse().find((t) => !!t.endedAt);
+      const display = visibleBinding(b);
+      const latest = display.turns.at(-1);
+      const lastEnded = [...display.turns].reverse().find((t) => !!t.endedAt);
       const scheduledNext = b.archived ? undefined : (b.outbox ?? []).map(m => m.scheduledFor).filter((t): t is string => !!t && Number.isFinite(Date.parse(t))).sort((a, c) => Date.parse(a) - Date.parse(c))[0];
       // 额度用尽后的自动续聊：列表显示「自动续聊 5h23m」（只有真被额度打断、且平台已排定时间时才有）
       const quotaResumeNext = !b.archived && b.status === "interrupted" && b.quotaResume && Number.isFinite(Date.parse(b.quotaResume.scheduledFor))
@@ -4166,7 +4324,7 @@ export class RuntimeSessionManager extends EventEmitter {
       out.push({
         id: b.platformSessionId, runtimeKind: b.runtimeKind, sourceMode: b.sourceMode, executionMode: b.executionMode, title: b.title,
         workspace, ...(b.worktree ? { worktreeBranch: b.worktree.branch } : {}), ...(b.effectiveModel ?? b.requestedModel ? { model: (b.effectiveModel ?? b.requestedModel)! } : {}),
-        status: b.status, ...(b.statusReason ? { statusReason: b.statusReason } : {}), lastActivityAt: b.lastActivityAt.at,
+        status: display.status, ...(display.statusReason ? { statusReason: display.statusReason } : {}), lastActivityAt: b.lastActivityAt.at,
         ...(b.createdAt?.at ? { createdAt: b.createdAt.at } : {}), ...(b.archivedAt ? { archivedAt: b.archivedAt } : {}),
         ...(b.nativeSessionId ? { nativeSessionId: b.nativeSessionId } : {}),
         identityScopeId: b.identityScopeId, accountKnown: profiles[b.runtimeProfileId]?.identity?.accountKnown ?? false,
@@ -4178,7 +4336,7 @@ export class RuntimeSessionManager extends EventEmitter {
         ...(b.recommendationRef ? { recommendationRef: { taskId: b.recommendationRef.taskId, revision: b.recommendationRef.revision, title: b.recommendationRef.title, sourceCount: b.recommendationRef.sources.length } } : {}),
         pendingApprovals: pendingBySession.get(b.platformSessionId) ?? 0,
         ...(lastEnded?.endedAt ? { lastTurnEndedAt: lastEnded.endedAt } : {}),
-        ...(latest ? { latestTurn: { turnNo: latest.turnNo, status: latest.status, ...(latest.status === "queued" && this.store.operation(latest.operationId)?.createdAt ? { queuedAt: this.store.operation(latest.operationId)!.createdAt } : {}), ...(latest.startedAt ? { startedAt: latest.startedAt } : {}), ...(latest.endedAt ? { endedAt: latest.endedAt } : {}) } } : {}),
+        ...(latest ? { latestTurn: { turnNo: latest.displayTurnNo ?? latest.turnNo, status: latest.status, ...(latest.status === "queued" && this.store.operation(latest.operationId)?.createdAt ? { queuedAt: this.store.operation(latest.operationId)!.createdAt } : {}), ...(latest.startedAt ? { startedAt: latest.startedAt } : {}), ...(latest.endedAt ? { endedAt: latest.endedAt } : {}) } } : {}),
         purpose: sessionPurpose(b), ...(b.projectRef ? { projectRef: b.projectRef } : {}), ...(b.comparisonRef ? { comparisonRef: b.comparisonRef } : {}), ...(b.roomRef ? { roomRef: b.roomRef } : {}), ...(b.archived ? { archived: true } : {})
       });
     }
@@ -4305,7 +4463,7 @@ export class RuntimeSessionManager extends EventEmitter {
       if (archived) return pending;
       throw new RuntimeError("worktree 正在清理，请稍后恢复", 409, "RT_BUSY");
     }
-    if (archived && (this.running.has(b.platformSessionId) || b.turns.some((t) => ["queued", "running", "waiting-input"].includes(t.status)))) throw new RuntimeError("运行中的会话不能归档", 409, "RT_BUSY");
+    if (archived && (b.turns.at(-1)?.completionPending || this.running.has(b.platformSessionId) || b.turns.some((t) => ["queued", "running", "waiting-input"].includes(t.status)))) throw new RuntimeError("运行中的会话不能归档", 409, "RT_BUSY");
     const out = this.store.updateBinding(platformSessionId, (x) => {
       x.archived = archived;
       // 今天归档 / 恢复：记下归档时刻，恢复时清掉，给待办页的当日会话统计用。
@@ -4420,7 +4578,7 @@ export class RuntimeSessionManager extends EventEmitter {
 
   activity(): { draining: boolean; active: Array<{ platformSessionId: string; title: string; status: string; workspace: string; turnNo?: number }>; pendingApprovals: number; queued: number; dispatching: number; unknownOps: number } {
     // 还有排队消息要自动发送的会话也算在忙：空闲时部署不应卡在两条排队消息之间
-    const active = this.store.allBindings().filter((b) => ACTIVE.includes(b.status) || this.running.has(b.platformSessionId) || (b.outbox?.some(m => !m.scheduledFor || Date.parse(m.scheduledFor) <= Date.now()) && !b.outboxPaused && !b.archived && !b.conflict))
+    const active = this.store.allBindings().filter((b) => ACTIVE.includes(b.status) || !!b.turns.at(-1)?.completionPending || this.running.has(b.platformSessionId) || (b.outbox?.some(m => !m.scheduledFor || Date.parse(m.scheduledFor) <= Date.now()) && !b.outboxPaused && !b.archived && !b.conflict))
       .map((b) => ({ platformSessionId: b.platformSessionId, title: b.title, status: b.status, workspace: b.workspace, ...(this.running.get(b.platformSessionId) ? { turnNo: this.running.get(b.platformSessionId)!.turnNo } : {}) }));
     const ops = this.store.allOperations();
     const uncertain = new Set(ops.filter(o => o.state === "unknown").map(o => o.operationId));
@@ -4586,6 +4744,10 @@ export class RuntimeSessionManager extends EventEmitter {
       catch (e) {
         this.store.updateBinding(pid, (x) => { x.status = "unknown"; x.observation = "stale"; x.statusReason = `重启后核对失败：${bounded((e as Error).message, 200).text}`; });
       }
+    }
+    for (const binding of this.store.allBindings()) {
+      const last = binding.turns.at(-1);
+      if (last?.completionPending) this.abortCompletionCheck(binding.platformSessionId, last.turnNo, "服务重启中断了交付检查，请继续本轮");
     }
     await this.reconcileSharedReservations();
     this.schedule();

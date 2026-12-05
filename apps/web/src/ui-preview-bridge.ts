@@ -34,8 +34,27 @@ export const UI_PREVIEW_BRIDGE = String.raw`(() => {
   try { Object.defineProperty(window, 'caches', { value: undefined }); } catch {}
   const resource = value => /^(data:|blob:|#)/i.test(String(value)) ? value : scoped(value);
   const setAttribute = Element.prototype.setAttribute;
+  // External evidence links are display content, not permission to make network
+  // requests. Disabling them must not throw halfway through rendering a page.
+  const blockedLinks = new WeakSet();
+  const anchorResource = (element, value) => {
+    const url = new URL(String(value), location.href);
+    if (url.origin !== origin) {
+      blockedLinks.add(element);
+      setAttribute.call(element, 'aria-disabled', 'true');
+      setAttribute.call(element, 'title', '隔离预览中不打开外部链接');
+      return location.href;
+    }
+    blockedLinks.delete(element);
+    return resource(value);
+  };
+  document.addEventListener('click', event => {
+    const anchor = event.target?.closest?.('a');
+    if (anchor && blockedLinks.has(anchor)) { event.preventDefault(); event.stopPropagation(); }
+  }, true);
   Element.prototype.setAttribute = function(name, value) {
-    if (['src', 'href', 'poster', 'action'].includes(name.toLowerCase())) value = resource(value);
+    if (name.toLowerCase() === 'href' && this instanceof HTMLAnchorElement) value = anchorResource(this, value);
+    else if (['src', 'href', 'poster', 'action'].includes(name.toLowerCase())) value = resource(value);
     return setAttribute.call(this, name, value);
   };
   for (const [type, names] of [[HTMLScriptElement,['src']], [HTMLLinkElement,['href']],
@@ -43,7 +62,7 @@ export const UI_PREVIEW_BRIDGE = String.raw`(() => {
     for (const name of names) {
       const descriptor = Object.getOwnPropertyDescriptor(type.prototype, name);
       if (descriptor?.set) Object.defineProperty(type.prototype, name, { ...descriptor,
-        set(value) { return descriptor.set.call(this, resource(value)); } });
+        set(value) { return descriptor.set.call(this, type === HTMLAnchorElement ? anchorResource(this, value) : resource(value)); } });
     }
   }
 })();`;

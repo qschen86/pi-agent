@@ -18,11 +18,20 @@ export function readResult(file) {
   catch { return undefined; }
 }
 export function classifyFailure(error) {
-  const primary = String(error).replace(/\u001b\[[0-9;]*m/g, '').trim().split('\n')[0];
-  if (/^(?:AssertionError|SyntaxError|ReferenceError|TypeError)\b/.test(primary)) return 'deterministic';
-  if (/timeout|timed out|Matcher did not succeed/i.test(error)) return 'timeout';
-  if (/AssertionError|SyntaxError|ReferenceError|TypeError|error TS\d+|expected .* (?:to|not to) /is.test(error)) return 'deterministic';
-  if (/ECONNRESET|EAI_AGAIN|ETIMEDOUT|browser.*(?:closed|crash)|Target.*closed/i.test(error)) return 'transient';
+  const clean = String(error).replace(/\u001b\[[0-9;]*m/g, '').trim();
+  // Node's stdout contains passing fixture logs too (including deliberate
+  // timeout failures). Only its final failure summary describes this run's red.
+  const summary = clean.lastIndexOf('✖ failing tests:');
+  const report = summary >= 0 ? clean.slice(summary) : clean;
+  // A test title may itself say "timeout". Classify the error diagnostics,
+  // rather than names, passing fixtures or stack paths.
+  const diagnostics = report.match(/^\s*(?:[\w.]*Error(?: \[[^\]]+\])?:[^\n]*|error TS\d+[^\n]*)/gm);
+  const evidence = diagnostics?.length ? diagnostics.join('\n') : report;
+  if (/^\s*(?:AssertionError|SyntaxError|ReferenceError|TypeError)\b/m.test(evidence)) return 'deterministic';
+  if (/\b(?:ENOTEMPTY|EBUSY)\b/.test(evidence)) return 'transient';
+  if (/timeout|timed out|Matcher did not succeed/i.test(evidence)) return 'timeout';
+  if (/AssertionError|SyntaxError|ReferenceError|TypeError|error TS\d+|expected .* (?:to|not to) /is.test(evidence)) return 'deterministic';
+  if (/ECONNRESET|EAI_AGAIN|ETIMEDOUT|browser.*(?:closed|crash)|Target.*closed/i.test(evidence)) return 'transient';
   return 'unknown';
 }
 export function reportFailures(report, repo, files) {

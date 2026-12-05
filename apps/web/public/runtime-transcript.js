@@ -154,7 +154,7 @@ function rtRecoveryRow(e, sid, time, flags) {
       flags);
   }
   const editedFiles = rtTurnEditedFiles(state.rows);
-  const metaParts = [state.quota ? "额度用尽" : null, e.turnNo ? `第 ${e.turnNo} 轮` : null].filter(Boolean);
+  const metaParts = [state.quota ? "额度用尽" : null, e.turnNo ? `第 ${rtDisplayTurnNo(e.turnNo)} 轮` : null].filter(Boolean);
   return h("div", { class: `rt-row rt-recovery rt-turn-card is-recovery ${e.status}`, "data-ev-key": e.key, "data-ev-seq": String(e.seq) },
     h("div", { class: "rt-tc-status" },
       h("span", { class: "rt-tc-dot warn", "aria-hidden": "true" }, "!"),
@@ -223,7 +223,9 @@ function rtEventsForTurn(events, target) {
   const idx = events.indexOf(target);
   if (idx < 0) return [target];
   if (target.turnNo !== undefined) {
-    return events.filter(x => !x.subagent && x.turnNo === target.turnNo);
+    const turn = ui.rt.view?.session?.turns?.find(t => t.turnNo === target.turnNo || t.executionTurnNos?.includes(target.turnNo));
+    const executions = turn?.executionTurnNos || [target.turnNo];
+    return events.filter(x => !x.subagent && executions.includes(x.turnNo));
   }
   let start = idx;
   while (start > 0) {
@@ -318,6 +320,8 @@ function rtTurnCardData(e, sid, events = ui.rt.events) {
     decision = decision || s.turnSummaries[e.key].decision || "";
   }
   if (!headline) return null;
+  const execution = (s.turns || []).find(t => t.turnNo === e.turnNo || t.executionTurnNos?.includes(e.turnNo));
+  if (execution && (execution.status !== "completed" || execution.turnNo !== e.turnNo)) return null;
   const text = String(e.text || "").trim();
   const lineCount = text ? text.split(/\r?\n/).filter(l => l.trim()).length : 0;
   const isLong = text.length >= 240 || lineCount >= 6;
@@ -332,7 +336,7 @@ function rtTurnCardData(e, sid, events = ui.rt.events) {
     decision,
     isLong,
     lineCount,
-    turnNo: e.turnNo,
+    turnNo: rtDisplayTurnNo(e.turnNo),
     durationText: rtTurnDurationText(turnRecord, turnEvents),
     editedFiles,
     artifacts,
@@ -345,6 +349,236 @@ function rtTurnCardOwnsQuickReplies(id, key, events = ui.rt.events) {
   if (!id || !key || !Array.isArray(events)) return false;
   const target = events.find(e => e.key === key && e.kind === "message" && e.role === "assistant");
   return !!target && !!rtTurnCardData(target, id, events);
+}
+
+/* ------------------------------ 界面体检状态卡 ------------------------------ */
+/**
+ * 一次体检一张卡，同一个事件 key 就地更新：已启动 / 进度 → 出报告后变成结果。数据由平台读运行记录生成，不是模型转述。
+ * 卡里先给「检查内容结构」：页面 × 尺寸主题 × 状态的检查矩阵（每格 未查 / 已拍 / 通过 / 未通过 / 不适用）和 25 条规范的色块；
+ * 完整版（点格子看截图、规范逐条名称与结论）在底部面板里（runtime-detail.js 的 rtInspectionOpen）。
+ */
+const RT_INSPECTION_STATES = { initial: "首屏", scrolled: "滚动", keyboard: "键盘弹起", "overlay-open": "浮层打开", "overlay-closed": "浮层关闭", "component-hidden": "组件隐藏", "navigation-return": "返回", loading: "加载中", empty: "空态", error: "错误态" };
+/** 矩阵表头用的两字简称（完整名放在格子的 aria-label / title 里） */
+const RT_INSPECTION_STATE_SHORT = { initial: "首屏", scrolled: "滚动", keyboard: "键盘", "overlay-open": "浮开", "overlay-closed": "浮关", "component-hidden": "隐藏", "navigation-return": "返回", loading: "加载", empty: "空态", error: "错误" };
+const RT_INSPECTION_VERDICT = { passed: ["ok", "✓", "体检通过"], failed: ["bad", "✕", "体检未通过"], partial: ["warn", "!", "体检完成 · 仍有未验证范围"] };
+const RT_INSPECTION_CELL = { todo: ["○", "未查"], shot: ["●", "已拍"], passed: ["✓", "通过"], failed: ["✕", "未通过"], na: ["–", "不适用"] };
+const RT_INSPECTION_RULE_GROUPS = [["原则", id => /^PR-/.test(id)], ["检查项", id => /^PB-/.test(id)], ["模式", id => /^PT-/.test(id)], ["token / 风格", id => id === "TOKENS" || id === "APP-STYLE"]];
+const rtInspectionTheme = t => t === "dark" ? "夜" : "浅";
+const rtInspectionRouteLabel = (route, routes) => {
+  if (route === "/") return "首页";
+  const last = route.split("/").filter(Boolean).pop() || route;
+  return routes.filter(r => (r.split("/").filter(Boolean).pop() || r) === last).length > 1 ? route : last;
+};
+/** 一页的格子按「尺寸 × 主题」分行、按状态分列（顺序沿用计划里的出现顺序） */
+function rtInspectionGrid(c, route) {
+  const scenes = (c.scenes || []).filter(x => x.route === route);
+  const combos = [], states = [];
+  for (const x of scenes) {
+    if (!combos.some(k => k.viewport === x.viewport && k.theme === x.theme)) combos.push({ viewport: x.viewport, theme: x.theme });
+    if (!states.includes(x.state)) states.push(x.state);
+  }
+  const cell = (viewport, theme, state) => scenes.find(x => x.viewport === viewport && x.theme === theme && x.state === state);
+  return { combos, states, cell };
+}
+const rtInspectionCounts = c => {
+  const n = { todo: 0, shot: 0, passed: 0, failed: 0, na: 0 };
+  for (const x of c.scenes || []) n[x.s] = (n[x.s] || 0) + 1;
+  return n;
+};
+const rtInspectionCellLabel = (x, route) => `${route} · ${x.viewport.split("x")[0]} ${x.theme === "dark" ? "夜间" : "浅色"} · ${RT_INSPECTION_STATES[x.state] || x.state}：${RT_INSPECTION_CELL[x.s]?.[1] || x.s}`;
+/** 图例 + 计数：用户一眼看懂格子颜色，并知道还剩多少没查 */
+function rtInspectionLegend(c) {
+  const n = rtInspectionCounts(c);
+  return h("div", { class: "rt-insp-legend", "aria-label": "格子含义" },
+    ...["todo", "shot", "passed", "failed", "na"].filter(k => k !== "na" || n.na).map(k => h("span", { class: `rt-insp-lg is-${k}` }, h("i", { "aria-hidden": "true" }, RT_INSPECTION_CELL[k][0]), `${RT_INSPECTION_CELL[k][1]} ${n[k]}`)));
+}
+/** 流内的紧凑检查矩阵：行 = 尺寸 × 主题，列 = 状态；整块可点，打开完整面板 */
+function rtInspectionStrip(c, route, open) {
+  const { combos, states, cell } = rtInspectionGrid(c, route);
+  const head = h("div", { class: "rt-insp-row is-head", "aria-hidden": "true" }, h("span", { class: "rt-insp-rowlabel" }), ...states.map(st => h("span", { class: "rt-insp-hd" }, RT_INSPECTION_STATE_SHORT[st] || st)));
+  const rows = combos.map(k => h("div", { class: "rt-insp-row", role: "row" },
+    h("span", { class: "rt-insp-rowlabel", role: "rowheader" }, `${k.viewport.split("x")[0]} ${rtInspectionTheme(k.theme)}`),
+    ...states.map(st => {
+      const x = cell(k.viewport, k.theme, st) || { s: "na", viewport: k.viewport, theme: k.theme, state: st };
+      return h("span", { class: `rt-insp-cell is-${x.s}`, role: "cell", title: rtInspectionCellLabel(x, route), "aria-label": rtInspectionCellLabel(x, route) }, RT_INSPECTION_CELL[x.s][0]);
+    })));
+  return h("div", { class: "rt-insp-strip", role: "table", "aria-label": `${route} 检查矩阵`, onclick: open }, head, ...rows);
+}
+/** 25 条规范按层分组的色块；名称与逐条结论在面板里 */
+function rtInspectionRuleBlocks(c) {
+  const items = c.ruleItems || [];
+  const groups = RT_INSPECTION_RULE_GROUPS.map(([name, test]) => ({ name, items: items.filter(r => test(r.id)) })).filter(g => g.items.length);
+  return h("div", { class: "rt-insp-rules", role: "group", "aria-label": "规范逐条结论" },
+    ...groups.map(g => h("div", { class: "rt-insp-rulegroup" }, h("span", { class: "rt-insp-rulename" }, `${g.name} ${g.items.length}`),
+      h("span", { class: "rt-insp-blocks" }, ...g.items.map(r => h("i", { class: `rt-insp-block is-${r.s}`, title: `${r.id} ${r.title}：${RT_INSPECTION_CELL[r.s]?.[1] || r.s}`, "aria-label": `${r.id} ${r.title}：${RT_INSPECTION_CELL[r.s]?.[1] || r.s}` }))))));
+}
+/** 结果区：三个数、没查到的、问题清单（全部要点在面板，流内只列前 3 个） */
+function rtInspectionResult(c, sid, { all = false } = {}) {
+  const r = c.result;
+  const issues = r.findings.Critical + r.findings.Major + r.findings.Minor + r.findings.Suggestion;
+  const n = rtInspectionCounts(c);
+  const stat = (num, label, cls = "") => h("div", { class: `rt-insp-stat ${cls}` }, h("b", {}, num), h("span", {}, label));
+  const unverified = n.todo + n.shot;
+  const rulesTodo = r.rulesTotal - r.rulesPassed - r.rulesFailed;
+  const gaps = [];
+  if (r.stopReason) gaps.push(r.stopReason);
+  if (unverified > 0) gaps.push(`${unverified} 个场景未通过验证（含仅拍了截图未跑断言的）`);
+  if (rulesTodo > 0) gaps.push(`${rulesTodo} 条规范未验证`);
+  if (c.excluded.length) gaps.push(`${c.excluded.length} 个页面本次不检查`);
+  const top = all ? r.top : r.top.slice(0, 3);
+  return [
+    h("div", { class: "rt-insp-stats" }, stat(`${r.scenesPassed}/${r.scenesTotal}`, "场景通过"), stat(`${r.rulesPassed}/${r.rulesTotal}`, "规范通过"), stat(String(issues), "未解决问题", issues ? "is-bad" : "")),
+    gaps.length ? h("p", { class: "rt-insp-gap" }, h("b", {}, "没查到的："), gaps.join("；")) : null,
+    top.length ? h("ol", { class: "rt-insp-top" }, ...top.map(f => h("li", {}, h("i", { class: `rt-insp-sev sev-${String(f.severity).toLowerCase()}` }, f.severity), h("span", {}, `${f.location ? `${f.location}：` : ""}${f.impact}`)))) : null,
+    !all && issues > top.length ? h("p", { class: "rt-insp-line" }, `另有 ${issues - top.length} 个问题，点「查看详情」`) : null,
+    r.reportPath && typeof openFilePreview === "function" ? h("div", { class: "rt-tc-arts" }, h("button", {
+      type: "button", class: "rt-tc-chip is-link", title: `预览 ${r.reportPath}`,
+      onclick: (ev) => void openFilePreview({ path: r.reportPath }, { sessionId: sid }, ev.currentTarget)
+    }, h("i", {}, "报告"), h("b", {}, "打开完整体检报告"))) : null
+  ];
+}
+/** 选出窄条要展示的体检卡：优先进行中的；否则最近一张已出结果、未被关闭、用户还没回复的；流内那张在屏幕里就不显示 */
+function rtInspectionPick(events, state = {}) {
+  const stamp = x => Date.parse(x.recordedAt || "") || x.seq || 0;
+  const cards = events.filter(x => x.kind === "notice" && x.inspection);
+  const latest = list => list.sort((a, b) => stamp(b) - stamp(a))[0];
+  let pick = latest(cards.filter(x => x.inspection.phase === "running"));
+  if (!pick) {
+    const done = latest(cards.filter(x => x.inspection.phase === "done" && x.inspection.result));
+    if (done && state.dismissed?.[done.key] !== done.recordedAt && !events.some(x => x.kind === "message" && x.role === "user" && stamp(x) > stamp(done))) pick = done;
+  }
+  return pick && !state.visible?.[pick.key] ? pick : null;
+}
+/** 页签：多页时切换当前页（状态存在 ui.rt.inspRoute，按卡 key 区分） */
+function rtInspectionTabs(c, key, current, onPick) {
+  if (c.routes.length < 2) return null;
+  return h("div", { class: "rt-insp-tabs", role: "tablist", "aria-label": "检查的页面" }, ...c.routes.map(route => h("button", {
+    type: "button", role: "tab", class: `rt-insp-tab${route === current ? " is-on" : ""}`, "aria-selected": String(route === current), title: route,
+    onclick: () => { (ui.rt.inspRoute ||= {})[key] = route; onPick(); }
+  }, rtInspectionRouteLabel(route, c.routes))));
+}
+/**
+ * 体检范围卡片（锁定清单之前）：用户在卡上勾选页面 / 宽度 / 主题 / 状态，再确认规范适用性。
+ * 提交走平台接口（平台记下用户的选择，脚本只认这份），再把一句话发给模型继续；同一张卡之后变成进度卡、结果卡。
+ */
+function rtInspectionScopeState(e) {
+  const store = (ui.rt.inspScope ||= {});
+  const m = e.inspection.scope.menu;
+  return store[e.key] ||= { routes: new Set(m.routes), viewports: new Set(m.viewports.map(v => v.id)), themes: new Set(m.themes),
+    states: new Set(m.states.filter(s => s.required).map(s => s.id)), busy: false, error: "" };
+}
+function rtInspectionScopeAdopt(e, card) {
+  const i = (ui.rt.events || []).findIndex(x => x.key === e.key);
+  if (i < 0) return;
+  ui.rt.events[i] = { ...ui.rt.events[i], inspection: card };
+  ui.rt.panelRevision = (ui.rt.panelRevision || 0) + 1;
+  if (typeof rtPatchEventRow === "function") rtPatchEventRow(ui.rt.events[i], false);
+}
+async function rtInspectionScopeSubmit(e, sid, body, st, repaint) {
+  if (st.busy) return;
+  st.busy = true; st.error = ""; repaint();
+  try {
+    const out = await api(`/api/runtime-sessions/${sid}/inspection-scope`, { method: "POST", body: JSON.stringify({ key: e.key, ...body }) });
+    rtInspectionScopeAdopt(e, out.card);
+    if (typeof rtComposer === "function") rtComposer(ui.rt.view, out.message, { quickReply: true });
+  } catch (error) { st.error = error?.message || "提交失败，请重试"; }
+  st.busy = false; repaint();
+}
+function rtInspectionScopeCard(e, sid, ctx) {
+  const c = e.inspection, sc = c.scope, m = sc.menu;
+  const st = rtInspectionScopeState(e);
+  const body = h("div", { class: "rt-insp-ask" });
+  const count = () => st.routes.size * st.viewports.size * st.themes.size * st.states.size;
+  const group = (name, items, set, label, locked) => h("div", { class: "rt-insp-grp", role: "group", "aria-label": name },
+    h("span", { class: "rt-insp-grp-h" }, name),
+    h("div", { class: "rt-insp-opts" }, ...items.map(id => {
+      const on = set.has(id), must = locked(id);
+      return h("button", { type: "button", class: "rt-insp-opt", "aria-pressed": String(on), disabled: must || st.busy, title: label(id).title,
+        onclick: () => { if (on) set.delete(id); else set.add(id); paint(); } }, on ? h("span", { "aria-hidden": "true" }, "✓") : null, label(id).text, must ? h("small", {}, "必选") : null);
+    })));
+  const paint = () => {
+    const step = (e.inspection.scope || sc).step;
+    let kids;
+    if (step === "select") {
+      const n = count();
+      kids = [
+        h("p", { class: "rt-insp-line" }, "勾选这次要检查的范围。勾选后会全部检完，范围越大耗时越长；25 条规范默认全部适用，不用勾选。"),
+        group("页面", m.routes, st.routes, r => ({ text: r, title: r }), () => false),
+        group("宽度", m.viewports.map(v => v.id), st.viewports, id => ({ text: m.viewports.find(v => v.id === id)?.label || id, title: id }), () => false),
+        group("主题", m.themes, st.themes, t => ({ text: t === "dark" ? "夜间" : "浅色", title: t }), () => false),
+        group("状态", m.states.map(s => s.id), st.states, id => ({ text: RT_INSPECTION_STATES[id] || id, title: id }), id => !!m.states.find(s => s.id === id)?.required),
+        m.unavailable.length ? h("div", { class: "rt-insp-grp" }, h("span", { class: "rt-insp-grp-h" }, "无法检（不可勾选）"),
+          h("ul", { class: "rt-insp-na-list" }, ...m.unavailable.map(u => h("li", {}, h("b", {}, RT_INSPECTION_STATES[u.id] || u.id), `：${u.reason}`)))) : null,
+        st.error ? h("p", { class: "rt-insp-ask-err", role: "alert" }, st.error) : null,
+        h("button", { type: "button", class: "btn primary rt-insp-go", disabled: st.busy || n === 0,
+          onclick: () => rtInspectionScopeSubmit(e, sid, { action: "select", selection: { routes: [...st.routes], viewports: [...st.viewports], themes: [...st.themes], states: [...st.states] } }, st, paint) },
+          st.busy ? "提交中…" : n ? `开始体检（${n} 个场景）` : "至少每组选一项")
+      ];
+    } else if (step === "selected") {
+      const s = (e.inspection.scope || sc).selection;
+      kids = [h("p", { class: "rt-insp-line" }, s ? `已提交：${s.routes.length} 个页面 · ${s.viewports.length} 种宽度 · ${s.themes.length} 种主题 · ${s.states.map(x => RT_INSPECTION_STATES[x] || x).join("、")}` : "已提交"),
+        h("p", { class: "rt-insp-hint" }, "正在生成检查计划，稍后在这里确认规范适用性。")];
+    } else if (step === "rules") {
+      const rules = (e.inspection.scope || sc).rules || [], na = rules.filter(r => !r.applicable), yes = rules.length - na.length;
+      kids = [
+        h("p", { class: "rt-insp-line" }, h("b", {}, `规范适用性：${yes} 条适用 · ${na.length} 条不适用`), "。核对没问题就确认；确认后清单才会锁定，锁定后不能改。"),
+        na.length ? h("ul", { class: "rt-insp-na-list" }, ...na.map(r => h("li", {}, h("b", {}, r.id), ` ${r.title}：${r.reason || "不适用"}${r.auto && !/自动/.test(r.reason || "") ? "（按勾选范围自动判定）" : ""}`))) : h("p", { class: "rt-insp-hint" }, "没有不适用的规范。"),
+        st.error ? h("p", { class: "rt-insp-ask-err", role: "alert" }, st.error) : null,
+        h("button", { type: "button", class: "btn primary rt-insp-go", disabled: st.busy,
+          onclick: () => rtInspectionScopeSubmit(e, sid, { action: "confirm-rules", rulesDigest: (e.inspection.scope || sc).rulesDigest }, st, paint) }, st.busy ? "提交中…" : "确认规范适用性，开始锁定")
+      ];
+    } else kids = [h("p", { class: "rt-insp-line" }, "已确认，正在锁定清单并开始检查。")];
+    body.replaceChildren(...kids.filter(Boolean));
+  };
+  paint();
+  const step = sc.step;
+  const title = step === "select" ? "请勾选体检范围" : step === "rules" ? "请确认规范适用性" : "体检范围已确认";
+  const section = h("section", { class: "rt-turn-card rt-insp-card rt-insp-scope-card", "aria-label": "体检范围", "data-insp-phase": "scoping", "data-insp-key": e.key },
+    h("div", { class: "rt-tc-status" },
+      h("span", { class: "rt-tc-dot run", "aria-hidden": "true" }, step === "select" || step === "rules" ? "☑" : "…"),
+      h("b", { class: "rt-tc-state run" }, title),
+      h("span", { class: "rt-tc-meta" }, `· ${c.routes.length} 个页面`),
+      h("span", { class: "rt-tc-badge", title: "你在卡片上的选择由平台记录，模型不能替你勾选" }, "平台记录")),
+    body);
+  return h("div", { "data-ev-key": e.key, "data-ev-seq": String(e.seq), class: "rt-row assistant has-turn-card" }, section, ctx.flags, h("div", { class: "rt-row-meta" }, ctx.time, ctx.meta));
+}
+function rtInspectionCard(e, sid, ctx) {
+  const c = e.inspection;
+  if (c.phase === "scoping" && c.scope) return rtInspectionScopeCard(e, sid, ctx);
+  const done = c.phase === "done" && c.result;
+  const [tone, glyph, title] = done ? c.result.stopReason ? ["warn", "!", "体检未完成"] : RT_INSPECTION_VERDICT[c.result.verdict] || RT_INSPECTION_VERDICT.partial : ["run", "…", "体检进行中"];
+  const n = rtInspectionCounts(c);
+  const total = c.scenarios, have = n.shot + n.passed + n.failed;
+  const open = () => typeof rtInspectionOpen === "function" && rtInspectionOpen(e.key);
+  const body = h("div", { class: "rt-insp-body" });
+  const paint = () => {
+    const cur = (ui.rt.inspRoute || {})[e.key] && c.routes.includes(ui.rt.inspRoute[e.key]) ? ui.rt.inspRoute[e.key] : c.routes[0];
+    body.replaceChildren(rtInspectionTabs(c, e.key, cur, paint), rtInspectionStrip(c, cur, open), rtInspectionLegend(c));
+  };
+  paint();
+  const bar = h("i", {});
+  bar.style.width = `${total ? Math.min(100, Math.round(have / total * 100)) : 0}%`; // 走 CSSOM：页面 CSP 不允许 style 属性
+  const excluded = c.excluded.length ? rtLazyFold({ class: "rt-insp-excl" },
+    h("summary", {}, `本次不检查的页面（${c.excluded.length}）`, h("span", { class: "rt-fold-caret", "aria-hidden": "true" }, "›")),
+    () => h("ul", {}, ...c.excluded.map(x => h("li", {}, h("code", {}, x.route), h("span", {}, x.reason || "未写原因")))), null, `${sid}:${e.key}:excluded`) : null;
+  const section = h("section", { class: "rt-turn-card rt-insp-card", "aria-label": "界面体检", "data-insp-phase": c.phase, "data-insp-key": e.key },
+    h("div", { class: "rt-tc-status" },
+      h("span", { class: `rt-tc-dot ${tone}`, "aria-hidden": "true" }, glyph),
+      h("b", { class: `rt-tc-state ${tone}` }, title),
+      h("span", { class: "rt-tc-meta" }, `· 按勾选范围 · ${c.routes.length} 个页面`),
+      h("span", { class: "rt-tc-badge", title: "由平台读取检查记录生成，不是模型转述" }, "平台核对")),
+    h("p", { class: "rt-insp-scope" }, h("b", {}, "检查内容："), `${c.routes.length} 个页面 · ${(c.scenes || []).length} 个场景格（${n.na ? `${n.na} 个不适用` : "全部适用"}）· ${(c.ruleItems || []).length} 条规范`),
+    done ? null : h("div", { class: "rt-insp-progress", role: "progressbar", "aria-label": "已检查场景", "aria-valuemin": "0", "aria-valuemax": String(total), "aria-valuenow": String(have) }, bar),
+    done ? null : h("p", { class: "rt-insp-line" }, `已检查 ${have} / ${total} 个场景 · 通过 ${n.passed} · 未通过 ${n.failed}`),
+    body,
+    h("div", { class: "rt-insp-sec" }, h("span", { class: "rt-insp-sechead" }, "规范（逐条结论）"), done ? null : h("span", { class: "rt-insp-hint" }, "出报告后逐条定格")),
+    rtInspectionRuleBlocks(c),
+    ...(done ? rtInspectionResult(c, sid) : []),
+    h("button", { type: "button", class: "rt-insp-more", onclick: open }, "查看详情：点格子看截图、规范逐条结论", h("span", { class: "rt-fold-caret", "aria-hidden": "true" }, "›")),
+    excluded);
+  // 记录这张卡是否在屏幕里：在屏幕里时输入框上方的窄条自动让位（runtime-detail.js 的 rtInspectionSync）
+  if (typeof rtInspectionWatch === "function") rtInspectionWatch(section, e.key);
+  return h("div", { "data-ev-key": e.key, "data-ev-seq": String(e.seq), class: "rt-row assistant has-turn-card" }, section, ctx.flags, h("div", { class: "rt-row-meta" }, ctx.time, ctx.meta));
 }
 
 function rtTurnCardRow(e, sid, card, time, meta, flags, copy) {
@@ -412,6 +646,10 @@ function rtRecoveryDuplicate(e, state) {
   return rtStandaloneQuotaError(e) && state.raw.includes(text);
 }
 /** group：把过程折叠成块（工具调用在对话里就地分组）；对比页的通道列表也按对话视图 */
+function rtDisplayTurnNo(turnNo) {
+  const turn = ui.rt.view?.session?.turns?.find(t => t.turnNo === turnNo || t.executionTurnNos?.includes(turnNo));
+  return turn?.displayTurnNo ?? ui.rt.events?.find(e => e.turnNo === turnNo && e.displayTurnNo)?.displayTurnNo ?? turnNo;
+}
 function rtBlocks(events, group = true) {
   const out = [];
   const checks = new Map();
@@ -419,7 +657,10 @@ function rtBlocks(events, group = true) {
   const recovery = rtRecoveryState();
   // 同一次部署结果可能同时有时间线与平台系统事件两条：只画一行
   const hidden = rtDeploymentNoticeDuplicates(events);
+  const remediationParents = new Set(events.filter(e => e.remediation).map(e => e.remediation.afterTurnNo));
   for (const e of rtTurnEndRows(rtThinkingFirst(events))) {
+    if (e.kind === "turn-status" && e.completionPending) continue;
+    if (e.kind === "notice" && e.key === `ui-report-enforce:${e.turnNo}` && remediationParents.has(e.turnNo)) continue;
     if (hidden.has(e.key)) continue;
     if (rtRecoveryDuplicate(e, recovery)) continue;
     if (rtBackgroundTask(e)) {
@@ -787,7 +1028,7 @@ function rtTurnCacheRateText(cs) {
 
 function rtTurnEndMeta(e, time) {
   const parts = [h("span", { class: "rt-cert-label" }, e.text || RT_TURN[e.status] || "本轮结束")];
-  if (e.turnNo) parts.push(h("span", {}, `第 ${e.turnNo} 轮`));
+  if (e.turnNo) parts.push(h("span", {}, `第 ${rtDisplayTurnNo(e.turnNo)} 轮`));
   if (time) parts.push(time);
   return h("div", { class: "rt-cert-meta" }, parts.flatMap((part, i) => i ? [h("span", { "aria-hidden": "true" }, "·"), part] : [part]));
 }
@@ -996,7 +1237,7 @@ function rtEventRow(e, sid = rtId()) {
   if (rtBackgroundTask(e)) return rtBackgroundRow(e, sid);
   const time = e.occurredAt ? h("time", { class: "rt-time", datetime: e.occurredAt, title: rtTime(e.occurredAt) }, new Date(e.occurredAt).toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" })) : null;
   const meta = [
-    e.turnNo ? h("span", {}, `第 ${e.turnNo} 轮`) : null,
+    e.turnNo ? h("span", {}, `第 ${rtDisplayTurnNo(e.turnNo)} 轮`) : null,
     e.subagent ? h("span", {}, "子 Agent") : null
   ];
   // 生成中 / 截断 / 脱敏 / 未采集：始终可见（meta 只在悬停时显示）
@@ -1012,6 +1253,7 @@ function rtEventRow(e, sid = rtId()) {
   const recovery = e.kind === "turn-status" ? rtRecoveryRow(e, sid, time, flags) : null;
   if (recovery) return (e.enforcementGroups?.length || e.cacheStats || e.contextStats) ? h("div", { ...attrs, class: "rt-recovery-group" }, recovery, rtEnforcementEnd({ ...e, text: e.enforcementGroups?.length ? "强约束校验" : "本轮完成" }, sid, null, null)) : recovery;
   if (e.kind === "turn-status" && (e.enforcementGroups?.length || e.cacheStats || e.contextStats)) return rtEnforcementEnd(e, sid, time, flags);
+  if (e.kind === "notice" && e.inspection) return rtInspectionCard(e, sid, { time, meta, flags });
   const deployment = rtDeploymentNotice(e);
   if (deployment) return rtSystemNotice(e, deployment, { sid, time, flags, deployment: true });
   const enforcement = deployment ? null : rtEnforcementNotice(e);

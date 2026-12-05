@@ -1303,6 +1303,14 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     return { result: withReplyFallback(result, { completed: turnStatus === "completed", ...(turnStatus ? { turnStatus } : {}), deploy }), cacheable };
   });
   app.post("/api/runtime-sessions/:id/quick-replies", guard("control"), (c) => run(c, () => mgr.finalQuickReplies(param(c, "id"))));
+  // 体检范围卡片：用户提交勾选 / 确认规范适用性（平台写下用户的选择，脚本只认这份）
+  app.post("/api/runtime-sessions/:id/inspection-scope", guard("control"), (c) => run(c, async () => {
+    const b = await c.req.json<Record<string, unknown>>();
+    if (typeof b["key"] !== "string" || !b["key"].startsWith("ui-inspection:")) throw new RuntimeError("缺少体检卡片 key", 400, "RT_INPUT");
+    const out = await mgr.inspectionScopeAction(param(c, "id"), b["key"], { action: b["action"], selection: b["selection"], rulesDigest: b["rulesDigest"] });
+    const { runDir: _internal, ...display } = out.card;
+    return { card: display, message: out.message };
+  }));
   app.post("/api/runtime-sessions/:id/interrupt", guard("control"), (c) => run(c, () => mgr.interrupt(param(c, "id"), ctx.actor(c))));
   app.post("/api/runtime-sessions/:id/approvals/:approvalId", guard("control"), (c) => run(c, async () => {
     const b = await c.req.json<Record<string, unknown>>();

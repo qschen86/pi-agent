@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ENFORCEMENT_PROMPT_MARK } from "../src/memory-enforcement.js";
 import { PLATFORM_SKILLS_ROOT } from "../src/platform-skills.js";
 import { RuntimeSessionManager } from "../src/manager.js";
-import { UI_CLARIFY_DECLARATION, UI_DRAFT_INTENT, UI_REPORT_OPT_OUT, uiReportProblems, usedUiSkill } from "../src/ui-report-check.js";
+import { UI_CLARIFY_DECLARATION, UI_DRAFT_INTENT, UI_REPORT_OPT_OUT, UI_REVIEW_INTENT, uiReportProblems, usedUiSkill } from "../src/ui-report-check.js";
 import type { ProjectedEvent } from "../src/types.js";
 import { FakeDriver, until, tick } from "./fake-driver.js";
 
@@ -30,6 +30,12 @@ const runScript = (turnNo: number, cmd: string, base = DEPLOYED) =>
   ev({ turnNo, tool: { name: "bash", input: JSON.stringify({ command: `node ${base}/scripts/${cmd}` }), status: "completed" } });
 const userSays = (turnNo: number, text: string) =>
   ev({ turnNo, kind: "message", role: "user", text });
+const PLAN_SHA = "a".repeat(64);
+/** 平台记录的「清单锁定」工具事件：命令 + 输出里的计划哈希。 */
+const lockEvent = (turnNo: number, seq: number, sha = PLAN_SHA, run = RUN) =>
+  ev({ turnNo, seq, tool: { name: "bash", input: JSON.stringify({ command: `node ${DEPLOYED}/scripts/inspection-plan.mjs --run ${run} --lock` }), output: JSON.stringify({ locked: "x", sha256: sha }), status: "completed", exitCode: 0 } });
+const captureEvent = (turnNo: number, seq: number, run = RUN, extra = "") =>
+  ev({ turnNo, seq, tool: { name: "bash", input: JSON.stringify({ command: `node ${DEPLOYED}/scripts/record-capture.mjs --run ${run} --phase before ${extra}` }), status: "completed", exitCode: 0 } });
 
 describe("usedUiSkill", () => {
   it("counts slash invocation, reading deployed SKILL.md, or running deployed script; ignores worktree dev copies", () => {
@@ -47,7 +53,8 @@ describe("uiReportProblems", () => {
   beforeEach(() => { dir = mkdtempSync(join(tmpdir(), "ui-report-")); ws = join(dir, "ws"); mkdirSync(ws); });
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
 
-  const writeReport = (rel: string, json: Record<string, unknown> = { runId: RUN, mode: "review" }, metaSha?: string) => {
+  const planned = (mode: string) => ({ runId: RUN, mode, inspectionPlan: { runId: RUN }, inspectionPlanSha256: PLAN_SHA, ruleChecks: [] });
+  const writeReport = (rel: string, json: Record<string, unknown> = planned("review"), metaSha?: string) => {
     const d = join(ws, rel); mkdirSync(d, { recursive: true });
     const raw = `${JSON.stringify(json, null, 2)}\n`;
     writeFileSync(join(d, "report.json"), raw);
@@ -99,7 +106,7 @@ describe("uiReportProblems", () => {
     // 只是解释机制时提到文件名，不应被判「引用了不存在的文件」；但仍需交稿或声明
     const problems = uiReportProblems({ events: ask, since: 1, turnNo: 1, assistantText: "出稿脚本会生成单文件交互预览稿（那个产物文件名就叫预览页），这轮先不动手。", workspace: ws })!;
     expect(problems.join(" ")).not.toContain("文件不存在");
-    expect(uiReportProblems({ events: [readSkill(1), userSays(1, "看一下这页还有哪里丑")], since: 1, turnNo: 1, assistantText: "脚本会打包成 preview.html，并带签名。", workspace: ws })).toBeUndefined();
+    expect(uiReportProblems({ events: [readSkill(1), userSays(1, "看一下这页的文案有没有错字")], since: 1, turnNo: 1, assistantText: "脚本会打包成 preview.html，并带签名。", workspace: ws })).toBeUndefined();
   });
 
   it("validates preview.html when an authoring script ran or a path is cited", () => {
@@ -121,13 +128,66 @@ describe("uiReportProblems", () => {
   });
 
   it("validates report.html for review and deliver modes", () => {
-    const rev = writeReport(`.ui-refinement-runs/${RUN}`, { runId: RUN, mode: "review" });
-    const del = writeReport(`deliver/${RUN}`, { runId: RUN, mode: "deliver" });
-    const events = [readSkill(1), userSays(1, "帮我检查一下这页"), runScript(1, `generate-report.mjs --run ${RUN}`)];
+    const rev = writeReport(`.ui-refinement-runs/${RUN}`, planned("review"));
+    const del = writeReport(`deliver/${RUN}`, planned("deliver"));
+    const events = [readSkill(1), userSays(1, "帮我检查一下这页"), lockEvent(1, 10), captureEvent(1, 11), runScript(1, `generate-report.mjs --run ${RUN}`)];
     expect(uiReportProblems({ events, since: 1, turnNo: 1, assistantText: `体检完成，详见 [report.html](${rev})`, workspace: ws })).toEqual([]);
     expect(uiReportProblems({ events, since: 1, turnNo: 1, assistantText: `落地完成，详见 [report.html](${del})`, workspace: ws })).toEqual([]);
     expect(uiReportProblems({ events, since: 1, turnNo: 1, assistantText: "检查完了，一切正常。", workspace: ws })![0]).toContain("没有附上带目录的报告路径");
     expect(uiReportProblems({ events: [readSkill(1)], since: 1, turnNo: 1, assistantText: `[report](${writeReport("bad", { runId: RUN, mode: "refine" })})`, workspace: ws })![0]).toContain("只能是 review");
+  });
+
+  it("requires the inspection plan to be locked first: the platform's own tool record of --lock must match the report and precede screenshots", () => {
+    const rev = writeReport(`.ui-refinement-runs/${RUN}`, planned("review"));
+    const gen = runScript(1, `generate-report.mjs --run ${RUN}`);
+    const say = `体检完成 [report.html](${rev})`;
+    const problems = (events: ProjectedEvent[]) => uiReportProblems({ events: [readSkill(1), userSays(1, "帮我检查一下这页"), ...events], since: 1, turnNo: 1, assistantText: say, workspace: ws });
+    // 没有平台记录的锁定（模型自己改文件 / 重建锁定文件）
+    expect(problems([captureEvent(1, 11), gen])![0]).toContain("平台没有记录到这份报告的清单锁定");
+    // 锁定输出的哈希与报告里的不一致
+    expect(problems([lockEvent(1, 10, "b".repeat(64)), captureEvent(1, 11), gen])![0]).toContain("平台没有记录到这份报告的清单锁定");
+    // 别的运行的锁定不算
+    expect(problems([lockEvent(1, 10, PLAN_SHA, "ui-20261124-1800-zz00"), gen])![0]).toContain("平台没有记录到这份报告的清单锁定");
+    // 先登记截图、后锁定
+    expect(problems([captureEvent(1, 9), lockEvent(1, 10), gen])![0]).toContain("截图登记发生在清单锁定之前");
+    // 查询截图清单不算登记
+    expect(problems([captureEvent(1, 9, RUN, "--list"), lockEvent(1, 10), captureEvent(1, 11), gen])).toEqual([]);
+    // 锁定在更早的回合也认
+    expect(uiReportProblems({ events: [readSkill(1), lockEvent(1, 5), userSays(2, "帮我检查一下这页"), captureEvent(2, 20), runScript(2, `generate-report.mjs --run ${RUN}`)], since: 2, turnNo: 2, assistantText: say, workspace: ws })).toEqual([]);
+    // 报告里没有清单 / 逐条结果（手拼 JSON 也过不了签名之外的这一关）
+    const bare = writeReport("bare", { runId: RUN, mode: "review" });
+    expect(uiReportProblems({ events: [readSkill(1), userSays(1, "帮我检查一下这页"), lockEvent(1, 10), gen], since: 1, turnNo: 1, assistantText: `[report.html](${bare})`, workspace: ws })![0]).toContain("没有已锁定的检查清单");
+    // 只是引用旧报告（本轮没跑 generate-report）：老格式报告不拦
+    expect(uiReportProblems({ events: [readSkill(1)], since: 1, turnNo: 1, assistantText: `旧报告 [report.html](${bare})`, workspace: ws })).toEqual([]);
+  });
+
+  it("recognises the flow when commands hide the skill path and run id behind shell variables (run id read from the script output)", () => {
+    const rev = writeReport(`.ui-refinement-runs/${RUN}`, planned("review"));
+    const vars = (turnNo: number, seq: number, rest: string, output: string) =>
+      ev({ turnNo, seq, tool: { name: "bash", input: JSON.stringify({ command: `K=${DEPLOYED}/scripts; RUN=${RUN}; node $K/${rest}` }), output, status: "completed", exitCode: 0 } });
+    const lock = vars(1, 10, "inspection-plan.mjs --run $RUN --lock", JSON.stringify({ locked: `/data/runs/${RUN}/inspection-plan.json`, sha256: PLAN_SHA }));
+    const cap = vars(1, 11, "record-capture.mjs --run $RUN --phase before", JSON.stringify({ runId: RUN, recorded: {} }, null, 2));
+    const gen = vars(1, 12, "generate-report.mjs --run $RUN", JSON.stringify({ runId: RUN }));
+    const say = `体检完成 [report.html](${rev})`;
+    const problems = (events: ProjectedEvent[]) => uiReportProblems({ events: [readSkill(1), userSays(1, "帮我检查一下这页"), ...events], since: 1, turnNo: 1, assistantText: say, workspace: ws });
+    expect(problems([lock, cap, gen])).toEqual([]);
+    // 变量写法也要核对：没有锁定记录、或先截图后锁定，照样被拦
+    expect(problems([cap, gen])![0]).toContain("平台没有记录到这份报告的清单锁定");
+    expect(problems([vars(1, 9, "record-capture.mjs --run $RUN --phase before", JSON.stringify({ runId: RUN }, null, 2)), lock, gen])![0]).toContain("截图登记发生在清单锁定之前");
+  });
+
+  it("an explicit request to inspect / accept a page needs the report, or a clarification-only declaration", () => {
+    for (const t of ["帮我体检一下这个页面", "对设置页做一次界面验收", "页面体检", "落地验收", "UI 验收一下"]) expect(UI_REVIEW_INTENT.test(t), t).toBe(true);
+    for (const t of ["你review下开源发布应用的设计问题", "Review 一下设置页面的设计", "评审下首页界面的体验问题", "检查一下这页哪里丑", "这个页面好不好看"]) expect(UI_REVIEW_INTENT.test(t), t).toBe(true);
+    for (const t of ["检查 harness 页面检测逻辑", "验收和所有对外链接一律使用备用域名", "这个接口为什么慢", "review 下这个 PR 的设计", "review 一下这个接口的设计问题", "review 页面检测逻辑"]) expect(UI_REVIEW_INTENT.test(t), t).toBe(false);
+    const ask = (...more: ProjectedEvent[]) => ({ events: [userSays(1, "帮我体检一下设置页"), ...more], since: 1, turnNo: 1, workspace: ws });
+    // 没读技能、也没出报告
+    expect(uiReportProblems({ ...ask(), assistantText: "设置页整体不错。" })![0]).toContain("界面体检 / 落地验收");
+    // 读了技能但没出报告
+    expect(uiReportProblems({ ...ask(readSkill(1)), assistantText: "我看了一下，问题不大。" })![0]).toContain("没有交付 generate-report.mjs 生成的报告");
+    // 明写只澄清 / 未使用 → 放行
+    expect(uiReportProblems({ ...ask(readSkill(1)), assistantText: "本轮只澄清需求：要查哪几个页面？" })).toBeUndefined();
+    expect(uiReportProblems({ ...ask(), assistantText: `${UI_REPORT_OPT_OUT}，只是在聊接口。` })).toBeUndefined();
   });
 });
 
@@ -162,6 +222,21 @@ describe("contract: preview.mjs & generate-report.mjs pass platform check", () =
 
   it("generate-report.mjs outputs signed report.html that passes uiReportProblems and detects tampering", () => {
     expect(node("snapshot.mjs", ["--workspace", repo, "--run", RUN]).status).toBe(0);
+    // 用户勾选：手机 + 浅色 / 夜间 + 首屏（与下面登记的两张截图一致）；平台在用户于卡片上提交后写下 user-selection.json
+    writeFileSync(join(runs, RUN, "user-selection.json"), JSON.stringify({ routes: ["/"], viewports: ["390x844"], themes: ["light", "dark"], states: ["initial"] }));
+    const picked = node("inspection-plan.mjs", ["--run", RUN, "--app", "heji-web", "--routes", '["/"]', "--select", '{"viewports":["phone"],"themes":["light","dark"],"states":["initial"]}']);
+    expect(picked.status, picked.stderr).toBe(0);
+    const confirmedRules = node("inspection-plan.mjs", ["--run", RUN, "--confirm-rules", "{}"]);
+    expect(confirmedRules.status, confirmedRules.stderr).toBe(0);
+    writeFileSync(join(runs, RUN, "user-rules-confirmed.json"), JSON.stringify({ rulesDigest: JSON.parse(confirmedRules.stdout).rulesDigest }));
+    const lock = node("inspection-plan.mjs", ["--run", RUN, "--lock"]);
+    expect(lock.status, lock.stderr).toBe(0);
+    const plan = JSON.parse(readFileSync(join(runs, RUN, "inspection-plan.json"), "utf8")).plan;
+    const coverage = {
+      ruleChecks: plan.rules.map((r: { id: string; applicable: boolean; reason: string }) => r.applicable ? ({ id: r.id, status: "failed", detail: "测试夹具：勾选后不留 not_run，这里只验证报告生成与签名", evidence: ["receipt:r-dark-0001"] }) : ({ id: r.id, status: "not_applicable", detail: r.reason })),
+      usabilityChecks: plan.scenarios.filter((s: { applicable: boolean }) => s.applicable).map((s: { route: string; viewport: string; theme: string; state: string }) => ({ route: s.route, viewport: s.viewport, theme: s.theme, state: s.state,
+        automatic: { status: "failed", detail: "测试夹具" }, visual: { status: "failed", detail: "测试夹具" } }))
+    };
     const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
     const shot = (name: string, theme: string, receipt: string) => {
       const f = join(runs, name); writeFileSync(f, png);
@@ -169,8 +244,8 @@ describe("contract: preview.mjs & generate-report.mjs pass platform check", () =
     };
     shot("l.png", "light", "r-light-0001"); shot("d.png", "dark", "r-dark-0001");
     writeFileSync(join(runs, RUN, "report.draft.json"), JSON.stringify({
-      appId: "heji-web", mode: "review", status: "completed", verification: "not_run", inspection: "browser", summary: "检查摘要 <script>alert(1)</script>",
-      findings: [{ id: "F1", severity: "Major", dimension: "consistency", location: "全局样式", impact: "夜间对比偏弱", evidence: ["receipt:r-dark-0001"], recommendation: "调深底色" }]
+      appId: "heji-web", mode: "review", status: "completed", verification: "failed", inspection: "browser", summary: "检查摘要 <script>alert(1)</script>",
+      ...coverage, findings: [{ id: "F1", severity: "Major", dimension: "consistency", location: "全局样式", impact: "夜间对比偏弱", evidence: ["receipt:r-dark-0001"], recommendation: "调深底色" }]
     }));
     const r = node("generate-report.mjs", ["--run", RUN]);
     expect(r.status, r.stderr).toBe(0);
@@ -178,8 +253,19 @@ describe("contract: preview.mjs & generate-report.mjs pass platform check", () =
     const html = readFileSync(out.reportHtml, "utf8");
     expect(html).toContain("data:image/png;base64,");
     expect(html).not.toContain("<script>alert(1)</script>");
-    const events = [readSkill(1), runScript(1, `generate-report.mjs --run ${RUN}`)];
+    const events = [readSkill(1), ev({ turnNo: 1, seq: 1, tool: { name: "bash", input: JSON.stringify({ command: `node ${DEPLOYED}/scripts/inspection-plan.mjs --run ${RUN} --lock` }), output: lock.stdout, status: "completed", exitCode: 0 } }), captureEvent(1, 2), runScript(1, `generate-report.mjs --run ${RUN}`)];
     expect(uiReportProblems({ events, since: 1, turnNo: 1, assistantText: `体检结果见 [report.html](${out.reportHtml})`, workspace: repo })).toEqual([]);
+    // 锁定命令的输出被重定向 / 截断：平台认脚本旁路写下的 lock-record.json，但必须真有一次成功的 --lock 命令
+    const redirected = [events[0]!, ev({ turnNo: 1, seq: 1, tool: { name: "bash", input: JSON.stringify({ command: `node ${DEPLOYED}/scripts/inspection-plan.mjs --run ${RUN} --lock > /tmp/out.json` }), output: "", status: "completed", exitCode: 0 } }), events[2]!, events[3]!];
+    const ask = (evts: typeof events) => uiReportProblems({ events: evts, since: 1, turnNo: 1, assistantText: `体检结果见 [report.html](${out.reportHtml})`, workspace: repo });
+    expect(ask(redirected)).toEqual([]);
+    expect(ask([events[0]!, events[2]!, events[3]!])![0]).toContain("没有记录到这份报告的清单锁定"); // 一次锁定命令都没跑过
+    const recordFile = join(repo, ".ui-refinement-runs", RUN, "lock-record.json");
+    const record = readFileSync(recordFile, "utf8");
+    writeFileSync(recordFile, record.replace(/[0-9a-f]{64}/, "0".repeat(64)));
+    expect(ask(redirected)![0]).toContain("没有记录到这份报告的清单锁定"); // 旁路记录的哈希对不上
+    writeFileSync(recordFile, record);
+    expect(ask([events[0]!, events[2]!, ev({ turnNo: 1, seq: 3, tool: { name: "bash", input: JSON.stringify({ command: `node ${DEPLOYED}/scripts/inspection-plan.mjs --run ${RUN} --lock` }), output: "", status: "completed", exitCode: 0 } }), events[3]!])![0]).toContain("截图登记发生在清单锁定之前");
     writeFileSync(join(repo, ".ui-refinement-runs", RUN, "report.json"), `${readFileSync(join(repo, ".ui-refinement-runs", RUN, "report.json"), "utf8")} `);
     expect(uiReportProblems({ events, since: 1, turnNo: 1, assistantText: `[report.html](${out.reportHtml})`, workspace: repo })![0]).toContain("被改过");
   });
@@ -206,7 +292,7 @@ describe("manager: enforceUiReport", () => {
     await until(() => driver.turns.length === 1);
     // 第一轮纯对话澄清：已经明写「本轮只澄清需求」→ 应当直接放行，不触发补救续发
     say(0, "本轮只澄清需求：1. 更偏向暖纸风还是清爽工具风？2. 需要兼顾 PC 桌面端吗？");
-    await tick(150);
+    await until(() => mgr.store.binding(pid)?.status === "idle" && !mgr.store.binding(pid)?.turns.at(-1)?.completionPending);
     expect(driver.turns).toHaveLength(1);
 
     // 新会话：引用手写的假 preview.html（带目录的真实引用）应当被门禁拦截
@@ -235,7 +321,9 @@ describe("manager: enforceUiReport", () => {
     const pid = await start("你review一下这页导航");
     await until(() => driver.turns.length === 1);
     say(0, "看完了，有两处对齐问题。");
-    await tick(150);
+    await until(() => mgr.store.binding(pid)?.turns[0]?.completionPending === true);
+    await expect(mgr.sendTurn(pid, { idempotencyKey: "ui-auto-during-check", prompt: "给出设计稿", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test")).rejects.toMatchObject({ code: "RT_BUSY" });
+    await until(() => mgr.store.binding(pid)?.status === "idle" && !mgr.store.binding(pid)?.turns.at(-1)?.completionPending);
     expect(driver.turns).toHaveLength(1);
     await mgr.sendTurn(pid, { idempotencyKey: `ui-auto-${Math.random().toString(36).slice(2, 10)}`, prompt: "给出设计稿", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
     await until(() => driver.turns.length === 2);

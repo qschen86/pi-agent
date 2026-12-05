@@ -269,6 +269,9 @@ export class WebPushService {
   private collectBindingEvent(b: SessionBinding, e: ProjectedEvent, snapshot?: RecoverySnapshot): void {
     const id = b.platformSessionId;
     if (e.kind === "message" && e.role === "assistant" && (e.text?.trim() || e.attachments?.length)) {
+      const turn = b.turns.find(t => t.turnNo === e.turnNo);
+      // 新轮次的回复由最终交付通知承接；补齐期间不提前推送中间答案。
+      if (turn?.completionManaged) return;
       this.enqueue({ id: `reply:${id}:${e.key}`, sessionId: id, turnNo: e.turnNo, kind: "reply", title: b.title,
         text: e.text?.slice(0, 300) || "回复包含图片", at: Date.parse(e.recordedAt), expires: Date.parse(e.recordedAt) + TTL }, snapshot);
     } else if (e.kind === "approval" && e.status === "pending") {
@@ -287,11 +290,11 @@ export class WebPushService {
   private collectBindingSession(b: SessionBinding, snapshot?: RecoverySnapshot): void {
     const id = b.platformSessionId;
     for (const turn of b.turns) {
-      if (!["completed", "failed"].includes(turn.status) || !turn.endedAt) continue;
+      if (turn.completionPending || turn.continuedBy || !["completed", "failed"].includes(turn.status) || !turn.endedAt) continue;
       const at = Date.parse(turn.endedAt);
       if (at + TTL <= this.now()) continue;
       const message = this.opts.runtime.store.events(id).filter(e => e.turnNo === turn.turnNo && e.role === "assistant" && e.kind === "message" && !e.partial && !e.subagent && e.source !== "history").at(-1);
-      const merged = turn.status === "completed" && message && at - Date.parse(message.recordedAt) <= 5000;
+      const merged = turn.status === "completed" && message && (turn.completionManaged || at - Date.parse(message.recordedAt) <= 5000);
       this.enqueue({ id: `turn:${id}:${turn.turnNo}:${turn.status}`, sessionId: id, turnNo: turn.turnNo,
         kind: turn.status as "completed" | "failed", title: b.title, text: message?.text?.slice(0, 300) ?? turn.statusReason ?? "",
         at, expires: at + TTL, ...(merged ? { messageId: `reply:${id}:${message.key}` } : {}) }, snapshot);

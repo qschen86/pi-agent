@@ -849,6 +849,7 @@ async function rtLoadView(id, gen) {
 function rtApplyConfirmedView(id, v) {
   if (JSON.stringify(ui.rt.view) !== JSON.stringify(v)) ui.rt.view = { ...v, ...(ui.rt.usageFor === id && ui.rt.view?.usage ? {usage:ui.rt.view.usage} : {}) }; ui.rt.viewError = ""; ui.rt.viewSyncError = ''; ui.rt.syncError = ui.rt.messageSyncError || ''; ui.rt.statusConfirmed = true;
   ui.rt.diskDisplay = null; window.piOpenTiming?.mark('body-net');
+  rtApplyInspectionUpdates(v.inspectionUpdates);
   if (typeof sessionPersistCurrent === 'function') sessionPersistCurrent({kind:'rt',id});
   void rtLoadVisibleUsage();
 }
@@ -976,6 +977,7 @@ async function rtTrySyncOnce(id,gen) {
   r.view={...result.state,...(old?.usage?{usage:old.usage}:{}),...((old?.profile||r.profiles?.find(p=>p.runtimeKind===result.state.session?.runtimeKind))?{profile:old?.profile||r.profiles.find(p=>p.runtimeKind===result.state.session?.runtimeKind)}:{}),...(syncedRateLimit?{rateLimit:syncedRateLimit}:{}),...(old?.balances?{balances:old.balances}:{})};
   r.statusConfirmed=true;r.viewError='';r.viewSyncError='';r.syncError='';r.diskDisplay=null;window.piOpenTiming?.mark('body-net');
   rtApplyMessages({events:result.items.map(i=>i.value),...result.window},id,gen,true);
+  rtApplyInspectionUpdates(result.state.inspectionUpdates);
   r.appliedSyncCursor=result.cursor;r.appliedSyncEpoch=result.epoch;
   void rtLoadVisibleUsage();
   return true;
@@ -1418,6 +1420,22 @@ function rtOnEvent(e) {
   rtPatchEventRow(e, i < 0);
 }
 
+/** Refresh only cards already in the reading window, without inserting old
+ * history, changing pagination cursors, scrolling, or incrementing unread. */
+function rtApplyInspectionUpdates(updates) {
+  for (const e of updates || []) {
+    if (!e.inspection) continue;
+    const i = ui.rt.events.findIndex(x => x.key === e.key);
+    if (i < 0 || JSON.stringify(ui.rt.events[i]) === JSON.stringify(e)) continue;
+    ui.rt.events[i] = e;
+    ui.rt.panelRevision = (ui.rt.panelRevision || 0) + 1;
+    const box = document.querySelector('.rt-transcript');
+    const reading = box && sessionReadingCapture(box, ui.rt.atBottom);
+    rtPatchEventRow(e, false);
+    if (box) sessionReadingRestore(box, reading);
+  }
+}
+
 /* ------------------------------ 局部更新 ------------------------------ */
 
 function rtPatchConn() {
@@ -1440,7 +1458,11 @@ function rtPatchBlock(box, e, isNew) {
   // 正文之后才到的思考要挪到正文前面：整段重绘
   if (e.kind === "reasoning" && e.key.endsWith(":thinking") && box.querySelector(`[data-ev-key="${CSS.escape(e.key.slice(0, -":thinking".length))}"]`) && !box.querySelector(`[data-ev-key="${CSS.escape(e.key)}"]`)) { rtRerenderTranscript(box); return; }
   const block = rtBlocks(events).find((b) => rtBlockEvents(b).some((x) => x.key === e.key));
-  if (!block) return;
+  if (!block) {
+    // 核验中的执行结束记录可能已在旧投影中显示，实时更新时也要移除。
+    if (e.completionPending) rtRerenderTranscript(box);
+    return;
+  }
   const items = rtBlockEvents(block);
   const top = (el) => { let n = el; while (n && n.parentElement !== box) n = n.parentElement; return n; };
   const old = new Set(items.map((x) => top(box.querySelector(`[data-ev-key="${CSS.escape(x.key)}"]`))).filter(Boolean));

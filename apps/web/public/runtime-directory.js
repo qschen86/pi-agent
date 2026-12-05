@@ -418,16 +418,20 @@ function rtQuickRow() {
   const items = window.piNavMode.quickItems?.() || [];
   if (!items.length) return null;
   void window.piNavMode.loadBadges?.();
-  return h("nav", { class: "rt-quick-row", "aria-label": "快捷入口", "data-key": "rt-quick-row" },
+  const row = h("nav", { class: "rt-quick-row", "aria-label": "快捷入口", "data-key": "rt-quick-row" },
     items.map((it) => {
       const icon = h("span", { class: "rt-quick-icon", "aria-hidden": "true" });
       icon.innerHTML = it.icon;
       return h("button", { type: "button", class: "rt-quick-tab", "data-quick-kind": it.kind, title: `打开${it.label}`, "aria-label": `打开${it.label}`, onclick: () => window.piNavMode.openQuick(it.kind) },
         icon, h("span", { class: "rt-quick-label" }, it.label));
     }));
+  // 列表每次重绘都会重建这一排：建好就先按缓存把数字补上，不能等下一次 badges 事件（缓存未过期时不会再发）——否则数字会时有时无。
+  rtQuickPaint(row);
+  return row;
 }
-function rtQuickPaint() {
-  const row = document.querySelector(".rt-quick-row");
+function rtQuickPaint(row) {
+  // 事件监听会把 Event 传进来：只接受元素，其余情况取页面上那一条
+  if (!(row instanceof Element)) row = document.querySelector(".rt-quick-row");
   if (!row || !window.piNavMode?.quickBadge) return;
   for (const tab of row.querySelectorAll(".rt-quick-tab")) {
     const kind = tab.dataset.quickKind, label = tab.querySelector(".rt-quick-label")?.textContent || "";

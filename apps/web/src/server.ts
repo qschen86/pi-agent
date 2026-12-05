@@ -1,7 +1,7 @@
 import {CapabilityGateway,GatewayStore,FileVault} from '@pi-agent/capability-gateway';
 import {mountCapabilityRoutes} from './capability-routes.js';
 import {redact as redactCapabilityText} from '../../../packages/runtime-sessions/src/redact.js';
-import type { OpenSourceRelease } from './open-source-release.js';
+import type { ReleaseService } from './ui-preview-release.js';
 import { CommunicationsStore } from './communications-store.js';
 import { LocalCliInventory } from './local-cli-resources.js';
 import { mountLinkPreviewRoutes } from './link-preview.js';
@@ -246,7 +246,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
   /** 错题本：识图、出题、验题、讲解共用的模型端口；不传就只能浏览已有数据。 */
   wrongBookPort?: ModelInvocationPort;
   /** 可选应用开关（设置里启用 / 关闭）：edition 'full' 是完整实例（默认全开，保持现状）；'homebrew' 是公开版（默认只开基础）。不传按完整实例。 */
-  openSourceRelease?: OpenSourceRelease;
+  openSourceRelease?: ReleaseService;
   appSwitches?: { edition: 'full' | 'homebrew' };
   /** 产物智能打标：点「加入产物」时按内容选标签；不传则接口返回 503。 */
   artifactTagPort?: ModelInvocationPort;

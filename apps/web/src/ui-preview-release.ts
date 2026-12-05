@@ -1,0 +1,79 @@
+import type { OpenSourceRelease } from './open-source-release.js';
+
+/** HTTP contract shared by the real publisher and the UI-only preview. */
+export type ReleaseService = Pick<OpenSourceRelease, 'status' | 'inspect' | 'approve' | 'cancel' | 'dismiss' | 'retry'>;
+
+/** demo：正常流程；empty：没有历史版本；analysis-failed：检测会失败；build-failed：构建会失败（可「继续发布」再失败）。 */
+export type PreviewReleaseMode = 'demo' | 'empty' | 'analysis-failed' | 'build-failed';
+export const PREVIEW_RELEASE_MODES: readonly PreviewReleaseMode[] = ['demo', 'empty', 'analysis-failed', 'build-failed'];
+
+/** Entirely in-memory demo. Never constructs the publisher or reads a repository,
+ * credentials, release state, model account or GitHub. Each preview owns its state. */
+export class PreviewOpenSourceRelease implements ReleaseService {
+  private plan: Awaited<ReturnType<OpenSourceRelease['status']>>['plan'] = null;
+  private job: Awaited<ReturnType<OpenSourceRelease['status']>>['job'] = null;
+  private analysisAt: number | undefined;
+  private analysisError: string | undefined;
+  private history: Array<{ version: string; status: string; at: string; features: number; files: number }>;
+
+  constructor(private readonly mode: PreviewReleaseMode = 'demo') {
+    this.history = mode === 'empty' ? [] : [{ version: '0.1.4', status: 'published', at: '演示数据 · 2026-12-01', features: 3, files: 12 }];
+  }
+  async status() {
+    if (this.analysisAt !== undefined && Date.now() - this.analysisAt >= 1000 && this.mode === 'analysis-failed') {
+      this.analysisError = '演示：发布分析失败，请重新分析。原因：演示环境模拟的检测失败（未执行真实检测）';
+      this.analysisAt = undefined;
+    } else if (this.analysisAt !== undefined && Date.now() - this.analysisAt >= 1000) {
+      this.plan = {
+        id: 'preview-candidate', source: 'a'.repeat(40), base: 'b'.repeat(40), commit: 'c'.repeat(40),
+        latest: 'v0.1.4', version: '0.1.5',
+        changes: [{ area: '工作台界面', brain: false, files: ['apps/web/public/app.js', 'apps/web/public/styles.css'] }],
+        assessment: { summary: '演示候选：改善手机阅读与发布状态提示。', blocked: false, features: [
+          { title: '手机阅读体验优化', area: '工作台界面', assessment: '演示功能：调整内容间距，保留完整操作入口。' },
+          { title: '发布状态提示', area: '开源发布', assessment: '演示功能：清楚展示构建进度和历史版本。' }
+        ] }
+      };
+      this.analysisAt = undefined;
+    }
+    if (this.job && this.job.phase !== 'complete' && !this.job.error && Date.now() - this.job.startedAt >= 3000 && this.mode === 'build-failed') {
+      this.job = { ...this.job, error: '演示：构建失败，Release 还没有公开（演示环境模拟的失败，未执行真实构建）' };
+    } else if (this.job && this.job.phase !== 'complete' && !this.job.error && Date.now() - this.job.startedAt >= 3000) {
+      this.job = { ...this.job, phase: 'complete' };
+      this.plan = null;
+      this.history.unshift({ version: this.job.plan.version, status: 'published', at: '演示完成 · 未执行真实发布', features: this.job.approved.length, files: 2 });
+    }
+    return structuredClone({ preview: true, plan: this.plan, job: this.job, history: this.history,
+      analysis: { state: this.analysisAt !== undefined ? 'running' : this.analysisError ? 'failed' : this.plan ? 'ready' : 'idle',
+        ...(this.analysisAt !== undefined ? { startedAt: this.analysisAt } : {}), ...(this.analysisError ? { error: this.analysisError } : {}) } });
+  }
+  async inspect(refresh = false) {
+    if (refresh && this.analysisAt === undefined && (!this.job || this.job.phase === 'complete')) {
+      this.plan = null;
+      this.analysisError = undefined;
+      this.analysisAt = Date.now();
+    }
+    return this.status();
+  }
+  async approve(id: unknown, selected: unknown) {
+    if (!this.plan || id !== this.plan.id || !Array.isArray(selected) ||
+        selected.some(i => !Number.isInteger(i) || !this.plan!.assessment.features[i])) throw Error('演示候选或功能选择无效');
+    this.job = { plan: this.plan, approved: [...new Set<number>(selected)].map(i => this.plan!.assessment.features[i]!.title), phase: 'building', startedAt: Date.now() };
+    return structuredClone(this.job);
+  }
+  async cancel(id: unknown) {
+    if (typeof id !== 'string') throw Error('演示候选已失效');
+    if (id !== (this.job?.phase !== 'complete' ? this.job?.plan.id : undefined) && id !== this.plan?.id) throw Error('演示候选已失效');
+    this.job = null;
+    this.plan = null;
+    this.analysisAt = undefined;
+    this.analysisError = undefined;
+    return this.status();
+  }
+  async dismiss(id: unknown) { return this.cancel(id); }
+  async retry(id: unknown): Promise<NonNullable<Awaited<ReturnType<OpenSourceRelease['status']>>['job']>> {
+    if (!this.job?.error || id !== this.job.plan.id) throw Error('当前演示没有失败的构建，请新建发布');
+    const { error: _error, ...rest } = this.job;
+    this.job = { ...rest, startedAt: Date.now() };
+    return structuredClone(this.job);
+  }
+}

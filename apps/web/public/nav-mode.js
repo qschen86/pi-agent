@@ -172,8 +172,9 @@
     /** 设置 → 会话列表：「顶栏快捷栏」当前是否显示。 */
     quickNavVisible: () => quickVisible,
     setQuickNav,
-    /** 笔记变更后由 app.js 调：下一次 mount / 回前台读到的是新数字。 */
-    invalidateBadges: () => { badgeData = null; void loadBadges(true); },
+    /** 笔记变更后由 app.js 调：下一次 mount / 回前台读到的是新数字。
+        旧数字留到新结果回来再换：中途重绘（PC 快捷栏）不会先空一拍再补上。 */
+    invalidateBadges: () => { badgeAt = 0; void loadBadges(true); },
   };
 
   // 换页、切模式、转屏都会换这一格；一级页身份写在 body 的 class 上，跟着它同步。

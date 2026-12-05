@@ -22,7 +22,6 @@ export const DESIGN_FILES = [
   ['对比度检查','scripts/test/design-contrast.test.mjs'], ['存量迁移工具','scripts/design-migrate.mjs'],
   ['变更日志','docs/design/CHANGELOG.md'],
 ] as const;
-const SUBAPPS = ['challenge-island','pet-math-game','ring-toss','word-detective','wrong-book'];
 const MAX_BYTES = 2 * 1024 * 1024;
 
 async function safeText(root: string, path: string) {
@@ -42,14 +41,7 @@ export async function readDesignFile(id: string, root = DESIGN_ROOT) {
   } catch { return null; }
 }
 
-type RatchetModule = {
-  scanRepo(root: string): { files: Record<string, unknown> };
-  readBaseline(root: string): unknown;
-  compare(current: unknown, baseline: unknown): { violations: unknown[] };
-  totals(files: unknown): Record<string, number>;
-};
-type ChangelogModule = { parseChangelog(text: string): { date: string; title: string; files: string[]; why: string; source: string }[] };
-type StyleModule = { renderPlatformTokenBlock(css: string): string; applyPlatformTokenBlock(css: string, block: string): string };
+type ChangelogModule = { parseChangelog(text: string): { version: string; date: string; title: string; files: string[]; why: string; source: string }[]; currentVersion(text: string): string | null };
 async function tool<T>(root: string, path: string): Promise<T> {
   await safeText(root, path); // Reject symlinks escaping the serving source tree.
   return import(pathToFileURL(join(root, path)).href) as Promise<T>;
@@ -60,54 +52,17 @@ export async function designSnapshot(root = DESIGN_ROOT, now = new Date()) {
     try { const { modifiedAt } = await safeText(root, path); return { id: String(i), name, path, available: true, modifiedAt }; }
     catch { return { id: String(i), name, path, available: false, modifiedAt: null }; }
   }));
-  const [ratchet, inheritance, rules, changelog] = await Promise.all([
-    (async () => {
-      try {
-        const m = await tool<RatchetModule>(root, 'scripts/design-ratchet.mjs');
-        const current = m.scanRepo(root), baseline = m.readBaseline(root);
-        if (!baseline) throw new Error('missing-baseline');
-        const violations = m.compare(current, baseline).violations.length;
-        return { status: violations ? 'failed' : 'passed', violations, totals: m.totals(current.files) };
-      } catch { return { status: 'unavailable', violations: null, totals: {} }; }
-    })(),
-    (async () => {
-      try {
-        const m = await tool<StyleModule>(root, 'skills/platform/ui-design-refinement/scripts/style.mjs');
-        const { content } = await safeText(root, 'apps/web/public/styles.css');
-        const block = m.renderPlatformTokenBlock(content);
-        const apps = await Promise.all(SUBAPPS.map(async id => {
-          try { const { content } = await safeText(root, `apps/${id}/styles.css`); return { id, status: m.applyPlatformTokenBlock(content, block) === content ? 'current' : 'stale' }; }
-          catch { return { id, status: 'unavailable' }; }
-        }));
-        return { status: apps.some(a => a.status === 'unavailable') ? 'unavailable' : apps.some(a => a.status === 'stale') ? 'failed' : 'passed', apps };
-      } catch { return { status: 'unavailable', apps: [] }; }
-    })(),
-    (async () => {
-      try {
-        const paths = DESIGN_FILES.filter(([,path]) => path === 'docs/design/platform-baseline.md' || path.startsWith('docs/design/patterns/'));
-        const texts = await Promise.all(paths.map(([,path]) => safeText(root, path)));
-        const rows = texts.flatMap(({content}) => content.split(/^### (?=(?:PB|PT)-\d{2,3} )/m).slice(1).map(block => {
-          const id = /^(PB-\d{3}|PT-\d{2})/.exec(block)?.[1] ?? '';
-          const date = /- 复核：(\d{4}-\d{2}-\d{2})/.exec(block)?.[1] ?? null;
-          const stamp = date ? Date.parse(`${date}T00:00:00+08:00`) : NaN;
-          return { id, reviewed: date, due: !Number.isFinite(stamp) || now.getTime() - stamp > 90 * 86400000 };
-        }));
-        const overdue = rows.filter(r=>r.due).length;
-        return { status: rows.length ? (overdue ? 'due' : 'passed') : 'unavailable', total: rows.length, overdue, rows };
-      } catch { return { status: 'unavailable', total: null, overdue: null, rows: [] }; }
-    })(),
-    (async () => {
-      try {
-        const m = await tool<ChangelogModule>(root, 'scripts/design-changelog.mjs');
-        const { content } = await safeText(root, 'docs/design/CHANGELOG.md');
-        const entries = m.parseChangelog(content).slice(0, 100).map(e => ({
-          ...e, files: e.files.map(path => { const id = DESIGN_FILES.findIndex(([, p]) => p === path); return { path, id: id < 0 ? null : String(id), name: id < 0 ? null : DESIGN_FILES[id][0] }; }),
-        }));
-        return { status: entries.length ? 'ok' : 'unavailable', entries };
-      } catch { return { status: 'unavailable', entries: [] }; }
-    })(),
-  ]);
-  return { generatedAt: now.toISOString(), source: 'serving-source', workspace: resolveRepoRoot(root), files, checks: { ratchet, inheritance, rules }, changelog };
+  const changelog = await (async () => {
+    try {
+      const m = await tool<ChangelogModule>(root, 'scripts/design-changelog.mjs');
+      const { content } = await safeText(root, 'docs/design/CHANGELOG.md');
+      const entries = m.parseChangelog(content).slice(0, 100).map(e => ({
+        ...e, files: e.files.map(path => { const id = DESIGN_FILES.findIndex(([, p]) => p === path); return { path, id: id < 0 ? null : String(id), name: id < 0 ? null : DESIGN_FILES[id][0] }; }),
+      }));
+      return { status: entries.length ? 'ok' : 'unavailable', version: m.currentVersion(content), entries };
+    } catch { return { status: 'unavailable', version: null, entries: [] }; }
+  })();
+  return { generatedAt: now.toISOString(), source: 'serving-source', workspace: resolveRepoRoot(root), files, changelog };
 }
 
 export function mountDesignHarness(app: Hono, allowed: (c: Context)=>boolean, root = DESIGN_ROOT) {

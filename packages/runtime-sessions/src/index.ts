@@ -56,3 +56,5 @@ export { platformInjections, platformInjectionItem, platformChecks, PROCESS_CLEA
 export type { PlatformInjectionItem, PlatformCheckItem } from "./platform-injection.js";
 export { platformLookups, platformLookupItem, recalledFromOutput, classifyIndexOps, classifyIndexRead, LOOKUP_KINDS } from "./platform-memory-lookups.js";
 export type { PlatformLookupItem, RecalledEntry, IndexOp, IndexRead, LookupKind, LookupHow } from "./platform-memory-lookups.js";
+
+export { visibleTurns, visibleBinding } from "./turn-presentation.js";

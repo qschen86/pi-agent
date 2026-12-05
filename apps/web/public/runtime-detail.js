@@ -109,6 +109,7 @@ function rtDetailRenderSoft() {
   swap(".rt-info", rtInfo(v));
   swap(".rt-approvals", rtApprovals(v));
   swap(".rt-composer", rtComposer(v));
+  rtInspectionSync();
   rtPatchOutgoing();
   if (transcript?.isConnected) sessionReadingRestore(transcript, reading);
   if (key) { const again = document.querySelector(`[data-key="${key}"]`); if (again) { again.focus(); if (sel) again.setSelectionRange(sel[0], sel[1]); } }
@@ -1539,7 +1540,7 @@ function rtApprovals(v) {
     h("dl", { class: "kv rt-approval-body" },
       h("dt", {}, "动作"), h("dd", {}, h("pre", { class: "rt-code" }, h("code", {}, a.action))),
       h("dt", {}, "范围"), h("dd", {}, a.scope || "—", a.runtimeSessionScope ? h("p", {class:"muted small"}, a.runtimeSessionScope) : null),
-      h("dt", {}, "来源"), h("dd", {}, `${a.source} · 第 ${a.turnNo} 轮 · 请求 ${a.nativeRequestId}`)),
+      h("dt", {}, "来源"), h("dd", {}, `${a.source} · 第 ${rtDisplayTurnNo(a.turnNo)} 轮 · 请求 ${a.nativeRequestId}`)),
     rtApprovalActionRow(gate, "当前入口没有控制权限，不能处理审批", (waiting) => [
       h("button", { type: "button", class: "btn", disabled: !!ui.rt.busy || waiting, onclick: () => rtDecide(a, false) }, "拒绝"),
       h("button", { type: "button", class: "btn primary", disabled: !!ui.rt.busy || waiting, onclick: () => rtDecide(a, true) }, a.runtimeSessionScope ? "本次" : "批准本次"),
@@ -2849,7 +2850,7 @@ function rtWebEntry(item, preview = false) {
     field(item.status === 'failed' ? '失败原因' : !search ? '读取说明' : '备注',item.note),
     item.occurredAt ? field('时间',rtTime(item.occurredAt)) : null,
     field('调用工具',item.tool),
-    item.turnNo !== undefined ? field('所在轮次',`第 ${item.turnNo} 轮`) : null));
+    item.turnNo !== undefined ? field('所在轮次',`第 ${rtDisplayTurnNo(item.turnNo)} 轮`) : null));
   return row;
 }
 /** 本会话里平台公共记忆的两类记录：首轮注入（正文）+ 之后对按需索引的查阅。Pi / Codex / Claude 自己的私有记忆不在这里显示。 */
@@ -2881,7 +2882,7 @@ function rtCheckIcon(phase) {
 }
 /** 一次强约束校验：卡片里一句话（与时间线通知相同），点开看每条规则的检查项、问题和给模型的改法。 */
 function rtCheckEntry(item, preview = false) {
-  const action = `校验${item.turnNo !== undefined ? ` · 第 ${item.turnNo} 轮` : ''} · ${RT_CHECK_PHASE[item.phase] || item.phase}`;
+  const action = `校验${item.turnNo !== undefined ? ` · 第 ${rtDisplayTurnNo(item.turnNo)} 轮` : ''} · ${RT_CHECK_PHASE[item.phase] || item.phase}`;
   const title = item.notice || `强约束校验：${item.rules.map(r => `「${r.topic}」`).join('、')}`;
   const row=h('details',{class:`rt-memory-entry platform check ${item.phase}`,'data-memory-event':item.key},
     h('summary',{},h('span',{class:'rt-memory-meta'},rtCheckIcon(item.phase),h('span',{class:'rt-memory-scope platform',title:'平台公共记忆'},'平台记忆'),h('span',{class:'rt-memory-action',title:action},action),h('time',{'data-rt-memory-at':item.at,datetime:item.at,title:rtTime(item.at)},rtAgo(item.at))),
@@ -2899,7 +2900,7 @@ function rtCheckEntry(item, preview = false) {
       r.note ? h('div',{class:'rt-check-note'},h('strong',{},'原因：'),r.note) : null,
       r.problem ? h('div',{class:'rt-check-problem'},h('strong',{},'问题：'),r.problem) : null,
       r.fix ? h('div',{class:'rt-check-fix'},h('strong',{},'给模型的改法：'),h('pre',{class:'rt-injection-text'},r.fix)) : null))),
-    item.turnNo !== undefined ? field('所在轮次',`第 ${item.turnNo} 轮`) : null,
+    item.turnNo !== undefined ? field('所在轮次',`第 ${rtDisplayTurnNo(item.turnNo)} 轮`) : null,
     field('校验时间',rtTime(item.at)),
     field('平台会话 ID',h('a',{class:'rt-session-id',href:`#/rt/${encodeURIComponent(rtId())}`,title:`打开会话 ${rtId()}`,onclick:()=>rtCloseMemoryDialog(true)},rtId()))));
   return row;
@@ -2913,7 +2914,7 @@ function rtInjectionIcon() {
 }
 /** 一条平台注入：卡片里只显示与中心区时间线相同的那句话，点开看当时实际注入的正文。 */
 function rtInjectionEntry(item, preview = false) {
-  const action = item.turnNo !== undefined ? `载入 · 第 ${item.turnNo} 轮` : '载入';
+  const action = item.turnNo !== undefined ? `载入 · 第 ${rtDisplayTurnNo(item.turnNo)} 轮` : '载入';
   const title = item.notice || `${item.label}：${item.count} 条`;
   const row=h('details',{class:'rt-memory-entry platform','data-memory-event':item.key},
     h('summary',{},h('span',{class:'rt-memory-meta'},rtInjectionIcon(),h('span',{class:'rt-memory-scope platform',title:item.label},'平台记忆'),h('span',{class:'rt-memory-action',title:action},action),h('time',{'data-rt-memory-at':item.at,datetime:item.at,title:rtTime(item.at)},rtAgo(item.at))),
@@ -2930,7 +2931,7 @@ function rtInjectionEntry(item, preview = false) {
     item.onDemand !== undefined ? field('按需索引',`${item.onDemand} 条（只给指针，模型按需查阅）`) : null,
     item.rules?.length ? field('登记的强约束检查',h('ul',{class:'rt-check-rules'},...item.rules.map(r=>h('li',{},`「${r.topic}」→ ${r.title}`)))) : null,
     field('正文长度',`${item.chars} 字`),
-    item.turnNo !== undefined ? field('所在轮次',`第 ${item.turnNo} 轮`) : null,
+    item.turnNo !== undefined ? field('所在轮次',`第 ${rtDisplayTurnNo(item.turnNo)} 轮`) : null,
     field('注入时间',rtTime(item.at)),
     field('平台会话 ID',h('a',{class:'rt-session-id',href:`#/rt/${encodeURIComponent(rtId())}`,title:`打开会话 ${rtId()}`,onclick:()=>rtCloseMemoryDialog(true)},rtId())),
     h('div',{class:'rt-memory-field'},h('dt',{},'注入内容'),h('dd',{},h('pre',{class:'rt-injection-text'},item.text)))));
@@ -3001,7 +3002,7 @@ function rtLookupEntry(item, preview = false) {
     field(`${hasResultOp ? '查询结果' : '返回的条目'}${rec.length ? `（${total} 条）` : ''}`,h('div',{},recalled,item.alsoRead ? h('div',{class:'muted small rt-lookup-note'},'同一条命令里还整份读取了条目列表，那部分不在查询结果里，见下方命令') : null)),
     field('命令 / 路径',h('pre',{class:'rt-lookup-command'},item.command)),
     field('调用工具',item.tool),
-    item.turnNo !== undefined ? field('所在轮次',`第 ${item.turnNo} 轮`) : null,
+    item.turnNo !== undefined ? field('所在轮次',`第 ${rtDisplayTurnNo(item.turnNo)} 轮`) : null,
     field('查阅时间',rtTime(item.at))));
   return row;
 }
@@ -3202,7 +3203,7 @@ function rtUsageDetails(v) {
       h("span", { class: "rt-usage-line small muted" }, `输入 ${rtNum(m.input)} · 缓存 ${rtNum(m.cachedInput)} · 输出 ${rtNum(m.output)}`)))) : null,
     h("p", { class: "muted small" }, `来源：${usage.sourceRef || "—"}`),
     s.turns && s.turns.length ? [h("h4", {}, "各轮"), h("ul", { class: "rt-usage-turns" }, s.turns.map((t) => h("li", {},
-      h("span", { class: "rt-usage-turn-head" }, h("strong", {}, `第 ${t.turnNo} 轮`), ` · ${RT_TURN[t.status] || t.status}`),
+      h("span", { class: "rt-usage-turn-head" }, h("strong", {}, `第 ${t.displayTurnNo ?? t.turnNo} 轮`), ` · ${RT_TURN[t.status] || t.status}`),
       t.statusReason ? h("span", { class: "rt-usage-line small muted" }, t.statusReason) : null,
       h("span", { class: "rt-usage-line small muted" }, `${rtTime(t.startedAt)} → ${t.endedAt ? rtTime(t.endedAt) : "未结束"}`, t.nativeTurnId ? h("span", { class: "mono" }, ` · ${t.nativeTurnId}`) : null))))] : null);
 }
@@ -3237,6 +3238,128 @@ function rtSourceDetails(v) {
         : "这是只读的外部历史；在终端里继续不会经过平台。")) : null,
     h("p", { class: "muted small" }, s.worktree ? "归档会删除 worktree 和分支，未提交、未合并改动将丢弃；恢复到列表不会恢复代码。会话历史与 runtime 的原生 transcript 保留。" : "平台归档只隐藏列表，删除只删平台数据，都不会修改或删除 runtime 的原生 transcript。"));
 }
+/* ------------------------------ 界面体检：输入框上方窄条 + 底部面板 ------------------------------ */
+/**
+ * 体检卡固定在「锁定清单」那一刻的位置，会被后面的消息冲走。所以另有一条窄条钉在输入框上方：
+ * 进行中显示进度；出结果后变成结果条，保留到用户发下一条消息或手动关闭；流内那张卡正在屏幕里时自动让位。
+ * 点窄条打开底部面板（同一份数据，完整矩阵 + 点格子看截图 + 规范逐条结论）。
+ */
+let rtInspectionTimer = 0;
+/** 换会话时清掉上一个会话的窄条状态；卡片渲染（建监听）和同步（读状态）都先经过这里，谁先到都不会丢监听。 */
+function rtInspectionScope(sid) {
+  const rt = ui.rt;
+  if (rt.inspFor === sid) return;
+  rt.inspSheet?.dialog?.close();
+  rt.inspObserver?.disconnect();
+  Object.assign(rt, { inspFor: sid, inspVisible: {}, inspDismissed: {}, inspRoute: {}, inspView: {}, inspSection: {}, inspObserver: null, inspSheet: null });
+}
+function rtInspectionWatch(section, key) {
+  if (typeof IntersectionObserver !== "function") return;
+  const rt = ui.rt;
+  rtInspectionScope(rtId());
+  rt.inspObserver ||= new IntersectionObserver(entries => {
+    for (const en of entries) (rt.inspVisible ||= {})[en.target.dataset.inspKey] = en.isIntersecting;
+    rtInspectionSync();
+  }, { threshold: 0.15 });
+  (rt.inspSection ||= {});
+  if (rt.inspSection[key] && rt.inspSection[key] !== section) rt.inspObserver.unobserve(rt.inspSection[key]);
+  rt.inspSection[key] = section;
+  rt.inspObserver.observe(section);
+}
+function rtInspectionDock(e) {
+  const c = e.inspection, open = () => rtInspectionOpen(e.key);
+  const n = rtInspectionCounts(c), have = n.shot + n.passed + n.failed;
+  if (c.phase !== "done" || !c.result) {
+    const bar = h("i", {});
+    bar.style.width = `${c.scenarios ? Math.min(100, Math.round(have / c.scenarios * 100)) : 0}%`;
+    return h("button", { type: "button", class: "rt-insp-dock is-run", onclick: open, "aria-label": `界面体检进行中，已检查 ${have} / ${c.scenarios} 个场景，点开查看详情` },
+      h("span", { class: "rt-tc-dot run", "aria-hidden": "true" }, "…"), h("b", {}, "体检进行中"),
+      h("span", { class: "rt-insp-dock-bar", "aria-hidden": "true" }, bar), h("span", { class: "rt-insp-dock-n" }, `${have}/${c.scenarios}`),
+      h("span", { class: "rt-insp-dock-go" }, "查看", h("span", { class: "rt-fold-caret", "aria-hidden": "true" }, "›")));
+  }
+  const r = c.result, [tone, glyph, title] = r.stopReason ? ["warn", "!", "体检未完成"] : RT_INSPECTION_VERDICT[r.verdict] || RT_INSPECTION_VERDICT.partial;
+  const issues = r.findings.Critical + r.findings.Major + r.findings.Minor + r.findings.Suggestion;
+  return h("div", { class: `rt-insp-dock is-done is-${tone}` },
+    h("button", { type: "button", class: "rt-insp-dock-main", onclick: open, "aria-label": `${title}，${issues} 个问题，点开查看详情` },
+      h("span", { class: `rt-tc-dot ${tone}`, "aria-hidden": "true" }, glyph), h("b", {}, !r.stopReason && r.verdict === "partial" ? "体检完成" : title),
+      h("span", { class: "rt-insp-dock-n" }, `${issues} 个问题 · ${n.todo + n.shot} 项未验证`),
+      h("span", { class: "rt-insp-dock-go" }, "查看", h("span", { class: "rt-fold-caret", "aria-hidden": "true" }, "›"))),
+    h("button", { type: "button", class: "rt-insp-dock-x", "aria-label": "关闭体检结果条", onclick: () => { (ui.rt.inspDismissed ||= {})[e.key] = e.recordedAt; rtInspectionSync(); } }, "×"));
+}
+function rtInspectionSync() {
+  const host = document.querySelector(".rt-insp-dock-host");
+  if (!host || ui.view !== "rt") { clearInterval(rtInspectionTimer); rtInspectionTimer = 0; return; }
+  if (!rtInspectionTimer) rtInspectionTimer = setInterval(rtInspectionSync, 1500);
+  const rt = ui.rt, sid = rtId();
+  rtInspectionScope(sid);
+  const pick = rtInspectionPick(rt.events || [], { dismissed: rt.inspDismissed, visible: rt.inspVisible });
+  const sig = pick ? JSON.stringify([pick.key, pick.recordedAt, pick.inspection.phase, pick.inspection.captured]) : "";
+  if (host.dataset.sig !== sig) { host.dataset.sig = sig; host.replaceChildren(...(pick ? [rtInspectionDock(pick)] : [])); }
+  if (rt.inspSheet) rtInspectionPaintSheet();
+}
+/** 底部面板：同一份数据的完整版 */
+function rtInspectionOpen(key) {
+  if (!ui.rt.events.some(x => x.key === key && x.inspection)) return;
+  const modal = rtScheduleDialog("界面体检");
+  rtScheduledSheet(modal);
+  modal.dialog.classList.add("rt-insp-sheet");
+  const state = ui.rt.inspSheet = { key, body: modal.body, dialog: modal.dialog, sig: "" };
+  modal.dialog.addEventListener("close", () => { if (ui.rt.inspSheet === state) ui.rt.inspSheet = null; }, { once: true });
+  rtInspectionPaintSheet(true);
+}
+function rtInspectionPaintSheet(force = false) {
+  const st = ui.rt.inspSheet;
+  if (!st || !st.dialog.isConnected) { ui.rt.inspSheet = null; return; }
+  const e = ui.rt.events.find(x => x.key === st.key && x.inspection);
+  if (!e) return;
+  const sig = JSON.stringify([e.recordedAt, (ui.rt.inspRoute || {})[st.key], (ui.rt.inspView || {})[st.key]]);
+  if (!force && sig === st.sig) return;
+  st.sig = sig;
+  const top = st.body.scrollTop;
+  st.body.replaceChildren(...rtInspectionSheetBody(e, rtId(), () => rtInspectionPaintSheet(true)).flat().filter(Boolean)); // 原生 replaceChildren 会把 null 画成文字「null」
+  st.body.scrollTop = top;
+}
+function rtInspectionSheetBody(e, sid, repaint) {
+  const c = e.inspection, key = e.key, done = c.phase === "done" && c.result;
+  const [tone, glyph, title] = done ? c.result.stopReason ? ["warn", "!", "体检未完成"] : RT_INSPECTION_VERDICT[c.result.verdict] || RT_INSPECTION_VERDICT.partial : ["run", "…", "体检进行中"];
+  const n = rtInspectionCounts(c), have = n.shot + n.passed + n.failed;
+  const route = (ui.rt.inspRoute || {})[key] && c.routes.includes(ui.rt.inspRoute[key]) ? ui.rt.inspRoute[key] : c.routes[0];
+  const grid = rtInspectionGrid(c, route);
+  const viewports = [...new Set(grid.combos.map(k => k.viewport))];
+  const vp = (ui.rt.inspView || {})[key] && viewports.includes(ui.rt.inspView[key]) ? ui.rt.inspView[key] : viewports[0];
+  const themes = [...new Set(grid.combos.filter(k => k.viewport === vp).map(k => k.theme))];
+  const shotButton = (x, label) => {
+    const [glyphC, text] = RT_INSPECTION_CELL[x.s];
+    const inner = [h("i", { "aria-hidden": "true" }, glyphC), h("span", {}, x.shot ? `${text} · 看截图` : text)];
+    return x.shot && typeof openFilePreview === "function"
+      ? h("button", { type: "button", class: `rt-insp-big is-${x.s} is-link`, "aria-label": `${label}，点击查看截图`, onclick: ev => void openFilePreview({ path: x.shot }, { sessionId: sid }, ev.currentTarget) }, ...inner)
+      : h("span", { class: `rt-insp-big is-${x.s}`, "aria-label": label }, ...inner);
+  };
+  const matrix = h("div", { class: "rt-insp-bigmatrix", role: "table", "aria-label": vp ? `${route} ${vp.split("x")[0]} 宽度检查矩阵` : `${route} 检查矩阵（无尺寸记录）` },
+    h("div", { class: "rt-insp-bigrow is-head", "aria-hidden": "true" }, h("span", {}), ...themes.map(t => h("span", {}, t === "dark" ? "夜间" : "浅色"))),
+    ...grid.states.map(st => h("div", { class: "rt-insp-bigrow", role: "row" },
+      h("span", { class: "rt-insp-bigname", role: "rowheader" }, RT_INSPECTION_STATES[st] || st),
+      ...themes.map(t => { const x = grid.cell(vp, t, st) || { s: "na", viewport: vp, theme: t, state: st, route }; return shotButton(x, rtInspectionCellLabel(x, route)); }))));
+  const vpTabs = viewports.length > 1 ? h("div", { class: "rt-insp-tabs is-seg", role: "tablist", "aria-label": "屏幕宽度" }, ...viewports.map(v => h("button", {
+    type: "button", role: "tab", class: `rt-insp-tab${v === vp ? " is-on" : ""}`, "aria-selected": String(v === vp), onclick: () => { (ui.rt.inspView ||= {})[key] = v; repaint(); }
+  }, `${v.split("x")[0]} 宽`))) : null;
+  const ruleList = RT_INSPECTION_RULE_GROUPS.map(([name, test]) => ({ name, items: (c.ruleItems || []).filter(r => test(r.id)) })).filter(g => g.items.length)
+    .map(g => h("section", { class: "rt-insp-rulelist" }, h("h4", {}, `${g.name}（${g.items.length}）`),
+      h("ul", {}, ...g.items.map(r => h("li", { class: `is-${r.s}` }, h("i", { class: `rt-insp-block is-${r.s}`, "aria-hidden": "true" }), h("span", { class: "rt-insp-rulename2" }, `${r.id} ${r.title}`), h("em", {}, RT_INSPECTION_CELL[r.s]?.[1] || r.s))))));
+  return [
+    h("div", { class: "rt-tc-status" }, h("span", { class: `rt-tc-dot ${tone}`, "aria-hidden": "true" }, glyph), h("b", { class: `rt-tc-state ${tone}` }, title),
+      h("span", { class: "rt-tc-meta" }, `· 按勾选范围 · 已检查 ${have} / ${c.scenarios} 个场景`), h("span", { class: "rt-tc-badge" }, "平台核对")),
+    rtInspectionLegend(c),
+    ...(done ? rtInspectionResult(c, sid, { all: true }) : []),
+    h("h3", { class: "rt-insp-h" }, "检查矩阵"),
+    rtInspectionTabs(c, key, route, repaint), vpTabs, matrix,
+    h("h3", { class: "rt-insp-h" }, "规范逐条结论"), done ? null : h("p", { class: "rt-insp-hint" }, "规范结论在出报告后定格，现在都是待核对"),
+    ...ruleList,
+    c.excluded.length ? h("section", { class: "rt-insp-rulelist" }, h("h4", {}, `本次不检查的页面（${c.excluded.length}）`),
+      h("ul", { class: "rt-insp-exlist" }, ...c.excluded.map(x => h("li", {}, h("code", {}, x.route), h("span", {}, x.reason || "未写原因"))))) : null
+  ];
+}
+
 function rtDetailCenter() {
   const id = rtId();
   const v = ui.rt.view;
@@ -3251,7 +3374,10 @@ function rtDetailCenter() {
       v.session.conflict ? [" ", h("span", { class: "small muted" }, `证据：${v.session.conflict.evidence}；发现于 ${rtTime(v.session.conflict.detectedAt)}`)] : null) : null,
     panel,
     rtApprovals(v),
+    // 界面体检进行中 / 刚出结果时，输入框上方的窄条（内容由 rtInspectionSync 维护，不进输入区重绘）
+    h("div", { class: "rt-insp-dock-host" }),
     rtComposer(v));
+  queueMicrotask(() => rtInspectionSync());
   // panel 随当前 center 生命周期释放，不跨会话保留 DOM。
   center.rtSoftSignature = JSON.stringify([v, ui.rt.statusConfirmed, ui.rt.busy, ui.rt.error, ui.rt.flash, ui.rt.deploy]);
   // 首次软重绘时输入区只有「状态已核对」变了的话，也能原地改状态

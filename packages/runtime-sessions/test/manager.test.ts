@@ -569,7 +569,10 @@ describe("审批（V28-07）", () => {
     void t.sink.approval({ nativeRequestId: "r3", kind: "command", title: "x", action: "x", scope: "", source: "s", params: 3 });
     t.finish({ status: "completed" });
     await until(() => mgr.store.allApprovals().find((a) => a.nativeRequestId === "r3")!.state === "invalidated");
-    expect(mgr.store.binding(session.platformSessionId)!.status).toBe("idle");
+    // 原生执行结束即失效审批；交付检查结束后才发布会话完成态。
+    expect(mgr.store.binding(session.platformSessionId)!.turns[0]!.completionPending).toBe(true);
+    expect(mgr.store.binding(session.platformSessionId)!.status).toBe("running");
+    await until(() => mgr.store.binding(session.platformSessionId)!.status === "idle");
   });
 });
 

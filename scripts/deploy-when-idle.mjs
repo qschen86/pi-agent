@@ -346,8 +346,11 @@ export function designChangelogGap(repo, baseline, sha) {
   const r = spawnSync(process.execPath, [script, "--json", "--cwd", repo, "--base", baseline, "--head", sha], { encoding: "utf8", timeout: 30_000, maxBuffer: 4 * 1024 * 1024 });
   let result;
   try { result = JSON.parse(r.stdout); } catch { return null; }
+  if (result?.status === "version" && result.versionProblem) {
+    return { ok: false, conflicts: [], detail: `设计 harness 变更日志的版本号不对：${result.versionProblem}。标题写成「## vX.Y.Z · YYYY-MM-DD · 标题」，版本要高于 ${branchLabel(baseline)} 上的最高版本（增删原则或分层结构变了升大版本，新增 / 修改一条规则升小版本，工具、文案、修复升补丁），提交后再请求部署` };
+  }
   if (result?.status !== "missing" || !Array.isArray(result.missing) || !result.missing.length) return null;
-  return { ok: false, conflicts: [], detail: `设计 harness 变更日志缺记录：${result.missing.join("、")} 相对 ${branchLabel(baseline)} 有改动，但 docs/design/CHANGELOG.md 没有新增条目覆盖它们。在 CHANGELOG.md 顶部补一条「## YYYY-MM-DD · 标题」（「文件」里用反引号列出这些路径，写清为什么和依据），提交后再请求部署` };
+  return { ok: false, conflicts: [], detail: `设计 harness 变更日志缺记录：${result.missing.join("、")} 相对 ${branchLabel(baseline)} 有改动，但 docs/design/CHANGELOG.md 没有新增条目覆盖它们。在 CHANGELOG.md 顶部补一条「## vX.Y.Z · YYYY-MM-DD · 标题」（「文件」里用反引号列出这些路径，写清为什么和依据），提交后再请求部署` };
 }
 const branchLabel = (sha) => `main（${String(sha).slice(0, 7)}）`;
 

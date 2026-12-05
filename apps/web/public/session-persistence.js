@@ -110,7 +110,7 @@ function sessionSyncDiskProjection(resource, value) {
   const window = sessionDisplayFields(value.window,'total firstSeq lastSeq hasMoreBefore hasMore coverage');
   if (Array.isArray(value.window?.notes)) window.notes = value.window.notes.filter(x => typeof x === 'string');
   // Version the checksum too: old baselines omitted check metadata but retained a current cursor.
-  const result = {resource:{kind:resource.kind,id:resource.id},epoch:value.epoch,cursor:value.cursor,queryWindow:{limit},items,window,...(resource.kind === 'rt' ? {displayVersion:2} : {})};
+  const result = {resource:{kind:resource.kind,id:resource.id},epoch:value.epoch,cursor:value.cursor,queryWindow:{limit},items,window,...(resource.kind === 'rt' ? {displayVersion:3} : {})};
   // Detect truncated/mixed/damaged baseline records. This is integrity checking, not authorization.
   let hash = 2166136261;
   for (const char of JSON.stringify(result)) hash = Math.imul(hash ^ char.charCodeAt(0),16777619) >>> 0;
@@ -118,14 +118,43 @@ function sessionSyncDiskProjection(resource, value) {
   if (value.checksum !== undefined && value.checksum !== checksum) return null;
   return {...result,checksum};
 }
+// 界面体检状态卡：只留展示用的字段（runDir 等内部路径不落本地缓存）。
+function sessionInspectionFields(c) {
+  const list = (v, max) => (Array.isArray(v) ? v : []).slice(0, max);
+  const out = { ...sessionDisplayFields(c, 'runId phase appId depth planSha rules scenarios autoExempt captured'),
+    routes: list(c.routes, 50).filter(x => typeof x === 'string'),
+    excluded: list(c.excluded, 80).map(x => sessionDisplayFields(x, 'route reason')),
+    scenes: list(c.scenes, 700).map(x => sessionDisplayFields(x, 'route viewport theme state s shot')),
+    ruleItems: list(c.ruleItems, 60).map(x => sessionDisplayFields(x, 'id title s')) };
+  if (c.scope && typeof c.scope === 'object') {
+    const sc = c.scope, m = sc.menu || {}, sel = sc.selection;
+    out.scope = { ...sessionDisplayFields(sc, 'step rulesDigest'),
+      menu: { routes: list(m.routes, 12).filter(x => typeof x === 'string'), themes: list(m.themes, 2).filter(x => typeof x === 'string'),
+        viewports: list(m.viewports, 4).map(x => sessionDisplayFields(x, 'id label')), states: list(m.states, 12).map(x => sessionDisplayFields(x, 'id required')),
+        unavailable: list(m.unavailable, 12).map(x => sessionDisplayFields(x, 'id reason')) },
+      ...(sel ? { selection: { routes: list(sel.routes, 12).filter(x => typeof x === 'string'), viewports: list(sel.viewports, 4).filter(x => typeof x === 'string'),
+        themes: list(sel.themes, 2).filter(x => typeof x === 'string'), states: list(sel.states, 12).filter(x => typeof x === 'string') } } : {}),
+      ...(Array.isArray(sc.rules) ? { rules: sc.rules.slice(0, 40).map(x => sessionDisplayFields(x, 'id title applicable reason auto')) } : {}) };
+  }
+  if (c.result && typeof c.result === 'object') {
+    const r = c.result;
+    out.result = { ...sessionDisplayFields(r, 'mode verdict rulesPassed rulesFailed rulesTotal scenesPassed scenesFailed scenesTotal reportPath stopReason'),
+      findings: sessionDisplayFields(r.findings, 'Critical Major Minor Suggestion'),
+      top: list(r.top, 8).map(x => sessionDisplayFields(x, 'id severity location impact')),
+      unverifiedStates: list(r.unverifiedStates, 12).filter(x => typeof x === 'string') };
+  }
+  return out;
+}
 function sessionDisplayProjection(resource, value) {
   const rt = resource.kind === 'rt';
   const items = (Array.isArray(value.items) ? value.items : []).slice(-(rt ? 100 : 50)).map(item => {
-    const out = sessionDisplayFields(item, rt ? 'key seq kind role text partial status turnNo subagent occurredAt recordedAt source parserVersion availability redactions' : 'seq kind author text createdAt memberId replyTo');
+    const out = sessionDisplayFields(item, rt ? 'key seq kind role text partial status turnNo displayTurnNo completionPending subagent occurredAt recordedAt source parserVersion availability redactions' : 'seq kind author text createdAt memberId replyTo');
     if (rt) {
+      if (item.remediation) out.remediation = sessionDisplayFields(item.remediation, 'afterTurnNo rootTurnNo');
       if (item.truncated) out.truncated = sessionDisplayFields(item.truncated, 'originalChars');
       if (item.tool) out.tool = sessionDisplayFields(item.tool, 'name input output status exitCode');
       if (item.enforcement) out.enforcement = { ...sessionDisplayFields(item.enforcement, 'phase attempt'), rules: (Array.isArray(item.enforcement.rules) ? item.enforcement.rules : []).map(rule => sessionDisplayFields(rule, 'topicId ruleId topic statement title note problem fix')) };
+      if (item.inspection) out.inspection = sessionInspectionFields(item.inspection);
       if (item.backgroundTask) out.backgroundTask = sessionDisplayFields(item.backgroundTask, 'id status startedAt endedAt description');
       if (item.image) out.image = sessionDisplayFields(item.image, 'path status');
       if (Array.isArray(item.attachments)) out.attachments = item.attachments.map(x => sessionDisplayFields(x, 'attachmentId originalName mimeType byteSize width height sha256 expiresAt'));
@@ -217,7 +246,7 @@ async function sessionPersistenceEnable(enabled) {
 }
 // Re-fetch old runtime snapshots rather than restoring notices whose enforcement fields were lost.
 function sessionDiskRecordValid(r,resource,partition) {
-  return r.schema===1 && (resource.kind!=='rt' || r.displayVersion===2) && r.partition===partition && r.resource?.kind===resource.kind && r.resource?.id===resource.id && Number.isFinite(r.confirmedAt) && r.confirmedAt>sessionDiskCutoff(resource,partition) && Date.now()-r.confirmedAt<SESSION_DISK_MAX_AGE && Array.isArray(r.display?.items) && Number.isFinite(r.bytes) && r.bytes<=10*1024*1024;
+  return r.schema===1 && (resource.kind!=='rt' || r.displayVersion===3) && r.partition===partition && r.resource?.kind===resource.kind && r.resource?.id===resource.id && Number.isFinite(r.confirmedAt) && r.confirmedAt>sessionDiskCutoff(resource,partition) && Date.now()-r.confirmedAt<SESSION_DISK_MAX_AGE && Array.isArray(r.display?.items) && Number.isFinite(r.bytes) && r.bytes<=10*1024*1024;
 }
 // Untrusted candidate only: reading it neither authorizes nor displays anything.
 async function sessionPersistenceCandidate(resource) {
@@ -271,7 +300,7 @@ async function sessionDiskWriteRecord(resource, value) {
     if (!sessionDiskActive(epoch,partition,key)) return;
     let record;
     try {
-      record = {key,schema:1,...(resource.kind==='rt'?{displayVersion:2}:{}),partition,resource:{kind:resource.kind,id:resource.id},confirmedAt:Math.max(Date.now(),sessionDiskCutoff(resource,partition)+1),usedAt:sessionDiskTouch(),display:sessionDisplayProjection(resource,value)};
+      record = {key,schema:1,...(resource.kind==='rt'?{displayVersion:3}:{}),partition,resource:{kind:resource.kind,id:resource.id},confirmedAt:Math.max(Date.now(),sessionDiskCutoff(resource,partition)+1),usedAt:sessionDiskTouch(),display:sessionDisplayProjection(resource,value)};
       record.bytes = new TextEncoder().encode(JSON.stringify(record)).byteLength;
       if (record.bytes > 10*1024*1024) return;
     } catch { return; }

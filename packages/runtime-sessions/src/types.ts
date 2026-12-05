@@ -84,6 +84,15 @@ export type OperationState = "prepared" | "queued" | "dispatching" | "confirmed"
 export interface TimeValue { at: string; source: "runtime" | "platform" | "history-file" }
 
 export interface TurnRecord {
+  /** 原生执行已结束，但平台还在核验交付；此时用户轮次仍在运行。 */
+  completionManaged?: boolean;
+  completionPending?: boolean;
+  /** 自动补齐的原始执行轮次；仅平台内部 actor 可以建立关联。 */
+  continuationOf?: number;
+  continuedBy?: number;
+  /** 展示投影字段；执行与审批仍使用真实 turnNo。 */
+  displayTurnNo?: number;
+  executionTurnNos?: number[];
   /** 本轮由预约消息触发时保留其时间，供服务通知明确识别来源。 */
   scheduledFor?: string;
   /** 平台 turn 号（本会话内递增） */
@@ -333,12 +342,97 @@ export interface PlatformEnforcement {
   rules: Array<{ topicId: string; ruleId: string; topic: string; statement: string; title: string; problem?: string; fix?: string; note?: string }>;
 }
 
+/**
+ * 界面体检（技能「界面打磨」）在会话里的状态卡：平台根据技能脚本的工具事件与运行目录里的计划 / 截图登记 / 报告自己生成，
+ * 不靠模型转述。一次体检只有一张卡，同一个 key 就地更新：running = 清单已锁定、检查进行中（随截图登记更新进度）；
+ * done = 已出报告（带 result：结论、覆盖率、没查什么、前几个问题、打开报告）。
+ */
+/** 检查矩阵里一个格子（页面 × 尺寸 × 主题 × 状态）的进展：todo 未查 / shot 已拍 / passed 通过 / failed 未通过 / na 不适用。 */
+export type InspectionCellStatus = "todo" | "shot" | "passed" | "failed" | "na";
+export interface PlatformInspectionScene {
+  route: string; viewport: string; theme: "light" | "dark"; state: string;
+  s: InspectionCellStatus;
+  /** 已拍场景的截图（工作目录相对路径），点格子用文件预览打开 */
+  shot?: string;
+}
+/** 一条规范的结论：运行中全是 todo，出报告后按 ruleChecks 定格。 */
+export interface PlatformInspectionRule { id: string; title: string; s: "todo" | "passed" | "failed" | "na"; }
+export interface PlatformInspection {
+  runId: string;
+  /** scoping = 用户还在卡片上勾选范围 / 确认规范适用性，锁定清单之后才变成 running */
+  phase: "scoping" | "running" | "done";
+  appId: string;
+  /** 锁定清单的哈希（与报告 inspectionPlanSha256 一致） */
+  planSha: string;
+  /** 本次检查的页面 */
+  routes: string[];
+  /** 本次不检查的页面及原因 */
+  excluded: Array<{ route: string; reason: string }>;
+  /** 适用规范数 / 适用场景数 / 因源码无此能力自动豁免的场景数 */
+  rules: number;
+  scenarios: number;
+  autoExempt: number;
+  /** 已有真实截图登记的适用场景数 */
+  captured: number;
+  /** 检查矩阵：全部场景（含不适用）及其进展 */
+  scenes: PlatformInspectionScene[];
+  /** 25 条规范及结论 */
+  ruleItems: PlatformInspectionRule[];
+  /** 运行目录（平台内部用于增量读取进度，不进界面） */
+  runDir?: string;
+  /** phase=scoping 时：勾选与确认的状态 */
+  scope?: PlatformInspectionScope;
+  /** 出报告后才有 */
+  result?: PlatformInspectionResult;
+}
+/** 体检范围卡片：脚本列出的可勾选维度（页面只列本次要检查的）。 */
+export interface PlatformInspectionScopeMenu {
+  routes: string[];
+  viewports: Array<{ id: string; label: string }>;
+  themes: string[];
+  states: Array<{ id: string; required: boolean }>;
+  unavailable: Array<{ id: string; reason: string }>;
+}
+export interface PlatformInspectionSelection { routes: string[]; viewports: string[]; themes: string[]; states: string[] }
+export interface PlatformInspectionScope {
+  /** select = 等用户勾选；selected = 用户已提交，等模型生成计划；rules = 等用户确认规范适用性；ready = 都确认了，等模型锁定 */
+  step: "select" | "selected" | "rules" | "ready";
+  menu: PlatformInspectionScopeMenu;
+  selection?: PlatformInspectionSelection;
+  rules?: Array<{ id: string; title: string; applicable: boolean; reason: string; auto: boolean }>;
+  rulesDigest?: string;
+}
+export interface PlatformInspectionResult {
+  mode: "review" | "deliver";
+  /** passed = 全部通过；failed = 有未通过项；partial = 有未验证范围 */
+  verdict: "passed" | "failed" | "partial";
+  findings: { Critical: number; Major: number; Minor: number; Suggestion: number };
+  top: Array<{ id: string; severity: string; location: string; impact: string }>;
+  rulesPassed: number;
+  rulesFailed: number;
+  rulesTotal: number;
+  scenesPassed: number;
+  scenesFailed: number;
+  scenesTotal: number;
+  /** 没通过的场景里涉及的状态（initial、scrolled、keyboard …） */
+  unverifiedStates: string[];
+  /** 工作目录相对路径；报告不在工作目录内时缺省 */
+  reportPath?: string;
+  /** 会话已终止却没有报告时，明确显示停止原因，不能一直转圈。 */
+  stopReason?: string;
+}
+
 /** §6.3 标准事件类型 */
 export type EventKind = "message" | "image" | "tool" | "turn-status" | "approval" | "usage" | "compaction" | "error" | "reasoning" | "notice" | "unknown";
 /** 沿用 Replay 的 availability 语义 */
 export type Availability = "recorded" | "not_applicable" | "not_collected" | "redacted";
 
 export interface ProjectedEvent {
+  displayTurnNo?: number;
+  /** 仅平台自动反馈携带；正文前缀不能替代执行归属证明。 */
+  remediation?: { afterTurnNo: number; rootTurnNo: number };
+  /** 平台核验期间及已被补齐接续的执行结束记录不作为用户完成态。 */
+  completionPending?: boolean;
   /** 去重键：原生 item/message ID；没有稳定 ID 时为文件身份+偏移 */
   key: string;
   /** 平台内顺序号（首次出现时分配，更新不改变） */
@@ -370,6 +464,8 @@ export interface ProjectedEvent {
   injection?: PlatformInjection;
   /** 强约束记忆的回合结束校验结果：侧栏卡片点开可查看 */
   enforcement?: PlatformEnforcement;
+  /** 界面体检状态卡（平台生成）：会话里画成「体检进度 / 体检结果」卡片 */
+  inspection?: PlatformInspection;
   /** 本轮上下文缓存命中统计：挂在 turn-status 结束行上，点开看首调 / 整轮 / 热窗与前缀明细 */
   cacheStats?: TurnCacheStats;
   /** 本轮结束时的上下文占用与分类占比估算：挂在 turn-status 结束行上，默认收起展示总量，点开看堆叠占比条 */
