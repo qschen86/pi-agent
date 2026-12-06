@@ -43,7 +43,10 @@ it('continuation replaces the closed turn socket and observes grants added after
 it('host single-operation approval cannot use a session-wide grant and revocation while waiting blocks execution',async()=>{
  const t=setup(),driver=new FakeDriver('codex'),manager=new RuntimeSessionManager({dataDir:join(t.root,'sessions'),drivers:{codex:driver},skipRecovery:true});cleanup.push(async()=>{manager.shutdown();await tick(30);});manager.setCapabilityGateway(t.gateway);manager.updateSettings({workspaceRoots:[t.workspace]},'test');await manager.probe('codex');
  const created=await manager.create({runtimeKind:'codex',workspace:t.workspace,prompt:'hello',idempotencyKey:'single-approval',confirmedProfileVersion:manager.profile('codex')!.checkedAt,capabilityGateway:true},'test');await until(()=>driver.turns.length===1);
- const id=created.session.platformSessionId,conn=await t.gateway.connect({provider:'github',label:'fixture',token:'synthetic-only',resources:['repo:a/b']},'owner');const grant=t.gateway.grant({subject:id,connectionId:conn.id,capabilities:['github.pr.create'],resources:['repo:a/b'],approval:'AUTO'},'owner');
+ const id=created.session.platformSessionId,conn=await t.gateway.connect({provider:'github',label:'fixture',token:'synthetic-only',resources:['repo:a/b']},'owner');
+ // 写能力默认关闭：先像用户那样显式打开，再针对它发一次会话级 Grant。
+ t.gateway.setPolicy({connectionId:conn.id,capabilities:['github.repo.read','github.pr.create']},'owner');
+ const grant=t.gateway.grant({subject:id,connectionId:conn.id,capabilities:['github.pr.create'],resources:['repo:a/b'],approval:'AUTO'},'owner');
  const result=rpc(driver.turns[0].args.capabilityGateway!.socketPath,{tool:'capability_invoke',params:{connectionId:conn.id,capabilityId:'github.pr.create',resource:'repo:a/b',input:{title:'test',head:'feature',base:'main'}}});await until(()=>manager.pendingApprovals().length===1);
  const approval=manager.pendingApprovals()[0];expect(approval.requiresExplicitApproval).toBe(true);expect(approval.action).toContain('feature');
  t.gateway.revoke(grant.id,'owner');

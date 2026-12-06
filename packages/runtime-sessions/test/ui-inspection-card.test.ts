@@ -383,3 +383,13 @@ describe("scope card: run directory problems are explained", () => {
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
+
+describe("inspection text: a delivered report is not the same as a passing app", () => {
+  const result = (verdict: "passed" | "failed" | "partial") => ({ mode: "review", verdict, findings: { Critical: 0, Major: 1, Minor: 0, Suggestion: 0 }, top: [], rulesPassed: 20, rulesFailed: 5, rulesTotal: 25, scenesPassed: 30, scenesFailed: 10, scenesTotal: 40, unverifiedStates: [] });
+  const card = (verdict: "passed" | "failed" | "partial") => ({ phase: "done", routes: ["/"], excluded: [], rules: 25, scenarios: 40, captured: 40, result: result(verdict) }) as never;
+  it("says the report is delivered first, then the app's own conclusion", () => {
+    expect(inspectionText(card("failed"))).toContain("报告已交付，应用结论：未通过");
+    expect(inspectionText(card("passed"))).toContain("报告已交付，应用结论：通过");
+    expect(inspectionText(card("partial"))).toContain("报告已交付，应用结论：部分未验证");
+  });
+});

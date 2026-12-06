@@ -346,7 +346,7 @@ export function inspectionText(c: PlatformInspection): string {
   const head = `界面体检 · ${scope} · 按勾选范围`;
   if (c.phase === "done" && c.result) {
     const x = c.result;
-    return `${head}：${VERDICT_TEXT[x.verdict]}；场景 ${x.scenesPassed}/${x.scenesTotal} 通过，规范 ${x.rulesPassed}/${x.rulesTotal} 通过，未解决问题 ${x.findings.Critical + x.findings.Major + x.findings.Minor + x.findings.Suggestion} 个。`;
+    return `${head}：报告已交付，应用结论：${VERDICT_TEXT[x.verdict]}；场景 ${x.scenesPassed}/${x.scenesTotal} 通过，规范 ${x.rulesPassed}/${x.rulesTotal} 通过，未解决问题 ${x.findings.Critical + x.findings.Major + x.findings.Minor + x.findings.Suggestion} 个。`;
   }
   if (c.phase === "scoping") return `${head}：${c.scope?.step === "rules" ? "等你确认规范适用性" : c.scope?.step === "ready" ? "已确认，等待锁定" : c.scope?.step === "selected" ? "勾选已提交，正在生成计划" : "等你勾选体检范围"}。`;
   return `${head}：检查进行中；${c.rules} 条规范 · ${c.scenarios} 个场景，已检查 ${c.captured} 个${c.excluded.length ? `，${c.excluded.length} 页本次不检查` : ""}。`;

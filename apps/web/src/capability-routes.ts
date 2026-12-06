@@ -5,10 +5,57 @@ import {defaultPermissionMode,readOnlyPermissionMode} from '@pi-agent/runtime-se
 export function mountCapabilityRoutes(app:Hono,gateway:()=>CapabilityGateway,runtime:RuntimeSessionManager|undefined,legacy:()=>unknown[],access:(c:Context,write:boolean)=>boolean=()=>true){
  const actor='platform-owner';
  const run=async(c:Context,work:()=>unknown|Promise<unknown>)=>{c.header('Cache-Control','private, no-store');if(!access(c,c.req.method!=='GET'))return c.json({ok:false,error:'当前入口未授权管理外部连接'},403);try{return c.json(await work() as never);}catch(e){return c.json({ok:false,code:e instanceof GatewayError?e.code:'INTERNAL_ERROR',error:e instanceof GatewayError?e.code:'外部连接服务暂不可用'},e instanceof GatewayError?400:500);}};
- app.get('/api/capabilities/connections',c=>run(c,async()=>({connections:gateway().connections(),services:gateway().services(),connectors:gateway().services().map(s=>({id:s.id,name:s.name,installed:true})),cli:await gateway().cliStatus(),legacy:legacy()})));
+ app.get('/api/capabilities/connections',c=>run(c,async()=>({connections:gateway().connections(),services:gateway().services(),connectors:gateway().services().map(s=>({id:s.id,name:s.name,installed:true})),policies:gateway().policies(),cli:await gateway().cliStatus(),legacy:legacy()})));
  app.post('/api/capabilities/connections',c=>run(c,async()=>gateway().connect(await c.req.json(),actor)));
  app.post('/api/capabilities/connections/cli',c=>run(c,async()=>gateway().connectCli(await c.req.json(),actor)));
  app.post('/api/capabilities/connections/:id/refresh',c=>run(c,async()=>gateway().refreshCli(c.req.param('id'),actor)));
+ // Google 授权（P1）：start 给出带 PKCE 的授权地址，回调里换 refresh token 再落库。
+ // redirectUri 只接受本服务自己的回调路径，避免被当成开放跳板。
+ // 本机的请求 URL 与用户看到的地址可能不同（隧道/反向代理不一定转发 Host），所以同源判定要收齐
+ // 浏览器给的 Origin、转发头与 Host 三处；回调路径本身固定，不接受别的路径。
+ const googleOrigins=(c:Context):Set<string>=>{
+  const out=new Set<string>();
+  const add=(value?:string)=>{if(!value)return;try{out.add(new URL(value).origin);}catch{}};
+  add(new URL(c.req.url).origin);
+  add(c.req.header('origin'));
+  const proto=(c.req.header('x-forwarded-proto')??'https').split(',')[0]!.trim();
+  for(const value of [c.req.header('x-forwarded-host'),c.req.header('host')]){
+   const host=value?.split(',')[0]?.trim();if(host)add(`${proto}://${host}`);
+  }
+  return out;
+ };
+ const googleCallback=(c:Context)=>new URL('/api/capabilities/google/oauth/callback',c.req.header('origin')&&googleOrigins(c).has(c.req.header('origin')!)?new URL(c.req.header('origin')!).origin:new URL(c.req.url).origin).toString();
+ app.post('/api/capabilities/connect/google/oauth/start',c=>run(c,async()=>{
+  const raw=await c.req.json().catch(()=>({}));
+  const redirectUri=typeof raw.redirectUri==='string'&&raw.redirectUri?raw.redirectUri:googleCallback(c);
+  let parsed:URL;try{parsed=new URL(redirectUri);}catch{throw new GatewayError('INVALID_INPUT');}
+  if(parsed.pathname!=='/api/capabilities/google/oauth/callback'||!googleOrigins(c).has(parsed.origin))throw new GatewayError('INVALID_INPUT');
+  return gateway().startGoogleAuthorization({...raw,redirectUri});
+ }));
+ app.post('/api/capabilities/connect/google/oauth/complete',c=>run(c,async()=>gateway().completeGoogleAuthorization(await c.req.json(),actor)));
+ // 浏览器从 Google 跳回来这里：成功与失败都回设置页，错误码放在查询串里，不落页面正文。
+ app.get('/api/capabilities/google/oauth/callback',async c=>{
+  c.header('Cache-Control','private, no-store');
+  const code=c.req.query('code'),state=c.req.query('state'),error=c.req.query('error');
+  const back=(query:string)=>c.redirect('/#/settings/connections?'+query,302);
+  if(error||!code||!state){
+   if(error)console.warn(`[google-oauth] consent returned error=${error}${c.req.query('error_description')?` detail=${c.req.query('error_description')}`:''}`);
+   return back('google='+encodeURIComponent(error||'denied'));
+  }
+  try{await gateway().completeGoogleAuthorization({code,state},actor);return back('google=connected');}
+  catch(e){
+   const code=e instanceof GatewayError?e.code:'INTERNAL_ERROR';
+   // 回调只能把错误码放查询串给页面，日志里必须留下同一份，否则线上失败无从定位。
+   console.warn(`[google-oauth] callback failed code=${code}${e instanceof Error&&!('code' in e)?` detail=${e.message}`:''}`);
+   return back('google='+encodeURIComponent(code));
+  }
+ });
+ // 换连接方式：先建候选（pending，不可发现、不可执行），确认后原子切换。
+ app.post('/api/capabilities/connections/:id/switch',c=>run(c,async()=>gateway().startSwitch({...await c.req.json(),connectionId:c.req.param('id')},actor)));
+ app.post('/api/capabilities/connections/:id/switch/confirm',c=>run(c,async()=>gateway().confirmSwitch(await c.req.json(),actor)));
+ app.get('/api/capabilities/connections/:id',c=>run(c,()=>gateway().detail(c.req.param('id'))));
+ // 操作权限三态：只读默认开，写默认关，没开的能力对会话不可见。
+ app.patch('/api/capabilities/connections/:id/policy',c=>run(c,async()=>gateway().setPolicy({...await c.req.json(),connectionId:c.req.param('id')},actor)));
  app.get('/api/capabilities/resources',c=>run(c,()=>{
   const cli=c.req.query('cli'),connectionId=c.req.query('connectionId');
   return gateway().availableResources(cli?{cli,...Object.fromEntries(['profile','region','kind'].flatMap(k=>{const v=c.req.query(k);return v===undefined?[]:[[k,v]];}))}:{connectionId});

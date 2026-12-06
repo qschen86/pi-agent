@@ -3531,7 +3531,7 @@ body.nav-settings-open { overflow: hidden; }
   body.rt-phone-list .rt-new-btn.rt-new-holding, body.rt-phone-list .rt-new-btn.rt-new-armed { transform: scale(1.06); }
   body.rt-phone-list .rt-new-btn .rt-new-hint { font-size: var(--fs-md); }
   body.rt-phone-list .rt-items { padding-bottom: calc(128px + var(--safe-area-inset-bottom)); }
-  /* 「最近访问的应用」这一行收尾时，它自己已经把右边让给右下角悬浮的「＋」（见 .rt-recent-apps 的手机规则），
+  /* 「最近访问的应用」这一行收尾时，右下角的「＋」独立浮在内容上方，
      底下不再留一截空白。内容超过一屏时这一行固定在底栏上方（sticky，见 .rt-recent-apps），不满一屏时跟在内容后面；
      sticky 的 bottom 是从内容区下沿（= 这段留白之上）起算，所以固底位置与滚到底时的自然位置一致，不会有最后一下位移。 */
   body.rt-phone-list .rt-items:has(> .rt-recent-apps) { padding-bottom: calc(var(--bottomnav-h, 0px) + max(10px, var(--safe-area-inset-bottom))); }
@@ -8178,16 +8178,15 @@ body.rt-phone-list .rt-quick-row { display: none; }
 /* 会话列表最底的「最近」一行：弱化（小号字、淡边胶囊（无底色）、无图标），最多三个胶囊共享一行；长名称省略，整颗胶囊不换行、不横滑。
    胶囊 28px 高，可点区域用 ::after 外扩到 44px（容器高 44、上留 8，外扩不会被裁掉） */
 .rt-recent-apps { display: flex; flex-wrap: nowrap; justify-content: flex-start; align-items: center; gap: var(--sp-2); height: 44px; margin: 4px 12px 8px; padding-top: 8px; box-sizing: border-box; overflow: hidden; color: var(--muted); font-size: var(--fs-sm); line-height: 28px; }
-/* 手机右下角有悬浮的「新建会话」，这一行靠左并给它让出右边的位置 */
+/* 「新建会话」独立浮层，不占用最近入口的行宽。 */
 /* 这一行是列表最后一块：手机上内容超过一屏时固定在列表可视区底部（sticky），上面的额度 / 余额 / 今日卡片照常滚动；
    不满一屏时 sticky 不起作用，跟在内容后面。通栏铺 --surface 底色并向上渐隐，滚过它身后的卡片不从缝里透出来；
-   右边 80px 让给悬浮的「＋」（用 padding，底色才连成整条）。
    sticky 的 bottom:0 是从内容区下沿起算，这一行下面还有 --rt-tail 那段（底栏 / 安全区）：它和 .rt-items 的底部留白同一个值，
    第二层阴影（偏移、外扩各半个 --rt-tail）正好把这一段也铺成实底，否则滚过的卡片会从行底到屏幕底边之间露出来。
    阴影不被这一行自己的 overflow:hidden 裁掉，也不进滚动范围。 */
-body.rt-phone-list .rt-recent-apps { --rt-tail: calc(var(--bottomnav-h, 0px) + max(10px, var(--safe-area-inset-bottom))); position: sticky; bottom: 0; z-index: var(--z-content); margin: 4px 0 0; padding: 8px 92px 0 12px; background: var(--surface); box-shadow: 0 -12px 10px -2px var(--surface), 0 calc(var(--rt-tail) / 2) 0 calc(var(--rt-tail) / 2) var(--surface); }
+body.rt-phone-list .rt-recent-apps { --rt-tail: calc(var(--bottomnav-h, 0px) + max(10px, var(--safe-area-inset-bottom))); position: sticky; bottom: 0; z-index: var(--z-content); margin: 4px 0 0; padding: var(--sp-2) var(--sp-3) 0; background: var(--surface); box-shadow: 0 -12px 10px -2px var(--surface), 0 calc(var(--rt-tail) / 2) 0 calc(var(--rt-tail) / 2) var(--surface); }
 .rt-recent-label { flex: 0 0 auto; padding-right: 2px; opacity: .6; }
-.rt-recent-chip { position: relative; flex: 1 1 0; min-width: 0; max-width: max-content; height: 28px; padding: 0 12px; border: 1px solid color-mix(in srgb, var(--muted) 22%, transparent); border-radius: var(--r-pill); background: transparent; color: color-mix(in srgb, var(--text) 30%, var(--muted)); font: inherit; line-height: 26px; white-space: nowrap; cursor: pointer; transition: background-color .15s, transform .12s; }
+.rt-recent-chip { position: relative; flex: 0 1 auto; min-width: 0; max-width: max-content; height: 28px; padding: 0 12px; border: 1px solid color-mix(in srgb, var(--muted) 22%, transparent); border-radius: var(--r-pill); background: transparent; color: color-mix(in srgb, var(--text) 30%, var(--muted)); font: inherit; line-height: 26px; white-space: nowrap; cursor: pointer; transition: background-color .15s, transform .12s; }
 .rt-recent-chip-label { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rt-recent-chip::after { content: ""; position: absolute; inset: -8px -4px; }
 .rt-recent-chip:hover { background: color-mix(in srgb, var(--muted) 16%, transparent); color: var(--text); }

@@ -5429,13 +5429,20 @@
   // 每个设置页的渲染器；目录（home）在 PC 上就是导航页，手机上只显示组目录。
   // 能力增强只有两类：服务连接与技能。服务是实体（GitHub / Cloudflare…），连接方式（CLI / MCP / API）只是标签。
   // 凭据只在内存里停留到验证完成，之后由宿主存进 Vault；接口不回显。
-  const connectionsState = {loaded:false,loading:false,busy:false,error:"",connections:[],services:[],cli:[],legacy:[],catalog:[],sessions:[],audit:[],filterConnection:"",filterSession:"",view:"home",provider:"github",mode:"api",accountId:"",step:1,draft:null,available:null,availableBusy:false,successId:"",auditLoaded:false};
+  const connectionsState = {loaded:false,loading:false,busy:false,error:"",connections:[],services:[],cli:[],legacy:[],catalog:[],policies:[],sessions:[],audit:[],filterConnection:"",filterSession:"",view:"home",provider:"github",mode:"api",accountId:"",step:1,draft:null,available:null,availableBusy:false,successId:"",auditLoaded:false};
+  // 连接状态只有这几种：待确认的候选不上线，需要重新授权时不能继续用旧凭据。
+  const connectionStates = {pending:"等待确认上线",verifying:"正在验证",connected:"账号与资源验证通过",needs_reauth:"需要重新授权",refreshing:"正在刷新凭据",disconnected:"已断开"};
+  const connectionStatusText = (c) => c.expired?"本机 CLI 凭据已过期，需要重新导入":c.status==="pending"&&c.pendingReason==="duplicate_resource"?"同一资源还有另一条连接，请选择保留哪条":connectionStates[c.status]||"已断开";
+  const connectionPolicyOf = (c) => connectionsState.policies.find(p=>p.connectionId===c.id);
+  // 目录里的能力是全局的：这条连接只拥有自己驱动 + 自己授权范围覆盖的那一部分。
+  const connectionCapsOf = (c) => connectionsState.catalog.filter(cap=>cap.provider===c.provider&&(!cap.drivers||cap.drivers.includes(c.driverId))&&(!cap.scopes||cap.scopes.every(id=>(c.oauthScopes||[]).includes(id))));
+  const connectionWriteCaps = (c) => connectionCapsOf(c).filter(cap=>cap.risk!=="read");
   let connectionSecret = "";
   const connectionProviders = {
     github:{name:"GitHub",mark:"GH",description:"仓库、Issue、PR 与发布",value:"汇总待处理 Issue、查看 PR 与工作流；创建 PR 或发布前会请你确认。",tokenUrl:"https://github.com/settings/personal-access-tokens/new",guideUrl:"https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens"},
     cloudflare:{name:"Cloudflare",mark:"CF",description:"域名、DNS、Workers 与 Pages",value:"查看域名解析与部署状态；修改 DNS 或触发 Pages 部署前会请你确认。",tokenUrl:"https://dash.cloudflare.com/profile/api-tokens",guideUrl:"https://developers.cloudflare.com/fundamentals/api/get-started/create-token/"},
     aliyun:{name:"阿里云",mark:"云",description:"ECS、轻量服务器与域名",value:"查询服务器与域名的状态、到期时间；启动、停止、重启实例前会请你确认。",tokenUrl:"",guideUrl:"https://help.aliyun.com/zh/cli/"},
-    google:{name:"Google",mark:"G",description:"日历与邮件",value:"查看日历与邮件；发信、改日程前会请你确认。凭据保存在本机 CLI，合己不接管 Google 令牌。",tokenUrl:"",guideUrl:"https://developers.google.com/workspace/guides/workspace-cli"},
+    google:{name:"Google",mark:"G",description:"日历与邮件",value:"本机 CLI 通路只读日历与邮件；Google 授权通路按你勾选的权限读正文、起草、发信，令牌存在平台凭据库。发信前逐次确认。",tokenUrl:"",guideUrl:"https://developers.google.com/workspace/guides/workspace-cli"},
   };
   const connectionCard = (title,body) => h("section",{class:"card settings-card connection-card"},title?h("h2",{},title):null,...body);
   const connectionLink = (url,label) => h("a",{class:"btn",href:url,target:"_blank",rel:"noopener noreferrer"},label);
@@ -5445,23 +5452,51 @@
   const connectionFallbackServices = [
     {id:"github",name:"GitHub",description:"仓库、Issue、PR 与发布",modes:[{kind:"cli",label:"GitHub CLI",available:true},{kind:"api",label:"访问令牌",available:true}]},
     {id:"cloudflare",name:"Cloudflare",description:"域名、DNS、Workers 与 Pages",modes:[{kind:"cli",label:"Cloudflare CLI",available:true},{kind:"api",label:"访问令牌",available:true}]},
-    {id:"google",name:"Google",description:"日历与邮件",modes:[{kind:"cli",label:"Google Workspace CLI",available:true},{kind:"mcp",label:"官方远端 MCP",available:false}]},
+    {id:"google",name:"Google",description:"日历与邮件",modes:[{kind:"cli",label:"Google Workspace CLI",available:true},{kind:"api",label:"Google 授权",available:true},{kind:"mcp",label:"官方远端 MCP",available:false}]},
     {id:"aliyun",name:"阿里云",description:"ECS、轻量服务器与域名",modes:[{kind:"cli",label:"阿里云 CLI",available:true}]},
   ];
   const connectionServices = () => connectionsState.services?.length ? connectionsState.services : connectionFallbackServices;
   const connectionCliOf = (provider) => provider === "github" ? "gh" : provider === "cloudflare" ? "cf" : provider === "google" ? "gwscli" : provider === "aliyun" ? "aliyun" : "";
+  // Google 的两条通路：CLI（只读、凭据在本机）与平台授权（scope 分级、令牌在平台凭据库）。
+  const connectionGoogleAuth = () => connectionsState.provider === "google" && connectionsState.mode === "api";
+  const GOOGLE_SCOPE_OPTIONS = [
+    {id:"gmail.readonly",label:"读取邮件",note:"搜索会话、读正文；连接建立时默认只有这一级。"},
+    {id:"gmail.compose",label:"起草邮件",note:"写进草稿箱，不会自己发出去。"},
+    {id:"gmail.send",label:"以你的身份发信",note:"每次发信仍需在会话里逐次确认。"},
+  ];
   const connectionCli = (provider) => (connectionsState.cli || []).find((x) => x.cli === connectionCliOf(provider));
   const connectionModeLabel = (service, kind) => service?.modes?.find((m) => m.kind === kind)?.label || ({cli:"CLI",mcp:"MCP",api:"访问令牌"})[kind] || kind;
   const connectionSourceOf = (connection) => connection.source?.label || connectionModeLabel(connectionServices().find((s) => s.id === connection.provider), connection.mode || "api");
   function connectionRerender() { if(ui.view==="settings")renderMain(); }
+  /** 从 Google 回调回来时地址栏带着结果：只提示一次，然后从地址里抹掉。 */
+  function consumeGoogleResult() {
+    const hash=String(location.hash||""),query=hash.includes("?")?hash.slice(hash.indexOf("?")+1):"";
+    if(!query.includes("google="))return null;
+    const result=new URLSearchParams(query).get("google")||"";
+    const rest=new URLSearchParams(query);rest.delete("google");
+    const clean=hash.split("?")[0]+(rest.toString()?`?${rest}`:"");
+    try{history.replaceState(null,"",`${location.pathname}${location.search}${clean}`);}catch{}
+    // 授权窗口（「去 Google 授权」开的弹窗）把自己的结果转给主页面：
+    // 不转的话主页面只会在轮询里干等 180 秒，失败时也看不出真正原因。
+    if(window.opener && window.opener !== window){
+      try{window.opener.postMessage({source:"heji-google-oauth",google:result},location.origin);}catch{}
+      setTimeout(()=>{try{window.close();}catch{}},50);
+    }
+    return result;
+  }
   async function loadConnections() {
     const s=connectionsState;if(s.loading)return;
-    s.loading=true;s.error="";
+    const googleResult=consumeGoogleResult();
+    s.loading=true;s.error="";s.notice="";
+    if(googleResult==="connected")s.notice="Google 账号已连接。授权范围决定它在会话里能做什么；需要起草或发信时，到连接详情里单独打开并逐次确认。";
+    else if(googleResult==="denied"||googleResult==="access_denied")s.error="你取消了 Google 授权，没有建立连接。";
+    else if(googleResult)s.error=connectionError({code:googleResult});
     const results=await Promise.allSettled([api("/api/capabilities/connections"),api("/api/capabilities/catalog")]);
     results.forEach((result,i)=>{
       if(result.status==="rejected")s.error=connectionError(result.reason);
       else if(i===0){
         s.connections=Array.isArray(result.value?.connections)?result.value.connections:[];
+        s.policies=Array.isArray(result.value?.policies)?result.value.policies:[];
         s.services=Array.isArray(result.value?.services)?result.value.services:[];
         s.cli=Array.isArray(result.value?.cli)?result.value.cli:[];
         s.legacy=Array.isArray(result.value?.legacy)?result.value.legacy:[];
@@ -5479,9 +5514,14 @@
     if(/CLI_CREDENTIAL_EXPIRED/.test(code))return "本机 CLI 的登录已过期，且没能自动续期。在终端重新登录一次，再回来刷新。";
     if(/CLI_PROVIDER_MISMATCH|PROVIDER_MISMATCH/.test(code))return "这个命令行工具不属于所选服务。";
     if(/CLI_COMMAND_UNAVAILABLE/.test(code))return "本机 CLI 版本里没有这个命令。请升级对应 CLI，并确认已安装所需的官方插件，再回来重试。";
+    if(/APPROVAL_REQUIRED/.test(code))return "这次读取被 Google CLI 拦下，需要在终端人工确认一次（含外部邮件内容的读取每次都拦）。";
     if(/NOT_A_TOKEN_CONNECTION/.test(code))return "这个连接由本机 CLI 持有凭据，没有可读取的访问令牌。";
     if(/AUTH_FAILED/.test(code))return "凭据无效、已过期，或没有所选资源的权限。请核对令牌与资源授权后重试。";
     if(/CLI_ACCOUNT_CHANGED/.test(code))return "本机 CLI 的账号已更换，请重新验证连接。";
+    if(/OAUTH_CLIENT_MISSING/.test(code))return "平台还没有配置 Google OAuth 客户端：把 Web 类型客户端的 client_secret JSON 存到 ~/.pi-agent-gui/secrets/google-oauth-client.json（权限 0600，每次授权现读，不用重启），或在环境里配 GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET。";
+    if(/OAUTH_STATE_EXPIRED|OAUTH_STATE_INVALID/.test(code))return "这次授权已过期或不是当前这一次发起的，请重新点一次授权。";
+    if(/OAUTH_NO_REFRESH_TOKEN|OAUTH_SCOPE_MISSING/.test(code))return "Google 没有返回长期授权。请重新授权，并在授权页勾选你需要的权限。";
+    if(/AUTH_IDENTITY_UNVERIFIED/.test(code))return "本机 CLI 没有给出可确认的账号，写入类操作已被拒绝。重新登录后再刷新连接。";
     if(/INVALID_PROFILE/.test(code))return "请选择有效的阿里云登录配置。";
     if(/INVALID_RESOURCE/.test(code))return "资源范围不正确，请核对所选地域、实例、域名或其他资源 ID。";
     if(/INVALID_TOKEN|INVALID_INPUT/.test(code))return "请核对账号名称、令牌和资源内容。";
@@ -5493,15 +5533,25 @@
   async function connectionAction(work) {
     const s=connectionsState;if(s.busy)return;
     s.busy=true;s.error="";connectionRerender();
-    try {await work();await loadConnections();}
-    catch(error){s.error=connectionError(error);}
+    let done=false;
+    try {await work();done=true;await loadConnections();}
+    catch(error){
+      // 动作已经成功（连接已保存）却只是列表刷新超时，就不要把成功页盖成失败页。
+      if(done){s.error="";s.notice="已保存；列表刷新超时，点右上角“刷新”重新读取。";}
+      else s.error=connectionError(error);
+    }
     finally{s.busy=false;connectionRerender();}
   }
   function connectionHome() { connectionSecret="";Object.assign(connectionsState,{view:"home",draft:null,error:"",successId:"",accountId:""});connectionRerender(); }
-  function connectionStart(provider,edit,mode) {
+  function connectionStart(provider,edit,mode,switchMode=false) {
     const s=connectionsState;connectionSecret="";
-    Object.assign(s,{view:"wizard",provider,mode:mode||edit?.mode||(provider==="aliyun"||provider==="google"?"cli":"api"),step:1,error:"",available:null,availableBusy:false,draft:{profile:edit?.cliProfile||connectionCli(provider)?.profiles?.find(p=>p.name==="pi-agent")?.name||connectionCli(provider)?.profiles?.[0]?.name||"pi-agent",region:"",label:edit?.label||`个人 ${connectionLabel(provider)}`,resources:[...(edit?.resources||[])],resourceInput:"",resourceType:"account",editId:edit?.id||""}});
+    const googleAuthDraft=provider==="google"&&mode==="api";
+    Object.assign(s,{view:"wizard",provider,mode:mode||edit?.mode||(provider==="aliyun"||provider==="google"?"cli":"api"),step:1,error:"",available:null,availableBusy:false,draft:{profile:edit?.cliProfile||connectionCli(provider)?.profiles?.find(p=>p.name==="pi-agent")?.name||connectionCli(provider)?.profiles?.[0]?.name||"pi-agent",region:"",label:edit?.label||`个人 ${connectionLabel(provider)}`,resources:[...(edit?.resources||(googleAuthDraft?["mailbox:me"]:[]))],resourceInput:"",resourceType:"account",editId:edit?.id||"",editRevision:edit?.revision??0,switchTo:!!switchMode,switchFrom:switchMode?edit?.id||"":"",...(googleAuthDraft?{scopes:[...(edit?.oauthScopes||["gmail.readonly"])]}:{})}});
     connectionRerender();
+  }
+  /** 换连接方式：先验证出一条候选连接，用户确认后才替换，旧连接在此之前一直可用。 */
+  function connectionSwitch(connection,mode) {
+    connectionStart(connection.provider,connection,mode,true);
   }
   function connectionParseResource(provider,input,type) {
     let raw=String(input||"").trim();
@@ -5521,6 +5571,8 @@
     }
     if(provider==="google"){
       if(/^(mailbox:)?(me|mail)$/i.test(raw))return "mailbox:me";
+      // 平台授权通路只覆盖 Gmail；日历仍在委托型 CLI 那条只读通路上。
+      if(connectionGoogleAuth()&&!/^(mailbox:)?(me|mail)$/i.test(raw))throw new Error("这条通路只支持邮箱（mailbox:me）；要读日历请改用本机 CLI 连接。");
       const calendarId=raw.replace(/^calendar:/,"");
       if(!/^(primary|[A-Za-z0-9._%+#@-]{1,200})$/.test(calendarId))throw new Error("日历 ID 只允许字母、数字和 . _ % + # @ -，例如 primary 或你的邮箱地址。");
       return `calendar:${calendarId}`;
@@ -5544,6 +5596,7 @@
     const s=connectionsState,d=s.draft;s.error="";
     if(s.step===1&&s.mode==="cli"&&!connectionCli(s.provider)?.detected)s.error="还没有读到本机 CLI 登录，请先在终端登录，或改用访问令牌。";
     else if(s.step===1&&s.provider==="aliyun"&&!connectionCli("aliyun")?.profiles?.some(p=>p.name===d.profile))s.error="请选择已登录的阿里云配置。";
+    else if(s.step===1&&connectionGoogleAuth()){const scopes=d.scopes||(d.scopes=["gmail.readonly"]);if(!scopes.length)s.error="请至少勾选「读取邮件」这一级权限。";else s.step++;connectionRerender();return;}
     else if(s.step===1&&s.mode!=="cli"&&!connectionSecret.trim())s.error="请先创建并粘贴访问令牌。";
     else if(s.step===2){
       if(d.resourceInput.trim()){
@@ -5556,8 +5609,48 @@
     }else s.step++;
     connectionRerender();
   }
+  /** Google 授权：开新窗口走 OAuth，回来后轮询连接列表，直到出现新的已连接账号或用户关窗。 */
+  async function connectionGoogleAuthorize() {
+    const s=connectionsState,d=s.draft;
+    const scopes=(d.scopes||["gmail.readonly"]).slice();
+    await connectionAction(async()=>{
+      let started;
+      try{started=await api("/api/capabilities/connect/google/oauth/start",{method:"POST",body:JSON.stringify({redirectUri:`${location.origin}/api/capabilities/google/oauth/callback`,scopes,...(d.editId?{connectionId:d.editId}:{})})});}
+      catch(error){s.step=1;throw error;}
+      const popup=window.open(started.url,"heji-google-oauth","width=520,height=720");
+      if(!popup)throw new Error("浏览器拦截了新窗口。请允许弹窗后重试，或手动打开授权页。");
+      const before=new Set(s.connections.filter(c=>c.provider==="google").map(c=>c.id));
+      const deadline=Date.now()+180_000;
+      let created=null;
+      // 弹窗把 google=<结果> 转回来，不用等超时再猜。
+      let popupResult="";
+      const onMessage=(event)=>{
+        if(event.origin!==location.origin||event.data?.source!=="heji-google-oauth")return;
+        popupResult=String(event.data.google||"");
+      };
+      window.addEventListener("message",onMessage);
+      try{
+        while(Date.now()<deadline){
+          await new Promise(resolve=>setTimeout(resolve,2000));
+          let list;try{list=await api("/api/capabilities/connections");}catch{continue;}
+          const fresh=(list?.connections||[]).find(c=>c.provider==="google"&&c.status==="connected"&&!before.has(c.id));
+          if(fresh){created=fresh;break;}
+          if(popupResult&&popupResult!=="connected")throw new Error(connectionError({code:popupResult}));
+          if(popup.closed)break;
+        }
+      }finally{window.removeEventListener("message",onMessage);}
+      try{popup.close();}catch{}
+      // 重新授权时连接 id 不变、状态变回 connected，所以要单独再读一次，并且只认 revision 变了。
+      if(!created&&d.editId){try{const fresh=await api("/api/capabilities/connections");const hit=(fresh?.connections||[]).find(c=>c.id===d.editId&&c.status==="connected");if(hit&&hit.revision!==(d.editRevision||0))created=hit;}catch{}}
+      if(!created&&popupResult&&popupResult!=="connected")throw new Error(connectionError({code:popupResult}));
+      if(!created)throw new Error("还没有拿到 Google 的授权结果。若授权页报错，请核对 OAuth 客户端配置后重试。");
+      s.connections=[...s.connections.filter(c=>c.id!==created.id),created];s.loaded=true;
+      s.successId=created.id;s.accountId=created.id;s.view="success";s.draft=null;
+    });
+  }
   async function connectionSubmit() {
     const s=connectionsState,d=s.draft;if(s.busy||!d)return;
+    if(connectionGoogleAuth())return connectionGoogleAuthorize();
     if(s.mode!=="cli"&&!connectionSecret.trim())return;
     const payload=s.mode==="cli"
       ? {provider:s.provider,cli:connectionCliOf(s.provider),...(s.provider==="aliyun"?{profile:d.profile}:{}),label:d.label.trim(),resources:[...d.resources],...(d.editId?{connectionId:d.editId}:{})}
@@ -5565,8 +5658,12 @@
     connectionSecret="";
     await connectionAction(async()=>{
       try{
-        const created=await api(s.mode==="cli"?"/api/capabilities/connections/cli":"/api/capabilities/connections",{method:"POST",body:JSON.stringify(payload)});
-        s.connections=[...s.connections.filter(c=>c.id!==created.id),created];s.loaded=true;s.successId=created.id;s.accountId=created.id;s.view="success";s.draft=null;
+        // 换连接方式走候选连接：不会在验证过程中动到正在生效的旧连接。
+        const path=d.switchTo?`/api/capabilities/connections/${encodeURIComponent(d.switchFrom)}/switch`:(s.mode==="cli"?"/api/capabilities/connections/cli":"/api/capabilities/connections");
+        const created=await api(path,{method:"POST",body:JSON.stringify(payload)});
+        s.connections=[...s.connections.filter(c=>c.id!==created.id),created];s.loaded=true;
+        if(d.switchTo){s.accountId="";s.view="manage";s.draft=null;}
+        else{s.successId=created.id;s.accountId=created.id;s.view="success";s.draft=null;}
       }catch(error){s.step=1;throw error;}
       finally{payload.token="";}
     });
@@ -5598,7 +5695,17 @@
         h("li",{},"在终端执行 gwscli auth setup --oauth_client_file=<下载的文件>，再执行 gwscli auth login --bundle=readonly，只授予只读权限。"),
         h("li",{},"回到这里点“重新读取本机登录”。"),
       ]):h("p",{class:"muted small"},"也可以改用访问令牌连接。"),
-      h("div",{class:"connection-actions"},h("button",{class:"btn small",type:"button",disabled:s.loading,onclick:()=>void loadConnections()},s.loading?"重新读取中…":"重新读取本机登录"),(s.provider==="google"||s.provider==="aliyun")?connectionLink(p.guideUrl,"官方 CLI 指引 ↗"):h("button",{class:"btn small",type:"button",onclick:()=>{s.mode="api";s.error="";connectionRerender();}},"改用访问令牌")),
+      h("div",{class:"connection-actions"},h("button",{class:"btn small",type:"button",disabled:s.loading,onclick:()=>void loadConnections()},s.loading?"重新读取中…":"重新读取本机登录"),s.provider==="aliyun"?connectionLink(p.guideUrl,"官方 CLI 指引 ↗"):h("button",{class:"btn small",type:"button",onclick:()=>{s.mode="api";s.error="";connectionRerender();}},s.provider==="google"?"改用 Google 授权":"改用访问令牌"),s.provider==="google"?connectionLink(p.guideUrl,"官方 CLI 指引 ↗"):null),
+    ];
+    else if(s.step===1&&connectionGoogleAuth())body=[
+      h("p",{class:"connection-eyebrow"},"第一步 · 选择授权范围"),h("h2",{},`用 Google 账号授权 ${p.name}`),
+      h("p",{class:"muted"},"点下一步后会在新窗口打开 Google 的授权页。合己只申请你在这里勾选的权限，换取到的令牌保存在平台凭据库，不写入会话、日志或页面。"),
+      h("div",{class:"connection-available"},h("div",{class:"connection-scopes","aria-label":"授权范围"},GOOGLE_SCOPE_OPTIONS.map(option=>{
+        const scopes=d.scopes||(d.scopes=["gmail.readonly"]),locked=option.id==="gmail.readonly",checked=scopes.includes(option.id);
+        return h("label",{class:"connection-pick-row"},h("input",{type:"checkbox",checked,disabled:locked,onchange:(ev)=>{const list=d.scopes||(d.scopes=["gmail.readonly"]);const at=list.indexOf(option.id);if(ev.target.checked&&at<0)list.push(option.id);else if(!ev.target.checked&&at>=0)list.splice(at,1);connectionRerender();}}),h("span",{},option.label," ",h("small",{class:"muted"},option.note)));
+      }))),
+      h("p",{class:"muted small"},"Gmail 属于 Google 的受限权限：自用把账号加进 OAuth 客户端的测试用户即可，公开发行前需要 Google 审核。客户端放在 ~/.pi-agent-gui/secrets/google-oauth-client.json，或用 GOOGLE_OAUTH_CLIENT_ID / SECRET 环境变量。"),
+      h("div",{class:"connection-actions"},h("button",{class:"btn small",type:"button",onclick:()=>{s.mode="cli";s.error="";s.draft&&(s.draft.scopes=null);connectionRerender();}},"改用本机 CLI（只读）"),connectionLink(p.guideUrl,"Google 授权说明 ↗")),
     ];
     else if(s.step===1)body=[
       h("p",{class:"connection-eyebrow"},"第一步 · 准备凭据"),h("h2",{},`为合己创建一个 ${p.name} 访问令牌`),
@@ -5619,29 +5726,29 @@
       h("p",{class:"muted small"},"不要将令牌发到会话中。验证后不回显；退出连接向导会清除未提交的令牌。"),
     ];
     else if(s.step===2)body=[
-      h("p",{class:"connection-eyebrow"},"第二步 · 选择资源"),h("h2",{},s.provider==="github"?"允许访问哪些仓库？":s.provider==="google"?"允许访问哪些日历与邮箱？":s.provider==="aliyun"?"允许访问哪些地域、实例与域名？":"允许访问哪些账号或域名？"),
+      h("p",{class:"connection-eyebrow"},"第二步 · 选择资源"),h("h2",{},s.provider==="github"?"允许访问哪些仓库？":connectionGoogleAuth()?"允许访问哪个邮箱？":s.provider==="google"?"允许访问哪些日历与邮箱？":s.provider==="aliyun"?"允许访问哪些地域、实例与域名？":"允许访问哪些账号或域名？"),
       field("账号名称",h("input",{type:"text","aria-label":"账号名称",value:d.label,maxlength:80,oninput:ev=>{d.label=ev.target.value;}}),"例如：个人 GitHub、工作用 Cloudflare。多个账号靠名称区分。"),
       s.provider==="cloudflare"?field("资源类型",h("select",{"aria-label":"资源类型",onchange:ev=>{d.resourceType=ev.target.value;}},h("option",{value:"account",selected:d.resourceType==="account"},"账号 · Workers / Pages"),h("option",{value:"zone",selected:d.resourceType==="zone"},"域名区域 · DNS"))):null,
       s.provider==="aliyun"?field("读取实例的地域",h("select",{"aria-label":"阿里云地域",onchange:ev=>{d.region=ev.target.value;}},h("option",{value:"",selected:!d.region},"当前登录配置的默认地域"),(s.available||[]).filter(r=>r.startsWith("region:")).map(r=>h("option",{value:r.slice(7),selected:r.slice(7)===d.region},r.slice(7)))),"先读取资源，再选择其他地域并再次读取；勾选地域允许查询该地域实例清单，管理操作需单独勾选具体实例。" ):null,
-      field(s.provider==="github"?"仓库网址或 owner/repo":s.provider==="google"?"日历 ID 或邮箱":s.provider==="aliyun"?"资源标识":"账号 ID 或区域 ID",h("input",{type:"text","aria-label":"添加资源",value:d.resourceInput,placeholder:s.provider==="github"?"https://github.com/owner/repo":s.provider==="google"?"primary 或 你的邮箱":s.provider==="aliyun"?"domain:example.com":"32 位 ID",autocapitalize:"off",spellcheck:"false",oninput:ev=>{d.resourceInput=ev.target.value;},onkeydown:ev=>{if(ev.key==="Enter"){ev.preventDefault();connectionAddResource();}}})),
+      field(s.provider==="github"?"仓库网址或 owner/repo":connectionGoogleAuth()?"邮箱":s.provider==="google"?"日历 ID 或邮箱":s.provider==="aliyun"?"资源标识":"账号 ID 或区域 ID",h("input",{type:"text","aria-label":"添加资源",value:d.resourceInput,placeholder:connectionGoogleAuth()?"me":s.provider==="github"?"https://github.com/owner/repo":s.provider==="google"?"primary 或 你的邮箱":s.provider==="aliyun"?"domain:example.com":"32 位 ID",autocapitalize:"off",spellcheck:"false",oninput:ev=>{d.resourceInput=ev.target.value;},onkeydown:ev=>{if(ev.key==="Enter"){ev.preventDefault();connectionAddResource();}}})),
       s.mode==="cli"?h("div",{class:"connection-available"},h("div",{class:"connection-actions"},h("button",{class:"btn small",type:"button",disabled:s.availableBusy,onclick:()=>void connectionLoadAvailable()},s.availableBusy?"读取中…":"读取这个账号能访问的资源"),s.provider==="aliyun"?h("button",{class:"btn small",type:"button",disabled:s.availableBusy,onclick:()=>void connectionLoadAvailable("domain")},"读取注册域名"):null),s.available?s.available.length?h("div",{class:"connection-pick","aria-label":"可访问资源"},s.available.map((value)=>{const checked=d.resources.includes(value);return h("label",{class:"connection-pick-row"},h("input",{type:"checkbox",checked,onchange:(ev)=>{if(ev.target.checked){if(d.resources.length<20&&!d.resources.includes(value))d.resources.push(value);else if(d.resources.length>=20)s.error="每个连接最多添加 20 个资源。";}else{const at=d.resources.indexOf(value);if(at>=0)d.resources.splice(at,1);}connectionRerender();}}),h("span",{},connectionResourceLabel(value)));})):h("p",{class:"muted small"},"这个账号没有读到可访问的资源，可以手填。"):h("p",{class:"muted small"},"读取后勾选，只允许访问勾选的资源；也可以手填。")):null,
       h("button",{class:"btn",type:"button",onclick:connectionAddResource},"添加资源"),
       s.provider==="cloudflare"?h("details",{},h("summary",{},"在哪里找到 ID？"),h("p",{class:"muted small"},"在 Cloudflare 控制台选择目标账号；账号首页可复制 Account ID。进入目标域名概览可复制 Zone ID。"),connectionLink("https://developers.cloudflare.com/fundamentals/account/find-account-and-zone-ids/","查看官方位置指引 ↗")):null,
       h("div",{class:"connection-resources","aria-label":"已添加资源"},d.resources.map((resource,index)=>h("div",{class:"connection-resource-row"},h("span",{},connectionResourceLabel(resource)),h("button",{class:"btn small",type:"button","aria-label":`移除 ${connectionResourceLabel(resource)}`,onclick:()=>{d.resources.splice(index,1);connectionRerender();}},"移除")))),
-      h("p",{class:"connection-note"},s.provider==="aliyun"?"服务器和域名分别读取。每次仅访问所选资源；域名查询需官方域名插件。启动、停止、重启只允许对单独授权的实例执行，并逐次确认。":s.provider==="google"?"只允许访问你列出的日历与邮箱；发信不在第一批能力内。多个日历逐个添加，无需填写 calendar: 前缀。":"只允许访问你列出的资源。多个仓库或域名逐个添加，无需填写技术前缀。"),
+      h("p",{class:"connection-note"},s.provider==="aliyun"?"服务器和域名分别读取。每次仅访问所选资源；域名查询需官方域名插件。启动、停止、重启只允许对单独授权的实例执行，并逐次确认。":connectionGoogleAuth()?"这条通路只覆盖你的邮箱（mailbox:me）。读取、起草、发信分别受授权范围约束，写操作还要在连接详情里单独打开。":s.provider==="google"?"只允许访问你列出的日历与邮箱；发信不在第一批能力内。多个日历逐个添加，无需填写 calendar: 前缀。":"只允许访问你列出的资源。多个仓库或域名逐个添加，无需填写技术前缀。"),
     ];
     else body=[
-      h("p",{class:"connection-eyebrow"},"第三步 · 验证连接"),h("h2",{},s.mode!=="cli"?"核对范围后，验证并保存账号":s.provider==="aliyun"?"核对范围后，保存这个阿里云连接":s.provider==="google"?"核对范围后，保存这个 Google 账号":s.provider==="cloudflare"?"核对范围后，用本机 cf 建一个专属令牌并保存账号":"核对范围后，导入本机凭据并保存账号"),
-      h("dl",{class:"connection-status"},h("dt",{},"服务"),h("dd",{},p.name),h("dt",{},"方式"),h("dd",{},connectionModeLabel(service,s.mode)),h("dt",{},"名称"),h("dd",{},d.label),s.provider==="aliyun"?h("dt",{},"登录配置"):null,s.provider==="aliyun"?h("dd",{},d.profile):null,h("dt",{},"允许访问"),h("dd",{},d.resources.map(r=>h("div",{},connectionResourceLabel(r))))),
+      h("p",{class:"connection-eyebrow"},"第三步 · 验证连接"),h("h2",{},connectionGoogleAuth()?"核对范围后，去 Google 授权":s.mode!=="cli"?"核对范围后，验证并保存账号":s.provider==="aliyun"?"核对范围后，保存这个阿里云连接":s.provider==="google"?"核对范围后，保存这个 Google 账号":s.provider==="cloudflare"?"核对范围后，用本机 cf 建一个专属令牌并保存账号":"核对范围后，导入本机凭据并保存账号"),
+      h("dl",{class:"connection-status"},h("dt",{},"服务"),h("dd",{},p.name),h("dt",{},"方式"),h("dd",{},connectionModeLabel(service,s.mode)),h("dt",{},"名称"),h("dd",{},d.label),s.provider==="aliyun"?h("dt",{},"登录配置"):null,s.provider==="aliyun"?h("dd",{},d.profile):null,connectionGoogleAuth()?h("dt",{},"授权范围"):null,connectionGoogleAuth()?h("dd",{},(d.scopes||["gmail.readonly"]).map(id=>h("div",{},GOOGLE_SCOPE_OPTIONS.find(o=>o.id===id)?.label||id))):null,h("dt",{},"允许访问"),h("dd",{},d.resources.map(r=>h("div",{},connectionResourceLabel(r))))),
       s.mode==="cli"&&s.provider==="cloudflare"?h("p",{class:"connection-note"},"本机 cf 不导出自己的登录令牌。平台会用它的登录身份新建一个只覆盖上面范围的 API Token（含读取与这里写明的写入权限），90 天后失效；令牌存在平台凭据库里，断开连接或重新导入时自动撤销。"):null,
-      h("p",{class:"connection-note"},"验证将检查账号身份和每个资源的读取权限，不执行外部写入。具体功能的权限在实际调用时检查。"),
+      h("p",{class:"connection-note"},connectionGoogleAuth()?"授权后平台会验证账号身份与所选邮箱的读取权限；令牌存在平台凭据库，可在连接详情里查看驱动与托管方。后续发信仍需逐次确认。":"验证将检查账号身份和每个资源的读取权限，不执行外部写入。具体功能的权限在实际调用时检查。"),
       h("p",{class:"muted small"},"连接用于平台外部能力工具，接入该工具的新会话可以使用。读取遵守当前授权规则；创建、修改、发布前仍需逐次确认。"),
     ];
     return h("div",{class:"connection-wizard"},h("div",{class:"connection-progress","aria-label":`连接进度：第 ${s.step} 步，共 3 步`},steps.map((label,index)=>h("span",{class:index+1===s.step?"current":index+1<s.step?"done":"","aria-current":index+1===s.step?"step":null},`${index+1} ${label}`))),
       h("form",{class:"connection-form",onsubmit:ev=>{ev.preventDefault();if(s.step===3)void connectionSubmit();else connectionNext();}},
         connectionCard("连接 "+p.name,body),
-        s.error?h("p",{role:"alert",class:"connection-error"},s.error," 账号名称与资源草稿仍保留。",s.step===1&&s.mode!=="cli"?"请重新输入令牌后继续。":""):null,
-        h("div",{class:"connection-actions connection-wizard-actions"},h("button",{class:"btn",type:"button",disabled:s.busy,onclick:connectionHome},"取消"),s.step>1?h("button",{class:"btn",type:"button",disabled:s.busy,onclick:()=>{s.step--;s.error="";connectionRerender();}},"上一步"):null,h("button",{class:"btn primary",type:"submit",disabled:s.busy},s.busy?"验证中…":s.step===3?(s.mode!=="cli"?"验证并连接":(s.provider==="google"||s.provider==="aliyun")?"保存并连接":"导入并连接"):"下一步"))));
+        s.error?h("p",{role:"alert",class:"connection-error"},s.error," 账号名称与资源草稿仍保留。",s.step===1&&s.mode!=="cli"&&!connectionGoogleAuth()?"请重新输入令牌后继续。":""):null,
+        h("div",{class:"connection-actions connection-wizard-actions"},h("button",{class:"btn",type:"button",disabled:s.busy,onclick:connectionHome},"取消"),s.step>1?h("button",{class:"btn",type:"button",disabled:s.busy,onclick:()=>{s.step--;s.error="";connectionRerender();}},"上一步"):null,h("button",{class:"btn primary",type:"submit",disabled:s.busy},s.busy?"验证中…":s.step===3?(connectionGoogleAuth()?"去 Google 授权":s.mode!=="cli"?"验证并连接":(s.provider==="google"||s.provider==="aliyun")?"保存并连接":"导入并连接"):"下一步"))));
   }
   function connectionServiceCards() {
     const s=connectionsState;
@@ -5657,7 +5764,7 @@
         h("div",{class:"connection-actions"},
           accounts.length?h("button",{class:"btn",disabled:s.busy,onclick:()=>{s.provider=id;s.accountId="";s.view="manage";s.error="";connectionRerender();}},"管理账号"):null,
           cli?.detected?h("button",{class:`btn${accounts.length?"":" primary"}`,disabled:s.busy||!s.loaded||s.loading,onclick:()=>connectionStart(id,null,"cli")},`用 ${cliLabel} 连接`):null,
-          hasApi?h("button",{class:`btn${accounts.length||cli?.detected?"":" primary"}`,disabled:s.busy||!s.loaded||s.loading,onclick:()=>connectionStart(id,null,"api")},accounts.length?"添加另一个账号":cli?.detected?"用访问令牌连接":`连接 ${p.name}`):null,
+          hasApi?h("button",{class:`btn${accounts.length||cli?.detected?"":" primary"}`,disabled:s.busy||!s.loaded||s.loading,onclick:()=>connectionStart(id,null,"api")},accounts.length?"添加另一个账号":cli?.detected?(id==="google"?"用 Google 授权连接":"用访问令牌连接"):id==="google"?"用 Google 授权连接":`连接 ${p.name}`):null,
           !hasApi&&!cli?.detected?h("button",{class:`btn${accounts.length?"":" primary"}`,disabled:s.busy||!s.loaded||s.loading,onclick:()=>connectionStart(id,null,"cli")},`连接 ${p.name}`):null),
         h("p",{class:"muted small"},id==="cloudflare"?"能不能用这个服务，取决于它自己提供哪种授权入口；用 cf 连接时平台会另建一个可撤销的专属令牌，不复制 cf 的登录凭据。":"能不能用这个服务，取决于它自己提供哪种授权入口；连接方式只是标签。"),
       ]);
@@ -5697,13 +5804,32 @@
       accounts.map(c=>connectionCard(c.label,[
         h("p",{class:"connection-account"},`${connectionLabel(c.provider)} · ${c.account}${c.cliProfile?` · ${c.cliProfile}`:""}`),
         h("div",{class:"connection-modes"},h("span",{class:`connection-mode ${c.mode||"api"}`},connectionSourceOf(c))),
-        h("span",{class:`connection-state ${c.status==="connected"&&!c.expired?"connected":""}`},c.expired?"本机 CLI 凭据已过期，需要重新导入":c.status==="connected"?"账号与资源验证通过":c.status==="invalid"?"需要重新连接":"已断开"),
+        h("span",{class:`connection-state ${c.status==="connected"&&!c.expired?"connected":""}`},connectionStatusText(c)),
+        c.status==="pending"?h("p",{class:"connection-note"},c.pendingReason==="awaiting_confirmation"?"这是一条候选连接：已验证通过但还没上线。旧连接仍在生效，确认切换后才会替换。":"这条连接暂不可用，先确认要保留哪条连接。",
+          c.pendingReason==="awaiting_confirmation"?h("span",{class:"connection-actions"},h("button",{class:"btn primary",disabled:s.busy,onclick:()=>void connectionAction(async()=>{await api(`/api/capabilities/connections/${encodeURIComponent(c.id)}/switch/confirm`,{method:"POST",body:JSON.stringify({candidateId:c.id})});})},"确认切换"),h("button",{class:"btn",disabled:s.busy,onclick:()=>{if(confirm("取消这条候选连接？已验证的凭据会被删除，现有连接不受影响。"))void connectionAction(async()=>{await api(`/api/capabilities/connections/${encodeURIComponent(c.id)}`,{method:"DELETE"});});}},"取消候选")):null):null,
+        c.identityVerified===false?h("p",{class:"connection-note"},"身份待确认：本机 CLI 没有暴露可核对的账号，平台无法确认这次调用用的还是同一个账号。只读能力照常可用，写入类操作会被拒绝；重新登录后再刷新连接。"):null,
         h("p",{class:"muted small"},`最近验证：${when(c.verifiedAt)}`),
         h("div",{class:"connection-resources"},c.resources.map(r=>h("div",{class:"connection-resource-row"},connectionResourceLabel(r)))),
         h("p",{class:"connection-note"},"已验证账号身份及所选资源的基础读取权限。Issue、PR、DNS 等具体能力仍受令牌权限限制，创建与修改前需逐次确认。"),
         c.status==="connected"&&!c.expired?connectionUseForm(c):null,
-        h("details",{},h("summary",{},"可做什么？"),h("ul",{},s.catalog.filter(cap=>cap.provider===c.provider&&c.resources.some(r=>r.startsWith(cap.resourceKind+":"))).map(cap=>h("li",{},cap.title,cap.risk==="read"?" · 使用时检查读取权限":" · 使用时检查权限并逐次确认")))),
-        h("div",{class:"connection-actions"},h("button",{class:"btn",disabled:s.busy,onclick:()=>connectionStart(c.provider,c)},c.mode==="cli"?(c.status==="connected"&&!c.expired?"更换资源":"重新导入"):c.status==="connected"?"更新令牌或资源":"重新连接"),
+        h("details",{},h("summary",{},"连接详情与操作权限"),
+          h("dl",{class:"connection-status"},
+            h("dt",{},"驱动"),h("dd",{},c.driver?.label||c.source?.label||"访问令牌"),
+            h("dt",{},"凭据托管"),h("dd",{},c.custodyLabel||"平台凭据库"),
+            c.expiresAt?h("dt",{},"凭据到期"):null,c.expiresAt?h("dd",{},when(c.expiresAt)):null),
+          h("p",{class:"muted small"},"读取类能力固定可用；写入类默认关闭，打开后每次执行仍要单独确认。"),
+          c.status==="connected"?h("div",{class:"connection-pick","aria-label":"写入类操作权限"},connectionWriteCaps(c).map(cap=>{
+            const policy=connectionPolicyOf(c),opened=policy?policy.allowedCapabilityIds.includes(cap.id):false;
+            return h("label",{class:"connection-pick-row"},h("input",{type:"checkbox",checked:opened,disabled:s.busy,onchange:ev=>{
+              const reads=connectionCapsOf(c).filter(x=>x.risk==="read").map(x=>x.id);
+              const openedWrites=connectionWriteCaps(c).filter(x=>x.id!==cap.id&&policy?.allowedCapabilityIds.includes(x.id)).map(x=>x.id);
+              const next=ev.target.checked?[...reads,...openedWrites,cap.id]:[...reads,...openedWrites];
+              void connectionAction(async()=>{await api(`/api/capabilities/connections/${encodeURIComponent(c.id)}/policy`,{method:"PATCH",body:JSON.stringify({capabilities:next})});});
+            }}),h("span",{},cap.title," · 执行前逐次确认"));
+          })):null,
+          c.status==="connected"&&!c.expired&&(c.provider==="github"||c.provider==="cloudflare")?h("div",{class:"connection-actions"},h("button",{class:"btn small",disabled:s.busy,onclick:()=>connectionSwitch(c,c.mode==="cli"?"api":"cli")},"换一种连接方式")):null),
+        h("details",{},h("summary",{},"可做什么？"),h("ul",{},connectionCapsOf(c).filter(cap=>c.resources.some(r=>r.startsWith(cap.resourceKind+":"))).map(cap=>h("li",{},cap.title,cap.risk==="read"?" · 使用时检查读取权限":" · 使用时检查权限并逐次确认")))),
+        h("div",{class:"connection-actions"},h("button",{class:"btn",disabled:s.busy,onclick:()=>connectionStart(c.provider,c)},c.driverId==="google-oauth"?(c.status==="connected"?"重新授权或调整范围":"重新授权"):c.mode==="cli"?(c.status==="connected"&&!c.expired?"更换资源":"重新导入"):c.status==="connected"?"更新令牌或资源":"重新连接"),
           c.mode==="cli"?h("button",{class:"btn",disabled:s.busy,onclick:()=>void connectionAction(async()=>{await api(`/api/capabilities/connections/${encodeURIComponent(c.id)}/refresh`,{method:"POST"});})},"从 CLI 刷新"):null,
           h("a",{class:"btn",href:"#/settings/connectionaudit",onclick:()=>{s.filterConnection=c.id;}},"使用记录")),
         c.status==="connected"?h("details",{class:"connection-disconnect"},h("summary",{},"断开连接"),h("p",{class:"muted small"},"断开后，所有会话经平台网关发起的新调用立即停止，已发出的操作无法撤回。平台保存的凭据会被删除；本机 CLI 自己的登录不受影响。"),h("button",{class:"btn danger",disabled:s.busy,onclick:()=>{if(confirm(`断开「${c.label}」？经平台外部能力工具发起的新调用将停止。`))void connectionAction(async()=>{await api(`/api/capabilities/connections/${encodeURIComponent(c.id)}`,{method:"DELETE"});});}},"确认断开此账号")):null,
@@ -5716,6 +5842,7 @@
     return h("div",{class:"connections-view"},
       h("div",{class:"connection-heading"},h("div",{},h("h2",{},"连接常用服务，在会话里直接使用"),h("p",{class:"muted"},"选择服务 → 连接账号 → 试一句真实任务。")),h("div",{class:"connection-actions"},h("a",{class:"btn small",href:"#/settings/connectionaudit"},"使用记录"),h("button",{class:"btn small",disabled:s.loading||s.busy,onclick:()=>void loadConnections()},s.loading?"读取中…":"刷新"))),
       s.error?h("p",{role:"alert",class:"connection-error"},s.error):null,
+      s.notice?h("p",{role:"status",class:"connection-note"},s.notice):null,
       connectionServiceCards(),
       connectionCard("其他已有接入",s.legacy.length?s.legacy.map(x=>h("div",{class:"connection-legacy"},h("strong",{},x.name),h("span",{class:"connection-mode builtin"},"内置"),h("p",{class:"muted small"},`${x.connected?"已连接":"未连接"} · ${x.detail}`))):[h("p",{class:"muted small"},"暂无其他接入记录。")]),
       h("p",{class:"connection-note"},"新会话会接入服务连接；当前运行时、权限模式或历史授权可能影响可用性。"),

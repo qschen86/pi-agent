@@ -1,6 +1,6 @@
 import {describe,it,expect} from 'vitest';
 import {createConnection} from 'node:net';
-import {mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
@@ -10,6 +10,18 @@ import type {Browser} from 'playwright';
 import type {DriverEvent} from '../src/driver.js';
 describe('platform screenshot policy',()=>{
  it.each(['bash','Write','apply_patch','functions.exec','mcp__node_repl__js'])('blocks inline capture through %s',name=>expect(screenshotViolation(name,{command:'await page.screenshot({path:"x.png"})'})).toContain('SCREENSHOT_TOOL_REQUIRED'));
+ it('allows only the exact platform-owned capture script (v4.26 design polish), for writing, patching and running',()=>{const dir=mkdtempSync(join(tmpdir(),'policy-'));const cap='await page.screenshot({path:"x.png"})';try{mkdirSync(join(dir,'scripts'),{recursive:true});writeFileSync(join(dir,'scripts/design-polish.mjs'),cap);writeFileSync(join(dir,'scripts/other.mjs'),cap);
+  expect(screenshotViolation('Write',{file_path:join(dir,'scripts/design-polish.mjs'),content:cap},dir)).toBeUndefined();
+  expect(screenshotViolation('Edit',{file_path:'scripts/design-polish.mjs',new_string:cap},dir)).toBeUndefined();
+  expect(screenshotViolation('apply_patch',{command:`*** Begin Patch\n*** Update File: scripts/design-polish.mjs\n+${cap}\n*** End Patch`},dir)).toBeUndefined();
+  expect(screenshotViolation('bash',{command:'node scripts/design-polish.mjs --root .'},dir)).toBeUndefined();
+  expect(screenshotViolation('Write',{file_path:join(dir,'scripts/other.mjs'),content:cap},dir)).toContain('SCREENSHOT_TOOL_REQUIRED');
+  expect(screenshotViolation('Write',{file_path:join(dir,'sub/scripts/design-polish.mjs'),content:cap},dir)).toContain('SCREENSHOT_TOOL_REQUIRED');
+  expect(screenshotViolation('Write',{file_path:join(dir,'..','scripts/design-polish.mjs'),content:cap},dir)).toContain('SCREENSHOT_TOOL_REQUIRED');
+  expect(screenshotViolation('apply_patch',{command:`*** Begin Patch\n*** Update File: scripts/design-polish.mjs\n+x\n*** Update File: scripts/other.mjs\n+${cap}\n*** End Patch`},dir)).toContain('SCREENSHOT_TOOL_REQUIRED');
+  expect(screenshotViolation('bash',{command:'node scripts/other.mjs'},dir)).toContain('SCREENSHOT_TOOL_REQUIRED');
+  expect(screenshotViolation('bash',{command:`cat > scripts/design-polish.mjs <<EOF\n${cap}\nEOF`},dir)).toContain('SCREENSHOT_TOOL_REQUIRED');
+ }finally{rmSync(dir,{recursive:true,force:true});}});
  it('inspects renamed executable content and keeps test runners',()=>{const dir=mkdtempSync(join(tmpdir(),'policy-'));try{writeFileSync(join(dir,'ordinary.mjs'),'await page.screenshot({path:"x.png"})');expect(screenshotViolation('bash',{command:'node ordinary.mjs'},dir)).toBeTruthy();expect(screenshotViolation('bash',{command:'npx vitest run apps/web/test/app.test.ts'},dir)).toBeUndefined();expect(screenshotViolation('bash',{command:'npx vitest run; node ordinary.mjs'},dir)).toBeTruthy();expect(screenshotViolation('Write',{path:'scripts/a.mjs',content:'page.screenshot()'})).toBeTruthy();expect(screenshotViolation('Write',{path:'apps/web/test/a.test.ts',content:'page.screenshot()'})).toBeUndefined();}finally{rmSync(dir,{recursive:true,force:true});}});
 });
 it('records screenshots, verifies native tool association and detects altered bytes; closes all resources',async()=>{

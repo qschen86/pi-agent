@@ -55,13 +55,14 @@ const flags=(...pairs:Array<string|undefined>)=>pairs.filter((x):x is string=>!!
 const COMMANDS:Record<string,{service:string;action:string;label:string;builder:Builder}> = {
  'google.calendar.events':{
   service:'calendar',action:'list_events',label:'读取日历事件',
+  // 1.0.6 的真实 flag 是 startTime/endTime/pageSize/fullText（早期按文档写的 timeMin/timeMax/maxResults/q 已被 CLI 改名），
+  // 平台对外的字段名保持不变，映射只在这里做；改错会 exit 1 unknown flag → CLI_COMMAND_UNAVAILABLE，不会静默读错数据。
   builder:(target,input)=>['calendar','list_events',...flags(
    flag('calendarId',target),
-   flag('timeMin',input.timeMin),
-   flag('timeMax',input.timeMax),
-   flag('maxResults',input.maxResults),
-   flag('q',input.q),
-   flag('singleEvents',input.singleEvents),
+   flag('startTime',input.timeMin),
+   flag('endTime',input.timeMax),
+   flag('pageSize',input.maxResults),
+   flag('fullText',input.q),
   )],
  },
  'google.calendar.event':{
@@ -82,6 +83,9 @@ const COMMANDS:Record<string,{service:string;action:string;label:string;builder:
 
 export function bridgeCommand(capabilityId:string){const spec=COMMANDS[capabilityId];return spec?`${spec.service} ${spec.action}`:undefined;}
 
+/** 最便宜的「能读到日历」证据；探测与资源发现都用它，不依赖常被策略拦下的 list_calendars。 */
+const CALENDAR_PROBE=['calendar','list_events','--calendarId=primary','--pageSize=1'];
+
 type Runner=(file:string,args:string[],options:{timeoutMs:number;maxBuffer:number;signal?:AbortSignal})=>Promise<{stdout:string}>;
 
 function codeOf(error:unknown):unknown{return (error as {code?:unknown})?.code;}
@@ -91,11 +95,27 @@ function missing(error:unknown):boolean{
  return code==='ENOENT'||code==='EACCES'||code==='ENOTDIR';
 }
 
-/** Exit codes are the CLI's own contract: 2 auth, 3 validation, 4 discovery, 5 internal. */
+/**
+ * 实测 1.0.6 把「未知 flag」「没登录」「上游报错」都退回 exit 1，光看退出码分不开，所以先读 stderr 的措辞；
+ * 退出码 2/3 只作为文档里写过的旧契约保留兜底。
+ */
+const COMMAND_ERRORS=['unknown flag','unknown command','flag provided but not defined','unknown shorthand'];
+/** CLI 对「含外部内容的读取」会先拦成人工确认（HITL），无 TTY 时退 exit 1 并把这句提示写到 stderr。 */
+const APPROVAL_ERRORS=['allow_once','needs permission to read'];
+const AUTH_ERRORS=['no valid cached token','failed to obtain token source','gwscli auth login','invalid_grant','invalid_token','unauthorized','permission_denied','insufficient','401','403'];
+function messageOf(error:unknown):string{
+ const e=error as {stderr?:unknown;stdout?:unknown;message?:unknown};
+ return [e.stderr,e.stdout,e.message].filter((x):x is string=>typeof x==='string').join('\n').toLowerCase();
+}
+
 function failure(error:unknown):GatewayError{
  if((error as {name?:unknown})?.name==='AbortError')return new GatewayError('CANCELLED');
  if(missing(error))return new GatewayError('CLI_NOT_INSTALLED');
  if(codeOf(error)==='ERR_CHILD_PROCESS_STDIO_MAXBUFFER')return new GatewayError('RESULT_TOO_LARGE');
+ const message=messageOf(error);
+ if(COMMAND_ERRORS.some(signal=>message.includes(signal)))return new GatewayError('CLI_COMMAND_UNAVAILABLE');
+ if(APPROVAL_ERRORS.some(signal=>message.includes(signal)))return new GatewayError('APPROVAL_REQUIRED');
+ if(AUTH_ERRORS.some(signal=>message.includes(signal)))return new GatewayError('CLI_NOT_AUTHORIZED');
  const code=codeOf(error);
  if(code===2)return new GatewayError('CLI_NOT_AUTHORIZED');
  if(code===3)return new GatewayError('CLI_COMMAND_UNAVAILABLE');
@@ -123,6 +143,14 @@ function primaryCalendar(data:unknown):string|undefined{
  return id;
 }
 
+/** 连接页只需要一句人话：是没装、没登录，还是命令/权限不对。 */
+function reasonOf(error:unknown):'not-installed'|'not-authorized'|'command-unavailable'{
+ const code=failure(error).code;
+ if(code==='CLI_NOT_INSTALLED')return 'not-installed';
+ if(code==='CLI_COMMAND_UNAVAILABLE')return 'command-unavailable';
+ return 'not-authorized';
+}
+
 export class WorkspaceCli {
  private cache?:{expires:number;value:Promise<BridgeProbe>};
  constructor(private options:{run?:Runner;home?:string;env?:NodeJS.ProcessEnv;timeoutMs?:number;probeTimeoutMs?:number;ttlMs?:number;now?:()=>number;maxBuffer?:number}={}){}
@@ -140,6 +168,21 @@ export class WorkspaceCli {
 
  /** Drop the cached probe so the settings page can re-read the CLI on demand. */
  invalidate(){this.cache=undefined;}
+
+ /**
+  * 调用前重新读一次当前登录账号（主日历 ID 就是账号地址）。
+  * 不复用缓存：换账号是宿主看不见的事件，只能每次现查。拿不到稳定身份则返回 undefined。
+  */
+ async identity(signal?:AbortSignal):Promise<string|undefined>{
+  if(signal?.aborted)throw new GatewayError('CANCELLED');
+  try{
+   const data=this.parse((await this.exec(['calendar','list_calendars'],this.options.probeTimeoutMs??15000,signal)).stdout);
+   return primaryCalendar(data);
+  }catch(e){
+   if(signal?.aborted||(e as {name?:unknown})?.name==='AbortError')throw new GatewayError('CANCELLED');
+   return undefined;
+  }
+ }
 
  async run(capabilityId:string,resource:string,input:Record<string,unknown>,signal?:AbortSignal):Promise<unknown>{
   const spec=COMMANDS[capabilityId];
@@ -162,34 +205,36 @@ export class WorkspaceCli {
     try{resourceId('google',value);out.push(value);}catch{/* skip malformed id */}
    }
   }catch{/* no calendar scope or not authorized */}
-  try{
-   await this.exec(COMMANDS['google.mailbox.threads'].builder('me',{query:'in:inbox',maxResults:1}),this.options.timeoutMs??20000);
-   out.push('mailbox:me');
-  }catch{/* no mail scope: do not offer it */}
+  // list_calendars 会被 Google 侧的 DLP/grounding 策略整发拦下（实测这个账号就是），退一步用主日历能否读到事件判定。
+  if(out.length===0){
+   try{
+    await this.exec(CALENDAR_PROBE,this.options.timeoutMs??20000);
+    out.push('calendar:primary');
+   }catch{/* still nothing to offer */}
+  }
+  // gmail 的读取会被 CLI 拦成人工确认（HITL），没法在这里静默探测，所以不自动列出 mailbox:me。
   return [...new Set(out)];
  }
 
+ /** 连接页只需要一句人话：是没装、没登录，还是命令/权限不对。 */
  private async read():Promise<BridgeProbe>{
   const spec=BRIDGE_SPECS.gwscli;
   const base={cli:'gwscli' as const,provider:spec.provider,label:spec.label,hint:spec.hint};
   const timeout=this.options.probeTimeoutMs??15000;
   try{await this.exec(['version'],this.options.probeTimeoutMs??5000);}
   catch(e){return {...base,detected:false,reason:missing(e)?'not-installed':'command-unavailable'};}
-  // Calendar read proves both identity and scope; a mail-only login still counts as signed in.
-  try{
-   const data=this.parse((await this.exec(['calendar','list_calendars'],timeout)).stdout);
-   const account=primaryCalendar(data);
+  // 两个日历调用各要 3~4 秒，并发跑：能拿到账号就带上，拿不到但主日历能读也算已登录。
+  const settled=await Promise.allSettled([this.exec(['calendar','list_calendars'],timeout),this.exec(CALENDAR_PROBE,timeout)]);
+  const [listing,probe]=settled;
+  if(listing.status==='fulfilled'){
+   let account:string|undefined;
+   try{account=primaryCalendar(this.parse(listing.value.stdout));}catch{account=undefined;}
    return {...base,detected:true,...(account?{account}:{})};
-  }catch(e){
-   if(missing(e))return {...base,detected:false,reason:'not-installed'};
-   if(codeOf(e)===3)return {...base,detected:false,reason:'command-unavailable'};
   }
-  try{
-   await this.exec(COMMANDS['google.mailbox.threads'].builder('me',{query:'in:inbox'}),timeout);
-   return {...base,detected:true};
-  }catch(e){
-   return {...base,detected:false,reason:missing(e)?'not-installed':codeOf(e)===3?'command-unavailable':'not-authorized'};
-  }
+  // 这个账号的 list_calendars 会被 DLP/grounding 策略整发拦下；此时只能靠主日历能读事件判已登录（拿不到账号名）。
+  if(probe.status==='fulfilled')return {...base,detected:true};
+  // 两个都失败时按 list_calendars 的措辞定因（没装/命令不认/没登录），它最能说明问题。
+  return {...base,detected:false,reason:reasonOf(listing.reason)};
  }
 
  private parse(stdout:string):unknown{

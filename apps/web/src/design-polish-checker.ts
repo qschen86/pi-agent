@@ -1,0 +1,87 @@
+import { execFile } from "node:child_process";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+import { designPolishFingerprint, designPolishLedgerEntries, isPolishUiFile, POLISH_RECORD_FILE, MAX_POLISH_ROUTES, type DesignPolishChecker, type DesignPolishProblem, type DesignPolishResult } from "@pi-agent/runtime-sessions";
+
+import { planPolishTargets, fileCoverage, type PolishTarget, type TargetResult } from "../../../scripts/design-polish-targets.mjs";
+
+const execFileAsync = promisify(execFile);
+const HOST_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const PAGE_PROBE = "skills/platform/ui-design-refinement/scripts/lib/page-probe.mjs";
+const MAX_RECORDED = 50;
+
+interface PolishRunner {
+  runPolish(opts: { root: string; routes: string[]; targets: PolishTarget[]; timeoutMs?: number; hostRoot?: string }): Promise<{ status: "ok" | "skipped"; reason?: string; problems: DesignPolishProblem[]; advisories: DesignPolishProblem[]; shots: string[]; durationMs: number; coverage?: TargetResult[] }>;
+}
+interface PageProbe { enumerateRoutes(dir: string): string[] }
+
+const git = async (root: string, args: string[]): Promise<string> => (await execFileAsync("git", ["-C", root, ...args], { maxBuffer: 16 * 1024 * 1024 })).stdout;
+
+/** 相对 main 累计改过的界面文件（含未提交、未跟踪）的 路径 + git blob 哈希。算不出来返回 undefined，不影响检查本身。 */
+async function uiFilesVsMain(root: string): Promise<Array<{ path: string; blob: string }> | undefined> {
+  try {
+    let base = "HEAD";
+    try { base = (await git(root, ["merge-base", "HEAD", "main"])).trim() || "HEAD"; } catch { /* 没有 main：只看相对 HEAD 的改动 */ }
+    const tracked = (await git(root, ["diff", "--name-only", base])).split("\n");
+    const fresh = (await git(root, ["ls-files", "--others", "--exclude-standard"])).split("\n");
+    const paths = [...new Set([...tracked, ...fresh].map((p) => p.trim()).filter((p) => p && isPolishUiFile(p)))];
+    const out: Array<{ path: string; blob: string }> = [];
+    for (const path of paths) {
+      try { out.push({ path, blob: (await git(root, ["hash-object", "--", path])).trim() }); } catch { /* 已删除的文件不计入 */ }
+    }
+    return out;
+  } catch { return undefined; }
+}
+
+/**
+ * 交付前自动打磨检查器（L1）：用宿主自己的 scripts/design-polish.mjs 和界面打磨技能脚本（不执行工作区里的脚本），
+ * 起演示预览、浏览器检查改到的页面。脚本或浏览器依赖不在时返回 undefined，整套自动不启用。
+ * 动态 import：发行打包不会把宿主脚本静态卷进来。
+ */
+export async function createDesignPolishChecker(hostRoot = HOST_ROOT, timeoutMs = 90_000, ledgerFile?: string): Promise<DesignPolishChecker | undefined> {
+  let runner: PolishRunner, probe: PageProbe;
+  try {
+    runner = await import(pathToFileURL(join(hostRoot, "scripts/design-polish.mjs")).href) as PolishRunner;
+    probe = await import(pathToFileURL(join(hostRoot, PAGE_PROBE)).href) as PageProbe;
+    await import("playwright");
+  } catch { return undefined; }
+  return async (root, changed, meta): Promise<DesignPolishResult> => {
+    let registered: Array<{ appId: string; workspace: string; themes?: string[] }> = [];
+    try { registered = JSON.parse(readFileSync(join(hostRoot, "skills/platform/ui-design-refinement/targets.json"), "utf8")).targets; } catch { /* 未登记静态应用仍按目录定位 */ }
+    const subRoutes: Record<string, string[]> = {};
+    for (const path of changed) { const app = path.match(/^apps\/(?!web\/)([^/]+)\//)?.[1]; if (app) subRoutes[app] = probe.enumerateRoutes(join(root, "apps", app)); }
+    const plan = planPolishTargets({ root, changed, routes: probe.enumerateRoutes(join(root, "apps/web/public")), targets: registered, subRoutes, maxRoutes: MAX_POLISH_ROUTES });
+    // 检查前取哈希，检查后变动的内容不能借用这次结果。
+    const blobs: Array<{ path: string; blob: string }> = [];
+    for (const path of changed) { try { blobs.push({ path, blob: (await git(root, ["hash-object", "--", path])).trim() }); } catch { /* 删除 */ } }
+    const routes = plan.targets.map(t => t.appId === "heji-web" ? t.route : `${t.appId}:${t.route}`);
+    const run = plan.targets.length ? await runner.runPolish({ root, routes, targets: plan.targets, timeoutMs, hostRoot }) : { status: "skipped" as const, reason: "无法完整覆盖改动页面", problems: [], advisories: [], shots: [], durationMs: 0, coverage: [] };
+    const fileResults = plan.files.map(file => ({ path: file.path, targets: file.targets, ...fileCoverage(file, run.coverage ?? []) }));
+    for (const file of fileResults) {
+      const before = blobs.find(b => b.path === file.path);
+      try { if (!before || before.blob !== (await git(root, ["hash-object", "--", file.path])).trim()) { file.status = "skipped"; file.reason = "检查期间文件内容发生变化，请重新检查"; } } catch { file.status = "skipped"; file.reason = "检查后无法读取文件"; }
+    }
+    const files = await uiFilesVsMain(root);
+    const status: DesignPolishResult["status"] = fileResults.some(f => f.status === "failed") ? "failed" : fileResults.some(f => f.status !== "passed") ? "skipped" : "passed";
+    const result: DesignPolishResult = {
+      status, routes, fileResults, problems: run.problems, advisories: run.advisories, shots: run.shots.map((s) => relative(root, s)),
+      ...(status === "skipped" ? { reason: fileResults.filter(f => f.status === "skipped").map(f => `${f.path}：${f.reason}`).join("；") } : {}), durationMs: run.durationMs,
+      ...(files ? { files: files.map((f) => f.path), fingerprint: designPolishFingerprint(files) } : {})
+    };
+    // P2 部署门禁的台账：本轮改过的界面文件，按当前内容哈希各记一条（通过 / 失败 / 没检查）；写不进去不影响检查结果
+    if (ledgerFile) {
+      try {
+        const entries = designPolishLedgerEntries({ files: blobs, result, at: new Date().toISOString(), ...(meta?.platformSessionId ? { session: meta.platformSessionId } : {}) });
+        if (entries.length) { mkdirSync(dirname(ledgerFile), { recursive: true }); appendFileSync(ledgerFile, `${entries.map((e) => JSON.stringify(e)).join("\n")}\n`); }
+      } catch { /* 台账写不进去不影响检查结果 */ }
+    }
+    try {
+      const file = join(root, POLISH_RECORD_FILE);
+      mkdirSync(dirname(file), { recursive: true });
+      writeFileSync(file, JSON.stringify({ version: 1, at: new Date().toISOString(), ...result, problems: result.problems.slice(0, MAX_RECORDED), advisories: result.advisories.slice(0, MAX_RECORDED) }, null, 2));
+    } catch { /* 记录写不进去不影响检查结果 */ }
+    return result;
+  };
+}

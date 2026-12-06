@@ -52,7 +52,10 @@ it('binds explicit profiles and resource kinds to fixed argv, sanitizes results 
 it('connects without a vault token, requires approval for management, and revokes immediately',async()=>{
  const t=fixture();
  const c=await t.gateway.connectCli({provider:'aliyun',cli:'aliyun',profile:'work',resources:[ecs,'region:cn-shanghai','domain:example.com']},'owner');
- expect(c).toMatchObject({cliProfile:'work',account:'12345',cliName:'aliyun'});
+ expect(c).toMatchObject({cliProfile:'work',account:'12345',cliName:'aliyun',driverId:'aliyun-cli',custody:'cli-profile'});
+ // 写操作默认关闭：要验证管理路径，先像用户那样在连接详情里打开。
+ const all=t.gateway.catalog().filter(x=>x.provider==='aliyun').map(x=>x.id);
+ t.gateway.setPolicy({connectionId:c.id,capabilities:all},'owner');
  expect(readdirSync(join(t.root,'vault'))).toEqual([]);
  expect(t.gateway.search({sessionId:'session',turnId:'turn'}).map(x=>x.capability)).toContain('aliyun.ecs.stop');
  const raw={connectionId:c.id,capabilityId:'aliyun.ecs.stop',resource:ecs};
@@ -70,6 +73,7 @@ it('connects without a vault token, requires approval for management, and revoke
 });
 it('rechecks account and connection after approval, refuses a profile switched externally',async()=>{
  const t=fixture();const c=await t.gateway.connectCli({provider:'aliyun',cli:'aliyun',profile:'work',resources:[ecs]},'owner');
+ t.gateway.setPolicy({connectionId:c.id,capabilities:t.gateway.catalog().filter(x=>x.provider==='aliyun').map(x=>x.id)},'owner');
  const raw={connectionId:c.id,capabilityId:'aliyun.ecs.start',resource:ecs};
  t.setIdentity('99999');
  await expect(t.gateway.invoke({sessionId:'s',turnId:'t',approve:async()=>true},raw)).rejects.toMatchObject({code:'CLI_ACCOUNT_CHANGED'});

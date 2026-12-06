@@ -10,6 +10,8 @@ import {LINK_READ_INSTRUCTIONS} from "./public-link-reader.js";
 import { webActivity, type WebActivityItem } from "./web-activity.js";
 import { PROCESS_CLEANUP_INSTRUCTIONS, runtimeRecordInstructions, platformChecks, platformInjections, type PlatformCheckItem, type PlatformInjectionItem } from "./platform-injection.js";
 import { snapshotWorkspace, changedFilesSince, type WorkspaceSnapshot } from "./workspace-evidence.js";
+import { DESIGN_POLISH_FIX, designPolishProblemLines, isPolishUiFile, type DesignPolishChecker } from "./design-polish.js";
+import { DESIGN_DRIFT_FIX, designContextBlock, designDriftProblemLines, hasDesignSystem, isDesignUiFile, type DesignDriftChecker } from "./design-drift.js";
 import { beforeAfterFact, readProbeStates, READER_PROBE_IDS, type ProbeReaders } from "./memory-probes.js";
 import { activeRulesOf, composeFeedback, probeIdsOf, ENFORCEMENT_PROMPT_MARK, enforcementRule, MAX_ENFORCEMENT_RETRIES, runModelRules, runRules, ruleTitleOf, turnEvidence, unfinishedChainStart, type ActiveRule, type ModelRuleJudge } from "./memory-enforcement.js";
 import { platformLookups, type PlatformLookupItem } from "./platform-memory-lookups.js";
@@ -487,6 +489,18 @@ export class RuntimeSessionManager extends EventEmitter {
   private deliverableEnforcement = new Map<string, { turnNo: number; attempt: number; since: number }>();
   private deliverableChecker: DeliverableFileChecker | undefined;
   setDeliverableChecker(fn: DeliverableFileChecker | undefined): void { this.deliverableChecker = fn; }
+  // 设计漂移守护：棘轮由 web 层注入（宿主自己的脚本）；没注入就整套不启用。baselines = 回合开始的工作区快照；touched = 上一轮改过界面文件的会话（下一轮再注入一次规范入口）
+  private designDriftChecker: DesignDriftChecker | undefined;
+  setDesignDriftChecker(fn: DesignDriftChecker | undefined): void { this.designDriftChecker = fn; }
+  private designBaselines = new Map<string, Map<number, WorkspaceSnapshot>>();
+  private designDriftEnforcement = new Map<string, { turnNo: number; attempt: number; since: number }>();
+  private designUiTouched = new Set<string>();
+  // 交付前自动打磨 L1（docs/requirements/v4.26-design-auto-polish）：浏览器和预览由 web 层注入（宿主的 scripts/design-polish.mjs）；没注入就不启用。
+  // designChanged = 设计漂移检查在本轮（补救链）算出的「改过的文件」，打磨据此决定要不要跑；designPolishEnforcement = 补救链里已续发的次数。
+  private designPolishChecker: DesignPolishChecker | undefined;
+  setDesignPolishChecker(fn: DesignPolishChecker | undefined): void { this.designPolishChecker = fn; }
+  private designChanged = new Map<string, { turnNo: number; files: string[] }>();
+  private designPolishEnforcement = new Map<string, { turnNo: number; attempt: number; since: number }>();
   setCacheAlertHandler(fn: ((event: CacheAlertEvent) => void) | undefined): void { this.cacheMonitor.setAlertHandler(fn); }
   cacheHealthSummary(days = 7, now = new Date()): CacheHealthSummary {
     const sinceMs = now.getTime() - Math.max(1, Math.min(30, days)) * 86_400_000;
@@ -1507,7 +1521,7 @@ export class RuntimeSessionManager extends EventEmitter {
       return { session: this.store.binding(platformSessionId)!, operation: existing, replayed: true };
     }
     const b = this.managed(platformSessionId);
-    const isRemediation = ["system:memory-enforcement", "system:ui-report-enforcement", "system:deliverable-enforcement"].includes(actor);
+    const isRemediation = ["system:memory-enforcement", "system:ui-report-enforcement", "system:deliverable-enforcement", "system:design-drift-enforcement", "system:design-polish-enforcement"].includes(actor);
     if (b.turns.at(-1)?.completionPending && !isRemediation) throw new RuntimeError("本轮还在检查并补齐交付；草稿已保留", 409, "RT_BUSY");
     if (this.draining && !(this.finishQueuedOnDrain && input.outbox)) throw new RuntimeError("服务即将重启（部署排空中），暂停新的续聊；草稿已保留", 503, "RT_DRAINING");
     if (b.roomRef && !input.roomDelivery) throw new RuntimeError("请通过群聊的人类消息投递给成员", 409, "ROOM_OWNED");
@@ -2022,7 +2036,7 @@ export class RuntimeSessionManager extends EventEmitter {
       }
       this.continuationFinalizers.delete(pid);
       try {
-        const sent = await this.enforceMemoryRules(pid, turnNo, stopRequested) || await this.enforceUiReport(pid, turnNo, stopRequested) || await this.enforceDeliverables(pid, turnNo, stopRequested);
+        const sent = await this.enforceMemoryRules(pid, turnNo, stopRequested) || await this.enforceDesignDrift(pid, turnNo, stopRequested) || await this.enforceDesignPolish(pid, turnNo, stopRequested) || await this.enforceUiReport(pid, turnNo, stopRequested) || await this.enforceDeliverables(pid, turnNo, stopRequested);
         if (!sent) {
           const latest = this.store.binding(pid);
           if (latest?.nativeSessionId && this.driver(latest.runtimeKind).continuationState?.(latest.nativeSessionId)?.active) {
@@ -2286,6 +2300,12 @@ export class RuntimeSessionManager extends EventEmitter {
           }
         } catch { /* 公共记忆读不了就不注入 */ }
       }
+      // 设计规范入口：本仓库有设计规范时，首轮和「上一轮改过界面文件」的下一轮补一小段；平台自己发的检查反馈不补
+      if (platformPromptOn && this.designDriftChecker && !input.prompt.startsWith(ENFORCEMENT_PROMPT_MARK) && (turnNo === 1 || this.designUiTouched.has(pid)) && hasDesignSystem(this.designRoot(b))) {
+        this.designUiTouched.delete(pid);
+        dispatchPrompt = prependPlatformPreamble(designContextBlock(), dispatchPrompt);
+        this.ingest(pid, { key: `platform-design:${turnNo}`, kind: "notice", text: "已载入设计规范入口（回合结束会检查本轮新增的设计违规）", source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+      }
       if (skillPrep.skills.length) this.ingest(pid, { key: `platform-skill:${turnNo}`, kind: "notice", text: `已载入平台技能：${skillPrep.skills.map((x) => x.name).join("、")}`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
       const recordBinding = this.store.binding(pid) ?? b;
       const recordAccess = this.profile(recordBinding.runtimeKind)?.capabilities.roleInstructions?.status === "supported" && !recordBinding.evaluation && !(recordBinding.roomRef && recordBinding.permissionMode === readOnlyPermissionMode(recordBinding.runtimeKind)) ? this.recordAccessProvider?.(recordBinding,turn.clientMessageId) : undefined;
@@ -2336,6 +2356,7 @@ export class RuntimeSessionManager extends EventEmitter {
         };
       }
       await this.markWorkspaceBaseline(b, turnNo);
+      await this.markDesignBaseline(b, turnNo);
       handle = await this.driver(b.runtimeKind).startTurn({
         platformSessionId: b.platformSessionId,
         ...(capabilityAccess ? {capabilityGateway:capabilityAccess.access}:{}),
@@ -2635,6 +2656,130 @@ export class RuntimeSessionManager extends EventEmitter {
         }).catch(() => { this.fingerprintPending.delete(pid); this.abortCompletionCheck(pid, turnNo, "无法核对原生会话状态，本轮交付尚未验收"); this.pauseOutbox(pid, "无法核对原生会话状态，排队消息未自动发送"); });
       }, 1500).unref();
     }
+  }
+
+  private designRoot = (b: SessionBinding): string => b.worktree?.path ?? b.workspace;
+  private designDriftApplies = (b: SessionBinding): boolean => !!this.designDriftChecker && !b.evaluation && !b.projectRef && !b.role && !(b.roomRef && b.permissionMode === readOnlyPermissionMode(b.runtimeKind)) && hasDesignSystem(this.designRoot(b));
+
+  /** 回合开始给带设计规范的工作区拍一次快照，回合结束据此知道本轮改过哪些界面文件。与强约束记忆各拍各的，互不清理。 */
+  private async markDesignBaseline(b: SessionBinding, turnNo: number): Promise<void> {
+    try {
+      if (!this.designDriftApplies(b)) return;
+      const snap = await snapshotWorkspace(this.workspaceRef(b));
+      if (!snap) return;
+      const m = this.designBaselines.get(b.platformSessionId) ?? new Map<number, WorkspaceSnapshot>();
+      m.set(turnNo, snap);
+      for (const k of [...m.keys()]) if (k < turnNo - 3) m.delete(k);
+      this.designBaselines.set(b.platformSessionId, m);
+    } catch { /* 取证失败不影响派发 */ }
+  }
+
+  /**
+   * 设计漂移的回合结束检查：本轮（补救链）改过样式 / 前端文件，才用宿主的棘轮对照基线，只反馈本轮新增或恶化的违规。
+   * 有违规就把「哪个文件哪一行、该换成什么」作为系统消息续发给同一会话，最多 MAX_ENFORCEMENT_RETRIES 次；用尽后在时间线留一条通知，不阻断（部署门禁仍是最后一道）。
+   * 返回 true = 已经续发了一轮。任何失败都只是不检查。
+   */
+  private async enforceDesignDrift(pid: string, turnNo: number, stopRequested: boolean): Promise<boolean> {
+    try {
+      const b = this.store.binding(pid);
+      const checker = this.designDriftChecker;
+      if (!b || !checker || stopRequested || this.shuttingDown || this.draining || b.archived || b.conflict || b.turns.at(-1)?.status !== "completed" || b.turns.at(-1)?.turnNo !== turnNo || !this.designDriftApplies(b)) return false;
+      const start = unfinishedChainStart(b.turns, turnNo);
+      const prev = this.designDriftEnforcement.get(pid), inChain = prev !== undefined && prev.turnNo >= start && prev.turnNo <= turnNo;
+      const attempt = inChain ? prev.attempt : 0, since = inChain ? Math.min(prev.since, start) : start;
+      const m = this.designBaselines.get(pid);
+      const first = m ? Math.min(...[...m.keys()].filter((k) => k >= since)) : Infinity;
+      const base = m?.get(first);
+      const done = () => { this.designDriftEnforcement.delete(pid); this.designBaselines.delete(pid); };
+      if (!base) { this.designDriftEnforcement.delete(pid); return false; }
+      const changedAll = await changedFilesSince(base, this.workspaceRef(b));
+      this.designChanged.set(pid, { turnNo, files: changedAll });
+      const changed = changedAll.filter(isDesignUiFile);
+      if (!changed.length) { done(); return false; }
+      this.designUiTouched.add(pid);
+      const problems = await checker(base.root, changed, { platformSessionId: pid, turnNo, attempt });
+      if (!problems.length) { done(); return false; }
+      const lines = designDriftProblemLines(problems);
+      if (attempt >= MAX_ENFORCEMENT_RETRIES) {
+        done();
+        this.ingest(pid, { key: `design-drift:${turnNo}`, kind: "notice", text: `设计规范检查仍有 ${problems.length} 处新增违规（已提醒 ${attempt} 次，不再自动提醒；部署前仍会被门禁拦下）：${lines.slice(0, 3).join("；")}`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+        this.emit("session", { platformSessionId: pid });
+        this.store.audit({ type: "design-drift-exhausted", platformSessionId: pid, turnNo, problems: problems.length });
+        return false;
+      }
+      this.ingest(pid, { key: `design-drift:${turnNo}`, kind: "notice", text: `设计规范检查发现本轮新增 ${problems.length} 处违规，已自动反馈给模型要求改掉（第 ${attempt + 1} 次）`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+      this.emit("session", { platformSessionId: pid });
+      const key = `dd-${pid}-${turnNo}-${attempt}`.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
+      const prompt = [
+        `${ENFORCEMENT_PROMPT_MARK}这是平台自动发的检查反馈（第 ${attempt + 1} 次，最多 ${MAX_ENFORCEMENT_RETRIES} 次），不是用户的新需求。`,
+        "检查项：本轮改动不能新增设计 token 违规（写死的色值 / px 字号 / px 圆角 / 数字 z-index / 重定义基础 token）", `问题：\n${lines.join("\n")}`, `怎么改：\n${DESIGN_DRIFT_FIX}`,
+        "请按上面的步骤改完后重新汇报；不需要道歉或解释，也不要重复已经完成的内容。"
+      ].join("\n\n");
+      if (!this.store.binding(pid)?.turns.find(t => t.turnNo === turnNo)?.completionPending) return false;
+      const r = await this.sendTurn(pid, { idempotencyKey: key, prompt, expectedRevision: b.bindingRevision }, "system:design-drift-enforcement");
+      if (r.operation.turnNo !== undefined) this.designDriftEnforcement.set(pid, { turnNo: r.operation.turnNo, attempt: attempt + 1, since });
+      this.store.audit({ type: "design-drift-sent", platformSessionId: pid, turnNo, attempt, problems: problems.length });
+      return true;
+    } catch { return false; }
+  }
+
+  /**
+   * 交付前自动打磨 L1：本轮（补救链）改过界面文件，就由平台起演示预览、用浏览器在手机 / PC × 浅 / 夜下检查改到的页面。
+   * 通过：时间线留一行通知；有阻断问题：续发给同一会话，最多 MAX_ENFORCEMENT_RETRIES 次，用尽后留通知、不阻断（P2 起部署门禁会看记录）；
+   * 没检查成（预览起不来、没有浏览器、超时）只记审计，不当作通过也不打扰会话。返回 true = 已经续发了一轮。任何失败都只是不检查。
+   */
+  private async enforceDesignPolish(pid: string, turnNo: number, stopRequested: boolean): Promise<boolean> {
+    try {
+      const b = this.store.binding(pid);
+      const checker = this.designPolishChecker;
+      if (!b || !checker || stopRequested || this.shuttingDown || this.draining || b.archived || b.conflict || b.turns.at(-1)?.status !== "completed" || b.turns.at(-1)?.turnNo !== turnNo || !this.designDriftApplies(b)) return false;
+      const rec = this.designChanged.get(pid);
+      this.designChanged.delete(pid);
+      const changed = rec && rec.turnNo === turnNo ? rec.files.filter(isPolishUiFile) : [];
+      if (!changed.length) { this.designPolishEnforcement.delete(pid); return false; }
+      const start = unfinishedChainStart(b.turns, turnNo);
+      const prev = this.designPolishEnforcement.get(pid), inChain = prev !== undefined && prev.turnNo >= start && prev.turnNo <= turnNo;
+      const attempt = inChain ? prev.attempt : 0, since = inChain ? Math.min(prev.since, start) : start;
+      this.ingest(pid, { key: `design-polish:${turnNo}`, kind: "notice", text: "正在自动检查界面（手机 / PC × 浅色 / 夜间）…", source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+      this.emit("session", { platformSessionId: pid });
+      const result = await checker(this.designRoot(b), changed, { platformSessionId: pid, turnNo, attempt });
+      if (this.store.binding(pid)?.turns.at(-1)?.turnNo !== turnNo) return false;
+      if (result.status === "skipped") {
+        this.designPolishEnforcement.delete(pid);
+        this.ingest(pid, { key: `design-polish:${turnNo}`, kind: "notice", text: `界面自动检查没能运行（${result.reason ?? "未知原因"}），本轮界面未经自动检查`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+        this.emit("session", { platformSessionId: pid });
+        this.store.audit({ type: "design-polish-skipped", platformSessionId: pid, turnNo, reason: result.reason });
+        return false;
+      }
+      if (result.status === "passed") {
+        this.designPolishEnforcement.delete(pid);
+        this.ingest(pid, { key: `design-polish:${turnNo}`, kind: "notice", text: `界面检查通过（${result.routes.join("、")}；手机 / PC × 浅色 / 夜间）`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+        this.emit("session", { platformSessionId: pid });
+        this.store.audit({ type: "design-polish-passed", platformSessionId: pid, turnNo, attempt, advisories: result.advisories.length });
+        return false;
+      }
+      const lines = designPolishProblemLines(result.problems);
+      if (attempt >= MAX_ENFORCEMENT_RETRIES) {
+        this.designPolishEnforcement.delete(pid);
+        this.ingest(pid, { key: `design-polish:${turnNo}`, kind: "notice", text: `界面检查仍有 ${lines.length} 类问题（已提醒 ${attempt} 次，不再自动提醒）：${lines.slice(0, 3).join("；")}`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+        this.emit("session", { platformSessionId: pid });
+        this.store.audit({ type: "design-polish-exhausted", platformSessionId: pid, turnNo, problems: result.problems.length });
+        return false;
+      }
+      this.ingest(pid, { key: `design-polish:${turnNo}`, kind: "notice", text: `界面检查发现 ${lines.length} 类问题，已自动反馈给模型要求改掉（第 ${attempt + 1} 次）`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+      this.emit("session", { platformSessionId: pid });
+      const key = `dp-${pid}-${turnNo}-${attempt}`.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
+      const prompt = [
+        `${ENFORCEMENT_PROMPT_MARK}这是平台自动发的检查反馈（第 ${attempt + 1} 次，最多 ${MAX_ENFORCEMENT_RETRIES} 次），不是用户的新需求。`,
+        "检查项：本轮改到的界面页面，在手机 / PC × 浅色 / 夜间下不能有脚本报错、横向滚动、文字被裁切或互相重叠", `问题：\n${lines.join("\n")}`, `怎么改：\n${DESIGN_POLISH_FIX}`,
+        "请按上面的步骤改完后重新汇报；不需要道歉或解释，也不要重复已经完成的内容。"
+      ].join("\n\n");
+      if (!this.store.binding(pid)?.turns.find(t => t.turnNo === turnNo)?.completionPending) return false;
+      const r = await this.sendTurn(pid, { idempotencyKey: key, prompt, expectedRevision: b.bindingRevision }, "system:design-polish-enforcement");
+      if (r.operation.turnNo !== undefined) this.designPolishEnforcement.set(pid, { turnNo: r.operation.turnNo, attempt: attempt + 1, since });
+      this.store.audit({ type: "design-polish-sent", platformSessionId: pid, turnNo, attempt, problems: result.problems.length });
+      return true;
+    } catch { return false; }
   }
 
   /**
