@@ -7,6 +7,8 @@ export interface WhenIdleRequest {
   runtimeKind?: string;
   /** 部署成功后要快进到 sha 的分支（会话页「提交并在空闲时部署」），以及登记时它的位置 */
   ffBranch?: string; ffFrom?: string;
+  /** 紧急绕过界面检查门禁的原因（命令行 --design-polish-bypass；网页按钮不带） */
+  designPolishBypass?: string;
   /** 守候进程已开始部署它；进入 switching 后不能取消 */
   startedAt?: string;
   baselineRed?: BaselineRedState | null;
@@ -27,7 +29,7 @@ export function liveCommit(root?: string): string | undefined;
 export function commitSubject(repo: string, sha: string): string | undefined;
 export function isAncestor(repo: string, a: string, b: string): boolean;
 export function cancelRequest(id: string, root?: string): { ok: true; request: WhenIdleRequest } | { ok: false; code: "NOT_FOUND" | "STARTED"; message: string };
-export function enqueue(input: { repo: string; sha: string; ref?: string; notifySession?: string | null; runtimeKind?: string; hours?: number; root?: string; startWatcher?: boolean; action?: "rollback"; expectedLive?: string; ffBranch?: string; ffFrom?: string }):
+export function enqueue(input: { repo: string; sha: string; ref?: string; notifySession?: string | null; runtimeKind?: string; hours?: number; root?: string; startWatcher?: boolean; action?: "rollback"; expectedLive?: string; ffBranch?: string; ffFrom?: string ; designPolishBypass?: string }):
   { request: Omit<WhenIdleRequest, "file">; live: string | undefined; watcherPid: number | undefined; log: string };
 
 export function resolveRequester(input: { explicit?: string; envId?: string; cwd: string; active: Array<{ platformSessionId: string; workspace?: string }> }): { id?: string; how?: string; why?: string };
@@ -87,7 +89,9 @@ export function baselineRedForRequest(request: Pick<WhenIdleRequest, "action" | 
 export function baselineRedWait(request: Pick<WhenIdleRequest, "sha">, state: BaselineRedState | undefined, now: { live?: string; base?: string; branchTip?: string }, nowMs?: number): BaselineRedState | undefined;
 export function requestDeadline(request: Pick<WhenIdleRequest, "deadline">, state?: BaselineRedState, nowMs?: number): number;
 
-export function integrateDeploy(input: { repo: string; target: string; live?: string; branch?: string; root?: string }): { ok: true; sha: string; branch: string; cleanup(): void } | { ok: false; retry?: boolean; conflicts: string[]; detail: string };
+export function integrateDeploy(input: { repo: string; target: string; live?: string; branch?: string; root?: string; designPolishBypass?: { reason: string; note?: string } }): { ok: true; sha: string; branch: string; cleanup(): void; /** 界面检查门禁被紧急绕过时的说明 */ designPolishBypass?: string } | { ok: false; retry?: boolean; conflicts: string[]; detail: string; /** 被哪道设计门禁拦下（界面检查门禁） */ gate?: "design-polish" };
+/** 去掉失败原因句末的标点，便于拼进整句通知 */
+export function failureSentence(detail: unknown): string;
 export function resolveIntegratedAssetConflicts(text: string): string | undefined;
 
 /** 冲突自动解决：按会话记录的状态（Web 服务与守候进程共用） */

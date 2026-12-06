@@ -146,12 +146,13 @@ it('migrates v1 rows to the api mode and stays idempotent',async()=>{
  db.prepare('INSERT INTO connections(id,data) VALUES (?,?)').run('legacy',JSON.stringify({id:'legacy',provider:'github',label:'旧连接',account:'a',credentialRef:'00000000-0000-0000-0000-000000000000',resources:['repo:a/b'],status:'disconnected',verifiedAt:new Date(0).toISOString(),revision:1}));
  db.close();
  const store=new GatewayStore(file);stores.push(store);
- expect(store.connection('legacy')).toMatchObject({mode:'api',source:{kind:'token',label:'访问令牌'},status:'disconnected'});
+ // v3 沿一条规则补出驱动、Auth 与资源键：旧行不需要人工改数据。
+ expect(store.connection('legacy')).toMatchObject({mode:'api',source:{kind:'token',label:'访问令牌'},status:'disconnected',driverId:'manual-token',authId:'auth:manual-token:legacy',resourceKey:'github:a:default',custody:'vault'});
  store.close();stores.splice(stores.indexOf(store),1);
  const again=new GatewayStore(file);stores.push(again);
- expect(again.connection('legacy')).toMatchObject({mode:'api'});
+ expect(again.connection('legacy')).toMatchObject({mode:'api',driverId:'manual-token'});
  const newer=new DatabaseSync(file);const version=newer.prepare('PRAGMA user_version').get() as {user_version:number};newer.close();
- expect(version.user_version).toBe(2);
+ expect(version.user_version).toBe(3);
 });
 
 it('finds the CLI outside the GUI PATH and still runs it with a fixed argv, never a shell',async()=>{

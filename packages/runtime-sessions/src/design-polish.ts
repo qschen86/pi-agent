@@ -1,0 +1,122 @@
+import { createHash } from "node:crypto";
+import { isDesignUiFile } from "./design-drift.js";
+import { mainRoutes } from "../../../scripts/design-polish-targets.mjs";
+
+/**
+ * 交付前自动打磨 L1（docs/requirements/v4.26-design-auto-polish）：本轮改过界面文件，回合结束由平台起演示预览、
+ * 用 Playwright 在手机 / PC × 浅 / 夜下打开改到的页面，跑页内断言并截图；阻断类问题自动续发给会话修，用户不用勾选、不用确认。
+ * 这里只放与 manager 无关的纯逻辑；浏览器和预览由 web 层注入（宿主的 scripts/design-polish.mjs），不执行工作区里的脚本。
+ */
+export type DesignPolishViewport = "phone" | "pc";
+export type DesignPolishTheme = "light" | "dark";
+export type DesignPolishState = "initial" | "scrolled";
+/** 阻断类：命中就要求会话修。 */
+export type DesignPolishBlockingKind = "script-error" | "console-error" | "image-broken" | "h-scroll" | "text-clipped" | "text-overlap";
+/** 仅记录：存量多、误报风险高，先收数据，不触发续发。 */
+export type DesignPolishAdvisoryKind = "tap-target" | "small-font" | "double-back";
+export type DesignPolishKind = DesignPolishBlockingKind | DesignPolishAdvisoryKind;
+
+export interface DesignPolishProblem {
+  appId?: string;
+  route: string;
+  viewport: DesignPolishViewport;
+  theme: DesignPolishTheme;
+  state: DesignPolishState;
+  kind: DesignPolishKind;
+  detail: string;
+  /** 能定位到的元素（简短选择器 + 文本片段），帮模型找到位置。 */
+  where?: string;
+}
+
+/** passed / failed 是检查过的结论；skipped = 没检查（预览起不来、浏览器不在、超时），不等于通过。 */
+export interface DesignPolishResult {
+  status: "passed" | "failed" | "skipped";
+  routes: string[];
+  /** 阻断类问题（status=failed 时非空）。 */
+  problems: DesignPolishProblem[];
+  advisories: DesignPolishProblem[];
+  /** 截图文件（相对工作区）。 */
+  shots: string[];
+  /** skipped 的原因，给统计和排查用。 */
+  reason?: string;
+  /** 相对 main 改过的界面文件的指纹（P2 门禁用）；算不出来时为空。 */
+  fingerprint?: string;
+  files?: string[];
+  durationMs?: number;
+  fileResults?: Array<{ path: string; status: "passed" | "failed" | "skipped"; reason?: string; targets: Array<{ appId: string; route: string }> }>;
+}
+
+export interface DesignPolishMeta { platformSessionId?: string; turnNo?: number; attempt?: number }
+/** root = 工作区 git 根；changed = 本轮改过的界面文件（相对 root）。检查器自己负责超时，不抛出（抛出视为没检查）。 */
+export type DesignPolishChecker = (root: string, changed: readonly string[], meta?: DesignPolishMeta) => Promise<DesignPolishResult>;
+
+export const MAX_POLISH_ROUTES = 3;
+/** 单次检查的截图总上限（与 L2 评审的 12 张口径一致）。 */
+export const MAX_POLISH_SHOTS = 12;
+export const MAX_POLISH_PROBLEMS = 8;
+export const POLISH_RECORD_FILE = ".design-polish/record.json";
+
+export const BLOCKING_KINDS: readonly DesignPolishBlockingKind[] = ["script-error", "console-error", "image-broken", "h-scroll", "text-clipped", "text-overlap"];
+export const isBlockingKind = (k: string): k is DesignPolishBlockingKind => (BLOCKING_KINDS as readonly string[]).includes(k);
+
+/** 打磨看的界面文件：棘轮看的那批，再加主界面的 HTML 入口。 */
+export const isPolishUiFile = (path: string): boolean => isDesignUiFile(path) || /^apps\/web\/public\/[^/]+\.html$/.test(path) || /^apps\/(?!web\/)[^/]+\/(?!.*(?:^|\/)(?:test|tests|node_modules|dist|data)\/).+\.(?:css|js|mjs|html)$/.test(path);
+
+/**
+ * 路由清单辅助 API。保留嵌套页面、不回退首页；逐文件记账必须使用完整目标计划，不能用此截断结果。
+ */
+export function pickPolishRoutes(changed: readonly string[], routes: readonly string[]): string[] {
+  return [...new Set(changed.flatMap(file => mainRoutes(file, routes)))].sort().slice(0, MAX_POLISH_ROUTES);
+}
+
+/** 指纹：改过的界面文件（相对 main 的累计）的 路径 + git blob 哈希，排序后取 sha256。门禁按候选提交重算同一份。 */
+export function designPolishFingerprint(entries: ReadonlyArray<{ path: string; blob: string }>): string {
+  const h = createHash("sha256");
+  for (const e of [...entries].sort((a, b) => a.path.localeCompare(b.path))) h.update(`${e.path}\0${e.blob}\n`);
+  return h.digest("hex");
+}
+
+const KIND_LABEL: Record<DesignPolishKind, string> = {
+  "script-error": "页面脚本报错", "console-error": "控制台报错", "image-broken": "图片加载失败", "h-scroll": "手机出现横向滚动",
+  "text-clipped": "文字被裁切", "text-overlap": "文字互相重叠", "tap-target": "可点区域偏小", "small-font": "字号偏小", "double-back": "重复的返回控件"
+};
+export const designPolishKindLabel = (k: DesignPolishKind): string => KIND_LABEL[k] ?? k;
+
+const VIEWPORT_LABEL: Record<DesignPolishViewport, string> = { phone: "手机", pc: "PC" };
+const THEME_LABEL: Record<DesignPolishTheme, string> = { light: "浅色", dark: "夜间" };
+const STATE_LABEL: Record<DesignPolishState, string> = { initial: "首屏", scrolled: "滚到底" };
+
+/** 反馈给模型的问题清单：同一类问题在同一页同一元素只留一条（合并出现的组合），最多 MAX_POLISH_PROBLEMS 条。 */
+export function designPolishProblemLines(problems: readonly DesignPolishProblem[]): string[] {
+  const merged = new Map<string, { p: DesignPolishProblem; combos: string[] }>();
+  for (const p of problems) {
+    const key = `${p.appId ?? "heji-web"}|${p.route}|${p.kind}|${p.where ?? p.detail}`;
+    const combo = `${VIEWPORT_LABEL[p.viewport]}${THEME_LABEL[p.theme]}${STATE_LABEL[p.state]}`;
+    const got = merged.get(key);
+    if (got) { if (!got.combos.includes(combo)) got.combos.push(combo); } else merged.set(key, { p, combos: [combo] });
+  }
+  const all = [...merged.values()].map(({ p, combos }) => `${p.appId && p.appId !== "heji-web" ? p.appId + " " : ""}#${p.route}  ${designPolishKindLabel(p.kind)}：${p.detail}${p.where ? `（${p.where}）` : ""}  出现在：${combos.join("、")}`);
+  return all.length > MAX_POLISH_PROBLEMS ? [...all.slice(0, MAX_POLISH_PROBLEMS), `……另有 ${all.length - MAX_POLISH_PROBLEMS} 类，改完上面这些后平台会再检查一遍`] : all;
+}
+
+export const DESIGN_POLISH_FIX = [
+  "1. 按下面每条的页面、组合和元素位置，在对应样式或脚本里修掉；只处理列出的问题，不要顺手改别的。",
+  "2. 手机端只上下滚动：不要靠 overflow-x 隐藏来掩盖横向溢出，要让内容换行、收缩或改布局；长文字要么完整展示，要么用省略号并保留查看全文的途径。",
+  "3. 吸顶 / 悬浮元素不能压住正文；文字之间不能互相覆盖。",
+  "4. 改完后平台会自动再检查一次，不需要你自己截图汇报；确认是误报（装饰层、有意为之）时，在回复里用一句话说明原因即可。"
+].join("\n");
+
+/** 检查台账里的一条记录（P2 部署门禁按 路径 + 内容哈希 查）。格式与 scripts/design-polish-gate.mjs 的读取方一致。 */
+export interface DesignPolishLedgerEntry { v: 1; coverageVersion?: number; targets?: Array<{ appId: string; route: string }>; path: string; blob: string; status: "passed" | "failed" | "skipped"; at: string; source: "turn-end"; session?: string; summary?: string }
+
+/** 本次检查对「本轮改过的界面文件」各记一条：passed / failed / skipped 与整次检查结论一致；failed 带第一条问题，skipped 带原因。 */
+export function designPolishLedgerEntries(opts: { files: ReadonlyArray<{ path: string; blob: string }>; result: Pick<DesignPolishResult, "status" | "problems" | "reason" | "fileResults">; at: string; session?: string }): DesignPolishLedgerEntry[] {
+  const { files, result, at, session } = opts;
+  const summary = result.status === "failed" ? designPolishProblemLines(result.problems)[0] : result.status === "skipped" ? result.reason : undefined;
+  return files.map((f) => {
+    const covered = result.fileResults?.find(r => r.path === f.path);
+    const status = covered?.status ?? (result.status === "failed" ? "failed" : "skipped");
+    const note = covered?.reason ?? summary ?? (covered ? undefined : "缺少逐文件页面覆盖记录");
+    return { v: 1, coverageVersion: 2, targets: covered?.targets ?? [], path: f.path, blob: f.blob, status, at, source: "turn-end", ...(session ? { session } : {}), ...(note ? { summary: note.slice(0, 200) } : {}) };
+  });
+}

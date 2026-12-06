@@ -1,19 +1,28 @@
 import type {Capability,CapabilityTransport,Provider,ResourceKind,Risk,Service} from './contracts.js';
 const str={type:'string',minLength:1,maxLength:10000};
-function capability(provider:Provider,resource:string,action:string,title:string,risk:Risk='read',properties:Record<string,unknown>={},required:string[]=[],kind?:ResourceKind):Capability{
+interface CapabilityOptions {kind?:ResourceKind;drivers?:Capability['drivers'];scopes?:Capability['scopes'];transport?:CapabilityTransport}
+function capability(provider:Provider,resource:string,action:string,title:string,risk:Risk='read',properties:Record<string,unknown>={},required:string[]=[],options:CapabilityOptions={}):Capability{
+ const kind=options.kind;
  const resourceKind:ResourceKind=kind??(provider==='github'?'repo':resource==='zone'||resource==='dns'?'zone':'account');
- const transport:CapabilityTransport=(provider==='google'||provider==='aliyun')?'cli':'rest';
+ const transport:CapabilityTransport=options.transport??((provider==='google'||provider==='aliyun')?'cli':'rest');
  // The bridge spawns a process, so it gets a little more headroom than a plain HTTP read.
- return {id:`${provider}.${resource}.${action}`,provider,title,risk,resourceKind,timeoutMs:transport==='cli'?30000:20000,transport,inputSchema:{type:'object',additionalProperties:false,properties,required}};
+ return {id:`${provider}.${resource}.${action}`,provider,title,risk,resourceKind,timeoutMs:transport==='cli'?30000:20000,transport,inputSchema:{type:'object',additionalProperties:false,properties,required},...(options.drivers?{drivers:options.drivers}:{}),...(options.scopes?{scopes:options.scopes}:{})};
 }
 const ALIYUN_CAPABILITIES:Capability[]=[
- capability('aliyun','region','read','查看阿里云地域','read',{},[],'region'),
- capability('aliyun','domain','read','查看域名状态与到期时间','read',{},[],'domain'),
+ capability('aliyun','region','read','查看阿里云地域','read',{},[],{kind:'region'}),
+ capability('aliyun','domain','read','查看域名状态与到期时间','read',{},[],{kind:'domain'}),
  ...(['ecs','swas'] as const).flatMap(kind=>[
-  capability('aliyun',kind,'list',`列出${kind==='ecs'?' ECS ':'轻量应用服务器'}实例与到期时间`,'read',{},[],'region'),
-  capability('aliyun',kind,'read',`查看${kind==='ecs'?' ECS ':'轻量服务器'}实例`,'read',{},[],kind),
-  ...(['start','stop','reboot'] as const).map(action=>capability('aliyun',kind,action,`${({start:'启动',stop:'停止',reboot:'重启'})[action]}${kind==='ecs'?' ECS ':'轻量服务器'}实例`,'write',{},[],kind)),
+  capability('aliyun',kind,'list',`列出${kind==='ecs'?' ECS ':'轻量应用服务器'}实例与到期时间`,'read',{},[],{kind:'region'}),
+  capability('aliyun',kind,'read',`查看${kind==='ecs'?' ECS ':'轻量服务器'}实例`,'read',{},[],{kind}),
+  ...(['start','stop','reboot'] as const).map(action=>capability('aliyun',kind,action,`${({start:'启动',stop:'停止',reboot:'重启'})[action]}${kind==='ecs'?' ECS ':'轻量服务器'}实例`,'write',{},[],{kind})),
  ]),
+];
+/** 只有平台 OAuth 驱动能执行的部分：读正文 / 产草稿 / 发信，各自绑定一个 scope。 */
+const GOOGLE_OAUTH_CAPABILITIES:Capability[]=[
+ capability('google','mailbox','message','读取单封邮件','read',{messageId:{type:'string',minLength:1,maxLength:200},format:{type:'string',enum:['full','metadata']}},[],{kind:'mailbox',transport:'oauth',drivers:['google-oauth'],scopes:['gmail.readonly']}),
+ capability('google','mailbox','draft','在草稿箱里起草一封邮件','write',{to:{...str,maxLength:254},subject:{...str,maxLength:500},body:{...str,maxLength:20000}},[],{kind:'mailbox',transport:'oauth',drivers:['google-oauth'],scopes:['gmail.compose']}),
+ // 发信是不可撤回的对外动作：需要单独的 gmail.send scope，并且每次都要用户确认后果。
+ capability('google','mailbox','send','以你的身份发出一封邮件','write',{to:{...str,maxLength:254},subject:{...str,maxLength:500},body:{...str,maxLength:20000}},[],{kind:'mailbox',transport:'oauth',drivers:['google-oauth'],scopes:['gmail.send']}),
 ];
 export const CATALOG:Capability[]=[
  ...ALIYUN_CAPABILITIES,
@@ -26,12 +35,18 @@ export const CATALOG:Capability[]=[
  capability('cloudflare','deployment','read','读取 Pages 部署','read',{project:{type:'string',pattern:'^[a-z0-9-]{1,58}$'}},['project']),
  capability('cloudflare','dns','update','修改 DNS 记录','write',{recordId:{type:'string',pattern:'^[a-f0-9]{32}$'},type:{type:'string',enum:['A','AAAA','CNAME','TXT','MX','NS','SRV','CAA']},name:{...str,maxLength:253},content:{...str,maxLength:4096},ttl:{type:'integer',minimum:1,maximum:86400},proxied:{type:'boolean'},priority:{type:'integer',minimum:0,maximum:65535}},['recordId','type','name','content']),
  capability('cloudflare','deployment','create','部署 Pages 已连接仓库的最新提交','write',{project:{type:'string',pattern:'^[a-z0-9-]{1,58}$'},branch:{type:'string',pattern:'^[A-Za-z0-9_./-]{1,200}$'}},['project','branch']),
- // Google: read-only first batch, executed through the official gwscli by fixed argv only.
- capability('google','calendar','events','读取日历事件','read',{timeMin:{type:'string',minLength:10,maxLength:40},timeMax:{type:'string',minLength:10,maxLength:40},maxResults:{type:'integer',minimum:1,maximum:50},q:{type:'string',minLength:1,maxLength:200},singleEvents:{type:'boolean'}},[],'calendar'),
- capability('google','calendar','event','读取单个日程','read',{eventId:str},['eventId'],'calendar'),
- capability('google','mailbox','threads','搜索邮件会话','read',{query:{type:'string',minLength:1,maxLength:200},maxResults:{type:'integer',minimum:1,maximum:50}},[],'mailbox')
+ // Google 日历：只读，走官方 gwscli 的固定 argv（平台不持有 Google 令牌）。
+ // CLI 的 list_events 没有「展开重复日程」这个开关，所以不给 singleEvents 字段——给了也只能静默丢掉。
+ capability('google','calendar','events','读取日历事件','read',{timeMin:{type:'string',minLength:10,maxLength:40},timeMax:{type:'string',minLength:10,maxLength:40},maxResults:{type:'integer',minimum:1,maximum:50},q:{type:'string',minLength:1,maxLength:200}},[],{kind:'calendar',drivers:['gwscli']}),
+ capability('google','calendar','event','读取单个日程','read',{eventId:str},['eventId'],{kind:'calendar',drivers:['gwscli']}),
+ // Google 邮件：gwscli 只能搜索会话；正文/草稿/发信只能由平台 OAuth 驱动执行，并按 scope 分级授权。
+ capability('google','mailbox','threads','搜索邮件会话','read',{query:{type:'string',minLength:1,maxLength:200},maxResults:{type:'integer',minimum:1,maximum:50}},[],{kind:'mailbox',scopes:['gmail.readonly']}),
+ ...GOOGLE_OAUTH_CAPABILITIES
 ];
 // No generic execute, arbitrary URL, shell, Code Mode, or third-party MCP dispatch.
+// 目录版本：增删或改变能力语义时 +1。连接建立时把版本写进 ConnectionPolicy，
+// 新增能力因此不会自动出现在已授权连接里（P0-a）。
+export const CATALOG_VERSION=2;
 // A service is connectable only when it offers an auth-bearing entry: CLI login, MCP with auth, or an API token.
 export const SERVICES:Service[]=[
  {id:'github',name:'GitHub',description:'仓库、Issue、PR 与发布',modes:[
@@ -42,10 +57,11 @@ export const SERVICES:Service[]=[
   {kind:'cli',label:'Cloudflare CLI',available:true},
   {kind:'api',label:'访问令牌',available:true},
  ]},
- // Google is connected through the official CLI, which reaches Workspace over Google's MCP services.
- // The platform runs a fixed argv whitelist and never holds the Google token. Send is not enabled yet.
+ // Google 有两条驱动：官方 CLI（固定 argv、平台不持有令牌，只读日历与会话搜索）
+ // 与平台 OAuth（平台持有 refresh token，按 scope 分级开通正文 / 草稿 / 发信）。
  {id:'google',name:'Google',description:'日历与邮件',modes:[
   {kind:'cli',label:'Google Workspace CLI',available:true},
+  {kind:'api',label:'Google 授权',available:true},
   {kind:'mcp',label:'官方远端 MCP',available:false,note:'后续阶段'},
  ]},
  {id:'aliyun',name:'阿里云',description:'ECS、轻量服务器与域名',modes:[{kind:'cli',label:'阿里云 CLI',available:true}]},

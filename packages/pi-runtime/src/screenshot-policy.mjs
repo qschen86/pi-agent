@@ -5,6 +5,9 @@ export const SCREENSHOT_INSTRUCTIONS = `平台浏览器验收：必须使用 pla
 const capture = /(?:\.screenshot\s*\(|\[\s*["']screenshot["']\s*\]\s*\(|\bsave_screenshot\s*\(|\bget_screenshot_as_\w+|\bPage\.captureScreenshot\b|\bcapture_screenshot\s*\(|\b(?:playwright|puppeteer)\b[^\n]*\bscreenshot\b|\bscreencapture\b|--screenshot(?:=|\s))/i;
 const runner = /\b(?:node|tsx|ts-node|python[\d.]*|bash|sh|zsh|deno|bun)\b([^\n;&|]*)/g;
 const regression = /(?:^|\/)(?:test|tests|__tests__|e2e)\/|\.(?:test|spec)\.[cm]?[jt]sx?$/i;
+// 平台自有的、会在回合结束由平台自己运行的截图脚本（docs/requirements/v4.26-design-auto-polish，用户 2026-12-05 确认放行）。
+// 只认相对工作区根的精确路径；新增条目要同步进 scripts/design-changelog.mjs 的监控范围，让改动留痕。
+export const PLATFORM_CAPTURE_ALLOW = ['scripts/design-polish.mjs'];
 const regressionCommand = /^\s*(?:(?:npm|pnpm|yarn)\s+(?:run\s+)?test(?::[\w-]+)?|(?:npx\s+)?(?:vitest|playwright\s+test))\b[^;&|`\n]*$/;
 export function screenshotViolation(name, input, cwd=process.cwd()) {
   if (/^(?:platform_browser|mcp__platform_browser__browser|platform_browser\.browser)$/.test(name)) return;
@@ -14,10 +17,14 @@ export function screenshotViolation(name, input, cwd=process.cwd()) {
   const command = typeof input?.command === 'string' ? input.command : typeof input?.cmd === 'string' ? input.cmd : typeof input === 'string' ? input : '';
   // Only execution of the normal test runner is exempt, never arbitrary content with a test filename.
   if (command && regressionCommand.test(command)) return;
+  const allowedPath=(path)=>{const rel=relative(resolve(cwd),resolve(cwd,path));return !rel.startsWith('..')&&!isAbsolute(rel)&&PLATFORM_CAPTURE_ALLOW.includes(rel.split('\\').join('/'));};
+  const writePath = input?.path ?? input?.file_path;
+  if (/^(?:write|edit|Write|Edit|MultiEdit)$/.test(name) && typeof writePath==='string' && allowedPath(writePath)) return;
   let blocked = capture.test(value) || /\b(?:node|tsx|python[\d.]*|bash|sh)\b[^\n;&|]*\b[^\s]*?(?:shots|screenshots|screen-capture)[^\s]*\.(?:m?[jt]s|py|sh)\b/i.test(command);
   for (const match of command.matchAll(runner)) {
     const files=match[1].matchAll(/"([^"\n]+\.(?:[cm]?[jt]s|py|sh))"|'([^'\n]+\.(?:[cm]?[jt]s|py|sh))'|([^\s"'=]+\.(?:[cm]?[jt]s|py|sh))\b/g);
     for(const file of files){const path=resolve(cwd,file[1]??file[2]??file[3]);
+      if(allowedPath(path))continue;
       try { if (statSync(path).size<=2*1024*1024 && capture.test(readFileSync(path,'utf8'))) blocked=true; } catch { /* missing executable is handled by the runner */ }
     }
   }
@@ -25,7 +32,7 @@ export function screenshotViolation(name, input, cwd=process.cwd()) {
   // Codex edits through apply_patch rather than Write/Edit. Only patches wholly inside tests qualify.
   const patch=typeof input==='string'?input:input?.command??input?.patch??input?.input??'';
   const targets=typeof patch==='string'?[...patch.matchAll(/\*\*\* (?:(?:Update|Add|Delete) File|Move to):\s*([^\n\r]+)/g)].map(m=>m[1].trim()):[];
-  if(/patch/i.test(name)&&targets.length&&targets.every(isTest))return;
+  if(/patch/i.test(name)&&targets.length&&targets.every(t=>isTest(t)||allowedPath(t)))return;
   // Editing regression code is permitted only through a direct file edit, with an explicit test target.
   const path = input?.path ?? input?.file_path;
   if (/^(?:write|edit|Write|Edit|MultiEdit)$/.test(name) && typeof path==='string' && isTest(path)) return;

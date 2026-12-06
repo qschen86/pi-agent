@@ -78,6 +78,10 @@ export function listPlatformSkills(root = PLATFORM_SKILLS_ROOT, disabled: Disabl
   return enabledSkills(root, disabled).map(({ id, name, description, trigger }) => ({ id, name, description, trigger }));
 }
 
+/** 平台补在提示词最前面的几类前缀（技能说明 / 技能目录、公共记忆、设计规范入口）；前端展示只还原分隔符之后的用户原文。 */
+const PLATFORM_PREFIXES = ["【平台技能", "【平台公共记忆", "【平台设计规范"] as const;
+const hasPlatformPrefix = (text: string): boolean => PLATFORM_PREFIXES.some((p) => text.startsWith(p));
+
 /** 平台补的技能文字与用户原文之间的分隔；用户原文一定在它后面。展示层靠它还原用户原文。 */
 export const USER_MESSAGE_MARK = "\n\n【用户消息】\n";
 
@@ -87,7 +91,7 @@ export const USER_MESSAGE_MARK = "\n\n【用户消息】\n";
  * 会话里只显示用户自己写的那部分；不是平台补的（不以「【平台技能」开头、或没有分隔）原样返回。
  */
 export function userVisiblePrompt(text: string): string {
-  if (!text.startsWith("【平台技能") && !text.startsWith("【平台公共记忆")) return text;
+  if (!hasPlatformPrefix(text)) return text;
   const at = text.indexOf(USER_MESSAGE_MARK);
   return at < 0 ? text : text.slice(at + USER_MESSAGE_MARK.length);
 }
@@ -99,7 +103,7 @@ export function userVisiblePrompt(text: string): string {
 export function prependPlatformPreamble(preamble: string, prompt: string): string {
   const safe = preamble.split(USER_MESSAGE_MARK.trim()).join("").trim();
   if (!safe) return prompt;
-  if ((prompt.startsWith("【平台技能") || prompt.startsWith("【平台公共记忆")) && prompt.includes(USER_MESSAGE_MARK)) return `${safe}\n\n${prompt}`;
+  if (hasPlatformPrefix(prompt) && prompt.includes(USER_MESSAGE_MARK)) return `${safe}\n\n${prompt}`;
   return `${safe}${USER_MESSAGE_MARK}${prompt}`;
 }
 
@@ -128,7 +132,7 @@ export interface SkillExpansion { prompt: string; skills: PlatformSkillInfo[] }
  * 只对用户自己的话生效；平台自动发的检查反馈（【平台强约束检查未通过】开头）由调用方关掉。
  */
 const AUTO_INVOKE: ReadonlyArray<{ id: string; test: RegExp; reason: string }> = [
-  { id: UI_SKILL_ID, test: new RegExp(`${UI_DRAFT_INTENT.source}|${UI_REVIEW_INTENT.source}`), reason: "用户这句话要设计稿 / 原型 / 方案，或要对页面做体检 / 验收，平台已自动调用这个技能；出稿必须走它的脚本，体检和验收必须先生成并锁定检查清单、再用 generate-report.mjs 出报告，不要手写" }
+  { id: UI_SKILL_ID, test: new RegExp(`${UI_DRAFT_INTENT.source}|${UI_REVIEW_INTENT.source}`), reason: "用户这句话要设计稿 / 原型 / 方案，或要对页面做体检 / 验收，平台已自动调用这个技能；出稿必须走它的脚本；只有用户明说要体检 / 验收报告时，才先生成并锁定检查清单、再用 generate-report.mjs 出报告（不要手写）；普通改界面的落地验收由平台自动完成，不用让用户勾选范围" }
 ];
 
 /**

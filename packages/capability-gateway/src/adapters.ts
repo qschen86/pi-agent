@@ -1,5 +1,12 @@
 import {GatewayError,resourceId,type Provider,type Capability} from './contracts.js';
 export interface PreparedCall {method:'GET'|'POST'|'PATCH';url:string;body?:Record<string,unknown>;form?:Record<string,string>}
+/** 上游返回里出现的凭据一律打码；驱动在返回结果前调用它。 */
+export function scrub(value:unknown,token:string):unknown{
+ if(typeof value==='string')return value.split(token).join('[已脱敏]');
+ if(Array.isArray(value))return value.map(x=>scrub(x,token));
+ if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,/token|secret|password|authorization|credential/i.test(k)?'[已脱敏]':scrub(v,token)]));
+ return value;
+}
 const gh='https://api.github.com',cf='https://api.cloudflare.com/client/v4';
 export function prepareCall(cap:Capability,resource:string,input:Record<string,unknown>):PreparedCall{
  resourceId(cap.provider,resource);if(!resource.startsWith(cap.resourceKind+':'))throw new GatewayError('INVALID_RESOURCE');

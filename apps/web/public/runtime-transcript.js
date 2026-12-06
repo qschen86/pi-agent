@@ -360,7 +360,8 @@ function rtTurnCardOwnsQuickReplies(id, key, events = ui.rt.events) {
 const RT_INSPECTION_STATES = { initial: "首屏", scrolled: "滚动", keyboard: "键盘弹起", "overlay-open": "浮层打开", "overlay-closed": "浮层关闭", "component-hidden": "组件隐藏", "navigation-return": "返回", loading: "加载中", empty: "空态", error: "错误态" };
 /** 矩阵表头用的两字简称（完整名放在格子的 aria-label / title 里） */
 const RT_INSPECTION_STATE_SHORT = { initial: "首屏", scrolled: "滚动", keyboard: "键盘", "overlay-open": "浮开", "overlay-closed": "浮关", "component-hidden": "隐藏", "navigation-return": "返回", loading: "加载", empty: "空态", error: "错误" };
-const RT_INSPECTION_VERDICT = { passed: ["ok", "✓", "体检通过"], failed: ["bad", "✕", "体检未通过"], partial: ["warn", "!", "体检完成 · 仍有未验证范围"] };
+// 报告有没有交付，和应用本身过没过，是两件事：报告一出来就是「已交付」，后半句才是应用的结论（失败的体检报告照样是一份有效报告）
+const RT_INSPECTION_VERDICT = { passed: ["ok", "✓", "报告已交付 · 应用通过"], failed: ["bad", "✕", "报告已交付 · 应用未通过"], partial: ["warn", "!", "报告已交付 · 仍有未验证范围"] };
 const RT_INSPECTION_CELL = { todo: ["○", "未查"], shot: ["●", "已拍"], passed: ["✓", "通过"], failed: ["✕", "未通过"], na: ["–", "不适用"] };
 const RT_INSPECTION_RULE_GROUPS = [["原则", id => /^PR-/.test(id)], ["检查项", id => /^PB-/.test(id)], ["模式", id => /^PT-/.test(id)], ["token / 风格", id => id === "TOKENS" || id === "APP-STYLE"]];
 const rtInspectionTheme = t => t === "dark" ? "夜" : "浅";
@@ -565,7 +566,7 @@ function rtInspectionCard(e, sid, ctx) {
     h("div", { class: "rt-tc-status" },
       h("span", { class: `rt-tc-dot ${tone}`, "aria-hidden": "true" }, glyph),
       h("b", { class: `rt-tc-state ${tone}` }, title),
-      h("span", { class: "rt-tc-meta" }, `· 按勾选范围 · ${c.routes.length} 个页面`),
+      h("span", { class: "rt-tc-meta" }, done ? `· ${c.routes.length} 个页面` : `· 按勾选范围 · ${c.routes.length} 个页面`), // 出结果后标题多了「报告已交付」，范围写在下面的「检查内容」里，这一行留给结论
       h("span", { class: "rt-tc-badge", title: "由平台读取检查记录生成，不是模型转述" }, "平台核对")),
     h("p", { class: "rt-insp-scope" }, h("b", {}, "检查内容："), `${c.routes.length} 个页面 · ${(c.scenes || []).length} 个场景格（${n.na ? `${n.na} 个不适用` : "全部适用"}）· ${(c.ruleItems || []).length} 条规范`),
     done ? null : h("div", { class: "rt-insp-progress", role: "progressbar", "aria-label": "已检查场景", "aria-valuemin": "0", "aria-valuemax": String(total), "aria-valuenow": String(have) }, bar),

@@ -64,7 +64,10 @@ import { agentCalendarEvents, scanAgentScheduledTasks, type AgentCalendarScanOpt
 import { GoogleCalendarService } from "./google-calendar.js";
 import { noteRefLookup } from "./note-ref-backfill.js";
 import { AuthSessions, type AuthFailureReason } from "./auth-sessions.js";
-import { RuntimeAuthFlowManager, allowlistedEnv, type RuntimeKind, type RuntimeSessionManager, type UsageRecord } from "@pi-agent/runtime-sessions";
+import { createDesignDriftChecker, withDesignDriftStats } from "./design-drift-checker.js";
+import { createDesignPolishChecker } from "./design-polish-checker.js";
+import { RuntimeAuthFlowManager, allowlistedEnv, readDesignDriftEvents, summarizeDesignDrift, type RuntimeKind, type RuntimeSessionManager, type UsageRecord } from "@pi-agent/runtime-sessions";
+import { diagnosticsDir } from "./diagnostics/server-diagnostics.js";
 import { mountRuntimeRoutes, type RuntimeAuthCapability, type RuntimeAuthService } from "./runtime-routes.js";
 import { mountUploadRequestDiagnostics } from "./upload-diagnostics.js";
 import { launchTimingLine, mountDocumentLog, mountSlowRequestLog } from "./slow-diagnostics.js";
@@ -124,6 +127,8 @@ import { ChallengePoemService } from './challenge-poem.js';
 import { WrongBookStore } from './wrong-book-store.js';
 import { WrongBookService } from './wrong-book-service.js';
 import { mountWrongBookRoutes } from './wrong-book-routes.js';
+import { PolicyBookService, PolicyBookStore, policyBookFile } from './policy-book.js';
+import { mountPolicyBookRoutes } from './policy-book-routes.js';
 import { mountDiagramRoutes, type PlantUmlRenderer } from './diagram-render.js';
 import { GameCompanionError, GameCompanionService } from './game-companion.js';
 import type { ServerDiagnostics } from './diagnostics/server-diagnostics.js';
@@ -245,6 +250,8 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
   challengeIconPort?: ModelInvocationPort;
   /** 错题本：识图、出题、验题、讲解共用的模型端口；不传就只能浏览已有数据。 */
   wrongBookPort?: ModelInvocationPort;
+  /** 家庭保单：截图识别（抄字段，不直接入库）；不传就只能手填。 */
+  policyBookPort?: ModelInvocationPort;
   /** 可选应用开关（设置里启用 / 关闭）：edition 'full' 是完整实例（默认全开，保持现状）；'homebrew' 是公开版（默认只开基础）。不传按完整实例。 */
   openSourceRelease?: ReleaseService;
   appSwitches?: { edition: 'full' | 'homebrew' };
@@ -497,7 +504,10 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     return c.json({ binding: authId(c) ?? localIntakeBinding });
   });
   app.get("/api/auth/sessions", (c) => { c.header('Cache-Control', 'private, no-store'); return c.json({ enabled: !!auth, public: isPublic(c), current: authId(c) ?? null, sessions: auth ? auth.list() : [] }); });
-  mountDesignHarness(app, c => !isPublic(c) || !!options.runtime?.settings().publicControl);
+  mountDesignHarness(app, c => !isPublic(c) || !!options.runtime?.settings().publicControl, undefined, async () => {
+    // 漂移统计（v4.25）：近 14 天回合内棘轮命中的条数、规则与文件；读不到就当没有数据，不影响页面。
+    try { return summarizeDesignDrift(readDesignDriftEvents(join(diagnosticsDir(ledgerDir), "design-drift"), 14), 14); } catch { return null; }
+  });
   app.post('/api/auth/device-session/renew', c => {
     c.header('Cache-Control', 'private, no-store');
     const id = authId(c);
@@ -847,6 +857,18 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
         for (const ref of refs) { const r = await checkPreviewFile(scope, ref.path, ref.hints); if (!r.ok) bad.push({ ref: ref.path, reason: r.reason }); }
         return bad;
       });
+    }
+    // 设计漂移守护：宿主的棘轮（scripts/design-ratchet.mjs）不可用时不启用，不影响会话
+    if (options.runtime && typeof options.runtime.setDesignDriftChecker === 'function') {
+      const mgr = options.runtime;
+      const driftDir = join(diagnosticsDir(ledgerDir), "design-drift");
+      void createDesignDriftChecker().then((checker) => { if (checker) mgr.setDesignDriftChecker(withDesignDriftStats(checker, driftDir)); }).catch(() => {});
+    }
+    // 交付前自动打磨 L1（v4.26）：宿主的 scripts/design-polish.mjs 或 Playwright 不可用时不启用，不影响会话
+    if (options.runtime && typeof options.runtime.setDesignPolishChecker === 'function') {
+      const mgr = options.runtime;
+      const ledgerFile = join(diagnosticsDir(ledgerDir), "design-polish", "ledger.jsonl");
+      void createDesignPolishChecker(undefined, undefined, ledgerFile).then((checker) => { if (checker) mgr.setDesignPolishChecker(checker); }).catch(() => {});
     }
     mountRuntimeRoutes(app, options.runtime, {
       serviceNotifications: svc.serviceNotifications,
@@ -1467,6 +1489,22 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
       wrongBook.start();
       options.shutdownSignal?.addEventListener('abort', () => wrongBook.stop(), { once: true });
     }
+  }
+  // 家庭保单：一家人的保单账本。进入提前量窗口时写一条平台待办（待办自带到期前 1 天的提醒），
+  // 所以应用没打开、手机在兜里，提醒照样到；账本在数据目录的 policy-book/。
+  if (ledgerDir) {
+    const policyBook = new PolicyBookService(new PolicyBookStore(policyBookFile(ledgerDir)), {
+      todos: {
+        add: (text, schedule) => ({ id: svc.addNote(text, undefined, schedule, { kind: 'todo', skipWriting: true }).id }),
+        exists: (noteId) => !!svc.notes.get(noteId),
+        complete: (noteId) => { const note = svc.notes.get(noteId); if (note && !note.done) svc.updateNote(noteId, { done: true }); }
+      },
+      ...(appSwitches ? { enabled: () => appSwitches.enabled('policy-book') } : {}),
+      log: (message) => console.error(message)
+    });
+    mountPolicyBookRoutes(app, policyBook, { ...(options.policyBookPort ? { readPort: options.policyBookPort } : {}) });
+    policyBook.start();
+    options.shutdownSignal?.addEventListener('abort', () => policyBook.stop(), { once: true });
   }
   // 独立版里未发布的分享扩展只有空桩（返回 undefined）：列表里不能放 undefined，否则整套 API 一起挂。
   const challengeShare = challenge ? challengeShareExtension({ store: challenge, ...(challengePoem ? { poem: challengePoem } : {}), ...(challengeIcon ? { icon: challengeIcon } : {}) }) : undefined;

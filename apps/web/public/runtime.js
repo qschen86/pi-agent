@@ -710,7 +710,8 @@ async function rtLoadVisibleWeb(force = false) {
       }
     } finally {
       state.loading = false; rtWebFlights.delete(key);
-      if (rtReadCurrent(id, gen) && rtWebVisible()) rtPatchMemoryCard();
+      // 详情模块还没加载完（首次打开失败 / 正在重试）时 rtPatchMemoryCard 还没有定义，迟到的响应不该在控制台报错。
+      if (rtReadCurrent(id, gen) && rtWebVisible() && typeof rtPatchMemoryCard === 'function') rtPatchMemoryCard();
     }
   })();
   rtWebFlights.set(key, flight);
@@ -749,7 +750,7 @@ async function rtLoadVisibleInjection(force = false) {
       }
     } finally {
       state.loading = false; rtInjectionFlights.delete(key);
-      if (rtReadCurrent(id, gen) && rtInjectionVisible()) rtPatchMemoryCard();
+      if (rtReadCurrent(id, gen) && rtInjectionVisible() && typeof rtPatchMemoryCard === 'function') rtPatchMemoryCard();
     }
   })();
   rtInjectionFlights.set(key, flight);
@@ -2900,16 +2901,25 @@ function rtQuotaPctText(pct, unknown = "?") { const used = rtQuotaUsedPct(pct); 
  */
 const RT_QUOTA_WEEK_USED_LIMIT = 99;
 const RT_QUOTA_WEEK_RESET_GUARD_MS = 60 * 60 * 1000;
+/**
+ * 一个窗口是不是等于没额度。
+ * 只有「重置时间还没到、且一小时内就会重置」才算等一会儿就能用。
+ * 用户口径（2026-12-05）：重置时间已经过了，不等于额度就回来了。
+ * 不做自动刷新的运行时（QoderCN 的额度只在主动检查时读一次）会一直拿着用满的旧快照，
+ * 如果按「已过重置点」放宽，已经把套餐用尽的卡会被当成有额度，点进去直接被额度拒绝；
+ * 恢复额度要靠重置之后采到的新数值（那时 usedPercent 自己就下来了），不靠时间过了重置点。
+ * 自动刷新的运行时（Codex / Claude / Antigravity）在重置后的几十秒内就会被新快照顶掉。
+ */
 function rtQuotaWindowUnavailable(w, now = Date.now()) {
   if (!w) return false;
   const resetAt = Date.parse(w.resetsAt || "");
-  const soonReset = Number.isFinite(resetAt) && resetAt - now <= RT_QUOTA_WEEK_RESET_GUARD_MS;
-  // 已用满 100%（显示口径）且还没到重置时间：这个窗口这段时间就是没了
+  const aboutToReset = Number.isFinite(resetAt) && resetAt > now && resetAt - now <= RT_QUOTA_WEEK_RESET_GUARD_MS;
+  // 已用满 100%（显示口径）：这个窗口这段时间就是没了
   const used = rtQuotaUsedPct(w.usedPercent);
-  if (used != null && used >= 100 && !(Number.isFinite(resetAt) && resetAt <= now)) return true;
+  if (used != null && used >= 100) return true;
   // 周窗口只剩不到 1%，而重置还在一小时之外：剩下的额度跑不完一轮任务，等于不能用
   const weekly = w.label === "周窗口" || w.windowMinutes === 10080;
-  return weekly && w.usedPercent > RT_QUOTA_WEEK_USED_LIMIT && !soonReset;
+  return weekly && w.usedPercent > RT_QUOTA_WEEK_USED_LIMIT && !aboutToReset;
 }
 function rtQuotaShortLabel(label) { return label === "5 小时窗口" ? "5h" : label === "周窗口" ? "周" : String(label || "").replace(/窗口$/, "").trim() || "额度"; }
 function rtQuotaWindowName(w) { return [w.group, w.label].filter(Boolean).join(" · "); }
