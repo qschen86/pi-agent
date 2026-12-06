@@ -4,6 +4,7 @@ import { join, relative, isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { Context, Hono } from 'hono';
 import { resolveRepoRoot } from './repo-root.js';
+import type { DesignDriftSummary } from '@pi-agent/runtime-sessions';
 
 export const DESIGN_ROOT = fileURLToPath(new URL('../../../', import.meta.url));
 // Stable IDs, fixed paths: this endpoint is not a general filesystem browser.
@@ -21,6 +22,7 @@ export const DESIGN_FILES = [
   ['错题本风格说明','apps/wrong-book/.design/design-system.md'], ['继承一致性门禁','scripts/test/design-ratchet.test.mjs'],
   ['对比度检查','scripts/test/design-contrast.test.mjs'], ['存量迁移工具','scripts/design-migrate.mjs'],
   ['变更日志','docs/design/CHANGELOG.md'],
+  ['组件目录','docs/design/components/README.md'], ['标准页面','docs/design/standard-pages.md'],
 ] as const;
 const MAX_BYTES = 2 * 1024 * 1024;
 
@@ -47,7 +49,7 @@ async function tool<T>(root: string, path: string): Promise<T> {
   return import(pathToFileURL(join(root, path)).href) as Promise<T>;
 }
 
-export async function designSnapshot(root = DESIGN_ROOT, now = new Date()) {
+export async function designSnapshot(root = DESIGN_ROOT, now = new Date(), drift: DesignDriftSummary | null = null) {
   const files = await Promise.all(DESIGN_FILES.map(async ([name, path], i) => {
     try { const { modifiedAt } = await safeText(root, path); return { id: String(i), name, path, available: true, modifiedAt }; }
     catch { return { id: String(i), name, path, available: false, modifiedAt: null }; }
@@ -62,10 +64,10 @@ export async function designSnapshot(root = DESIGN_ROOT, now = new Date()) {
       return { status: entries.length ? 'ok' : 'unavailable', version: m.currentVersion(content), entries };
     } catch { return { status: 'unavailable', version: null, entries: [] }; }
   })();
-  return { generatedAt: now.toISOString(), source: 'serving-source', workspace: resolveRepoRoot(root), files, changelog };
+  return { generatedAt: now.toISOString(), source: 'serving-source', workspace: resolveRepoRoot(root), files, changelog, drift };
 }
 
-export function mountDesignHarness(app: Hono, allowed: (c: Context)=>boolean, root = DESIGN_ROOT) {
+export function mountDesignHarness(app: Hono, allowed: (c: Context)=>boolean, root = DESIGN_ROOT, drift?: () => Promise<DesignDriftSummary | null>) {
   const guard = (c: Context) => {
     c.header('Cache-Control', 'private, no-store');
     return allowed(c) ? null : c.json({ error: '需要平台控制权限才能查看设计规范与源码', code: 'RT_FORBIDDEN' }, 403);
@@ -75,7 +77,7 @@ export function mountDesignHarness(app: Hono, allowed: (c: Context)=>boolean, ro
   app.get('/api/design-harness', async c => {
     const denied = guard(c); if (denied) return denied;
     if (!cached || Date.now()-Date.parse(cached.generatedAt) > 10_000) {
-      pending ??= designSnapshot(root).then(v => cached=v).finally(()=>{pending=undefined;});
+      pending ??= (async () => { let stats: DesignDriftSummary | null = null; try { stats = (await drift?.()) ?? null; } catch { stats = null; } return designSnapshot(root, new Date(), stats); })().then(v => cached=v).finally(()=>{pending=undefined;});
       await pending;
     }
     return c.json(cached!);

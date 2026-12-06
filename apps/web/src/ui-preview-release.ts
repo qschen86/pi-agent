@@ -14,16 +14,30 @@ export class PreviewOpenSourceRelease implements ReleaseService {
   private job: Awaited<ReturnType<OpenSourceRelease['status']>>['job'] = null;
   private analysisAt: number | undefined;
   private analysisError: string | undefined;
+  private queries = 0;
   private history: Array<{ version: string; status: string; at: string; features: number; files: number }>;
 
-  constructor(private readonly mode: PreviewReleaseMode = 'demo') {
+  // Only the in-memory UI demo reads this optional delay. It makes loading
+  // states reproducible without changing the production publisher's timing.
+  constructor(private readonly mode: PreviewReleaseMode = 'demo',
+    private readonly stepMs = Math.max(1000, Math.min(60_000, Number(process.env.PI_UI_PREVIEW_RELEASE_STEP_MS) || 1000)),
+    private readonly query: { failAfter?: number; delayAfter?: number; delayMs?: number } = {
+      failAfter: Number(process.env.PI_UI_PREVIEW_RELEASE_FAIL_AFTER) || 0,
+      delayAfter: Number(process.env.PI_UI_PREVIEW_RELEASE_DELAY_AFTER) || 0,
+      delayMs: Math.max(0, Math.min(60_000, Number(process.env.PI_UI_PREVIEW_RELEASE_QUERY_MS) || 0))
+    }) {
     this.history = mode === 'empty' ? [] : [{ version: '0.1.4', status: 'published', at: '演示数据 · 2026-12-01', features: 3, files: 12 }];
   }
   async status() {
-    if (this.analysisAt !== undefined && Date.now() - this.analysisAt >= 1000 && this.mode === 'analysis-failed') {
+    this.queries += 1;
+    if (this.query.failAfter && this.queries >= this.query.failAfter) throw Error('演示：发布查询暂时不可用，请重试查询（未连接真实发布后台）');
+    if (this.query.delayAfter && this.queries >= this.query.delayAfter && (this.query.delayMs ?? 0) > 0) {
+      await new Promise<void>(resolve => setTimeout(resolve, this.query.delayMs));
+    }
+    if (this.analysisAt !== undefined && Date.now() - this.analysisAt >= this.stepMs && this.mode === 'analysis-failed') {
       this.analysisError = '演示：发布分析失败，请重新分析。原因：演示环境模拟的检测失败（未执行真实检测）';
       this.analysisAt = undefined;
-    } else if (this.analysisAt !== undefined && Date.now() - this.analysisAt >= 1000) {
+    } else if (this.analysisAt !== undefined && Date.now() - this.analysisAt >= this.stepMs) {
       this.plan = {
         id: 'preview-candidate', source: 'a'.repeat(40), base: 'b'.repeat(40), commit: 'c'.repeat(40),
         latest: 'v0.1.4', version: '0.1.5',
@@ -33,11 +47,15 @@ export class PreviewOpenSourceRelease implements ReleaseService {
           { title: '发布状态提示', area: '开源发布', assessment: '演示功能：清楚展示构建进度和历史版本。' }
         ] }
       };
+      if (this.mode === 'empty') {
+        this.plan.changes = [];
+        this.plan.assessment.features = [];
+      }
       this.analysisAt = undefined;
     }
-    if (this.job && this.job.phase !== 'complete' && !this.job.error && Date.now() - this.job.startedAt >= 3000 && this.mode === 'build-failed') {
+    if (this.job && this.job.phase !== 'complete' && !this.job.error && Date.now() - this.job.startedAt >= Math.max(3000, this.stepMs) && this.mode === 'build-failed') {
       this.job = { ...this.job, error: '演示：构建失败，Release 还没有公开（演示环境模拟的失败，未执行真实构建）' };
-    } else if (this.job && this.job.phase !== 'complete' && !this.job.error && Date.now() - this.job.startedAt >= 3000) {
+    } else if (this.job && this.job.phase !== 'complete' && !this.job.error && Date.now() - this.job.startedAt >= Math.max(3000, this.stepMs)) {
       this.job = { ...this.job, phase: 'complete' };
       this.plan = null;
       this.history.unshift({ version: this.job.plan.version, status: 'published', at: '演示完成 · 未执行真实发布', features: this.job.approved.length, files: 2 });

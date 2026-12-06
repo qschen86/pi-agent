@@ -9,3 +9,4 @@ export * from './workspace-cli.js';
 export * from './gateway.js';
 export * from './mcp-server.js';
 export * from './aliyun-cli.js';
+export * from './drivers/google-oauth.js';

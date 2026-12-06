@@ -69,6 +69,23 @@ const SOURCES: Source[] = [
     root: join(HERE, "../../position-guard"),
   },
   {
+    // 家庭保单跟股票策略一样是「应用」页签里的工具，不进 artifact-products.ts 的实体词表
+    // （那是待办分类器用的，一律归「小游戏」组，把保险账本塞进去会误导分类）。
+    id: "policy-book",
+    category: "apps",
+    name: "家庭保单",
+    emoji: "📄",
+    accent: "#1f4d3f",
+    summary: "一家人的保单账本 · 每年什么时候交多少钱 · 到点写进待办提醒",
+    description:
+      "把一家七口的 26 张保单收成一本账：首页先看「未来 30 天要交多少钱」，再按人看谁保了什么、缺哪几档（医疗 / 重疾 / 防癌 / 定寿 / 意外）。每张保单只记两件事——每年哪一天交钱、提前几天提醒：手动缴默认提前 15 天，进窗口后自动在待办里写一条缴费提醒（待办自带到期前 1 天的推送），自动扣款固定提前 3 天只提醒确认卡里有钱；勾上「今年已缴」或「暂缓」当年就不再催。保额、保期、交期、保障范围、额外权益与电子保单文件名都留在详情页。",
+    tags: ["家庭", "保险", "保单", "缴费提醒", "账本", "隐私"],
+    version: "",
+    entry: "/games/policy-book/",
+    private: true,
+    root: join(HERE, "../../policy-book"),
+  },
+  {
     ...product("pet-math-game"),
     emoji: "🦄",
     accent: "#7fb7e8",

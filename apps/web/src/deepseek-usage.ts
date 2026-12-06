@@ -40,6 +40,7 @@ const ROLE_CHANNELS: Record<string, DeepSeekChannel> = {
   wrongBookQuiz: { app: "产物", feature: "错题本出题" },
   wrongBookVerify: { app: "产物", feature: "错题本验题" },
   wrongBookExplain: { app: "产物", feature: "错题本讲解" },
+  policyBookRead: { app: "产物", feature: "保单截图识别" },
   artifactCategory: { app: "产物", feature: "智能打标" },
   planner: { app: "平台", feature: "需求填充" },
   contractCritic: { app: "平台", feature: "合约评审" },
