@@ -28,6 +28,11 @@ function shareRead(path, loader) {
   navigationReads.flights.set(path, promise);
   return promise;
 }
+function dropFlights(predicate = () => true) {
+  for (const path of [...navigationReads.flights.keys()]) {
+    if (predicate(path)) navigationReads.flights.delete(path);
+  }
+}
 async function readResource(path, { force = false, ttl = 30000, timeoutMs } = {}) {
   const hit = peekRead(path);
   if (!force && hit && !hit.stale) return hit.value;

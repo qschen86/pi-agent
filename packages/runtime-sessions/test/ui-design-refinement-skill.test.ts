@@ -27,18 +27,21 @@ describe("ui-design-refinement v2 skill definition & targets", () => {
     expect(info!.name).toBe("界面打磨");
     expect(info!.description).toContain("从零新建");
     const md = readFileSync(join(SKILL, "SKILL.md"), "utf8");
+    expect(md.length).toBeLessThan(6000);
     expect(md).toContain("三步自然闭环");
     expect(md).toContain("preview.mjs");
     expect(md).toContain("style.mjs");
     expect(md).toContain("design-tokens.css");
+    expect(md).toContain("references/deep-inspection.md");
+    expect(existsSync(join(SKILL, "references/deep-inspection.md"))).toBe(true);
     expect(md).not.toContain("handbook.json");
     expect(md).not.toContain("to-proposal");
   });
 
-  it("registers all apps including ring-toss and every registered app has lightweight .design files", () => {
+  it("registers all apps including ring-toss, policy-book, position-guard and every registered app has lightweight .design files", () => {
     const targets = JSON.parse(readFileSync(join(SKILL, "targets.json"), "utf8")).targets as Array<{ appId: string; workspace: string }>;
     const ids = targets.map((t) => t.appId);
-    for (const expected of ["heji-web", "word-detective", "pet-math-game", "ring-toss", "challenge-island", "wrong-book"]) {
+    for (const expected of ["heji-web", "word-detective", "pet-math-game", "ring-toss", "challenge-island", "wrong-book", "policy-book", "position-guard"]) {
       expect(ids).toContain(expected);
       const t = targets.find((x) => x.appId === expected)!;
       expect(existsSync(join(REPO, t.workspace, ".design/design-tokens.css")), `${expected} tokens`).toBe(true);

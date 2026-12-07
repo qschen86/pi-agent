@@ -409,8 +409,9 @@ function resumeGateDedupe(path) {
 /* 在飞的 GET：换页时按路径取消上一条会话遗留的翻页/同步请求，别让它继续占连接。 */
 const inFlightReads = new Map();
 function abortReads(predicate = () => true) {
-  for (const [path, controller] of inFlightReads) {
+  for (const [path, controller] of [...inFlightReads]) {
     if (!predicate(path)) continue;
+    inFlightReads.delete(path);
     controller.abort();
     // 还在闸门外排队的：从队列里摘掉并唤醒，别占着下一个人的位置
     const i = readGate.waiting.findIndex((w) => w.controller === controller);
@@ -419,6 +420,9 @@ function abortReads(predicate = () => true) {
     const j = resumeGate.waiting.findIndex((w) => w.controller && w.controller === controller);
     if (j >= 0) resumeGate.waiting.splice(j, 1)[0].resolve(false);
   }
+  // 同步清掉在飞去重表，避免快速切回同一路径时复用到刚被取消的 Promise。
+  for (const path of [...resumeGate.inflight.keys()]) if (predicate(path)) resumeGate.inflight.delete(path);
+  if (typeof dropFlights === 'function') dropFlights(predicate);
 }
 window.abortReads = abortReads;
 const readAbortError = () => new DOMException("Aborted", "AbortError");
@@ -505,9 +509,9 @@ async function requestJsonOnce(path, options = {}) {
   const failTimeout = () => {
     if (timeoutSettled || timedOut) return;
     timedOut = true; timeoutSettled = true; clearReadTimer();
-    controller?.abort();
     const error = new Error("读取超时，请局部重试"); error.status = 408;
     rejectTimeout?.(error);
+    controller?.abort();
   };
   const armReadTimer = (ms) => {
     timeoutRemaining = Math.max(1, ms);
@@ -832,26 +836,27 @@ function route() {
   if (typeof rtCloseLightbox === 'function') rtCloseLightbox();
   if (previousView === 'rt' && typeof rtRemember === 'function') rtRemember();
   if (previousView === 'rt-room' && typeof roomRemember === 'function') roomRemember();
+  const rt = hash.match(/^#\/rt(?:\/(new|r[tx]-[a-z0-9]+|service-notifications))?$/);
+  const rtRoom = hash.match(/^#\/rt\/room\/(new|room-[a-z0-9]+)$/);
   // 离开会话就掐掉它的在途读取（翻页、增量同步、详情）：它们对旧画面已无意义，只会占着连接让新页面排队。
+  // 若目标仍是同一个会话（例如重复触发 route），不自杀它正在进行的读取。
   if (typeof abortReads === 'function') {
     // 用分隔符卡住前缀，别误伤 id 是它前缀的另一个会话
     const under = (prefix) => (path) => path === prefix || path.startsWith(`${prefix}/`) || path.startsWith(`${prefix}?`);
-    if (previousView === 'rt' && ui.rt?.id) abortReads(under(`/api/runtime-sessions/${ui.rt.id}`));
-    if (previousView === 'rt-room' && ui.room?.id) abortReads(under(`/api/rooms/${ui.room.id}`));
+    if (previousView === 'rt' && ui.rt?.id && !(rt && rt[1] === ui.rt.id)) abortReads(under(`/api/runtime-sessions/${ui.rt.id}`));
+    if (previousView === 'rt-room' && ui.room?.id && !(rtRoom && rtRoom[1] === ui.room.id)) abortReads(under(`/api/rooms/${ui.room.id}`));
   }
   if (previousView === "rt-compare" && typeof rtcStop === "function") rtcStop();
   // 故障诊断：离开正在加载的会话（去别的页面或别的会话）算正常取消，不让它在后台被判超时
   if (typeof rtContentOpEnd === 'function' && hash.match(/^#\/rt\/(r[tx]-[a-z0-9]+|service-notifications)$/)?.[1] !== ui.rt?.id) rtContentOpEnd('navigate');
   if (ui.rt) { rtStop(); ui.rt.gen++; }
   if (ui.room) { roomStop(); ui.room.generation++; }
-  const rt = hash.match(/^#\/rt(?:\/(new|r[tx]-[a-z0-9]+|service-notifications))?$/);
-  const rtRoom = hash.match(/^#\/rt\/room\/(new|room-[a-z0-9]+)$/);
   const rtCompare = hash.match(/^#\/rt\/compare\/(cmp-[a-z0-9]+)$/);
   const notesManagement = hash.match(/^#\/notes\/categories(?:\/(add|update|merge))?$/);
   const artifactEval = hash.match(/^#\/artifacts\/evals\/([a-z][a-z0-9-]*)\/([a-z][a-z0-9-]*)(?:\/compare\/([a-z0-9][a-z0-9-]*(?:\+[a-z0-9][a-z0-9-]*){0,3}))?$/);
   const artifact = hash.match(/^#\/artifacts(?:\/([a-z][a-z0-9-]*)\/([a-z][a-z0-9-]*))?$/);
-  // extra 允许数字：自愈的「这一轮」用 #/settings/selfheal/round-<runId>（runId 是 8 位十六进制）。
-  const settingsRoute = hash.replace(/^(#\/settings\/selfheal\/round-[a-z0-9]+)\?focus=[^#]*$/, "$1").match(/^#\/settings(?:\/([a-z-]+))?(?:\/([a-z0-9-]+))?$/);
+  // extra 允许数字与连接 ID：自愈用 round-<runId>，能力增强子页用 account-<id> / connect-<provider>。
+  const settingsRoute = hash.replace(/^(#\/settings\/selfheal\/round-[a-z0-9]+)\?focus=[^#]*$/, "$1").match(/^#\/settings(?:\/([a-z-]+))?(?:\/([A-Za-z0-9_-]+))?$/);
   if (previousView === "notes" && !previousNotesManagement && notesManagement && typeof noteRememberManagementPosition === "function") noteRememberManagementPosition();
   ui.notesManagement = notesManagement ? (notesManagement[1] || "home") : null;
   ui.notesKeepPagesOnReturn = !!(previousNotesManagement && hash === "#/notes");
@@ -874,10 +879,10 @@ function route() {
     if (managementAlias && !extra) { location.replace(`#/settings/${managementAlias}`); return; }
     if (raw === "version" && extra === "installs") { location.replace("#/settings/appversion/installs"); return; }
     // 平台设置（三组）与应用设置（每个应用一页）；extra 只对运行时详情、安装历史、部署历史和具体应用放行。
-    const extraOk = !extra || (raw === "enhancement" && extra === "skills") || (raw === "upgrades" && ["runtime", "app", "frontend"].includes(extra)) || (raw === "version" && extra === "all") || (raw === "appversion" && extra === "installs") || (raw === "runtimeupdates" && ["pi", "claude-code", "codex", "antigravity", "qodercn"].includes(extra)) || raw === "selfheal" || (raw === "designharness" && /^(layer|file|quote)-\d+(-from-\d+)?$/.test(extra)) || (raw === "application" && /^[a-z][a-z0-9-]*$/.test(extra));
+    const extraOk = !extra || (raw === "memory" && extra === "pipeline") || (raw === "enhancement" && (extra === "skills" || /^account-[A-Za-z0-9_-]+$/.test(extra) || /^connect-[a-z0-9-]+$/.test(extra))) || (raw === "upgrades" && ["runtime", "app", "frontend"].includes(extra)) || (raw === "version" && extra === "all") || (raw === "appversion" && extra === "installs") || (raw === "runtimeupdates" && ["pi", "claude-code", "codex", "antigravity", "qodercn"].includes(extra)) || raw === "selfheal" || (raw === "designharness" && /^(layer|file|quote)-\d+(-from-\d+)?$/.test(extra)) || (raw === "securityharness" && /^file-\d+$/.test(extra)) || (raw === "application" && /^[a-z][a-z0-9-]*$/.test(extra));
     // 旧的「MCP 服务」子页已经并入服务连接；跳到旧地址时回到服务连接页，而不是空白路由。
     if (raw === "enhancement" && extra === "mcp") { location.replace("#/settings/enhancement"); return; }
-    if (!["home", "enhancement", "upgrades", "reply", "notifications", "permissions", "login", "connectionaudit", "memory", "collections", "apps", "runtimes", "skills", "resources", "remote", "theme", "stats", "selfheal", "designharness", "scheduled", "runtimeupdates", "version", "appversion", "application", "pages"].includes(raw) || !extraOk) { location.replace("#/settings"); return; }
+    if (!["home", "enhancement", "upgrades", "reply", "notifications", "permissions", "login", "connectionaudit", "memory", "collections", "apps", "runtimes", "skills", "resources", "remote", "theme", "stats", "selfheal", "designharness", "securityharness", "scheduled", "runtimeupdates", "version", "appversion", "application", "pages"].includes(raw) || !extraOk) { location.replace("#/settings"); return; }
     const wanted = raw;
     if (previousView !== "settings") {
       ui.settings.returnHash = previousHash || "#/rt";

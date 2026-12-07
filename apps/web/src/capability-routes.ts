@@ -5,7 +5,22 @@ import {defaultPermissionMode,readOnlyPermissionMode} from '@pi-agent/runtime-se
 export function mountCapabilityRoutes(app:Hono,gateway:()=>CapabilityGateway,runtime:RuntimeSessionManager|undefined,legacy:()=>unknown[],access:(c:Context,write:boolean)=>boolean=()=>true){
  const actor='platform-owner';
  const run=async(c:Context,work:()=>unknown|Promise<unknown>)=>{c.header('Cache-Control','private, no-store');if(!access(c,c.req.method!=='GET'))return c.json({ok:false,error:'当前入口未授权管理外部连接'},403);try{return c.json(await work() as never);}catch(e){return c.json({ok:false,code:e instanceof GatewayError?e.code:'INTERNAL_ERROR',error:e instanceof GatewayError?e.code:'外部连接服务暂不可用'},e instanceof GatewayError?400:500);}};
- app.get('/api/capabilities/connections',c=>run(c,async()=>({connections:gateway().connections(),services:gateway().services(),connectors:gateway().services().map(s=>({id:s.id,name:s.name,installed:true})),policies:gateway().policies(),cli:await gateway().cliStatus(),legacy:legacy()})));
+ app.get('/api/capabilities/connections',c=>run(c,async()=>{
+  const fast=c.req.query('cli')==='0'||c.req.query('cli')==='cached';
+  const snapshot=fast?gateway().cachedCliStatus():undefined;
+  // 首屏快路径（?cli=0）只读本地库与已有 CLI 缓存，毫秒级返回；缓存未就绪或过期时在后台预热，由 /api/capabilities/cli 接棒。
+  if(fast&&!snapshot!.fresh)void gateway().cliStatus({force:false}).catch(()=>{});
+  return {
+   connections:gateway().connections(),
+   services:gateway().services(),
+   connectors:gateway().services().map(s=>({id:s.id,name:s.name,installed:true})),
+   policies:gateway().policies(),
+   cli:fast?snapshot!.cli:await gateway().cliStatus(),
+   ...(fast?{cliPending:!snapshot!.fresh}:{}),
+   legacy:legacy(),
+  };
+ }));
+ app.get('/api/capabilities/cli',c=>run(c,async()=>({cli:await gateway().cliStatus({force:c.req.query('refresh')==='1'})})));
  app.post('/api/capabilities/connections',c=>run(c,async()=>gateway().connect(await c.req.json(),actor)));
  app.post('/api/capabilities/connections/cli',c=>run(c,async()=>gateway().connectCli(await c.req.json(),actor)));
  app.post('/api/capabilities/connections/:id/refresh',c=>run(c,async()=>gateway().refreshCli(c.req.param('id'),actor)));

@@ -6,4 +6,6 @@ export function failureReason(){return undefined}
 export function whitespaceProblems(){return undefined}
 export const VENDORED_LICENSE = undefined;
 export function blockingWhitespaceProblems(){return undefined}
+export function extractPrivacyAuditDiff(){return undefined}
+export function auditPrivacySemantics(){return undefined}
 export class OpenSourceRelease {}

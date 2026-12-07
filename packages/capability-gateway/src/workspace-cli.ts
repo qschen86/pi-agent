@@ -15,7 +15,7 @@ import {join} from 'node:path';
 import {promisify} from 'node:util';
 import {GatewayError,resourceId,type BridgeCli,type Provider} from './contracts.js';
 
-const run=promisify(execFile) as (file:string,args:string[],options:{timeoutMs:number;maxBuffer:number;encoding:'utf8';env?:NodeJS.ProcessEnv;signal?:AbortSignal})=>Promise<{stdout:string}>;
+const run=promisify(execFile) as (file:string,args:string[],options:{timeout:number;maxBuffer:number;encoding:'utf8';env?:NodeJS.ProcessEnv;signal?:AbortSignal})=>Promise<{stdout:string}>;
 
 export interface BridgeProbe {
  cli:BridgeCli;provider:Provider;label:string;
@@ -220,7 +220,7 @@ export class WorkspaceCli {
  private async read():Promise<BridgeProbe>{
   const spec=BRIDGE_SPECS.gwscli;
   const base={cli:'gwscli' as const,provider:spec.provider,label:spec.label,hint:spec.hint};
-  const timeout=this.options.probeTimeoutMs??15000;
+  const timeout=this.options.probeTimeoutMs??10000;
   try{await this.exec(['version'],this.options.probeTimeoutMs??5000);}
   catch(e){return {...base,detected:false,reason:missing(e)?'not-installed':'command-unavailable'};}
   // 两个日历调用各要 3~4 秒，并发跑：能拿到账号就带上，拿不到但主日历能读也算已登录。
@@ -249,7 +249,7 @@ export class WorkspaceCli {
  private async exec(args:string[],timeoutMs:number,signal?:AbortSignal):Promise<{stdout:string}>{
   const env=this.options.env?{...process.env,...this.options.env}:undefined;
   const maxBuffer=this.options.maxBuffer??240*1024;
-  const runner=this.options.run??(async (f,a,o)=>run(this.resolveExecutable(f),a,{timeoutMs:o.timeoutMs,maxBuffer:o.maxBuffer,encoding:'utf8',...(o.signal?{signal:o.signal}:{}),...(env?{env}:{})}));
+  const runner=this.options.run??(async (f,a,o)=>run(this.resolveExecutable(f),a,{timeout:o.timeoutMs,maxBuffer:o.maxBuffer,encoding:'utf8',...(o.signal?{signal:o.signal}:{}),...(env?{env}:{})}));
   return runner('gwscli',args,{timeoutMs,maxBuffer,...(signal?{signal}:{})});
  }
 

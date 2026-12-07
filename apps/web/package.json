@@ -11,6 +11,7 @@
     "hono": "^4.6.0",
     "@hono/node-server": "^1.13.0",
     "@pi-agent/model-port": "*",
+    "@pi-agent/privacy-guard": "*",
     "@pi-agent/web-research": "*",
     "@pi-agent/runtime-sessions": "*",
     "web-push": "^3.6.7",

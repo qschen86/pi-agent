@@ -47,4 +47,6 @@ export interface PiRuntimeSpec {
     budget?: { searches?: number; opens?: number; maxResults?: number; maxPageChars?: number; maxTotalChars?: number };
   };
   worktree?: {repoRoot: string; path: string; branch: string};
+  /** 宿主机本地隐私脱敏 Proxy 配置（非评测会话）：指向本机环回地址与占位 Key */
+  privacyProxy?: { baseUrl: string; placeholderApiKey: string };
 }

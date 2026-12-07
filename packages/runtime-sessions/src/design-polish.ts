@@ -109,6 +109,13 @@ export const DESIGN_POLISH_FIX = [
 /** 检查台账里的一条记录（P2 部署门禁按 路径 + 内容哈希 查）。格式与 scripts/design-polish-gate.mjs 的读取方一致。 */
 export interface DesignPolishLedgerEntry { v: 1; coverageVersion?: number; targets?: Array<{ appId: string; route: string }>; path: string; blob: string; status: "passed" | "failed" | "skipped"; at: string; source: "turn-end"; session?: string; summary?: string }
 
+/** 台账同一（路径 + 内容哈希）以最新一条为准。但「没检查成」不构成新证据：预算不够、预览起不来、浏览器被回收时，
+ *  不能把这份内容**已经**通过过的记录降级成未检查，否则一个文件（如全局样式表要 53 个页面）永远通不过。失败记录照常覆盖。 */
+export function keepPassedEntries(incoming: DesignPolishLedgerEntry[], existing: ReadonlyArray<Pick<DesignPolishLedgerEntry, "path" | "blob" | "status">>): DesignPolishLedgerEntry[] {
+  const passed = new Set(existing.filter((e) => e.status === "passed").map((e) => `${e.path}\0${e.blob}`));
+  return incoming.filter((e) => !(e.status === "skipped" && passed.has(`${e.path}\0${e.blob}`)));
+}
+
 /** 本次检查对「本轮改过的界面文件」各记一条：passed / failed / skipped 与整次检查结论一致；failed 带第一条问题，skipped 带原因。 */
 export function designPolishLedgerEntries(opts: { files: ReadonlyArray<{ path: string; blob: string }>; result: Pick<DesignPolishResult, "status" | "problems" | "reason" | "fileResults">; at: string; session?: string }): DesignPolishLedgerEntry[] {
   const { files, result, at, session } = opts;

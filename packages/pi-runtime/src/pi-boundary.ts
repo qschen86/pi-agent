@@ -53,6 +53,7 @@ export interface PiBoundaryOptions {
   /** Operator-selected memory, independent of a legacy native assembly identity. */
   nativeMemoryProfilePath?: string;
   webResearch?: PiWebResearchOptions;
+  privacyProxy?: { baseUrl: string; placeholderApiKey: string };
 }
 export interface PiChatBoundary {
   env: Record<string, string>;
@@ -97,7 +98,7 @@ export async function preparePiChatBoundary(options: PiBoundaryOptions): Promise
   const WEB_TOOL_NAMES = ["web_search", "web_open"];
   let web: SessionWebResearch | undefined;
   try {
-    const runtime = preparePiRuntime(root, { sourceAgentDir: options.sourceAgentDir, provider: options.provider, model: options.model, compactionDefaults: !evaluation });
+    const runtime = preparePiRuntime(root, { sourceAgentDir: options.sourceAgentDir, provider: options.provider, model: options.model, compactionDefaults: !evaluation, ...(!evaluation && options.privacyProxy ? { privacyProxy: options.privacyProxy } : {}) });
     const sharedBrowsers = sharedPlaywrightBrowsersPath();
     // 共享浏览器目录只读放行：仅 pi-ask（评估边界不放）。只是浏览器二进制，不含任何凭据。
     // 同时放行所属仓库的 node_modules、根 package.json 与 packages/ 源码（只读，不可写）：

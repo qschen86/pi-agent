@@ -96,3 +96,27 @@ it('returns typed errors and never propagates private stderr; cancellation spawn
  await expect(cli.run('aliyun.ecs.stop',ecs,{},'work',AbortSignal.abort())).rejects.toMatchObject({code:'CANCELLED'});
  expect(count).toBe(1);
 });
+
+// 回归：阿里云 OAuth 令牌过期时，regions() / domain.read 并发跑两个 aliyun 进程会互相刷新并写坏 ~/.aliyun/config.json。
+it('同一 profile 的 aliyun CLI 调用严格串行（最大并发为 1），不同 profile 互不阻塞',async()=>{
+ const active=new Map<string,number>();
+ const peak=new Map<string,number>();
+ let totalActive=0,totalPeak=0;
+ const cli=new AliyunCli({run:async(_file,args)=>{
+  const p=args[args.indexOf('--profile')+1]??'default';
+  const next=(active.get(p)??0)+1;
+  active.set(p,next);
+  peak.set(p,Math.max(peak.get(p)??0,next));
+  totalActive++;totalPeak=Math.max(totalPeak,totalActive);
+  await new Promise(r=>setTimeout(r,60));
+  active.set(p,(active.get(p)??1)-1);
+  totalActive--;
+  if(args[1]==='DescribeRegions')return {stdout:JSON.stringify({Regions:{Region:[{RegionId:'cn-shanghai',LocalName:'上海'}]}})} ;
+  return {stdout:JSON.stringify({Regions:[{RegionId:'cn-shanghai',LocalName:'上海'}]})};
+ }});
+ await Promise.all([cli.regions('pi-agent'),cli.regions('work')]);
+ expect(peak.get('pi-agent')).toBe(1);
+ expect(peak.get('work')).toBe(1);
+ // 两个不同 profile 各自串行，但彼此之间可以并发。
+ expect(totalPeak).toBe(2);
+});

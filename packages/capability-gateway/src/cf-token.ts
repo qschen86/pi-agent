@@ -10,7 +10,7 @@ import {tmpdir,userInfo} from 'node:os';
 import {promisify} from 'node:util';
 import {GatewayError} from './contracts.js';
 
-const execute=promisify(execFile) as (file:string,args:string[],options:{timeoutMs?:number;maxBuffer?:number;encoding:'utf8';env?:NodeJS.ProcessEnv;cwd?:string})=>Promise<{stdout:string}>;
+const execute=promisify(execFile) as (file:string,args:string[],options:{timeout?:number;maxBuffer?:number;encoding:'utf8';env?:NodeJS.ProcessEnv;cwd?:string})=>Promise<{stdout:string}>;
 const MAX_BYTES=240*1024;
 
 /** 平台用到的 Cloudflare 能力 → 需要的最小权限组。写权限只在调用时由审批兜底。 */
@@ -127,13 +127,13 @@ export class CloudflareCliTokens {
    * 所以只读命令允许重试一次；create / delete 不重试，避免失败重放造成多建一个令牌。
    */
   private async json(args:string[],options:{retry?:boolean}={}):Promise<unknown>{
-   const env:{[key:string]:string|undefined}={...process.env,CF_NO_UPDATE_NOTIFIER:'1',NO_COLOR:'1'};
+   const env:{[key:string]:string|undefined}={...process.env,CF_NO_UPDATE_NOTIFIER:'1',DO_NOT_TRACK:'1',NO_COLOR:'1'};
    // 沙箱会改写 $HOME；cf 的登录态在账户家目录里，所以显式指定。
    if(!this.options.home&&userInfo().homedir)env['HOME']=userInfo().homedir;
    const attempts=options.retry?2:1;
    let stdout='';
    for(let attempt=1;attempt<=attempts;attempt++)try{
-    const result=await (this.options.run??((file,argv,options)=>execute(file,argv,{timeoutMs:options.timeoutMs,maxBuffer:MAX_BYTES,encoding:'utf8',env,cwd:tmpdir()})))(this.options.command??'cf',[...args,'-q'],{timeoutMs:this.options.timeoutMs??20000});
+    const result=await (this.options.run??((file,argv,options)=>execute(file,argv,{timeout:options.timeoutMs,maxBuffer:MAX_BYTES,encoding:'utf8',env,cwd:tmpdir()})))(this.options.command??'cf',[...args,'-q'],{timeoutMs:this.options.timeoutMs??20000});
     stdout=result.stdout;break;
    }catch(error){
     const code=(error as {code?:unknown}).code;

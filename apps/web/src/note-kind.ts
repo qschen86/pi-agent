@@ -17,7 +17,7 @@ import { withNoteRemind } from "./note-reminder.js";
 import { pendingScheduleSuggest } from "./note-schedule-pending.js";
 import type { NoteSchedulePending } from "./notes.js";
 
-export const NOTE_KIND_POLICY = "note-kind@v6-lunar";
+export const NOTE_KIND_POLICY = "note-kind@v7-clock";
 export const NOTE_KIND_CONFIG: RoleModelConfig = {
   role: "noteKind", provider: "deepseek", model: "deepseek-flash", thinking: "off",
   promptVersion: NOTE_KIND_POLICY, schemaVersion: "note-kind@4", timeoutMs: 30_000, maxAttempts: 2
@@ -34,6 +34,8 @@ export const NOTE_KIND_SYSTEM = `你是 pi-agent 记录的大类判断器。用�
 - 只有日期没有时刻：allDay 为 true，start/end 用 YYYY-MM-DD；end 含当天，只有一天时不要给 end（给了也不能晚于 start）。
 - 只说了时段、没说具体几点（“下午”“上午”“晚上”）：不是“只有日期”，allDay 仍为 false，按时段换算成带时区偏移的时刻。时段：凌晨 00:00–06:00，早上 06:00–09:00，上午 09:00–12:00，中午 12:00–13:00，下午 13:00–18:00，傍晚 18:00–20:00，晚上 20:00–24:00。只提到一个时段（“周五晚上聚餐”）：只给 start，取该时段的起点，不给 end。起止两端都带时段（“10 日下午出发，12 日上午回”）：start 取开始那端时段的起点，end 取结束那端时段的终点。例如这句：start 为 10 日 13:00，end 为 12 日 12:00；不要把有时段的开始写成 00:00。
 - 只说了截止（“X 前”“截止 X”“X 之前交”）：只给 end，不给 start。
+- 几天都有同一个钟点的截止（“周三周四七点之前到家”“11 号、12 号 8 点前交”）：end 只能表示一天，所以用 starts 按先后列出每一天，时刻就填那个钟点整点（“七点之前到家”→ 每天 19:00），不要给 end，更不能填 00:00；日程到点前的提醒由宿主处理。
+- 说了几点但没说上午下午（“七点”“8 点半”）：按场景判断。到家、晚饭、下班后、接送孩子放学等默认晚上（七点 = 19:00）；起床、上班、早餐默认早上；拿不准按白天最近的合理时刻。说了具体钟点就不能落在 00:00。
 - 没说结束时间就不给 end；不要编造时长。
 - 同一个安排落在几个不相邻的日子（“11 号、12 号晚上 7 点”“下周一和周三上午 10 点”）：用 starts 按先后列出每一次的开始时间，不要用跨天的 end 表示两天；每天时长相同且说了时长时，end 给第一次的结束时间。
 - 连续的一段（“11 号到 13 号”“周五到周日”）：用 start / end 表示起止，不要用 starts。

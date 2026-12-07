@@ -18,7 +18,7 @@ const exporterPath = new URL('./lib/public-export.mjs', import.meta.url);
 const exporter = existsSync(exporterPath) ? await import(exporterPath.href) : null;
 function copySourcesFromManifest(destination) {
   const listing = exporter.publicSourceFiles(repo);
-  const { findings } = exporter.scanPublicSource(repo);
+  const { findings } = exporter.scanPublicSource(repo, undefined, { privacyConfigFile: process.env.PI_AGENT_PRIVACY_CONFIG });
   if (findings.length) {
     const lines = findings.slice(0, 20).map(f => `  ${f.file}:${f.line} [${f.label}] [REDACTED]`);
     throw Error(`公开前扫描发现 ${findings.length} 处个人信息，已中止发行：\n${lines.join('\n')}`);

@@ -13,7 +13,7 @@ import {join} from 'node:path';
 import {promisify} from 'node:util';
 import {GatewayError,type ImportCli,type Provider} from './contracts.js';
 
-const run=promisify(execFile) as (file:string,args:string[],options:{timeoutMs:number;encoding:'utf8';env?:NodeJS.ProcessEnv})=>Promise<{stdout:string}>;
+const run=promisify(execFile) as (file:string,args:string[],options:{timeout:number;encoding:'utf8';env?:NodeJS.ProcessEnv})=>Promise<{stdout:string}>;
 
 export const CLI_SPECS:{[K in ImportCli]:{provider:Provider;label:string;authHint:string}}={
  gh:{provider:'github',label:'GitHub CLI',authHint:'在终端执行 gh auth login 后即可导入'},
@@ -47,6 +47,9 @@ export class CliCredentials {
   try{return await value;}catch(e){this.cache.delete(cli);throw e;}
  }
 
+ /** 清掉 CLI 探测缓存，供手动「重新读取本机登录」时强制重测。 */
+ invalidate(cli?:ImportCli){if(cli)this.cache.delete(cli);else this.cache.clear();}
+
  /** Usable credential or a typed error; never returns a stale token. */
  async credential(cli:ImportCli):Promise<CliCredential>{
   this.cache.delete(cli);
@@ -70,7 +73,7 @@ export class CliCredentials {
  /** cf auth whoami 只暴露登录状态与邮箱；令牌由平台自己创建，不在此读取。 */
  private async readCf(base:{cli:ImportCli;provider:Provider;label:string}):Promise<CliProbe>{
   let stdout:string;
-  try{({stdout}=await this.exec('cf',['auth','whoami'],this.options.timeoutMs??20000));}
+  try{({stdout}=await this.exec('cf',['auth','whoami'],this.options.timeoutMs??10000,{CF_NO_UPDATE_NOTIFIER:'1',DO_NOT_TRACK:'1',NO_COLOR:'1'}));}
   catch(e){return {...base,detected:false,reason:missing(e)?'not-installed':'not-authorized'};}
   let parsed:{authenticated?:unknown;email?:unknown};
   try{parsed=JSON.parse(stdout.trim());}catch{return {...base,detected:false,reason:'not-authorized'};}
@@ -78,9 +81,9 @@ export class CliCredentials {
   return {...base,detected:true,...(typeof parsed.email==='string'?{account:parsed.email.slice(0,200)}:{})};
  }
 
- private async exec(file:string,args:string[],timeoutMs:number):Promise<{stdout:string}>{
-  const env=this.options.env?{...process.env,...this.options.env}:undefined;
-  const runner=this.options.run??(async (f,a,o)=>run(this.resolveExecutable(f),a,{timeoutMs:o.timeoutMs,encoding:'utf8',...(env?{env}:{})}));
+ private async exec(file:string,args:string[],timeoutMs:number,extraEnv?:NodeJS.ProcessEnv):Promise<{stdout:string}>{
+  const env=this.options.env||extraEnv?{...process.env,...(extraEnv??{}),...(this.options.env??{})}:undefined;
+  const runner=this.options.run??(async (f,a,o)=>run(this.resolveExecutable(f),a,{timeout:o.timeoutMs,encoding:'utf8',...(env?{env}:{})}));
   return runner(file,args,{timeoutMs});
  }
  /** GUI 进程的 PATH 经常只有系统目录；按常见安装位置找到可执行文件，仍以 argv 调用。 */

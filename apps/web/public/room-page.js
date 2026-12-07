@@ -98,6 +98,7 @@ async function roomRefresh() {
       for (const seq of Object.keys(r.roundView)) if (r.roundView[seq] === 'compare') void roomRoundLoad(Number(seq), true);
     } catch (e) {
       if (!roomCurrent(id, gen)) return;
+      if (e?.name === 'AbortError') { r.syncing = false; return; }
       r.syncing = false; r.syncError = e.message; r.statusConfirmed = false;
       if ([401,403,404,410].includes(e.status)) {
         if (typeof sessionSyncInvalidate === 'function') sessionSyncInvalidate({kind:'room',id});

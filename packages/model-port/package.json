@@ -12,6 +12,7 @@
   "dependencies": {
     "@pi-agent/adapter-pi": "*",
     "@pi-agent/domain": "*",
+    "@pi-agent/privacy-guard": "*",
     "ajv": "*",
     "@pi-agent/schemas": "*"
   }

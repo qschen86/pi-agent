@@ -810,6 +810,10 @@ function rtVisibleReadsChanged({directory = false} = {}) {
 function rtReadCurrent(id, gen) { return ui.view === "rt" && id === rtId() && gen === ui.rt.gen; }
 function rtReadFailure(id, gen, e, kind = "view") {
   if (!rtReadCurrent(id, gen)) return;
+  if (e?.name === "AbortError") {
+    if (rtContentOp?.id === id) rtContentOpEnd("abort");
+    return;
+  }
   if (rtContentOp?.id === id) rtContentOpEnd('failure', e);
   if (kind === 'view') ui.rt.statusConfirmed = false;
   ui.rt[kind === 'view' ? 'viewSyncError' : 'messageSyncError'] = e.message;
@@ -1758,15 +1762,20 @@ function rtSyncMobileHeader() {
 const rtPageHeaderObserver = new MutationObserver(() => rtSyncMobileHeader());
 const rtPageHeaderMain = document.getElementById("main");
 if (rtPageHeaderMain) rtPageHeaderObserver.observe(rtPageHeaderMain, { childList: true, subtree: true });
-/** 详情页顶部返回：优先沿统一路由栈原路返回（不再向前追加 #/rt 制造往返死循环）。 */
+/** 详情页顶部返回：沿统一路由栈原路退一步（不再向前追加 #/rt 制造往返死循环）。
+ * 落地核对在 piRouter.back 里统一做：历史里有同址条目（浮层 / 页内 tab / 通知深链）时，
+ * 一次 history.back() 可能什么都没退，这一步就白按了——地址不动 = 刷新还是详情、只能杀掉 App 重进。
+ * 那里补退一步仍不动就就地 replace 到 #/rt，所以这里不再自己维护历史。
+ */
 function rtOpenList() {
   if (!rtPhone.matches) return;
   rtSetInfoOpen(false, false);
+  ui.rt.listOpen = false;
   if (window.piRouter?.back) {
-    ui.rt.listOpen = false;
     window.piRouter.back("#/rt");
     return;
   }
+  // 没有统一路由栈（旧页面 / 脚本没加载）：照旧把列表当成一步压进历史，系统返回能回到刚才的会话
   ui.rt.listOpen = true;
   renderMain();
   if (rtId() && location.hash !== "#/rt") location.hash = "#/rt";

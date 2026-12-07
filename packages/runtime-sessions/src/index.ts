@@ -49,7 +49,7 @@ export { PlatformSkillSwitches, PlatformSkillSwitchError, type PlatformSkillSwit
 export { PLATFORM_SKILLS_ROOT, PLATFORM_SKILL_MAX_CHARS, listPlatformSkills, mentionedPlatformSkills, expandPlatformSkills, platformSkillIndex, preparePlatformPrompt, prependPlatformPreamble, userVisiblePrompt, USER_MESSAGE_MARK } from "./platform-skills.js";
 export { DESIGN_CONTEXT_MARK, designContextBlock, hasDesignSystem, isDesignUiFile } from "./design-drift.js";
 export type { DesignDriftChecker, DesignDriftMeta, DesignDriftProblem } from "./design-drift.js";
-export { BLOCKING_KINDS, DESIGN_POLISH_FIX, MAX_POLISH_PROBLEMS, MAX_POLISH_ROUTES, MAX_POLISH_SHOTS, POLISH_RECORD_FILE, designPolishFingerprint, designPolishKindLabel, designPolishLedgerEntries, designPolishProblemLines, isBlockingKind, isPolishUiFile, pickPolishRoutes } from "./design-polish.js";
+export { BLOCKING_KINDS, DESIGN_POLISH_FIX, MAX_POLISH_PROBLEMS, MAX_POLISH_ROUTES, MAX_POLISH_SHOTS, POLISH_RECORD_FILE, designPolishFingerprint, designPolishKindLabel, designPolishLedgerEntries, designPolishProblemLines, isBlockingKind, isPolishUiFile, keepPassedEntries, pickPolishRoutes } from "./design-polish.js";
 export type { DesignPolishChecker, DesignPolishLedgerEntry, DesignPolishMeta, DesignPolishProblem, DesignPolishResult } from "./design-polish.js";
 export { appendDesignDriftEvent, bjDate, designDriftEvent, readDesignDriftEvents, summarizeDesignDrift } from "./design-drift-stats.js";
 export type { DesignDriftEvent, DesignDriftSummary } from "./design-drift-stats.js";

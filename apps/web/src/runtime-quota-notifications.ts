@@ -9,13 +9,19 @@ const usedPercentInt = (value: number): number => Math.max(0, Math.min(100, Math
 /** 与卡片告急线（≥95%）一致：同周期提前恢复必须先接近耗尽，且显著回落。 */
 const NEAR_EXHAUSTED_PERCENT = 95;
 const SIGNIFICANT_DROP_PERCENT = 20;
+type QuotaWindow = RateLimitSnapshot['windows'][number];
+const isWeekly = (w: QuotaWindow): boolean => w.windowMinutes === 10080 || w.label.startsWith('周窗口');
+const isHourly = (w: QuotaWindow): boolean => !isWeekly(w) && (w.windowMinutes != null ? w.windowMinutes <= 1440 : /小时|分钟/.test(w.label));
 
 /** 时间到了不代表已恢复：必须有后续有效采样，且真正跨 resetsAt 换期，或之前接近耗尽后显著回落。 */
 export function quotaRecoveryNotices({ previous, current }: QuotaChange): ServiceNoticeInput[] {
   if (!previous?.available || !current.available || previous.identityScopeId !== current.identityScopeId || previous.runtimeKind !== current.runtimeKind) return [];
   const before = Date.parse(previous.sampledAt), at = Date.parse(current.sampledAt);
   if (!Number.isFinite(before) || !Number.isFinite(at) || at <= before) return [];
+  // 同模型组的周额度已用完时，小时级窗口恢复了也用不了，不通知。
+  const weeklyExhausted = (group: string | undefined) => current.windows.some(w => isWeekly(w) && w.group === group && percent(w.usedPercent) && usedPercentInt(w.usedPercent) >= 100);
   return current.windows.flatMap(window => {
+    if (isHourly(window) && weeklyExhausted(window.group)) return [];
     const old = previous.windows.find(w => w.label === window.label && w.group === window.group);
     if (!old || !percent(old.usedPercent) || !percent(window.usedPercent)) return [];
     const oldUsed = usedPercentInt(old.usedPercent), used = usedPercentInt(window.usedPercent);

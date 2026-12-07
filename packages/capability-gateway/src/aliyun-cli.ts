@@ -31,7 +31,25 @@ export function aliyunCommand(id:string):string|undefined {
  return undefined;
 }
 export class AliyunCli {
+ private readonly profileQueues=new Map<string,Promise<void>>();
  constructor(private options:{run?:Runner;timeoutMs?:number}={}){}
+ /** 同一 profile 串行调用 aliyun CLI，避免 OAuth 令牌过期时并发刷新互相写坏 ~/.aliyun/config.json。 */
+ private async withProfileLock<T>(profile:string,work:()=>Promise<T>,signal?:AbortSignal):Promise<T>{
+  if(signal?.aborted)throw new GatewayError('CANCELLED');
+  const prev=this.profileQueues.get(profile)??Promise.resolve();
+  let release!:()=>void;
+  const gate=new Promise<void>(resolve=>{release=resolve;});
+  const tail=prev.catch(()=>{}).then(()=>gate);
+  this.profileQueues.set(profile,tail);
+  try{
+   await prev.catch(()=>{});
+   if(signal?.aborted)throw new GatewayError('CANCELLED');
+   return await work();
+  }finally{
+   release();
+   if(this.profileQueues.get(profile)===tail)this.profileQueues.delete(profile);
+  }
+ }
  private async exec(args:string[],signal?:AbortSignal):Promise<string>{
   if(signal?.aborted)throw new GatewayError('CANCELLED');
   try{
@@ -52,7 +70,8 @@ export class AliyunCli {
  }
  private async call(args:string[],profile:string,region='cn-hangzhou',signal?:AbortSignal):Promise<any>{
   if(!regionPattern.test(region))throw new GatewayError('INVALID_RESOURCE');
-  const stdout=await this.exec([...args,'--profile',aliyunProfile(profile),'--region',region],signal);
+  const safeProfile=aliyunProfile(profile);
+  const stdout=await this.withProfileLock(safeProfile,()=>this.exec([...args,'--profile',safeProfile,'--region',region],signal),signal);
   try{return JSON.parse(stdout);}catch{throw new GatewayError('INVALID_UPSTREAM');}
  }
  /** configure list is the CLI's masked table, never configure get or the credential file. */

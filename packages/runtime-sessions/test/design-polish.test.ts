@@ -57,7 +57,7 @@ describe("design polish: pure helpers", () => {
   });
 });
 
-import { designPolishLedgerEntries } from "../src/design-polish.js";
+import { designPolishLedgerEntries, keepPassedEntries } from "../src/design-polish.js";
 // @ts-expect-error 宿主脚本是纯 mjs，没有类型声明
 import { isPolishUiFile as gateIsUi, pickRoutes as gatePickRoutes } from "../../../scripts/design-polish-gate.mjs";
 
@@ -80,5 +80,15 @@ describe("design polish: P2 门禁与 TS 口径一致 / 台账记录", () => {
     expect(failed[0]!.summary).toContain("文字互相重叠");
     const skipped = designPolishLedgerEntries({ files, result: { status: "skipped", problems: [], reason: "预览起不来" }, at: "t" });
     expect(skipped[0]).toMatchObject({ status: "skipped", summary: "预览起不来" });
+  });
+
+  it("台账：同一份内容已经通过过，「没检查成」不覆盖它；失败照常覆盖", () => {
+    const entry = (path: string, blob: string, status: "passed" | "failed" | "skipped") => ({ v: 1 as const, coverageVersion: 2, targets: [{ appId: "heji-web", route: "/" }], path, blob, status, at: "t", source: "turn-end" as const });
+    const existing = [entry("styles.css", "1", "passed"), entry("a.css", "1", "failed")];
+    expect(keepPassedEntries([entry("styles.css", "1", "skipped")], existing)).toEqual([]);
+    expect(keepPassedEntries([entry("styles.css", "2", "skipped")], existing).map(e => e.blob)).toEqual(["2"]);   // 内容变了就没通过过
+    expect(keepPassedEntries([entry("styles.css", "1", "failed")], existing).map(e => e.status)).toEqual(["failed"]);
+    expect(keepPassedEntries([entry("a.css", "1", "skipped")], existing).map(e => e.status)).toEqual(["skipped"]);
+    expect(keepPassedEntries([entry("styles.css", "1", "passed")], existing).map(e => e.status)).toEqual(["passed"]);
   });
 });

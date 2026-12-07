@@ -996,6 +996,28 @@ function rtTurnIconCaret() {
     rtSvg("path", { d: "M6 3.5 10.5 8 6 12.5" }));
 }
 
+function rtTurnIconPrivacy() {
+  return rtSvg("svg", { viewBox: "0 0 16 16", fill: "none", stroke: "currentColor", "stroke-width": "1.5", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" },
+    rtSvg("rect", { x: "3.2", y: "7.2", width: "9.6", height: "6.6", rx: "1.8" }),
+    rtSvg("path", { d: "M5.4 7.2V5.3a2.6 2.6 0 0 1 5.2 0v1.9" }),
+    rtSvg("circle", { cx: "8", cy: "10.5", r: "0.9", fill: "currentColor", stroke: "none" }));
+}
+
+const RT_PRIVACY_CHANNEL = {
+  user_prompt: "用户输入",
+  memory_injection: "记忆注入",
+  system_prompt: "系统提示",
+  tool_output: "工具输出",
+  model_input: "模型输入"
+};
+
+const RT_PRIVACY_PROFILE = {
+  strict: "严格",
+  balanced: "平衡",
+  code: "开发",
+  off: "关闭"
+};
+
 function rtFmtTokensShort(n) {
   const v = Math.max(0, Math.round(Number(n) || 0));
   if (v < 1000) return String(v);
@@ -1039,6 +1061,9 @@ function rtEnforcementEnd(e, sid, time, flags) {
   const hasEnforce = !!e.enforcementGroups?.length;
   const cs = e.cacheStats || null;
   const ctx = e.contextStats && e.contextStats.totalTokens > 0 ? e.contextStats : null;
+  const priv = e.privacyStats && (e.privacyStats.protectedCount > 0 || e.privacyStats.bypassed) ? e.privacyStats : null;
+  const privBypassed = !!priv?.bypassed;
+  const privGuard = !priv && e.privacyGuard && e.privacyGuard.active ? e.privacyGuard : null;
   let state = "neutral";
   let enforceMark = "skip";
   let enforceTone = "neutral";
@@ -1063,7 +1088,10 @@ function rtEnforcementEnd(e, sid, time, flags) {
     state = cs.tone === "bad" ? "bad" : cs.tone === "warn" ? "warn" : cs.tone === "ok" ? "ok" : "neutral";
   } else if (ctx) {
     state = ctx.tone || "neutral";
+  } else if (priv) {
+    state = privBypassed ? "bad" : priv.unrestoredPlaceholders > 0 ? "warn" : "ok";
   }
+  if (privBypassed) state = "bad";
 
   const cacheRateText = rtTurnCacheRateText(cs);
   const cacheTag = rtTurnCacheStatusTag(cs);
@@ -1096,10 +1124,36 @@ function rtEnforcementEnd(e, sid, time, flags) {
     h("span", { class: "rt-cert-ctx-short" }, rtFmtTokensShort(ctx.totalTokens)))
     : null;
 
+  const privTone = privBypassed ? "bad" : priv ? (priv.unrestoredPlaceholders > 0 ? "warn" : "ok") : "neutral";
+  const privScopeText = (priv?.scope || privGuard?.scope) === "full-proxy" ? "全链路代理" : "输入与回复";
+  const privProxyReq = typeof priv?.proxyRequests === "number" ? priv.proxyRequests : typeof privGuard?.proxyRequests === "number" ? privGuard.proxyRequests : null;
+  const privScopeDetail = (priv?.scope || privGuard?.scope) === "full-proxy" && privProxyReq !== null
+    ? `${privScopeText} · ${privProxyReq} 次请求`
+    : privScopeText;
+  const privBadge = priv
+    ? h("span", {
+      class: `rt-cert-ind rt-cert-privacy ${privTone}`,
+      "data-jump": "privacy",
+      "data-rt-privacy-badge": privBypassed ? "bypassed" : "protected",
+      title: privBypassed
+        ? `隐私脱敏告警：${priv.bypassReason || "本轮模型请求未经过本机隐私代理"}`
+        : `隐私脱敏：本轮已脱敏保护 ${priv.protectedCount} 项（${privScopeDetail}${priv.restoredCount > 0 ? ` · 已无感还原 ${priv.restoredCount} 处` : ""}${priv.unrestoredPlaceholders > 0 ? ` · ${priv.unrestoredPlaceholders} 处未还原` : ""}）`
+    },
+    h("span", { class: "rt-cert-ind-ico", "aria-hidden": "true" }, rtTurnIconPrivacy()),
+    privBypassed
+      ? h("span", { class: "rt-cert-priv-alert" }, "代理未生效")
+      : [
+          h("span", { class: "rt-cert-priv-text" }, "已脱敏"),
+          h("span", { class: "rt-cert-count" }, String(priv.protectedCount)),
+          h("span", { class: "rt-cert-priv-text" }, "项")
+        ])
+    : null;
+
   const ariaParts = [
     hasEnforce ? `强约束检测，共 ${total} 项，${notice.summary}` : null,
     cs ? `缓存检测 ${cacheRateText}（${cacheTag}），${cs.summary}` : null,
-    ctx ? `上下文占用 ${ctxSummaryText}` : null
+    ctx ? `上下文占用 ${ctxSummaryText}` : null,
+    priv ? (privBypassed ? "隐私脱敏代理未生效" : `隐私脱敏已保护 ${priv.protectedCount} 项（${privScopeDetail}）`) : null
   ].filter(Boolean);
 
   let pendingJump = null;
@@ -1116,6 +1170,7 @@ function rtEnforcementEnd(e, sid, time, flags) {
     enforceBadge,
     cacheBadge,
     ctxBadge,
+    privBadge,
     h("span", { class: "rt-cert-caret", "aria-hidden": "true" }, rtTurnIconCaret())));
 
   const fold = rtLazyFold({ class: "rt-cert-details" }, summary, () => {
@@ -1214,6 +1269,51 @@ function rtEnforcementEnd(e, sid, time, flags) {
             h("span", { class: "rt-cert-ctx-val" }, `${p.percent > 0 ? `${p.percent}%` : "<1%"} · ${rtFmtTokensCn(p.tokens)}`)))) : null,
         h("p", { class: "rt-cert-ctx-note" }, "总量来自 runtime 实测，各段占比按本会话事件字符权重估算")));
     }
+    if (priv) {
+      const cats = Array.isArray(priv.byCategory) ? priv.byCategory : [];
+      const items = Array.isArray(priv.items) ? priv.items : [];
+      const restoreTag = privBypassed
+        ? "代理未生效 · 未经本机脱敏代理"
+        : priv.unrestoredPlaceholders > 0
+          ? `已保护 ${priv.protectedCount} 项 · ${priv.unrestoredPlaceholders} 处未还原`
+          : priv.restoredCount > 0
+            ? `已保护 ${priv.protectedCount} 项 · 已无感还原 ${priv.restoredCount} 处`
+            : `已保护 ${priv.protectedCount} 项 · 出站静默脱敏`;
+      const engineLabel = priv.engine === "node-l1+presidio" ? "Node 规则词库 + Presidio" : "纯 Node 规则 + 词库";
+      sections.push(h("div", { class: "rt-cert-sec", "data-sec": "privacy" },
+        h("div", { class: "rt-cert-sec-head" },
+          h("span", { class: `rt-cert-ind ${privTone}`, "aria-hidden": "true" }, rtTurnIconPrivacy()),
+          h("span", {}, "隐私脱敏"),
+          h("span", { class: `rt-cert-sec-tag ${privTone}` }, restoreTag),
+          h("span", { class: "rt-cert-sec-right" }, privScopeDetail)),
+        privBypassed
+          ? h("p", { class: "rt-cert-priv-warn" }, priv.bypassReason || "本轮模型请求未经过本机隐私脱敏代理，请到「设置 → 基础 → 安全 harness」检查独立 runtime 状态。")
+          : null,
+        cats.length ? h("div", { class: "rt-cert-priv-cats" },
+          cats.map((c) => h("span", { class: "rt-cert-priv-cat" }, `${c.label} · ${c.count}`))) : null,
+        items.length ? h("div", { class: "rt-cert-priv-list" },
+          items.map((item) => {
+            const channels = Array.isArray(item.channels)
+              ? item.channels.map((ch) => RT_PRIVACY_CHANNEL[ch] || ch).join("、")
+              : "";
+            return h("div", { class: "rt-cert-priv-row" },
+              h("span", { class: "rt-cert-priv-preview" }, item.preview || "***"),
+              h("span", { class: "rt-cert-priv-arrow", "aria-hidden": "true" }, "→"),
+              h("code", { class: "rt-cert-priv-token" }, item.placeholder),
+              h("span", { class: "rt-cert-priv-meta" }, [item.label || null, channels || null, item.count > 1 ? `×${item.count}` : null].filter(Boolean).join(" · ")));
+          })) : null,
+        !privBypassed
+          ? h("p", { class: "rt-cert-ctx-note" }, `${engineLabel} · 档位 ${RT_PRIVACY_PROFILE[priv.profile] || priv.profile} · 明细仅显示安全掩码，完整原值留在本机加密 Vault`)
+          : null));
+    } else if (privGuard) {
+      sections.push(h("div", { class: "rt-cert-sec", "data-sec": "privacy" },
+        h("div", { class: "rt-cert-sec-head" },
+          h("span", { class: "rt-cert-ind neutral", "aria-hidden": "true" }, rtTurnIconPrivacy()),
+          h("span", {}, "隐私脱敏"),
+          h("span", { class: "rt-cert-sec-tag" }, "已护航 · 本轮未检出敏感信息"),
+          h("span", { class: "rt-cert-sec-right" }, privScopeDetail)),
+        h("p", { class: "rt-cert-ctx-note" }, `档位 ${RT_PRIVACY_PROFILE[privGuard.profile] || privGuard.profile} · 出站请求已扫描，命中敏感信息时会在回合底部自动标出「已脱敏 N 项」`)));
+    }
     return h("div", { class: "rt-cert-panel" }, sections);
   }, null, `${sid}:${e.key}:certification`);
 
@@ -1228,7 +1328,7 @@ function rtEnforcementEnd(e, sid, time, flags) {
     setTimeout(() => sec.classList.remove("is-flash"), 650);
   });
 
-  const regionLabel = hasEnforce ? "本轮结束与强约束校验" : cs ? "本轮结束与缓存命中" : "本轮结束与上下文统计";
+  const regionLabel = hasEnforce ? "本轮结束与强约束校验" : cs ? "本轮结束与缓存命中" : ctx ? "本轮结束与上下文统计" : "本轮结束与隐私脱敏";
   return h("section", { class: `rt-row rt-certified-end ${e.status || ""}`, "data-ev-key": e.key, "data-ev-seq": String(e.seq), "aria-label": regionLabel },
     rtTurnEndMeta(e, time),
     fold, flags);
@@ -1251,9 +1351,10 @@ function rtEventRow(e, sid = rtId()) {
   const flags = flagList.length ? h("div", { class: "rt-row-flags" }, flagList.map((f) => h("span", {}, f))) : null;
   const attrs = { "data-ev-key": e.key, "data-ev-seq": String(e.seq) };
   const copy = (text) => rtCopyButton(text || "", "复制", { announce: "已复制消息" });
+  const hasTurnCert = (ev) => !!(ev.enforcementGroups?.length || ev.cacheStats || ev.contextStats || (ev.privacyStats && (ev.privacyStats.protectedCount > 0 || ev.privacyStats.bypassed)));
   const recovery = e.kind === "turn-status" ? rtRecoveryRow(e, sid, time, flags) : null;
-  if (recovery) return (e.enforcementGroups?.length || e.cacheStats || e.contextStats) ? h("div", { ...attrs, class: "rt-recovery-group" }, recovery, rtEnforcementEnd({ ...e, text: e.enforcementGroups?.length ? "强约束校验" : "本轮完成" }, sid, null, null)) : recovery;
-  if (e.kind === "turn-status" && (e.enforcementGroups?.length || e.cacheStats || e.contextStats)) return rtEnforcementEnd(e, sid, time, flags);
+  if (recovery) return hasTurnCert(e) ? h("div", { ...attrs, class: "rt-recovery-group" }, recovery, rtEnforcementEnd({ ...e, text: e.enforcementGroups?.length ? "强约束校验" : "本轮完成" }, sid, null, null)) : recovery;
+  if (e.kind === "turn-status" && hasTurnCert(e)) return rtEnforcementEnd(e, sid, time, flags);
   if (e.kind === "notice" && e.inspection) return rtInspectionCard(e, sid, { time, meta, flags });
   const deployment = rtDeploymentNotice(e);
   if (deployment) return rtSystemNotice(e, deployment, { sid, time, flags, deployment: true });

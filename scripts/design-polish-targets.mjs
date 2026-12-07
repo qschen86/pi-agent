@@ -1,16 +1,193 @@
-// 回合检查与 attest 共用的目标规划及覆盖判定；只读源码，不执行候选代码。
+// 回合检查与 attest 共用的目标规划及覆盖判定；只读源码与 git diff，不执行候选代码。
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, posix } from 'node:path';
 
 export const COVERAGE_VERSION = 2;
 const key = t => `${t.appId}:${t.route}`;
-const aliases = { 'design-harness': '/settings/designharness', 'runtime-new': '/rt/new', 'runtime-settings': '/runtimes' };
+// 名字对不上路由的模块在这里登记自己实际渲染的页面；没登记的按 /<文件名> 前缀猜，猜不到就「无法定位」而永远拿不到通过记录。
+// runtime.js / overlay-history.js / telemetry.js 是所有页面都会加载的会话层脚本，视觉产出集中在会话页（列表 + 详情），
+// 以 /rt 为代理页面：它们改了就必须看一眼会话页，既不假装检查了 42 个页面，也不再落到「定位不到」的空档。
+const aliases = { 'design-harness': '/settings/designharness', 'security-harness': '/settings/securityharness', 'runtime-new': '/rt/new', 'runtime-settings': '/runtimes', 'memory-public': '/memory', 'memory-architecture': '/memory/architecture', 'runtime': '/rt', 'overlay-history': '/rt', 'telemetry': '/rt' };
+const GLOBAL_MAIN_SLUGS = new Set(['styles', 'app', 'index', 'navigation', 'theme', 'keyboard', 'phone-subpage', 'app-back', 'router-stack', 'route-loader']);
+/** 全站公共文件（TOKENS / 全局选择器 / 全局外壳脚本）的抽样代表页：覆盖一级列表、筛选胶囊、设置分类、二级详情、卡片空态五类标准页型，避免 43 页必超预算导致门禁死锁。 */
+export const GLOBAL_SAMPLE_ROUTES = ['/rt', '/notes', '/settings', '/settings/designharness', '/artifacts'];
 export function mainRoutes(file, routes) {
   if (!/^apps\/web\/public\/[^/]+\.(css|js|html)$/.test(file)) return [];
   const slug = posix.basename(file).replace(/\.[^.]+$/, '');
-  if (['styles', 'app', 'index', 'navigation', 'theme', 'keyboard', 'phone-subpage', 'app-back', 'router-stack', 'route-loader'].includes(slug)) return [...new Set(routes)].sort();
+  if (GLOBAL_MAIN_SLUGS.has(slug)) return [...new Set(routes)].sort();
   const prefix = aliases[slug] ?? `/${slug}`;
   return [...new Set(routes.filter(r => r === prefix || r.startsWith(`${prefix}/`)))].sort();
+}
+function isGlobalMainFile(file) {
+  if (!/^apps\/web\/public\/[^/]+\.(css|js|html)$/.test(file)) return false;
+  return GLOBAL_MAIN_SLUGS.has(posix.basename(file).replace(/\.[^.]+$/, ''));
+}
+
+const CSS_MODULE_ROUTES = [
+  [/\.connections?-|\.connections-view\b/, ['/settings/enhancement', '/settings/connectionaudit']],
+  [/\.settings-/, ['/settings']],
+  [/\.notes?-/, ['/notes']],
+  [/\.open-source-release/, ['/open-source-release']],
+  [/\.rt-|\.room-|\.rtc-/, ['/rt']],
+  [/\.artifact-/, ['/artifacts']],
+  [/\.pm-|\.memory-/, ['/memory', '/settings/memory']],
+  [/\.resource-/, ['/resources', '/settings/resources']],
+  [/\.stats-|\.ds-/, ['/stats']],
+  [/\.com-/, ['/communications']],
+  [/\.ledger-/, ['/ledger']],
+  [/\.position-guard-/, ['/position-guard']],
+  [/\.web-x-/, ['/web-x']],
+  [/\.sh-|\.self-heal-/, ['/settings/selfheal']],
+  [/\.dh-|\.design-harness-/, ['/settings/designharness']],
+  [/\.ru-/, ['/settings/upgrades']],
+];
+
+const SETTINGS_SECTION_PATTERNS = [
+  [/connectionAudit|connectionaudit/i, ['/settings/connectionaudit']],
+  [/\bconnection[A-Z]|connectionsState|connectionsSection|loadConnections|consumeGoogleResult|GOOGLE_SCOPE_OPTIONS|skillsSection|skillsHint|loadSkills|toggleSkill|\benhancement\b/, ['/settings/enhancement']],
+  [/\breplySection\b|\bsessionCache/i, ['/settings/reply']],
+  [/\bmemorySection\b/, ['/settings/memory']],
+  [/\bnotificationsSection\b|\bnotices\b|\bpush\b/i, ['/settings/notifications']],
+  [/\bpermissionsSection\b/, ['/settings/permissions']],
+  [/\bremoteSection\b/, ['/settings/remote']],
+  [/\bresourcesSection\b/, ['/settings/resources']],
+  [/\bruntimesSection\b/, ['/settings/runtimes']],
+  [/\bselfHeal|\bsh[A-Z]/, ['/settings/selfheal']],
+  [/\bdesignHarness/, ['/settings/designharness']],
+  [/\bruntimeUpdates|\bappVersion|\bversionSection|\binstallsSection/, ['/settings/upgrades']],
+  [/\bapplicationSection|\bappsSection/, ['/settings/application']],
+  [/\bsettingsHeader\b|\bmanagementTabs\b|\bhomeSection\b|\bsettingsNav\b|\bSECTIONS\b|\bSUBS\b|\brender\b/, ['/settings']],
+];
+
+function gitDiffHunks(root, file, base) {
+  if (!root || !existsSync(join(root, file))) return null;
+  const run = (...args) => spawnSync('git', ['-C', root, '-c', 'core.hooksPath=/dev/null', ...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  const ref = base || run('merge-base', 'HEAD', 'main').stdout.trim();
+  if (!ref) return null;
+  const diff = run('diff', '--unified=0', ref, '--', file);
+  if (diff.status !== 0 || !diff.stdout.trim()) return null;
+  const hunks = [];
+  let cur = null;
+  for (const line of diff.stdout.split('\n')) {
+    const m = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@(.*)$/.exec(line);
+    if (m) {
+      cur = { start: Number(m[1]), count: m[2] === undefined ? 1 : Number(m[2]), header: m[3].trim(), added: [], removed: [] };
+      hunks.push(cur);
+    } else if (cur && line.startsWith('+') && !line.startsWith('+++')) cur.added.push(line.slice(1));
+    else if (cur && line.startsWith('-') && !line.startsWith('---')) cur.removed.push(line.slice(1));
+  }
+  return hunks.length ? hunks : null;
+}
+
+function matchCssSelector(selectorText) {
+  const clean = selectorText.replace(/\/\*[\s\S]*?\*\//g, '').trim();
+  if (!clean || clean.startsWith('@')) return [];
+  const parts = clean.split(',').map(s => s.trim()).filter(Boolean);
+  if (!parts.length) return null;
+  const out = [];
+  for (const part of parts) {
+    let hit = false;
+    for (const [re, targets] of CSS_MODULE_ROUTES) {
+      if (re.test(part)) { out.push(...targets); hit = true; }
+    }
+    // 任意一条逗号分隔的选择器没有归属到具体模块前缀，就视为全局样式改动，不收窄
+    if (!hit) return null;
+  }
+  return out;
+}
+
+function enclosingCssSelector(lines, lineNo) {
+  for (let i = Math.min(lineNo - 1, lines.length - 1); i >= 0; i--) {
+    const t = lines[i].replace(/\/\*[\s\S]*?\*\//g, '').trim();
+    if (!t || t === '}') continue;
+    const brace = t.indexOf('{');
+    if (brace >= 0) {
+      const sel = t.slice(0, brace).trim();
+      if (!sel.startsWith('@')) return sel;
+    }
+  }
+  return '';
+}
+
+function scopeStylesRoutes(root, file, routes, base) {
+  const hunks = gitDiffHunks(root, file, base);
+  if (!hunks) return null;
+  let text; try { text = readFileSync(join(root, file), 'utf8'); } catch { return null; }
+  const lines = text.split('\n');
+  const tokA = lines.findIndex(l => /TOKENS:BEGIN/.test(l)) + 1;
+  const tokB = lines.findIndex(l => /TOKENS:END/.test(l)) + 1;
+  const matched = new Set();
+  for (const hunk of hunks) {
+    const end = hunk.start + Math.max(1, hunk.count) - 1;
+    if (tokA > 0 && tokB >= tokA && hunk.start <= tokB && end >= tokA) return null;
+    const selectors = new Set();
+    for (let ln = hunk.start; ln <= Math.min(end, lines.length); ln++) {
+      const t = lines[ln - 1].replace(/\/\*[\s\S]*?\*\//g, '').trim();
+      if (!t || t === '}' || t.startsWith('@')) continue;
+      const brace = t.indexOf('{');
+      const sel = brace >= 0 ? t.slice(0, brace).trim() : enclosingCssSelector(lines, ln);
+      if (sel && !sel.startsWith('@')) selectors.add(sel);
+    }
+    for (const rem of hunk.removed) {
+      const t = rem.replace(/\/\*[\s\S]*?\*\//g, '').trim();
+      if (!t || t === '}' || t.startsWith('@')) continue;
+      const brace = t.indexOf('{');
+      if (brace >= 0) {
+        const sel = t.slice(0, brace).trim();
+        if (sel && !sel.startsWith('@')) selectors.add(sel);
+      }
+    }
+    if (!selectors.size) continue;
+    for (const sel of selectors) {
+      const hit = matchCssSelector(sel);
+      if (hit === null) return null;
+      for (const r of hit) matched.add(r);
+    }
+  }
+  const routeSet = new Set(routes);
+  const valid = [...matched].filter(r => routeSet.has(r)).sort();
+  return valid.length ? valid : null;
+}
+
+function enclosingJsSymbol(lines, lineNo) {
+  for (let i = Math.min(lineNo - 1, lines.length - 1); i >= 0; i--) {
+    const m = /^ {0,2}(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(|^ {0,2}const\s+([A-Za-z_$][\w$]*)\s*=/.exec(lines[i]);
+    if (m) return m[1] || m[2];
+  }
+  return '';
+}
+
+function scopeSettingsRoutes(root, file, routes, base) {
+  const hunks = gitDiffHunks(root, file, base);
+  if (!hunks) return null;
+  let text; try { text = readFileSync(join(root, file), 'utf8'); } catch { return null; }
+  const lines = text.split('\n');
+  const routeSet = new Set(routes);
+  const matched = new Set();
+  for (const hunk of hunks) {
+    const owner = enclosingJsSymbol(lines, hunk.start) || hunk.header;
+    const sample = [owner, ...hunk.added, ...hunk.removed].join('\n');
+    let hunkHit = false;
+    for (const m of sample.matchAll(/#(\/settings(?:\/[a-z][a-z0-9_-]*)?)/g)) {
+      if (routeSet.has(m[1])) { matched.add(m[1]); hunkHit = true; }
+    }
+    for (const [re, targets] of SETTINGS_SECTION_PATTERNS) {
+      if (re.test(sample)) {
+        for (const r of targets) if (routeSet.has(r)) { matched.add(r); hunkHit = true; }
+      }
+    }
+    // 任意一块无法归属到具体设置分区，放弃收窄，保守回到全部设置页
+    if (!hunkHit) return null;
+  }
+  const valid = [...matched].sort();
+  return valid.length ? valid : null;
+}
+
+function scopedMainRoutes(root, file, routes, base) {
+  if (file === 'apps/web/public/styles.css') return scopeStylesRoutes(root, file, routes, base);
+  if (file === 'apps/web/public/settings.js') return scopeSettingsRoutes(root, file, routes, base);
+  return null;
 }
 
 // 静态页的本地依赖图：只有引用到了改动文件的页面才归入该文件；不访问网络。
@@ -36,12 +213,19 @@ function staticPages(root, appDir, file) {
   return pages;
 }
 
-export function planPolishTargets({ root, changed, routes, targets = [], maxRoutes = 3, subRoutes = {} }) {
+export function planPolishTargets({ root, changed, routes, targets = [], maxRoutes = 3, subRoutes = {}, base }) {
   const files = [];
   for (const path of changed) {
     let required = [], reason;
     if (path.startsWith('apps/web/public/')) {
-      required = mainRoutes(path, routes).map(route => ({ appId: 'heji-web', route }));
+      const scoped = scopedMainRoutes(root, path, routes, base);
+      let picked = scoped ?? mainRoutes(path, routes);
+      if (!scoped && isGlobalMainFile(path)) {
+        const routeSet = new Set(routes);
+        const sample = GLOBAL_SAMPLE_ROUTES.filter(r => routeSet.has(r));
+        if (picked.length > sample.length && sample.length >= 3) picked = sample;
+      }
+      required = picked.map(route => ({ appId: 'heji-web', route }));
     } else {
       const match = path.match(/^apps\/([a-z0-9-]+)\//), appId = match?.[1];
       if (appId && existsSync(join(root, `apps/${appId}/index.html`))) {

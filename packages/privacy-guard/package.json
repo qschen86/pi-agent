@@ -1,0 +1,12 @@
+{
+  "name": "@pi-agent/privacy-guard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "description": "可逆隐私脱敏引擎：Presidio 兼容识别器接口、L1 规则与词库、加密会话映射 Vault、流式 SSE 还原与宿主机本地 LLM Proxy",
+  "scripts": {
+    "test": "vitest run"
+  }
+}

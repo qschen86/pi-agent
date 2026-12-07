@@ -2,13 +2,13 @@
 // Settings → 基础 → 设计 harness. Document reader with quoted session creation; no source text is executed.
 (()=>{
 
-const FILES=[{"name": "入口说明", "path": "docs/design/README.md"}, {"name": "五条设计原则", "path": "docs/design/ui-principles.md"}, {"name": "人工检查项", "path": "docs/design/platform-baseline.md"}, {"name": "全局导航", "path": "docs/design/patterns/global-navigation.md"}, {"name": "页内标签", "path": "docs/design/patterns/in-page-tabs.md"}, {"name": "输入弹层", "path": "docs/design/patterns/input-sheet.md"}, {"name": "会话消息与折叠", "path": "docs/design/patterns/message-and-collapse.md"}, {"name": "主样式表", "path": "apps/web/public/styles.css"}, {"name": "应用风格说明", "path": "apps/web/.design/design-system.md"}, {"name": "变量快照", "path": "apps/web/.design/design-tokens.css"}, {"name": "历史问题基线", "path": "apps/web/.design/ratchet-baseline.json"}, {"name": "界面打磨流程", "path": "skills/platform/ui-design-refinement/SKILL.md"}, {"name": "变量同步工具", "path": "skills/platform/ui-design-refinement/scripts/style.mjs"}, {"name": "棘轮检查工具", "path": "scripts/design-ratchet.mjs"}, {"name": "规则复核工具", "path": "scripts/design-review.mjs"}, {"name": "文档检查", "path": "scripts/test/design-docs.test.mjs"}, {"name": "检查调度", "path": "scripts/test-plan.mjs"}, {"name": "后台 UI 评审", "path": "apps/web/src/self-heal/ui-review.ts"}, {"name": "界面裁定与升格机制", "path": "docs/requirements/self-heal/ui-rulings.md"}, {"name": "错题本实际样式", "path": "apps/wrong-book/styles.css"}, {"name": "错题本风格说明", "path": "apps/wrong-book/.design/design-system.md"}, {"name": "继承一致性门禁", "path": "scripts/test/design-ratchet.test.mjs"}, {"name": "对比度检查", "path": "scripts/test/design-contrast.test.mjs"}, {"name": "存量迁移工具", "path": "scripts/design-migrate.mjs"}, {"name": "变更日志", "path": "docs/design/CHANGELOG.md"}, {"name": "组件目录", "path": "docs/design/components/README.md"}, {"name": "标准页面", "path": "docs/design/standard-pages.md"}];
+const FILES=[{"name":"入口说明","path":"docs/design/README.md"},{"name":"五条设计原则","path":"docs/design/ui-principles.md"},{"name":"人工检查项","path":"docs/design/platform-baseline.md"},{"name":"全局导航","path":"docs/design/patterns/global-navigation.md"},{"name":"页内标签","path":"docs/design/patterns/in-page-tabs.md"},{"name":"输入弹层","path":"docs/design/patterns/input-sheet.md"},{"name":"会话消息与折叠","path":"docs/design/patterns/message-and-collapse.md"},{"name":"主样式表","path":"apps/web/public/styles.css"},{"name":"应用风格说明","path":"apps/web/.design/design-system.md"},{"name":"变量快照","path":"apps/web/.design/design-tokens.css"},{"name":"历史问题基线","path":"apps/web/.design/ratchet-baseline.json"},{"name":"界面打磨流程","path":"skills/platform/ui-design-refinement/SKILL.md"},{"name":"变量同步工具","path":"skills/platform/ui-design-refinement/scripts/style.mjs"},{"name":"棘轮检查工具","path":"scripts/design-ratchet.mjs"},{"name":"规则复核工具","path":"scripts/design-review.mjs"},{"name":"文档检查","path":"scripts/test/design-docs.test.mjs"},{"name":"检查调度","path":"scripts/test-plan.mjs"},{"name":"后台 UI 评审","path":"apps/web/src/self-heal/ui-review.ts"},{"name":"界面裁定与升格机制","path":"docs/requirements/self-heal/ui-rulings.md"},{"name":"错题本实际样式","path":"apps/wrong-book/styles.css"},{"name":"错题本风格说明","path":"apps/wrong-book/.design/design-system.md"},{"name":"继承一致性门禁","path":"scripts/test/design-ratchet.test.mjs"},{"name":"对比度检查","path":"scripts/test/design-contrast.test.mjs"},{"name":"存量迁移工具","path":"scripts/design-migrate.mjs"},{"name":"变更日志","path":"docs/design/CHANGELOG.md"},{"name":"组件目录","path":"docs/design/components/README.md"},{"name":"标准页面","path":"docs/design/standard-pages.md"},{"name":"控件组件目录","path":"docs/design/components/controls.md"},{"name":"容器与列表组件","path":"docs/design/components/surfaces.md"},{"name":"导航类组件","path":"docs/design/components/navigation.md"},{"name":"反馈与状态组件","path":"docs/design/components/feedback.md"},{"name":"深度体检流程","path":"skills/platform/ui-design-refinement/references/deep-inspection.md"},{"name":"应用注册表","path":"skills/platform/ui-design-refinement/targets.json"},{"name":"错题本变量快照","path":"apps/wrong-book/.design/design-tokens.css"},{"name":"家庭保单风格说明","path":"apps/policy-book/.design/design-system.md"},{"name":"家庭保单变量快照","path":"apps/policy-book/.design/design-tokens.css"},{"name":"家庭保单实际样式","path":"apps/policy-book/styles.css"},{"name":"心愿挑战岛风格说明","path":"apps/challenge-island/.design/design-system.md"},{"name":"心愿挑战岛变量快照","path":"apps/challenge-island/.design/design-tokens.css"},{"name":"心愿挑战岛实际样式","path":"apps/challenge-island/styles.css"},{"name":"夜市套圈摊风格说明","path":"apps/ring-toss/.design/design-system.md"},{"name":"夜市套圈摊变量快照","path":"apps/ring-toss/.design/design-tokens.css"},{"name":"夜市套圈摊实际样式","path":"apps/ring-toss/styles.css"},{"name":"句子侦探社风格说明","path":"apps/word-detective/.design/design-system.md"},{"name":"句子侦探社变量快照","path":"apps/word-detective/.design/design-tokens.css"},{"name":"句子侦探社实际样式","path":"apps/word-detective/styles.css"},{"name":"算术宠物进化岛风格说明","path":"apps/pet-math-game/.design/design-system.md"},{"name":"算术宠物进化岛变量快照","path":"apps/pet-math-game/.design/design-tokens.css"},{"name":"算术宠物进化岛实际样式","path":"apps/pet-math-game/styles.css"},{"name":"股票策略风格说明","path":"apps/position-guard/.design/design-system.md"},{"name":"股票策略变量快照","path":"apps/position-guard/.design/design-tokens.css"},{"name":"股票策略实际样式","path":"apps/position-guard/styles.css"}];
 
 const LAYERS=[
 {name:'原则',num:'01',count:'5 条原则',desc:'决定什么值得做，遇到分歧怎么取舍。',owner:'人做取舍 · AI 辅助判断',update:'新的产品取舍经你确认后，AI 更新原则正文；保持五条以内。',consume:'设计 AI 阅读并用于方案取舍；后台 UI 评审将原则加入评审提示词。',status:'现有五条原则已收敛：取舍、一致、稳、内容实色、看得清点得到。',files:[1,0]},
-{name:'统一变量',num:'02',count:'主界面 + 5 个子应用',desc:'让颜色、字号、圆角和层级有同一个出处。',owner:'浏览器呈现 · 工具同步与检查',update:'先改主样式表 TOKENS 区段；执行 sync 生成快照，再执行 inherit 同步子应用。',consume:'浏览器读取实际 CSS；AI 通过变量快照了解风格；棘轮工具扫描新增违规，对比度检查核对文字色与底色。',status:'共享块一致不等于最终渲染一致。旧问题仍需逐步清理。',files:[7,9,8,12,10,13,22,23]},
-{name:'交互模式',num:'03',count:'4 类常用模式',desc:'把导航、标签和弹层的共同做法固定下来；用哪个组件查组件目录，页面骨架照标准页面。',owner:'AI 实现 · 人与 AI 评审',update:'你确认交互决定后，AI 更新对应模式页，并填写复核日期。相同做法并到已有模式中。',consume:'设计 AI 按模式实现；界面打磨报告引用模式编号；后台 UI 评审读取四个模式页。',status:'4 个模式页已登记复核日期。复核日期与超期数量见“现状”；不代表每个页面都已通过验收。',files:[3,4,5,6,17,25,26]},
-{name:'人工检查',num:'04',count:'14 项体验检查',desc:'把机器难判断的体验，留给真实页面验收。',owner:'人判断 · AI 辅助核对',update:'确实不能自动化、也无法并入已有模式的规则，经确认后才加入清单；标明级别、检查方法和复核日期。',consume:'AI 对照实际页面做体检；报告工具核对引用编号；复核工具列出到期规则。',status:'14 项检查已整理；连同 4 个模式一起由复核工具检查，结果见“现状”。',files:[2,14,15,11,18]}
+{name:'统一变量',num:'02',count:'主界面 + 7 个子应用',desc:'让颜色、字号、圆角和层级有同一个出处；各应用资产可在「设计资产」可视化查看。',owner:'浏览器呈现 · 工具同步与检查',update:'先改主样式表 TOKENS 区段；执行 inherit --all --write 同步子应用，再执行 sync --all --write 更新全部快照。',consume:'浏览器读取实际 CSS；AI 按目标应用读取 .design 快照；棘轮工具扫描新增违规，对比度检查核对文字色与底色。',status:'已统一到应用注册表 targets.json；共享块与变量快照同步均已接入门禁。',files:[7,9,8,12,32,10,13,21,22]},
+{name:'交互模式',num:'03',count:'4 类模式 + 4 类组件',desc:'把导航、标签和弹层的共同做法固定下来；用哪个组件查组件目录，页面骨架照标准页面。',owner:'AI 实现 · 人与 AI 评审',update:'你确认交互决定后，AI 更新对应模式页，并填写复核日期。相同做法并到已有模式中。',consume:'设计 AI 按模式实现；界面打磨报告引用模式编号；后台 UI 评审读取四个模式页。',status:'4 个模式页已登记复核日期，4 类公共组件可在「设计资产 → 组件活样本」直接预览。',files:[3,4,5,6,17,25,26,27,28,29,30]},
+{name:'人工检查',num:'04',count:'14 项体验检查',desc:'把机器难判断的体验，留给真实页面验收。',owner:'人判断 · AI 辅助核对',update:'确实不能自动化、也无法并入已有模式的规则，经确认后才加入清单；标明级别、检查方法和复核日期。',consume:'AI 对照实际页面做体检；报告工具核对引用编号；复核工具列出到期规则。',status:'14 项检查已整理；深度体检流程已拆为按需参考文件，日常改动不加载。',files:[2,14,15,11,31,18]}
 ];
 const STEPS=[
 ['读现状','AI · 先理解','读取应用风格、变量与交互规则，明确需求和影响范围。','输入：你的需求 + 现有规范；产出：设计方向。',[0,8,9]],
@@ -17,6 +17,86 @@ const STEPS=[
 ['检查与验收','工具 + AI + 你','本轮改过界面文件时，回合结束就用棘轮对照基线检查新增违规并要求改掉；文档检查同步性；平台浏览器查看真实页面和交互，生成前后对比。','输入：实际代码；产出：检查结果与验收报告。',[13,25,15,16,2]],
 ['发布与复核','你确认 · 持续维护','发布需要单独确认。此后后台评审检查界面变化，规则复核工具列出需要重新审视的条目。','输入：已验收代码；产出：线上版本、问题建议与规则复核清单。',[17,14]]
 ];
+// Core workflow diagram: hand-laid vertical SVG, one tab per branch scenario. Text only, never executed.
+const WHO={user:'你',ai:'AI',auto:'平台 · 自动',gate:'部署门禁'};
+const FLOWS=[
+{tab:'主流程',title:'从需求到上线',lead:'默认无感：你只提功能需求，规范识别、检查和门禁由平台在背后完成。点带「›」的方框可跳到对应分支。',nodes:[
+{w:'user',t:'提出功能需求',s:'「做个 XX」「改下 XX 页」，不用提设计。',jump:[3,'想先看设计稿？看「要设计稿」']},
+{w:'auto',t:'识别应用与规范',s:'会话首轮（和改过界面文件的下一轮）注入设计规范入口：原则、变量、组件目录、标准页面。'},
+{w:'ai',t:'自由构建',s:'继承变量与组件，不限制业务创新；颜色、字号、圆角、层级只用变量。'},
+{w:'auto',t:'增量规范检查',s:'回合结束对照基线查 6 类硬编码；有新增违规就续发给会话改，最多 2 次，不打断编码。'},
+{w:'auto',t:'交付前自动打磨',s:'本轮改过界面文件时，起演示预览，查手机 / PC × 浅 / 夜；阻断问题自动续发修。',jump:[1,'没通过？看「打磨没过」'],edge:'通过'},
+{w:'user',t:'确认发布',s:'发布需要你单独确认。'},
+{w:'gate',t:'部署门禁',s:'改过的每个界面文件，都要有「内容相同、检查通过」的记账，缺一就拦。',jump:[2,'被拦？看「门禁拦截」'],edge:'放行'},
+{w:'auto',t:'上线与持续观察',s:'后台 UI 评审按平台配置夜检；发现问题、规则过期都回到持续改进。',jump:[4,'发现问题？看「线上问题」'],end:true}
+],foot:['图里只画已经在跑的环节；独立视觉评审（L2）还没做，不在图里。','夜检不是实时监控。']},
+{tab:'打磨没过',title:'分支：交付前自动打磨没通过',lead:'回合结束，平台检查本轮改过的界面；有阻断问题就把清单直接发回会话，让 AI 自己修。',nodes:[
+{w:'ai',t:'回合结束',s:'本轮改过界面文件才触发；只改后端或文档不触发。'},
+{w:'auto',t:'起演示预览并检查',s:'脱敏演示数据，不连线上。手机 390 / PC 1280 × 浅 / 夜，首屏和滚到底，截图最多 12 张。'},
+{w:'auto',t:'有阻断问题吗？',s:'页面报错、控制台 error、图片坏、手机横向滚动、文字裁切、文字重叠。',decide:true,outs:[['没有','记账「通过」，时间线一行「界面检查通过」。']],edge:'有'},
+{w:'auto',t:'续发给会话修',s:'列出文件、问题和截图。点击区域、小字号、重复返回只记录，不阻断。',loop:{to:0,label:'再查'},edge:'修满 2 次仍没过'},
+{w:'auto',t:'不再拦会话',s:'时间线留一条通知；台账记「失败」，部署门禁会拦这些文件。',jump:[2,'后果见「门禁拦截」'],end:true}
+],foot:['预览起不来、浏览器缺失或超过 90 秒，只记「未检查」，不阻断会话；但部署门禁不会把「未检查」当通过。']},
+{tab:'门禁拦截',title:'分支：部署门禁拦下候选',lead:'部署守候进程把请求、main 和线上合成候选，逐个核对改过的界面文件有没有通过记账。',nodes:[
+{w:'user',t:'请求部署',s:'会话里发起，或网页「提交并在空闲时部署」。'},
+{w:'gate',t:'每个文件都有「通过」吗？',s:'候选相对 main 改过的界面文件，按路径 + 内容哈希核对台账。index.html 不查。',decide:true,outs:[['都有','放行，继续构建上线。']],edge:'缺记录 / 失败 / 未检查'},
+{w:'gate',t:'拦下，不上线',s:'候选保留；结果发回请求会话，写明哪些文件、为什么。'},
+{fork:true,t:'三条出路，任选其一',choices:[['① 让会话改一下','回合结束自动检查并记账。'],['② 补记账 attest','在工作区补跑一次检查，通过才记通过。'],['③ 紧急绕过','带原因（至少 6 个字）部署，写审计日志，没有静默跳过。']]},
+{w:'user',t:'重新请求部署',loop:{to:0,label:'重来'},end:true}
+],foot:['一个请求声明绕过，整批候选里缺记录的文件都放行；网页按钮不带绕过。','合并时两边都改了同一文件，合并结果没有记录，也会被拦：让会话合并 main 后再改一下，或补记账。','控制器的安装副本没升级前，门禁不会拦。']},
+{tab:'要设计稿',title:'分支：你明说要设计稿或体检',lead:'只有你明说「给几个方案」「重新设计」「体检」，才走这条；平时不会让你勾选检查范围。',nodes:[
+{w:'user',t:'明说要稿或体检',s:'「给几个方案」「重新设计」「体检一下」。没说，就不走这条。'},
+{w:'ai',t:'先聊清楚',s:'读风格和取舍原则；只问 1–3 个关键选择题，没出稿的轮次会写明「本轮只澄清需求」。'},
+{w:'ai',t:'出可交互原型',s:'2–3 个方案，一条命令出稿；改版稿标出这次改了什么，可对比上一版。'},
+{w:'user',t:'选定方案',s:'改应用代码前，必须等你说「就按这个做」。'},
+{w:'ai',t:'落地并同步风格',s:'改前留快照；改页面和样式；同步变量快照与子应用。'},
+{w:'auto',t:'回到默认流程',s:'增量检查和交付前自动打磨照常进行，不再让你勾选体检范围。',jump:[0,'回到「主流程」'],end:true}
+],foot:['「体检 / 范围卡片 / 锁定清单 / 验收报告」只在你明说时启用；范围由系统推荐，先排除源码里不存在的状态。']},
+{tab:'线上问题',title:'分支：上线后发现问题',lead:'发现问题后，修实现、留例外，或改规范；结果必须写回，才能影响下一轮。',nodes:[
+{w:'auto',t:'发现信号',s:'夜检评审、你的反馈、真实验收、90 天规则复核。'},
+{w:'ai',t:'核实并提修法',s:'AI 核实问题是否成立；你决定修复、接受例外，还是改规范。'},
+{fork:true,t:'三种结论，对应三条回路',choices:[['实现有问题','改代码，补测试或棘轮规则；清掉旧违规后收紧基线。'],['有意为之','你选「不修复」并写原因，留下可撤销的裁定；默认只管本页。'],['规则过时','你确认后改原则 / 模式 / 清单，填复核日期，撤掉临时裁定。']]},
+{w:'auto',t:'写回，下一轮生效',s:'新检查、新规范、已接受的先例，供之后的检查和夜检读取。',loop:{to:0,label:'再观察'},end:true}
+],foot:['「已出修复方案」只代表发现并记录，不等于已修好。','夜检按平台配置运行，并非实时监控。']}
+];
+const FL_NS='http://www.w3.org/2000/svg',FL_CJK='\\u2e80-\\u9fff\\uff00-\\uffef\\u3000-\\u303f';
+function flEl(n,a={},t){const e=document.createElementNS(FL_NS,n);for(const k in a)e.setAttribute(k,a[k]);if(t!=null)e.textContent=t;return e;}
+function flWrap(text,max,fs){const cjk=new RegExp('['+FL_CJK+']'),re=new RegExp('['+FL_CJK+']|[^\\s'+FL_CJK+']+|\\s+','g'),closing=/^[，。、；：！？）」』》]/;const out=[];let line='',w=0;for(const t of String(text).match(re)||[]){const tw=[...t].reduce((a,c)=>a+(cjk.test(c)?fs:fs*(/[A-Z]/.test(c)?.66:.56)),0);if(w+tw>max&&line.trim()&&!closing.test(t)){out.push(line.trimEnd());line='';w=0;if(/^\s+$/.test(t))continue;}line+=t;w+=tw;}if(line.trim())out.push(line.trimEnd());return out;}
+function flowSvg(flow,uid,live){
+ const W=300,X=10,BW=flow.nodes.some(n=>n.loop)?200:280,CX=X+BW/2,PX=14,GAP=30,RAIL=264,F1=13,F2=12,TW=BW-PX-16;
+ const svg=flEl('svg',{class:'dh-flow-svg',viewBox:'0 0 '+W+' 100',role:'group','aria-label':flow.title});
+ const defs=flEl('defs'),mk=flEl('marker',{id:'dh-ar-'+uid,viewBox:'0 0 10 10',refX:'8',refY:'5',markerWidth:'7',markerHeight:'7',orient:'auto'});
+ mk.append(flEl('path',{d:'M0 1L9 5L0 9z',class:'dh-fl-head'}));defs.append(mk);svg.append(defs);
+ const arrow='url(#dh-ar-'+uid+')',lay=[];let y=8;
+ const text=(x,yy,s,cls,anchor)=>flEl('text',{x,y:yy,class:cls,...(anchor?{'text-anchor':anchor}:{})},s);
+ flow.nodes.forEach(n=>{
+  const g=flEl('g',{class:'dh-fl-node'});svg.append(g);
+  if(n.fork){
+   let c=y;g.append(text(CX,c+12,n.t,'dh-fl-forkhead','middle'));c+=22;const top=c;
+   n.choices.forEach(([t,s],k)=>{const tl=flWrap(t,TW,F1),sl=flWrap(s,TW,F2),h=8+tl.length*17+4+sl.length*15+8;
+    g.append(flEl('rect',{x:X,y:c,width:BW,height:h,rx:8,class:'dh-fl-box dh-fl-ai'}));
+    let cy=c+8;tl.forEach(l=>{cy+=17;g.append(text(X+PX,cy-3,l,'dh-fl-title'));});cy+=4;sl.forEach(l=>{cy+=15;g.append(text(X+PX,cy-3,l,'dh-fl-sub'));});
+    c+=h+(k<n.choices.length-1?8:0);});
+   lay.push({y,h:c-y,top,bottom:c});y=c+GAP;return;
+  }
+  const tag=WHO[n.w],tl=flWrap(n.t,TW,F1),sl=n.s?flWrap(n.s,TW,F2):[],ol=(n.outs||[]).map(([k,v])=>({k,lines:flWrap(k+'：'+v,TW,F2)})),jl=n.jump?flWrap('› '+n.jump[1],TW,F2):[];
+  let c=y+8;const rows=[];c+=12;rows.push([c,tag,'dh-fl-tag']);c+=4;
+  tl.forEach(l=>{c+=17;rows.push([c,l,'dh-fl-title']);});
+  if(sl.length)c+=3;sl.forEach(l=>{c+=15;rows.push([c,l,'dh-fl-sub']);});
+  ol.forEach(o=>{c+=5;o.lines.forEach(l=>{c+=15;rows.push([c,l,'dh-fl-out',o.k]);});});
+  if(jl.length)c+=4;jl.forEach(l=>{c+=15;rows.push([c,l,'dh-fl-jump']);});
+  const h=c+9-y,cls='dh-fl-box dh-fl-'+n.w+(n.decide?' dh-fl-decide':'')+(n.end?' dh-fl-end':'');
+  const box=n.jump&&live?flEl('g',{class:'dh-fl-link','data-action':'chooseFlow('+n.jump[0]+')',role:'button',tabindex:'0','aria-label':n.t+'：'+n.jump[1]}):g;
+  if(box!==g)g.append(box);
+  box.append(flEl('rect',{x:X,y,width:BW,height:h,rx:8,class:cls}),flEl('path',{d:'M'+(X+4)+' '+(y+9)+'V'+(y+h-9),class:'dh-fl-stripe dh-fl-stripe-'+n.w}));
+  rows.forEach(([ry,s,k,lead])=>{const t=text(X+PX,ry-3,'',k);if(lead&&s.startsWith(lead)){t.append(flEl('tspan',{class:'dh-fl-outk'},lead),document.createTextNode(s.slice(lead.length)));}else t.textContent=s;box.append(t);});
+  lay.push({y,h,mid:y+h/2});y+=h+GAP;
+ });
+ const edge=(y1,y2,label)=>{const e=flEl('g');e.append(flEl('path',{d:'M'+CX+' '+y1+'V'+(y2-1),class:'dh-fl-line','marker-end':arrow}));if(label)e.append(text(CX+8,(y1+y2)/2+4,label,'dh-fl-edge'));svg.append(e);};
+ const loop=(from,l)=>{const a=lay[from],t=lay[l.to],y1=a.y+a.h/2,y2=t.y+t.h/2,lw=l.label.length*F2+14;svg.append(flEl('path',{d:'M'+(X+BW)+' '+y1+'H'+RAIL+'V'+y2+'H'+(X+BW+1),class:'dh-fl-line','marker-end':arrow}),flEl('rect',{x:RAIL-lw/2,y:(y1+y2)/2-10,width:lw,height:20,rx:10,class:'dh-fl-pill'}),text(RAIL,(y1+y2)/2+4,l.label,'dh-fl-edge','middle'));};
+ flow.nodes.forEach((n,i)=>{const a=lay[i],b=lay[i+1];if(b)edge(n.fork?a.bottom:a.y+a.h,b.y,n.edge);if(n.loop)loop(i,n.loop);});
+ const H=y-GAP+8;svg.setAttribute('viewBox','0 0 '+W+' '+H);return svg;
+}
 let shell,app;let layer=null;let catalog=null,loading=false,loadError='';let fileGeneration=0;
 function esc(v){return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function cards(){return '<div class="dh-directory">'+LAYERS.map((l,i)=>`<button class="file dh-layer" data-action="openLayer(${i})"><span class="dh-ordinal">${l.num}</span><span><strong>${l.name}</strong><small>${l.desc}</small></span><span class="dh-count">${['5 条','共享变量','4 类','14 项'][i]}</span><em aria-hidden="true">→</em></button>`).join('')+'</div>';}
@@ -26,7 +106,7 @@ const LOOPS=[
 {title:'设计例外 → 留裁定，避免反复误报',trigger:'UI 自愈认为有问题，但你判断这是有意为之、影响很小，或规范需要调整。',decision:'你在 UI 自愈结论上选择“不修复”并说明原因；“修复后不上线”不等于认可问题。',write:'系统记录页面、原则、元素、问题与原因，形成可撤销的裁定。默认仅本页；选择“规范该调整”则作为全站先例。',next:'下一次夜检读取裁定作为优先依据；同页面/全站范围、同原则、同元素的问题由代码兜底放行。撤销后恢复检查。',state:'已实现：裁定进入评审提示词，并有代码过滤；本次未读取线上裁定条数或实际命中记录。',files:[18,17]},
 {title:'规则过时 → 改规范，让系统一起更新',trigger:'多条裁定反复指向同一条规范，或规则超过 90 天需要复核。',decision:'人复核：还成立吗？还有人踩吗？能交给机器吗？新规则先确认有用户依据，优先合并或自动化。',write:'经确认后修改原则、交互模式或人工清单，填写复核日期；能自动化就补 token / 测试。规则已调整时，撤掉对应临时裁定。',next:'后续设计 AI 与后台评审读取新正文，门禁执行新检查；不适用的旧规则删除并记录去向。',state:'已实现：准入规则、复核清单与文档检查；复核决策、规范升格和清理裁定需要人推动。',files:[0,14,1,2,18]}
 ];
-let loopIndex=0;
+let loopIndex=0,flowIndex=0;
 function loopPanel(index=loopIndex){const l=LOOPS[index];return `<h3>${l.title}</h3><p>${l.trigger}</p><details class="loop-evidence inherit-more"><summary>谁来判断、写回哪里、下轮如何生效</summary><dl class="pairs"><dt>谁来判断</dt><dd>${l.decision}</dd><dt>写回哪里</dt><dd>${l.write}</dd><dt>下轮生效</dt><dd>${l.next}</dd></dl></details><p><b>实现情况：</b>${l.state}</p><details class="loop-evidence"><summary>查看这条回路的依据文件</summary>${fileRows(l.files)}</details>`;}
 function loopSection(){return `<section class="loop" id="iteration-loop"><div class="loop-title"><h2>问题如何改进下一轮</h2><span>迭代闭环</span></div><p class="muted">发现问题后，修实现、留例外，或调整规范；结果必须写回，才能影响下一轮。</p><div class="cycle"><div><b>01 · 发现信号 →</b><small>用户反馈、真实验收、夜检评审、规则复核</small></div><div><b>02 · 核实与裁决 →</b><small>AI 核实，人决定修复、接受例外或调整规则</small></div><div><b>03 · 写回与验证 →</b><small>修改代码 / 规范，或记录裁定；变更后再验证</small></div><div><b>04 · 下一轮使用 ↴</b><small>新检查、新规范、已接受的先例共同生效</small></div></div><div class="return">↶ 再次观察与评审，回到「发现信号」；验证未通过则返回修复。</div><div class="loop-tabs" role="group" aria-label="迭代回路"><button data-loop-index="0" data-action="chooseLoop(0)" aria-pressed="${loopIndex===0}">实现有问题</button><button data-loop-index="2" data-action="chooseLoop(2)" aria-pressed="${loopIndex===2}">规则过时</button></div><div class="loop-case" id="loop-case">${loopPanel()}</div><div class="loop-meta"><span>自动：检查 / 先例读取与过滤</span><span>人主导：裁决 / 规范升格 / 发布</span><span>按需：90 天规则复核清单</span></div><p class="loop-boundary">夜检按平台配置运行，并非实时监控。“已出修复方案”只代表发现并记录，不能当作已修好；UI 评审记录的版本、样式存量基线与规则复核日期是不同记录。</p></section>`;}
 function chooseLoop(i){loopIndex=i;shell.querySelector('#loop-case').innerHTML=loopPanel();shell.querySelectorAll('[aria-label="迭代回路"] button').forEach(b=>b.setAttribute('aria-pressed',String(i===Number(b.dataset.loopIndex))));}
@@ -42,27 +122,35 @@ function inheritPanel(){const x=INHERITANCE[inheritIndex];return `<h3>${x.title}
 function inheritanceSection(){return `<section class="loop" id="inheritance"><div class="loop-title"><h2>基础规范如何继承</h2><span>继承与传播</span></div><p class="muted">按修改类型看传播路径：CSS 引用自动取值，副本靠工具同步，交互规则靠代码落地。</p><div class="loop-tabs" role="group" aria-label="基础规范继承"><button data-action="chooseInheritance(0)" aria-pressed="${inheritIndex===0}">改共享字号</button><button data-action="chooseInheritance(1)" aria-pressed="${inheritIndex===1}">改平台主色</button><button data-action="chooseInheritance(2)" aria-pressed="${inheritIndex===2}">改交互规范</button></div><div class="loop-case" id="inherit-case">${inheritPanel()}</div><div class="loop-meta"><span>自动：CSS 变量引用</span><span>工具：共享块与快照同步</span><span>人工：交互落地与例外清理</span></div></section>`;}
 function chooseInheritance(i){inheritIndex=i;shell.querySelector('#inherit-case').innerHTML=inheritPanel();shell.querySelectorAll('[aria-label="基础规范继承"] button').forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)));}
 
-const SECTIONS=[['overview','规范'],['workflow','流程与迭代'],['log','变更日志']];
+const SECTIONS=[['overview','规范'],['assets','设计资产'],['workflow','流程与迭代'],['log','变更日志']];
 let section='overview';
+let selectedAppId='heji-web',assetTheme='light',compFamily='all';
 const sectionScroll={},sectionDetails={};
 const ROOT='#/settings/designharness',TAB_STATE='piDesignHarnessTabs';
 let activeRoute='',filePage=null,readerScroll=0,entrySection='overview',tabLayer=false,tabOwner='';
 const editors=new Map();
-function routeInfo(){const token=location.hash.startsWith(ROOT+'/')?location.hash.slice(ROOT.length+1):'';const m=/^(layer|file|quote)-(\d+)(?:-from-(\d+))?$/.exec(token);if(!m)return{kind:'root',key:'root'};const id=Number(m[2]),parent=m[3]===undefined?null:Number(m[3]);if(m[1]==='layer'&&!LAYERS[id]||m[1]!=='layer'&&!FILES[id]||parent!==null&&!LAYERS[parent])return{kind:'root',key:'root'};return{kind:m[1],id,parent,key:token};}
+function routeInfo(){const token=location.hash.startsWith(ROOT+'/')?location.hash.slice(ROOT.length+1):'';const m=/^(layer|file|quote)-(\d+)(?:-from-(\d+))?$/.exec(token);if(!m)return{kind:'root',key:'root'};let kind=m[1],id=Number(m[2]);const parent=m[3]===undefined?null:Number(m[3]);
+ // The settings route whitelist only admits layer / file / quote, so flow pages ride on file-<FILES.length + tab>.
+ if(kind==='file'&&parent===null&&id>=FILES.length){kind='flow';id-=FILES.length;}
+ if(!({layer:LAYERS,flow:FLOWS}[kind]||FILES)[id]||parent!==null&&!LAYERS[parent])return{kind:'root',key:'root'};return{kind,id,parent,key:token};}
 function pageRoute(kind,id,parent=layer){return `${ROOT}/${kind}-${id}${kind!=='layer'&&parent!==null?'-from-'+parent:''}`;}
 function navigate(hash){if(location.hash===hash){activeRoute='';syncRoute();return;}if(window.piRouter?.navigate)window.piRouter.navigate(hash);else location.hash=hash;}
-function navigation(){const r=routeInfo();return{internal:r.kind!=='root',title:r.kind==='layer'?LAYERS[r.id].name:r.kind==='file'?FILES[r.id].name:r.kind==='quote'?'引用并修改':'设计 harness',backHref:r.kind==='quote'?pageRoute('file',r.id,r.parent):r.kind==='file'&&r.parent!==null?pageRoute('layer',r.parent):r.kind==='root'?'#/settings':ROOT,backLabel:r.kind==='quote'?'返回文档':r.kind==='file'&&r.parent!==null?'返回'+LAYERS[r.parent].name:r.kind==='root'?(tabLayer?'返回进入时的标签':'返回设置'):'返回设计 harness'};}
+function navigation(){const r=routeInfo();return{internal:r.kind!=='root',title:r.kind==='flow'?'核心工作流':r.kind==='layer'?LAYERS[r.id].name:r.kind==='file'?FILES[r.id].name:r.kind==='quote'?'引用并修改':'设计 harness',backHref:r.kind==='quote'?pageRoute('file',r.id,r.parent):r.kind==='file'&&r.parent!==null?pageRoute('layer',r.parent):r.kind==='root'?'#/settings':ROOT,backLabel:r.kind==='quote'?'返回文档':r.kind==='file'&&r.parent!==null?'返回'+LAYERS[r.parent].name:r.kind==='root'?(tabLayer?'返回进入时的标签':'返回设置'):'返回设计 harness'};}
 function historyOwner(){const n=history.state?.piNav;return n?`${n.gen}:${n.idx}`:ROOT;}
 function syncTabLayer(){if(location.hash!==ROOT)return;if(window.piTabHistory){const owner=historyOwner();if(history.state?.[TAB_STATE]?.owner!==owner){window.piTabHistory.beginPage?.();history.replaceState({...history.state,[TAB_STATE]:{owner}},'',location.href);}tabOwner=owner;return;}const owner=historyOwner(),marker=history.state?.[TAB_STATE];if(marker?.owner===owner){tabOwner=owner;entrySection=marker.entry;section=marker.current;tabLayer=true;}else if(tabOwner!==owner){tabOwner=owner;entrySection=section;tabLayer=false;if(marker){const state={...history.state};delete state[TAB_STATE];history.replaceState(state,'',location.href);}}}
-function mainSection(){return section==='workflow'||section==='loop'?'workflow':section==='log'?'log':'overview';}
-function subNavigation(){const group=mainSection();if(group!=='workflow')return'';const items=[['workflow','设计流程'],['loop','持续改进']];return `<div class="inpage-tabs dh-subnav" data-tab-nav="design-harness-sub" role="tablist" aria-label="流程分区">${items.map(([id,label])=>`<button role="tab" aria-selected="${section===id}" data-action="goSection('${id}')">${label}</button>`).join('')}</div>`;}
+function mainSection(){return section==='workflow'||section==='loop'?'workflow':section==='assets'||section==='components'?'assets':section==='log'?'log':'overview';}
+function subNavigation(){const group=mainSection();if(group==='workflow'){const items=[['workflow','设计流程'],['loop','持续改进']];return `<div class="inpage-tabs dh-subnav" data-tab-nav="design-harness-sub" role="tablist" aria-label="流程分区">${items.map(([id,label])=>`<button role="tab" aria-selected="${section===id}" data-action="goSection('${id}')">${label}</button>`).join('')}</div>`;}if(group==='assets'){const items=[['assets','变量画廊'],['components','组件活样本']];return `<div class="inpage-tabs dh-subnav" data-tab-nav="design-harness-assets" role="tablist" aria-label="设计资产分区">${items.map(([id,label])=>`<button role="tab" aria-selected="${section===id}" data-action="goSection('${id}')">${label}</button>`).join('')}</div>`;}return '';}
 function renderNavigation(){const n=shell.querySelector('#section-nav');n.hidden=routeInfo().kind!=='root';n.className='section-nav';n.innerHTML='<div class="inpage-tabs dh-primary-tabs" role="tablist" aria-label="内容分区" data-tab-nav="design-harness">'+SECTIONS.map(([id,name])=>`<button role="tab" id="nav-${id}" aria-controls="section-panel" aria-selected="${mainSection()===id}" tabindex="${mainSection()===id?0:-1}" data-action="goSection('${id}')">${name}</button>`).join('')+'</div>';}
 function sectionTitle(title,desc){return `<div class="section-heading"><h2>${esc(title)}</h2><p class="muted">${esc(desc)}</p></div>`;}
 function versionTag(v){return v?`<span class="tag neutral dh-version">${esc(v)}</span>`:'';}
 const RULE_LABEL={'color-literal':'写死色值','font-size-px':'写死字号','radius-px':'写死圆角','z-index-literal':'写死层级','inline-style-literal':'JS 里内联色值','base-token-redefine':'重定义基础 token'};
 function driftPanel(){const d=catalog?.drift;if(!d)return '';const head=`<div class="section-head"><h2>漂移统计</h2><small>近 ${esc(d.days)} 天 · 回合内检查</small></div>`;if(!d.hits&&!d.cleared)return `<section class="dh-drift">${head}<p class="muted">近 ${esc(d.days)} 天没有新增设计违规。改界面时，规则命中会记在这里。</p></section>`;const rows=(list,key)=>list.slice(0,3).map(x=>`<li><span>${esc(key==='rule'?(RULE_LABEL[x.rule]||x.rule):x[key])}</span><b>${esc(x.count)}</b></li>`).join('');return `<section class="dh-drift">${head}<dl class="dh-drift-nums"><div><dt>命中</dt><dd>${esc(d.hits)} 次</dd></div><div><dt>违规</dt><dd>${esc(d.violations)} 处</dd></div><div><dt>之后改好</dt><dd>${esc(d.cleared)} 次</dd></div></dl>`+(d.byRule&&d.byRule.length?`<details class="panel"><summary>最常踩的规则与文件</summary><h3>规则</h3><ul class="dh-drift-list">${rows(d.byRule,'rule')}</ul><h3>文件</h3><ul class="dh-drift-list">${rows(d.byFile,'file')}</ul></details>`:'')+`<p class="dh-drift-note muted">提醒用尽仍未改掉的会在会话时间线留通知，部署门禁是最后一道。</p></section>`;}
 function overview(){return '<p class="dh-purpose muted">'+(catalog?.changelog?.version?'当前版本 '+versionTag(catalog.changelog.version)+' · ':'')+'原则定取舍，规范定做法，真实验收看体验。</p>'+latestChange()+driftPanel()+'<div class="section-head"><h2>基础规范</h2><small>四层 · 同一套设计</small></div>'+cards()+`<details class="panel dh-all-files"><summary>查阅全部 ${FILES.length} 个核心文件</summary><div class="file-list">${fileRows(FILES.map((_,i)=>i))}</div></details>`;}
-function workflow(){return sectionTitle('从需求到上线','先确认设计，再实现和验收；发布需要单独确认。')+`<ol class="dh-steps">${STEPS.map((s,i)=>`<li><span class="dh-step-number">0${i+1}</span><div><h3>${s[0]}</h3><p class="muted">${s[1]}</p><p>${s[2]}</p><p class="muted">${s[3]}</p><details><summary>关联依据</summary>${fileRows(s[4])}</details></div></li>`).join('')}</ol>`;}
+function flowEntry(){return `<button class="dh-flow-card" data-action="openFlow(0)" aria-label="查看核心工作流图：主流程和 ${FLOWS.length-1} 个分支场景"><span class="dh-flow-head"><strong>核心工作流图</strong><em>点击查看 →</em></span><small>从提需求到上线，含 ${FLOWS.length-1} 个分支场景，可切换查看。</small><span class="dh-flow-peek" aria-hidden="true">${flowSvg(FLOWS[0],'peek',false).outerHTML}</span></button>`;}
+function openFlow(i){sectionScroll[section]=scrollPosition();navigate(`${ROOT}/file-${FILES.length+i}`);}
+function chooseFlow(i){flowIndex=i;paintFlow();}
+function paintFlow(){layer=null;currentFile=null;renderNavigation();const f=FLOWS[flowIndex];app.innerHTML=`<div class="loop-area-nav rt-chips dh-flow-tabs" role="group" aria-label="流程分支">${FLOWS.map((x,i)=>`<button class="filter-chip" data-action="chooseFlow(${i})" aria-pressed="${i===flowIndex}">${x.tab}</button>`).join('')}</div><section class="dh-flow"><h2>${f.title}</h2><p class="muted">${f.lead}</p><div class="dh-flow-canvas"></div><ul class="dh-flow-foot muted">${f.foot.map(t=>`<li>${t}</li>`).join('')}</ul></section>`;app.querySelector('.dh-flow-canvas').append(flowSvg(f,flowIndex,true));window.piSegSync?.();scrollContent(0);}
+function workflow(){return sectionTitle('从需求到上线','先确认设计，再实现和验收；发布需要单独确认。')+flowEntry()+`<ol class="dh-steps">${STEPS.map((s,i)=>`<li><span class="dh-step-number">0${i+1}</span><div><h3>${s[0]}</h3><p class="muted">${s[1]}</p><p>${s[2]}</p><p class="muted">${s[3]}</p><details><summary>关联依据</summary>${fileRows(s[4])}</details></div></li>`).join('')}</ol>`;}
 const LOOP_AREAS=[['exceptions','特例规则'],['iteration','迭代机制'],['inherit','继承关系']];
 let loopArea='exceptions';
 function exceptionsView(){return `<section class="loop"><h3>让已接受的例外成为后续依据</h3><div class="loop-case">${loopPanel(1)}</div><p class="loop-boundary">这里只说明机制，不代表已读取线上裁定数量或真实命中记录。</p></section>`;}
@@ -73,7 +161,111 @@ function changeSummary(e){return (e.why||'规范已更新，可查看原因、�
 function latestChange(){const e=catalog?.changelog?.entries?.[0];if(!catalog)return '<section class="latest" aria-busy="'+loading+'"><p class="muted">'+(loadError?'最近变更尚未加载，请重试。':'正在读取最近变更…')+'</p></section>';if(!e)return '<section class="latest"><h3>最近变更</h3><p class="muted">'+(catalog.changelog?.status==='unavailable'?'暂时无法读取记录，请重试。':'还没有变更记录。')+'</p></section>';return `<section class="dh-recent"><div class="section-head"><h2>最近变更</h2><button class="quiet" data-action="goSection('log')">查看全部 →</button></div><button class="latest" data-action="goSection('log')"><time>${versionTag(e.version)} ${esc(e.date)}</time><h3>${esc(e.title)}</h3><p>${esc(changeSummary(e))}</p><footer><span>涉及 ${e.files.length} 个文件</span><span>查看原因与依据 →</span></footer></button></section>`;}
 function logFile(f){const name=f.name||f.path.split('/').pop();return f.id!==null?`<button class="file" data-action="readFile(${Number(f.id)})"><span><strong>${esc(name)}</strong><small>${esc(f.path)}</small></span><em>阅读 →</em></button>`:`<div class="file"><span><strong>${esc(name)}</strong><small>${esc(f.path)}</small></span></div>`;}
 function logView(){const head=sectionTitle('变更日志','一眼了解变化，需要时再追溯原因、依据和技术详情。');if(!catalog)return head+'<p class="muted">正在读取…</p>';const list=catalog.changelog?.entries||[];if(!list.length)return head+`<section class="panel"><h3>${catalog.changelog?.status==='unavailable'?'暂时无法读取变更记录':'还没有变更记录'}</h3><p class="muted">${catalog.changelog?.status==='unavailable'?'请稍后重试，或阅读原文。':'规范第一次更新后，这里会显示改动、原因和依据。'}</p><button class="quiet" data-action="refreshCatalog()">重新读取</button></section><button class="quiet" data-action="readFile(24)">阅读变更日志原文 →</button>`;return head+'<div class="dh-log-list">'+list.map(e=>`<article class="log-item"><time>${versionTag(e.version)} ${esc(e.date)}</time><h3>${esc(e.title)}</h3><p class="muted">${esc(changeSummary(e))}</p><details><summary>原因与依据</summary><h3>为什么改</h3><p>${esc(e.why||'尚未填写')}</p><h3>依据</h3><p>${esc(e.source||'尚未填写')}</p><details><summary>关联文件与完整说明</summary>${e.files.map(logFile).join('')}</details></details></article>`).join('')+'</div><button class="quiet" data-action="readFile(24)">阅读变更日志原文 →</button>';}
-function home(){currentFile=null;layer=null;renderNavigation();const back=shell.closest('.settings-app')?.querySelector('.settings-back');if(back)back.setAttribute('aria-label',navigation().backLabel);const views={overview,workflow,loop:loopView,log:logView};app.innerHTML=subNavigation()+`<section id="section-panel" role="tabpanel" aria-labelledby="nav-${mainSection()}">${views[section]()}</section>`;shell.querySelectorAll('.loop-tabs').forEach(n=>{n.classList.add('rt-chips');n.querySelectorAll('button').forEach(b=>b.classList.add('filter-chip'));});app.querySelectorAll('details').forEach((d,i)=>d.open=!!sectionDetails[section]?.[i]);window.piSegSync?.();}
+const COLOR_VAL_RE=/^(?:#[0-9a-f]{3,8}|(?:rgba?|hsla?|oklch|lab|lch|color-mix)\()/i;
+function safeCssVal(v){const s=String(v||'').trim();if(!s||/[;{}]|<\/|url\s*\(/i.test(s))return '';return s;}
+function tokenRoleTag(meta){if(!meta)return '';if(meta.role==='inherited')return '<span class="tag neutral">平台继承</span>';if(meta.role==='overridden')return `<span class="tag warn" title="平台默认 ${esc(meta.platformValue||'')}">覆盖平台</span>`;if(meta.role==='platform')return '<span class="tag">共享源</span>';return '';}
+function categorizeTokens(map){
+ const g={colors:[],fontSizes:[],radii:[],spacing:[],sizes:[],shadows:[],zIndex:[],others:[]};
+ for(const [k,v] of Object.entries(map||{})){
+  if(/^--shadow/i.test(k))g.shadows.push([k,v]);
+  else if(/^--z-/i.test(k))g.zIndex.push([k,v]);
+  else if(/^--(?:fs-|font-size|text-size)/i.test(k))g.fontSizes.push([k,v]);
+  else if(/^--(?:r-|radius)/i.test(k))g.radii.push([k,v]);
+  else if(/^--(?:sp-|pad|gap)/i.test(k))g.spacing.push([k,v]);
+  else if(/^--(?:touch|ctl-h|nav-pill-h|bottomnav-h|topnav|quicknav)/i.test(k))g.sizes.push([k,v]);
+  else if(COLOR_VAL_RE.test(v))g.colors.push([k,v]);
+  else g.others.push([k,v]);
+ }
+ g.fontSizes.sort((a,b)=>(parseFloat(b[1])||0)-(parseFloat(a[1])||0));
+ g.zIndex.sort((a,b)=>(parseFloat(a[1])||0)-(parseFloat(b[1])||0));
+ return g;
+}
+function assetsView(){
+ const head=sectionTitle('变量画廊','按应用切换查看真实色板、字号阶梯、圆角、间距、阴影与层级；子应用自动标注平台继承与覆盖。');
+ if(!catalog)return head+'<p class="muted">正在读取各应用设计资产…</p>';
+ const apps=catalog.assets?.apps||[];
+ if(!apps.length)return head+'<section class="panel"><p class="muted">当前工作区未读取到已登记的应用设计资产。</p></section>';
+ const cur=apps.find(a=>a.appId===selectedAppId)||apps[0];selectedAppId=cur.appId;
+ const hasDark=Object.keys(cur.tokens?.dark||{}).length>0;
+ const mode=hasDark&&assetTheme==='dark'?'dark':'light';
+ if(!hasDark)assetTheme='light';
+ const activeMap=mode==='dark'?{...cur.tokens.light,...cur.tokens.dark}:(cur.tokens?.light||{});
+ const shownMap=mode==='dark'?cur.tokens.dark:cur.tokens.light;
+ const groups=categorizeTokens(shownMap);
+ const roleOf=k=>cur.tokenMeta?.[k];
+ const appChips=`<div class="dh-asset-bar rt-chips" role="group" aria-label="选择应用">${apps.map(a=>`<button type="button" class="filter-chip" aria-pressed="${a.appId===cur.appId}" data-action="chooseAssetApp('${esc(a.appId)}')">${esc(a.name)}</button>`).join('')}</div>`;
+ const themeLabels=cur.themes.map(t=>t==='dark'?'夜间':'浅色').join(' + ');
+ const stats=cur.appId==='heji-web'
+  ?`<span>浅色 ${cur.counts.light} 项</span><span>夜间 ${cur.counts.dark} 项</span><span>共享源 ${cur.counts.inherited} 项</span>`
+  :`<span>变量 ${cur.counts.light} 项</span>${cur.counts.dark?`<span>夜间覆盖 ${cur.counts.dark} 项</span>`:''}<span>平台继承 ${cur.counts.inherited} 项</span><span>本应用覆盖 ${cur.counts.overridden} 项</span>`;
+ const docLinks=[
+  cur.systemFileId!==null?`<button type="button" class="quiet" data-action="readFile(${Number(cur.systemFileId)})">风格说明 →</button>`:'',
+  cur.tokensFileId!==null?`<button type="button" class="quiet" data-action="readFile(${Number(cur.tokensFileId)})">变量快照 →</button>`:'',
+  cur.cssFileId!==null?`<button type="button" class="quiet" data-action="readFile(${Number(cur.cssFileId)})">实际样式 →</button>`:''
+ ].filter(Boolean).join('');
+ const metaCard=`<section class="dh-asset-meta"><div class="dh-asset-meta-head"><h3>${esc(cur.name)}</h3><span class="tag neutral">${esc(themeLabels)}</span></div>${cur.tagline?`<p class="dh-asset-tagline">${esc(cur.tagline)}</p>`:''}<div class="dh-asset-stats">${stats}</div>${docLinks?`<div class="dh-asset-links">${docLinks}</div>`:''}</section>`;
+ const themeBar=hasDark?`<div class="dh-asset-controls"><span class="muted">主题预览</span><div class="dh-asset-bar rt-chips" role="group" aria-label="变量主题"><button type="button" class="filter-chip" aria-pressed="${mode==='light'}" data-action="chooseAssetTheme('light')">浅色（${cur.counts.light}）</button><button type="button" class="filter-chip" aria-pressed="${mode==='dark'}" data-action="chooseAssetTheme('dark')">夜间覆写（${cur.counts.dark}）</button></div></div>`:'';
+ const swatchHtml=groups.colors.length?`<section class="dh-token-group"><div class="section-head"><h2>色板</h2><small>${groups.colors.length} 个</small></div><div class="dh-swatch-grid">${groups.colors.map(([k,v])=>`<div class="dh-swatch"><div class="dh-swatch-chip" data-dh-prop="--dh-v" data-dh-val="${esc(v)}"></div><div class="dh-swatch-body"><span class="dh-tok-name">${esc(k)}</span><span class="dh-tok-val">${esc(v)}</span><div class="dh-tok-row-tags">${tokenRoleTag(roleOf(k))}</div></div></div>`).join('')}</div></section>`:'';
+ const typeHtml=groups.fontSizes.length?`<section class="dh-token-group"><div class="section-head"><h2>字号阶梯</h2><small>${groups.fontSizes.length} 档 · 真实字号渲染</small></div><div class="dh-type-list">${groups.fontSizes.map(([k,v])=>`<div class="dh-type-item"><div class="dh-type-sample" data-dh-prop="--dh-v" data-dh-val="${esc(v)}">合集设计规范 Aa 123</div><div class="dh-type-meta"><span class="dh-tok-name">${esc(k)}</span><span class="dh-tok-val">${esc(v)}</span>${tokenRoleTag(roleOf(k))}</div></div>`).join('')}</div></section>`:'';
+ const radiusHtml=groups.radii.length?`<section class="dh-token-group"><div class="section-head"><h2>圆角</h2><small>${groups.radii.length} 档</small></div><div class="dh-radius-grid">${groups.radii.map(([k,v])=>`<div class="dh-radius-card"><div class="dh-radius-box" data-dh-prop="--dh-v" data-dh-val="${esc(v)}"></div><span class="dh-tok-name">${esc(k)}</span><div class="dh-type-meta"><span class="dh-tok-val">${esc(v)}</span>${tokenRoleTag(roleOf(k))}</div></div>`).join('')}</div></section>`:'';
+ const spacingHtml=groups.spacing.length?`<section class="dh-token-group"><div class="section-head"><h2>间距刻度</h2><small>${groups.spacing.length} 档</small></div><div class="dh-scale-list">${groups.spacing.map(([k,v])=>`<div class="dh-scale-item"><div class="dh-type-meta"><span class="dh-tok-name">${esc(k)}</span><span class="dh-tok-val">${esc(v)}</span>${tokenRoleTag(roleOf(k))}</div><div class="dh-scale-bar-wrap"><span class="dh-scale-bar" data-dh-prop="--dh-v" data-dh-val="${esc(v)}"></span></div></div>`).join('')}</div></section>`:'';
+ const sizeHtml=groups.sizes.length?`<section class="dh-token-group"><div class="section-head"><h2>触控与控件高度</h2><small>${groups.sizes.length} 项</small></div><div class="dh-scale-list">${groups.sizes.map(([k,v])=>`<div class="dh-scale-item"><div class="dh-type-meta"><span class="dh-tok-name">${esc(k)}</span><span class="dh-tok-val">${esc(v)}</span>${tokenRoleTag(roleOf(k))}</div><div><span class="dh-size-pill" data-dh-prop="--dh-v" data-dh-val="${esc(v)}">${esc(v)}</span></div></div>`).join('')}</div></section>`:'';
+ const shadowHtml=groups.shadows.length?`<section class="dh-token-group"><div class="section-head"><h2>阴影</h2><small>${groups.shadows.length} 档</small></div><div class="dh-shadow-grid">${groups.shadows.map(([k,v])=>`<div class="dh-shadow-card"><div class="dh-shadow-box" data-dh-prop="--dh-v" data-dh-val="${esc(v)}"></div><span class="dh-tok-name">${esc(k)}</span><span class="dh-tok-val">${esc(v)}</span></div>`).join('')}</div></section>`:'';
+ const zHtml=groups.zIndex.length?`<section class="dh-token-group"><div class="section-head"><h2>层级（z-index）</h2><small>${groups.zIndex.length} 层</small></div><div class="dh-scale-list">${groups.zIndex.map(([k,v],idx)=>{const pct=Math.round(((idx+1)/groups.zIndex.length)*100)+'%';return `<div class="dh-scale-item"><div class="dh-type-meta"><span class="dh-tok-name">${esc(k)}</span><span class="dh-tok-val">${esc(v)}</span>${tokenRoleTag(roleOf(k))}</div><div class="dh-z-bar" data-dh-prop="--dh-z-w" data-dh-val="${pct}"></div></div>`;}).join('')}</div></section>`:'';
+ const otherHtml=groups.others.length?`<details class="panel"><summary>其余 ${groups.others.length} 个变量（如动效、字族、尺寸）</summary><ul class="dh-other-list">${groups.others.map(([k,v])=>`<li><span class="dh-tok-name">${esc(k)}</span><span class="dh-tok-val">${esc(v)}</span></li>`).join('')}</ul></details>`:'';
+ return head+appChips+metaCard+themeBar+swatchHtml+typeHtml+radiusHtml+spacingHtml+sizeHtml+shadowHtml+zHtml+otherHtml+(Object.keys(activeMap).length?'':'<p class="muted">暂无可展示的变量。</p>');
+}
+function specimenDemo(name){
+ switch(name){
+  case '按钮':return '<div class="dh-stage-row"><button type="button" class="btn primary">主操作</button><button type="button" class="btn">默认按钮</button><button type="button" class="btn ghost">次操作</button><button type="button" class="btn danger">删除</button><button type="button" class="btn small">小号</button><button type="button" class="btn icon" aria-label="刷新示例">↻</button></div>';
+  case '文字链接按钮':return '<div class="dh-stage-row"><button type="button" class="btn-link">查看详情</button><button type="button" class="btn-link">收起说明</button></div>';
+  case '筛选胶囊':return '<div class="rt-chips" role="group" aria-label="筛选示例"><button type="button" class="filter-chip" data-dh-demo="chip" aria-pressed="true">全部</button><button type="button" class="filter-chip" data-dh-demo="chip" aria-pressed="false">未完成</button><button type="button" class="filter-chip" data-dh-demo="chip" aria-pressed="false">已完成</button></div>';
+  case '分段切换':return '<div class="seg-multi" role="group" aria-label="分段示例"><button type="button" data-dh-demo="seg" aria-pressed="true">浅色</button><button type="button" data-dh-demo="seg" aria-pressed="false">跟随</button><button type="button" data-dh-demo="seg" aria-pressed="false">夜间</button></div>';
+  case '表单字段':return '<div class="field"><label class="field-label" for="dh-demo-field">项目名称</label><input id="dh-demo-field" type="text" value="合集控制台" aria-describedby="dh-demo-err"><span id="dh-demo-err" class="field-error">名称至少需要 2 个字符</span></div>';
+  case '单行输入行':return '<div class="input-row"><input type="text" aria-label="单行输入示例" placeholder="输入关键词"><button type="button" class="btn primary">添加</button></div>';
+  case '卡片':return '<article class="card"><div class="card-head"><strong>今日概览</strong><span class="muted">已同步</span></div><p class="muted">独立信息块，统一圆角与留白。</p></article>';
+  case '设置行列表':return '<div class="settings-rows"><div class="settings-row"><div class="settings-row-text"><strong>自动同步变量</strong><small class="muted">改动 TOKENS 后同步子应用共享块</small></div><span class="tag">已开启</span></div><div class="settings-row"><div class="settings-row-text"><strong>夜间主题</strong><small class="muted">跟随系统明暗切换</small></div><span class="muted">自动 ›</span></div></div>';
+  case '折叠行':return '<details class="fold" open><summary>展开查看工具调用细节</summary><p class="muted">正文紧跟触发行展开，不另起卡片气泡。</p></details>';
+  case '状态标记':return '<div class="dh-stage-row"><span class="badge">默认</span><span class="tag">已通过</span><span class="tag warn">需关注</span><span class="tag neutral">只读</span></div>';
+  case '一级页页头':return '<div class="dh-mini-bar"><strong>待办</strong><div class="dh-stage-row"><button type="button" class="nav-pill nav-pill--quiet">筛选</button><button type="button" class="nav-pill nav-pill--strong">新建</button></div></div>';
+  case '手机顶栏':return '<div class="dh-mini-bar"><strong>会话</strong><button type="button" class="nav-pill nav-pill--quiet">刷新</button></div>';
+  case '顶栏控件家族':return '<div class="dh-stage-row"><button type="button" class="nav-pill">标准胶囊</button><button type="button" class="nav-pill nav-pill--strong">强调胶囊</button><button type="button" class="nav-pill nav-pill--quiet">弱化胶囊</button></div>';
+  case '返回':return '<div class="dh-mini-bar"><span class="dh-stage-row"><button type="button" class="settings-back" aria-label="返回示例">‹</button><strong>二级页面标题</strong></span></div>';
+  case '小程序胶囊':return '<div class="dh-stage-row"><span class="dh-mini-capsule"><span>•••</span><span>｜</span><span>✕</span></span><small class="muted">仅跟随小程序出现</small></div>';
+  case '底栏一级应用':return '<div class="dh-mini-bottom"><strong>会话</strong><span>待办</span><span>产物</span><span>更多</span></div>';
+  case '页内 Tab':return '<div class="inpage-tabs" role="tablist" aria-label="页内 Tab 示例"><button type="button" role="tab" data-dh-demo="tab" aria-selected="true">全部</button><button type="button" role="tab" data-dh-demo="tab" aria-selected="false">进行中</button><button type="button" role="tab" data-dh-demo="tab" aria-selected="false">已完成</button></div>';
+  case '设置页壳':return '<div class="dh-mini-bar"><span class="dh-stage-row"><button type="button" class="settings-back" aria-label="设置页返回示例">‹</button><strong>设置分类页</strong></span><span class="muted">统一滚动容器</span></div>';
+  case '通知条':return '<div class="notice" role="status"><span>同步完成：已更新 7 个子应用的共享变量。</span><button type="button" class="notice-action">查看</button><button type="button" class="notice-x" aria-label="关闭示例">×</button></div>';
+  case '骨架屏':return '<div class="skeleton dh-skel-line"></div><div class="skeleton dh-skel-line dh-skel-short"></div>';
+  case '空态':return '<div class="empty"><strong>还没有待办事项</strong><p class="muted">记下第一条任务，或从会话自动沉淀。</p><button type="button" class="btn primary">新建待办</button></div>';
+  default:return '';
+ }
+}
+function componentsView(){
+ const head=sectionTitle('组件活样本','使用主样式表真实类名实时渲染，跟随当前浅色 / 夜间主题；同概念只复用不重造。');
+ if(!catalog)return head+'<p class="muted">正在读取组件目录…</p>';
+ const families=catalog.assets?.components||[];
+ if(!families.length)return head+'<section class="panel"><p class="muted">当前工作区未读取到组件目录。</p></section>';
+ const chips=`<div class="dh-asset-bar rt-chips" role="group" aria-label="按组件家族筛选"><button type="button" class="filter-chip" aria-pressed="${compFamily==='all'}" data-action="chooseCompFamily('all')">全部</button>${families.map(f=>`<button type="button" class="filter-chip" aria-pressed="${compFamily===f.id}" data-action="chooseCompFamily('${esc(f.id)}')">${esc(f.title)}（${f.items.length}）</button>`).join('')}</div>`;
+ const visible=compFamily==='all'?families:families.filter(f=>f.id===compFamily);
+ const body=visible.map(f=>`<section class="dh-comp-family"><div class="section-head"><h2>${esc(f.title)}</h2>${f.fileId!==null?`<button type="button" class="quiet" data-action="readFile(${Number(f.fileId)})">规范文档 →</button>`:''}</div><div class="dh-specimen-list">${f.items.map(it=>{
+  const demo=specimenDemo(it.name);
+  const lvCls=it.level==='必须复用'?'tag':'tag neutral';
+  return `<article class="dh-specimen"><div class="dh-specimen-head"><h3>${esc(it.name)}</h3><span class="${lvCls}">${esc(it.level)}</span></div><p class="dh-specimen-usage">${esc(it.usage.replace(/`/g,''))}</p><div class="dh-specimen-meta"><code>${esc(it.selector.replace(/`/g,''))}</code><span>示例页：${esc(it.example.replace(/`/g,''))}</span></div>${demo?`<div class="dh-stage">${demo}</div>`:''}</article>`;
+ }).join('')}</div></section>`).join('');
+ return head+chips+body;
+}
+function chooseAssetApp(id){selectedAppId=id;home();scrollContent(0);}
+function chooseAssetTheme(t){assetTheme=t;home();}
+function chooseCompFamily(id){compFamily=id;home();scrollContent(0);}
+function hydratePreviews(){
+ if(!app)return;
+ for(const el of app.querySelectorAll('[data-dh-prop]')){
+  const val=safeCssVal(el.dataset.dhVal);
+  if(val)el.style.setProperty(el.dataset.dhProp,val);
+ }
+}
+function home(){currentFile=null;layer=null;renderNavigation();const back=shell.closest('.settings-app')?.querySelector('.settings-back');if(back)back.setAttribute('aria-label',navigation().backLabel);const views={overview,assets:assetsView,components:componentsView,workflow,loop:loopView,log:logView};app.innerHTML=subNavigation()+`<section id="section-panel" role="tabpanel" aria-labelledby="nav-${mainSection()}">${views[section]()}</section>`;hydratePreviews();shell.querySelectorAll('.loop-tabs').forEach(n=>{n.classList.add('rt-chips');n.querySelectorAll('button').forEach(b=>b.classList.add('filter-chip'));});app.querySelectorAll('details').forEach((d,i)=>d.open=!!sectionDetails[section]?.[i]);window.piSegSync?.();}
 function setTabState(id){if(id===section)return;const previous=section;sectionScroll[previous]=scrollPosition();sectionDetails[previous]=[...app.querySelectorAll('details')].map(d=>d.open);section=id;if(window.piTabHistory){home();window.piTabHistory.sync();scrollContent(sectionScroll[id]||0);return;}try{if(!tabLayer&&id!==entrySection){tabOwner=historyOwner();history.pushState({...history.state,[TAB_STATE]:{owner:tabOwner,entry:entrySection,current:id}},'',location.href);tabLayer=true;}else if(tabLayer&&id===entrySection){history.back();tabLayer=false;}else if(tabLayer){history.replaceState({...history.state,[TAB_STATE]:{owner:tabOwner,entry:entrySection,current:id}},'',location.href);}}catch{/* View switching remains usable if history is unavailable. */}home();scrollContent(sectionScroll[id]||0);}
 function goSection(id){if(routeInfo().kind!=='root'){section=id;navigate(ROOT);return;}setTabState(id);}
 function openLayer(i){sectionScroll[section]=scrollPosition();navigate(pageRoute('layer',i));}
@@ -86,7 +278,7 @@ async function paintFile(r){layer=r.parent;currentFile=r.id;renderNavigation();c
 function retryFile(){filePage=null;void paintFile(routeInfo());}
 function showEditor(r){const editor=editors.get(r.id);if(!editor){navigate(pageRoute('file',r.id,r.parent));return;}readerScroll=scrollPosition();const reading=filePage?.host.querySelector('.dh-reading');if(reading)reading.hidden=true;app.querySelector('.source-head').hidden=true;editor.panel.hidden=false;editor.panel._dhResume?.();scrollContent(0);}
 function restoreReader(){const reading=filePage?.host.querySelector('.dh-reading');if(reading)reading.hidden=false;app.querySelector('.source-head').hidden=false;const editor=editors.get(currentFile);if(editor){editor.panel.hidden=true;if(reading&&!reading.querySelector('[data-dh-resume]'))reading.append(h('button',{type:'button',class:'quiet','data-dh-resume':'',onclick:()=>navigate(pageRoute('quote',currentFile))},'恢复修改草稿'));}scrollContent(readerScroll);}
-function syncRoute(){if(!shell)return;const r=routeInfo();if(activeRoute===r.key)return;activeRoute=r.key;if(r.kind==='root'){filePage=null;home();scrollContent(sectionScroll[section]||0);}else if(r.kind==='layer'){filePage=null;paintLayer(r.id);}else if(filePage?.id===r.id&&filePage.parent===r.parent&&filePage.host.isConnected){layer=r.parent;currentFile=r.id;renderNavigation();if(r.kind==='quote')showEditor(r);else restoreReader();}else void paintFile(r);}
+function syncRoute(){if(!shell)return;const r=routeInfo();if(activeRoute===r.key)return;activeRoute=r.key;if(r.kind==='root'){filePage=null;home();scrollContent(sectionScroll[section]||0);}else if(r.kind==='layer'){filePage=null;paintLayer(r.id);}else if(r.kind==='flow'){filePage=null;flowIndex=r.id;paintFlow();}else if(filePage?.id===r.id&&filePage.parent===r.parent&&filePage.host.isConnected){layer=r.parent;currentFile=r.id;renderNavigation();if(r.kind==='quote')showEditor(r);else restoreReader();}else void paintFile(r);}
 window.addEventListener('hashchange',()=>{if(location.hash.startsWith(ROOT)&&shell?.isConnected)syncRoute();});
 window.addEventListener('popstate',()=>{if(window.piTabHistory||location.hash!==ROOT)return;const marker=history.state?.[TAB_STATE];if(marker?.owner===historyOwner()){syncTabLayer();activeRoute='';syncRoute();}else if(tabLayer){tabLayer=false;section=entrySection;activeRoute='';syncRoute();}});
 document.addEventListener('click',e=>{if(window.piTabHistory||location.hash!==ROOT||!tabLayer||!e.target.closest?.('.settings-back'))return;e.preventDefault();e.stopImmediatePropagation();history.back();},true);
@@ -174,9 +366,9 @@ async function openConversation(panel,file,f,selection){
   panel.replaceChildren(form);showSettings();if(!profiles.length)status.textContent='暂无可执行的运行时，请先在设置中检查连接';request.focus({preventScroll:true});panel.scrollIntoView({block:'nearest'});
  }catch(error){panel.replaceChildren(h('p',{role:'alert'},error.message||'准备会话失败'),h('button',{type:'button',class:'btn',onclick:()=>openConversation(panel,file,f,selection)},'重试'));}
 }
-async function refreshCatalog(){if(loading)return;loading=true;loadError='';paintNotice();try{catalog=await api('/api/design-harness');catalog.files.forEach((f,i)=>Object.assign(FILES[i],f));}catch{loadError='暂时无法更新设计规范，请检查连接后重试。';}finally{loading=false;if(routeInfo().kind==='root')home();paintNotice();}}
+async function refreshCatalog(){if(loading)return;loading=true;loadError='';paintNotice();try{catalog=await api('/api/design-harness');catalog.files.forEach((f,i)=>{if(FILES[i])Object.assign(FILES[i],f);else FILES[i]={...f};});}catch{loadError='暂时无法更新设计规范，请检查连接后重试。';}finally{loading=false;if(routeInfo().kind==='root')home();paintNotice();}}
 function paintNotice(){if(!shell)return;const n=shell.querySelector('.dh-notice');n.replaceChildren();if(loadError)n.append(h('section',{class:'dh-error',role:'alert'},h('h3',{},'暂时无法更新设计规范'),h('p',{},loadError),h('button',{type:'button',class:'quiet',onclick:refreshCatalog},'重新读取')));if(routeInfo().kind==='root'&&loading&&!catalog)n.append(h('div',{class:'dh-loading',role:'status'},'正在读取规范与检查结果…'));}
-function render(){syncTabLayer();if(!shell){shell=h('section',{class:'dh-app','aria-label':'设计 harness'},h('div',{class:'dh-desktop-title'},'设计 harness'),h('nav',{id:'section-nav','aria-label':'设计 harness 分区'}),h('div',{class:'dh-notice'}),h('div',{class:'dh-content'}));app=shell.querySelector('.dh-content');shell.addEventListener('click',e=>{const el=e.target.closest('[data-action]');if(!el||!shell.contains(el))return;const m=/^(\w+)\((?:(\d+)|'([a-z-]+)')?\)/.exec(el.dataset.action);if(!m||!ACTIONS[m[1]])return;e.preventDefault();ACTIONS[m[1]](m[2]!==undefined?Number(m[2]):m[3]);});shell.addEventListener('keydown',e=>{const group=e.target.closest('[role="tablist"],.rt-chips');if(!group||!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const bs=[...group.querySelectorAll('button')],from=bs.indexOf(e.target);const to=e.key==='Home'?0:e.key==='End'?bs.length-1:Math.max(0,Math.min(bs.length-1,from+(e.key==='ArrowRight'?1:-1)));bs[to]?.click();const key=bs[to]?.dataset.action;[...shell.querySelectorAll('button')].find(b=>b.dataset.action===key)?.focus();});}syncRoute();shell.querySelector('.dh-desktop-title').hidden=routeInfo().kind!=='root';if(!catalog&&!loading&&!loadError)void refreshCatalog();return shell;}
-const ACTIONS={goSection,goLoop,chooseLoopArea,openLayer,readFile,chooseLoop,chooseInheritance,refreshCatalog,retryFile};
+function render(){syncTabLayer();if(!shell){shell=h('section',{class:'dh-app','aria-label':'设计 harness'},h('div',{class:'dh-desktop-title'},'设计 harness'),h('nav',{id:'section-nav','aria-label':'设计 harness 分区'}),h('div',{class:'dh-notice'}),h('div',{class:'dh-content'}));app=shell.querySelector('.dh-content');shell.addEventListener('click',e=>{const demo=e.target.closest('[data-dh-demo]');if(demo&&shell.contains(demo)){const kind=demo.dataset.dhDemo;const grp=demo.parentElement;if(grp){if(kind==='tab'){grp.querySelectorAll('[data-dh-demo="tab"]').forEach(b=>b.setAttribute('aria-selected',String(b===demo)));}else{grp.querySelectorAll(`[data-dh-demo="${kind}"]`).forEach(b=>b.setAttribute('aria-pressed',String(b===demo)));}window.piSegSync?.();}return;}const el=e.target.closest('[data-action]');if(!el||!shell.contains(el))return;const m=/^(\w+)\((?:(\d+)|'([a-z-]+)')?\)/.exec(el.dataset.action);if(!m||!ACTIONS[m[1]])return;e.preventDefault();ACTIONS[m[1]](m[2]!==undefined?Number(m[2]):m[3]);});shell.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches?.('g[data-action]')){e.preventDefault();e.target.dispatchEvent(new MouseEvent('click',{bubbles:true}));return;}const group=e.target.closest('[role="tablist"],.rt-chips');if(!group||!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const bs=[...group.querySelectorAll('button')],from=bs.indexOf(e.target);const to=e.key==='Home'?0:e.key==='End'?bs.length-1:Math.max(0,Math.min(bs.length-1,from+(e.key==='ArrowRight'?1:-1)));bs[to]?.click();const key=bs[to]?.dataset.action;[...shell.querySelectorAll('button')].find(b=>b.dataset.action===key)?.focus();});}syncRoute();shell.querySelector('.dh-desktop-title').hidden=routeInfo().kind!=='root';if(!catalog&&!loading&&!loadError)void refreshCatalog();return shell;}
+const ACTIONS={goSection,goLoop,chooseLoopArea,chooseAssetApp,chooseAssetTheme,chooseCompFamily,openLayer,openFlow,chooseFlow,readFile,chooseLoop,chooseInheritance,refreshCatalog,retryFile};
 window.piDesignHarness={render,navigation};window.piRouteModules?.register('design-harness',{render});
 })();

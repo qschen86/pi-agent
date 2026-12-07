@@ -3,9 +3,9 @@ import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
-import { designPolishFingerprint, designPolishLedgerEntries, isPolishUiFile, POLISH_RECORD_FILE, MAX_POLISH_ROUTES, type DesignPolishChecker, type DesignPolishProblem, type DesignPolishResult } from "@pi-agent/runtime-sessions";
+import { designPolishFingerprint, designPolishLedgerEntries, keepPassedEntries, isPolishUiFile, POLISH_RECORD_FILE, MAX_POLISH_ROUTES, type DesignPolishChecker, type DesignPolishProblem, type DesignPolishResult } from "@pi-agent/runtime-sessions";
 
-import { planPolishTargets, fileCoverage, type PolishTarget, type TargetResult } from "../../../scripts/design-polish-targets.mjs";
+import { planPolishTargets, fileCoverage, GLOBAL_SAMPLE_ROUTES, type PolishTarget, type TargetResult } from "../../../scripts/design-polish-targets.mjs";
 
 const execFileAsync = promisify(execFile);
 const HOST_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
@@ -18,6 +18,18 @@ interface PolishRunner {
 interface PageProbe { enumerateRoutes(dir: string): string[] }
 
 const git = async (root: string, args: string[]): Promise<string> => (await execFileAsync("git", ["-C", root, ...args], { maxBuffer: 16 * 1024 * 1024 })).stdout;
+
+/** 台账已有记录（坏行、读不到都跳过）：只用来判断这份内容是不是已经通过过。 */
+function readLedgerRows(file: string): Array<{ path: string; blob: string; status: "passed" | "failed" | "skipped" }> {
+  let text = "";
+  try { text = readFileSync(file, "utf8"); } catch { return []; }
+  const rows = [];
+  for (const line of text.split("\n")) {
+    if (!line.trim()) continue;
+    try { const e = JSON.parse(line); if (e?.path && e?.blob && e?.status) rows.push({ path: e.path, blob: e.blob, status: e.status }); } catch { /* 坏行 */ }
+  }
+  return rows;
+}
 
 /** 相对 main 累计改过的界面文件（含未提交、未跟踪）的 路径 + git blob 哈希。算不出来返回 undefined，不影响检查本身。 */
 async function uiFilesVsMain(root: string): Promise<Array<{ path: string; blob: string }> | undefined> {
@@ -52,7 +64,7 @@ export async function createDesignPolishChecker(hostRoot = HOST_ROOT, timeoutMs 
     try { registered = JSON.parse(readFileSync(join(hostRoot, "skills/platform/ui-design-refinement/targets.json"), "utf8")).targets; } catch { /* 未登记静态应用仍按目录定位 */ }
     const subRoutes: Record<string, string[]> = {};
     for (const path of changed) { const app = path.match(/^apps\/(?!web\/)([^/]+)\//)?.[1]; if (app) subRoutes[app] = probe.enumerateRoutes(join(root, "apps", app)); }
-    const plan = planPolishTargets({ root, changed, routes: probe.enumerateRoutes(join(root, "apps/web/public")), targets: registered, subRoutes, maxRoutes: MAX_POLISH_ROUTES });
+    const plan = planPolishTargets({ root, changed, routes: probe.enumerateRoutes(join(root, "apps/web/public")), targets: registered, subRoutes, maxRoutes: Math.max(MAX_POLISH_ROUTES, GLOBAL_SAMPLE_ROUTES.length) });
     // 检查前取哈希，检查后变动的内容不能借用这次结果。
     const blobs: Array<{ path: string; blob: string }> = [];
     for (const path of changed) { try { blobs.push({ path, blob: (await git(root, ["hash-object", "--", path])).trim() }); } catch { /* 删除 */ } }
@@ -74,7 +86,9 @@ export async function createDesignPolishChecker(hostRoot = HOST_ROOT, timeoutMs 
     if (ledgerFile) {
       try {
         const entries = designPolishLedgerEntries({ files: blobs, result, at: new Date().toISOString(), ...(meta?.platformSessionId ? { session: meta.platformSessionId } : {}) });
-        if (entries.length) { mkdirSync(dirname(ledgerFile), { recursive: true }); appendFileSync(ledgerFile, `${entries.map((e) => JSON.stringify(e)).join("\n")}\n`); }
+        // 已经通过的（路径 + 哈希）不因这次「没检查成」被降级：预算不足 / 预览起不来不是新证据
+        const keep = keepPassedEntries(entries, readLedgerRows(ledgerFile));
+        if (keep.length) { mkdirSync(dirname(ledgerFile), { recursive: true }); appendFileSync(ledgerFile, `${keep.map((e) => JSON.stringify(e)).join("\n")}\n`); }
       } catch { /* 台账写不进去不影响检查结果 */ }
     }
     try {

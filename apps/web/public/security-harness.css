@@ -1,0 +1,445 @@
+/* Settings owns the global header. All security harness navigation stays in the content. */
+.sh-app {
+  overflow-x: clip;
+  min-width: 0;
+  width: 100%;
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--fs-base);
+  line-height: 1.7;
+  padding-bottom: var(--safe-area-inset-bottom);
+}
+.sh-app * { box-sizing: border-box; }
+.sh-app [hidden] { display: none !important; }
+.sh-app button, .sh-app input, .sh-app textarea, .sh-app select { font: inherit; color: inherit; }
+.sh-app button { cursor: pointer; min-height: var(--touch); }
+.sh-app button:disabled { cursor: default; color: var(--muted); }
+.sh-app :is(button, input, textarea, select, summary):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.sh-app :is(h1, h2, h3, p) { margin: 0; }
+.sh-app h2 { font-size: var(--fs-h2); line-height: 1.5; }
+.sh-app h3 { font-size: var(--fs-lg); line-height: 1.5; }
+.sh-app .muted, .sh-app small { color: var(--muted); }
+.sh-app small { font-size: var(--fs-sm); }
+
+.sh-app .sh-desktop-title { display: none; font-size: var(--fs-h1); font-weight: 650; margin-bottom: var(--page-subtabs-gap); }
+.sh-app .sh-section-nav { margin: 0; padding: 0; background: transparent; }
+.sh-app .sh-primary-tabs { display: flex; width: 100%; max-width: 540px; gap: var(--sp-1); padding: 0; background: transparent; }
+.sh-app .sh-primary-tabs button {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--touch);
+  height: var(--touch);
+  white-space: nowrap;
+  padding: 0 var(--sp-2);
+  border: 0;
+  border-radius: var(--r-pill);
+  background: transparent;
+  color: var(--muted);
+  font-size: var(--fs-md);
+}
+.sh-app .sh-primary-tabs button[aria-selected="true"] { color: var(--accent); font-weight: 650; }
+.sh-app .sh-content { min-width: 0; padding: var(--sp-5) 0 var(--sp-6); }
+.sh-app .sh-purpose { margin-bottom: var(--sp-4); font-size: var(--fs-md); }
+.sh-app .sh-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2) var(--sp-3); flex-wrap: wrap; margin: var(--sp-5) 0 var(--sp-3); }
+.sh-app .sh-section-head:first-child { margin-top: 0; }
+.sh-app .sh-section-head h2 { white-space: nowrap; }
+.sh-app .sh-section-head small { min-width: 0; }
+
+/* 顶部三格防护概览（对齐设计 harness 统计卡） */
+.sh-app .sh-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-2); margin: 0 0 var(--sp-4); }
+.sh-app .sh-stats > div {
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  padding: var(--sp-3);
+  min-width: 0;
+}
+.sh-app .sh-stats dt { color: var(--muted); font-size: var(--fs-sm); }
+.sh-app .sh-stats dd { margin: var(--sp-1) 0 0; font-size: var(--fs-lg); font-weight: 650; overflow-wrap: anywhere; }
+.sh-app .sh-stats dd.ok { color: var(--ok); }
+.sh-app .sh-stats dd.warn { color: var(--warn); }
+
+/* 卡片容器 */
+.sh-app .sh-card {
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  padding: var(--sp-4);
+  margin-bottom: var(--sp-4);
+  min-width: 0;
+}
+.sh-app .sh-card-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; margin-bottom: var(--sp-3); }
+.sh-app .sh-card-sub { font-size: var(--fs-sm); color: var(--muted); }
+.sh-app .sh-controls { display: flex; flex-direction: column; gap: var(--sp-3); }
+.sh-app .sh-check { display: flex; align-items: flex-start; gap: var(--sp-2); font-size: var(--fs-md); cursor: pointer; }
+.sh-app .sh-check input[type="checkbox"] { width: auto; flex: none; margin-top: var(--sp-1); }
+.sh-app .sh-profile-row { display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap; font-size: var(--fs-md); }
+.sh-app .sh-profile-row select {
+  width: auto;
+  flex: 1 1 220px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--touch);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+
+/* 自定义敏感词添加与列表 */
+.sh-app .sh-add-row { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: nowrap; margin-bottom: var(--sp-3); }
+.sh-app .sh-add-row .sh-term-input,
+.sh-app .sh-add-row .sh-term-select,
+.sh-app .sh-add-row .sh-term-label {
+  width: auto;
+  min-height: var(--touch);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  font-size: var(--fs-md);
+  min-width: 0;
+}
+.sh-app .sh-add-row .sh-term-input { flex: 1 1 180px; }
+.sh-app .sh-add-row .sh-term-select { flex: 0 0 auto; }
+.sh-app .sh-add-row .sh-term-label { flex: 0 1 150px; }
+.sh-app .sh-add-row .sh-add-btn { flex: none; white-space: nowrap; }
+
+.sh-app .sh-lexicon { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
+.sh-app .sh-lexicon-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-ctl);
+  background: var(--surface-2);
+  min-width: 0;
+}
+.sh-app .sh-lexicon-val { flex: 1 1 auto; min-width: 0; font-size: var(--fs-md); overflow-wrap: anywhere; }
+.sh-app .sh-lexicon-tag {
+  flex: none;
+  font-size: var(--fs-sm);
+  color: var(--muted);
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+.sh-app .sh-del-btn {
+  flex: none;
+  min-height: var(--touch);
+  padding: 0 var(--sp-2);
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+
+/* 白名单与通用文本域 */
+.sh-app textarea.sh-textarea {
+  width: 100%;
+  min-width: 0;
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  font-size: var(--fs-md);
+  line-height: 1.6;
+  resize: vertical;
+}
+
+/* 未保存吸底保存条（单行不折行） */
+.sh-app .sh-savebar {
+  display: none;
+  position: sticky;
+  bottom: calc(var(--kb-inset) + var(--safe-area-inset-bottom));
+  z-index: var(--z-float);
+  align-items: center;
+  gap: var(--sp-2);
+  flex-wrap: nowrap;
+  margin-top: var(--sp-4);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-pop);
+}
+.sh-app .sh-savebar.dirty { display: flex; }
+.sh-app .sh-savebar > span { margin-right: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-md); }
+.sh-app .sh-savebar button { flex: none; white-space: nowrap; }
+
+/* 试测箱 */
+.sh-app .sh-dry-actions { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin-top: var(--sp-3); flex-wrap: wrap; }
+.sh-app .sh-dry-btns { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: nowrap; margin-left: auto; }
+.sh-app .sh-dry-btns button { white-space: nowrap; }
+.sh-app .sh-dry-result { margin-top: var(--sp-4); padding-top: var(--sp-4); border-top: 1px solid var(--border); display: flex; flex-direction: column; gap: var(--sp-3); }
+.sh-app .sh-dry-badges { display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; }
+.sh-app .sh-tag { display: inline-flex; align-items: center; gap: var(--sp-1); font-size: var(--fs-sm); padding: var(--sp-1) var(--sp-2); border-radius: var(--r-sm); background: var(--surface-2); color: var(--muted); }
+.sh-app .sh-tag.ok { color: var(--ok); background: var(--ok-soft); }
+.sh-app .sh-tag.warn { color: var(--warn); background: var(--warn-soft); }
+.sh-app .sh-dry-box {
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  font-size: var(--fs-md);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.sh-app .sh-dry-label { font-size: var(--fs-sm); color: var(--muted); margin-bottom: var(--sp-1); display: block; }
+.sh-app .sh-hit-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--sp-2); }
+.sh-app .sh-hit-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-1) var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-ctl);
+  background: var(--surface-2);
+  font-size: var(--fs-sm);
+  min-width: 0;
+}
+.sh-app .sh-hit-code { font-family: var(--mono); color: var(--accent); max-width: 100%; overflow-wrap: anywhere; }
+.sh-app .sh-hit-meta { min-width: 0; overflow-wrap: anywhere; color: var(--muted); flex: 1 1 120px; }
+.sh-app .sh-hit-prev { font-family: var(--mono); color: var(--text); max-width: 100%; overflow-wrap: anywhere; }
+
+/* 四层防护目录与核心文件（对齐设计 harness 列表风格） */
+.sh-app .sh-directory, .sh-app .sh-file-list {
+  border: 1px solid var(--border);
+  background: var(--surface);
+  border-radius: var(--r-lg);
+  padding: 0 var(--sp-4);
+}
+.sh-app .sh-layer-item { border-bottom: 1px solid var(--border); padding: var(--sp-3) 0; }
+.sh-app .sh-layer-item:last-child { border-bottom: 0; }
+.sh-app .sh-layer-item summary {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-height: var(--touch);
+  cursor: pointer;
+  list-style: none;
+}
+.sh-app .sh-layer-item summary::-webkit-details-marker { display: none; }
+.sh-app .sh-ordinal { font-size: var(--fs-sm); color: var(--muted); flex: 0 0 var(--sp-5); }
+.sh-app .sh-layer-main { flex: 1; min-width: 0; }
+.sh-app .sh-layer-main strong, .sh-app .sh-layer-main small { display: block; }
+.sh-app .sh-layer-count { font-size: var(--fs-sm); color: var(--muted); white-space: nowrap; flex-shrink: 0; }
+.sh-app .sh-layer-body { margin: var(--sp-2) 0 var(--sp-1) var(--sp-6); padding-top: var(--sp-2); border-top: 1px solid var(--border); font-size: var(--fs-sm); color: var(--muted); }
+.sh-app .sh-pill-list { display: flex; flex-wrap: wrap; gap: var(--sp-1); margin-top: var(--sp-2); }
+.sh-app .sh-pill { padding: var(--sp-1) var(--sp-2); border-radius: var(--r-pill); background: var(--surface-2); color: var(--text); font-size: var(--fs-sm); }
+
+.sh-app .sh-file-btn {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-3) 0;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  text-align: left;
+  min-width: 0;
+}
+.sh-app .sh-file-btn:last-child { border-bottom: 0; }
+.sh-app .sh-file-btn > span { min-width: 0; }
+.sh-app .sh-file-btn strong, .sh-app .sh-file-btn small { display: block; }
+.sh-app .sh-file-btn small { overflow-wrap: anywhere; }
+.sh-app .sh-file-btn em { font-style: normal; flex-shrink: 0; color: var(--accent); font-size: var(--fs-sm); }
+
+/* 两条链路覆盖对比（默认折叠）与能力标签 */
+.sh-app .sh-cmp-card { padding: var(--sp-3) var(--sp-4); }
+.sh-app .sh-cmp-summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-height: var(--touch);
+  cursor: pointer;
+  user-select: none;
+}
+.sh-app .sh-cmp-summary::-webkit-details-marker { display: none; }
+.sh-app .sh-cmp-title { min-width: 0; }
+.sh-app .sh-cmp-title strong { display: block; font-size: var(--fs-lg); font-weight: 650; line-height: 1.4; }
+.sh-app .sh-cmp-title small { display: block; font-size: var(--fs-sm); color: var(--muted); }
+.sh-app .sh-cmp-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  color: var(--accent);
+  font-size: var(--fs-sm);
+  font-weight: 550;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.sh-app .sh-cmp-toggle-close { display: none; }
+.sh-app .sh-cmp-card[open] .sh-cmp-toggle-open { display: none; }
+.sh-app .sh-cmp-card[open] .sh-cmp-toggle-close { display: inline; }
+.sh-app .sh-cmp-chev {
+  display: inline-block;
+  font-size: var(--fs-sm);
+  transition: transform var(--dur) var(--ease);
+}
+.sh-app .sh-cmp-card[open] > .sh-cmp-summary .sh-cmp-chev { transform: rotate(180deg); }
+.sh-app .sh-cmp-body { margin-top: var(--sp-3); }
+.sh-app .sh-cmp-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr) minmax(0, 1fr);
+  border-top: 1px solid var(--border);
+}
+.sh-app .sh-cmp-head, .sh-app .sh-cmp-row { display: contents; }
+.sh-app .sh-cmp-cell {
+  padding: var(--sp-2) var(--sp-1);
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 0;
+}
+.sh-app .sh-cmp-head .sh-cmp-cell { justify-content: flex-start; }
+.sh-app .sh-cmp-cell:first-child { padding-left: 0; }
+.sh-app .sh-cmp-cell:last-child { padding-right: 0; }
+.sh-app .sh-cmp-col-title { font-size: var(--fs-sm); font-weight: 650; color: var(--text); line-height: 1.35; }
+.sh-app .sh-cmp-col-sub { font-size: var(--fs-sm); color: var(--muted); line-height: 1.3; overflow-wrap: anywhere; }
+.sh-app .sh-cmp-label { font-size: var(--fs-md); color: var(--text); line-height: 1.35; }
+.sh-app .sh-cmp-val { align-items: flex-start; }
+
+.sh-app .sh-cap-strip { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin-top: var(--sp-2); }
+.sh-app .sh-cap-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-1) var(--sp-2);
+  border-radius: var(--r-pill);
+  font-size: var(--fs-sm);
+  font-weight: 550;
+  line-height: 1.3;
+  white-space: nowrap;
+  max-width: 100%;
+}
+.sh-app .sh-cap-chip.ok { background: var(--ok-soft); color: var(--ok); }
+.sh-app .sh-cap-chip.warn { background: var(--warn-soft); color: var(--warn); }
+.sh-app .sh-cap-chip.muted { background: var(--surface-2); color: var(--muted); }
+
+.sh-app .sh-fold { margin-top: var(--sp-2); }
+.sh-app .sh-fold summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-2);
+  min-height: var(--touch);
+  padding: var(--sp-1) 0;
+  color: var(--accent);
+  font-size: var(--fs-md);
+  font-weight: 550;
+  cursor: pointer;
+  user-select: none;
+}
+.sh-app .sh-fold summary::-webkit-details-marker { display: none; }
+.sh-app .sh-fold[open] > summary .sh-cmp-chev { transform: rotate(180deg); }
+.sh-app .sh-fold-body {
+  padding-top: var(--sp-2);
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  font-size: var(--fs-md);
+  color: var(--muted);
+}
+.sh-app .sh-fold-item strong { display: block; color: var(--text); font-size: var(--fs-md); margin-bottom: var(--sp-1); }
+.sh-app .sh-fold-item p { margin: 0; line-height: 1.65; }
+.sh-app .sh-fold-item p + p { margin-top: var(--sp-1); }
+
+/* 链路流程图（与设计 harness 同款 SVG token 体系） */
+.sh-app .sh-flow-tabs { display: flex; flex-wrap: wrap; gap: var(--sp-1); margin: 0 0 var(--sp-4); }
+.sh-app .sh-flow-tabs button {
+  min-height: var(--touch);
+  padding: 0 var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: var(--fs-md);
+}
+.sh-app .sh-flow-tabs button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 650;
+}
+.sh-app .sh-flow-svg { display: block; width: 100%; max-width: 460px; height: auto; margin: var(--sp-3) auto 0; overflow: visible; }
+.sh-fl-box { fill: var(--surface); stroke: var(--border); stroke-width: 1; }
+.sh-fl-end { fill: var(--accent-soft); stroke: var(--accent); }
+.sh-fl-warn { fill: var(--surface); stroke: var(--warn); stroke-dasharray: 4 3; stroke-width: 1.2; }
+.sh-fl-stripe { fill: none; stroke-width: 3; stroke-linecap: round; }
+.sh-fl-stripe-user { stroke: var(--accent); }
+.sh-fl-stripe-proxy { stroke: var(--ok); }
+.sh-fl-stripe-remote { stroke: var(--warn); }
+.sh-fl-stripe-vault { stroke: var(--muted); }
+.sh-fl-tag { font-size: var(--fs-sm); fill: var(--muted); }
+.sh-fl-title { font-size: var(--fs-md); font-weight: 650; fill: var(--text); }
+.sh-fl-sub { font-size: var(--fs-sm); fill: var(--muted); }
+.sh-fl-line { fill: none; stroke: var(--muted); stroke-width: 1.5; }
+.sh-fl-head { fill: var(--muted); }
+.sh-fl-edge { font-size: var(--fs-sm); fill: var(--muted); }
+
+/* 源码阅读二级页 */
+.sh-app .sh-source-path { font-size: var(--fs-sm); color: var(--muted); overflow-wrap: anywhere; margin-bottom: var(--sp-3); }
+.sh-app .sh-reader {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: var(--sp-4);
+  margin: var(--sp-3) 0;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  user-select: text;
+}
+.sh-app .sh-code {
+  font-family: var(--mono);
+  font-size: var(--fs-sm);
+  line-height: 1.7;
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  tab-size: 2;
+}
+.sh-app .sh-code-keyword { color: var(--accent); }
+.sh-app .sh-code-string { color: var(--ok); }
+.sh-app .sh-code-number { color: var(--warn); }
+.sh-app .sh-code-comment { color: var(--muted); font-style: italic; }
+
+.sh-app .sh-error { padding: var(--sp-3); border: 1px solid var(--bad); border-radius: var(--r-md); background: var(--surface); color: var(--bad); font-size: var(--fs-md); margin-bottom: var(--sp-3); }
+.sh-app .sh-notice { padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-2); color: var(--muted); font-size: var(--fs-sm); margin-bottom: var(--sp-3); }
+
+@media (min-width: 761px) {
+  .sh-app .sh-desktop-title:not([hidden]) { display: block; }
+  .sh-app .sh-content { max-width: 1000px; }
+  .settings-app-head[data-security-harness-inner="true"] .settings-back { display: grid; }
+}
+
+@media (max-width: 760px) {
+  .sh-app .sh-add-row { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto; gap: var(--sp-2); align-items: center; }
+  .sh-app .sh-add-row .sh-term-input,
+  .sh-app .sh-add-row .sh-term-select,
+  .sh-app .sh-add-row .sh-term-label { width: 100%; min-width: 0; }
+  .sh-app .sh-add-row .sh-term-input { grid-column: 1 / 3; grid-row: 1; }
+  .sh-app .sh-add-row .sh-add-btn { grid-column: 3; grid-row: 1; }
+  .sh-app .sh-add-row .sh-term-select { grid-column: 1; grid-row: 2; }
+  .sh-app .sh-add-row .sh-term-label { grid-column: 2 / 4; grid-row: 2; }
+  .sh-app .sh-savebar { padding: var(--sp-2) var(--sp-3); gap: var(--sp-2); }
+  .sh-app .sh-stats dd { font-size: var(--fs-md); }
+}
+
+@media (max-width: 359px) {
+  .sh-app .sh-primary-tabs { gap: 0; }
+  .sh-app .sh-primary-tabs button { font-size: var(--fs-sm); padding: 0 var(--sp-1); }
+  .sh-app .sh-directory, .sh-app .sh-file-list { padding: 0 var(--sp-3); }
+}

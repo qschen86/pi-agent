@@ -10,7 +10,12 @@ const EDITION = 'homebrew';
  * 名称 / 分类 / 概览 / 标签这类分类器要用的纯数据在 apps/web/src/artifact-products.ts，不在这里，
  * 否则任何一个公开模块 import artifacts.ts 就会在独立版构建时缺导出（v0.1.3 候选的真实故障）。
  */
-export const ARTIFACTS_STUB = 'export const ARTIFACT_CSP = "default-src none"; export class ArtifactLibrary {catalog(){return {schema:1,categories:[],items:[]}}version(){return null}versionManifest(){return null}read(){return null}}';
+export const ARTIFACTS_STUB = 'export const ARTIFACT_CSP = "default-src none"; export class ArtifactLibrary {catalog(){return {schema:1,categories:[],items:[] as Array<{id:string;name:string}>}}version(_id?:string){return null}versionManifest(_id?:string){return null}read(_id?:string,_rel?:string){return null}}';
+
+/**
+ * 独立版（Homebrew）的产物词表空桩：不携带维护者私有/未发布小游戏的名称、年级或地区标签。
+ */
+export const ARTIFACT_PRODUCTS_STUB = 'export interface ArtifactProduct { id: string; category: string; name: string; summary: string; tags: string[]; }\nexport const ARTIFACT_PRODUCTS: ArtifactProduct[] = [];\n';
 
 
 /** 私有应用 / 公开版没带的应用的 TS 源文件：只留空桩，不带真实代码。 */

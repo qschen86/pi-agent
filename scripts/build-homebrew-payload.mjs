@@ -9,7 +9,7 @@ import { CORE_COMPONENTS } from '../apps/homebrew/src/initialization.mjs';
 import { assertSafeTree } from '../apps/homebrew/src/release-safety.mjs';
 import { validatePayload } from '../apps/homebrew/src/payload.mjs';
 import { omittedAssetPattern, omittedSourcePattern } from '../apps/web/src/app-manifest.mjs';
-import { ARTIFACTS_STUB as artifactsStub, stubExports as stubSource, transformIndexHtml } from './lib/public-transform.mjs';
+import { ARTIFACTS_STUB as artifactsStub, ARTIFACT_PRODUCTS_STUB as artifactProductsStub, stubExports as stubSource, transformIndexHtml } from './lib/public-transform.mjs';
 // 匿名化（域名、本机用户名、家人称呼）只在维护者仓库里生效；公开源码包已经匿名，没有这个模块时按原样构建。
 const exporterPath = new URL('./lib/public-export.mjs', import.meta.url);
 const anonymize = existsSync(exporterPath) ? (await import(exporterPath.href)).anonymize : text => text;
@@ -40,6 +40,7 @@ const plugin = { name: 'core-edition', setup(builder) {
     let source = readFileSync(args.path, 'utf8');
     if (args.path.endsWith('/apps/web/src/platform-scheduled-tasks.ts')) source = source.replace('for (const task of defaultPlatformScheduledTasks()) merged.set(task.id, task);', '// Standalone edition displays only jobs registered by this running instance.');
     if (args.path.endsWith('/apps/web/src/artifacts.ts')) source = artifactsStub;
+    if (args.path.endsWith('/apps/web/src/artifact-products.ts')) source = artifactProductsStub;
     // Preserve every resource's original directory without embedding the build machine's absolute path.
     const resource = '../layout/' + relative(repo, args.path).split(sep).join('/');
     source = source.replace(/import\.meta\.url/g, `new URL(${JSON.stringify(resource)}, import.meta.url).href`);
@@ -204,7 +205,8 @@ try {
   writeFileSync(join(output, 'THIRD-PARTY-NOTICES.md'), '# Third-party notices\n\npi-agent 自有代码采用 MIT。第三方代码保持各自许可，MIT 不覆盖整个安装包。\n\nNode 由 Homebrew 单独提供，许可随其配方分发。npm 依赖版本、来源和许可路径见 third-party-packages.json；完整补充许可及上游来源见 licenses/。网页图标及 html-to-image 的原始声明保留在 layout/apps/web/public/。\n\n图像共享库含 LGPLv3 / MPL2.0 组件。版本见 licenses/sharp-libvips-1.2.4-versions.properties；各库版权及许可见 licenses/image-library/。未修改的对应源码、补丁和构建配方必须在同一仓库的发行渠道免费提供：随发行包放在同一个 Release，或放在按库版本固定的对应源码 Release（image-library-sources-库版本指纹，发行说明里给出链接），附件名 pi-agent-VERSION-image-library-sources.tar.gz。核对各源码 SHA256 见 licenses/image-library-source-receipt.json。\n\n允许按 LGPL 条款修改、替换和调试相关库，不对这些行为施加额外限制。库位于 node_modules/@img/sharp-libvips-darwin-arm64/lib/；修改后需重新构建。构建配方见 licenses/sharp-libvips-build/。\n');
   assertSafeTree(output);
   if (existsSync(exporterPath)) {
-    const { scanContents } = await import(exporterPath.href);
+    const { resolveReleaseLexicon, scanContents } = await import(exporterPath.href);
+    const lexicon = resolveReleaseLexicon({ privacyConfigFile: process.env.PI_AGENT_PRIVACY_CONFIG });
     const contents = {};
     const collect = (dir, prefix = '') => { for (const name of readdirSync(dir)) { const file = prefix + name, path = join(dir, name); if (file.startsWith('node_modules/') || file.startsWith('licenses/')) continue; if (lstatSync(path).isDirectory()) collect(path, file + '/'); else if (/\.(?:mjs|ts|js|json|html|css|md)$/.test(file)) contents[file] = readFileSync(path, 'utf8'); } };
     collect(output);
@@ -214,7 +216,7 @@ try {
       for (const address of [[10, 0, 0, 0], [172, 16, 0, 0], [192, 168, 0, 0]].map(parts => parts.join('.'))) allow[`${file}::private-lan-ip::${address}`] = 'RFC network boundary';
       allow[`${file}::secret::${['-----BEGIN', 'PRIVATE KEY-----'].join(' ')}`] = 'Key format validation marker';
     }
-    if (scanContents(contents, allow).length) throw Error('最终载荷隐私检查失败（敏感值已隐藏）');
+    if (scanContents(contents, allow, { lexicon }).length) throw Error('最终载荷隐私检查失败（敏感值已隐藏）');
   }
   const files = {};
   const walk = dir => { for (const name of readdirSync(dir)) { const path = join(dir, name); if (lstatSync(path).isDirectory()) walk(path); else files[relative(output, path).split(sep).join('/')] = createHash('sha256').update(readFileSync(path)).digest('hex'); } };

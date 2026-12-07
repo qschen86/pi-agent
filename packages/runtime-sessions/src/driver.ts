@@ -86,6 +86,8 @@ export interface StartTurnArgs {
   clientMessageId: string;
   /** 续聊前已持久化的累计请求数（目前 Codex 用来续上 tokenUsage 更新计数） */
   priorRequestCount?: number;
+  /** 宿主机本地隐私脱敏 Proxy（Pi / Claude Code 等走网络代理全链路脱敏与真 Key 离沙箱） */
+  privacyProxy?: { baseUrl: string; placeholderApiKey: string; protocol: "openai" | "anthropic" | "auto"; replaceApiKeyEnv?: boolean };
 }
 
 /** code：runtime 给出的结构化错误码（Codex codexErrorInfo、Claude 消息 error），用来区分认证失败与额度不足 */

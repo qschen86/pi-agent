@@ -1,3 +1,5 @@
+import { resolvePiProviderUpstream } from "@pi-agent/adapter-pi";
+import { LocalPrivacyProxy, PrivacyGuardEngine, type PrivacyProfile, type RegisteredProxyRoute, type TurnPrivacyStats } from "@pi-agent/privacy-guard";
 import { visibleBinding, visibleTurns } from "./turn-presentation.js";
 import {startCapabilityAccess} from './capability-access.js';
 import type {CapabilityHttpAccess} from './capability-access.js';
@@ -131,6 +133,14 @@ export interface ManagerOptions {
   codexHome?: string;
   /** 缓存监控触发异常时的回调 */
   onCacheAlert?: (event: CacheAlertEvent) => void;
+  /** 可逆隐私脱敏引擎（生产装配注入；不传时测试与脚本默认不改动提示词） */
+  privacy?: {
+    engine: PrivacyGuardEngine;
+    /** Pi 配置源目录（用于解析上游 baseUrl 与宿主机凭据） */
+    piSourceAgentDir?: string;
+    /** 可选复用外部已启动的 LocalPrivacyProxy */
+    proxy?: LocalPrivacyProxy;
+  };
 }
 
 interface StallEntry {
@@ -153,6 +163,12 @@ interface Running {
   stopRequested?: boolean;
   approvals: Set<string>;
   closeBrowser?:()=>Promise<void>;
+  privacy?: {
+    trackerKey: string;
+    scope: "full-proxy" | "app-io";
+    profile: PrivacyProfile;
+    route?: RegisteredProxyRoute;
+  };
   cacheProbe?: {
     turnStartedAtMs: number;
     prevTurnEndedAtMs?: number;
@@ -556,6 +572,11 @@ export class RuntimeSessionManager extends EventEmitter {
   private readonly platformSha: string;
   private readonly antigravityDataDir?: string;
   private readonly codexHome?: string;
+  readonly privacyEngine?: PrivacyGuardEngine;
+  private readonly privacyPiSourceDir?: string;
+  private privacyProxy?: LocalPrivacyProxy;
+  private privacyProxyStarting?: Promise<LocalPrivacyProxy>;
+  private ownsPrivacyProxy = false;
   readonly recovered: Promise<void>;
 
   constructor(opts: ManagerOptions) {
@@ -565,6 +586,11 @@ export class RuntimeSessionManager extends EventEmitter {
     this.platformSha = opts.platformSha ?? process.env["PI_AGENT_WEB_SHA"] ?? "local";
     this.antigravityDataDir = opts.antigravityDataDir;
     this.codexHome = opts.codexHome;
+    if (opts.privacy) {
+      this.privacyEngine = opts.privacy.engine;
+      this.privacyPiSourceDir = opts.privacy.piSourceAgentDir;
+      this.privacyProxy = opts.privacy.proxy;
+    }
     this.cacheMonitor = new CacheMonitor(this.store.dir, ...(opts.onCacheAlert ? [{ onAlert: opts.onCacheAlert }] : []));
     const migrated = this.store.migratePiNativePermissions();
     if (migrated.length) this.store.audit({ type: "pi-native-default-migration", sessions: migrated });
@@ -1848,7 +1874,16 @@ export class RuntimeSessionManager extends EventEmitter {
     try {
       this.store.updateBinding(platformSessionId, (x) => { const y = x.outbox?.find(z => z.messageId === messageId); if (y) y.steering = { at: new Date().toISOString(), actor, turnNo, clientMessageId }; }, undefined, { bump: false });
       this.outboxChanged(platformSessionId, "steer", actor, { messageId, turnNo });
-      await run.handle.steer({ clientMessageId, prompt: m.prompt, ...(images ? { images } : {}) });
+      let steerPrompt = m.prompt;
+      if (this.privacyEngine && run.privacy?.scope === "app-io" && this.privacyEngine.getConfig().enabled) {
+        steerPrompt = (await this.privacyEngine.anonymize(m.prompt, {
+          sessionId: platformSessionId,
+          trackerKey: run.privacy.trackerKey,
+          channel: "user_prompt",
+          profile: run.privacy.profile
+        })).text;
+      }
+      await run.handle.steer({ clientMessageId, prompt: steerPrompt, ...(images ? { images } : {}) });
       return this.store.binding(platformSessionId)!;
     } catch (e) {
       this.steeringInFlight.delete(key);
@@ -2266,6 +2301,8 @@ export class RuntimeSessionManager extends EventEmitter {
     let handle: TurnHandle;
     let capabilityAccess: Awaited<ReturnType<typeof startCapabilityAccess>> | undefined;
     let platformBrowser: Awaited<ReturnType<typeof startPlatformBrowser>> | undefined;
+    let privacyTurn: Running["privacy"] | undefined;
+    let privacyProxyArg: import("./driver.js").StartTurnArgs["privacyProxy"] | undefined;
     try {
       if (b.evaluationPolicyHash && this.evaluationPolicy(b.runtimeKind)?.policyHash !== b.evaluationPolicyHash) throw new DriverStageError("Evaluation policy changed; not dispatched", "create");
       if (b.evaluation) {
@@ -2357,6 +2394,20 @@ export class RuntimeSessionManager extends EventEmitter {
       }
       await this.markWorkspaceBaseline(b, turnNo);
       await this.markDesignBaseline(b, turnNo);
+      const preparedPrivacy = await this.prepareTurnPrivacy(b, turnNo, selectedModel);
+      if (preparedPrivacy) {
+        privacyTurn = preparedPrivacy.running;
+        privacyProxyArg = preparedPrivacy.driverProxy;
+        run.privacy = privacyTurn;
+        if (privacyTurn.scope === "app-io" && this.privacyEngine) {
+          dispatchPrompt = (await this.privacyEngine.anonymize(dispatchPrompt, {
+            sessionId: pid,
+            trackerKey: privacyTurn.trackerKey,
+            channel: "user_prompt",
+            profile: privacyTurn.profile
+          })).text;
+        }
+      }
       handle = await this.driver(b.runtimeKind).startTurn({
         platformSessionId: b.platformSessionId,
         ...(capabilityAccess ? {capabilityGateway:capabilityAccess.access}:{}),
@@ -2373,10 +2424,12 @@ export class RuntimeSessionManager extends EventEmitter {
         ...(b.roomRef && b.permissionMode === readOnlyPermissionMode(b.runtimeKind) ? { readOnlyRoom: true } : {}),
         ...(roleInstructions ? { roleInstructions } : {}),
         ...(b.evaluation ? { evaluation: structuredClone(b.evaluation) } : {}),
+        ...(privacyProxyArg ? { privacyProxy: privacyProxyArg } : {}),
         prompt: dispatchPrompt, ...(input.attachmentIds?.length ? { images: this.attachments.images(input.attachmentIds, pid) } : {}), clientMessageId: turn.clientMessageId,
         ...(priorRequestCount !== undefined ? { priorRequestCount } : {})
       }, sink);
     } catch (e) {
+      privacyTurn?.route?.dispose();
       this.capabilityHttp.get(pid)?.setTurn(undefined);
       await capabilityAccess?.dispose();
       await platformBrowser?.dispose();
@@ -2428,6 +2481,7 @@ export class RuntimeSessionManager extends EventEmitter {
     if (run.stopRequested) void handle.interrupt().catch(() => {});
     const result = await handle.done;
     const closeBrowser = async () => {
+      privacyTurn?.route?.dispose();
       this.capabilityHttp.get(pid)?.setTurn(undefined);
       await capabilityAccess?.dispose();
       await platformBrowser?.dispose();
@@ -2455,12 +2509,13 @@ export class RuntimeSessionManager extends EventEmitter {
       this.observeSlot(op, b, "not-executed");
     } else this.sharedSlots.markUnknown(b.identityScopeId, operationId, result.reason ?? "Native terminal result unconfirmed");
     const cacheProbe = run.cacheProbe;
+    const finishedPrivacy = run.privacy;
     this.running.delete(pid);
     const finalTurnResult = terminal ? result
       : result.processEnded && result.status !== "unknown" ? result
       : rejection ? { ...result, status: "failed" as const }
       : { ...result, status: "unknown" as const, reason: [result.reason ?? "原生终态尚未确认", result.processEnded ? "进程已结束，名额已释放" : ""].filter(Boolean).join("；") };
-    this.finishTurn(pid, turnNo, finalTurnResult, run.stopRequested === true, cacheProbe);
+    this.finishTurn(pid, turnNo, finalTurnResult, run.stopRequested === true, cacheProbe, finishedPrivacy);
     // 额度：本轮结束后刷新一次（失败不影响会话）
     void this.refreshRateLimit(b.runtimeKind).catch(() => {});
     if (turnNo === 1 && b.nativeSessionId && this.store.binding(pid)?.titleGeneration) {
@@ -2583,7 +2638,125 @@ export class RuntimeSessionManager extends EventEmitter {
     this.finishTurn(pid, turnNo, { status, reason }, status === "cancelled");
   }
 
-  private finishTurn(pid: string, turnNo: number, r: TurnResult, stopRequested: boolean, cacheProbe?: Running["cacheProbe"]): void {
+  private async ensurePrivacyProxy(): Promise<LocalPrivacyProxy | undefined> {
+    if (!this.privacyEngine) return undefined;
+    if (this.privacyProxy) return this.privacyProxy;
+    if (!this.privacyProxyStarting) {
+      const proxy = new LocalPrivacyProxy({ engine: this.privacyEngine });
+      this.privacyProxyStarting = proxy.start().then(() => {
+        this.privacyProxy = proxy;
+        this.ownsPrivacyProxy = true;
+        return proxy;
+      }).catch((err) => {
+        this.privacyProxyStarting = undefined;
+        throw err;
+      });
+    }
+    return this.privacyProxyStarting;
+  }
+
+  private async prepareTurnPrivacy(
+    b: SessionBinding,
+    turnNo: number,
+    selectedModel: string | undefined
+  ): Promise<{ running: NonNullable<Running["privacy"]>; driverProxy?: import("./driver.js").StartTurnArgs["privacyProxy"] } | undefined> {
+    const engine = this.privacyEngine;
+    if (!engine || b.evaluation) return undefined;
+    const cfg = engine.getConfig();
+    if (!cfg.enabled || cfg.defaultProfile === "off") return undefined;
+    const profile: PrivacyProfile = cfg.defaultProfile;
+    const trackerKey = `${b.platformSessionId}:turn:${turnNo}`;
+
+    // Pi 与 Claude Code 支持走宿主机本地 LLM Proxy（全链路脱敏 + Pi 真实 API Key 离沙箱）
+    if (b.runtimeKind === "pi") {
+      const modelRef = selectedModel ?? b.effectiveModel ?? b.requestedModel;
+      const slash = modelRef?.indexOf("/") ?? -1;
+      const provider = modelRef && slash > 0 ? modelRef.slice(0, slash) : undefined;
+      const upstream = provider ? resolvePiProviderUpstream(provider, { sourceAgentDir: this.privacyPiSourceDir }) : undefined;
+      if (upstream) {
+        try {
+          const proxy = await this.ensurePrivacyProxy();
+          if (proxy) {
+            const route = proxy.registerRoute({
+              sessionId: b.platformSessionId,
+              trackerKey,
+              upstreamBaseUrl: upstream.baseUrl,
+              protocol: upstream.protocol,
+              upstreamAuth: { headerName: upstream.authHeaderName, headerValue: upstream.authHeaderValue },
+              profile
+            });
+            return {
+              running: { trackerKey, scope: "full-proxy", profile, route },
+              driverProxy: { baseUrl: route.proxyBaseUrl, placeholderApiKey: route.placeholderApiKey, protocol: upstream.protocol, replaceApiKeyEnv: true }
+            };
+          }
+        } catch {
+          /* Proxy 启动失败时安全回退到 app-io 编排层 */
+        }
+      }
+    } else if (b.runtimeKind === "claude-code") {
+      try {
+        const proxy = await this.ensurePrivacyProxy();
+        if (proxy) {
+          const upstreamBase = process.env["ANTHROPIC_BASE_URL"]?.trim() || "https://api.anthropic.com";
+          const apiKey = process.env["ANTHROPIC_API_KEY"]?.trim();
+          const route = proxy.registerRoute({
+            sessionId: b.platformSessionId,
+            trackerKey,
+            upstreamBaseUrl: upstreamBase,
+            protocol: "anthropic",
+            ...(apiKey ? { upstreamAuth: { headerName: "x-api-key", headerValue: apiKey } } : {}),
+            profile
+          });
+          return {
+            running: { trackerKey, scope: "full-proxy", profile, route },
+            driverProxy: { baseUrl: route.proxyBaseUrl, placeholderApiKey: route.placeholderApiKey, protocol: "anthropic", replaceApiKeyEnv: Boolean(apiKey) }
+          };
+        }
+      } catch {
+        /* 回退到 app-io 编排层 */
+      }
+    }
+
+    return { running: { trackerKey, scope: "app-io", profile } };
+  }
+
+  private deanonymizeEventIfNeeded(pid: string, turnNo: number, e: DriverEvent): DriverEvent {
+    const engine = this.privacyEngine;
+    if (!engine) return e;
+    const run = this.running.get(pid);
+    if (run && run.privacy?.scope === "full-proxy") return e;
+    const trackerKey = run?.turnNo === turnNo && run.privacy ? run.privacy.trackerKey : `${pid}:turn:${turnNo}`;
+    const ctx = { sessionId: pid, trackerKey };
+    let changed = false;
+    let nextText = e.text;
+    if (typeof e.text === "string" && e.text.includes("⟪PII:")) {
+      const restored = engine.deanonymize(e.text, ctx);
+      if (restored !== e.text) { nextText = restored; changed = true; }
+    }
+    let nextTool = e.tool;
+    if (e.tool) {
+      let toolChanged = false;
+      let input = e.tool.input;
+      let output = e.tool.output;
+      if (typeof input === "string" && input.includes("⟪PII:")) {
+        const r = engine.deanonymize(input, ctx);
+        if (r !== input) { input = r; toolChanged = true; }
+      }
+      if (typeof output === "string" && output.includes("⟪PII:")) {
+        const r = engine.deanonymize(output, ctx);
+        if (r !== output) { output = r; toolChanged = true; }
+      }
+      if (toolChanged) {
+        nextTool = { ...e.tool, ...(input !== undefined ? { input } : {}), ...(output !== undefined ? { output } : {}) };
+        changed = true;
+      }
+    }
+    if (!changed) return e;
+    return { ...e, ...(nextText !== undefined ? { text: nextText } : {}), ...(nextTool ? { tool: nextTool } : {}) };
+  }
+
+  private finishTurn(pid: string, turnNo: number, r: TurnResult, stopRequested: boolean, cacheProbe?: Running["cacheProbe"], privacyCtx?: Running["privacy"]): void {
     // 本轮结束：看门狗计时随本轮失效，不能跨轮累计
     this.stalls.delete(pid);
     this.armStallSweep();
@@ -2615,6 +2788,44 @@ export class RuntimeSessionManager extends EventEmitter {
     const nt = b.turns.find((t) => t.turnNo === turnNo)?.nativeTurnId;
     const cacheStats = status === "completed" && cacheProbe ? this.observeTurnCache(pid, turnNo, cacheProbe, Date.parse(now)) : undefined;
     const contextStats = this.observeTurnContext(pid, turnNo, cacheProbe, cacheStats);
+    const rawPrivacyStats: TurnPrivacyStats | undefined = this.privacyEngine && privacyCtx
+      ? this.privacyEngine.consumeTurnStats(privacyCtx.trackerKey, { scope: privacyCtx.scope, profile: privacyCtx.profile })
+      : undefined;
+    const proxyRequests = privacyCtx?.scope === "full-proxy" ? privacyCtx.route?.getRequestCount() : undefined;
+    const turnUsageDelta = cacheProbe ? Math.max(0, this.store.usageFor(pid).length - cacheProbe.beforeUsageCount) : 0;
+    const proxyBypassed = Boolean(
+      privacyCtx &&
+      privacyCtx.scope === "full-proxy" &&
+      status === "completed" &&
+      proxyRequests === 0 &&
+      turnUsageDelta > 0
+    );
+    const privacyStats: TurnPrivacyStats | undefined = proxyBypassed
+      ? {
+          protectedCount: 0,
+          uniqueEntities: 0,
+          restoredCount: 0,
+          unrestoredPlaceholders: 0,
+          scope: privacyCtx!.scope,
+          engine: this.privacyEngine?.getConfig().l2Presidio?.enabled ? "node-l1+presidio" : "node-l1",
+          profile: privacyCtx!.profile,
+          proxyRequests: 0,
+          bypassed: true,
+          bypassReason: "本轮已开启全链路隐私代理，但 0 次模型请求经由本机代理；请检查独立 Pi runtime 版本或代理配置",
+          byCategory: [],
+          items: []
+        }
+      : rawPrivacyStats && rawPrivacyStats.protectedCount > 0
+        ? { ...rawPrivacyStats, ...(proxyRequests !== undefined ? { proxyRequests } : {}) }
+        : undefined;
+    const privacyGuard = privacyCtx && !proxyBypassed
+      ? {
+          active: true,
+          scope: privacyCtx.scope,
+          profile: privacyCtx.profile,
+          ...(proxyRequests !== undefined ? { proxyRequests } : {})
+        }
+      : undefined;
     this.store.upsertEvent(pid, {
       // 与原生历史里的 turn 结束记录同 key：回补时合并，不重复显示
       key: nt ? `turn:${nt}` : `platform:turn-end:${turnNo}`, kind: "turn-status", status, text: status === "completed" ? "本轮完成" : b.statusReason ?? "", turnNo,
@@ -2622,7 +2833,9 @@ export class RuntimeSessionManager extends EventEmitter {
       completionPending: b.turns.find(t => t.turnNo === turnNo)?.completionPending === true,
       displayTurnNo: visibleTurns(b.turns).find(t => t.executionTurnNos?.includes(turnNo))?.displayTurnNo,
       ...(cacheStats ? { cacheStats } : {}),
-      ...(contextStats ? { contextStats } : {})
+      ...(contextStats ? { contextStats } : {}),
+      ...(privacyStats ? { privacyStats } : {}),
+      ...(privacyGuard ? { privacyGuard } : {})
     });
     this.emitEvent(pid);
     this.emit("session", { platformSessionId: pid });
@@ -3312,7 +3525,7 @@ export class RuntimeSessionManager extends EventEmitter {
         this.store.stepOperation(operationId, "native-turn", `原生 turn ${turnId}`);
       },
       event: (e) => {
-        this.ingest(pid, e, turnNo);
+        this.ingest(pid, this.deanonymizeEventIfNeeded(pid, turnNo, e), turnNo);
         const b = this.store.binding(pid);
         if (!this.running.has(pid) && b?.turns.at(-1)?.turnNo === turnNo && b.turns.at(-1)?.status === "completed") {
           this.store.updateBinding(pid, x => { delete x.quickReplies; delete x.quickAction; }, undefined, { bump: false });
@@ -5012,6 +5225,11 @@ export class RuntimeSessionManager extends EventEmitter {
     this.shuttingDown = true;
     // 会话级 MCP 端点的令牌随进程失效：关机即关端口，不等最后一条连接超时。
     for (const sessionId of [...this.capabilityHttp.keys()]) void this.closeCapabilityHttp(sessionId);
+    if (this.ownsPrivacyProxy && this.privacyProxy) {
+      void this.privacyProxy.close().catch(() => {});
+      this.privacyProxy = undefined;
+      this.ownsPrivacyProxy = false;
+    }
     for (const timer of this.reservationTimers.values()) clearTimeout(timer);
     this.reservationTimers.clear();
     this.titleWorker?.stop();

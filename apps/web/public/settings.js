@@ -59,6 +59,8 @@
     // 自愈：圆角心形 + 十字
     selfheal: '<path d="M12 20.4S4.4 15.8 4.4 10.4a4.4 4.4 0 0 1 7.6-3 4.4 4.4 0 0 1 7.6 3c0 5.4-7.6 10-7.6 10z"/><path d="M12 9.2v4M10 11.2h4"/>',
     designharness: '<rect x="4" y="4" width="6" height="6" rx="2"/><rect x="14" y="4" width="6" height="6" rx="2"/><rect x="4" y="14" width="6" height="6" rx="2"/><path d="M14 17h6m-3-3v6"/>',
+    // 安全 harness：圆角盾牌 + 勾
+    securityharness: '<path d="M12 3.4 19 6.2v5.4c0 4.5-3 7.6-7 9-4-1.4-7-4.5-7-9V6.2l7-2.8z"/><path d="M9.2 12.1 11.1 14l3.8-4"/>',
     // 迭代升级：圆角立方体
     upgrades: '<path d="M12 3.6 19.8 8v8L12 20.4 4.2 16V8z"/><path d="M4.2 8 12 12.4 19.8 8M12 12.4v8"/>',
   };
@@ -81,13 +83,14 @@
     { id: "stats", group: "base", label: "统计", desc: "消耗、会话、部署的趋势与拆解", href: "#/stats" },
     { id: "selfheal", group: "base", label: "自愈", desc: "夜间检查、分层与待处理" },
     { id: "designharness", group: "base", label: "设计 harness", desc: "基础规范、Loop 与核心文件" },
+    { id: "securityharness", group: "base", label: "安全 harness", desc: "可逆脱敏、规则词库与防护链路" },
     { id: "upgrades", group: "base", label: "迭代升级", desc: "新稳定版检测与更新记录" },
   ];
   // 旧分组 ID 兼容映射（除了 app.js 路由重定向，也保护直接设置 ui.settings.section 的场景）。
   const SECTION_ALIAS = { scheduled: "selfheal", cache: "reply", navmode: "reply", sessionlist: "reply", auth: "login", capabilities: "notifications", noticeservice: "notifications" };
   // 二级页：不在目录里出现，只能从父页进入（返回也回到父页）。
   const SUBS = {
-    connectionaudit: { parent: "enhancement", label: "调用记录" },
+    connectionaudit: { parent: "enhancement", label: "使用记录" },
   };
   const visibleSections = () => SECTIONS.filter((item) => !item.show || item.show());
 
@@ -126,6 +129,10 @@
       case "theme": {
         const mode = window.piTheme?.mode?.() || "system";
         return { label: mode === "dark" ? "深色" : mode === "light" ? "浅色" : "跟随系统", tone: "info" };
+      }
+      case "securityharness": {
+        const cfg = typeof ui === "undefined" ? null : ui.securityHarnessConfig;
+        return cfg && cfg.enabled === false ? { label: "已关闭", tone: "warn" } : null;
       }
       default:
         return null;
@@ -730,20 +737,23 @@
     if (!s.skillsLoaded) void loadSkills();
     const list = Array.isArray(s.skills) ? s.skills : [];
     const intro = h("div", { class: "settings-page-intro", "data-skills-intro": "" },
-      h("p", { class: "settings-note" }, "在输入框写 /技能名，平台会在这一轮把说明展开给 runtime。关掉的技能不出现在 / 菜单里，已经跑过的会话不受影响。"),
+      h("p", { class: "settings-note" }, "在会话输入框输入对应指令即可调用，关闭后不再出现在快捷菜单中。"),
       h("section", { class: "card settings-rows" },
         s.skillsError ? h("p", { class: "field-error", role: "alert" }, s.skillsError,
           h("button", { type: "button", class: "btn small", onclick: () => { s.skillsError = ""; s.skillsLoaded = false; renderMain(); } }, "重试")) : null,
         !s.skillsLoaded ? skeletonRows(3, "正在读取技能…")
           : !list.length ? h("p", { class: "settings-note" }, "这台机器上没有平台技能。") : null,
-        ...list.map((skill) => settingsRow(skill.name, `${skill.description || ""} · /${skill.name}${skill.id && skill.id !== skill.name ? ` · /${skill.id}` : ""}`.replace(/^ · /, ""), h("input", {
-          type: "checkbox", role: "switch", class: "settings-switch", "aria-label": skill.name,
-          checked: skill.enabled !== false, disabled: s.skillsBusy === skill.id,
-          onchange: (event) => { event.target.checked = skill.enabled !== false; void toggleSkill(skill, !(skill.enabled !== false)); },
-        }), {
-          cls: s.skillsBusy === skill.id ? "is-busy" : "",
-          attrs: { "data-skill": skill.id },
-        }))));
+        ...list.map((skill) => h("label", { class: `settings-row${s.skillsBusy === skill.id ? " is-busy" : ""}`, "data-skill": skill.id },
+          h("div", { class: "settings-row-text" },
+            h("div", { class: "connection-title-line" },
+              h("b", {}, skill.name),
+              h("span", { class: "connection-cmd-chip" }, `/${skill.name}`)),
+            skill.description ? h("p", {}, skill.description) : null),
+          h("input", {
+            type: "checkbox", role: "switch", class: "settings-switch", "aria-label": skill.name,
+            checked: skill.enabled !== false, disabled: s.skillsBusy === skill.id,
+            onchange: (event) => { event.target.checked = skill.enabled !== false; void toggleSkill(skill, !(skill.enabled !== false)); },
+          })))));
     return [intro];
   }
 
@@ -912,7 +922,7 @@
   }
   function sectionHref(id) { return `#/settings/${id}`; }
   function managementTabs() {
-    if (installsRoute() || ruDetailRoute() || shBoardRoute() || shPendingRoute() || shRoundRoute() || shLayersRoute() || shBoardsRoute() || section() === "connectionaudit") return null;
+    if (installsRoute() || ruDetailRoute() || shBoardRoute() || shPendingRoute() || shRoundRoute() || shLayersRoute() || shBoardsRoute() || section() === "connectionaudit" || (section() === "connections" && connectionsState.view !== "home")) return null;
     const groups = {
       enhancement: [["connections", "服务连接", "enhancement"], ["skills", "技能", "enhancement/skills"]],
       upgrades: [["runtimeupdates", "运行时", "upgrades"], ["appversion", "APP", "upgrades/app"], ["version", "平台前端", "upgrades/frontend"]],
@@ -1088,6 +1098,18 @@
     const known = (state().shOverview?.boards || []).find((b) => b.id === state().extra);
     return known || { id: state().extra, name: "板块" };
   }
+  /** #/settings/enhancement/account-<id>：服务连接的账号详情二级页。 */
+  function enhancementAccountRoute() {
+    if (state().section !== "enhancement" || !state().extra) return null;
+    const m = /^account-([A-Za-z0-9_-]+)$/.exec(state().extra);
+    return m ? m[1] : null;
+  }
+  /** #/settings/enhancement/connect-<provider>：服务连接的连接向导二级页。 */
+  function enhancementConnectRoute() {
+    if (state().section !== "enhancement" || !state().extra) return null;
+    const m = /^connect-([a-z0-9-]+)$/.exec(state().extra);
+    return m ? m[1] : null;
+  }
   function installsSection() {
     const page = window.piAndroidShell?.installsPage?.();
     return page ? [page] : [h("section", { class: "card settings-card" }, h("p", { class: "muted small" }, "安装历史只在 Android 客户端里可用。"))];
@@ -1104,28 +1126,48 @@
     const subRoute = installsRoute();
     const ru = ruDetailRoute();
     const dh = section() === "designharness" ? window.piDesignHarness?.navigation?.() : null;
+    const sec = section() === "securityharness" ? window.piSecurityHarness?.navigation?.() : null;
+    const harness = dh || sec;
     const shPending = shPendingRoute();
     const sh = shBoardRoute();
     const shRoundId = shRoundRoute();
     const shLayers2 = shLayersRoute();
     const shBoards2 = shBoardsRoute();
     const shRoundData = shRoundId && state().shRound && state().shRound.round?.runId === shRoundId ? state().shRound.round : null;
-    // 二级页（安装历史、runtime 详情、自愈板块/待决定/轮次、调用记录、应用设置）的返回回到直接父页，其余回到目录。
+    const memPipe = section() === "memory" && state().extra === "pipeline";
+    const connSub = section() === "connections" && (connectionsState.view !== "home" || !!enhancementAccountRoute() || !!enhancementConnectRoute());
+    const connAccount = connSub && connectionsState.accountId ? connectionsState.connections.find((x) => x.id === connectionsState.accountId) : null;
+    // 二级页（安装历史、runtime 详情、自愈板块/待决定/轮次、使用记录、服务连接子页、应用设置、记忆提炼与注入）的返回回到直接父页，其余回到目录。
     // 板块详情返回板块列表；其余自愈二级页回自愈首页
-    const backTarget = dh?.backHref || (subRoute ? "#/settings/upgrades/app" : ru ? "#/settings/upgrades" : sh ? "#/settings/selfheal/boards" : (shRoundId || shPending || shLayers2 || shBoards2) ? "#/settings/selfheal" : sub ? `#/settings/${sub.parent}` : detail ? (scope === "apps" ? "#/settings/application" : "#/settings") : backHref());
-    const backLabel = dh?.backLabel || (subRoute ? "返回迭代升级" : ru ? "返回迭代升级" : sh ? "返回板块列表" : (shRoundId || shPending || shLayers2 || shBoards2) ? "返回自愈" : sub ? `返回${SECTIONS.find((x) => x.id === sub.parent)?.label || "上一页"}` : scope === "apps" ? "返回应用设置" : "返回设置");
-    const title = dh && (phone.matches || dh.internal) ? dh.title : subRoute ? "安装历史" : ru ? ru.label.replace(/（.*?）/g, "") : shPending ? "等你决定" : shLayers2 ? "六层与定时任务" : shBoards2 ? "板块与检查策略" : sh ? sh.name : shRoundId ? (shRoundData ? `${shDay(shRoundData.startedAt)} 体检报告` : "体检报告") : appId ? (app?.name || "应用设置") : (phone.matches && !root) ? (sub?.label || item?.label || "系统设置") : "系统设置";
-    // 自愈一级页的标题栏右侧：架构图入口（弹层，不占路由）。二级页不重复出现。
-    const arch = section() === "selfheal" && !state().extra && !sh && !shRoundId && !shPending && !shLayers2 && !shBoards2 && !subRoute
+    const backTarget = harness?.backHref || (memPipe ? "#/settings/memory" : connSub ? "#/settings/enhancement" : subRoute ? "#/settings/upgrades/app" : ru ? "#/settings/upgrades" : sh ? "#/settings/selfheal/boards" : (shRoundId || shPending || shLayers2 || shBoards2) ? "#/settings/selfheal" : sub ? `#/settings/${sub.parent}` : detail ? (scope === "apps" ? "#/settings/application" : "#/settings") : backHref());
+    const backLabel = harness?.backLabel || (memPipe ? "返回记忆" : connSub ? "返回能力增强" : subRoute ? "返回迭代升级" : ru ? "返回迭代升级" : sh ? "返回板块列表" : (shRoundId || shPending || shLayers2 || shBoards2) ? "返回自愈" : sub ? `返回${SECTIONS.find((x) => x.id === sub.parent)?.label || "上一页"}` : scope === "apps" ? "返回应用设置" : "返回设置");
+    const connTitle = connectionsState.view === "wizard" ? `连接 ${connectionLabel(connectionsState.provider)}` : (connAccount?.label || (connectionsState.loaded ? `${connectionLabel(connectionsState.provider)} 账号` : "账号详情"));
+    const title = harness && (phone.matches || harness.internal) ? harness.title : memPipe ? "提炼与注入" : (connSub && phone.matches) ? connTitle : subRoute ? "安装历史" : ru ? ru.label.replace(/（.*?）/g, "") : shPending ? "等你决定" : shLayers2 ? "六层与定时任务" : shBoards2 ? "板块与检查策略" : sh ? sh.name : shRoundId ? (shRoundData ? `${shDay(shRoundData.startedAt)} 体检报告` : "体检报告") : appId ? (app?.name || "应用设置") : (phone.matches && !root) ? (sub?.label || item?.label || "系统设置") : "系统设置";
+    // 顶栏右侧操作：记忆手机端「⋯」/ 自愈架构图 / 能力增强「使用记录」或「取消」 / 使用记录「刷新」
+    const headAction = phone.matches && section() === "memory" && !memPipe && typeof window.piMemoryHeaderMenu === "function"
+      ? window.piMemoryHeaderMenu()
+      : section() === "selfheal" && !state().extra && !sh && !shRoundId && !shPending && !shLayers2 && !shBoards2 && !subRoute
       ? h("button", { type: "button", class: "settings-head-action", "data-self-heal-arch": "", "aria-haspopup": "dialog", "aria-label": "自愈架构图：六个层与层里的板块、执行", title: "架构图", onclick: () => openSelfHealArch() },
         shArchIcon(), h("span", { class: "settings-head-action-text" }, "架构"))
+      : section() === "connections" && connectionsState.view !== "wizard"
+        ? h("a", { class: "settings-head-action", href: "#/settings/connectionaudit", onclick: () => { connectionsState.filterConnection = connAccount ? connAccount.id : ""; } }, h("span", { class: "settings-head-action-text" }, "使用记录"))
+      : section() === "connectionaudit"
+        ? h("button", { type: "button", class: "settings-head-action", onclick: () => void loadConnectionAudit() }, h("span", { class: "settings-head-action-text" }, "刷新"))
       : null;
-    return h("header", { class: "settings-app-head page-navigation-head", "data-design-harness-inner": dh?.internal ? "true" : null },
+    const backAttrs = {
+      class: "settings-back",
+      href: backTarget,
+      "aria-label": root ? "返回上一页" : backLabel,
+      title: "返回",
+      // 完整路由环境下由 router-stack 统一退栈回能力增强列表页；仅加载 settings.js 的单测环境兜底就地回首页。
+      ...(connSub && !window.piRouter && typeof window.route !== "function" ? { onclick: (ev) => { ev.preventDefault(); connectionHome(); } } : {}),
+    };
+    return h("header", { class: "settings-app-head page-navigation-head", "data-design-harness-inner": dh?.internal ? "true" : null, "data-security-harness-inner": sec?.internal ? "true" : null },
       h("div", { class: "settings-head-row" },
         // 返回只留一个图标（不再带「返回」文字），标题紧跟其后左对齐。
-        (!root || phone.matches) ? h("a", { class: "settings-back", href: backTarget, "aria-label": root ? "返回上一页" : backLabel, title: "返回" }, backIcon()) : null,
+        (!root || phone.matches) ? h("a", backAttrs, backIcon()) : null,
         h("div", { class: "settings-app-title" }, h("h1", {}, title)),
-        arch),
+        headAction),
       // 手机进入具体设置页后，顶部只留返回图标和标题；范围标签属于设置首页，不在详情页重复出现。
       detail ? null : scopeTabs());
   }
@@ -1548,6 +1590,18 @@
     return modulePlaceholder("设计 harness", !!s.designHarnessLoading);
   }
 
+  function securityHarnessSection() {
+    if (window.piSecurityHarness) return window.piSecurityHarness.render();
+    const s = state();
+    if (!s.securityHarnessLoading) {
+      s.securityHarnessLoading = true;
+      const loading = ensureSectionModule("security-harness");
+      if (!loading) s.securityHarnessLoading = false;
+      else void loading.finally(() => { s.securityHarnessLoading = false; if (ui.view === "settings" && section() === "securityharness") renderMain(); });
+    }
+    return modulePlaceholder("安全 harness", !!s.securityHarnessLoading);
+  }
+
   // 外部资源：主导航里的「资源」搬进设置，内容和 #/resources 是同一份（嵌入模式去掉它自己的页头）。
   function resourcesSection() {
     const s = state();
@@ -1570,7 +1624,7 @@
     return [h("div", { class: "settings-embedded settings-embedded-resources", "data-settings-embed": "resources" }, window.renderResources(true))];
   }
 
-  // 平台记忆：主导航里的「记忆」搬进设置，提炼与注入配置和列表在同一页（原来的 #/memory/settings 合并进来）。
+  // 平台记忆：设置 → 记忆首屏直接显示记忆列表（原型 A）；「提炼与注入」收进右上角「⋯」进入独立二级页（#/settings/memory/pipeline）。
   function memorySection() {
     const s = state();
     if (typeof window.renderPublicMemoryEmbedded !== "function") {
@@ -1582,7 +1636,8 @@
       }
       return [modulePlaceholder("记忆面板", !!s.memoryModuleLoading)];
     }
-    return [h("div", { class: "settings-embedded settings-embedded-memory", "data-settings-embed": "memory" }, window.renderPublicMemoryEmbedded())];
+    const pipeline = state().extra === "pipeline";
+    return [h("div", { class: `settings-embedded settings-embedded-memory${pipeline ? " is-pipeline" : ""}`, "data-settings-embed": "memory" }, window.renderPublicMemoryEmbedded({ view: pipeline ? "pipeline" : "list" }))];
   }
 
   // 登录：服务端登录会话列表、吊销、退出其他登录、退出登录。原来是「运行时」配置页底部的「登录会话」，现在归到系统设置。
@@ -5427,445 +5482,891 @@
   }
 
   // 每个设置页的渲染器；目录（home）在 PC 上就是导航页，手机上只显示组目录。
-  // 能力增强只有两类：服务连接与技能。服务是实体（GitHub / Cloudflare…），连接方式（CLI / MCP / API）只是标签。
+  // 能力增强（方案 A · 原生清单流）：服务连接与技能；统一术语为「服务 / 账号 / 权限 / 使用记录」。
   // 凭据只在内存里停留到验证完成，之后由宿主存进 Vault；接口不回显。
-  const connectionsState = {loaded:false,loading:false,busy:false,error:"",connections:[],services:[],cli:[],legacy:[],catalog:[],policies:[],sessions:[],audit:[],filterConnection:"",filterSession:"",view:"home",provider:"github",mode:"api",accountId:"",step:1,draft:null,available:null,availableBusy:false,successId:"",auditLoaded:false};
-  // 连接状态只有这几种：待确认的候选不上线，需要重新授权时不能继续用旧凭据。
-  const connectionStates = {pending:"等待确认上线",verifying:"正在验证",connected:"账号与资源验证通过",needs_reauth:"需要重新授权",refreshing:"正在刷新凭据",disconnected:"已断开"};
-  const connectionStatusText = (c) => c.expired?"本机 CLI 凭据已过期，需要重新导入":c.status==="pending"&&c.pendingReason==="duplicate_resource"?"同一资源还有另一条连接，请选择保留哪条":connectionStates[c.status]||"已断开";
-  const connectionPolicyOf = (c) => connectionsState.policies.find(p=>p.connectionId===c.id);
+  const connectionsState = {loaded:false,loading:false,cliLoading:false,busy:false,error:"",notice:"",connections:[],services:[],cli:[],legacy:[],catalog:[],policies:[],sessions:[],audit:[],filterConnection:"",filterSession:"",view:"home",provider:"github",mode:"api",accountId:"",step:1,draft:null,available:null,availableBusy:false,availableAttempted:false,manualOpen:false,showAddMore:false,successId:"",auditLoaded:false};
+  const connectionBadge = (c) => {
+    if (c.expired || c.status === "needs_reauth") return { text: "需重新授权", cls: "warn" };
+    if (c.status === "pending") return { text: "待确认", cls: "warn" };
+    if (c.status === "verifying") return { text: "验证中", cls: "" };
+    if (c.status === "refreshing") return { text: "刷新中", cls: "" };
+    if (c.status === "connected") return { text: "已连接", cls: "ok" };
+    return { text: "已断开", cls: "" };
+  };
+  const connectionNeedsAttention = (c) => c.expired || c.status === "needs_reauth" || c.status === "pending";
+  const connectionPolicyOf = (c) => connectionsState.policies.find((p) => p.connectionId === c.id);
   // 目录里的能力是全局的：这条连接只拥有自己驱动 + 自己授权范围覆盖的那一部分。
-  const connectionCapsOf = (c) => connectionsState.catalog.filter(cap=>cap.provider===c.provider&&(!cap.drivers||cap.drivers.includes(c.driverId))&&(!cap.scopes||cap.scopes.every(id=>(c.oauthScopes||[]).includes(id))));
-  const connectionWriteCaps = (c) => connectionCapsOf(c).filter(cap=>cap.risk!=="read");
+  const connectionCapsOf = (c) => connectionsState.catalog.filter((cap) => cap.provider === c.provider && (!cap.drivers || cap.drivers.includes(c.driverId)) && (!cap.scopes || cap.scopes.every((id) => (c.oauthScopes || []).includes(id))));
+  const connectionReadCaps = (c) => connectionCapsOf(c).filter((cap) => cap.risk === "read");
+  const connectionWriteCaps = (c) => connectionCapsOf(c).filter((cap) => cap.risk !== "read");
   let connectionSecret = "";
   const connectionProviders = {
-    github:{name:"GitHub",mark:"GH",description:"仓库、Issue、PR 与发布",value:"汇总待处理 Issue、查看 PR 与工作流；创建 PR 或发布前会请你确认。",tokenUrl:"https://github.com/settings/personal-access-tokens/new",guideUrl:"https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens"},
-    cloudflare:{name:"Cloudflare",mark:"CF",description:"域名、DNS、Workers 与 Pages",value:"查看域名解析与部署状态；修改 DNS 或触发 Pages 部署前会请你确认。",tokenUrl:"https://dash.cloudflare.com/profile/api-tokens",guideUrl:"https://developers.cloudflare.com/fundamentals/api/get-started/create-token/"},
-    aliyun:{name:"阿里云",mark:"云",description:"ECS、轻量服务器与域名",value:"查询服务器与域名的状态、到期时间；启动、停止、重启实例前会请你确认。",tokenUrl:"",guideUrl:"https://help.aliyun.com/zh/cli/"},
-    google:{name:"Google",mark:"G",description:"日历与邮件",value:"本机 CLI 通路只读日历与邮件；Google 授权通路按你勾选的权限读正文、起草、发信，令牌存在平台凭据库。发信前逐次确认。",tokenUrl:"",guideUrl:"https://developers.google.com/workspace/guides/workspace-cli"},
+    github: { name: "GitHub", mark: "GH", description: "仓库、Issue、PR 与版本发布", tokenUrl: "https://github.com/settings/personal-access-tokens/new", guideUrl: "https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens" },
+    cloudflare: { name: "Cloudflare", mark: "CF", description: "查询域名解析、Workers 与 Pages 部署", tokenUrl: "https://dash.cloudflare.com/profile/api-tokens", guideUrl: "https://developers.cloudflare.com/fundamentals/api/get-started/create-token/" },
+    aliyun: { name: "阿里云", mark: "云", description: "查看 ECS、轻量服务器与域名到期时间", tokenUrl: "", guideUrl: "https://help.aliyun.com/zh/cli/" },
+    google: { name: "Google", mark: "G", description: "读取与起草邮件，或查看日历日程", tokenUrl: "", guideUrl: "https://developers.google.com/workspace/guides/workspace-cli" },
   };
-  const connectionCard = (title,body) => h("section",{class:"card settings-card connection-card"},title?h("h2",{},title):null,...body);
-  const connectionLink = (url,label) => h("a",{class:"btn",href:url,target:"_blank",rel:"noopener noreferrer"},label);
+  const connectionCard = (title, body) => h("section", { class: "card settings-card connection-card" }, title ? h("h2", {}, title) : null, ...body);
+  const connectionLink = (url, label) => h("a", { class: "btn small", href: url, target: "_blank", rel: "noopener noreferrer" }, label);
   const connectionLabel = (id) => connectionProviders[id]?.name || id;
-  const connectionResourceLabel = (value) => value.replace(/^repo:/,"").replace(/^zone:/,"域名区域 · ").replace(/^account:/,"账号 · ").replace(/^calendar:/,"日历 · ").replace(/^mailbox:/,"邮箱 · ").replace(/^region:/,"地域 · ").replace(/^ecs:/,"ECS · ").replace(/^swas:/,"轻量服务器 · ").replace(/^domain:/,"域名 · ");
+  const connectionResourceLabel = (value) => value.replace(/^repo:/, "").replace(/^zone:/, "域名区域 · ").replace(/^account:/, "账号 · ").replace(/^calendar:/, "日历 · ").replace(/^mailbox:/, "邮箱 · ").replace(/^region:/, "地域 · ").replace(/^ecs:/, "ECS · ").replace(/^swas:/, "轻量服务器 · ").replace(/^domain:/, "域名 · ");
+  const connectionResourceKind = (value) => value.startsWith("repo:") ? "仓库" : value.startsWith("zone:") ? "域名区域" : value.startsWith("account:") ? "账号" : value.startsWith("calendar:") ? "日历" : value.startsWith("mailbox:") ? "邮箱" : value.startsWith("region:") ? "地域" : value.startsWith("ecs:") ? "ECS" : value.startsWith("swas:") ? "轻量服务器" : value.startsWith("domain:") ? "域名" : "资源";
+  const connectionResourceSummary = (c) => {
+    const list = Array.isArray(c.resources) ? c.resources : [];
+    if (!list.length) return "未选资源";
+    if (list.every((r) => r.startsWith("repo:"))) return `${list.length} 个仓库`;
+    if (list.every((r) => r.startsWith("mailbox:"))) return "个人邮箱";
+    if (list.every((r) => r.startsWith("calendar:"))) return `${list.length} 个日历`;
+    if (list.every((r) => r.startsWith("domain:"))) return `${list.length} 个域名`;
+    return `${list.length} 项资源`;
+  };
+  const connectionPermSummary = (c) => {
+    const policy = connectionPolicyOf(c);
+    const opened = connectionWriteCaps(c).filter((cap) => policy?.allowedCapabilityIds?.includes(cap.id));
+    if (!opened.length) return "仅只读";
+    if (opened.length === 1) return `允许读取与${opened[0].title}`;
+    return `允许读取与 ${opened.length} 项写操作`;
+  };
+  const connectionAccountSubtitle = (c) => {
+    const handle = c.provider === "github" && c.account && !c.account.startsWith("@") ? `@${c.account}` : (c.account || connectionLabel(c.provider));
+    const parts = [handle, connectionResourceSummary(c)];
+    if (c.status === "connected" && !c.expired) parts.push(connectionPermSummary(c));
+    return parts.filter(Boolean).join(" · ");
+  };
   // 服务清单来自宿主；读不到时用与契约一致的兜底值，页面不会空着。
   const connectionFallbackServices = [
-    {id:"github",name:"GitHub",description:"仓库、Issue、PR 与发布",modes:[{kind:"cli",label:"GitHub CLI",available:true},{kind:"api",label:"访问令牌",available:true}]},
-    {id:"cloudflare",name:"Cloudflare",description:"域名、DNS、Workers 与 Pages",modes:[{kind:"cli",label:"Cloudflare CLI",available:true},{kind:"api",label:"访问令牌",available:true}]},
-    {id:"google",name:"Google",description:"日历与邮件",modes:[{kind:"cli",label:"Google Workspace CLI",available:true},{kind:"api",label:"Google 授权",available:true},{kind:"mcp",label:"官方远端 MCP",available:false}]},
-    {id:"aliyun",name:"阿里云",description:"ECS、轻量服务器与域名",modes:[{kind:"cli",label:"阿里云 CLI",available:true}]},
+    { id: "github", name: "GitHub", description: "仓库、Issue、PR 与版本发布", modes: [{ kind: "cli", label: "GitHub CLI", available: true }, { kind: "api", label: "访问令牌", available: true }] },
+    { id: "cloudflare", name: "Cloudflare", description: "查询域名解析、Workers 与 Pages 部署", modes: [{ kind: "cli", label: "Cloudflare CLI", available: true }, { kind: "api", label: "访问令牌", available: true }] },
+    { id: "google", name: "Google", description: "读取与起草邮件，或查看日历日程", modes: [{ kind: "cli", label: "Google Workspace CLI", available: true }, { kind: "api", label: "Google 授权", available: true }, { kind: "mcp", label: "官方远端 MCP", available: false }] },
+    { id: "aliyun", name: "阿里云", description: "查看 ECS、轻量服务器与域名到期时间", modes: [{ kind: "cli", label: "阿里云 CLI", available: true }] },
   ];
   const connectionServices = () => connectionsState.services?.length ? connectionsState.services : connectionFallbackServices;
   const connectionCliOf = (provider) => provider === "github" ? "gh" : provider === "cloudflare" ? "cf" : provider === "google" ? "gwscli" : provider === "aliyun" ? "aliyun" : "";
-  // Google 的两条通路：CLI（只读、凭据在本机）与平台授权（scope 分级、令牌在平台凭据库）。
   const connectionGoogleAuth = () => connectionsState.provider === "google" && connectionsState.mode === "api";
   const GOOGLE_SCOPE_OPTIONS = [
-    {id:"gmail.readonly",label:"读取邮件",note:"搜索会话、读正文；连接建立时默认只有这一级。"},
-    {id:"gmail.compose",label:"起草邮件",note:"写进草稿箱，不会自己发出去。"},
-    {id:"gmail.send",label:"以你的身份发信",note:"每次发信仍需在会话里逐次确认。"},
+    { id: "gmail.readonly", label: "读取邮件（必选）", note: "搜索邮件会话、查看邮件正文" },
+    { id: "gmail.compose", label: "起草邮件", note: "写入草稿箱，不会自动发出" },
+    { id: "gmail.send", label: "以你的身份发信", note: "每次发信前仍会在会话里向你逐次确认" },
   ];
   const connectionCli = (provider) => (connectionsState.cli || []).find((x) => x.cli === connectionCliOf(provider));
-  const connectionModeLabel = (service, kind) => service?.modes?.find((m) => m.kind === kind)?.label || ({cli:"CLI",mcp:"MCP",api:"访问令牌"})[kind] || kind;
+  const connectionModeLabel = (service, kind) => service?.modes?.find((m) => m.kind === kind)?.label || ({ cli: "本机命令行", mcp: "MCP", api: "访问令牌" })[kind] || kind;
   const connectionSourceOf = (connection) => connection.source?.label || connectionModeLabel(connectionServices().find((s) => s.id === connection.provider), connection.mode || "api");
-  function connectionRerender() { if(ui.view==="settings")renderMain(); }
+  function connectionWizardSteps(provider = connectionsState.provider, mode = connectionsState.mode) {
+    if (provider === "google" && mode === "api") return ["scopes", "confirm"];
+    const cli = mode === "cli" ? connectionCli(provider) : null;
+    if ((provider === "github" || provider === "cloudflare") && mode === "cli" && cli?.detected) return ["resources", "confirm"];
+    return ["auth", "resources", "confirm"];
+  }
+  const connectionStepKey = () => {
+    const steps = connectionWizardSteps();
+    return steps[Math.min(Math.max(connectionsState.step, 1), steps.length) - 1];
+  };
+  function connectionRerender() { if (ui.view === "settings") renderMain(); }
   /** 从 Google 回调回来时地址栏带着结果：只提示一次，然后从地址里抹掉。 */
   function consumeGoogleResult() {
-    const hash=String(location.hash||""),query=hash.includes("?")?hash.slice(hash.indexOf("?")+1):"";
-    if(!query.includes("google="))return null;
-    const result=new URLSearchParams(query).get("google")||"";
-    const rest=new URLSearchParams(query);rest.delete("google");
-    const clean=hash.split("?")[0]+(rest.toString()?`?${rest}`:"");
-    try{history.replaceState(null,"",`${location.pathname}${location.search}${clean}`);}catch{}
-    // 授权窗口（「去 Google 授权」开的弹窗）把自己的结果转给主页面：
-    // 不转的话主页面只会在轮询里干等 180 秒，失败时也看不出真正原因。
-    if(window.opener && window.opener !== window){
-      try{window.opener.postMessage({source:"heji-google-oauth",google:result},location.origin);}catch{}
-      setTimeout(()=>{try{window.close();}catch{}},50);
+    const hash = String(location.hash || ""), query = hash.includes("?") ? hash.slice(hash.indexOf("?") + 1) : "";
+    if (!query.includes("google=")) return null;
+    const result = new URLSearchParams(query).get("google") || "";
+    const rest = new URLSearchParams(query); rest.delete("google");
+    const clean = hash.split("?")[0] + (rest.toString() ? `?${rest}` : "");
+    try { history.replaceState(null, "", `${location.pathname}${location.search}${clean}`); } catch {}
+    if (window.opener && window.opener !== window) {
+      try { window.opener.postMessage({ source: "heji-google-oauth", google: result }, location.origin); } catch {}
+      setTimeout(() => { try { window.close(); } catch {} }, 50);
     }
     return result;
   }
-  async function loadConnections() {
-    const s=connectionsState;if(s.loading)return;
-    const googleResult=consumeGoogleResult();
-    s.loading=true;s.error="";s.notice="";
-    if(googleResult==="connected")s.notice="Google 账号已连接。授权范围决定它在会话里能做什么；需要起草或发信时，到连接详情里单独打开并逐次确认。";
-    else if(googleResult==="denied"||googleResult==="access_denied")s.error="你取消了 Google 授权，没有建立连接。";
-    else if(googleResult)s.error=connectionError({code:googleResult});
-    const results=await Promise.allSettled([api("/api/capabilities/connections"),api("/api/capabilities/catalog")]);
-    results.forEach((result,i)=>{
-      if(result.status==="rejected")s.error=connectionError(result.reason);
-      else if(i===0){
-        s.connections=Array.isArray(result.value?.connections)?result.value.connections:[];
-        s.policies=Array.isArray(result.value?.policies)?result.value.policies:[];
-        s.services=Array.isArray(result.value?.services)?result.value.services:[];
-        s.cli=Array.isArray(result.value?.cli)?result.value.cli:[];
-        s.legacy=Array.isArray(result.value?.legacy)?result.value.legacy:[];
+  async function loadConnectionsCli({ force = false } = {}) {
+    const s = connectionsState;
+    if (s.cliLoading && !force) return;
+    s.cliLoading = true;
+    connectionRerender();
+    try {
+      const data = await api(force ? "/api/capabilities/cli?refresh=1" : "/api/capabilities/cli", { retry: false });
+      if (Array.isArray(data?.cli)) {
+        s.cli = data.cli;
+        if (s.view === "wizard" && s.provider === "aliyun" && s.draft) {
+          const profiles = connectionCli("aliyun")?.profiles || [];
+          if (profiles.length && !profiles.some((p) => p.name === s.draft.profile)) {
+            s.draft.profile = profiles.find((p) => p.name === "pi-agent")?.name || profiles[0].name;
+          }
+        }
       }
-      else s.catalog=Array.isArray(result.value?.capabilities)?result.value.capabilities:[];
+    } catch {
+      // 本机 CLI 探测属于辅助检测：失败或超时不阻断主列表，也不弹出整页错误条。
+    } finally {
+      s.cliLoading = false;
+      connectionRerender();
+    }
+  }
+  async function loadConnections() {
+    const s = connectionsState; if (s.loading) return;
+    const googleResult = consumeGoogleResult();
+    s.loading = true; s.error = ""; s.notice = "";
+    if (googleResult === "connected") s.notice = "Google 账号已连接。如需开启起草或发信，可在账号详情中打开对应开关。";
+    else if (googleResult === "denied" || googleResult === "access_denied") s.error = "你取消了 Google 授权，未建立连接。";
+    else if (googleResult) s.error = connectionError({ code: googleResult });
+    const results = await Promise.allSettled([api("/api/capabilities/connections?cli=0"), api("/api/capabilities/catalog")]);
+    let connectionsOk = false;
+    let needCli = false;
+    results.forEach((result, i) => {
+      if (result.status === "rejected") s.error = connectionError(result.reason);
+      else if (i === 0) {
+        connectionsOk = true;
+        const nextList = Array.isArray(result.value?.connections) ? result.value.connections : [];
+        if (s.lastCreated && !nextList.some((c) => c.id === s.lastCreated.id)) nextList.push(s.lastCreated);
+        s.connections = nextList;
+        s.policies = Array.isArray(result.value?.policies) ? result.value.policies : [];
+        s.services = Array.isArray(result.value?.services) ? result.value.services : [];
+        if (Array.isArray(result.value?.cli)) s.cli = result.value.cli;
+        s.legacy = Array.isArray(result.value?.legacy) ? result.value.legacy : [];
+        if (result.value?.cliPending) needCli = true;
+      }
+      else s.catalog = Array.isArray(result.value?.capabilities) ? result.value.capabilities : [];
     });
-    s.loaded=true;s.loading=false;connectionRerender();
+    if (connectionsOk) s.loaded = true;
+    s.loading = false; connectionRerender();
+    if (connectionsOk && needCli) void loadConnectionsCli();
   }
   function connectionError(error) {
-    const code=error?.code||error?.message||"";
-    if(error?.status===401)return "登录已过期，请重新登录后继续；账号名称和资源草稿仍会保留。";
-    if(error?.status===403)return "当前入口没有管理连接的权限，请在已授权的入口操作。";
-    if(/CLI_NOT_INSTALLED/.test(code))return "本机没有找到这个命令行工具。先按提示在终端安装并登录，或改用访问令牌。";
-    if(/CLI_NOT_AUTHORIZED/.test(code))return "本机的命令行工具还没有登录。先在终端登录一次，再回来重新导入。";
-    if(/CLI_CREDENTIAL_EXPIRED/.test(code))return "本机 CLI 的登录已过期，且没能自动续期。在终端重新登录一次，再回来刷新。";
-    if(/CLI_PROVIDER_MISMATCH|PROVIDER_MISMATCH/.test(code))return "这个命令行工具不属于所选服务。";
-    if(/CLI_COMMAND_UNAVAILABLE/.test(code))return "本机 CLI 版本里没有这个命令。请升级对应 CLI，并确认已安装所需的官方插件，再回来重试。";
-    if(/APPROVAL_REQUIRED/.test(code))return "这次读取被 Google CLI 拦下，需要在终端人工确认一次（含外部邮件内容的读取每次都拦）。";
-    if(/NOT_A_TOKEN_CONNECTION/.test(code))return "这个连接由本机 CLI 持有凭据，没有可读取的访问令牌。";
-    if(/AUTH_FAILED/.test(code))return "凭据无效、已过期，或没有所选资源的权限。请核对令牌与资源授权后重试。";
-    if(/CLI_ACCOUNT_CHANGED/.test(code))return "本机 CLI 的账号已更换，请重新验证连接。";
-    if(/OAUTH_CLIENT_MISSING/.test(code))return "平台还没有配置 Google OAuth 客户端：把 Web 类型客户端的 client_secret JSON 存到 ~/.pi-agent-gui/secrets/google-oauth-client.json（权限 0600，每次授权现读，不用重启），或在环境里配 GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET。";
-    if(/OAUTH_STATE_EXPIRED|OAUTH_STATE_INVALID/.test(code))return "这次授权已过期或不是当前这一次发起的，请重新点一次授权。";
-    if(/OAUTH_NO_REFRESH_TOKEN|OAUTH_SCOPE_MISSING/.test(code))return "Google 没有返回长期授权。请重新授权，并在授权页勾选你需要的权限。";
-    if(/AUTH_IDENTITY_UNVERIFIED/.test(code))return "本机 CLI 没有给出可确认的账号，写入类操作已被拒绝。重新登录后再刷新连接。";
-    if(/INVALID_PROFILE/.test(code))return "请选择有效的阿里云登录配置。";
-    if(/INVALID_RESOURCE/.test(code))return "资源范围不正确，请核对所选地域、实例、域名或其他资源 ID。";
-    if(/INVALID_TOKEN|INVALID_INPUT/.test(code))return "请核对账号名称、令牌和资源内容。";
-    if(/TIMEOUT|AbortError/.test(code))return "验证超时。请稍后重试，先不要重复添加账号。";
-    if(/RATE_LIMITED/.test(code))return "服务请求过于频繁，请稍后重试。";
-    if(/UPSTREAM_UNAVAILABLE|UPSTREAM_FAILED/.test(code))return "暂时无法访问服务，请检查网络和所选资源后重试。";
+    const code = error?.code || error?.message || "";
+    if (error?.status === 401) return "登录已过期，请重新登录后继续；账号名称和资源草稿仍会保留。";
+    if (error?.status === 403) return "当前入口没有管理连接的权限，请在已授权的入口操作。";
+    if (/CLI_NOT_INSTALLED/.test(code)) return "本机没有找到这个命令行工具。先在终端安装并登录，或改用访问令牌。";
+    if (/CLI_NOT_AUTHORIZED/.test(code)) return "本机的命令行工具还没有登录。先在终端登录一次，再回来重试。";
+    if (/CLI_CREDENTIAL_EXPIRED/.test(code)) return "本机命令行登录已过期，请先在终端重新登录，再回来刷新连接。";
+    if (/CLI_PROVIDER_MISMATCH|PROVIDER_MISMATCH/.test(code)) return "这个命令行工具不属于所选服务。";
+    if (/CLI_COMMAND_UNAVAILABLE/.test(code)) return "本机命令行版本缺少所需命令，请升级后重试。";
+    if (/APPROVAL_REQUIRED/.test(code)) return "这次读取被 Google 命令行拦下，需要在终端确认一次。";
+    if (/NOT_A_TOKEN_CONNECTION/.test(code)) return "这个连接由本机命令行持有凭据，没有可读取的访问令牌。";
+    if (/AUTH_FAILED/.test(code)) return "凭据无效、已过期，或没有所选资源的权限。请核对后重试。";
+    if (/CLI_ACCOUNT_CHANGED/.test(code)) return "本机命令行登录的账号已更换，请重新验证连接。";
+    if (/OAUTH_CLIENT_MISSING/.test(code)) return "平台还没有配置 Google OAuth 客户端：把 Web 类型客户端 JSON 存到 ~/.pi-agent-gui/secrets/google-oauth-client.json（权限 0600），或配置 GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET。";
+    if (/OAUTH_STATE_EXPIRED|OAUTH_STATE_INVALID/.test(code)) return "这次授权已过期，请重新点击授权。";
+    if (/OAUTH_NO_REFRESH_TOKEN|OAUTH_SCOPE_MISSING/.test(code)) return "Google 没有返回完整授权，请重新授权并勾选需要的权限。";
+    if (/AUTH_IDENTITY_UNVERIFIED/.test(code)) return "本机命令行未返回可核对的账号，写操作已被拒绝。重新登录后刷新连接即可恢复。";
+    if (/INVALID_PROFILE/.test(code)) return "请选择有效的阿里云登录配置。";
+    if (/INVALID_RESOURCE/.test(code)) return "资源范围不正确，请核对所选地域、实例、域名或资源标识。";
+    if (/RESOURCE_IN_USE/.test(code)) return "该账号已连接，请在已连接列表管理或更换连接方式。";
+    if (/INVALID_TOKEN|INVALID_INPUT/.test(code)) return "请核对账号名称、令牌和资源内容。";
+    if (error?.status === 408 || error?.status === 504 || /TIMEOUT|AbortError|超时/.test(code)) return "请求超时，请稍后重试。";
+    if (/RATE_LIMITED/.test(code)) return "请求过于频繁，请稍后重试。";
+    if (/UPSTREAM_UNAVAILABLE|UPSTREAM_FAILED/.test(code)) return "暂时无法访问该服务，请检查网络后重试。";
     return "暂时无法完成操作，请检查网络后重试。";
   }
   async function connectionAction(work) {
-    const s=connectionsState;if(s.busy)return;
-    s.busy=true;s.error="";connectionRerender();
-    let done=false;
-    try {await work();done=true;await loadConnections();}
-    catch(error){
-      // 动作已经成功（连接已保存）却只是列表刷新超时，就不要把成功页盖成失败页。
-      if(done){s.error="";s.notice="已保存；列表刷新超时，点右上角“刷新”重新读取。";}
-      else s.error=connectionError(error);
+    const s = connectionsState; if (s.busy) return;
+    s.busy = true; s.error = ""; connectionRerender();
+    let done = false;
+    try { await work(); done = true; await loadConnections(); }
+    catch (error) {
+      if (done) { s.error = ""; s.notice = "已保存；列表刷新超时，稍后刷新页面即可查看最新状态。"; }
+      else s.error = connectionError(error);
     }
-    finally{s.busy=false;connectionRerender();}
+    finally { s.busy = false; connectionRerender(); }
   }
-  function connectionHome() { connectionSecret="";Object.assign(connectionsState,{view:"home",draft:null,error:"",successId:"",accountId:""});connectionRerender(); }
-  function connectionStart(provider,edit,mode,switchMode=false) {
-    const s=connectionsState;connectionSecret="";
-    const googleAuthDraft=provider==="google"&&mode==="api";
-    Object.assign(s,{view:"wizard",provider,mode:mode||edit?.mode||(provider==="aliyun"||provider==="google"?"cli":"api"),step:1,error:"",available:null,availableBusy:false,draft:{profile:edit?.cliProfile||connectionCli(provider)?.profiles?.find(p=>p.name==="pi-agent")?.name||connectionCli(provider)?.profiles?.[0]?.name||"pi-agent",region:"",label:edit?.label||`个人 ${connectionLabel(provider)}`,resources:[...(edit?.resources||(googleAuthDraft?["mailbox:me"]:[]))],resourceInput:"",resourceType:"account",editId:edit?.id||"",editRevision:edit?.revision??0,switchTo:!!switchMode,switchFrom:switchMode?edit?.id||"":"",...(googleAuthDraft?{scopes:[...(edit?.oauthScopes||["gmail.readonly"])]}:{})}});
+  function resetConnectionsHomeState() {
+    connectionSecret = "";
+    Object.assign(connectionsState, { view: "home", draft: null, error: "", successId: "", accountId: "", lastCreated: null, available: null, availableBusy: false, availableAttempted: false, manualOpen: false });
+  }
+  function connectionApplyRoute(hash, { replace = false } = {}) {
+    if (window.piRouter) {
+      if (location.hash === hash) { connectionRerender(); return; }
+      if (replace && typeof window.piRouter.replace === "function") window.piRouter.replace(hash);
+      else if (typeof window.piRouter.navigate === "function") window.piRouter.navigate(hash);
+      else location.hash = hash;
+      return;
+    }
+    if (typeof window.route === "function") {
+      if (location.hash === hash) { connectionRerender(); return; }
+      if (replace) location.replace(hash);
+      else location.hash = hash;
+      return;
+    }
+    const m = /^#\/settings\/enhancement(?:\/([A-Za-z0-9_-]+))?$/.exec(hash);
+    if (m) {
+      state().section = "enhancement";
+      state().extra = m[1] || null;
+    }
+    connectionRerender();
+  }
+  function connectionOpenAccount(c) {
+    const s = connectionsState;
+    s.provider = c.provider;
+    s.accountId = c.id;
+    s.view = "manage";
+    s.error = "";
+    s.successId = "";
+    connectionApplyRoute(`#/settings/enhancement/account-${c.id}`);
+  }
+  function connectionBack({ toHome = false } = {}) {
+    const inSubRoute = !!enhancementAccountRoute() || !!enhancementConnectRoute();
+    if (window.piRouter) {
+      if (toHome) {
+        resetConnectionsHomeState();
+        if (inSubRoute && typeof window.piRouter.backTo === "function") window.piRouter.backTo("#/settings/enhancement");
+        else if (inSubRoute && typeof window.piRouter.replace === "function") window.piRouter.replace("#/settings/enhancement");
+        else connectionRerender();
+        return;
+      }
+      connectionSecret = "";
+      connectionsState.draft = null;
+      connectionsState.error = "";
+      if (inSubRoute && typeof window.piRouter.back === "function") window.piRouter.back("#/settings/enhancement");
+      else { resetConnectionsHomeState(); connectionRerender(); }
+      return;
+    }
+    resetConnectionsHomeState();
+    if (inSubRoute) connectionApplyRoute("#/settings/enhancement");
+    else connectionRerender();
+  }
+  function connectionHome() {
+    connectionBack({ toHome: true });
+  }
+  function connectionStart(provider, edit, mode, switchMode = false, { syncRoute = true } = {}) {
+    const s = connectionsState; connectionSecret = "";
+    const resolvedMode = mode || edit?.mode || (provider === "aliyun" ? "cli" : provider === "google" ? "api" : (connectionCli(provider)?.detected ? "cli" : "api"));
+    const googleAuthDraft = provider === "google" && resolvedMode === "api";
+    Object.assign(s, {
+      view: "wizard", provider, mode: resolvedMode, step: 1, error: "", notice: "",
+      available: null, availableBusy: false, availableAttempted: false, manualOpen: false, showAddMore: false,
+      draft: {
+        profile: edit?.cliProfile || connectionCli(provider)?.profiles?.find((p) => p.name === "pi-agent")?.name || connectionCli(provider)?.profiles?.[0]?.name || "pi-agent",
+        region: "",
+        label: edit?.label || (googleAuthDraft ? "个人 Gmail" : `个人 ${connectionLabel(provider)}`),
+        resources: [...(edit?.resources || (googleAuthDraft ? ["mailbox:me"] : []))],
+        resourceInput: "",
+        resourceType: "account",
+        editId: edit?.id || "",
+        editRevision: edit?.revision ?? 0,
+        switchTo: !!switchMode,
+        switchFrom: switchMode ? edit?.id || "" : "",
+        ...(googleAuthDraft ? { scopes: [...(edit?.oauthScopes || ["gmail.readonly"])] } : {}),
+      },
+    });
+    if (connectionStepKey() === "resources" && s.mode === "cli") void connectionLoadAvailable();
+    if (syncRoute) connectionApplyRoute(`#/settings/enhancement/connect-${provider}`);
+    else connectionRerender();
+  }
+  function connectionFinishToAccount(created, { editId = "", isSwitch = false } = {}) {
+    const s = connectionsState;
+    s.provider = created.provider;
+    s.accountId = created.id;
+    s.draft = null;
+    if (isSwitch) { s.successId = ""; s.view = "manage"; }
+    else { s.successId = created.id; s.view = "success"; }
+    const targetHash = `#/settings/enhancement/account-${created.id}`;
+    if (editId && editId === created.id && window.piRouter?.stack?.().some((n) => n.hash === targetHash)) {
+      window.piRouter.backTo(targetHash);
+      return;
+    }
+    connectionApplyRoute(targetHash, { replace: true });
+  }
+  function syncConnectionRoute() {
+    const curSec = section();
+    if (curSec === "connections") {
+      const routeAccountId = enhancementAccountRoute();
+      const routeConnectProvider = enhancementConnectRoute();
+      if (routeAccountId) {
+        if (connectionsState.view === "wizard") { connectionSecret = ""; connectionsState.draft = null; }
+        const matched = connectionsState.connections.find((c) => c.id === routeAccountId);
+        if (matched) connectionsState.provider = matched.provider;
+        if (connectionsState.accountId !== routeAccountId || connectionsState.view === "home" || connectionsState.view === "wizard") {
+          connectionsState.accountId = routeAccountId;
+          connectionsState.view = connectionsState.successId === routeAccountId ? "success" : "manage";
+          if (connectionsState.successId !== routeAccountId) connectionsState.successId = "";
+        }
+        return;
+      }
+      if (routeConnectProvider) {
+        if (connectionsState.view !== "wizard" || connectionsState.provider !== routeConnectProvider || !connectionsState.draft) {
+          connectionStart(routeConnectProvider, null, undefined, false, { syncRoute: false });
+        }
+        return;
+      }
+      // 回到能力增强列表路由（#/settings/enhancement）：一律复位到列表态，不残留在详情或向导页。
+      if (connectionsState.view !== "home") resetConnectionsHomeState();
+      return;
+    }
+    if (connectionsState.view === "wizard") { connectionSecret = ""; connectionsState.draft = null; connectionsState.view = "home"; }
+    if (curSec !== "connectionaudit") {
+      if (connectionsState.view !== "home") resetConnectionsHomeState();
+      if (!connectionsState.loaded && connectionsState.error) connectionsState.error = "";
+    }
+  }
+  function connectionSwitchWizardMode(nextMode) {
+    const s = connectionsState, d = s.draft;
+    if (!d) return;
+    connectionSecret = "";
+    s.mode = nextMode;
+    s.step = 1;
+    s.error = "";
+    s.available = null;
+    s.availableBusy = false;
+    s.availableAttempted = false;
+    s.manualOpen = false;
+    if (s.provider === "google" && nextMode === "api") {
+      d.scopes = d.scopes?.length ? d.scopes : ["gmail.readonly"];
+      if (!d.resources.length || d.resources.some((r) => !r.startsWith("mailbox:"))) d.resources = ["mailbox:me"];
+      if (d.label === "个人 Google") d.label = "个人 Gmail";
+    } else if (s.provider === "google" && nextMode === "cli") {
+      d.scopes = null;
+      if (!d.editId && d.resources.length === 1 && d.resources[0] === "mailbox:me") d.resources = [];
+      if (d.label === "个人 Gmail") d.label = "个人 Google";
+    }
+    if (connectionStepKey() === "resources" && s.mode === "cli") void connectionLoadAvailable();
     connectionRerender();
   }
   /** 换连接方式：先验证出一条候选连接，用户确认后才替换，旧连接在此之前一直可用。 */
-  function connectionSwitch(connection,mode) {
-    connectionStart(connection.provider,connection,mode,true);
+  function connectionSwitch(connection, mode) {
+    connectionStart(connection.provider, connection, mode, true);
   }
-  function connectionParseResource(provider,input,type) {
-    let raw=String(input||"").trim();
-    if(provider==="github"){
-      if(/^https:\/\//i.test(raw)){
-        let url;try{url=new URL(raw);}catch{throw new Error("请粘贴完整的 GitHub 仓库网址，或填写 owner/repo。");}
-        if(url.hostname!=="github.com"||url.username||url.password||url.port||url.search||url.hash)throw new Error("请使用 github.com 上的仓库首页网址。");
-        raw=url.pathname.replace(/^\//,"").replace(/\/$/,"");
+  function connectionParseResource(provider, input, type) {
+    let raw = String(input || "").trim();
+    if (provider === "github") {
+      if (/^https:\/\//i.test(raw)) {
+        let url; try { url = new URL(raw); } catch { throw new Error("请粘贴完整的 GitHub 仓库网址，或填写 owner/repo。"); }
+        if (url.hostname !== "github.com" || url.username || url.password || url.port || url.search || url.hash) throw new Error("请使用 github.com 上的仓库首页网址。");
+        raw = url.pathname.replace(/^\//, "").replace(/\/$/, "");
       }
-      raw=raw.replace(/^repo:/,"").replace(/\.git$/,"");
-      if(!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw)||raw.includes(".."))throw new Error("仓库格式应为 owner/repo，例如 lemon-demo/notes。");
+      raw = raw.replace(/^repo:/, "").replace(/\.git$/, "");
+      if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw) || raw.includes("..")) throw new Error("仓库格式应为 owner/repo，例如 lemon-demo/notes。");
       return `repo:${raw}`;
     }
-    if(provider==="aliyun"){
-      if(!/^(region:[a-z][a-z0-9]*(?:-[a-z0-9]+)+|(ecs|swas):[a-z][a-z0-9]*(?:-[a-z0-9]+)+:[A-Za-z0-9][A-Za-z0-9-]{0,99}|domain:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/.test(raw)||raw.includes(".."))throw new Error("请从资源列表勾选，或填写 region:地域、ecs:地域:实例ID、swas:地域:实例ID、domain:域名。");
+    if (provider === "aliyun") {
+      if (!/^(region:[a-z][a-z0-9]*(?:-[a-z0-9]+)+|(ecs|swas):[a-z][a-z0-9]*(?:-[a-z0-9]+)+:[A-Za-z0-9][A-Za-z0-9-]{0,99}|domain:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/.test(raw) || raw.includes("..")) throw new Error("请从资源列表勾选，或填写 region:地域、ecs:地域:实例ID、swas:地域:实例ID、domain:域名。");
       return raw;
     }
-    if(provider==="google"){
-      if(/^(mailbox:)?(me|mail)$/i.test(raw))return "mailbox:me";
-      // 平台授权通路只覆盖 Gmail；日历仍在委托型 CLI 那条只读通路上。
-      if(connectionGoogleAuth()&&!/^(mailbox:)?(me|mail)$/i.test(raw))throw new Error("这条通路只支持邮箱（mailbox:me）；要读日历请改用本机 CLI 连接。");
-      const calendarId=raw.replace(/^calendar:/,"");
-      if(!/^(primary|[A-Za-z0-9._%+#@-]{1,200})$/.test(calendarId))throw new Error("日历 ID 只允许字母、数字和 . _ % + # @ -，例如 primary 或你的邮箱地址。");
+    if (provider === "google") {
+      if (/^(mailbox:)?(me|mail)$/i.test(raw)) return "mailbox:me";
+      if (connectionGoogleAuth() && !/^(mailbox:)?(me|mail)$/i.test(raw)) throw new Error("Google 授权仅支持邮箱（mailbox:me）；如需日历请改用本机命令行只读连接。");
+      const calendarId = raw.replace(/^calendar:/, "");
+      if (!/^(primary|[A-Za-z0-9._%+#@-]{1,200})$/.test(calendarId)) throw new Error("日历 ID 只允许字母、数字和 . _ % + # @ -，例如 primary 或你的邮箱地址。");
       return `calendar:${calendarId}`;
     }
-    const match=raw.match(/^(zone|account):([a-fA-F0-9]{32})$/);
-    if(match)return `${match[1]}:${match[2].toLowerCase()}`;
-    if(!/^[a-fA-F0-9]{32}$/.test(raw))throw new Error("请复制控制台中完整的 32 位账号 ID 或区域 ID。");
+    const match = raw.match(/^(zone|account):([a-fA-F0-9]{32})$/);
+    if (match) return `${match[1]}:${match[2].toLowerCase()}`;
+    if (!/^[a-fA-F0-9]{32}$/.test(raw)) throw new Error("请复制控制台中完整的 32 位账号 ID 或区域 ID。");
     return `${type}:${raw.toLowerCase()}`;
   }
   function connectionAddResource() {
-    const s=connectionsState,d=s.draft;
-    try{
-      const value=connectionParseResource(s.provider,d.resourceInput,d.resourceType);
-      if(d.resources.includes(value))throw new Error("这个资源已经添加，可以继续添加其他资源或进入下一步。");
-      if(d.resources.length>=20)throw new Error("每个连接最多添加 20 个资源。");
-      d.resources.push(value);d.resourceInput="";s.error="";
-    }catch(error){s.error=error.message;}
+    const s = connectionsState, d = s.draft;
+    try {
+      const value = connectionParseResource(s.provider, d.resourceInput, d.resourceType);
+      if (d.resources.includes(value)) throw new Error("这个资源已经添加，可以继续添加其他资源或进入下一步。");
+      if (d.resources.length >= 20) throw new Error("每个连接最多添加 20 个资源。");
+      d.resources.push(value); d.resourceInput = ""; s.error = "";
+    } catch (error) { s.error = error.message; s.manualOpen = true; }
     connectionRerender();
   }
   function connectionNext() {
-    const s=connectionsState,d=s.draft;s.error="";
-    if(s.step===1&&s.mode==="cli"&&!connectionCli(s.provider)?.detected)s.error="还没有读到本机 CLI 登录，请先在终端登录，或改用访问令牌。";
-    else if(s.step===1&&s.provider==="aliyun"&&!connectionCli("aliyun")?.profiles?.some(p=>p.name===d.profile))s.error="请选择已登录的阿里云配置。";
-    else if(s.step===1&&connectionGoogleAuth()){const scopes=d.scopes||(d.scopes=["gmail.readonly"]);if(!scopes.length)s.error="请至少勾选「读取邮件」这一级权限。";else s.step++;connectionRerender();return;}
-    else if(s.step===1&&s.mode!=="cli"&&!connectionSecret.trim())s.error="请先创建并粘贴访问令牌。";
-    else if(s.step===2){
-      if(d.resourceInput.trim()){
-        try{const value=connectionParseResource(s.provider,d.resourceInput,d.resourceType);if(!d.resources.includes(value)){if(d.resources.length>=20)throw new Error("每个连接最多添加 20 个资源。");d.resources.push(value);}d.resourceInput="";}
-        catch(error){s.error=error.message;connectionRerender();return;}
+    const s = connectionsState, d = s.draft; s.error = "";
+    const key = connectionStepKey();
+    if (key === "auth") {
+      if (s.mode === "cli" && !connectionCli(s.provider)?.detected) s.error = "还没有检测到本机命令行登录，请先在终端登录，或改用其他连接方式。";
+      else if (s.provider === "aliyun" && !connectionCli("aliyun")?.profiles?.some((p) => p.name === d.profile)) s.error = "请选择已登录的阿里云配置。";
+      else if (s.mode !== "cli" && !connectionSecret.trim()) s.error = "请先创建并粘贴访问令牌。";
+      else {
+        s.step++;
+        if (connectionStepKey() === "resources" && s.mode === "cli" && s.provider !== "google" && !s.availableAttempted) void connectionLoadAvailable();
       }
-      if(!d.label.trim())s.error="请给这个账号起个名称。";
-      else if(!d.resources.length)s.error="请至少添加一个允许访问的资源。";
-      else s.step=3;
-    }else s.step++;
+    } else if (key === "scopes") {
+      const scopes = d.scopes || (d.scopes = ["gmail.readonly"]);
+      if (!scopes.length) s.error = "请至少保留「读取邮件」这一级权限。";
+      else if (!d.label.trim()) s.error = "请给这个账号起个名称。";
+      else { d.resources = ["mailbox:me"]; s.step++; }
+    } else if (key === "resources") {
+      if (d.resourceInput.trim()) {
+        try {
+          const value = connectionParseResource(s.provider, d.resourceInput, d.resourceType);
+          if (!d.resources.includes(value)) {
+            if (d.resources.length >= 20) throw new Error("每个连接最多添加 20 个资源。");
+            d.resources.push(value);
+          }
+          d.resourceInput = "";
+        } catch (error) { s.error = error.message; s.manualOpen = true; connectionRerender(); return; }
+      }
+      if (!d.label.trim()) s.error = "请给这个账号起个名称。";
+      else if (!d.resources.length) s.error = "请至少选择或添加一个允许访问的资源。";
+      else s.step++;
+    } else s.step++;
     connectionRerender();
   }
   /** Google 授权：开新窗口走 OAuth，回来后轮询连接列表，直到出现新的已连接账号或用户关窗。 */
   async function connectionGoogleAuthorize() {
-    const s=connectionsState,d=s.draft;
-    const scopes=(d.scopes||["gmail.readonly"]).slice();
-    await connectionAction(async()=>{
+    const s = connectionsState, d = s.draft;
+    const scopes = (d.scopes || ["gmail.readonly"]).slice();
+    await connectionAction(async () => {
       let started;
-      try{started=await api("/api/capabilities/connect/google/oauth/start",{method:"POST",body:JSON.stringify({redirectUri:`${location.origin}/api/capabilities/google/oauth/callback`,scopes,...(d.editId?{connectionId:d.editId}:{})})});}
-      catch(error){s.step=1;throw error;}
-      const popup=window.open(started.url,"heji-google-oauth","width=520,height=720");
-      if(!popup)throw new Error("浏览器拦截了新窗口。请允许弹窗后重试，或手动打开授权页。");
-      const before=new Set(s.connections.filter(c=>c.provider==="google").map(c=>c.id));
-      const deadline=Date.now()+180_000;
-      let created=null;
-      // 弹窗把 google=<结果> 转回来，不用等超时再猜。
-      let popupResult="";
-      const onMessage=(event)=>{
-        if(event.origin!==location.origin||event.data?.source!=="heji-google-oauth")return;
-        popupResult=String(event.data.google||"");
+      try { started = await api("/api/capabilities/connect/google/oauth/start", { method: "POST", body: JSON.stringify({ redirectUri: `${location.origin}/api/capabilities/google/oauth/callback`, scopes, ...(d.editId ? { connectionId: d.editId } : {}) }) }); }
+      catch (error) { s.step = 1; throw error; }
+      const popup = window.open(started.url, "heji-google-oauth", "width=520,height=720");
+      if (!popup) throw new Error("浏览器拦截了新窗口，请允许弹窗后重试。");
+      const before = new Set(s.connections.filter((c) => c.provider === "google").map((c) => c.id));
+      const deadline = Date.now() + 180_000;
+      let created = null;
+      let popupResult = "";
+      const onMessage = (event) => {
+        if (event.origin !== location.origin || event.data?.source !== "heji-google-oauth") return;
+        popupResult = String(event.data.google || "");
       };
-      window.addEventListener("message",onMessage);
-      try{
-        while(Date.now()<deadline){
-          await new Promise(resolve=>setTimeout(resolve,2000));
-          let list;try{list=await api("/api/capabilities/connections");}catch{continue;}
-          const fresh=(list?.connections||[]).find(c=>c.provider==="google"&&c.status==="connected"&&!before.has(c.id));
-          if(fresh){created=fresh;break;}
-          if(popupResult&&popupResult!=="connected")throw new Error(connectionError({code:popupResult}));
-          if(popup.closed)break;
+      window.addEventListener("message", onMessage);
+      try {
+        while (Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 2000));
+          let list; try { list = await api("/api/capabilities/connections?cli=0"); } catch { continue; }
+          const fresh = (list?.connections || []).find((c) => c.provider === "google" && c.status === "connected" && !before.has(c.id));
+          if (fresh) { created = fresh; break; }
+          if (popupResult && popupResult !== "connected") throw new Error(connectionError({ code: popupResult }));
+          if (popup.closed) break;
         }
-      }finally{window.removeEventListener("message",onMessage);}
-      try{popup.close();}catch{}
-      // 重新授权时连接 id 不变、状态变回 connected，所以要单独再读一次，并且只认 revision 变了。
-      if(!created&&d.editId){try{const fresh=await api("/api/capabilities/connections");const hit=(fresh?.connections||[]).find(c=>c.id===d.editId&&c.status==="connected");if(hit&&hit.revision!==(d.editRevision||0))created=hit;}catch{}}
-      if(!created&&popupResult&&popupResult!=="connected")throw new Error(connectionError({code:popupResult}));
-      if(!created)throw new Error("还没有拿到 Google 的授权结果。若授权页报错，请核对 OAuth 客户端配置后重试。");
-      s.connections=[...s.connections.filter(c=>c.id!==created.id),created];s.loaded=true;
-      s.successId=created.id;s.accountId=created.id;s.view="success";s.draft=null;
+      } finally { window.removeEventListener("message", onMessage); }
+      try { popup.close(); } catch {}
+      if (!created && d.editId) { try { const fresh = await api("/api/capabilities/connections?cli=0"); const hit = (fresh?.connections || []).find((c) => c.id === d.editId && c.status === "connected"); if (hit && hit.revision !== (d.editRevision || 0)) created = hit; } catch {} }
+      if (!created && popupResult && popupResult !== "connected") throw new Error(connectionError({ code: popupResult }));
+      if (!created) throw new Error("还没有拿到 Google 授权结果，请重试。");
+      s.connections = [...s.connections.filter((c) => c.id !== created.id), created]; s.loaded = true;
+      connectionFinishToAccount(created, { editId: d.editId });
     });
   }
   async function connectionSubmit() {
-    const s=connectionsState,d=s.draft;if(s.busy||!d)return;
-    if(connectionGoogleAuth())return connectionGoogleAuthorize();
-    if(s.mode!=="cli"&&!connectionSecret.trim())return;
-    const payload=s.mode==="cli"
-      ? {provider:s.provider,cli:connectionCliOf(s.provider),...(s.provider==="aliyun"?{profile:d.profile}:{}),label:d.label.trim(),resources:[...d.resources],...(d.editId?{connectionId:d.editId}:{})}
-      : {provider:s.provider,label:d.label.trim(),token:connectionSecret.trim(),resources:[...d.resources],...(d.editId?{connectionId:d.editId}:{})};
-    connectionSecret="";
-    await connectionAction(async()=>{
-      try{
-        // 换连接方式走候选连接：不会在验证过程中动到正在生效的旧连接。
-        const path=d.switchTo?`/api/capabilities/connections/${encodeURIComponent(d.switchFrom)}/switch`:(s.mode==="cli"?"/api/capabilities/connections/cli":"/api/capabilities/connections");
-        const created=await api(path,{method:"POST",body:JSON.stringify(payload)});
-        s.connections=[...s.connections.filter(c=>c.id!==created.id),created];s.loaded=true;
-        if(d.switchTo){s.accountId="";s.view="manage";s.draft=null;}
-        else{s.successId=created.id;s.accountId=created.id;s.view="success";s.draft=null;}
-      }catch(error){s.step=1;throw error;}
-      finally{payload.token="";}
+    const s = connectionsState, d = s.draft; if (s.busy || !d) return;
+    if (connectionGoogleAuth()) return connectionGoogleAuthorize();
+    if (s.mode !== "cli" && !connectionSecret.trim()) return;
+    const payload = s.mode === "cli"
+      ? { provider: s.provider, cli: connectionCliOf(s.provider), ...(s.provider === "aliyun" ? { profile: d.profile } : {}), label: d.label.trim(), resources: [...d.resources], ...(d.editId ? { connectionId: d.editId } : {}) }
+      : { provider: s.provider, label: d.label.trim(), token: connectionSecret.trim(), resources: [...d.resources], ...(d.editId ? { connectionId: d.editId } : {}) };
+    connectionSecret = "";
+    await connectionAction(async () => {
+      try {
+        const path = d.switchTo ? `/api/capabilities/connections/${encodeURIComponent(d.switchFrom)}/switch` : (s.mode === "cli" ? "/api/capabilities/connections/cli" : "/api/capabilities/connections");
+        const created = await api(path, { method: "POST", body: JSON.stringify(payload) });
+        s.lastCreated = created;
+        s.connections = [...s.connections.filter((c) => c.id !== created.id), created]; s.loaded = true;
+        connectionFinishToAccount(created, { editId: d.editId, isSwitch: d.switchTo });
+      } catch (error) { s.step = 1; throw error; }
+      finally { payload.token = ""; }
     });
   }
   /** 只读：用本机 CLI 的凭据列出能访问的资源，用户再勾选。 */
   async function connectionLoadAvailable(kind) {
-    const s=connectionsState;if(s.availableBusy)return;
-    const draft=s.draft,provider=s.provider,profile=draft?.profile;
-    s.availableBusy=true;s.error="";connectionRerender();
-    try{const query=new URLSearchParams({cli:connectionCliOf(s.provider)});if(s.provider==="aliyun"){query.set("profile",s.draft.profile);if(s.draft.region)query.set("region",s.draft.region);if(kind)query.set("kind",kind);}const list=await api(`/api/capabilities/resources?${query}`);if(s.draft!==draft||s.provider!==provider||s.draft?.profile!==profile)return;s.available=Array.isArray(list)?[...new Set([...(s.provider==="aliyun"?(s.available||[]):[]),...list])]:[];}
-    catch(error){if(s.draft===draft)s.error=connectionError(error);}
-    finally{if(s.draft===draft)s.availableBusy=false;connectionRerender();}
+    const s = connectionsState; if (s.availableBusy) return;
+    const draft = s.draft, provider = s.provider, profile = draft?.profile;
+    s.availableBusy = true; s.availableAttempted = true; s.error = ""; connectionRerender();
+    try {
+      const query = new URLSearchParams({ cli: connectionCliOf(s.provider) });
+      if (s.provider === "aliyun") {
+        query.set("profile", s.draft.profile);
+        if (s.draft.region) query.set("region", s.draft.region);
+        if (kind) query.set("kind", kind);
+      }
+      const list = await api(`/api/capabilities/resources?${query}`);
+      if (s.draft !== draft || s.provider !== provider || s.draft?.profile !== profile) return;
+      s.available = Array.isArray(list) ? [...new Set([...(s.provider === "aliyun" ? (s.available || []) : []), ...list])] : [];
+    } catch (error) { if (s.draft === draft) s.error = connectionError(error); }
+    finally { if (s.draft === draft) s.availableBusy = false; connectionRerender(); }
   }
   function connectionWizard() {
-    const s=connectionsState,d=s.draft,p=connectionProviders[s.provider],service=connectionServices().find((x)=>x.id===s.provider);
-    const cli=s.mode==="cli"?connectionCli(s.provider):null;
-    const field=(label,input,help)=>h("label",{class:"connection-field"},h("span",{},label),input,help?h("small",{class:"muted"},help):null);
-    const steps=s.mode==="cli"?["确认本机登录","选择资源","验证连接"]:["准备凭据","选择资源","验证连接"];
+    const s = connectionsState, d = s.draft, p = connectionProviders[s.provider], service = connectionServices().find((x) => x.id === s.provider);
+    const cli = s.mode === "cli" ? connectionCli(s.provider) : null;
+    const stepKeys = connectionWizardSteps();
+    const key = connectionStepKey();
+    const stepLabels = stepKeys.map((k) => k === "auth" ? (s.provider === "aliyun" ? "选择配置" : s.mode === "cli" ? "确认登录" : "粘贴令牌") : k === "scopes" ? "选择权限" : k === "resources" ? (s.provider === "github" ? "选择仓库" : "选择资源") : (connectionGoogleAuth() ? "前往授权" : "确认连接"));
+    const field = (label, input, help) => h("label", { class: "connection-field" }, h("span", { class: "field-label" }, label), input, help ? h("small", { class: "muted" }, help) : null);
     let body;
-    if(s.step===1&&s.mode==="cli")body=[
-      h("p",{class:"connection-eyebrow"},"第一步 · 确认本机登录"),h("h2",{},`用 ${connectionModeLabel(service,"cli")} 连接 ${p.name}`),
-      cli?.detected
-        ? h("div",{class:"connection-detected"},h("strong",{},`${connectionModeLabel(service,"cli")}${cli.account?` · ${cli.account}`:" · 已登录"}`),h("p",{class:"muted small"},s.provider==="aliyun"?"凭据由本机阿里云 CLI 保管；合己只保存配置名称和所选资源，管理实例前逐次确认。":s.provider==="google"?"合己只运行固定的只读命令；Google 凭据保存在本机 CLI，合己不读取、不保存、也不代为续期。":"合己只导入这一次的凭据；续期仍由本机 CLI 负责，不接管它的刷新令牌。"))
-        : h("div",{class:"connection-detected empty"},h("strong",{},cli?.reason==="not-installed"?`本机没有 ${connectionModeLabel(service,"cli")}`:`${connectionModeLabel(service,"cli")} 还没有登录`),h("p",{class:"muted small"},cli?.hint||"在终端登录后回到这里刷新。")),
-      s.provider==="aliyun"?field("登录配置",h("select",{"aria-label":"阿里云登录配置",value:d.profile,onchange:ev=>{d.profile=ev.target.value;d.resources=[];d.region="";s.available=null;connectionRerender();}},(cli?.profiles||[]).map(p=>h("option",{value:p.name,selected:p.name===d.profile},p.name)))):null,
-      s.provider==="aliyun"?h("p",{class:"muted small"},cli?.hint||"在本机完成阿里云 CLI 登录，再重新读取。"):s.provider==="google"?h("ol",{class:"connection-guide"},[
-        h("li",{},"在终端安装：curl -fsSL https://dl.google.com/workspace-cli/install.sh | bash"),
-        h("li",{},"在 Google Cloud 控制台用 Personal mode 新建 Desktop 客户端，勾选 “Use this client for an AI-powered agent”，下载 client_secret.json。"),
-        h("li",{},"在终端执行 gwscli auth setup --oauth_client_file=<下载的文件>，再执行 gwscli auth login --bundle=readonly，只授予只读权限。"),
-        h("li",{},"回到这里点“重新读取本机登录”。"),
-      ]):h("p",{class:"muted small"},"也可以改用访问令牌连接。"),
-      h("div",{class:"connection-actions"},h("button",{class:"btn small",type:"button",disabled:s.loading,onclick:()=>void loadConnections()},s.loading?"重新读取中…":"重新读取本机登录"),s.provider==="aliyun"?connectionLink(p.guideUrl,"官方 CLI 指引 ↗"):h("button",{class:"btn small",type:"button",onclick:()=>{s.mode="api";s.error="";connectionRerender();}},s.provider==="google"?"改用 Google 授权":"改用访问令牌"),s.provider==="google"?connectionLink(p.guideUrl,"官方 CLI 指引 ↗"):null),
-    ];
-    else if(s.step===1&&connectionGoogleAuth())body=[
-      h("p",{class:"connection-eyebrow"},"第一步 · 选择授权范围"),h("h2",{},`用 Google 账号授权 ${p.name}`),
-      h("p",{class:"muted"},"点下一步后会在新窗口打开 Google 的授权页。合己只申请你在这里勾选的权限，换取到的令牌保存在平台凭据库，不写入会话、日志或页面。"),
-      h("div",{class:"connection-available"},h("div",{class:"connection-scopes","aria-label":"授权范围"},GOOGLE_SCOPE_OPTIONS.map(option=>{
-        const scopes=d.scopes||(d.scopes=["gmail.readonly"]),locked=option.id==="gmail.readonly",checked=scopes.includes(option.id);
-        return h("label",{class:"connection-pick-row"},h("input",{type:"checkbox",checked,disabled:locked,onchange:(ev)=>{const list=d.scopes||(d.scopes=["gmail.readonly"]);const at=list.indexOf(option.id);if(ev.target.checked&&at<0)list.push(option.id);else if(!ev.target.checked&&at>=0)list.splice(at,1);connectionRerender();}}),h("span",{},option.label," ",h("small",{class:"muted"},option.note)));
-      }))),
-      h("p",{class:"muted small"},"Gmail 属于 Google 的受限权限：自用把账号加进 OAuth 客户端的测试用户即可，公开发行前需要 Google 审核。客户端放在 ~/.pi-agent-gui/secrets/google-oauth-client.json，或用 GOOGLE_OAUTH_CLIENT_ID / SECRET 环境变量。"),
-      h("div",{class:"connection-actions"},h("button",{class:"btn small",type:"button",onclick:()=>{s.mode="cli";s.error="";s.draft&&(s.draft.scopes=null);connectionRerender();}},"改用本机 CLI（只读）"),connectionLink(p.guideUrl,"Google 授权说明 ↗")),
-    ];
-    else if(s.step===1)body=[
-      h("p",{class:"connection-eyebrow"},"第一步 · 准备凭据"),h("h2",{},`为合己创建一个 ${p.name} 访问令牌`),
-      h("p",{class:"muted"},"令牌是供合己使用的专用钥匙，不需要提供账号密码。当前使用令牌连接；网页登录授权尚未接入。"),
-      h("ol",{class:"connection-guide"},s.provider==="github"?[
-        h("li",{},"打开 GitHub 令牌创建页，选择资源所有者并设置有效期。"),
-        h("li",{},"在 Repository access 中选择 Only select repositories，只勾选要使用的仓库。"),
-        h("li",{},"读取 Issue：Issues → Read-only；读取 PR：Pull requests → Read-only；读取工作流：Actions → Read-only。仓库 Metadata 权限保持可读。"),
-        h("li",{},"创建并复制令牌，回到这里粘贴。组织账号可能需要管理员批准。"),
-      ]:[
-        h("li",{},"打开 Cloudflare API Tokens，选择 Create Token，创建自定义令牌。"),
-        h("li",{},"查看 DNS：Zone → Zone → Read 和 DNS → Read，范围只选对应域名。"),
-        h("li",{},"查看 Workers 或 Pages：选择对应 Account 权限的 Read，并包含 Account Settings → Read，用于验证账号范围。"),
-        h("li",{},"复制令牌，回到这里粘贴。此处支持用户 API Token。"),
-      ]),
-      h("div",{class:"connection-actions"},connectionLink(p.tokenUrl,"打开令牌创建页 ↗"),connectionLink(p.guideUrl,"官方指引 ↗")),
-      field("访问令牌",h("input",{type:"password","aria-label":"访问令牌",value:connectionSecret,autocomplete:"off",spellcheck:"false",maxlength:4096,placeholder:"粘贴刚刚创建的 Token",oninput:ev=>{connectionSecret=ev.target.value;}})),
-      h("p",{class:"muted small"},"不要将令牌发到会话中。验证后不回显；退出连接向导会清除未提交的令牌。"),
-    ];
-    else if(s.step===2)body=[
-      h("p",{class:"connection-eyebrow"},"第二步 · 选择资源"),h("h2",{},s.provider==="github"?"允许访问哪些仓库？":connectionGoogleAuth()?"允许访问哪个邮箱？":s.provider==="google"?"允许访问哪些日历与邮箱？":s.provider==="aliyun"?"允许访问哪些地域、实例与域名？":"允许访问哪些账号或域名？"),
-      field("账号名称",h("input",{type:"text","aria-label":"账号名称",value:d.label,maxlength:80,oninput:ev=>{d.label=ev.target.value;}}),"例如：个人 GitHub、工作用 Cloudflare。多个账号靠名称区分。"),
-      s.provider==="cloudflare"?field("资源类型",h("select",{"aria-label":"资源类型",onchange:ev=>{d.resourceType=ev.target.value;}},h("option",{value:"account",selected:d.resourceType==="account"},"账号 · Workers / Pages"),h("option",{value:"zone",selected:d.resourceType==="zone"},"域名区域 · DNS"))):null,
-      s.provider==="aliyun"?field("读取实例的地域",h("select",{"aria-label":"阿里云地域",onchange:ev=>{d.region=ev.target.value;}},h("option",{value:"",selected:!d.region},"当前登录配置的默认地域"),(s.available||[]).filter(r=>r.startsWith("region:")).map(r=>h("option",{value:r.slice(7),selected:r.slice(7)===d.region},r.slice(7)))),"先读取资源，再选择其他地域并再次读取；勾选地域允许查询该地域实例清单，管理操作需单独勾选具体实例。" ):null,
-      field(s.provider==="github"?"仓库网址或 owner/repo":connectionGoogleAuth()?"邮箱":s.provider==="google"?"日历 ID 或邮箱":s.provider==="aliyun"?"资源标识":"账号 ID 或区域 ID",h("input",{type:"text","aria-label":"添加资源",value:d.resourceInput,placeholder:connectionGoogleAuth()?"me":s.provider==="github"?"https://github.com/owner/repo":s.provider==="google"?"primary 或 你的邮箱":s.provider==="aliyun"?"domain:example.com":"32 位 ID",autocapitalize:"off",spellcheck:"false",oninput:ev=>{d.resourceInput=ev.target.value;},onkeydown:ev=>{if(ev.key==="Enter"){ev.preventDefault();connectionAddResource();}}})),
-      s.mode==="cli"?h("div",{class:"connection-available"},h("div",{class:"connection-actions"},h("button",{class:"btn small",type:"button",disabled:s.availableBusy,onclick:()=>void connectionLoadAvailable()},s.availableBusy?"读取中…":"读取这个账号能访问的资源"),s.provider==="aliyun"?h("button",{class:"btn small",type:"button",disabled:s.availableBusy,onclick:()=>void connectionLoadAvailable("domain")},"读取注册域名"):null),s.available?s.available.length?h("div",{class:"connection-pick","aria-label":"可访问资源"},s.available.map((value)=>{const checked=d.resources.includes(value);return h("label",{class:"connection-pick-row"},h("input",{type:"checkbox",checked,onchange:(ev)=>{if(ev.target.checked){if(d.resources.length<20&&!d.resources.includes(value))d.resources.push(value);else if(d.resources.length>=20)s.error="每个连接最多添加 20 个资源。";}else{const at=d.resources.indexOf(value);if(at>=0)d.resources.splice(at,1);}connectionRerender();}}),h("span",{},connectionResourceLabel(value)));})):h("p",{class:"muted small"},"这个账号没有读到可访问的资源，可以手填。"):h("p",{class:"muted small"},"读取后勾选，只允许访问勾选的资源；也可以手填。")):null,
-      h("button",{class:"btn",type:"button",onclick:connectionAddResource},"添加资源"),
-      s.provider==="cloudflare"?h("details",{},h("summary",{},"在哪里找到 ID？"),h("p",{class:"muted small"},"在 Cloudflare 控制台选择目标账号；账号首页可复制 Account ID。进入目标域名概览可复制 Zone ID。"),connectionLink("https://developers.cloudflare.com/fundamentals/account/find-account-and-zone-ids/","查看官方位置指引 ↗")):null,
-      h("div",{class:"connection-resources","aria-label":"已添加资源"},d.resources.map((resource,index)=>h("div",{class:"connection-resource-row"},h("span",{},connectionResourceLabel(resource)),h("button",{class:"btn small",type:"button","aria-label":`移除 ${connectionResourceLabel(resource)}`,onclick:()=>{d.resources.splice(index,1);connectionRerender();}},"移除")))),
-      h("p",{class:"connection-note"},s.provider==="aliyun"?"服务器和域名分别读取。每次仅访问所选资源；域名查询需官方域名插件。启动、停止、重启只允许对单独授权的实例执行，并逐次确认。":connectionGoogleAuth()?"这条通路只覆盖你的邮箱（mailbox:me）。读取、起草、发信分别受授权范围约束，写操作还要在连接详情里单独打开。":s.provider==="google"?"只允许访问你列出的日历与邮箱；发信不在第一批能力内。多个日历逐个添加，无需填写 calendar: 前缀。":"只允许访问你列出的资源。多个仓库或域名逐个添加，无需填写技术前缀。"),
-    ];
-    else body=[
-      h("p",{class:"connection-eyebrow"},"第三步 · 验证连接"),h("h2",{},connectionGoogleAuth()?"核对范围后，去 Google 授权":s.mode!=="cli"?"核对范围后，验证并保存账号":s.provider==="aliyun"?"核对范围后，保存这个阿里云连接":s.provider==="google"?"核对范围后，保存这个 Google 账号":s.provider==="cloudflare"?"核对范围后，用本机 cf 建一个专属令牌并保存账号":"核对范围后，导入本机凭据并保存账号"),
-      h("dl",{class:"connection-status"},h("dt",{},"服务"),h("dd",{},p.name),h("dt",{},"方式"),h("dd",{},connectionModeLabel(service,s.mode)),h("dt",{},"名称"),h("dd",{},d.label),s.provider==="aliyun"?h("dt",{},"登录配置"):null,s.provider==="aliyun"?h("dd",{},d.profile):null,connectionGoogleAuth()?h("dt",{},"授权范围"):null,connectionGoogleAuth()?h("dd",{},(d.scopes||["gmail.readonly"]).map(id=>h("div",{},GOOGLE_SCOPE_OPTIONS.find(o=>o.id===id)?.label||id))):null,h("dt",{},"允许访问"),h("dd",{},d.resources.map(r=>h("div",{},connectionResourceLabel(r))))),
-      s.mode==="cli"&&s.provider==="cloudflare"?h("p",{class:"connection-note"},"本机 cf 不导出自己的登录令牌。平台会用它的登录身份新建一个只覆盖上面范围的 API Token（含读取与这里写明的写入权限），90 天后失效；令牌存在平台凭据库里，断开连接或重新导入时自动撤销。"):null,
-      h("p",{class:"connection-note"},connectionGoogleAuth()?"授权后平台会验证账号身份与所选邮箱的读取权限；令牌存在平台凭据库，可在连接详情里查看驱动与托管方。后续发信仍需逐次确认。":"验证将检查账号身份和每个资源的读取权限，不执行外部写入。具体功能的权限在实际调用时检查。"),
-      h("p",{class:"muted small"},"连接用于平台外部能力工具，接入该工具的新会话可以使用。读取遵守当前授权规则；创建、修改、发布前仍需逐次确认。"),
-    ];
-    return h("div",{class:"connection-wizard"},h("div",{class:"connection-progress","aria-label":`连接进度：第 ${s.step} 步，共 3 步`},steps.map((label,index)=>h("span",{class:index+1===s.step?"current":index+1<s.step?"done":"","aria-current":index+1===s.step?"step":null},`${index+1} ${label}`))),
-      h("form",{class:"connection-form",onsubmit:ev=>{ev.preventDefault();if(s.step===3)void connectionSubmit();else connectionNext();}},
-        connectionCard("连接 "+p.name,body),
-        s.error?h("p",{role:"alert",class:"connection-error"},s.error," 账号名称与资源草稿仍保留。",s.step===1&&s.mode!=="cli"&&!connectionGoogleAuth()?"请重新输入令牌后继续。":""):null,
-        h("div",{class:"connection-actions connection-wizard-actions"},h("button",{class:"btn",type:"button",disabled:s.busy,onclick:connectionHome},"取消"),s.step>1?h("button",{class:"btn",type:"button",disabled:s.busy,onclick:()=>{s.step--;s.error="";connectionRerender();}},"上一步"):null,h("button",{class:"btn primary",type:"submit",disabled:s.busy},s.busy?"验证中…":s.step===3?(connectionGoogleAuth()?"去 Google 授权":s.mode!=="cli"?"验证并连接":(s.provider==="google"||s.provider==="aliyun")?"保存并连接":"导入并连接"):"下一步"))));
+    if (key === "auth" && s.mode === "cli") {
+      body = [
+        h("div", { class: "connection-step-head" },
+          h("h2", {}, s.provider === "aliyun" ? "选择阿里云登录配置" : `使用 ${connectionModeLabel(service, "cli")} 连接 ${p.name}`),
+          h("p", { class: "muted" }, s.provider === "aliyun" ? "凭据由本机阿里云 CLI 保管，管理实例前逐次向你确认。" : s.provider === "google" ? "仅读取日历与搜索邮件，凭据留在本机命令行。" : "检测到本机登录后可直接导入，无需手动建令牌。")),
+        cli?.detected
+          ? h("div", { class: "connection-detected" },
+            h("div", {}, h("strong", {}, `已检测到本机账号${cli.account ? ` · ${cli.account}` : ""}`), h("span", {}, connectionModeLabel(service, "cli"))))
+          : s.cliLoading
+            ? h("div", { class: "connection-detected is-empty", role: "status" },
+              h("div", {}, h("strong", {}, `正在检测 ${connectionModeLabel(service, "cli")} 登录状态…`), h("span", {}, "检测完成后会自动更新，也可以直接改用其他连接方式。")))
+            : h("div", { class: "connection-detected is-empty" },
+              h("div", {}, h("strong", {}, cli?.reason === "not-installed" ? `本机未安装 ${connectionModeLabel(service, "cli")}` : `${connectionModeLabel(service, "cli")} 尚未登录`), h("span", {}, cli?.hint || "请先在终端完成登录，再回到这里重新读取。"))),
+        s.provider === "aliyun" ? field("登录配置", h("select", { class: "connection-select", "aria-label": "阿里云登录配置", value: d.profile, onchange: (ev) => { d.profile = ev.target.value; d.resources = []; d.region = ""; s.available = null; s.availableAttempted = false; connectionRerender(); } }, (cli?.profiles || []).map((prof) => h("option", { value: prof.name, selected: prof.name === d.profile }, prof.name)))) : null,
+        s.provider === "google" ? h("details", { class: "connection-subfold", open: !cli?.detected ? true : null },
+          h("summary", {}, h("span", {}, "查看终端安装与登录步骤"), h("span", { class: "connection-fold-arrow", "aria-hidden": "true" }, "›")),
+          h("ol", { class: "connection-guide" },
+            h("li", {}, "在终端安装：curl -fsSL https://dl.google.com/workspace-cli/install.sh | bash"),
+            h("li", {}, "在 Google Cloud 控制台新建 Desktop 客户端并下载 client_secret.json。"),
+            h("li", {}, "执行 gwscli auth setup --oauth_client_file=<文件路径>，再执行 gwscli auth login --bundle=readonly。"),
+            h("li", {}, "完成后点击下方「重新读取」。"))) : null,
+        h("div", { class: "connection-actions" },
+          h("button", { class: "btn small", type: "button", disabled: s.loading || s.cliLoading, onclick: () => void loadConnectionsCli({ force: true }) }, s.cliLoading ? "读取中…" : "重新读取本机登录"),
+          s.provider === "aliyun" ? connectionLink(p.guideUrl, "官方指引 ↗") : h("button", { class: "btn small", type: "button", onclick: () => connectionSwitchWizardMode("api") }, s.provider === "google" ? "改用 Google 授权" : "改用访问令牌"),
+          s.provider === "google" ? connectionLink(p.guideUrl, "官方 CLI 指引 ↗") : null),
+      ];
+    } else if (key === "scopes") {
+      body = [
+        h("div", { class: "connection-step-head" },
+          h("h2", {}, "允许合己用 Gmail 做什么？"),
+          h("p", { class: "muted" }, "下一步将打开 Google 官方授权页，合己只申请你勾选的权限。")),
+        h("div", { class: "connection-check-list", role: "group", "aria-label": "授权范围" }, GOOGLE_SCOPE_OPTIONS.map((option) => {
+          const scopes = d.scopes || (d.scopes = ["gmail.readonly"]), locked = option.id === "gmail.readonly", checked = scopes.includes(option.id);
+          return h("label", { class: "connection-pick-row" },
+            h("input", { type: "checkbox", checked, disabled: locked, onchange: (ev) => { const list = d.scopes || (d.scopes = ["gmail.readonly"]); const at = list.indexOf(option.id); if (ev.target.checked && at < 0) list.push(option.id); else if (!ev.target.checked && at >= 0) list.splice(at, 1); connectionRerender(); } }),
+            h("div", { class: "connection-pick-text" }, h("strong", {}, option.label), h("small", {}, option.note)));
+        })),
+        field("账号名称", h("input", { class: "connection-input", type: "text", "aria-label": "账号名称", value: d.label, maxlength: 80, oninput: (ev) => { d.label = ev.target.value; } })),
+        h("div", { class: "connection-actions" },
+          h("button", { class: "btn-link", type: "button", onclick: () => connectionSwitchWizardMode("cli") }, "只想读日历？改用本机 CLI（只读） ›")),
+      ];
+    } else if (key === "auth") {
+      const cliReady = connectionCli(s.provider)?.detected;
+      body = [
+        h("div", { class: "connection-step-head" },
+          h("h2", {}, `粘贴 ${p.name} 访问令牌`),
+          h("p", { class: "muted" }, "令牌加密保存且不回显，仅用于访问你在下一步选择的资源。")),
+        h("ol", { class: "connection-guide" }, s.provider === "github" ? [
+          h("li", {}, "打开 GitHub 令牌页，在 Repository access 选 Only select repositories 并勾选目标仓库。"),
+          h("li", {}, "按需开启只读权限（Issues / Pull requests / Actions → Read-only），复制后粘贴到下方。"),
+        ] : [
+          h("li", {}, "打开 Cloudflare API Tokens 创建自定义令牌，只勾选需要读取的域名或账号权限。"),
+          h("li", {}, "复制生成后的令牌粘贴到下方。"),
+        ]),
+        h("div", { class: "connection-actions" },
+          connectionLink(p.tokenUrl, "打开令牌创建页 ↗"),
+          connectionLink(p.guideUrl, "官方指引 ↗"),
+          cliReady ? h("button", { class: "btn-link", type: "button", onclick: () => connectionSwitchWizardMode("cli") }, `改用本机 ${connectionModeLabel(service, "cli")}`) : null),
+        field("访问令牌", h("input", { class: "connection-input", type: "password", "aria-label": "访问令牌", value: connectionSecret, autocomplete: "off", spellcheck: "false", maxlength: 4096, placeholder: "粘贴刚刚创建的访问令牌", oninput: (ev) => { connectionSecret = ev.target.value; } }), "请勿在会话中发送令牌；取消后将自动清除。"),
+      ];
+    } else if (key === "resources") {
+      const isFastCli = (s.provider === "github" || s.provider === "cloudflare") && s.mode === "cli" && cli?.detected;
+      const showAvailableFirst = s.mode === "cli";
+      const manualInputBlock = h("div", { class: "connection-manual-box" },
+        s.provider === "cloudflare" ? field("资源类型", h("select", { class: "connection-select", "aria-label": "资源类型", onchange: (ev) => { d.resourceType = ev.target.value; } }, h("option", { value: "account", selected: d.resourceType === "account" }, "账号 · Workers / Pages"), h("option", { value: "zone", selected: d.resourceType === "zone" }, "域名区域 · DNS"))) : null,
+        field(s.provider === "github" ? "仓库网址或 owner/repo" : s.provider === "google" ? "日历 ID 或邮箱" : s.provider === "aliyun" ? "资源标识" : "账号 ID 或区域 ID",
+          h("div", { class: "input-row" },
+            h("input", { class: "connection-input", type: "text", "aria-label": "添加资源", value: d.resourceInput, placeholder: s.provider === "github" ? "https://github.com/owner/repo" : s.provider === "google" ? "primary 或 你的邮箱" : s.provider === "aliyun" ? "domain:example.com" : "32 位 ID", autocapitalize: "off", spellcheck: "false", oninput: (ev) => { d.resourceInput = ev.target.value; }, onkeydown: (ev) => { if (ev.key === "Enter") { ev.preventDefault(); connectionAddResource(); } } }),
+            h("button", { class: "btn", type: "button", onclick: connectionAddResource }, "添加资源"))),
+        s.provider === "cloudflare" ? h("details", { class: "connection-subfold" }, h("summary", {}, h("span", {}, "在哪里找到 ID？"), h("span", { class: "connection-fold-arrow", "aria-hidden": "true" }, "›")), h("div", { class: "connection-subfold-body" }, h("p", { class: "muted small" }, "在 Cloudflare 控制台账号首页可复制 Account ID，进入域名概览可复制 Zone ID。"), connectionLink("https://developers.cloudflare.com/fundamentals/account/find-account-and-zone-ids/", "查看官方位置指引 ↗"))) : null);
+      body = [
+        isFastCli ? h("div", { class: "connection-detected" },
+          h("div", {}, h("strong", {}, `已检测到本机账号${cli.account ? ` ${cli.account}` : ""}`), h("span", {}, `将导入本机 ${connectionModeLabel(service, "cli")} 登录态，无需手动建令牌`)),
+          h("button", { class: "btn-link connection-detected-switch", type: "button", onclick: () => connectionSwitchWizardMode("api") }, "改用访问令牌")) : null,
+        h("div", { class: "connection-step-head" },
+          h("h2", {}, s.provider === "github" ? "允许合己访问哪些仓库？" : s.provider === "google" ? "允许访问哪些日历与邮箱？" : s.provider === "aliyun" ? "允许访问哪些实例与域名？" : "允许访问哪些账号或域名？"),
+          h("p", { class: "muted" }, "仅限你勾选或添加的范围，建立后默认只读。")),
+        s.provider === "aliyun" ? field("读取实例的地域", h("select", { class: "connection-select", "aria-label": "阿里云地域", onchange: (ev) => { d.region = ev.target.value; } }, h("option", { value: "", selected: !d.region }, "当前配置的默认地域"), (s.available || []).filter((r) => r.startsWith("region:")).map((r) => h("option", { value: r.slice(7), selected: r.slice(7) === d.region }, r.slice(7)))), "切换地域后点「读取可访问资源」即可补充该地域实例。") : null,
+        showAvailableFirst ? h("div", { class: "connection-available" },
+          h("div", { class: "connection-actions" },
+            h("button", { class: "btn small", type: "button", disabled: s.availableBusy, onclick: () => void connectionLoadAvailable() }, s.availableBusy ? "读取中…" : "读取可访问资源"),
+            s.provider === "aliyun" ? h("button", { class: "btn small", type: "button", disabled: s.availableBusy, onclick: () => void connectionLoadAvailable("domain") }, "读取注册域名") : null),
+          s.available ? (s.available.length ? h("div", { class: "connection-check-list", "aria-label": "可访问资源" }, s.available.map((value) => {
+            const checked = d.resources.includes(value);
+            return h("label", { class: "connection-pick-row" },
+              h("input", { type: "checkbox", checked, onchange: (ev) => { if (ev.target.checked) { if (d.resources.length < 20 && !d.resources.includes(value)) d.resources.push(value); else if (d.resources.length >= 20) s.error = "每个连接最多添加 20 个资源。"; } else { const at = d.resources.indexOf(value); if (at >= 0) d.resources.splice(at, 1); } connectionRerender(); } }),
+              h("div", { class: "connection-pick-text" }, h("strong", {}, connectionResourceLabel(value)), h("small", {}, connectionResourceKind(value))));
+          })) : h("p", { class: "muted small" }, "未读到可勾选的资源，可展开下方手动添加。")) : null) : null,
+        showAvailableFirst && s.provider !== "google"
+          ? h("details", { class: "connection-subfold", open: (s.manualOpen || (s.available !== null && !s.available.length)) ? true : null, ontoggle: (ev) => { s.manualOpen = ev.target.open; } },
+            h("summary", {}, h("span", {}, "手动输入其他资源"), h("span", { class: "connection-fold-arrow", "aria-hidden": "true" }, "›")),
+            h("div", { class: "connection-subfold-body" }, manualInputBlock))
+          : manualInputBlock,
+        d.resources.length ? h("div", { class: "connection-resources", "aria-label": "已添加资源" },
+          h("span", { class: "field-label" }, `已选择（${d.resources.length}）`),
+          h("div", { class: "connection-selected-list" }, d.resources.map((resource, index) => h("div", { class: "connection-resource-row" },
+            h("span", { class: "connection-resource-code" }, connectionResourceLabel(resource)),
+            h("button", { class: "btn-link", type: "button", "aria-label": `移除 ${connectionResourceLabel(resource)}`, onclick: () => { d.resources.splice(index, 1); connectionRerender(); } }, "移除"))))) : null,
+        field("账号名称", h("input", { class: "connection-input", type: "text", "aria-label": "账号名称", value: d.label, maxlength: 80, oninput: (ev) => { d.label = ev.target.value; } }), "多个账号靠名称区分。"),
+      ];
+    } else {
+      body = [
+        h("div", { class: "connection-step-head" },
+          h("h2", {}, connectionGoogleAuth() ? "核对范围后，前往 Google 授权" : "确认并建立连接"),
+          h("p", { class: "muted" }, connectionGoogleAuth() ? "授权后将自动验证邮箱可读性；发信仍需逐次确认。" : "将验证账号身份与所选资源可读性，不会执行任何修改。")),
+        h("dl", { class: "connection-status connection-kv" },
+          h("dt", {}, "服务与账号"), h("dd", {}, `${p.name} · ${d.label}`),
+          h("dt", {}, "连接方式"), h("dd", {}, connectionModeLabel(service, s.mode)),
+          s.provider === "aliyun" ? h("dt", {}, "登录配置") : null, s.provider === "aliyun" ? h("dd", {}, d.profile) : null,
+          connectionGoogleAuth() ? h("dt", {}, "授权范围") : null, connectionGoogleAuth() ? h("dd", {}, (d.scopes || ["gmail.readonly"]).map((id) => GOOGLE_SCOPE_OPTIONS.find((o) => o.id === id)?.label?.replace("（必选）", "") || id).join("、")) : null,
+          h("dt", {}, "允许访问"), h("dd", {}, d.resources.map((r) => h("div", {}, connectionResourceLabel(r)))),
+          h("dt", {}, "默认权限"), h("dd", {}, connectionGoogleAuth() ? "只读默认可用，起草/发信逐次确认" : "仅只读（写操作需连接后单独开启并逐次确认）")),
+        s.mode === "cli" && s.provider === "cloudflare" ? h("p", { class: "muted small" }, "平台会用本机 Cloudflare 登录身份创建一枚 90 天有效、仅覆盖上述范围的专属令牌；断开连接时自动撤销。") : null,
+      ];
+    }
+    const isLast = s.step === stepKeys.length;
+    const submitLabel = s.busy ? "验证中…" : isLast ? (connectionGoogleAuth() ? "去 Google 授权" : s.mode !== "cli" ? "验证并连接" : (s.provider === "google" || s.provider === "aliyun") ? "保存并连接" : "导入并连接") : "下一步";
+    return h("div", { class: "connection-wizard" },
+      !phone.matches ? h("button", { class: "btn-link connection-back-inline", type: "button", onclick: () => connectionBack({ toHome: true }) }, "‹ 返回服务连接") : null,
+      h("div", { class: "connection-progress", "aria-label": `连接进度：第 ${s.step} 步，共 ${stepKeys.length} 步` },
+        stepLabels.map((label, index) => h("span", { class: index + 1 === s.step ? "current" : index + 1 < s.step ? "done" : "", "aria-current": index + 1 === s.step ? "step" : null },
+          h("span", { class: "connection-step-num" }, String(index + 1)),
+          h("span", {}, label)))),
+      h("form", { class: "connection-form", onsubmit: (ev) => { ev.preventDefault(); if (isLast) void connectionSubmit(); else connectionNext(); } },
+        h("section", { class: "card settings-card connection-card" }, ...body),
+        s.error ? h("div", { role: "alert", class: "connection-banner is-bad" },
+          h("div", { class: "connection-banner-text" },
+            h("strong", {}, s.error),
+            h("span", {}, `账号名称与资源草稿已保留。${key === "auth" && s.mode !== "cli" && !connectionGoogleAuth() ? "请重新输入令牌后继续。" : ""}`))) : null,
+        h("div", { class: "connection-actions connection-wizard-actions" },
+          h("button", { class: "btn", type: "button", disabled: s.busy, onclick: () => connectionBack() }, "取消"),
+          s.step > 1 ? h("button", { class: "btn", type: "button", disabled: s.busy, onclick: () => { s.step--; s.error = ""; connectionRerender(); } }, "上一步") : null,
+          h("button", { class: "btn primary", type: "submit", disabled: s.busy }, submitLabel))));
   }
-  function connectionServiceCards() {
-    const s=connectionsState;
-    return h("div",{class:"connection-service-grid"},connectionServices().map((service)=>{
-      const id=service.id,p=connectionProviders[id]||{name:service.name,mark:service.name.slice(0,2),description:service.description,value:""};
-      const accounts=s.connections.filter(c=>c.provider===id),live=accounts.filter(c=>c.status==="connected"&&!c.expired);
-      const cli=connectionCli(id),cliLabel=connectionModeLabel(service,"cli"),hasApi=(service.modes||[]).some((m)=>m.kind==="api"&&m.available);
-      return connectionCard("",[
-        h("div",{class:"connection-service-head"},h("span",{class:`connection-service-mark ${id}`,"aria-hidden":"true"},p.mark),h("div",{},h("h2",{},service.name),h("p",{class:"muted small"},service.description))),
-        h("p",{},p.value),
-        h("div",{class:"connection-modes","aria-label":`${service.name} 的连接方式`},(service.modes||[]).filter(m=>m.available).map(m=>h("span",{class:`connection-mode ${m.kind}${m.kind==="cli"&&cli?.detected?" ready":""}`},m.label))),
-        h("p",{class:`connection-service-state${live.length?" connected":""}`},!s.loaded?"正在读取账号…":accounts.length?`${live.length} 个已连接${accounts.length>live.length?` · ${accounts.length-live.length} 个需处理`:""}`:"尚未连接"),
-        h("div",{class:"connection-actions"},
-          accounts.length?h("button",{class:"btn",disabled:s.busy,onclick:()=>{s.provider=id;s.accountId="";s.view="manage";s.error="";connectionRerender();}},"管理账号"):null,
-          cli?.detected?h("button",{class:`btn${accounts.length?"":" primary"}`,disabled:s.busy||!s.loaded||s.loading,onclick:()=>connectionStart(id,null,"cli")},`用 ${cliLabel} 连接`):null,
-          hasApi?h("button",{class:`btn${accounts.length||cli?.detected?"":" primary"}`,disabled:s.busy||!s.loaded||s.loading,onclick:()=>connectionStart(id,null,"api")},accounts.length?"添加另一个账号":cli?.detected?(id==="google"?"用 Google 授权连接":"用访问令牌连接"):id==="google"?"用 Google 授权连接":`连接 ${p.name}`):null,
-          !hasApi&&!cli?.detected?h("button",{class:`btn${accounts.length?"":" primary"}`,disabled:s.busy||!s.loaded||s.loading,onclick:()=>connectionStart(id,null,"cli")},`连接 ${p.name}`):null),
-        h("p",{class:"muted small"},id==="cloudflare"?"能不能用这个服务，取决于它自己提供哪种授权入口；用 cf 连接时平台会另建一个可撤销的专属令牌，不复制 cf 的登录凭据。":"能不能用这个服务，取决于它自己提供哪种授权入口；连接方式只是标签。"),
-      ]);
-    }));
+  function connectionOpenUseSheet(c) {
+    if (!c.resources?.length) { announce("这个账号还没有配置可访问资源"); return; }
+    if (c.resources.length === 1) { void connectionTry(c, c.resources[0]); return; }
+    document.querySelector("dialog.connection-use-sheet")?.close();
+    const previous = document.activeElement;
+    let selected = c.resources[0];
+    const dialog = h("dialog", { class: "connection-use-sheet", "aria-labelledby": "connection-use-sheet-title" });
+    const close = () => dialog.close();
+    const list = h("div", { class: "connection-sheet-list" }, c.resources.map((r) => h("label", { class: "connection-sheet-option" },
+      h("input", { type: "radio", name: "conn-use-res", value: r, checked: r === selected, onchange: () => { selected = r; } }),
+      h("span", { class: "connection-resource-code" }, connectionResourceLabel(r)))));
+    dialog.append(
+      h("div", { class: "connection-sheet-head" },
+        h("h3", { id: "connection-use-sheet-title" }, "选择本次使用的资源"),
+        h("button", { class: "btn small", type: "button", onclick: close }, "关闭")),
+      list,
+      h("button", { class: "btn primary", type: "button", onclick: () => { close(); void connectionTry(c, selected); } }, "进入新会话"));
+    dialog.addEventListener("close", () => { dialog.remove(); if (previous?.isConnected) previous.focus(); }, { once: true });
+    dialog.addEventListener("click", (ev) => { if (ev.target === dialog) { const rect = dialog.getBoundingClientRect(); if (ev.clientX < rect.left || ev.clientX > rect.right || ev.clientY < rect.top || ev.clientY > rect.bottom) close(); } });
+    document.body.append(dialog);
+    dialog.showModal();
   }
-  function connectionUseForm(c) {
-    let resource=c.resources.length===1?c.resources[0]:"";
-    const select=h("select",{"aria-label":`选择 ${c.label} 的资源`,onchange:ev=>{resource=ev.target.value;}},h("option",{value:"",disabled:true,selected:!resource},"选择本次要用的资源"),c.resources.map(r=>h("option",{value:r,selected:r===resource},connectionResourceLabel(r))));
-    return h("div",{class:"connection-use-form"},select,h("button",{class:"btn primary",disabled:connectionsState.busy,onclick:()=>{
-      if(!resource){select.focus();announce("请先选择本次使用的资源");return;}
-      void connectionTry(c,resource);
-    }},"去会话试用"));
+  function connectionTask(c, resource) {
+    if (c.provider === "github") return "汇总这个仓库待处理的 Issue，并标注来源。";
+    if (c.provider === "aliyun") return resource.startsWith("domain:") ? "查看这个域名的状态、到期时间和自动续费情况。" : resource.startsWith("region:") ? "查询这个地域的 ECS 和轻量服务器实例、状态与到期时间。" : "查看这台服务器的状态和到期时间。";
+    if (c.provider === "google") return resource.startsWith("mailbox:") ? "帮我查看最近的未读邮件摘要。" : "查看今天的日历日程安排。";
+    return resource.startsWith("zone:") ? "查看这个域名区域当前的 DNS 记录。" : "列出这个账号的 Pages 项目。";
   }
-  function connectionTask(c,resource) {
-    if(c.provider==="github")return "汇总这个仓库待处理的 Issue，并标注来源。";
-    if(c.provider==="aliyun")return resource.startsWith("domain:")?"查看这个域名的状态、到期时间和自动续费情况。":resource.startsWith("region:")?"查询这个地域的 ECS 和轻量服务器实例、状态与到期时间。":"查看这台服务器的状态和到期时间。";
-    return resource.startsWith("zone:")?"查看这个域名区域当前的 DNS 记录。":"列出这个账号的 Pages 项目。";
-  }
-  function connectionReference(c,resource) {
+  function connectionReference(c, resource) {
     return `请通过平台外部能力工具，使用「${c.label}」（${connectionLabel(c.provider)} 账号：${c.account}，连接 ID：${c.id}），本次访问资源 ${resource}。如该账号或资源不可用，请说明原因，不要自动改用其他账号。`;
   }
-  async function connectionTry(c,resource) {
-    const s=connectionsState;if(s.busy)return;
-    s.busy=true;connectionRerender();
-    try{
-      if(window.piRouteModules?.has?.("rt-new"))await window.piRouteModules.ensure("rt-new");
-      if(typeof rtStartNewSession!=="function")throw new Error("NEW_SESSION_UNAVAILABLE");
-      const reference=connectionReference(c,resource);
-      rtStartNewSession(`${connectionTask(c,resource)}\n\n${reference}`);
-    }catch{s.error="新建会话暂时无法打开，请重试。";}
-    finally{s.busy=false;connectionRerender();}
+  async function connectionTry(c, resource) {
+    const s = connectionsState; if (s.busy) return;
+    s.busy = true; connectionRerender();
+    try {
+      if (window.piRouteModules?.has?.("rt-new")) await window.piRouteModules.ensure("rt-new");
+      if (typeof rtStartNewSession !== "function") throw new Error("NEW_SESSION_UNAVAILABLE");
+      const reference = connectionReference(c, resource);
+      rtStartNewSession(`${connectionTask(c, resource)}\n\n${reference}`);
+    } catch { s.error = "新建会话暂时无法打开，请重试。"; }
+    finally { s.busy = false; connectionRerender(); }
   }
   function connectionManage() {
-    const s=connectionsState,accounts=s.connections.filter(c=>c.provider===s.provider&&(!s.accountId||c.id===s.accountId));
-    return h("div",{},h("div",{class:"connection-heading"},h("div",{},h("h2",{},s.view==="success"?"连接成功，现在试一句任务":connectionLabel(s.provider)+" 账号"),h("p",{class:"muted small"},"选择账号和资源后进入会话。只有验证过的状态才会显示为已验证。")),h("button",{class:"btn",onclick:connectionHome},"返回服务")),
-      s.error?h("p",{class:"connection-error",role:"alert"},s.error):null,
-      accounts.map(c=>connectionCard(c.label,[
-        h("p",{class:"connection-account"},`${connectionLabel(c.provider)} · ${c.account}${c.cliProfile?` · ${c.cliProfile}`:""}`),
-        h("div",{class:"connection-modes"},h("span",{class:`connection-mode ${c.mode||"api"}`},connectionSourceOf(c))),
-        h("span",{class:`connection-state ${c.status==="connected"&&!c.expired?"connected":""}`},connectionStatusText(c)),
-        c.status==="pending"?h("p",{class:"connection-note"},c.pendingReason==="awaiting_confirmation"?"这是一条候选连接：已验证通过但还没上线。旧连接仍在生效，确认切换后才会替换。":"这条连接暂不可用，先确认要保留哪条连接。",
-          c.pendingReason==="awaiting_confirmation"?h("span",{class:"connection-actions"},h("button",{class:"btn primary",disabled:s.busy,onclick:()=>void connectionAction(async()=>{await api(`/api/capabilities/connections/${encodeURIComponent(c.id)}/switch/confirm`,{method:"POST",body:JSON.stringify({candidateId:c.id})});})},"确认切换"),h("button",{class:"btn",disabled:s.busy,onclick:()=>{if(confirm("取消这条候选连接？已验证的凭据会被删除，现有连接不受影响。"))void connectionAction(async()=>{await api(`/api/capabilities/connections/${encodeURIComponent(c.id)}`,{method:"DELETE"});});}},"取消候选")):null):null,
-        c.identityVerified===false?h("p",{class:"connection-note"},"身份待确认：本机 CLI 没有暴露可核对的账号，平台无法确认这次调用用的还是同一个账号。只读能力照常可用，写入类操作会被拒绝；重新登录后再刷新连接。"):null,
-        h("p",{class:"muted small"},`最近验证：${when(c.verifiedAt)}`),
-        h("div",{class:"connection-resources"},c.resources.map(r=>h("div",{class:"connection-resource-row"},connectionResourceLabel(r)))),
-        h("p",{class:"connection-note"},"已验证账号身份及所选资源的基础读取权限。Issue、PR、DNS 等具体能力仍受令牌权限限制，创建与修改前需逐次确认。"),
-        c.status==="connected"&&!c.expired?connectionUseForm(c):null,
-        h("details",{},h("summary",{},"连接详情与操作权限"),
-          h("dl",{class:"connection-status"},
-            h("dt",{},"驱动"),h("dd",{},c.driver?.label||c.source?.label||"访问令牌"),
-            h("dt",{},"凭据托管"),h("dd",{},c.custodyLabel||"平台凭据库"),
-            c.expiresAt?h("dt",{},"凭据到期"):null,c.expiresAt?h("dd",{},when(c.expiresAt)):null),
-          h("p",{class:"muted small"},"读取类能力固定可用；写入类默认关闭，打开后每次执行仍要单独确认。"),
-          c.status==="connected"?h("div",{class:"connection-pick","aria-label":"写入类操作权限"},connectionWriteCaps(c).map(cap=>{
-            const policy=connectionPolicyOf(c),opened=policy?policy.allowedCapabilityIds.includes(cap.id):false;
-            return h("label",{class:"connection-pick-row"},h("input",{type:"checkbox",checked:opened,disabled:s.busy,onchange:ev=>{
-              const reads=connectionCapsOf(c).filter(x=>x.risk==="read").map(x=>x.id);
-              const openedWrites=connectionWriteCaps(c).filter(x=>x.id!==cap.id&&policy?.allowedCapabilityIds.includes(x.id)).map(x=>x.id);
-              const next=ev.target.checked?[...reads,...openedWrites,cap.id]:[...reads,...openedWrites];
-              void connectionAction(async()=>{await api(`/api/capabilities/connections/${encodeURIComponent(c.id)}/policy`,{method:"PATCH",body:JSON.stringify({capabilities:next})});});
-            }}),h("span",{},cap.title," · 执行前逐次确认"));
-          })):null,
-          c.status==="connected"&&!c.expired&&(c.provider==="github"||c.provider==="cloudflare")?h("div",{class:"connection-actions"},h("button",{class:"btn small",disabled:s.busy,onclick:()=>connectionSwitch(c,c.mode==="cli"?"api":"cli")},"换一种连接方式")):null),
-        h("details",{},h("summary",{},"可做什么？"),h("ul",{},connectionCapsOf(c).filter(cap=>c.resources.some(r=>r.startsWith(cap.resourceKind+":"))).map(cap=>h("li",{},cap.title,cap.risk==="read"?" · 使用时检查读取权限":" · 使用时检查权限并逐次确认")))),
-        h("div",{class:"connection-actions"},h("button",{class:"btn",disabled:s.busy,onclick:()=>connectionStart(c.provider,c)},c.driverId==="google-oauth"?(c.status==="connected"?"重新授权或调整范围":"重新授权"):c.mode==="cli"?(c.status==="connected"&&!c.expired?"更换资源":"重新导入"):c.status==="connected"?"更新令牌或资源":"重新连接"),
-          c.mode==="cli"?h("button",{class:"btn",disabled:s.busy,onclick:()=>void connectionAction(async()=>{await api(`/api/capabilities/connections/${encodeURIComponent(c.id)}/refresh`,{method:"POST"});})},"从 CLI 刷新"):null,
-          h("a",{class:"btn",href:"#/settings/connectionaudit",onclick:()=>{s.filterConnection=c.id;}},"使用记录")),
-        c.status==="connected"?h("details",{class:"connection-disconnect"},h("summary",{},"断开连接"),h("p",{class:"muted small"},"断开后，所有会话经平台网关发起的新调用立即停止，已发出的操作无法撤回。平台保存的凭据会被删除；本机 CLI 自己的登录不受影响。"),h("button",{class:"btn danger",disabled:s.busy,onclick:()=>{if(confirm(`断开「${c.label}」？经平台外部能力工具发起的新调用将停止。`))void connectionAction(async()=>{await api(`/api/capabilities/connections/${encodeURIComponent(c.id)}`,{method:"DELETE"});});}},"确认断开此账号")):null,
-      ])),h("button",{class:"btn",disabled:s.busy,onclick:()=>connectionStart(s.provider)},"＋ 添加另一个账号"));
+    const s = connectionsState;
+    const accounts = s.connections.filter((c) => (s.accountId ? c.id === s.accountId : c.provider === s.provider));
+    if (!accounts.length) {
+      if (!s.loaded && s.loading) {
+        return h("div", { class: "connections-view" }, h("section", { class: "card settings-rows" }, skeletonRows(3, "正在读取账号详情…")));
+      }
+      if (enhancementAccountRoute()) {
+        return h("div", { class: "connections-view" },
+          !phone.matches ? h("button", { class: "btn-link connection-back-inline", type: "button", onclick: () => connectionBack({ toHome: true }) }, "‹ 返回服务连接") : null,
+          h("section", { class: "card settings-card empty" },
+            h("strong", {}, "未找到该连接账号"),
+            h("p", { class: "muted small" }, "这个账号可能已断开或不存在。"),
+            h("div", { class: "connection-actions" },
+              h("button", { class: "btn", type: "button", onclick: () => connectionBack({ toHome: true }) }, "返回能力增强"))));
+      }
+      s.view = "home"; return connectionsSection();
+    }
+    const renderAccount = (c) => {
+      const badge = connectionBadge(c);
+      const isLive = c.status === "connected" && !c.expired;
+      const readCaps = connectionReadCaps(c);
+      const writeCaps = connectionWriteCaps(c);
+      const policy = connectionPolicyOf(c);
+      const primaryAction = isLive
+        ? h("button", { class: "btn primary", type: "button", disabled: s.busy, onclick: () => connectionOpenUseSheet(c) }, "去会话使用")
+        : (c.status === "needs_reauth" || c.expired)
+          ? h("button", { class: "btn primary", type: "button", disabled: s.busy, onclick: () => connectionStart(c.provider, c, c.mode) }, c.driverId === "google-oauth" ? "重新授权" : "重新连接")
+          : null;
+      const editBtnLabel = c.driverId === "google-oauth" ? "重新授权或调整权限" : c.mode === "cli" ? "更换资源" : "更新令牌或资源";
+      return h("div", { class: "connection-detail-stack" },
+        h("section", { class: "card connection-hero" },
+          h("div", { class: "connection-hero-id" },
+            h("span", { class: `connection-svc-mark ${c.provider}`, "aria-hidden": "true" }, connectionProviders[c.provider]?.mark || c.provider.slice(0, 2)),
+            h("div", { class: "connection-hero-meta" },
+              h("div", { class: "connection-title-line" },
+                h("h2", { class: "connection-hero-name" }, c.label),
+                h("span", { class: `badge ${badge.cls}` }, badge.text)),
+              h("p", { class: "connection-account" }, `${connectionLabel(c.provider)} · ${c.account}${c.cliProfile ? ` · ${c.cliProfile}` : ""}`))),
+          primaryAction ? h("div", { class: "connection-hero-cta" }, primaryAction) : null),
+        c.status === "pending" ? h("div", { class: "connection-banner is-warn" },
+          h("div", { class: "connection-banner-text" },
+            h("strong", {}, c.pendingReason === "awaiting_confirmation" ? "候选连接等待确认上线" : "同一资源存在冲突连接"),
+            h("span", {}, c.pendingReason === "awaiting_confirmation" ? "新连接已验证通过，确认切换前旧连接继续正常工作。" : "请选择要保留哪一条连接。")),
+          c.pendingReason === "awaiting_confirmation" ? h("div", { class: "connection-actions" },
+            h("button", { class: "btn primary small", type: "button", disabled: s.busy, onclick: () => void connectionAction(async () => { await api(`/api/capabilities/connections/${encodeURIComponent(c.id)}/switch/confirm`, { method: "POST", body: JSON.stringify({ candidateId: c.id }) }); }) }, "确认切换"),
+            h("button", { class: "btn small", type: "button", disabled: s.busy, onclick: () => { if (confirm("取消这条候选连接？已验证的凭据会被删除，现有连接不受影响。")) void connectionAction(async () => { await api(`/api/capabilities/connections/${encodeURIComponent(c.id)}`, { method: "DELETE" }); }); } }, "取消候选")) : null) : null,
+        c.identityVerified === false ? h("div", { class: "connection-banner is-warn" },
+          h("div", { class: "connection-banner-text" },
+            h("strong", {}, "身份待确认"),
+            h("span", {}, "本机命令行未返回可核对账号，当前仅支持只读操作；重新登录后刷新连接即可恢复。"))) : null,
+        h("div", { class: "settings-group-head" },
+          h("h3", { class: "settings-group-label" }, `允许访问的资源（${c.resources.length}）`),
+          h("button", { class: "btn-link", type: "button", disabled: s.busy, onclick: () => connectionStart(c.provider, c, c.mode) }, "调整资源")),
+        h("section", { class: "card settings-rows", "aria-label": "允许访问的资源" },
+          c.resources.length
+            ? c.resources.map((r) => h("div", { class: "settings-row" },
+              h("div", { class: "settings-row-text" }, h("span", { class: "connection-resource-code" }, connectionResourceLabel(r))),
+              h("span", { class: "connection-row-tag" }, connectionResourceKind(r))))
+            : h("div", { class: "settings-row" }, h("p", { class: "muted small" }, "暂未配置可访问资源。"))),
+        h("div", { class: "settings-group-head" },
+          h("h3", { class: "settings-group-label" }, "操作权限"),
+          h("span", { class: "connection-group-meta" }, "只读默认开启，写操作按需授权")),
+        h("section", { class: "card settings-rows", "aria-label": "操作权限" },
+          h("div", { class: "settings-row" },
+            h("div", { class: "settings-row-text" },
+              h("b", {}, "基础读取"),
+              h("p", {}, readCaps.length ? readCaps.map((cap) => cap.title).join("、") : "查看已授权资源的基础信息（具体权限以令牌或账号实际范围为准）")),
+            h("span", { class: "connection-row-tag" }, "默认开启")),
+          ...(c.status === "connected" ? writeCaps.map((cap) => {
+            const opened = policy ? policy.allowedCapabilityIds.includes(cap.id) : false;
+            return h("label", { class: "settings-row" },
+              h("div", { class: "settings-row-text" },
+                h("b", {}, cap.title),
+                h("p", {}, "开启后，每次执行前仍会向你逐次确认")),
+              h("input", {
+                type: "checkbox", role: "switch", class: "settings-switch", "aria-label": cap.title, checked: opened, disabled: s.busy,
+                onchange: (ev) => {
+                  const reads = readCaps.map((x) => x.id);
+                  const openedWrites = writeCaps.filter((x) => x.id !== cap.id && policy?.allowedCapabilityIds?.includes(x.id)).map((x) => x.id);
+                  const next = ev.target.checked ? [...reads, ...openedWrites, cap.id] : [...reads, ...openedWrites];
+                  void connectionAction(async () => { await api(`/api/capabilities/connections/${encodeURIComponent(c.id)}/policy`, { method: "PATCH", body: JSON.stringify({ capabilities: next }) }); });
+                },
+              }));
+          }) : [])),
+        h("section", { class: "card settings-rows", "aria-label": "连接信息与高级操作" },
+          h("details", { class: "connection-fold" },
+            h("summary", {},
+              h("span", {}, "连接信息与高级操作"),
+              h("span", { class: "connection-fold-meta" }, h("span", {}, connectionSourceOf(c)), h("span", { class: "connection-fold-arrow", "aria-hidden": "true" }, "›"))),
+            h("div", { class: "connection-fold-body" },
+              h("dl", { class: "connection-kv" },
+                h("dt", {}, "连接方式"), h("dd", {}, c.driver?.label || connectionSourceOf(c)),
+                h("dt", {}, "凭据保存"), h("dd", {}, c.custodyLabel || "加密保存在本机"),
+                h("dt", {}, "最近验证"), h("dd", {}, when(c.verifiedAt)),
+                c.expiresAt ? h("dt", {}, "凭据到期") : null, c.expiresAt ? h("dd", {}, when(c.expiresAt)) : null),
+              h("div", { class: "connection-actions" },
+                c.mode === "cli" ? h("button", { class: "btn small", type: "button", disabled: s.busy, onclick: () => void connectionAction(async () => { await api(`/api/capabilities/connections/${encodeURIComponent(c.id)}/refresh`, { method: "POST" }); }) }, "刷新连接") : null,
+                h("button", { class: "btn small", type: "button", disabled: s.busy, onclick: () => connectionStart(c.provider, c, c.mode) }, editBtnLabel),
+                isLive && (c.provider === "github" || c.provider === "cloudflare") ? h("button", { class: "btn small", type: "button", disabled: s.busy, onclick: () => connectionSwitch(c, c.mode === "cli" ? "api" : "cli") }, "更换连接方式") : null,
+                h("a", { class: "btn small", href: "#/settings/connectionaudit", onclick: () => { s.filterConnection = c.id; } }, "使用记录")),
+              c.status === "connected" ? h("div", { class: "connection-danger-zone" },
+                h("p", { class: "muted small" }, "断开后，合己将删除已保存的凭据并停止新调用；本机 CLI 自身登录不受影响。"),
+                h("button", { class: "btn danger small", type: "button", disabled: s.busy, onclick: () => { if (confirm(`断开「${c.label}」？断开后所有会话将停止调用此账号。`)) void connectionAction(async () => { await api(`/api/capabilities/connections/${encodeURIComponent(c.id)}`, { method: "DELETE" }); connectionHome(); }); } }, "断开连接")) : null))));
+    };
+    return h("div", { class: "connections-view" },
+      !phone.matches ? h("button", { class: "btn-link connection-back-inline", type: "button", onclick: () => connectionBack({ toHome: true }) }, "‹ 返回服务连接") : null,
+      s.view === "success" ? h("div", { class: "connection-banner is-ok", role: "status" },
+        h("div", { class: "connection-banner-text" },
+          h("strong", {}, "连接成功"),
+          h("span", {}, "已验证账号与资源可读性，现在可以去会话里试一句真实任务。"))) : null,
+      s.error ? h("div", { class: "connection-banner is-bad", role: "alert" }, h("div", { class: "connection-banner-text" }, h("strong", {}, s.error))) : null,
+      ...accounts.map(renderAccount));
   }
   function connectionsSection() {
-    const s=connectionsState;if(!s.loaded&&!s.loading)void loadConnections();
-    if(s.view==="wizard")return connectionWizard();
-    if(s.view==="manage"||s.view==="success")return connectionManage();
-    return h("div",{class:"connections-view"},
-      h("div",{class:"connection-heading"},h("div",{},h("h2",{},"连接常用服务，在会话里直接使用"),h("p",{class:"muted"},"选择服务 → 连接账号 → 试一句真实任务。")),h("div",{class:"connection-actions"},h("a",{class:"btn small",href:"#/settings/connectionaudit"},"使用记录"),h("button",{class:"btn small",disabled:s.loading||s.busy,onclick:()=>void loadConnections()},s.loading?"读取中…":"刷新"))),
-      s.error?h("p",{role:"alert",class:"connection-error"},s.error):null,
-      s.notice?h("p",{role:"status",class:"connection-note"},s.notice):null,
-      connectionServiceCards(),
-      connectionCard("其他已有接入",s.legacy.length?s.legacy.map(x=>h("div",{class:"connection-legacy"},h("strong",{},x.name),h("span",{class:"connection-mode builtin"},"内置"),h("p",{class:"muted small"},`${x.connected?"已连接":"未连接"} · ${x.detail}`))):[h("p",{class:"muted small"},"暂无其他接入记录。")]),
-      h("p",{class:"connection-note"},"新会话会接入服务连接；当前运行时、权限模式或历史授权可能影响可用性。"),
-      h("details",{},h("summary",{},"哪些服务能接进来？"),h("p",{class:"muted small"},"取决于它自己有没有可授权的入口：命令行登录、MCP 服务，或带鉴权的 API。MCP 和 CLI 只是连接方式，不是另一类东西。"),h("p",{class:"muted small"},"本机 CLI 已登录的账号可以一键导入；合己只导入这一次的凭据，续期仍由 CLI 自己负责。")));
+    const s = connectionsState; if (!s.loaded && !s.loading && !s.error) void loadConnections();
+    if (s.view === "wizard") return connectionWizard();
+    if (s.view === "manage" || s.view === "success") return connectionManage();
+    const services = connectionServices();
+    const connectedProviders = new Set(s.connections.map((c) => c.provider));
+    const availableServices = services.filter((svc) => !connectedProviders.has(svc.id));
+    const existingServices = services.filter((svc) => connectedProviders.has(svc.id));
+    const connectedLegacy = s.legacy.filter((x) => x.connected);
+    const attention = s.connections.find(connectionNeedsAttention);
+    const serviceRow = (service) => {
+      const id = service.id, p = connectionProviders[id] || { name: service.name, mark: service.name.slice(0, 2), description: service.description };
+      const cli = connectionCli(id);
+      return h("div", { class: "settings-row", "data-connection-service": id },
+        h("span", { class: `connection-svc-mark ${id}`, "aria-hidden": "true" }, p.mark),
+        h("div", { class: "settings-row-text" },
+          h("div", { class: "connection-title-line" },
+            h("b", {}, service.name),
+            cli?.detected ? h("span", { class: "connection-ready-hint" }, "本机已登录") : null),
+          h("p", {}, p.description || service.description)),
+        h("button", { class: `btn small${cli?.detected ? " connection-btn-soft" : ""}`, type: "button", disabled: s.busy || !s.loaded || s.loading, onclick: () => connectionStart(id) }, "连接"));
+    };
+    return h("div", { class: "connections-view" },
+      s.error ? h("div", { role: "alert", class: "connection-banner is-bad" },
+        h("div", { class: "connection-banner-text" }, h("strong", {}, s.error)),
+        h("button", { class: "btn small", type: "button", onclick: () => void loadConnections() }, "重试")) : null,
+      s.notice ? h("div", { role: "status", class: "connection-banner is-ok" },
+        h("div", { class: "connection-banner-text" }, h("span", {}, s.notice))) : null,
+      attention ? h("div", { role: "status", class: "connection-banner is-warn" },
+        h("div", { class: "connection-banner-text" },
+          h("strong", {}, attention.status === "pending" ? `${attention.label} 待确认` : `${attention.label} 需要重新授权`),
+          h("span", {}, attention.status === "pending" ? "有一条候选连接等待确认上线。" : "凭据已过期或失效，重新授权后即可恢复使用。")),
+        h("button", { class: "btn primary small", type: "button", onclick: () => { if (attention.status === "pending") connectionOpenAccount(attention); else connectionStart(attention.provider, attention, attention.mode); } }, attention.status === "pending" ? "去处理" : "重新授权")) : null,
+      !s.loaded && s.loading ? h("section", { class: "card settings-rows" }, skeletonRows(3, "正在读取服务连接…")) : null,
+      s.loaded && s.connections.length ? [
+        h("div", { class: "settings-group-head" },
+          h("h2", { class: "settings-group-label" }, `已连接（${s.connections.length}）`),
+          h("span", { class: "connection-group-meta" }, "点按管理资源与权限")),
+        h("section", { class: "card settings-rows", "aria-label": "已连接的服务" }, s.connections.map((c) => {
+          const badge = connectionBadge(c);
+          return h("button", { type: "button", class: "settings-row settings-row-link connection-acct-row", "data-connection-id": c.id, onclick: () => connectionOpenAccount(c) },
+            h("span", { class: `connection-svc-mark ${c.provider}`, "aria-hidden": "true" }, connectionProviders[c.provider]?.mark || c.provider.slice(0, 2)),
+            h("div", { class: "settings-row-text" },
+              h("b", {}, c.label),
+              h("p", {}, connectionAccountSubtitle(c))),
+            h("div", { class: "connection-row-tail" },
+              h("span", { class: `badge ${badge.cls}` }, badge.text),
+              h("span", { class: "settings-row-chev", "aria-hidden": "true" }, "›")));
+        })),
+      ] : null,
+      s.loaded ? [
+        h("div", { class: "settings-group-head" },
+          h("h2", { class: "settings-group-label" }, availableServices.length ? "可添加服务" : "添加其他账号"),
+          h("span", { class: "connection-group-meta" }, "连接后可在新会话直接使用")),
+        h("section", { class: "card settings-rows connection-service-list", "aria-label": "可添加的服务" },
+          ...availableServices.map(serviceRow),
+          existingServices.length ? (s.showAddMore
+            ? [...existingServices.map(serviceRow), h("button", { type: "button", class: "connection-add-more-row", onclick: () => { s.showAddMore = false; connectionRerender(); } }, "收起")]
+            : h("button", { type: "button", class: "connection-add-more-row", onclick: () => { s.showAddMore = true; connectionRerender(); } }, "＋ 为已连接的服务添加其他账号")) : null),
+      ] : null,
+      s.loaded && connectedLegacy.length ? [
+        h("div", { class: "settings-group-head" }, h("h2", { class: "settings-group-label" }, "其他已有接入")),
+        h("section", { class: "card settings-rows" }, connectedLegacy.map((x) => h("div", { class: "settings-row" },
+          h("div", { class: "settings-row-text" }, h("b", {}, x.name), h("p", {}, x.detail)),
+          h("span", { class: "badge ok" }, "已连接")))),
+      ] : null);
   }
   async function loadConnectionAudit() {
-    const s=connectionsState;s.auditLoaded=true;
-    const results=await Promise.allSettled([api("/api/capabilities/audit"),api("/api/capabilities/sessions")]);
-    results.forEach((r,i)=>{if(r.status==="rejected")s.error=connectionError(r.reason);else if(i===0)s.audit=Array.isArray(r.value?.records)?r.value.records:[];else s.sessions=Array.isArray(r.value?.sessions)?r.value.sessions:[];});
+    const s = connectionsState; s.auditLoaded = true;
+    const results = await Promise.allSettled([api("/api/capabilities/audit"), api("/api/capabilities/sessions")]);
+    results.forEach((r, i) => { if (r.status === "rejected") s.error = connectionError(r.reason); else if (i === 0) s.audit = Array.isArray(r.value?.records) ? r.value.records : []; else s.sessions = Array.isArray(r.value?.sessions) ? r.value.sessions : []; });
     connectionRerender();
   }
   function connectionAuditSection() {
-    const s=connectionsState;if(!s.loaded&&!s.loading)void loadConnections();if(!s.auditLoaded)void loadConnectionAudit();
-    const connection=h("select",{"aria-label":"按连接筛选",onchange:ev=>{s.filterConnection=ev.target.value;connectionRerender();}},h("option",{value:""},"全部账号"),s.connections.map(c=>h("option",{value:c.id,selected:s.filterConnection===c.id},c.label)));
-    const session=h("select",{"aria-label":"按会话筛选",onchange:ev=>{s.filterSession=ev.target.value;connectionRerender();}},h("option",{value:""},"全部会话"),s.sessions.map(x=>h("option",{value:x.id,selected:s.filterSession===x.id},x.title||x.id)));
-    const names={"connection.connect":"连接成功","connection.disconnect":"断开连接","connection.verify":"验证账号","grant.create":"新增授权","grant.revoke":"撤销授权","approval.request":"请求确认","approval.decision":"确认决定",invoke:"使用能力"};
-    const outcomes={connected:"已连接",disconnected:"已断开",succeeded:"成功",failed:"失败",denied:"已拒绝",pending:"等待确认",approved:"已确认",AUTH_FAILED:"凭据或权限无效",TIMEOUT:"请求超时"};
-    const rows=s.audit.filter(a=>(!s.filterConnection||a.connectionId===s.filterConnection)&&(!s.filterSession||a.actor===s.filterSession));
-    return h("div",{class:"connections-view"},connectionCard("使用记录",[h("p",{class:"muted small"},"记录账号、资源、操作和结果，不展示令牌与调用正文。"),h("div",{class:"connection-filters"},connection,session),h("div",{class:"connection-actions"},h("a",{class:"btn",href:"#/settings/enhancement"},"管理账号"),h("button",{class:"btn",onclick:()=>void loadConnectionAudit()},"刷新"))]),s.error?h("p",{role:"alert",class:"connection-error"},s.error):null,
-      !rows.length?connectionCard("暂无记录",[h("p",{class:"muted"},"连接账号或使用能力后，记录会出现在这里。")]):null,
-      rows.map(a=>connectionCard(names[a.event]||"连接操作",[h("p",{},s.catalog.find(c=>c.id===a.capabilityId)?.title||s.connections.find(c=>c.id===a.connectionId)?.label||"外部连接"),h("p",{class:"muted small"},`${outcomes[a.outcome]||(["grant.create","grant.revoke"].includes(a.event)?"已记录":a.outcome)} · ${when(a.at)}`),a.resource?h("p",{class:"small"},connectionResourceLabel(a.resource)):null,a.actor!=="platform-owner"?h("a",{class:"small",href:`#/rt/${encodeURIComponent(a.actor)}`},s.sessions.find(x=>x.id===a.actor)?.title||"查看会话"):null])));
+    const s = connectionsState; if (!s.loaded && !s.loading && !s.error) void loadConnections(); if (!s.auditLoaded) void loadConnectionAudit();
+    const connection = h("select", { class: "connection-select", "aria-label": "按连接筛选", onchange: (ev) => { s.filterConnection = ev.target.value; connectionRerender(); } }, h("option", { value: "" }, "全部账号"), s.connections.map((c) => h("option", { value: c.id, selected: s.filterConnection === c.id }, c.label)));
+    const session = h("select", { class: "connection-select", "aria-label": "按会话筛选", onchange: (ev) => { s.filterSession = ev.target.value; connectionRerender(); } }, h("option", { value: "" }, "全部会话"), s.sessions.map((x) => h("option", { value: x.id, selected: s.filterSession === x.id }, x.title || x.id)));
+    const names = { "connection.connect": "连接账号", "connection.import": "导入连接", "connection.switch": "切换连接", "connection.disconnect": "断开连接", "connection.verify": "验证账号", "grant.create": "新增授权", "grant.revoke": "撤销授权", "approval.request": "请求确认", "approval.decision": "确认决定", invoke: "使用能力" };
+    const outcomes = { connected: { text: "已连接", cls: "ok" }, disconnected: { text: "已断开", cls: "" }, succeeded: { text: "成功", cls: "ok" }, failed: { text: "失败", cls: "bad" }, denied: { text: "已拒绝", cls: "bad" }, pending: { text: "等待确认", cls: "warn" }, approved: { text: "已确认", cls: "ok" }, AUTH_FAILED: { text: "凭据无效", cls: "bad" }, TIMEOUT: { text: "请求超时", cls: "bad" } };
+    const rows = s.audit.filter((a) => (!s.filterConnection || a.connectionId === s.filterConnection) && (!s.filterSession || a.actor === s.filterSession));
+    return h("div", { class: "connections-view" },
+      !phone.matches ? h("a", { class: "btn-link connection-back-inline", href: "#/settings/enhancement" }, "‹ 返回服务连接") : null,
+      h("div", { class: "connection-filters" }, connection, session),
+      h("p", { class: "settings-note" }, "仅记录账号、资源、操作类型和结果，不包含凭据与正文内容。"),
+      s.error ? h("div", { role: "alert", class: "connection-banner is-bad" }, h("div", { class: "connection-banner-text" }, h("strong", {}, s.error))) : null,
+      !rows.length
+        ? h("section", { class: "card settings-card empty" }, h("strong", {}, "暂无使用记录"), h("p", { class: "muted small" }, "连接账号或在会话中使用外部服务后，记录会出现在这里。"))
+        : h("section", { class: "card settings-rows", "aria-label": "使用记录列表" }, rows.map((a) => {
+          const out = outcomes[a.outcome] || { text: ["grant.create", "grant.revoke"].includes(a.event) ? "已记录" : (a.outcome || "已记录"), cls: "" };
+          const acctLabel = s.connections.find((c) => c.id === a.connectionId)?.label || "";
+          const capTitle = s.catalog.find((c) => c.id === a.capabilityId)?.title || names[a.event] || "连接操作";
+          const metaParts = [acctLabel, a.resource ? connectionResourceLabel(a.resource) : ""].filter(Boolean);
+          return h("div", { class: "settings-row connection-audit-row" },
+            h("div", { class: "settings-row-text" },
+              h("b", {}, capTitle),
+              metaParts.length ? h("p", {}, metaParts.join(" · ")) : null,
+              a.actor && a.actor !== "platform-owner" ? h("a", { class: "connection-audit-session", href: `#/rt/${encodeURIComponent(a.actor)}` }, `会话：${s.sessions.find((x) => x.id === a.actor)?.title || "查看会话"} ›`) : null),
+            h("div", { class: "connection-audit-side" },
+              h("span", { class: `badge ${out.cls}` }, out.text),
+              h("span", { class: "connection-audit-time" }, when(a.at))));
+        })));
   }
-  window.addEventListener("hashchange",()=>{if(connectionsState.view==="wizard"&&!/^#\/settings\/(enhancement|connections)$/.test(location.hash)){connectionSecret="";connectionsState.draft=null;connectionsState.view="home";}});
+  window.addEventListener("hashchange",()=>{if(connectionsState.view==="wizard"&&!/^#\/settings\/enhancement\/connect-[a-z0-9-]+$/.test(location.hash)){connectionSecret="";connectionsState.draft=null;if(!/^#\/settings\/enhancement\/account-[A-Za-z0-9_-]+$/.test(location.hash))connectionsState.view="home";}});
   window.addEventListener("pagehide",()=>{connectionSecret="";if(connectionsState.view==="wizard")connectionsState.view="home";connectionsState.draft=null;});
 
   // Loaded on demand by the composer; selecting an account adds a visible request, never changes permissions.
@@ -5881,7 +6382,7 @@
       dialog.addEventListener("close",()=>{window.removeEventListener("hashchange",close);dialog.remove();if(previous?.isConnected)previous.focus();},{once:true});
       dialog.addEventListener("click",ev=>{if(ev.target===dialog){const rect=dialog.getBoundingClientRect();if(ev.clientX<rect.left||ev.clientX>rect.right||ev.clientY<rect.top||ev.clientY>rect.bottom)close();}});
       document.body.append(dialog);dialog.showModal();
-      const management=()=>h("a",{class:"btn",href:"#/settings/enhancement",onclick:()=>{state().returnHash=location.hash;connectionHome();close();}},"连接或管理账号");
+      const management=()=>h("a",{class:"btn",href:"#/settings/enhancement",onclick:()=>{state().returnHash=location.hash;resetConnectionsHomeState();close();}},"连接或管理账号");
       const load=async()=>{
         content.replaceChildren(h("p",{class:"muted",role:"status"},"正在检查当前会话可用的连接…"));
         try{
@@ -5908,6 +6409,7 @@
 
   const SECTION_VIEWS = {
     designharness: designHarnessSection,
+    securityharness: securityHarnessSection,
     reply: replySection,
     memory: memorySection,
     notifications: notificationsSection,
@@ -5937,7 +6439,7 @@
 
   function render() {
     const curSec = section();
-    if(curSec!=="connections"&&connectionsState.view==="wizard"){connectionSecret="";connectionsState.draft=null;connectionsState.view="home";}
+    syncConnectionRoute();
     if (curSec !== "selfheal") state().shRouteKey = "";
     state().lastRenderedSection = curSec;
     // 目录里的「登录会话」要报登录数：目录页打开时顺手读一次（每次进设置只读一次）。

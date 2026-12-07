@@ -178,7 +178,7 @@ function pmArchToolbar(d, a, versions) {
   const canCompare = older.length > 0;
   const base = a.base && older.some(v => v.id === a.base) ? a.base : older.at(-1)?.id || null;
   return h("div", {class:"pma-toolbar"},
-    h("div", {class:"pma-ver"}, h("strong", {}, `当前版本 ${latest}`), h("span", {class:"muted small"}, ` · ${a.meta.versions.at(-1).date} · ${a.meta.versions.at(-1).title}`)),
+    h("div", {class:"pma-ver"}, h("strong", {}, `当前版本 ${latest}`), h("span", {class:"muted small"}, `${a.meta.versions.at(-1).date} · ${a.meta.versions.at(-1).title}`)),
     h("div", {class:"pma-compare"},
       h("label", {class:"pm-switch"}, h("input", {type:"checkbox", class:"pma-compare-switch", checked:a.compare && canCompare, disabled:!canCompare, onchange: e => { a.compare = e.target.checked; if (a.compare) { a.base = base; void pmArchLoadVersion(d, base); } renderPublicMemory(); }}), " 对比模式"),
       canCompare ? (a.compare ? h("label", {class:"pma-base"}, h("span", {class:"muted small"}, "相对于"),

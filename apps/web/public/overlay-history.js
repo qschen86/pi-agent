@@ -9,6 +9,8 @@
  *   - 每多一层浮层就压一条同 URL 的历史（state.piOverlayDepth = 层数），少一层就把这条历史退掉；
  *   - 用户按返回回到层数更少的那条历史时，从最上面一层开始关（dialog 走 cancel，其它走各自的关闭函数）。
  * 关不掉的浮层（例如不可取消的确认框）会在下一次对账时补回那条历史，返回键就停在它上面，而不是越过它。
+ * 但补层有上限（同一浮层连续补两次就停）：真的关不掉时再不停补历史，返回键和地址会一起卡死——
+ * 地址不动 = 刷新还在原页、只能杀掉 App 重进。到上限后宁可不占历史，让返回键照常退页面。
  *
  * 已经自己管历史的视图（手机日历、分类目录、导航设置页）不在这里登记，避免两套历史互相抵消。
  */
@@ -74,6 +76,14 @@
   let pending = 0;
   let pendingTimer = 0;
 
+  /*
+   * 补层上限：每个浮层连续补层最多两次。浮层“检测得到但关不掉”（关闭函数失效、节点被重绘成大不掉）时，
+   * 每轮对账都会把刚退掉的那条同址历史补回去，返回键就永远停在它上面，地址也一个字不变。
+   * 浮层真的被关掉（refresh 里找不到它）就清空计数，下一次正常打开照旧拿到完整预算。
+   */
+  const FILL_MAX = 2;
+  const fills = new Map();
+
   const object = (v) => (v && typeof v === "object" ? v : {});
   function depth() {
     try { const d = object(history.state)[KEY]; return Number.isInteger(d) && d > 0 ? d : 0; } catch { return 0; }
@@ -88,7 +98,13 @@
     const have = depth(), want = entries.length;
     try {
       if (want > have) {
-        for (let i = have + 1; i <= want; i++) history.pushState({ ...object(history.state), [KEY]: i }, "", location.href);
+        for (let i = have + 1; i <= want; i++) {
+          const key = entries[i - 1]?.key;
+          const used = fills.get(key) || 0;
+          if (used >= FILL_MAX) continue; // 这个浮层已经补过两次：关不掉的层不再占历史，返回键要能用
+          fills.set(key, used + 1);
+          history.pushState({ ...object(history.state), [KEY]: i }, "", location.href);
+        }
       } else if (want < have) {
         expectTraversal();
         history.go(want - have);
@@ -101,6 +117,7 @@
     for (const old of entries) {
       const hit = now.find((n) => n.key === old.key);
       if (hit) { old.close = hit.close; next.push(old); }
+      else fills.delete(old.key); // 浮层真的关了：下一次打开重新给补层预算
     }
     for (const n of now) if (!next.some((e) => e.key === n.key)) next.push(n);
     entries = next;

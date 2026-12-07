@@ -112,7 +112,7 @@ export function explicitNoteRemindOffsets(text: string): number[] {
 const SCENES: Array<{ scene: NoteReminderScene; offsets: number[]; pattern: RegExp }> = [
   { scene: "travel", offsets: [MINUTES_PER_DAY, 90], pattern: /机票|飞机票|航班|飞机|登机|值机|高铁|动车|火车|列车|车次|机场|大巴|长途汽车/ },
   { scene: "birthday", offsets: [7 * MINUTES_PER_DAY, 5 * MINUTES_PER_DAY, 3 * MINUTES_PER_DAY, MINUTES_PER_DAY], pattern: /生日|纪念日|周年|忌日|祭日|满月|百天/ },
-  { scene: "commute", offsets: [60], pattern: /上班|下班|通勤|回家|出门|接小明|送小明|放学/ }
+  { scene: "commute", offsets: [60], pattern: /上班|下班|通勤|回家|到家|出门|接小明|送小明|放学/ }
 ];
 
 /** 一条日程该提前多久提醒；没有明说、也不在已知场景里 → null（不提醒）。 */

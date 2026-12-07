@@ -59,7 +59,8 @@ export class RestAdapters {
    }
    if(!account)throw new GatewayError('AUTH_FAILED');
   }
-  for(const resource of resources){resourceId(provider,resource);const [kind,id]=resource.split(':');await this.request(provider,token,{method:'GET',url:provider==='github'?gh+'/repos/'+id:cf+'/'+(kind==='zone'?'zones/':'accounts/')+id},signal);}
+  const parsed=resources.map(resource=>{resourceId(provider,resource);const [kind,id]=resource.split(':');return {kind,id};});
+  await Promise.all(parsed.map(({kind,id})=>this.request(provider,token,{method:'GET',url:provider==='github'?gh+'/repos/'+id:cf+'/'+(kind==='zone'?'zones/':'accounts/')+id},signal)));
   return account;
  }
  /** Read-only: what the credential itself can see, so the user can narrow it down. */

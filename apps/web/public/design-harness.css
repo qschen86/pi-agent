@@ -74,3 +74,99 @@
 
 /* Shared settings content already supplies the 12px mobile header-to-content gap. */
 .dh-app .section-nav .dh-primary-tabs>button,.dh-app .dh-content .dh-subnav>button{min-height:var(--touch);height:var(--touch)}
+
+/* Core workflow diagram: SVG painted with platform tokens, so it follows light / dark themes. */
+.dh-app .dh-flow-card{display:block;width:100%;text-align:left;border:1px solid var(--border);border-radius:var(--r-lg);background:var(--surface);padding:var(--sp-4);margin:0 0 var(--sp-5)}
+.dh-app .dh-flow-head{display:flex;align-items:baseline;justify-content:space-between;gap:var(--sp-3)}.dh-app .dh-flow-head strong{font-size:var(--fs-lg)}.dh-app .dh-flow-head em{font-style:normal;color:var(--accent);font-size:var(--fs-sm);flex-shrink:0}
+.dh-app .dh-flow-card small{display:block;margin-top:var(--sp-1)}
+.dh-app .dh-flow-peek{display:block;position:relative;max-height:150px;overflow:hidden;margin-top:var(--sp-3);pointer-events:none;-webkit-mask-image:linear-gradient(var(--text) 45%,transparent);mask-image:linear-gradient(var(--text) 45%,transparent)}
+.dh-app .dh-flow{min-width:0}.dh-app .dh-flow>.muted{margin-top:var(--sp-2)}
+.dh-app .dh-flow-canvas{margin-top:var(--sp-4)}
+.dh-app .dh-flow-svg{display:block;width:100%;max-width:440px;height:auto;margin:0 auto;overflow:visible}
+.dh-app .dh-flow-foot{margin:var(--sp-4) 0 0;padding-left:var(--sp-4);font-size:var(--fs-sm)}.dh-app .dh-flow-foot li{margin-top:var(--sp-1)}
+.dh-fl-box{fill:var(--surface);stroke:var(--border);stroke-width:1}
+.dh-fl-decide{stroke:var(--muted);stroke-dasharray:4 3}
+.dh-fl-end{fill:var(--accent-soft);stroke:var(--accent)}
+.dh-fl-stripe{fill:none;stroke-width:3;stroke-linecap:round}
+.dh-fl-stripe-user{stroke:var(--accent)}.dh-fl-stripe-ai{stroke:var(--muted)}.dh-fl-stripe-auto{stroke:var(--ok)}.dh-fl-stripe-gate{stroke:var(--warn)}
+.dh-fl-tag{font-size:var(--fs-sm);fill:var(--muted)}
+.dh-fl-title{font-size:var(--fs-md);font-weight:650;fill:var(--text)}
+.dh-fl-sub,.dh-fl-out{font-size:var(--fs-sm);fill:var(--muted)}
+.dh-fl-outk{font-weight:650;fill:var(--ok)}
+.dh-fl-jump{font-size:var(--fs-sm);fill:var(--accent)}
+.dh-fl-forkhead{font-size:var(--fs-sm);fill:var(--muted)}
+.dh-fl-line{fill:none;stroke:var(--muted);stroke-width:1.5}
+.dh-fl-head{fill:var(--muted)}
+.dh-fl-edge{font-size:var(--fs-sm);fill:var(--muted)}
+.dh-fl-pill{fill:var(--surface);stroke:var(--border)}
+.dh-fl-link{cursor:pointer}.dh-fl-link:hover .dh-fl-box{stroke:var(--accent)}.dh-fl-link:focus-visible{outline:none}.dh-fl-link:focus-visible .dh-fl-box{stroke:var(--accent);stroke-width:2}
+
+/* Visual Design Assets Gallery: per-app token swatches/scales & live component specimens. */
+.dh-app .dh-asset-bar{display:flex;flex-wrap:wrap;gap:var(--sp-1);margin:0 0 var(--sp-4)}
+.dh-app .dh-asset-bar button{min-height:var(--touch);padding:0 var(--sp-3);border:0;border-radius:var(--r-pill);background:transparent;color:var(--muted);font-size:var(--fs-md)}
+.dh-app .dh-asset-bar button[aria-pressed=true]{color:var(--accent);font-weight:650}
+.dh-app .dh-asset-meta{border:1px solid var(--border);border-radius:var(--r-lg);background:var(--surface);padding:var(--sp-4);margin:0 0 var(--sp-5)}
+.dh-app .dh-asset-meta-head{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:var(--sp-2)}
+.dh-app .dh-asset-meta-head h3{font-size:var(--fs-h2)}
+.dh-app .dh-asset-tagline{margin-top:var(--sp-2);font-size:var(--fs-md);color:var(--muted)}
+.dh-app .dh-asset-stats{display:flex;flex-wrap:wrap;gap:var(--sp-2);margin-top:var(--sp-3);font-size:var(--fs-sm);color:var(--muted)}
+.dh-app .dh-asset-stats span{padding:var(--sp-1) var(--sp-2);background:var(--surface-2);border-radius:var(--r-sm)}
+.dh-app .dh-asset-links{display:flex;flex-wrap:wrap;gap:var(--sp-3);margin-top:var(--sp-3);padding-top:var(--sp-3);border-top:1px solid var(--border)}
+.dh-app .dh-asset-links .quiet{padding:0}
+.dh-app .dh-asset-controls{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:var(--sp-2);margin:0 0 var(--sp-4)}
+.dh-app .dh-token-group{margin:0 0 var(--sp-5)}
+.dh-app .dh-swatch-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-3)}
+.dh-app .dh-swatch{min-width:0;border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface);overflow:hidden;display:flex;flex-direction:column}
+.dh-app .dh-swatch-chip{height:var(--sp-6);border-bottom:1px solid var(--border);background:var(--dh-v,transparent)}
+.dh-app .dh-swatch-body{padding:var(--sp-2) var(--sp-3);min-width:0;display:grid;gap:var(--sp-1)}
+.dh-app .dh-tok-name{font-family:var(--mono);font-size:var(--fs-sm);font-weight:600;color:var(--text);overflow-wrap:anywhere}
+.dh-app .dh-tok-val{font-family:var(--mono);font-size:var(--fs-sm);color:var(--muted);overflow-wrap:anywhere}
+.dh-app .dh-tok-row-tags{display:flex;flex-wrap:wrap;gap:var(--sp-1);align-items:center}
+.dh-app .dh-type-list,.dh-app .dh-scale-list{border:1px solid var(--border);border-radius:var(--r-lg);background:var(--surface);padding:0 var(--sp-4)}
+.dh-app .dh-type-item,.dh-app .dh-scale-item{padding:var(--sp-3) 0;border-bottom:1px solid var(--border);min-width:0}
+.dh-app .dh-type-item:last-child,.dh-app .dh-scale-item:last-child{border-bottom:0}
+.dh-app .dh-type-sample{font-size:var(--dh-v,var(--fs-base));line-height:1.4;color:var(--text);margin-bottom:var(--sp-1);overflow-wrap:anywhere}
+.dh-app .dh-type-meta{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-2)}
+.dh-app .dh-radius-grid,.dh-app .dh-shadow-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-3)}
+.dh-app .dh-radius-card,.dh-app .dh-shadow-card{min-width:0;border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface);padding:var(--sp-3);display:grid;gap:var(--sp-2)}
+.dh-app .dh-radius-box{height:var(--touch);border:1px solid var(--accent);background:var(--accent-soft);border-radius:var(--dh-v,0)}
+.dh-app .dh-shadow-box{height:var(--touch);border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface);box-shadow:var(--dh-v,none)}
+.dh-app .dh-scale-item{display:grid;gap:var(--sp-2)}
+.dh-app .dh-scale-bar-wrap{display:flex;align-items:center;gap:var(--sp-2);min-width:0}
+.dh-app .dh-scale-bar{height:var(--sp-2);width:var(--dh-v,var(--sp-2));max-width:100%;border-radius:var(--r-pill);background:var(--accent);flex-shrink:0}
+.dh-app .dh-size-pill{display:inline-flex;align-items:center;justify-content:center;min-width:var(--touch);height:var(--dh-v,var(--ctl-h));padding:0 var(--sp-3);border:1px solid var(--accent);border-radius:var(--r-pill);background:var(--accent-soft);color:var(--accent);font-size:var(--fs-sm)}
+.dh-app .dh-z-bar{height:var(--sp-2);width:var(--dh-z-w,20%);max-width:100%;border-radius:var(--r-pill);background:var(--accent)}
+.dh-app .dh-other-list{list-style:none;margin:var(--sp-2) 0 0;padding:0}
+.dh-app .dh-other-list li{display:flex;justify-content:space-between;flex-wrap:wrap;gap:var(--sp-2);padding:var(--sp-2) 0;border-top:1px solid var(--border);min-width:0}
+.dh-app .dh-other-list li:first-child{border-top:0}
+
+/* Live Component Specimens */
+.dh-app .dh-comp-family{margin:0 0 var(--sp-5)}
+.dh-app .dh-specimen-list{display:grid;gap:var(--sp-3)}
+.dh-app .dh-specimen{min-width:0;border:1px solid var(--border);border-radius:var(--r-lg);background:var(--surface);padding:var(--sp-4);display:grid;gap:var(--sp-3)}
+.dh-app .dh-specimen-head{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:var(--sp-2)}
+.dh-app .dh-specimen-head h3{font-size:var(--fs-lg)}
+.dh-app .dh-specimen-usage{font-size:var(--fs-md);color:var(--muted)}
+.dh-app .dh-specimen-meta{display:flex;flex-wrap:wrap;gap:var(--sp-2);font-size:var(--fs-sm);color:var(--muted)}
+.dh-app .dh-specimen-meta code{font-family:var(--mono);color:var(--text);background:var(--surface-2);padding:0 var(--sp-1);border-radius:var(--r-sm);overflow-wrap:anywhere}
+.dh-app .dh-stage{min-width:0;max-width:100%;overflow-x:clip;border:1px solid var(--border);border-radius:var(--r-md);background:var(--bg);padding:var(--sp-4);display:grid;gap:var(--sp-3)}
+.dh-app .dh-stage-row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-2);min-width:0}
+.dh-app .dh-stage .notice{position:static;max-width:100%;width:100%}
+.dh-app .dh-stage .empty{padding:var(--sp-4) var(--sp-2)}
+.dh-app .dh-stage .dh-skel-line{height:var(--sp-4);border-radius:var(--r-sm)}
+.dh-app .dh-stage .dh-skel-short{width:60%}
+.dh-app .dh-stage .dh-mini-bar{display:flex;align-items:center;justify-content:space-between;gap:var(--sp-2);padding:var(--sp-2) var(--sp-3);border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface)}
+.dh-app .dh-stage .dh-mini-bottom{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--sp-1);padding:var(--sp-2);border:1px solid var(--border);border-radius:var(--r-pill);background:var(--surface);text-align:center;font-size:var(--fs-sm);color:var(--muted)}
+.dh-app .dh-stage .dh-mini-bottom strong{color:var(--accent)}
+.dh-app .dh-stage .dh-mini-capsule{display:inline-flex;align-items:center;gap:var(--sp-2);height:var(--ctl-h);padding:0 var(--sp-3);border:1px solid var(--border);border-radius:var(--r-pill);background:var(--surface);font-size:var(--fs-sm);color:var(--text)}
+.dh-app .dh-stage .settings-rows{margin:0;border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface)}
+.dh-app .dh-stage .card{margin:0}
+.dh-app .dh-stage .inpage-tabs{margin:0}
+.dh-app .dh-stage .input-row{display:flex;align-items:center;gap:var(--sp-2);min-width:0}
+.dh-app .dh-stage .input-row input{min-width:0;flex:1;min-height:var(--touch);padding:var(--sp-2) var(--sp-3);border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface)}
+.dh-app .dh-stage .field{display:grid;gap:var(--sp-1);min-width:0}
+.dh-app .dh-stage .field input{min-width:0;width:100%;min-height:var(--touch);padding:var(--sp-2) var(--sp-3);border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface)}
+.dh-app .dh-stage .field-label{font-size:var(--fs-md);font-weight:600;color:var(--text)}
+.dh-app .dh-stage .field-error{font-size:var(--fs-sm);color:var(--bad)}
+@media(min-width:761px){.dh-app .dh-swatch-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.dh-app .dh-radius-grid,.dh-app .dh-shadow-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:359px){.dh-app .dh-swatch-grid,.dh-app .dh-radius-grid,.dh-app .dh-shadow-grid{grid-template-columns:minmax(0,1fr)}}

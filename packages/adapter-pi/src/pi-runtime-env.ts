@@ -137,12 +137,75 @@ export function defaultPiConfigDir(env: NodeJS.ProcessEnv = process.env): string
   return env["PI_CODING_AGENT_DIR"] ?? join(homedir(), ".pi", "agent");
 }
 
+export interface PiPrivacyProxyConfig {
+  baseUrl: string;
+  placeholderApiKey: string;
+}
+
+export interface PiProviderUpstream {
+  baseUrl: string;
+  protocol: "openai" | "anthropic";
+  authHeaderName: string;
+  authHeaderValue: string;
+}
+
+/** 常见内置 provider 的官方默认 API 入口（models.json 未覆盖 baseUrl 时使用） */
+export const BUILTIN_PROVIDER_BASE_URL: Readonly<Record<string, { baseUrl: string; protocol: "openai" | "anthropic" }>> = Object.freeze({
+  anthropic: { baseUrl: "https://api.anthropic.com", protocol: "anthropic" },
+  openai: { baseUrl: "https://api.openai.com/v1", protocol: "openai" },
+  deepseek: { baseUrl: "https://api.deepseek.com", protocol: "openai" },
+  openrouter: { baseUrl: "https://openrouter.ai/api/v1", protocol: "openai" },
+  groq: { baseUrl: "https://api.groq.com/openai/v1", protocol: "openai" },
+  xai: { baseUrl: "https://api.x.ai/v1", protocol: "openai" },
+  mistral: { baseUrl: "https://api.mistral.ai/v1", protocol: "openai" },
+  moonshotai: { baseUrl: "https://api.moonshot.cn/v1", protocol: "openai" },
+  minimax: { baseUrl: "https://api.minimax.chat/v1", protocol: "openai" },
+  zai: { baseUrl: "https://api.z.ai/api/paas/v4", protocol: "openai" },
+  "zai-coding-cn": { baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4", protocol: "openai" },
+  "kimi-coding": { baseUrl: "https://api.kimi.com/coding/v1", protocol: "openai" }
+});
+
+/**
+ * 在宿主机侧解析指定 Pi provider 的真实上游地址与凭据，用于本地 Privacy Proxy 代签转发。
+ * 真实凭据绝不进入沙箱目录或环境变量。
+ */
+export function resolvePiProviderUpstream(
+  provider: string,
+  options: { sourceAgentDir?: string; env?: NodeJS.ProcessEnv } = {}
+): PiProviderUpstream | undefined {
+  const cred = providerCredential(provider, options);
+  if (!cred) return undefined;
+  const dir = options.sourceAgentDir ?? defaultPiConfigDir(options.env);
+  const models = readJson(join(dir, "models.json"));
+  const entry = (models?.["providers"] as Record<string, Record<string, unknown>> | undefined)?.[provider];
+  const entryBaseUrl = typeof entry?.["baseUrl"] === "string" && entry["baseUrl"].trim() ? entry["baseUrl"].trim() : undefined;
+  const entryApi = typeof entry?.["api"] === "string" ? entry["api"].toLowerCase() : "";
+  const builtin = BUILTIN_PROVIDER_BASE_URL[provider];
+  const baseUrl = entryBaseUrl ?? builtin?.baseUrl;
+  if (!baseUrl) return undefined;
+  const protocol: "openai" | "anthropic" =
+    entryApi.includes("anthropic") || (!entryApi && builtin?.protocol === "anthropic")
+      ? "anthropic"
+      : "openai";
+  const authHeaderName = protocol === "anthropic" ? "x-api-key" : "authorization";
+  const authHeaderValue = protocol === "anthropic" ? cred.key : `Bearer ${cred.key}`;
+  return { baseUrl, protocol, authHeaderName, authHeaderValue };
+}
+
 /**
  * 在 root 下建好本轮的 tmp / home / 状态目录，并从用户的状态目录里**只带走必需的部分**。
  */
 export function preparePiRuntime(
   root: string,
-  options: { sourceAgentDir?: string; provider?: string; model?: string; /** 给 DeepSeek 会话叠加平台的压缩默认值（评测装配不要开） */ compactionDefaults?: boolean } = {}
+  options: {
+    sourceAgentDir?: string;
+    provider?: string;
+    model?: string;
+    /** 给 DeepSeek 会话叠加平台的压缩默认值（评测装配不要开） */
+    compactionDefaults?: boolean;
+    /** 宿主机本地隐私脱敏 Proxy：启用时改写 baseUrl 并只带占位 Key，真实 API Key 留在宿主机不进沙箱 */
+    privacyProxy?: PiPrivacyProxyConfig;
+  } = {}
 ): PreparedPiRuntime {
   const layout: PiRuntimeLayout = {
     root,
@@ -178,24 +241,40 @@ export function preparePiRuntime(
     const overrides = options.model
       ? { ...(entry?.["modelOverrides"] as Record<string, unknown> | undefined), [options.model]: { inputLimits: PI_IMAGE_INPUT_LIMITS } }
       : entry?.["modelOverrides"];
-    const config = (entry || overrides) ? { ...entry, ...(overrides ? { modelOverrides: overrides } : {}) } : undefined;
-    if (config) {
-      writeFileSync(join(layout.agentDir, "models.json"), JSON.stringify({ providers: { [provider]: config } }, null, 2), { mode: 0o600 });
-      if (entry) carried.providers.push(provider);
-      const apiKey = entry?.["apiKey"];
-      // apiKey 写的是环境变量名：放行这一个变量
-      if (typeof apiKey === "string" && ENV_NAME.test(apiKey)) passEnv.push(apiKey);
-    }
-    // auth.json：只带本轮 provider 的 API key；OAuth 会刷新并写回，放进一次性副本会弄丢轮换后的令牌
-    const auth = readJson(join(source, "auth.json"));
-    const cred = auth?.[provider] as { type?: string } | undefined;
-    if (cred?.type === "api_key") {
-      writeFileSync(join(layout.agentDir, "auth.json"), JSON.stringify({ [provider]: cred }, null, 2), { mode: 0o600 });
+    if (options.privacyProxy) {
+      // 隐私脱敏 Proxy 模式：把本轮 provider 的 baseUrl 指向宿主机本地 Proxy，并用占位 API Key，
+      // 真实密钥留在宿主机（不再把真实密钥环境变量放行进沙箱）。
+      const proxyEntry: Record<string, unknown> = {
+        ...(entry ?? {}),
+        baseUrl: options.privacyProxy.baseUrl,
+        apiKey: options.privacyProxy.placeholderApiKey,
+        ...(overrides ? { modelOverrides: overrides } : {})
+      };
+      writeFileSync(join(layout.agentDir, "models.json"), JSON.stringify({ providers: { [provider]: proxyEntry } }, null, 2), { mode: 0o600 });
+      carried.providers.push(provider);
+      writeFileSync(join(layout.agentDir, "auth.json"), JSON.stringify({ [provider]: { type: "api_key", key: options.privacyProxy.placeholderApiKey } }, null, 2), { mode: 0o600 });
       carried.auth.push(provider);
-    } else if (cred) {
-      notes.push(`provider ${provider} 的 ${cred.type ?? "未知类型"} 凭据没有带进沙箱（只带 API key）；请为平台运行配置 API key`);
+      notes.push(`provider ${provider} 已启用本机隐私代理，真实密钥保留在宿主机`);
+    } else {
+      const config = (entry || overrides) ? { ...entry, ...(overrides ? { modelOverrides: overrides } : {}) } : undefined;
+      if (config) {
+        writeFileSync(join(layout.agentDir, "models.json"), JSON.stringify({ providers: { [provider]: config } }, null, 2), { mode: 0o600 });
+        if (entry) carried.providers.push(provider);
+        const apiKey = entry?.["apiKey"];
+        // apiKey 写的是环境变量名：放行这一个变量
+        if (typeof apiKey === "string" && ENV_NAME.test(apiKey)) passEnv.push(apiKey);
+      }
+      // auth.json：只带本轮 provider 的 API key；OAuth 会刷新并写回，放进一次性副本会弄丢轮换后的令牌
+      const auth = readJson(join(source, "auth.json"));
+      const cred = auth?.[provider] as { type?: string } | undefined;
+      if (cred?.type === "api_key") {
+        writeFileSync(join(layout.agentDir, "auth.json"), JSON.stringify({ [provider]: cred }, null, 2), { mode: 0o600 });
+        carried.auth.push(provider);
+      } else if (cred) {
+        notes.push(`provider ${provider} 的 ${cred.type ?? "未知类型"} 凭据没有带进沙箱（只带 API key）；请为平台运行配置 API key`);
+      }
+      for (const name of BUILTIN_PROVIDER_ENV[provider] ?? []) passEnv.push(name);
     }
-    for (const name of BUILTIN_PROVIDER_ENV[provider] ?? []) passEnv.push(name);
   }
 
   // fd / rg：pi 的 find / grep 工具要用。只读引用原位置，不复制

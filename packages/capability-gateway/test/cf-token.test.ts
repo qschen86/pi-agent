@@ -1,5 +1,10 @@
-import {it,expect,vi} from 'vitest';
-import {CloudflareCliTokens,GatewayError} from '../src/index.js';
+import {afterEach,it,expect,vi} from 'vitest';
+import {chmodSync,mkdtempSync,rmSync,writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {CliCredentials,CloudflareCliTokens,GatewayError,RestAdapters} from '../src/index.js';
+const roots:string[]=[];
+afterEach(()=>{for(const r of roots.splice(0))rmSync(r,{recursive:true,force:true});});
 
 const zoneId='a'.repeat(32),accountId='b'.repeat(32);
 const groups=[
@@ -90,4 +95,27 @@ it('登录态只报状态与邮箱，只读资源列表带出去重后的账号�
  expect(await signedOut.cli.login()).toEqual({authenticated:false});
  const many=fake({zones:[{id:zoneId,account:{id:accountId}},{id:zoneId,account:{id:accountId}},{id:'not-an-id',account:{id:accountId}}]});
  expect(await many.cli.listResources()).toEqual(['zone:'+zoneId,'account:'+accountId]);
+});
+
+// 回归：cf 默认退出前发遥测会在受限网络卡满 10 秒，传入 DO_NOT_TRACK=1 关闭遥测；多资源验证也应并发执行。
+it('调用真实 cf 进程时传入 DO_NOT_TRACK=1，且 RestAdapters.verify 并发校验多个资源',async()=>{
+ const bin=mkdtempSync(join(tmpdir(),'cf-dnt-'));roots.push(bin);
+ const script=join(bin,'cf');
+ writeFileSync(script,'#!/bin/sh\nif [ "$DO_NOT_TRACK" != "1" ]; then echo "missing DO_NOT_TRACK" >&2; exit 2; fi\necho \'{"authenticated":true,"email":"dnt@example.com"}\'\n');
+ chmodSync(script,0o755);
+ const probed=await new CliCredentials({env:{PATH:bin}}).probe('cf');
+ expect(probed).toMatchObject({detected:true,account:'dnt@example.com'});
+ const loggedIn=await new CloudflareCliTokens({command:script}).login();
+ expect(loggedIn).toEqual({authenticated:true,email:'dnt@example.com'});
+
+ const adapters=new RestAdapters((async(url:unknown)=>{
+  const path=String(url);
+  if(path.endsWith('/user'))return new Response(JSON.stringify({login:'owner'}));
+  await new Promise(r=>setTimeout(r,120));
+  return new Response(JSON.stringify({full_name:'a/b'}));
+ }) as unknown as typeof fetch);
+ const started=Date.now();
+ expect(await adapters.verify('github','synthetic',['repo:a/1','repo:a/2','repo:a/3'])).toBe('owner');
+ // 串行至少 360ms；并发约 120ms。
+ expect(Date.now()-started).toBeLessThan(300);
 });

@@ -34,6 +34,9 @@ function googleScopes(raw:unknown,required:boolean):GoogleScope[]{
 }
 export class CapabilityGateway {
  private readonly drivers:DriverRegistry;
+ private cliStatusCache?:{value:Record<string,unknown>[];expiresAt:number};
+ private cliStatusInflight?:Promise<Record<string,unknown>[]>;
+ private readonly cliStatusTtlMs=60_000;
  constructor(readonly store:GatewayStore,private vault:FileVault,private adapters=new RestAdapters(),private redact:(s:string)=>string=s=>s,private cli=new CliCredentials(),private cf=new CloudflareCliTokens(),private workspace=new WorkspaceCli(),private aliyun=new AliyunCli(),readonly googleOAuth=new GoogleOAuth()) {
   // 驱动按需读取依赖：适配器/CLI 允许在构造后被替换（测试与热修），驱动不能抓旧引用。
   const self=this;
@@ -308,26 +311,56 @@ export class CapabilityGateway {
    throw e;
   }
  }
+ /** 非阻塞读取最近一次 CLI 探测快照；用于设置页首屏秒开，避免被外网 CLI 探测堵住。 */
+ cachedCliStatus():{cli:Record<string,unknown>[];fresh:boolean}{
+  const hit=this.cliStatusCache;
+  if(!hit)return {cli:[],fresh:false};
+  return {cli:hit.value,fresh:hit.expiresAt>Date.now()};
+ }
  /** Probe local CLIs for the settings page: label, account, expiry. Never the token. */
- async cliStatus(){
-  // 各 CLI 的探测与账号校验互不依赖：并行跑，设置页的等待只取决于最慢的一个，而不是逐个累加。
-  const probeOne=async(cli:ImportCli,spec:(typeof CLI_SPECS)[ImportCli])=>{
-   const probe=await this.cli.probe(cli).catch(():CliProbe=>({cli,provider:spec.provider,label:spec.label,detected:false,reason:'not-authorized'}));
-   // Never forward the credential: only the label, account and expiry leave this method.
-   const view:{detected:boolean;expiresAt?:string;reason?:string;account?:string}={detected:probe.detected,...(probe.expiresAt?{expiresAt:probe.expiresAt}:{}),...(probe.reason?{reason:probe.reason}:{}),...(probe.account?{account:text(probe.account,200)}:{})};
-   // cf 没有可导出的令牌，也不该为此建一个：登录态就是它的可连接信号。
-   if(probe.detected&&cli!=='cf')try{
-    const credential=await this.cli.credential(cli);
-    view.account=text(await this.adapters.verify(spec.provider,credential.token,[],AbortSignal.timeout(20000)),100);
-   }catch{delete view.account;}
-   return {cli,provider:spec.provider,label:spec.label,...view,hint:spec.authHint} as Record<string,unknown>;
-  };
-  const bridgeOne=async()=>{
-   // Bridge CLI: only the probe result leaves the host, and there is no token to leak.
-   const bridge:BridgeProbe=await this.workspace.probe().catch(()=>({cli:'gwscli' as const,...BRIDGE_SPECS.gwscli,detected:false,reason:'not-installed' as const}));
-   return {cli:'gwscli',provider:'google',label:bridge.label,detected:bridge.detected,...(bridge.account?{account:bridge.account}:{}),...(bridge.reason?{reason:bridge.reason}:{}),hint:BRIDGE_SPECS.gwscli.hint} as Record<string,unknown>;
-  };
-  return Promise.all([...(Object.entries(CLI_SPECS) as [ImportCli,(typeof CLI_SPECS)[ImportCli]][]).map(([cli,spec])=>probeOne(cli,spec)),bridgeOne(),this.aliyun.probe()]);
+ async cliStatus(options:{force?:boolean;allowStale?:boolean}={}){
+  const now=Date.now();
+  const hit=this.cliStatusCache;
+  if(!options.force&&hit){
+   if(hit.expiresAt>now)return hit.value;
+   if(options.allowStale){
+    // SWR：先回旧快照，后台合并挂一条刷新任务，不让慢 CLI 拖住设置页。
+    void this.refreshCliStatus(false).catch(()=>{});
+    return hit.value;
+   }
+  }
+  return this.refreshCliStatus(!!options.force);
+ }
+ private refreshCliStatus(force:boolean):Promise<Record<string,unknown>[]>{
+  if(!force&&this.cliStatusInflight)return this.cliStatusInflight;
+  if(force){
+   this.cli.invalidate?.();
+   this.workspace.invalidate?.();
+  }
+  const run=(async()=>{
+   // 各 CLI 的探测与账号校验互不依赖：并行跑，设置页的等待只取决于最慢的一个，而不是逐个累加。
+   const probeOne=async(cli:ImportCli,spec:(typeof CLI_SPECS)[ImportCli])=>{
+    const probe=await this.cli.probe(cli).catch(():CliProbe=>({cli,provider:spec.provider,label:spec.label,detected:false,reason:'not-authorized'}));
+    // Never forward the credential: only the label, account and expiry leave this method.
+    const view:{detected:boolean;expiresAt?:string;reason?:string;account?:string}={detected:probe.detected,...(probe.expiresAt?{expiresAt:probe.expiresAt}:{}),...(probe.reason?{reason:probe.reason}:{}),...(probe.account?{account:text(probe.account,200)}:{})};
+    // cf 没有可导出的令牌，也不该为此建一个：登录态就是它的可连接信号。
+    if(probe.detected&&cli!=='cf')try{
+     const credential=await this.cli.credential(cli);
+     view.account=text(await this.adapters.verify(spec.provider,credential.token,[],AbortSignal.timeout(10000)),100);
+    }catch{delete view.account;}
+    return {cli,provider:spec.provider,label:spec.label,...view,hint:spec.authHint} as Record<string,unknown>;
+   };
+   const bridgeOne=async()=>{
+    // Bridge CLI: only the probe result leaves the host, and there is no token to leak.
+    const bridge:BridgeProbe=await this.workspace.probe().catch(()=>({cli:'gwscli' as const,...BRIDGE_SPECS.gwscli,detected:false,reason:'not-installed' as const}));
+    return {cli:'gwscli',provider:'google',label:bridge.label,detected:bridge.detected,...(bridge.account?{account:bridge.account}:{}),...(bridge.reason?{reason:bridge.reason}:{}),hint:BRIDGE_SPECS.gwscli.hint} as Record<string,unknown>;
+   };
+   const value=await Promise.all([...(Object.entries(CLI_SPECS) as [ImportCli,(typeof CLI_SPECS)[ImportCli]][]).map(([cli,spec])=>probeOne(cli,spec)),bridgeOne(),this.aliyun.probe()]);
+   this.cliStatusCache={value,expiresAt:Date.now()+this.cliStatusTtlMs};
+   return value;
+  })().finally(()=>{if(this.cliStatusInflight===run)this.cliStatusInflight=undefined;});
+  this.cliStatusInflight=run;
+  return run;
  }
  /** Resources the credential itself can see. The user still chooses which ones to allow. */
  async availableResources(raw:unknown):Promise<string[]>{

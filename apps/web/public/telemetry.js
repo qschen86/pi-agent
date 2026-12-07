@@ -659,6 +659,14 @@
     requestBegin: networkBegin, requestDispatched: networkDispatched, requestFinished: networkFinish, trackStream: networkStream,
     op, opTimeoutMs, requestDone, setIdentity, flush, persist, pageEnter,
     requestId: rid, event: (name, fields) => (SUCCESS_CLASS.has(name) ? emit(name, fields) : null),
+    // 失败类事件（op_failure 等）：只排队上报，不触发证据包、不弹提示。
+    // 给“没有接口错误、但交互没生效”这类就地修掉的问题留一条现场（如返回没离开页面）。
+    incident: (name, fields) => {
+      if (SUCCESS_CLASS.has(name)) return null;
+      const e = emit(name, fields);
+      void persist(true).then(() => flush());
+      return e;
+    },
     get state() { return T; }
   };
 })();

@@ -5,18 +5,27 @@
  * 旧机制（扫描 runtime 私有记忆 → 候选 → 逐条审查）的页面、接口与数据读取都已下线。 */
 const PM_API = "/api/memory/public";
 function pmIcon(name) {
-  const paths = {refresh:'M20 7v5h-5 M4 17v-5h5 M6.1 7a7 7 0 0 1 11.6-2L20 8 M4 16l2.3 3A7 7 0 0 0 18 17', edit:'M12 20h9 M16.6 3.4a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z', trash:'M4 7h16 M9.5 7V4.5h5V7 M6.5 7l1 13h9l1-13 M10.5 11v6 M13.5 11v6'};
+  const paths = {refresh:'M20 7v5h-5 M4 17v-5h5 M6.1 7a7 7 0 0 1 11.6-2L20 8 M4 16l2.3 3A7 7 0 0 0 18 17', edit:'M12 20h9 M16.6 3.4a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z', trash:'M4 7h16 M9.5 7V4.5h5V7 M6.5 7l1 13h9l1-13 M10.5 11v6 M13.5 11v6', more:'M6 12h.01M12 12h.01M18 12h.01', funnel:'M4 6h16 M7 12h10 M10 18h4', close:'M6.5 6.5l11 11 M17.5 6.5l-11 11', down:'M6 9.5l6 6 6-6', chevron:'M9.5 6l6 6-6 6'};
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  for (const [k, v] of Object.entries({viewBox:"0 0 24 24", fill:"none", stroke:"currentColor", "stroke-width":"1.8", "stroke-linecap":"round", "stroke-linejoin":"round", "aria-hidden":"true"})) svg.setAttribute(k, v);
+  for (const [k, v] of Object.entries({viewBox:"0 0 24 24", fill:"none", stroke:"currentColor", "stroke-width":name === "more" ? "2.6" : "1.8", "stroke-linecap":"round", "stroke-linejoin":"round", "aria-hidden":"true"})) svg.setAttribute(k, v);
   const path = document.createElementNS(svg.namespaceURI, "path"); path.setAttribute("d", paths[name] || paths.refresh); svg.append(path); return svg;
 }
 let pmPage = null;
 function pmCreate() {
   const root = h("section", {class:"pm-page pi-memory-dialog pm-dialog", "aria-label":"平台记忆"});
-  // 设置页里的「平台记忆」：提炼 / 注入配置卡在列表上方，共用一个状态和一份 DOM，切换页面不清空输入。
   const cards = h("div", {class:"pm-embed-settings"});
-  const wrap = h("section", {class:"pm-embed", "aria-label":"平台记忆"}, cards, root);
-  return {root, wrap, cards, embedded:false, data:null, loading:false, loadedAt:0, busy:false, error:"", versionConflict:false, preview:null};
+  const wrap = h("section", {class:"pm-embed", "aria-label":"平台记忆"}, root);
+  const d = {root, wrap, cards, embedded:false, embeddedView:"list", data:null, loading:false, loadedAt:0, busy:false, error:"", versionConflict:false, preview:null};
+  if (typeof document !== "undefined") {
+    document.addEventListener("click", e => {
+      const st = d.topics;
+      if (!st?.menu) return;
+      if (e.target instanceof Element && e.target.closest(".pm-more")) return;
+      st.menu = false;
+      if (d.embedded && typeof renderMain === "function") renderMain(); else renderPublicMemory();
+    });
+  }
+  return d;
 }
 /** 路由模块入口：页面状态留在内存里，离开再回来立刻显示上次的内容，同时在后台静默刷新。 */
 function renderPublicMemoryPage() {
@@ -31,15 +40,20 @@ function renderPublicMemoryPage() {
   if (!pmSettingsVisible() && !pmOnArch()) { const st = pmTopicState(d); if (st.state === "ready" && Date.now() - (st.loadedAt || 0) > 5000) { st.state = "idle"; void pmLoadTopics(); } }
   return d.root;
 }
-/** 设置页里的「平台记忆」入口（#/settings/memory）：同一个面板 + 提炼 / 注入配置，嵌在设置内容区里。 */
-function renderPublicMemoryEmbedded() {
+/** 设置页里的「平台记忆」入口（#/settings/memory 列表页 / #/settings/memory/pipeline 提炼与注入二级页）。 */
+function renderPublicMemoryEmbedded(opts) {
   if (!pmPage) pmPage = pmCreate();
   const d = pmPage;
   d.embedded = true;
+  d.embeddedView = opts?.view === "pipeline" ? "pipeline" : "list";
   renderPublicMemory();
   return d.wrap;
 }
 window.renderPublicMemoryEmbedded = renderPublicMemoryEmbedded;
+window.piMemoryHeaderMenu = () => {
+  if (!pmPage) pmPage = pmCreate();
+  return pmHeadMenu(pmPage, pmTopicState(pmPage));
+};
 const PM_ERRORS = {RT_FORBIDDEN:"需要控制权限", busy:"另一个操作正在进行，请稍后重试", "storage-error":"公共记忆的记录文件需要检查", "not-found":"这条记录已不存在，请刷新", conflict:"操作与当前状态冲突，请刷新后重试", "invalid-input":"输入不合规"};
 function pmMessage(e) { const m = e && e.message; return m && /[\u4e00-\u9fff]/.test(m) ? m : (PM_ERRORS[e && e.code] || "操作失败，请重试"); }
 /** 设置页要用的少量数据（开关、项目列表、乐观并发版本）；列表页不读它。 */
@@ -83,9 +97,9 @@ async function pmSetSetting(key, value) {
   if (d.preview) { d.preview.result = null; void pmPreview(); }
 }
 const pmOnSettings = () => location.hash === "#/memory/settings";
-// 「平台记忆」现在也在设置页里（#/settings/memory）：提炼流水线的开关、状态和轮询两个入口都要管到。
-const pmOnEmbedded = () => typeof ui !== "undefined" && ui.view === "settings" && ui.settings?.section === "memory";
-const pmSettingsVisible = () => pmOnSettings() || pmOnEmbedded();
+// 「提炼与注入」现在是设置 → 记忆下的独立二级页（#/settings/memory/pipeline）：轮询只在打开该页或旧地址时运行。
+const pmOnEmbeddedPipeline = () => typeof ui !== "undefined" && ui.view === "settings" && ui.settings?.section === "memory" && ui.settings?.extra === "pipeline";
+const pmSettingsVisible = () => pmOnSettings() || pmOnEmbeddedPipeline();
 const pmOnArch = () => location.hash === "#/memory/architecture";
 /** 架构页（memory-architecture.js）是按需共享模块：没加载时（比如只载入本脚本的测试页）退化为没有这个入口的红点。 */
 const pmHasArch = () => typeof renderPmArch === "function";
@@ -155,7 +169,7 @@ const pmDay = iso => pmBj(iso, {month:"2-digit", day:"2-digit"}).replace("/", "-
 const pmDayTime = iso => `${pmDay(iso)} ${pmBj(iso, {hour:"2-digit", minute:"2-digit"})}`;
 const pmTScope = t => (t.domain === "personal" ? "personal" : `project:${t.project}`);
 const pmTScopeLabel = key => (key === "personal" ? "个人偏好" : key.slice(8));
-function pmTopicState(d) { return (d.topics ||= {state:"idle", items:[], scopes:[], scopeDraft:null, rescope:null, remove:null, status:null, error:"", material:false, scope:"all", sub:"all", module:"all", layer:"all", constraint:"all", entry:null, more:false, poll:0, view:"catalog", viewDecided:false, unread:null, entryUnread:null, resolving:"", feed:{state:"idle", items:[], total:0, error:""}}); }
+function pmTopicState(d) { return (d.topics ||= {state:"idle", items:[], scopes:[], scopeDraft:null, rescope:null, remove:null, status:null, error:"", material:false, scope:"all", sub:"all", module:"all", layer:"all", constraint:"all", entry:null, more:false, poll:0, view:"catalog", viewDecided:false, unread:null, entryUnread:null, resolving:"", sheet:false, feedSheet:false, pendingOpen:false, pendingIdx:0, feed:{state:"idle", items:[], total:0, error:""}}); }
 async function pmLoadTopics(opts = {}) {
   const d = pmPage; if (!d) return; const st = pmTopicState(d);
   if (st.state === "loading") return;
@@ -209,9 +223,34 @@ function pmTopicsView(d) {
     .filter(t => st.constraint === "all" || (pmConstraintLevel(t) === st.constraint && !t.pending))
     .sort((a, b) => !!b.pending - !!a.pending || (a.tier === "material") - (b.tier === "material") || pmTOrder(a) - pmTOrder(b) || (a.tier === b.tier ? 0 : a.tier === "A" ? -1 : 1) || b.score - a.score || a.id.localeCompare(b.id));
   const matN = (st.status?.counts ? Object.values(st.status.counts.projects || {}).reduce((n, p) => n + (p.material || 0), 0) + (st.status.counts.personal?.material || 0) : 0);
-  // 项目范围、模块选「全部」时按模块分组：按模块清单顺序，「待归类」收尾；每个模块里目标排最前
-  const groups = st.scope === "personal" && st.sub === "all" ? subOrder.filter(k => subCounts.get(k)).map(k => ({key:k, label:k, items:list.filter(t => t.sub === k)})).filter(g => g.items.length) : isProject && st.module === "all" ? modOrder.map(k => ({key:k, label:k === "cross" ? "待归类" : pmModuleName(st, k), items:list.filter(t => pmTModule(t) === k)})).filter(g => g.items.length) : null;
+  // 分组：个人范围按性质；项目范围、模块选「全部」时按模块（「待归类」收尾）；「全部」范围按归属拆开（个人偏好 / 项目 · 模块）
+  const projectKey = scopes.find(k => k !== "personal") || "project:pi-agent";
+  const groupOf = (key, label, items, review) => ({key, label, items, review});
+  const modGroups = (items, projectLabel) => {
+    const counts = new Map(); for (const t of items) counts.set(pmTModule(t), (counts.get(pmTModule(t)) || 0) + 1);
+    const order = [...pmModules(st).map(m => m.id).filter(id => id !== "cross" && counts.get(id)), ...(counts.get("cross") ? ["cross"] : [])];
+    return order.map(k => {
+      const name = k === "cross" ? "待归类" : pmModuleName(st, k);
+      return groupOf(k, projectLabel ? `${projectLabel} · ${name}` : name, items.filter(t => pmTModule(t) === k), {domain:"project", project:projectLabel || pmTScopeLabel(projectKey), module:k});
+    });
+  };
+  const groups = st.scope === "personal" && st.sub === "all"
+    ? subOrder.filter(k => subCounts.get(k)).map(k => groupOf(k, k, list.filter(t => t.sub === k), {domain:"personal", project:null, sub:k})).filter(g => g.items.length)
+    : isProject && st.module === "all"
+    ? modGroups(list).filter(g => g.items.length)
+    : st.scope === "all"
+    ? [...(list.some(t => t.domain === "personal") ? [groupOf("personal", "个人偏好", list.filter(t => t.domain === "personal"), {domain:"personal", project:null, sub:null})] : []), ...modGroups(list.filter(t => t.domain !== "personal"), pmTScopeLabel(projectKey)).filter(g => g.items.length)]
+    : null;
   return {st, pub, scopes, byScope, inScope, inSub, tierCounts, constraintCounts, subCounts, subOrder, showSubs, isProject, modCounts, modOrder, showModules, groups, list, matN};
+}
+/** 底部半屏面板：范围留在页面上，其余筛选维度都收进来，一次只展开同一种交互。 */
+function pmSheet(d, {open, label, title, onClose, body, actions}) {
+  return h("div", {class:"pm-sheet-wrap", hidden:!open, onclick:e => { if (e.target === e.currentTarget) onClose(); }},
+    h("div", {class:"pm-sheet-scrim"}),
+    h("section", {class:"pm-sheet", role:"dialog", "aria-label":label, "aria-modal":"true", tabindex:"-1", onkeydown:e => { if (e.key === "Escape") { e.stopPropagation(); onClose(); } }},
+      h("header", {class:"pm-sheet-head"}, h("h2", {}, title), h("button", {type:"button", class:"pm-sheet-close", "aria-label":"关闭", onclick:onClose}, "关闭")),
+      h("div", {class:"pm-sheet-body"}, ...body.flat(Infinity).filter(Boolean)),
+      actions ? h("footer", {class:"pm-sheet-foot"}, ...actions) : null));
 }
 function pmTopicsRail(d) {
   const st = pmTopicState(d);
@@ -219,43 +258,108 @@ function pmTopicsRail(d) {
   if (st.state !== "ready" && !st.items.length) return null;
   const v = pmTopicsView(d);
   const go = fn => () => { fn(); st.entry = null; renderPublicMemory(); };
+  const openSheet = () => { st.sheet = true; renderPublicMemory(); queueMicrotask(() => d.root.querySelector(".pm-sheet")?.focus({preventScroll:true})); };
+  const closeSheet = () => { st.sheet = false; renderPublicMemory(); };
+  const activeFilters = [st.sub !== "all", st.module !== "all", st.layer !== "all", st.constraint !== "all", st.material].filter(Boolean).length;
   const chip = (label, n, on, fn, title) => h("button", {type:"button", class:`pm-chip ${on ? "active" : ""}`, "aria-pressed":String(on), title:title || label, onclick:go(fn)}, label, h("span", {class:"pm-chip-count"}, String(n)));
-  return h("section", {class:"pm-filterbar pm-filter-lines pm-topic-rail", "aria-label":"筛选"},
-    h("div", {class:"pm-filter-line", role:"group", "aria-label":"归属"},
-      h("span", {class:"pm-filter-label"}, "归属"),
-      chip("全部", v.pub.length, st.scope === "all", () => { st.scope = "all"; st.sub = "all"; st.module = "all"; }),
-      ...v.scopes.map(k => chip(pmTScopeLabel(k), v.byScope.get(k), st.scope === k, () => { st.scope = k; st.sub = "all"; st.module = "all"; }, k === "personal" ? "跟人走、所有项目通用的偏好" : `项目「${pmTScopeLabel(k)}」的记忆`))),
-    v.showModules ? h("div", {class:"pm-filter-line", role:"group", "aria-label":"模块"},
+  return h("section", {class:"pm-topic-rail pm-topic-filters", "aria-label":"筛选"},
+    h("div", {class:"pm-scopebar"},
+      h("div", {class:"pm-scope-line", role:"group", "aria-label":"归属"},
+        chip("全部", v.pub.length, st.scope === "all", () => { st.scope = "all"; st.sub = "all"; st.module = "all"; }),
+        ...v.scopes.map(k => chip(pmTScopeLabel(k), v.byScope.get(k), st.scope === k, () => { st.scope = k; st.sub = "all"; st.module = "all"; }, k === "personal" ? "跟人走、所有项目通用的偏好" : `项目「${pmTScopeLabel(k)}」的记忆`))),
+      h("button", {type:"button", class:`pm-chip pm-chip-filter pm-filter-open${activeFilters ? " has-filter" : ""}`, "aria-expanded":String(!!st.sheet), "aria-haspopup":"dialog", onclick:() => (st.sheet ? closeSheet() : openSheet())},
+        pmIcon("funnel"), "筛选", activeFilters ? h("span", {class:"pm-filter-count"}, String(activeFilters)) : null)),
+    pmSheet(d, {open:!!st.sheet, label:"筛选", title:"筛选", onClose:closeSheet, body:[
+    v.showModules ? h("div", {class:"pm-filter-line pm-sheet-line", role:"group", "aria-label":"模块"},
       h("span", {class:"pm-filter-label"}, "模块"),
       chip("全部", v.inScope.length, st.module === "all", () => { st.module = "all"; }, "不按模块筛，列表按模块分组"),
       ...v.modOrder.map(k => chip(k === "cross" ? "待归类" : pmModuleName(st, k), v.modCounts.get(k), st.module === k, () => { st.module = k; }, k === "cross" ? "还没归到任何模块的项目约定（跨模块）" : `「${pmModuleName(st, k)}」相关的记忆`))) : null,
-    v.showSubs ? h("div", {class:"pm-filter-line", role:"group", "aria-label":"性质"},
+    v.showSubs ? h("div", {class:"pm-filter-line pm-sheet-line", role:"group", "aria-label":"性质"},
       h("span", {class:"pm-filter-label"}, "性质"),
       chip("全部", v.inScope.length, st.sub === "all", () => { st.sub = "all"; }),
       ...v.subOrder.filter(sub => v.subCounts.get(sub)).map(sub => chip(sub, v.subCounts.get(sub), st.sub === sub, () => { st.sub = sub; }))) : null,
-    h("div", {class:"pm-filter-line", role:"group", "aria-label":"消费方式"},
+    h("div", {class:"pm-filter-line pm-sheet-line", role:"group", "aria-label":"消费方式"},
       h("span", {class:"pm-filter-label"}, "消费方式"),
       chip("全部", v.inSub.length, st.layer === "all", () => { st.layer = "all"; }),
       ...["A", "B"].map(k => chip(PM_TIER[k], v.tierCounts.get(k) || 0, st.layer === k, () => { st.layer = k; }, k === "A" ? "每个新会话开头都会带上" : "会话需要时自己去查"))),
-    h("div", {class:"pm-filter-line", role:"group", "aria-label":"约束模式"},
+    h("div", {class:"pm-filter-line pm-sheet-line", role:"group", "aria-label":"约束模式"},
       h("span", {class:"pm-filter-label"}, "约束模式"),
       chip("全部", v.inSub.length, st.constraint === "all", () => { st.constraint = "all"; }),
-      ...Object.keys(PM_CONSTRAINT).map(k => chip(k === "uncertain" ? "待定" : PM_CONSTRAINT[k], v.constraintCounts.get(k) || 0, st.constraint === k, () => { st.constraint = k; }, PM_CONSTRAINT_TITLE[k]))));
+      ...Object.keys(PM_CONSTRAINT).map(k => chip(k === "uncertain" ? "待定" : PM_CONSTRAINT[k], v.constraintCounts.get(k) || 0, st.constraint === k, () => { st.constraint = k; }, PM_CONSTRAINT_TITLE[k]))),
+    h("label", {class:"pm-sheet-switch"},
+      h("input", {type:"checkbox", checked:st.material, onchange:e => { st.sheet = true; void pmLoadTopics({material:e.target.checked}); }}),
+      h("span", {}, "同时显示素材层", h("em", {}, `${v.matN} 条，还不够重要，不会被会话读到`)))],
+    actions:[h("button", {type:"button", class:"btn ghost", onclick:() => { st.sub = "all"; st.module = "all"; st.layer = "all"; st.constraint = "all"; renderPublicMemory(); }}, "重置"), h("button", {type:"button", class:"btn primary", onclick:closeSheet}, "完成")]}));
+}
+/** 待处理收成一条：默认一行通知，点开逐条翻页（归属待判定 + 冲突待确认共用一套）。 */
+function pmPendingItems(d) {
+  const st = pmTopicState(d);
+  return [...st.scopes.map(o => ({type:"scope", id:o.id, o})), ...st.items.filter(t => t.pending).map(t => ({type:"conflict", id:t.id, t}))];
+}
+function pmPendingBar(d) {
+  const st = pmTopicState(d), items = pmPendingItems(d);
+  if (!items.length) { st.pendingOpen = false; st.pendingIdx = 0; return null; }
+  const nScope = st.scopes.length, nConf = items.length - nScope;
+  const idx = Math.min(Math.max(0, st.pendingIdx || 0), items.length - 1);
+  const open = !!st.pendingOpen;
+  const text = nScope ? `${items.length} 条等你决定` : `有 ${nConf} 条新说法和已有的相反，等你确认`;
+  const sub = nScope ? [nScope ? `归属 ${nScope} 条` : "", nConf ? `冲突 ${nConf} 条` : ""].filter(Boolean).join(" · ") : "";
+  const bar = h("button", {type:"button", class:`pm-pending-bar pm-conflict-banner${open ? " is-open" : ""}`, "aria-expanded":String(open), onclick:() => { st.pendingIdx = idx; st.pendingOpen = !open; renderPublicMemory(); }},
+    h("span", {class:"pm-pending-dot", "aria-hidden":"true"}),
+    h("span", {class:"pm-pending-text"}, h("strong", {}, text), sub ? h("em", {}, sub) : null),
+    h("span", {class:"pm-pending-go"}, open ? "收起 ⌃" : "处理 ›"));
+  if (!open) return h("div", {class:"pm-pending"}, bar);
+  const it = items[idx];
+  const step = n => { st.pendingIdx = (idx + n + items.length) % items.length; renderPublicMemory(); };
+  return h("section", {class:"pm-pending", "aria-label": it.type === "scope" ? "归属待判定" : "待你确认的冲突"},
+    bar,
+    h("div", {class:"pm-pending-body"},
+      h("div", {class:"pm-pending-nav"},
+        h("span", {class:"pm-pending-count"}, `${it.type === "scope" ? "归属待判定" : "冲突待确认"} · ${idx + 1} / ${items.length}`),
+        items.length > 1 ? h("span", {class:"pm-pending-steps"},
+          h("button", {type:"button", class:"btn small ghost", "aria-label":"上一条", onclick:() => step(-1)}, "‹"),
+          h("button", {type:"button", class:"btn small ghost", "aria-label":"下一条", onclick:() => step(1)}, "›")) : null),
+      it.type === "scope" ? pmScopeCard(d, it.o) : pmConflictCard(d, it.t, null)));
+}
+/** 页头菜单：架构 / 设置 / 刷新收进「⋯」，页头只留标题和这一个入口。 */
+const pmHeadSub = d => {
+  const st = pmTopicState(d), items = st.items || [];
+  const resident = items.filter(t => t.tier === "A").length;
+  if (!items.length) return "";
+  return `${items.length} 条记忆 · ${resident} 条每个会话都会读到`;
+};
+function pmHeadMenu(d, st) {
+  const unseen = pmHasArch() && pmArchUnseen(d);
+  const redraw = () => { if (d.embedded && typeof renderMain === "function") renderMain(); else renderPublicMemory(); };
+  const close = () => { st.menu = false; redraw(); };
+  const link = (label, href, extra) => h("a", {class:`pm-more-item${extra?.entry ? " pm-arch-entry" : ""}`, href, "aria-label":extra?.ariaLabel || undefined, onclick:() => { st.menu = false; }}, label, extra?.dot ? h("span", {class:"pm-red-dot"}) : null);
+  const action = (label, run) => h("button", {type:"button", class:"pm-more-item", onclick:() => { close(); run(); }}, label);
+  return h("div", {class:"pm-more", onkeydown:e => { if (e.key === "Escape") { e.stopPropagation(); close(); } }},
+    h("button", {type:"button", class:"btn ghost small pi-memory-icon-button pm-more-btn", "aria-label":"更多", "aria-haspopup":"menu", "aria-expanded":String(!!st.menu), onclick:e => { e.stopPropagation(); st.menu = !st.menu; redraw(); }},
+      pmIcon("more"), unseen ? h("span", {class:"pm-red-dot", role:"status", "aria-label":"架构图有更新"}) : null),
+    st.menu ? h("div", {class:"pm-more-pop", role:"menu"},
+      link("架构图", "#/memory/architecture", {entry:true, dot:unseen, ariaLabel:unseen ? "架构图（有更新）" : "架构图"}),
+      link("提炼与注入", "#/settings/memory/pipeline"),
+      action("刷新列表", () => { st.state = "idle"; void pmLoadTopics(); })) : null);
+}
+/** 列表行右侧最多 1 个状态标记（对齐原型 A）：仅特殊状态显示小标签，普通条目不显常驻/软约束，只留轻箭头。 */
+function pmRowTag(t) {
+  if (t.pending) return h("span", {class:"pm-topic-tier tier-conflict", title:"和已有的相反，等你确认；确认前不会被会话读到"}, "待确认");
+  const lv = pmConstraintLevel(t);
+  if (lv !== "soft") return h("span", {class:`pm-topic-tier tier-${lv}`, title:PM_CONSTRAINT_TITLE[lv]}, PM_CONSTRAINT[lv]);
+  if (t.tier === "material") return h("span", {class:"pm-topic-tier tier-material", title:"素材层：还不够重要，不会被会话读到"}, PM_TIER.material);
+  return null;
 }
 function pmTopicRow(d, t) {
-  const st = pmTopicState(d);
-  return h("article", {class:"pm-entry-row pm-topic-row", "data-id":t.id},
+  const st = pmTopicState(d), tag = pmRowTag(t);
+  return h("article", {class:"pm-entry-row pm-topic-row", "data-id":t.id, "data-tier":t.pending ? "pending" : t.tier},
     h("button", {type:"button", class:"pm-entry-main", "aria-label":`查看详情：${t.statement}`, onclick:() => { pmTopicState(d).entry = t.id; renderPublicMemory(); }},
       h("span", {class:"pm-topic-text"},
-        h("span", {class:"pm-topic-title"},
-          h("span", {class:"pm-topic-tags"},
-            t.pending
-              ? h("span", {class:"pm-topic-tier tier-conflict", title:"和已有的相反，等你确认；确认前不会被会话读到"}, "待确认")
-              : h("span", {class:`pm-topic-tier tier-${t.tier}`, title:t.tier === "A" ? "每个新会话开头都会带上" : t.tier === "B" ? "会话需要时自己去查" : "素材层：还不够重要，不会被会话读到"}, PM_TIER[t.tier] || t.tier),
-            pmConstraintTag(t, true)),
-          t.statement),
-        h("span", {class:"pm-topic-meta"}, pmTKindLabel(st, t), " · ", `${t.signals.sessions} 个会话 · 最近 ${pmDay(t.signals.lastAt)}`)),
-      h("span", {class:"pm-chevron", "aria-hidden":"true"})));
+        h("span", {class:"pm-topic-title"}, t.statement),
+        h("span", {class:"pm-topic-meta"}, h("span", {class:"pm-topic-kind"}, pmTKindLabel(st, t)), " · ", `${t.signals.sessions} 个会话 · 最近 ${pmDay(t.signals.lastAt)}`)),
+      tag
+        ? h("span", {class:"pm-topic-tags pm-topic-marks"}, tag)
+        : h("span", {class:"pm-topic-side", "aria-hidden":"true"}, pmIcon("chevron"))));
 }
 function pmTopicsBody(d) {
   const st = pmTopicState(d);
@@ -264,21 +368,15 @@ function pmTopicsBody(d) {
   const v = pmTopicsView(d), s = st.status, last = s?.lastRun;
   const out = [];
   if (last?.error) out.push(h("p", {role:"alert", class:"pi-memory-notice warn-text"}, `上次运行失败：${last.error}`));
-  const nConflict = st.items.filter(t => t.pending).length;
   out.push(pmReviewPanel(d));
-  if (st.scopes.length) out.push(h("section", {class:"pm-feed-pending", "aria-label":"归属待判定"}, h("h2", {class:"pm-feed-day"}, `归属待你判定（${st.scopes.length}）`), ...st.scopes.map(o => pmScopeCard(d, o))));
-  if (nConflict) out.push(h("div", {class:"pm-conflict-banner", role:"status"}, h("span", {}, `有 ${nConflict} 条新说法和已有的相反，等你确认`), h("button", {type:"button", class:"btn small", onclick:() => { st.view = "feed"; st.entry = null; renderPublicMemory(); }}, "去处理")));
-  const filtered = st.scope !== "all" || st.layer !== "all" || st.constraint !== "all" || st.sub !== "all" || st.module !== "all";
-  out.push(h("details", {class:"pm-topic-more", open:st.more, ontoggle:e => { st.more = e.target.open; }},
-    h("summary", {}, h("span", {class:"pm-topic-count"}, `${v.list.length} 条${filtered ? "（已筛选）" : ""}`), h("span", {class:"pm-topic-more-label"}, "更多筛选")),
-    h("div", {class:"pm-topic-more-body"},
-      h("label", {class:"pm-topic-matswitch"}, h("input", {type:"checkbox", checked:st.material, onchange:e => { void pmLoadTopics({material:e.target.checked}); }}), ` 同时显示素材层（${v.matN} 条，还不够重要，不会被会话读到）`))));
   out.push(h("div", {class:"pm-topic-list", role:"list", "aria-label":"公共记忆条目"},
     ...(v.groups ? v.groups.flatMap(g => [
-      h("h3", {class:"pm-topic-group-head", role:"presentation"}, h("span", {}, g.label), h("span", {class:"pm-topic-group-count"}, `${g.items.length} 条`), pmReviewButton(d, v.isProject ? {domain:"project", project:pmTScopeLabel(st.scope), module:g.key} : {domain:"personal", project:null, sub:g.key}, g.label)),
+      h("h3", {class:"pm-topic-group-head", role:"presentation"}, h("span", {}, g.label), h("span", {class:"pm-topic-group-count"}, String(g.items.length)), pmReviewButton(d, g.review, g.label)),
       ...g.items.map(t => pmTopicRow(d, t))
     ]) : v.list.map(t => pmTopicRow(d, t))),
     !v.list.length ? h("p", {class:"pm-empty"}, "没有符合筛选的主题") : null));
+  out.push(h("button", {type:"button", class:"pm-matrow", onclick:() => { st.sheet = true; renderPublicMemory(); queueMicrotask(() => d.root.querySelector(".pm-sheet")?.focus({preventScroll:true})); }},
+    h("span", {}, "素材层"), h("span", {class:"pm-matrow-note"}, `${v.matN} 条 · 还不够重要，不会被会话读到`), h("span", {class:"pm-matrow-go"}, st.material ? "已显示" : "显示")));
   if (!v.groups && st.scope !== "all") {
     const scope = v.isProject ? {domain:"project", project:pmTScopeLabel(st.scope), module:st.module !== "all" ? st.module : v.modOrder[0]} : {domain:"personal", project:null, sub:st.sub !== "all" ? st.sub : [...v.subCounts.keys()][0]};
     if (scope.module || scope.sub) out.splice(1, 0, h("div", {class:"pm-review-entry"}, h("span", {class:"muted small"}, `${pmReviewLabel(st, scope)} · 全部常驻与按需记忆`), pmReviewButton(d, scope, "当前分类")));
@@ -288,7 +386,7 @@ function pmTopicsBody(d) {
 const pmReviewLabel = (st, scope) => scope.domain === "personal" ? `个人偏好 · ${scope.sub}` : `${scope.project} · ${scope.module === "cross" ? "待归类" : pmModuleName(st, scope.module)}`;
 function pmReviewButton(d, scope, label) {
   const st = pmTopicState(d);
-  return h("button", {type:"button", class:"btn small ghost pm-review-button", disabled:st.reviewBusy || st.review?.phase === "running" || st.status?.running, "aria-label":`${label}：合并/简化与冲突检测`, onclick:() => void pmStartReview(d, scope)}, "整理", pmIcon("refresh"));
+  return h("button", {type:"button", class:"btn small ghost pm-review-button", disabled:st.reviewBusy || st.review?.phase === "running" || st.status?.running, "aria-label":`整理「${label}」：合并/简化与冲突检测`, onclick:() => void pmStartReview(d, scope)}, "整理", pmIcon("refresh"));
 }
 async function pmLoadReview(d) {
   const st = pmTopicState(d); clearTimeout(st.reviewPoll);
@@ -390,9 +488,9 @@ function pmTopicDrawer(d, t) {
   if (sig.sessions > 1) parts.push([`在 ${sig.sessions} 个会话里出现`, `+${Math.min(sig.sessions - 1, 3)}`]);
   dialog.append(h("div", {class:"pm-detail"},
     h("header", {class:"pm-detail-head"},
-      h("button", {type:"button", class:"pm-back", onclick:() => dialog.close(), "aria-label":"关闭"}, "‹ 关闭"),
-      h("span", {class:"pm-breadcrumb"}, "平台记忆 · 记忆详情"),
-      h("span", {class:"pm-detail-head-note"}, t.pending ? "冲突待确认" : `${PM_TIER[t.tier] || t.tier} · ${t.score} 分`)),
+      h("span", {class:"pm-breadcrumb"}, "记忆详情"),
+      h("span", {class:"pm-detail-head-note"}, t.pending ? "冲突待确认" : `${PM_TIER[t.tier] || t.tier} · ${t.score} 分`),
+      h("button", {type:"button", class:"pm-back pm-detail-close", "aria-label":"关闭", onclick:() => dialog.close()}, "关闭", h("span", {"aria-hidden":"true"}, "✕"))),
     h("div", {class:"pm-detail-body"},
       h("div", {class:"pm-detail-main"},
         h("h2", {class:"pm-detail-title"}, t.statement),
@@ -431,29 +529,43 @@ function pmTopicDrawer(d, t) {
 const PM_KIND = {added:"新增", merged:"合并", updated:"更新", superseded:"取代", conflict:"冲突待确认", resolved:"已裁决", promoted:"升级", demoted:"降级", removed:"移除"};
 const PM_TRIGGER = {instant:"实时 · 你说了「记住」", schedule:"每晚梳理", manual:"手动运行", human:"你的裁决"};
 const PM_SOURCE = {schedule:"每晚梳理", manual:"手动运行", instant:"实时", human:"你的裁决"};
+const PM_PERIOD = {all:"全部时间", today:"今天", "7":"近 7 天", "30":"近 30 天", custom:"自选日期"};
 const pmKindLabel = c => (c.kind === "promoted" || c.kind === "demoted" ? `${PM_KIND[c.kind]}为${PM_TIER[c.tier] || c.tier}` : PM_KIND[c.kind] || c.kind);
 const pmChangeScope = c => (c.domain === "personal" ? "个人偏好" : c.project || "项目");
 function pmFeedFilters(d) {
   const f = pmTopicState(d).feed;
+  const st = pmTopicState(d);
   const change = (key, value) => {
     f[key] = value;
     f.request = (f.request || 0) + 1; f.items = []; f.daily = []; f.runs = []; f.total = 0; f.state = "idle";
     renderPublicMemory();
   };
   const chip = (label, key, value) => h("button", {type:"button", class:`pm-chip ${(f[key] || "all") === value ? "active" : ""}`, "aria-pressed":String((f[key] || "all") === value), onclick:() => change(key, value)}, label);
-  const eu = pmTopicState(d).entryUnread;
+  const eu = st.entryUnread;
   const onlyNew = !!f.since;
+  const sheet = !!st.feedSheet;
+  const activeFeed = [(f.kind && f.kind !== "all"), (f.source && f.source !== "all"), (f.period && f.period !== "all")].filter(Boolean).length;
+  const closeSheet = () => { st.feedSheet = false; renderPublicMemory(); };
+  const reset = () => { Object.assign(f, {kind:"all", source:"all", period:"all", from:"", to:""}); f.request = (f.request || 0) + 1; f.items = []; f.daily = []; f.runs = []; f.total = 0; f.state = "idle"; renderPublicMemory(); };
   const scope = (label, active, patch) => h("button", {type:"button", class:`pm-chip ${active ? "active" : ""}`, "aria-pressed":String(active), onclick:() => { Object.assign(f, patch); f.period = "all"; f.from = ""; f.to = ""; f.source = "all"; f.kind = "all"; f.request = (f.request || 0) + 1; f.items = []; f.daily = []; f.runs = []; f.total = 0; f.state = "idle"; renderPublicMemory(); }}, label);
-  return h("section", {class:"pm-filterbar pm-filter-lines pm-feed-filters", "aria-label":"动态筛选"},
-    eu ? h("div", {class:"pm-filter-line", role:"group", "aria-label":"范围"}, h("span", {class:"pm-filter-label"}, "范围"),
-      scope("全部", !onlyNew, {since:""}), scope(`仅看有变动 ${onlyNew && f.state === "ready" ? f.total : eu.count}`, onlyNew, {since:eu.since})) : null,
-    h("div", {class:"pm-filter-line", role:"group", "aria-label":"时间范围"}, h("span", {class:"pm-filter-label"}, "时间"),
-      ...[["all","全部"],["today","今天"],["7","近7天"],["30","近30天"],["custom","自选日期"]].map(([value,label]) => chip(label, "period", value))),
-    f.period === "custom" ? h("div", {class:"pm-feed-dates"},
-      ...[["from","开始日期"],["to","结束日期"]].map(([key,label]) => h("label", {}, h("span", {class:"pm-feed-date-label"}, label), h("input", {type:"date", value:f[key] || "", "aria-label":label, title:`${label}（北京时间）`, onchange:e => change(key, e.target.value)}))),
-      h("span", {class:"muted small pm-feed-date-hint"}, "北京时间，含首尾两天")) : null,
-    h("div", {class:"pm-filter-line", role:"group", "aria-label":"操作类型"}, h("span", {class:"pm-filter-label"}, "操作"), chip("全部", "kind", "all"), ...Object.entries(PM_KIND).map(([value,label]) => chip(label, "kind", value))),
-    h("div", {class:"pm-filter-line", role:"group", "aria-label":"来源"}, h("span", {class:"pm-filter-label"}, "来源"), chip("全部", "source", "all"), ...Object.entries(PM_SOURCE).map(([value,label]) => chip(label, "source", value))));
+  return h("section", {class:"pm-feed-filters pm-topic-filters", "aria-label":"动态筛选"},
+    h("div", {class:"pm-scope-row"},
+      eu ? h("div", {class:"pm-filter-line pm-scope-line", role:"group", "aria-label":"范围"}, h("span", {class:"pm-filter-label"}, "范围"),
+        scope("全部", !onlyNew, {since:""}), scope(`仅看有变动 ${onlyNew && f.state === "ready" ? f.total : eu.count}`, onlyNew, {since:eu.since})) : null,
+      // 时间是最常改的一维：页面上显示当前值、点开同一个面板；面板里还有自选日期
+      h("button", {type:"button", class:`pm-select pm-scope-pick${f.period && f.period !== "all" ? " has-filter" : ""}`, "aria-expanded":String(sheet), onclick:() => { st.feedSheet = true; renderPublicMemory(); }},
+        h("span", {class:"pm-select-label"}, "时间"), h("span", {class:"pm-select-value"}, PM_PERIOD[f.period || "all"]), pmIcon("down")),
+      h("button", {type:"button", class:`btn ghost small pm-filter-open${activeFeed ? " has-filter" : ""}`, "aria-expanded":String(sheet), "aria-haspopup":"dialog", onclick:() => { st.feedSheet = !sheet; renderPublicMemory(); queueMicrotask(() => d.root.querySelector(".pm-sheet")?.focus({preventScroll:true})); }},
+        pmIcon("funnel"), "筛选", activeFeed ? h("span", {class:"pm-filter-count"}, String(activeFeed)) : null)),
+    pmSheet(d, {open:sheet, label:"筛选动态", title:"筛选", onClose:closeSheet, body:[
+      h("div", {class:"pm-filter-line pm-sheet-line", role:"group", "aria-label":"时间范围"}, h("span", {class:"pm-filter-label"}, "时间"), chip("全部", "period", "all"), chip("今天", "period", "today"), chip("近 7 天", "period", "7"), chip("近 30 天", "period", "30"), chip("自选日期", "period", "custom")),
+      f.period === "custom" ? h("div", {class:"pm-feed-dates pm-sheet-dates"},
+        ...[["from","开始日期"],["to","结束日期"]].map(([key,label]) => h("label", {}, h("span", {class:"pm-feed-date-label"}, label), h("input", {type:"date", value:f[key] || "", "aria-label":label, title:`${label}（北京时间）`, onchange:e => change(key, e.target.value)}))),
+        h("span", {class:"muted small pm-feed-date-hint"}, "北京时间，含首尾两天")) : null,
+      h("div", {class:"pm-filter-line pm-sheet-line", role:"group", "aria-label":"操作类型"}, h("span", {class:"pm-filter-label"}, "操作"), chip("全部", "kind", "all"), ...Object.entries(PM_KIND).map(([value,label]) => chip(label, "kind", value))),
+      h("div", {class:"pm-filter-line pm-sheet-line", role:"group", "aria-label":"来源"}, h("span", {class:"pm-filter-label"}, "来源"), chip("全部", "source", "all"), ...Object.entries(PM_SOURCE).map(([value,label]) => chip(label, "source", value))),
+      ],
+      actions:[h("button", {type:"button", class:"btn ghost", onclick:reset}, "重置"), h("button", {type:"button", class:"btn primary", onclick:closeSheet}, "完成")]}));
 }
 function pmFeedQuery(f) {
   const q = new URLSearchParams();
@@ -816,9 +928,7 @@ function pmFeedStats(f, at) {
 }
 function pmFeedBody(d) {
   const st = pmTopicState(d), f = st.feed, out = [];
-  const pending = st.items.filter(t => t.pending);
-  if (st.scopes?.length) out.push(h("section", {class:"pm-feed-pending", "aria-label":"归属待判定"}, h("h2", {class:"pm-feed-day"}, `归属待你判定（${st.scopes.length}）`), ...st.scopes.map(o => pmScopeCard(d, o))));
-  if (pending.length) out.push(h("section", {class:"pm-feed-pending", "aria-label":"待你确认的冲突"}, h("h2", {class:"pm-feed-day"}, `待你确认（${pending.length}）`), ...pending.map(t => pmConflictCard(d, t, null))));
+  // 待处理在两个视图里是同一条通知 + 同一份逐条翻页，不再各排一列大卡片
   if (f.state === "error" && !f.items.length) { out.push(h("p", {role:"alert", class:"warn-text"}, `读取失败：${f.error} `, h("button", {type:"button", class:"btn small", onclick:() => void pmLoadFeed()}, "重试"))); return out; }
   if (f.state !== "ready" && !f.items.length) { out.push(h("p", {class:"muted"}, "正在读取…")); return out; }
   // 汇总行只放到已加载的明细范围内：还有没加载的旧明细时，比最早一条更早的运行等翻页再出现
@@ -921,6 +1031,7 @@ function pmSettingsCards(d) {
 /** 设置页里的配置卡：外面套一层设置卡片，标题和分组跟其它设置页一致。 */
 function pmSettingsSection(d) {
   return h("section", {class:"card settings-card", "data-pm-settings":""},
+    h("a", {class:"pm-pipe-back", href:"#/settings/memory"}, "‹ 返回记忆"),
     h("div", {class:"settings-card-head"}, h("div", {},
       h("h2", {}, "提炼与注入"),
       h("p", {class:"muted small"}, "公共记忆由平台会话自动提炼；这里只管提炼的定时与新会话的注入，改完立即生效。"))),
@@ -930,6 +1041,7 @@ function pmSettingsSection(d) {
     d.busy || d.loading ? h("footer", {class:"pi-memory-status"}, h("span", {role:"status"}, d.busy ? "处理中…" : "正在读取…")) : null);
 }
 function renderPmSettings(d) {
+  pmTopicState(d).menu = false;                                                            // 离开列表页：⋯ 菜单不跟着带过去（回来时也不会莫名其妙是打开状态）
   d.root.replaceChildren(h("div", {class:"pi-memory-panel pm-settings-page"},
     h("header", {class:"pi-memory-head"},
       h("a", {class:"settings-back pm-settings-back", href:"#/memory", "aria-label":"返回平台记忆"}, "‹ 返回"),
@@ -951,26 +1063,32 @@ function pmListPanel(d) {
   const drawer = te ? pmTopicDrawer(d, te) : null;
   const panel = h("div", {class:"pi-memory-panel"},
     h("header", {class:"pi-memory-head"},
-      h("div", {class:"pi-memory-heading"}, h("h1", {}, d.embedded ? "公共记忆" : "平台记忆")),
-      h("div", {class:"pi-memory-head-actions"},
-        h("a", {class:"btn small pm-arch-entry", href:"#/memory/architecture", "aria-label":pmHasArch() && pmArchUnseen(d) ? "架构（有更新）" : "架构"}, "架构", pmHasArch() && pmArchUnseen(d) ? h("span", {class:"pm-red-dot", role:"status", "aria-label":"架构图有更新"}) : null),
-        // 嵌在设置页时，提炼 / 注入配置就在上面，不再给「设置」入口。
-        d.embedded ? null : h("a", {class:"btn small", href:"#/settings/memory"}, "设置"),
-        h("button", {type:"button", class:"btn ghost small pi-memory-icon-button", disabled:st.state === "loading", "aria-label":"刷新", title:"刷新", onclick:() => { st.state = "idle"; void pmLoadTopics(); }}, pmIcon("refresh")))),
+      h("div", {class:"pi-memory-heading"},
+        h("h1", {}, d.embedded ? "公共记忆" : "平台记忆"),
+        st.state === "ready" ? h("p", {class:"pm-sub"}, pmHeadSub(d)) : null),
+      h("div", {class:"pi-memory-head-actions"}, pmHeadMenu(d, st))),
     st.error && st.state !== "error" ? h("p", {role:"alert", class:"pi-memory-notice warn-text"}, st.error) : null,
-    h("div", {class:"pi-memory-layout history pm-layout"}, pmViewTabs(d), rail, content),
+    h("div", {class:"pi-memory-layout history pm-layout"}, pmViewTabs(d), pmPendingBar(d), rail, content),
     st.state === "loading" && st.items.length ? h("footer", {class:"pi-memory-status"}, h("span", {role:"status"}, "正在读取…")) : null,
     ...(drawer ? [drawer] : []));
   return {panel, drawer, content, scroll};
 }
-/** 设置页里的嵌入渲染：上面是提炼 / 注入配置卡，下面是同一个记忆列表。 */
+/** 设置页里的嵌入渲染：#/settings/memory 首屏直接展示原型 A 列表；#/settings/memory/pipeline 展示「提炼与注入」独立二级页。 */
 function renderPmEmbedded(d) {
-  if (!d.data && !d.loading) void pmLoadSettings();
-  const p = pmPipe(d);
-  if (p.state !== "loading" && Date.now() - (p.loadedAt || 0) > 15000) queueMicrotask(() => void pmLoadPipeStatus());   // 15 秒内的重复渲染不再请求
-  d.cards.replaceChildren(pmSettingsSection(d));
+  d.root.classList.add("is-embedded");
+  if (d.embeddedView === "pipeline") {
+    pmTopicState(d).menu = false;
+    if (!d.data && !d.loading) void pmLoadSettings();
+    const p = pmPipe(d);
+    if (p.state !== "loading" && Date.now() - (p.loadedAt || 0) > 15000) queueMicrotask(() => void pmLoadPipeStatus());
+    d.cards.replaceChildren(pmSettingsSection(d));
+    d.wrap.replaceChildren(d.cards);
+    return;
+  }
+  if (pmHasArch() && !d.arch?.meta && !d.arch?.tried) queueMicrotask(() => void pmArchLoadMeta(d));
   const {panel, drawer, content, scroll} = pmListPanel(d);
   d.root.replaceChildren(panel);
+  d.wrap.replaceChildren(d.root);
   if (drawer) { try { drawer.showModal(); } catch {} }
   content.scrollTop = scroll;
 }
@@ -984,7 +1102,8 @@ function renderPublicMemory() {
     if (p.state !== "loading" && Date.now() - (p.loadedAt || 0) > 15000) queueMicrotask(() => void pmLoadPipeStatus());   // 15 秒内的重复渲染不再请求
     return;
   }
-  if (pmOnArch() && pmHasArch()) { renderPmArch(d); return; }
+  d.root.classList.remove("is-embedded");
+  if (pmOnArch() && pmHasArch()) { pmTopicState(d).menu = false; renderPmArch(d); return; }
   if (pmHasArch() && !d.arch?.meta && !d.arch?.tried) queueMicrotask(() => void pmArchLoadMeta(d));   // 只为入口的红点：知道最新架构版本才能判断有没有更新
   const {panel, drawer, content, scroll} = pmListPanel(d);
   d.root.replaceChildren(panel);

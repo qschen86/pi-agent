@@ -656,7 +656,7 @@
     dialog.addEventListener("click", (ev) => { if (ev.target === dialog) dialog.close(); });
     const state = { shares: null, error: "", created: null, busy: false };
     const password = h("input", { type: "text", name: "share-password", value: randomPassword(), maxlength: "64", autocomplete: "off", spellcheck: "false", required: true });
-    const label = h("input", { type: "text", name: "share-label", maxlength: "40", placeholder: "例如：小宇妈妈", autocomplete: "off" });
+    const label = h("input", { type: "text", name: "share-label", maxlength: "40", placeholder: "例如：家人或朋友", autocomplete: "off" });
     const expiry = h("select", { name: "share-expiry" }, SHARE_EXPIRY.map(([v, t]) => h("option", { value: v, ...(v === "30" ? { selected: true } : {}) }, t)));
     const devices = h("select", { name: "share-devices" }, SHARE_DEVICES.map(([v, t]) => h("option", { value: v }, t)));
     const body = h("div", { class: "share-dialog__body" });

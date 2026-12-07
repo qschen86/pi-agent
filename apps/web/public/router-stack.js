@@ -169,8 +169,52 @@
     return s;
   }
 
+  /**
+   * 时间线与真实地址对齐：两者失配（外部改写地址、旧稿历史、浮层 / 页内层被别的模块退掉）时
+   * 先按地址重建当前节点。否则下面每一个判断都建立在过期的时间线上，返回键会静默失效——
+   * 地址不动 = 刷新还在原页、只能杀掉 App 重进。
+   */
+  function alignToLocation() {
+    const hash = normalizeHash(location.hash);
+    if (cursor < 0) {
+      initTimeline(hash);
+      return true;
+    }
+    // 已经有一次跳转在飞（逐层退 / 回到栈内某项）：这段窗口里地址本来就还没落定，不强行对齐
+    if (pendingTraversal) return false;
+    const cur = currentNode();
+    if (cur && cur.hash === hash) return false;
+    const info = classify(hash);
+    const nextNode = makeNode(cursor, info, { iframeDepth: 0, entryIdx: cur ? cur.entryIdx : -1, viaTab: !!cur?.viaTab });
+    timeline[cursor] = nextNode;
+    try {
+      history.replaceState(cloneBaseState({ piNav: nextNode }), "", info.hash);
+    } catch { /* 忽略 */ }
+    syncChrome();
+    return true;
+  }
+
+  let pendingPopRoute = null;
+  function clearPendingPopRoute() {
+    if (!pendingPopRoute) return;
+    clearTimeout(pendingPopRoute.timer);
+    pendingPopRoute = null;
+  }
+
   function triggerRoute() {
+    clearPendingPopRoute();
     if (typeof window.route === "function") window.route();
+  }
+
+  function triggerRouteAfterPop(prevHash, nextHash) {
+    triggerRoute();
+    // 浏览器在 popstate 之后会紧接着派发同地址的 hashchange：标记一次待吞并的 hashchange，
+    // 避免 app.js 的 route() 重复执行并掐断刚发出的同会话读取请求。
+    if (prevHash && nextHash && prevHash !== nextHash) {
+      const entry = { hash: nextHash, idx: cursor, timer: null };
+      entry.timer = setTimeout(() => { if (pendingPopRoute === entry) pendingPopRoute = null; }, 120);
+      pendingPopRoute = entry;
+    }
   }
 
   /* ------------------------- Iframe 保活舞台 ------------------------- */
@@ -555,6 +599,7 @@
 
   /** 主应用或小程序内部的常规前向导航 / 替换导航 */
   function navigate(rawHash, { replace = false, specified = false, tab = false } = {}) {
+    clearPendingBack(); // 已经有人接管导航：不要再把待核对的返回退回去
     if (cursor < 0) initTimeline(location.hash);
     const target = classify(rawHash);
     const cur = currentNode();
@@ -780,21 +825,98 @@
     triggerRoute();
   }
 
+  /* ------------------------- 退栈落地核对 ------------------------- */
+  /*
+   * 详情页 / 二级页的返回只发一次 history.back()，但历史里可能压着同址条目：浮层（每层一条）、
+   * 页内 tab 层、通知深链 pushState(null) 的同址条目。落在这些条目上时地址一个字都不变：
+   * 浮层 / 页内层各管自己那一条（那是设计好的），但如果是浏览器根本没动（或那一条已被别的模块退掉），
+   * 界面就停在原地、地址也不变——刷新还是这一页，只能杀掉 App 重进。这里对“什么都没发生”的那一次
+   * 补再退一步，还不走就按 fallbackHash 就地落到上一层页面（地址一定会变），并记一条客户端事件。
+   */
+  const BACK_VERIFY_MS = 260;
+  const BACK_STUCK_MAX = 2;   // 同一次返回最多补退 2 步，绝不无限退（防止把设备返回手势 / 其它历史一起吃掉）
+  let pendingBack = null;
+
+  const stateKey = (st) => { try { return JSON.stringify(st ?? null); } catch { return String(st); } };
+
+  /** 栈内最近的、地址与当前不同的节点：强退时落在这里，保证地址真的变了。 */
+  function nearestDistinctHash(hash) {
+    for (let i = cursor - 1; i >= 0; i--) {
+      const node = timeline[i];
+      if (node && node.hash !== hash) return node.hash;
+    }
+    return "";
+  }
+
+  /** 这一次“返回没走”记成客户端事件：真机上再踩到时能看到当时停在哪、压了几层。 */
+  function reportBackStuck(info) {
+    try {
+      window.piTelemetry?.incident?.("op_failure", {
+        component_id: "session-content",
+        result: "failure",
+        error_type: "unknown",
+        reason: "rt-back-stuck",
+        // 不写具体地址：route_template 已经带了路由形状（#/rt/:id），这里只留层数，不把会话 id 带进诊断
+        error_detail: `返回没离开（历史条目 ${info.entries}，浮层层数 ${info.overlays}）`,
+        extra: { entries: info.entries, overlays: info.overlays, steps: info.steps },
+      });
+    } catch { /* 诊断本身出错不影响返回 */ }
+  }
+
+  function clearPendingBack() {
+    if (!pendingBack) return;
+    clearTimeout(pendingBack.timer);
+    pendingBack = null;
+  }
+
+  /**
+   * 退一步并核对落地：地址与 history.state 都没变 = 这一步被吃掉了，再退一步；
+   * 补退到头仍不动就把当前条目就地换成 targetHash（地址一定变，页面一定换）。
+   * 地址 / state 真的变了（包括落到页内 tab 层、浮层条目）就交回各自的模块，不自作主张。
+   */
+  function stepBack(fallbackHash) {
+    clearPendingBack();
+    const startHash = location.hash;
+    const startState = stateKey(history.state);
+    const startEntries = cursor;
+    const target = () => fallbackHash || nearestDistinctHash(startHash) || MAIN_HOME;
+    let left = BACK_STUCK_MAX;
+    const step = () => {
+      try { history.back(); } catch { /* 忽略 */ }
+      pendingBack = {
+        timer: setTimeout(() => {
+          pendingBack = null;
+          if (location.hash !== startHash) return;            // 地址变了：已经离开
+          if (stateKey(history.state) !== startState) return;  // 落到了同址条目（浮层 / 页内 tab）：它们的模块负责
+          if ((window.piOverlays?.depth?.() || 0) > 0) return; // 浮层还开着：先关浮层是对的行为
+          // 什么都没发生（浏览器没动 / 那一条已被别的模块退掉）：还有条目可退就再退一步
+          if (--left > 0 && cursor > 0) { step(); return; }
+          reportBackStuck({ hash: startHash, entries: startEntries, overlays: window.piOverlays?.depth?.() || 0, steps: BACK_STUCK_MAX - Math.max(left, 0) });
+          replace(target());
+        }, BACK_VERIFY_MS),
+      };
+    };
+    step();
+  }
+
   /** 统一返回一步（页面内返回按钮调用）：优先退栈，不往前追加重复历史 */
   function back(fallbackHash) {
     if (cursor < 0) initTimeline(location.hash);
     // 先让浮层自己关
     if ((window.piOverlays?.depth?.() || 0) > 0) {
+      clearPendingBack();
       try { history.back(); } catch { /* 忽略 */ }
       return;
     }
+    // 时间线与地址失配：先按地址对齐，否则下面的判断全建立在过期数据上，返回键会静默失效
+    alignToLocation();
     const cur = currentNode();
     if (!cur) return;
     // 主应用主页：已在最顶层主页，不再往外退
     if (cur.space === "main" && cur.isHome && cursor <= 0) return;
 
     if (cursor > 0) {
-      try { history.back(); } catch { /* 忽略 */ }
+      stepBack(fallbackHash);
       return;
     }
     // cursor === 0 但不在主应用主页（例如冷启动直达某个二级页或小程序）
@@ -836,9 +958,15 @@
 
     // 已经对齐到当前时间线节点（由 piRouter 自己或 popstate 更新好）
     if (stateNav && cur && stateNav.idx === cursor && cur.hash === hash) {
+      if (pendingPopRoute && pendingPopRoute.idx === cursor && pendingPopRoute.hash === hash) {
+        clearPendingPopRoute();
+        syncChrome();
+        return true;
+      }
       syncChrome();
       return false;
     }
+    clearPendingPopRoute();
     // 当前条目被 location.replace 就地改写（例如旧路由别名重定向 #/settings/navmode → #/settings/reply）：
     // 原地更新当前节点，不额外压一条历史。
     if (stateNav && cur && stateNav.idx === cursor && cur.hash !== hash) {
@@ -953,7 +1081,7 @@
         syncChrome();
         // 离开小程序 / 回到 SPA 主页时渲染落地页；iframe 内部退层不重绘宿主
         if (p.kind !== "internal" && (!prev || prev.hash !== landed?.hash || prev.kind === "iframe")) {
-          triggerRoute();
+          triggerRouteAfterPop(prev?.hash, landed?.hash);
         }
       }
       return;
@@ -992,7 +1120,7 @@
         if (!session.stack.length) session.stack = [next.hash];
       }
       syncChrome();
-      triggerRoute();
+      triggerRouteAfterPop(prev?.hash, next?.hash);
       return;
     }
 
@@ -1016,7 +1144,7 @@
     }
 
     syncChrome();
-    triggerRoute();
+    triggerRouteAfterPop(prev?.hash, next?.hash);
   }, true);
 
   /* ---------------------- 独立 iframe 小程序消息协议 ---------------------- */
@@ -1067,6 +1195,7 @@
   /* ---------------------- 兼容拦截页内返回链接 ---------------------- */
   // 统一把「返回」类 <a> 链接转为退栈，避免往前 push 制造系统返回死循环
   document.addEventListener("click", (ev) => {
+    if (ev.defaultPrevented) return;
     const a = ev.target instanceof Element ? ev.target.closest("a.settings-back, a.stats-back, a.rt-origin, a[data-router-back]") : null;
     if (!a || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
     const href = a.getAttribute("href") || "";

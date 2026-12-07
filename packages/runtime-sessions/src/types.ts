@@ -470,6 +470,15 @@ export interface ProjectedEvent {
   cacheStats?: TurnCacheStats;
   /** 本轮结束时的上下文占用与分类占比估算：挂在 turn-status 结束行上，默认收起展示总量，点开看堆叠占比条 */
   contextStats?: TurnContextStats;
+  /** 本轮隐私脱敏与还原汇总：仅本轮发生保护或检测到代理旁路时挂载在 turn-status 结束行上 */
+  privacyStats?: import("@pi-agent/privacy-guard").TurnPrivacyStats;
+  /** 本轮隐私护航状态（即使 0 命中也记录，供回合展开态确认本轮确已受保护及代理请求数） */
+  privacyGuard?: {
+    active: boolean;
+    scope: "full-proxy" | "app-io";
+    profile: import("@pi-agent/privacy-guard").PrivacyProfile;
+    proxyRequests?: number;
+  };
 }
 
 export interface TurnContextBreakdownPart {

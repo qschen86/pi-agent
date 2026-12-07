@@ -10,9 +10,10 @@
  * - 凭据不进提示词与记录；记录只存输入/输出的哈希、用量、耗时与状态。
  * - 用量来自 pi 报告的真实 token；价格未知时不填金额（不写 0 元）。
  */
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import Ajv2020 from "ajv/dist/2020";
 import { catalogModel } from "@pi-agent/schemas";
+import type { PrivacyGuardEngine, PrivacyProfile } from "@pi-agent/privacy-guard";
 import { checkImages, imageDigest, type ImageLimits } from "./images.js";
 import type { ImageMeta, ModelImage } from "./images.js";
 
@@ -354,6 +355,75 @@ export function observedPort(port: ModelInvocationPort, sink: ModelCallSink, sco
         emit({ ...base, durationMs: now().getTime() - started.getTime(), status: "call-error", errorClass: errorClassOf(message), usage: "not_collected" },
           { callId, system: call.system, prompt: call.prompt, error: message.slice(0, 400) });
         throw e;
+      }
+    }
+  };
+}
+
+/* ------------------------------ 可逆隐私脱敏包装（Phase 1） ------------------------------ */
+
+/** 涉及个人/家庭/财务/笔记/记忆的角色默认走严格档 */
+const STRICT_PRIVACY_ROLES = new Set<ModelRole>([
+  "policyBookRead",
+  "ledgerChat",
+  "wrongBookRead",
+  "wrongBookQuiz",
+  "wrongBookVerify",
+  "wrongBookExplain",
+  "noteCategory",
+  "noteKind",
+  "noteDevelopment",
+  "noteIteration",
+  "noteRanking",
+  "memoryTitle",
+  "memoryCategory",
+  "memoryCandidate",
+  "sessionTitle",
+  "quickReply"
+]);
+
+export interface PrivacyGuardedPortOptions {
+  /** 指定共享的 sessionId（如多轮修复复用同一映射表）；省略时每次调用使用一次性隔离 Vault 并自动清理 */
+  sessionId?: string | ((config: RoleModelConfig) => string);
+  profile?: PrivacyProfile | ((config: RoleModelConfig) => PrivacyProfile);
+}
+
+/**
+ * 给 ModelInvocationPort 加上静默可逆脱敏与无感还原：
+ * - 出站前对 system 与 prompt 脱敏，底层端口（及 observedPort 观测日志）只看到占位符；
+ * - 模型返回后自动无感还原，保证 invokeStructured 解析出的业务数据与原值一致。
+ */
+export function privacyGuardedPort(
+  port: ModelInvocationPort,
+  engine: PrivacyGuardEngine,
+  options: PrivacyGuardedPortOptions = {}
+): ModelInvocationPort {
+  return {
+    async complete(config, call) {
+      if (!engine.getConfig().enabled) {
+        return port.complete(config, call);
+      }
+      const ephemeral = options.sessionId === undefined;
+      const sessionId = typeof options.sessionId === "function"
+        ? options.sessionId(config)
+        : options.sessionId ?? `mp_${config.role}_${randomUUID()}`;
+      const profile: PrivacyProfile = typeof options.profile === "function"
+        ? options.profile(config)
+        : options.profile ?? (STRICT_PRIVACY_ROLES.has(config.role) ? "strict" : engine.getConfig().defaultProfile);
+      try {
+        const safeSystem = (await engine.anonymize(call.system, { sessionId, channel: "system_prompt", profile })).text;
+        const safePrompt = (await engine.anonymize(call.prompt, { sessionId, channel: "model_input", profile })).text;
+        const res = await port.complete(config, {
+          ...call,
+          system: safeSystem,
+          prompt: safePrompt
+        });
+        const restoredText = engine.deanonymize(res.text, { sessionId });
+        return restoredText === res.text ? res : { ...res, text: restoredText };
+      } finally {
+        if (ephemeral) {
+          engine.vaultStore.deleteSession(sessionId);
+        }
       }
     }
   };

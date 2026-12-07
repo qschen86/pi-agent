@@ -1,4 +1,5 @@
 import {CapabilityGateway,GatewayStore,FileVault} from '@pi-agent/capability-gateway';
+import { loadPrivacyConfigFile, PrivacyGuardEngine, savePrivacyConfigFile, type PrivacyConfig } from '@pi-agent/privacy-guard';
 import {mountCapabilityRoutes} from './capability-routes.js';
 import {redact as redactCapabilityText} from '../../../packages/runtime-sessions/src/redact.js';
 import type { ReleaseService } from './ui-preview-release.js';
@@ -87,6 +88,7 @@ import { resolveAndroidConfig } from "./android-config.js";
 import { loadProbeKey, mountLanNetworkRoute, probePort } from "./lan-probe.js";
 import { mountHostStatsRoute } from "./host-stats.js";
 import { mountDesignHarness } from "./design-harness.js";
+import { mountSecurityHarness } from "./security-harness.js";
 import type { CodexResetService } from "./codex-reset/service.js";
 import { mountCodexResetRoutes } from "./codex-reset/routes.js";
 import type { RuntimeUpdatesService } from "./runtime-updates/service.js";
@@ -263,7 +265,9 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
   /** Agent 日历：Codex automations / Pi launchd 定时任务的扫描目录（测试注入） */
   agentCalendar?: AgentCalendarScanOptions;
   /** V1.4 故障诊断：请求 ID、服务端事件、前端事件与证据包（main.ts 创建；不传则只有请求 ID） */
-  memorySyncEnabled?: boolean; diagnostics?: ServerDiagnostics; cacheAlerts?: CacheAlertService } = {}): Hono & { appSwitches: AppSwitches | null; remoteConnect: RemoteConnectService | null } {
+  memorySyncEnabled?: boolean; diagnostics?: ServerDiagnostics; cacheAlerts?: CacheAlertService;
+  /** 可逆隐私脱敏引擎与配置文件路径（默认落在宿主机 shell 数据目录，0600 权限） */
+  privacy?: { engine: PrivacyGuardEngine; configFile?: string } } = {}): Hono & { appSwitches: AppSwitches | null; remoteConnect: RemoteConnectService | null } {
   const app = new Hono();
   if (options.runtime && svc.serviceNotifications) watchQuotaRecovery(options.runtime, svc.serviceNotifications, options.shutdownSignal);
   // 日历服务按需创建：通知等测试替身没有 dataDir，不应因为无关接口而报错。
@@ -975,6 +979,51 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     options.shutdownSignal?.addEventListener('abort',memorySync.stop,{once:true});
     mountMemoryRoutes(app,memorySync,{isPublic,settings:()=>runtime.settings(),workspaceAllowed:workspace=>runtime.store.allBindings().some(b=>b.runtimeKind==='pi' && b.workspace===workspace && !b.worktree)});
   }
+
+  // 可逆隐私脱敏配置接口（本机，或已登录且开启对外控制 publicControl 的远程/手机端可编辑；与公共记忆/资源管理同口径）
+  const privacyConfigFile = options.privacy?.configFile ?? (ledgerDir ? appData(ledgerDir, 'shell').path('privacy-config.json') : undefined);
+  const privacyEngine = options.privacy?.engine ?? options.runtime?.privacyEngine ?? new PrivacyGuardEngine({
+    config: privacyConfigFile ? loadPrivacyConfigFile(privacyConfigFile) : undefined
+  });
+  const canReadPrivacy = (c: Context) => {
+    const settings = options.runtime?.settings();
+    return !(isPublic(c) && options.runtime && (!settings || (!settings.publicHistory && !settings.publicControl)));
+  };
+  const canEditPrivacy = (c: Context) => !isPublic(c) || !!options.runtime?.settings().publicControl;
+  const privacyPayload = (c: Context) => {
+    const config = privacyEngine.getConfig();
+    return {
+      config,
+      editable: canEditPrivacy(c),
+      engine: config.l2Presidio?.enabled ? "node-l1+presidio" : "node-l1"
+    };
+  };
+  app.get("/api/privacy/config", (c) => {
+    if (!canReadPrivacy(c)) {
+      return c.json({ error: "对外入口未开放查看权限", code: "PRIVACY_FORBIDDEN" }, 403);
+    }
+    return c.json(privacyPayload(c));
+  });
+  app.put("/api/privacy/config", async (c) => {
+    if (!canEditPrivacy(c)) return c.json({ error: "对外入口未启用控制权限，不能修改隐私脱敏配置", code: "PRIVACY_FORBIDDEN" }, 403);
+    let body: Partial<PrivacyConfig>;
+    try {
+      body = (await c.req.json()) as Partial<PrivacyConfig>;
+      if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("配置格式必须是对象");
+    } catch (e) {
+      return c.json({ error: `无效的隐私配置：${(e as Error).message}` }, 400);
+    }
+    const next = privacyConfigFile
+      ? savePrivacyConfigFile(privacyConfigFile, { ...privacyEngine.getConfig(), ...body })
+      : privacyEngine.updateConfig(body);
+    privacyEngine.updateConfig(next);
+    return c.json(privacyPayload(c));
+  });
+  mountSecurityHarness(app, {
+    engine: privacyEngine,
+    allowed: canReadPrivacy,
+    canEdit: canEditPrivacy
+  });
 
   /**
    * DeepSeek 汇总读取 Pi 受管会话的用量：用量文件和绑定文件没变（mtime/size 相同）就复用上次的汇总，

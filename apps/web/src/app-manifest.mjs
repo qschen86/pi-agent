@@ -63,13 +63,13 @@ export const APPS = [
   },
   {
     id: 'shell', name: '设置、导航与缓存（PWA）', tier: 'core',
-    api: ['navigation', 'apps', 'platform', 'platform-skills', 'web-release', 'design-harness'], pages: ['/share-target'], views: [],
-    routeModules: ['settings', 'design-harness', 'version-share', 'share-image-renderer'],
+    api: ['navigation', 'apps', 'platform', 'platform-skills', 'privacy', 'web-release', 'design-harness', 'security-harness'], pages: ['/share-target'], views: [],
+    routeModules: ['settings', 'design-harness', 'security-harness', 'version-share', 'share-image-renderer'],
     assets: ['app.js', 'app-swipe.js', 'phone-subpage.js', 'app-back.js', 'router-stack.js', 'route-loader.js', 'navigation.js', 'nav-settings.js', 'nav-mode.js', 'settings.js', 'pwa.js', 'sw.js', 'theme.js',
       'splash.js', 'splash.css', 'toast.js', 'keyboard.js', 'orientation.js', 'overlay-history.js', 'tab-history.js', 'seg-indicator.js', 'telemetry.js',
       'local-first.js', 'session-persistence.js', 'session-sync.js', 'version-share.js', 'share-image-renderer.js', 'element-remodel.js', 'styles.css',
-      'design-harness.js', 'design-harness.css'],
-    sources: ['design-harness'], data: ['navigation.json', 'app-switches.json', 'platform-skills.json', 'runtime-billing.json', 'fx-rates.json', 'ui-refinement/']
+      'design-harness.js', 'design-harness.css', 'security-harness.js', 'security-harness.css'],
+    sources: ['design-harness', 'security-harness'], data: ['navigation.json', 'app-switches.json', 'platform-skills.json', 'privacy-config.json', 'privacy-vault/', 'runtime-billing.json', 'fx-rates.json', 'ui-refinement/']
   },
   {
     id: 'resources', name: '外部资源与用量', tier: 'core',
