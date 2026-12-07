@@ -19,11 +19,20 @@ const TOKEN_ENDPOINT = "https://oauth2.googleapis.com/token";
 const AUTH_ENDPOINT = "https://accounts.google.com/o/oauth2/v2/auth";
 const CALENDAR_LIST_ENDPOINT = "https://www.googleapis.com/calendar/v3/users/me/calendarList";
 const CALENDAR_EVENTS_ENDPOINT = "https://www.googleapis.com/calendar/v3/calendars";
-/** 只申请读取：事件 + 日历列表。没有 events 写入权限。 */
+/**
+ * 读写事件 + 读日历列表 + 建本应用自己的日历（「heji日历」）。
+ * v4.28 起从只读升级：`calendar.events` 是敏感 scope，升级后必须重新授权一次。
+ */
 export const GOOGLE_CALENDAR_SCOPES = [
-  "https://www.googleapis.com/auth/calendar.events.readonly",
-  "https://www.googleapis.com/auth/calendar.calendarlist.readonly"
+  "https://www.googleapis.com/auth/calendar.events",
+  "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+  "https://www.googleapis.com/auth/calendar.app.created"
 ] as const;
+/** 能写事件的最小 scope 集合；令牌响应缺 scope 时按已授权处理，真的没权限会返回 403。 */
+const GOOGLE_WRITE_SCOPES = [
+  "https://www.googleapis.com/auth/calendar.events",
+  "https://www.googleapis.com/auth/calendar"
+];
 const DEFAULT_CACHE_TTL_MS = 60_000;
 const DEFAULT_STATE_TTL_MS = 10 * 60_000;
 const MAX_CALENDARS = 20;
@@ -49,6 +58,10 @@ interface StoredSettings {
   connectedAt?: string;
   lastSyncAt?: string;
   lastError?: string;
+  /** 双向同步落地的专用日历（「heji日历」）的 id */
+  syncCalendarId?: string;
+  /** 双向同步总开关，缺省为开 */
+  syncEnabled?: boolean;
 }
 
 interface PendingAuthorization {
@@ -71,6 +84,10 @@ export interface GoogleCalendarStatus {
   connectedAt?: string;
   lastSyncAt?: string;
   lastError?: string;
+  /** 有写事件的权限（scope 已升级并重新授权） */
+  writeAccess: boolean;
+  syncEnabled: boolean;
+  syncCalendarId?: string;
 }
 
 export interface GoogleCalendarSummary {
@@ -283,7 +300,9 @@ export class GoogleCalendarService {
         ...(isStoredTokens(raw?.tokens) ? { tokens: { ...raw.tokens } } : {}),
         ...(typeof raw?.connectedAt === "string" ? { connectedAt: raw.connectedAt } : {}),
         ...(typeof raw?.lastSyncAt === "string" ? { lastSyncAt: raw.lastSyncAt } : {}),
-        ...(typeof raw?.lastError === "string" && raw.lastError ? { lastError: raw.lastError.slice(0, 500) } : {})
+        ...(typeof raw?.lastError === "string" && raw.lastError ? { lastError: raw.lastError.slice(0, 500) } : {}),
+        ...(typeof raw?.syncCalendarId === "string" && raw.syncCalendarId.trim() ? { syncCalendarId: raw.syncCalendarId.trim().slice(0, 500) } : {}),
+        ...(typeof raw?.syncEnabled === "boolean" ? { syncEnabled: raw.syncEnabled } : {})
       };
     } catch {
       // 文件损坏时宁可要求重新配置，也不让整个控制台打不开。
@@ -332,12 +351,62 @@ export class GoogleCalendarService {
       sharedUrls,
       ...(this.data.connectedAt ? { connectedAt: this.data.connectedAt } : {}),
       ...(this.data.lastSyncAt ? { lastSyncAt: this.data.lastSyncAt } : {}),
-      ...(this.data.lastError ? { lastError: this.data.lastError } : {})
+      ...(this.data.lastError ? { lastError: this.data.lastError } : {}),
+      writeAccess: this.canWrite(),
+      syncEnabled: this.data.syncEnabled !== false,
+      ...(this.data.syncCalendarId ? { syncCalendarId: this.data.syncCalendarId } : {})
     };
   }
 
+  /** 双向同步推完一轮后让只读缓存失效，下次打开日历重新拉。 */
+  invalidate(): void { this.cache = undefined; }
+
+  /** 令牌是否有写事件的权限；scope 缺失（刷新令牌响应常不带）时按已授权处理。 */
+  canWrite(): boolean {
+    if (!this.data.tokens?.refreshToken) return false;
+    const scopes = (this.data.tokens.scope ?? "").split(/\s+/).filter(Boolean);
+    if (!scopes.length) return true;
+    return GOOGLE_WRITE_SCOPES.some((scope) => scopes.includes(scope));
+  }
+
+  /** 双向同步专用日历 id（「heji日历」）；还没建过时为空。 */
+  syncCalendarId(): string | undefined { return this.data.syncCalendarId; }
+
+  setSyncCalendarId(id: string | undefined): void {
+    if (id === undefined) delete this.data.syncCalendarId;
+    else this.data.syncCalendarId = id.trim().slice(0, 500);
+    this.cache = undefined;
+    this.save();
+  }
+
+  /** 带授权的通用请求：写路径用；不抛非 2xx（调用方要区分 404 / 410 / 412），401 刷新后重试一次。 */
+  async request(method: "GET" | "POST" | "PATCH" | "PUT" | "DELETE", url: string, body?: unknown, headers: Record<string, string> = {}): Promise<{ status: number; body: any }> {
+    let token = await this.accessToken();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const response = await this.fetchImpl(url, {
+        method,
+        headers: {
+          authorization: `Bearer ${token}`,
+          accept: "application/json",
+          ...(body === undefined ? {} : { "content-type": "application/json" }),
+          ...headers
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        signal: AbortSignal.timeout(20_000)
+      });
+      const payload = await response.json().catch(() => undefined);
+      if (response.status === 401 && attempt === 0) {
+        if (this.data.tokens) this.data.tokens = { ...this.data.tokens, accessToken: "", expiresAt: 0 };
+        token = await this.accessToken();
+        continue;
+      }
+      return { status: response.status, body: payload };
+    }
+    return { status: 401, body: undefined };
+  }
+
   /** 保存 OAuth client、日历 ID。clientSecret 传空字符串表示保持原值；传 null 表示清除。 */
-  configure(input: { clientId?: unknown; clientSecret?: unknown; calendarIds?: unknown; sharedUrls?: unknown }): GoogleCalendarStatus {
+  configure(input: { clientId?: unknown; clientSecret?: unknown; calendarIds?: unknown; sharedUrls?: unknown; syncEnabled?: unknown }): GoogleCalendarStatus {
     const before = this.client();
     if (input.clientId !== undefined) {
       if (input.clientId === null) delete this.data.clientId;
@@ -357,6 +426,10 @@ export class GoogleCalendarService {
       if (typeof input.sharedUrls !== "string" && !Array.isArray(input.sharedUrls)) throw new Error("分享日历列表格式不正确");
       this.data.sharedUrls = normalizeSharedUrls(input.sharedUrls);
     }
+    if (input.syncEnabled !== undefined) {
+      if (typeof input.syncEnabled !== "boolean") throw new Error("同步开关必须是布尔值");
+      this.data.syncEnabled = input.syncEnabled;
+    }
     const after = this.client();
     // client 变了，旧令牌不再可信；清掉让用户重新授权，避免拿错 client 的 refresh token。
     if (before?.id !== after?.id || before?.secret !== after?.secret) {
@@ -364,6 +437,8 @@ export class GoogleCalendarService {
       delete this.data.connectedAt;
       delete this.data.lastSyncAt;
       delete this.data.lastError;
+      // 专用日历是「本应用建的」：换了 OAuth client 就得重新按名字找，旧 id 不再可信。
+      delete this.data.syncCalendarId;
       this.cache = undefined;
     }
     this.save();
@@ -595,6 +670,7 @@ export class GoogleCalendarService {
       const body = await this.googleJson(url.toString()) as {
         items?: Array<{
           id?: unknown; summary?: unknown; status?: unknown; htmlLink?: unknown; location?: unknown; description?: unknown; recurringEventId?: unknown;
+          extendedProperties?: { private?: { hejiNoteId?: unknown } };
           start?: { date?: unknown; dateTime?: unknown };
           end?: { date?: unknown; dateTime?: unknown };
         }>;
@@ -603,6 +679,8 @@ export class GoogleCalendarService {
       const items = Array.isArray(body?.items) ? body.items : [];
       for (const item of items) {
         if (text(item.status, 20) === "cancelled") continue;
+        // 同步专用日历里由平台自己推上去的事件：本地日程已经展示过，不能再重复一条。
+        if (calendarId === this.data.syncCalendarId && text(item.extendedProperties?.private?.hejiNoteId, 500)) continue;
         const id = text(item.id, 500);
         const start = text(item.start?.dateTime, 100) || text(item.start?.date, 20);
         const end = text(item.end?.dateTime, 100) || text(item.end?.date, 20);

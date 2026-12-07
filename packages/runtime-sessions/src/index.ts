@@ -47,7 +47,7 @@ export { QUICK_REPLY_CONFIG, QUICK_REPLY_POLICY_VERSION, MAX_REPLIES, AUTO_REDEP
 export type { QuickReply, QuickReplyResult } from "./quick-replies.js";
 export { PlatformSkillSwitches, PlatformSkillSwitchError, type PlatformSkillSwitchesView } from "./platform-skill-switches.js";
 export { PLATFORM_SKILLS_ROOT, PLATFORM_SKILL_MAX_CHARS, listPlatformSkills, mentionedPlatformSkills, expandPlatformSkills, platformSkillIndex, preparePlatformPrompt, prependPlatformPreamble, userVisiblePrompt, USER_MESSAGE_MARK } from "./platform-skills.js";
-export { DESIGN_CONTEXT_MARK, designContextBlock, hasDesignSystem, isDesignUiFile } from "./design-drift.js";
+export { DESIGN_CONTEXT_MARK, DESIGN_UI_INTENT, designContextBlock, designReminderBlock, hasDesignSystem, isDesignUiFile } from "./design-drift.js";
 export type { DesignDriftChecker, DesignDriftMeta, DesignDriftProblem } from "./design-drift.js";
 export { BLOCKING_KINDS, DESIGN_POLISH_FIX, MAX_POLISH_PROBLEMS, MAX_POLISH_ROUTES, MAX_POLISH_SHOTS, POLISH_RECORD_FILE, designPolishFingerprint, designPolishKindLabel, designPolishLedgerEntries, designPolishProblemLines, isBlockingKind, isPolishUiFile, keepPassedEntries, pickPolishRoutes } from "./design-polish.js";
 export type { DesignPolishChecker, DesignPolishLedgerEntry, DesignPolishMeta, DesignPolishProblem, DesignPolishResult } from "./design-polish.js";

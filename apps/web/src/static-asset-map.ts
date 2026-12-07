@@ -27,6 +27,7 @@ export const STATIC: Record<string, string> = {
   "/image-intake.js": "image-intake.js",
   "/image-intake-store.js": "image-intake-store.js",
   "/notes.js": "notes.js",
+  "/notes.css": "notes.css",
   "/note-relations.js": "note-relations.js",
   "/note-relation-graph.js": "note-relation-graph.js",
   "/ledger.js": "ledger.js",
@@ -97,5 +98,5 @@ export const STATIC: Record<string, string> = {
   "/icons/icon-512.png": "icons/icon-512.png",
   "/icons/icon-maskable-512.png": "icons/icon-maskable-512.png",
   // 模型系列与运行时图标（logos/NOTICE.md）
-  ...Object.fromEntries(["openai", "claude", "deepseek", "zhipu", "qwen", "kimi", "gemini", "doubao", "codex", "claudecode", "qoder", "qoderapp"].map((n) => [`/logos/${n}.svg`, `logos/${n}.svg`]))
+  ...Object.fromEntries(["openai", "claude", "deepseek", "zhipu", "qwen", "kimi", "gemini", "doubao", "codex", "codexmark", "claudecode", "qoder", "qoderapp"].map((n) => [`/logos/${n}.svg`, `logos/${n}.svg`]))
 };

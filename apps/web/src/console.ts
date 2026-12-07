@@ -14,8 +14,8 @@ import { NoteCategories } from "./note-categories.js";
 import { NoteKinds } from "./note-kind.js";
 import { NOTE_MAX_CATEGORIES } from "./note-category-policy.js";
 import { alignLunarStart } from "./lunar.js";
-import { NoteStore, NOTE_MAX_LENGTH, NOTE_SCHEDULE_MAX_REPEATS, NoteImageError, isNoteRepeat, isNoteRemind, normalizeNoteRepeat } from "./notes.js";
-import type { Note, NoteImage, NoteImportEntry, NoteKind, NoteRepeat, NoteSchedule, NoteSchedulePending, NoteWriting } from "./notes.js";
+import { NoteStore, NOTE_MAX_LENGTH, NOTE_SCHEDULE_MAX_REPEATS, NoteImageError, NoteDocumentError, isNoteRepeat, isNoteRemind, normalizeNoteRepeat } from "./notes.js";
+import type { Note, NoteDocument, NoteImage, NoteImportEntry, NoteKind, NoteRepeat, NoteSchedule, NoteSchedulePending, NoteWriting } from "./notes.js";
 import { noteDisplayKind, isNoteAutomation } from "./notes.js";
 import { noteScheduleExpired } from "./calendar.js";
 import { withNoteRemind } from "./note-reminder.js";
@@ -414,6 +414,22 @@ export class ConsoleService extends EventEmitter {
     catch (e) { if (e instanceof NoteImageError) throw new ConsoleError(e.message); throw e; }
   }
 
+  /** 存一份文档附件（粘贴进来的长文本）；返回的元数据由后续 addNote/updateNote 引用 */
+  addNoteDocument(text: unknown, name: unknown): NoteDocument {
+    try { return this.notes.documents.save(text, name); }
+    catch (e) { if (e instanceof NoteDocumentError) throw new ConsoleError(e.message); throw e; }
+  }
+
+  /** 文档附件的全文：预览与「发起对话」都从这里取 */
+  readNoteDocument(id: string): { bytes: Buffer; mimeType: "text/markdown"; name: string } {
+    return this.notes.documents.read(String(id));
+  }
+
+  private resolveNoteDocuments(ids: unknown): NoteDocument[] {
+    try { return this.notes.documents.resolve(ids); }
+    catch (e) { if (e instanceof NoteDocumentError) throw new ConsoleError(e.message); throw e; }
+  }
+
   /** 再次添加同一张待办图片：命中已存的就直接返回新条目，不用重传。 */
   reuseNoteImage(sha256: string): NoteImage | undefined {
     try { return this.notes.images.reuse(sha256); }
@@ -441,10 +457,11 @@ export class ConsoleService extends EventEmitter {
    * skipWriting=true 时不排「整理」：平台自己生成的正文（如故障诊断待办）不需要再被改写，
    * 改写会换掉正文哈希，触发 AI 重新分类并冲掉人工指定的分类。
    */
-  addNote(text: unknown, imageIds?: unknown, schedule?: unknown, options: { kind?: unknown; timeZone?: unknown; pinned?: unknown; automation?: unknown; schedulePending?: unknown; skipWriting?: boolean; applyRelations?: (notes: Note[], note: Note) => void; relationContext?: RelationContext } = {}): Note {
+  addNote(text: unknown, imageIds?: unknown, schedule?: unknown, options: { kind?: unknown; timeZone?: unknown; pinned?: unknown; automation?: unknown; schedulePending?: unknown; documentIds?: unknown; skipWriting?: boolean; applyRelations?: (notes: Note[], note: Note) => void; relationContext?: RelationContext } = {}): Note {
     const images = this.resolveNoteImages(imageIds);
+    const documents = this.resolveNoteDocuments(options.documentIds);
     const body = typeof text === "string" ? text.trim() : "";
-    if (!body && !images.length) throw new ConsoleError("写点什么或加张图片再保存");
+    if (!body && !images.length && !documents.length) throw new ConsoleError("写点什么、加张图片或附份文档再保存");
     if (body.length > NOTE_MAX_LENGTH) throw new ConsoleError(`一条记录最多 ${NOTE_MAX_LENGTH} 个字符`);
     const parsedSchedule = noteScheduleInput(schedule);
     if (parsedSchedule && options.schedulePending !== undefined && options.schedulePending !== null) throw new ConsoleError("日程时间与待定日程只能给一个");
@@ -462,7 +479,7 @@ export class ConsoleService extends EventEmitter {
       ...(options.pinned ? { pinned: true } : {}),
       ...(this.noteKinds.enabled && body && !isEvent && !options.skipWriting ? { writing: { state: "pending" as const } } : {})
     };
-    const note = this.notes.add(body, undefined, images, plannedSchedule ?? undefined, meta, options.applyRelations, options.relationContext);
+    const note = this.notes.add(body, undefined, images, plannedSchedule ?? undefined, { ...meta, ...(documents.length ? { documents } : {}) }, options.applyRelations, options.relationContext);
     if (note.automation) {
       try { this.serviceNotifications.publish({ id: `automation-note:${note.id}`, app: '定时任务', scene: 'automation-alert', title: body.split('\n')[0]!.slice(0,120) || '任务通知', body: body.slice(0,8000), href: `#/notes/widget/${note.createdAt.slice(0,10)}/${encodeURIComponent(note.id)}`, at: note.createdAt }); }
       catch (error) { console.error('自动任务服务通知写入失败', error); }
@@ -548,7 +565,7 @@ export class ConsoleService extends EventEmitter {
     return this.noteRelations.decorate([this.noteCategories.decorate(note)])[0];
   }
 
-  updateNote(id: string, patch: { text?: unknown; images?: unknown; done?: unknown; schedule?: unknown; schedulePending?: unknown; categoryId?: unknown; categoryIds?: unknown; reclassify?: unknown; newCategory?: unknown; categoryVersion?: unknown; kind?: unknown; reclassifyKind?: unknown; timeZone?: unknown; pinned?: unknown; writingAction?: unknown; expectedText?: unknown; writingId?: unknown }, options: { skipWriting?: boolean } = {}): Note {
+  updateNote(id: string, patch: { text?: unknown; images?: unknown; documents?: unknown; done?: unknown; schedule?: unknown; schedulePending?: unknown; categoryId?: unknown; categoryIds?: unknown; reclassify?: unknown; newCategory?: unknown; categoryVersion?: unknown; kind?: unknown; reclassifyKind?: unknown; timeZone?: unknown; pinned?: unknown; writingAction?: unknown; expectedText?: unknown; writingId?: unknown }, options: { skipWriting?: boolean } = {}): Note {
     const existing = this.notes.get(String(id));
     if (!existing) throw new ConsoleError("记录不存在，可能已被删除");
     if (patch.writingAction !== undefined) {
@@ -566,13 +583,14 @@ export class ConsoleService extends EventEmitter {
     }
     if (newCategory?.primaryId !== undefined && !this.noteCategories.snapshot().categories.some(c => c.id === newCategory.primaryId && !c.parentId)) throw new ConsoleError("请选择有效一级分类");
     if (newCategory && patch.categoryVersion !== undefined && patch.categoryVersion !== this.noteCategories.snapshot().version) throw new ConsoleError("分类目录已变更，请刷新后再操作");
-    const next: { text?: string; images?: NoteImage[]; done?: boolean; schedule?: NoteSchedule | null; schedulePending?: NoteSchedulePending | null; kind?: NoteKind; kindSource?: "ai" | "user" | null; kindPending?: boolean; pinned?: boolean; writing?: NoteWriting | null } = {};
+    const next: { text?: string; images?: NoteImage[]; documents?: NoteDocument[]; done?: boolean; schedule?: NoteSchedule | null; schedulePending?: NoteSchedulePending | null; kind?: NoteKind; kindSource?: "ai" | "user" | null; kindPending?: boolean; pinned?: boolean; writing?: NoteWriting | null } = {};
     if (patch.text !== undefined) {
       const body = typeof patch.text === "string" ? patch.text.trim() : "";
       if (body.length > NOTE_MAX_LENGTH) throw new ConsoleError(`一条记录最多 ${NOTE_MAX_LENGTH} 个字符`);
       next.text = body;
     }
     if (patch.images !== undefined) next.images = this.resolveNoteImages(patch.images);
+    if (patch.documents !== undefined) next.documents = this.resolveNoteDocuments(patch.documents);
     if (patch.schedule !== undefined) next.schedule = noteScheduleInput(patch.schedule);
     if (patch.schedulePending !== undefined) next.schedulePending = noteSchedulePendingInput(patch.schedulePending);
     // 正文或时间改了就重算提醒：删掉「提前 1 小时提醒」这句话后，旧提醒不会留着。

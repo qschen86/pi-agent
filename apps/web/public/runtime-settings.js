@@ -425,19 +425,150 @@ function rtAuthModal() {
           : h("button", { type: "button", class: "btn", onclick: () => void rtCloseAuthModal(true) }, flowRunning ? "取消登录并关闭" : "关闭"))));
 }
 
-/* ------------------------------ 运行时配置 ------------------------------ */
+/* ------------------------------ 运行时配置（方向 A：清单收口 · 零 Tab） ------------------------------ */
 
-const RT_CONFIG_TABS = [
-  ["profiles", "rt-sec-profiles", "运行时"],
-  ["settings", "rt-sec-settings", "设置与授权"],
-  ["usage", "rt-sec-usage", "用量"],
-  ["history", "rt-sec-history", "本机历史"],
-];
+function rtEnsureSettingsShape(s) {
+  if (!s) return null;
+  for (const k of RT_KINDS) (s.history ||= {})[k] ||= { enabled: false, roots: [] };
+  return s;
+}
+
+function rtSettingsDraft() {
+  const s = rtEnsureSettingsShape(ui.rt.settings);
+  if (!s) return null;
+  if (!ui.rt.settingsDraft) ui.rt.settingsDraft = JSON.parse(JSON.stringify(s));
+  return rtEnsureSettingsShape(ui.rt.settingsDraft);
+}
+
+function rtSettingsBody(src) {
+  const { enabledModelsByRuntime: _m, defaultSessionByRuntime: _d, quotaLowPromptByRuntime: _q, updatedAt: _u, ...rest } = src;
+  return rest;
+}
+
+function rtSettingsDirty() {
+  if (!ui.rt.settings || !ui.rt.settingsDraft) return false;
+  return JSON.stringify(rtSettingsBody(ui.rt.settingsDraft)) !== JSON.stringify(rtSettingsBody(ui.rt.settings));
+}
+
+function rtTouchSettingsBar() {
+  const dirty = rtSettingsDirty();
+  document.querySelectorAll(".rt-savebar").forEach((el) => el.classList.toggle("dirty", dirty));
+}
+
+async function rtSaveSettingsDraft() {
+  const d = rtSettingsDraft();
+  if (!d || ui.rt.busy === "settings") return;
+  ui.rt.busy = "settings";
+  ui.rt.error = "";
+  renderMain();
+  try {
+    ui.rt.settings = await api("/api/runtime-settings", { method: "PUT", body: JSON.stringify(rtSettingsBody(d)) });
+    ui.rt.settingsDraft = null;
+    if (typeof rtWriteCache === "function") rtWriteCache();
+    announce("设置已保存");
+  } catch (e) {
+    ui.rt.error = `设置：${e.message}`;
+  }
+  ui.rt.busy = "";
+  renderMain();
+}
+
+async function rtSaveGlobalPatch(patch, doneMsg) {
+  const s = rtEnsureSettingsShape(ui.rt.settings);
+  if (!s || ui.rt.busy) return;
+  const next = { ...rtSettingsBody(s), ...patch };
+  ui.rt.busy = "settings";
+  ui.rt.error = "";
+  renderMain();
+  try {
+    ui.rt.settings = await api("/api/runtime-settings", { method: "PUT", body: JSON.stringify(next) });
+    if (ui.rt.settingsDraft) Object.assign(ui.rt.settingsDraft, patch);
+    if (typeof rtWriteCache === "function") rtWriteCache();
+    announce(doneMsg);
+  } catch (e) {
+    ui.rt.error = `设置：${e.message}`;
+  }
+  ui.rt.busy = "";
+  renderMain();
+}
+
+function rtOpenSheet(sheet) {
+  ui.rt.sheet = sheet;
+  renderMain();
+}
+
+function rtCloseSheet() {
+  if (!ui.rt.sheet) return;
+  ui.rt.sheet = null;
+  renderMain();
+}
+
+function rtIsAlertProfile(p, authCap) {
+  if (!p) return false;
+  if (p.lastAuthFailure) return true;
+  if (p.state === "needs-login" || p.state === "not-installed" || p.state === "error" || p.state === "incompatible") return true;
+  if (authCap?.managedInstall && !authCap.installed) return true;
+  return false;
+}
+
+function rtRowQuotaInfo(kind, p, modelId) {
+  const rl = p?.rateLimit;
+  if (!rl || !rl.available || !Array.isArray(rl.windows) || !rl.windows.length) return null;
+  const scoped = typeof rtQuotaForModel === "function" ? rtQuotaForModel(rl, kind, modelId) : rl;
+  const w = scoped?.windows?.[0] || rl.windows[0];
+  if (!w || w.usedPercent == null) return null;
+  const used = typeof rtQuotaUsedPct === "function" ? rtQuotaUsedPct(w.usedPercent) : Math.max(0, Math.min(100, Math.floor(Number(w.usedPercent) + 1e-6)));
+  if (used == null || !Number.isFinite(used)) return null;
+  const remain = Math.max(0, 100 - used);
+  const label = typeof rtQuotaShortLabel === "function" ? rtQuotaShortLabel(w.label) : (w.label || "");
+  const tone = used >= 97 ? "bad" : used >= 80 ? "warn" : "";
+  return { used, remain, label, tone };
+}
+
+function rtUsageQuickSummary() {
+  const u = ui.rt.usageSummary;
+  if (!u) return ui.rt.usageError ? "读取失败，点击查看" : "查看近 14 天各运行时与按日消耗明细";
+  let total = 0;
+  let topKind = "";
+  let topVal = 0;
+  const byKind = {};
+  for (const d of (u.days || [])) {
+    for (const k of RT_KINDS) {
+      const item = d.byRuntime?.[k];
+      if (!item) continue;
+      const sum = (Number(item.input) || 0) + (Number(item.output) || 0);
+      byKind[k] = (byKind[k] || 0) + sum;
+      total += sum;
+    }
+  }
+  for (const x of (u.unattributed || [])) {
+    const sum = Number(x.total) || 0;
+    byKind[x.runtimeKind] = (byKind[x.runtimeKind] || 0) + sum;
+    total += sum;
+  }
+  for (const [k, v] of Object.entries(byKind)) {
+    if (v > topVal) { topVal = v; topKind = k; }
+  }
+  if (!total) return "近 14 天暂无 token 消耗记录";
+  const num = typeof rtNum === "function" ? rtNum(total) : String(total);
+  return topKind ? `合计 ${num} tokens · ${RT_SHORT[topKind] || RT_KIND[topKind]} 占比最高` : `合计 ${num} tokens`;
+}
+
+async function rtLoadHistoryNow() {
+  ui.rt.history = { loading: true };
+  renderMain();
+  try {
+    const d = await api("/api/session-directory?source=readonly&limit=200");
+    ui.rt.history = { entries: d.entries || [], total: d.total || 0, notes: d.history || {} };
+  } catch (e) {
+    ui.rt.history = { error: e.message };
+  }
+  renderMain();
+}
 
 /**
- * 运行时配置面板。options.embedded 用在系统设置的「运行时配置」一行：
- * 设置页已经有自己的标题和返回，这里不再重复一个标题层级与「← 返回会话」。
- * 手机端（≤760px）顶部 4 个子 Tab 分页切换；桌面端平铺各区块并用同一个导航条锚点跳转。
+ * 运行时配置面板（方向 A：清单收口 · 零 Tab）。
+ * options.embedded 用在系统设置的「运行时接入」一行：不重复页头与「← 返回会话」。
  */
 function renderRuntimes(options = {}) {
   const embedded = options.embedded === true;
@@ -450,51 +581,62 @@ function renderRuntimes(options = {}) {
   }
   const profiles = ui.rt.profiles;
   const probingAll = ui.rt.busy === "probe-all";
-  const activeTab = RT_CONFIG_TABS.some(([k]) => k === ui.rt.configTab) ? ui.rt.configTab : "profiles";
   const probeAll = async () => {
-    ui.rt.busy = "probe-all"; ui.rt.error = ""; renderMain();
+    ui.rt.busy = "probe-all";
+    ui.rt.error = "";
+    renderMain();
     const results = await Promise.allSettled(RT_KINDS.map((k) => api(`/api/runtime-profiles/${k}/probe`, { method: "POST", body: "{}" })));
     const failed = results.map((r, i) => r.status === "rejected" ? `${RT_KIND[RT_KINDS[i]]}：${r.reason.message}` : null).filter(Boolean);
     if (failed.length) ui.rt.error = failed.join("；");
     await rtLoadProfiles().catch(() => {});
     announce(failed.length ? "部分运行时检查失败" : "全部运行时检查完成");
-    ui.rt.busy = ""; renderMain();
+    ui.rt.busy = "";
+    renderMain();
   };
-  const jump = (key, id, label) => {
-    const on = activeTab === key;
-    return h("a", {
-      href: embedded ? "#/settings/runtimes" : "#/runtimes",
-      role: "tab",
-      class: `rt-config-tab${on ? " active on" : ""}`,
-      "aria-selected": String(on),
-      "data-rt-tab": key,
-      onclick: (ev) => {
-        ev.preventDefault();
-        ui.rt.configTab = key;
-        renderMain();
-        if (!window.matchMedia?.("(max-width: 760px)").matches) {
-          document.getElementById(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
-        }
-      },
-    }, label);
-  };
-  const summary = `主机 ${ui.rt.host ? ui.rt.host.label : "本机"} · 认证由各 runtime 自己维护，平台只读脱敏身份摘要 · 检查连接不执行模型任务`;
-  const probeAllBtn = a && a.control ? h("button", { type: "button", class: "btn", disabled: !!ui.rt.busy, onclick: probeAll }, probingAll ? "检查中…" : "全部检查") : null;
-  return h("div", { class: `rt-config${embedded ? " rt-config-embedded" : ""}`, "data-rt-config-tab": activeTab },
+
+  const authCaps = ui.rt.authCaps;
+  const byKind = new Map((profiles || []).map((p) => [p.runtimeKind, p]));
+  const orderedKinds = [...RT_KINDS].sort((ka, kb) => {
+    const aa = rtIsAlertProfile(byKind.get(ka), authCaps?.available ? authCaps.runtimes?.[ka] : null) ? 0 : 1;
+    const ab = rtIsAlertProfile(byKind.get(kb), authCaps?.available ? authCaps.runtimes?.[kb] : null) ? 0 : 1;
+    return aa - ab;
+  });
+
+  const readyCount = (profiles || []).filter((p) => p?.state === "executable" && !p?.lastAuthFailure).length;
+  const alertKinds = orderedKinds.filter((k) => rtIsAlertProfile(byKind.get(k), authCaps?.available ? authCaps.runtimes?.[k] : null));
+  const latestChecked = (profiles || []).map((p) => Date.parse(p?.checkedAt || "")).filter(Number.isFinite).sort((x, y) => y - x)[0];
+  const checkedText = latestChecked ? `${rtAgo(new Date(latestChecked).toISOString())}检查` : "";
+  const alertSummary = alertKinds.length === 1
+    ? `${RT_SHORT[alertKinds[0]] || RT_KIND[alertKinds[0]]} ${byKind.get(alertKinds[0])?.state === "not-installed" ? "未安装" : "待处理"}`
+    : alertKinds.length > 1
+      ? `${alertKinds.length} 个待处理`
+      : "";
+
+  const probeAllBtn = a && a.control
+    ? h("button", { type: "button", class: "btn small", disabled: !!ui.rt.busy, onclick: probeAll }, probingAll ? "检查中…" : "全部检查")
+    : null;
+
+  const summaryBar = h("div", { class: "rt-summary-head" },
+    h("div", { class: "rt-summary-main" },
+      embedded ? null : h("h1", {}, "运行时"),
+      h("div", { class: "rt-summary-line" },
+        h("strong", { class: "rt-summary-count" }, profiles ? `${readyCount} / ${RT_KINDS.length} 就绪` : "等待检查"),
+        alertSummary ? [h("span", { class: "muted small" }, " · "), h("span", { class: "rt-summary-alert small" }, alertSummary)] : null,
+        checkedText ? h("span", { class: "muted small" }, ` · ${checkedText}`) : null)),
+    probeAllBtn);
+
+  return h("div", { class: `rt-config${embedded ? " rt-config-embedded" : ""}` },
     embedded ? null : h("p", { class: "rt-config-back" }, h("a", { href: "#/rt" }, "← 返回会话")),
-    embedded
-      ? h("div", { class: "rt-config-head" }, h("div", {}, h("p", { class: "muted small" }, summary)), probeAllBtn)
-      : h("div", { class: "rt-config-head" },
-          h("div", {}, h("h1", {}, "运行时"), h("p", { class: "muted small" }, summary)),
-          probeAllBtn),
-    h("nav", { class: "rt-config-nav inpage-tabs", role: "tablist", "aria-label": "页内导航" }, RT_CONFIG_TABS.map(([k, id, label]) => jump(k, id, label))),
+    summaryBar,
     rtAccessNote(),
     ui.rt.error ? h("p", { class: "field-error", role: "alert" }, ui.rt.error) : null,
-    h("div", { class: "rt-profiles rt-config-pane", id: "rt-sec-profiles", "data-rt-pane": "profiles", "data-rt-pane-active": String(activeTab === "profiles") },
-      RT_KINDS.map((k) => rtProfileCard(k, profiles ? profiles.find((p) => p.runtimeKind === k) : null, a))),
-    rtSettingsCard(a, activeTab === "settings"),
-    rtUsageCard(activeTab === "usage"),
-    rtHistoryCard(a, activeTab === "history"),
+    h("section", { class: "rt-group", "aria-label": "运行时清单" },
+      h("div", { class: "settings-group-label" }, "运行时（点进去调整模型、权限与目录）"),
+      h("div", { class: "card settings-rows rt-profiles", id: "rt-sec-profiles" },
+        orderedKinds.map((k) => rtProfileListRow(k, byKind.get(k) || null, a)))),
+    rtGlobalSettingsSection(a),
+    rtToolsSection(a),
+    rtConfigSheet(a),
     rtAuthModal());
 }
 
@@ -521,50 +663,7 @@ function rtProfileModelDefaults(kind, p) {
   return { sel, model, mo, effort };
 }
 
-function rtProfileCard(kind, p, a) {
-  const probing = ui.rt.busy === `probe-${kind}` || ui.rt.busy === "probe-all";
-  const permBusy = ui.rt.busy === `perm-${kind}`;
-  const probe = async (relogged) => {
-    ui.rt.busy = `probe-${kind}`; ui.rt.error = ""; renderMain();
-    try { await api(`/api/runtime-profiles/${kind}/probe`, { method: "POST", body: JSON.stringify(relogged === true ? { reloggedIn: true } : {}) }); await rtLoadProfiles(); announce(`${RT_KIND[kind]} 检查完成`); }
-    catch (e) { ui.rt.error = `${RT_KIND[kind]}：${e.message}`; }
-    ui.rt.busy = ""; renderMain();
-  };
-  const refreshRl = async () => {
-    ui.rt.busy = `rl-${kind}`; renderMain();
-    try { await api(`/api/runtime-profiles/${kind}/rate-limits`, { method: "POST", body: "{}" }); await rtLoadProfiles(); }
-    catch (e) { ui.rt.error = `${RT_KIND[kind]} 额度：${e.message}`; }
-    ui.rt.busy = ""; renderMain();
-  };
-  const perm = p ? rtProfileDefaultPermission(kind, p) : null;
-  // 服务端「新建会话默认配置」当前值：模型 / 强度必须仍在可选范围内，否则按运行时默认处理
-  const defs = rtProfileModelDefaults(kind, p);
-  const saveDefaults = async (patch, label) => {
-    if (!p || !perm || !defs) return;
-    const next = { model: defs.model, effort: defs.effort, permissionMode: perm.activeId, ...patch };
-    if (patch.model !== undefined && patch.effort === undefined) {
-      const mo = typeof rtModelOption === "function" ? rtModelOption(p, next.model) : p.models?.find((m) => m.id === next.model);
-      if (!(mo?.efforts || []).includes(next.effort)) next.effort = "";
-    }
-    ui.rt.busy = `perm-${kind}`; ui.rt.error = ""; renderMain();
-    try {
-      ui.rt.settings = await api(`/api/runtime-profiles/${kind}/session-defaults`, {
-        method: "PUT",
-        body: JSON.stringify({ defaults: next }),
-      });
-      if (ui.rt.settingsDraft) ui.rt.settingsDraft.defaultSessionByRuntime = ui.rt.settings.defaultSessionByRuntime;
-      if (typeof rtWriteCache === "function") rtWriteCache();
-      announce(`${RT_KIND[kind]} ${label}`);
-    } catch (e) {
-      ui.rt.error = `${RT_KIND[kind]} 默认配置：${e.message}`;
-    }
-    ui.rt.busy = ""; renderMain();
-  };
-  const savePerm = (nextMode) => saveDefaults({ permissionMode: nextMode }, `默认权限已改为 ${perm.options.find((x) => x.id === nextMode)?.label || nextMode}`);
-  const canEditDefaults = !!(a && a.control && defs);
-  const effortLabel = (e) => `${(typeof RT_EFFORT !== "undefined" && RT_EFFORT[e]) || e}（${e}）`;
-  const [st, sk] = p ? RT_PROFILE_STATE[p.state] || [p.state, ""] : ["未检查", "warn"];
-  const channel = p ? (p.transport === "app-server-stdio" ? "Codex app-server（stdio，平台自管进程）" : p.transport === "pi-rpc" ? "Pi RPC（本地进程）" : p.transport === "acp-stdio" ? "Antigravity ACP（stdio，本地进程）" : "Claude Agent SDK（本地进程）") : "";
+function rtProfileAuthMeta(kind, p, a) {
   const authCaps = ui.rt.authCaps;
   const authCap = authCaps?.available ? authCaps.runtimes?.[kind] : null;
   const canVisualAuth = !!(a && a.canEditSettings && authCap);
@@ -576,99 +675,573 @@ function rtProfileCard(kind, p, a) {
       ? (p?.state === "executable" ? "更换 Key" : "配置 API Key")
       : authCap?.loginMode === "terminal"
         ? "登录指引"
-        : (p?.state === "executable" && !p?.lastAuthFailure ? "重新登录" : "网页登录");
+        : (p?.state === "executable" && !p?.lastAuthFailure ? "重新登录" : "去登录");
   const visualAuthPrimary = needsInstall || needsLogin;
   const friendlyReason = (() => {
-    if (!p) return "";
+    if (!p) return canVisualAuth ? "尚未检查 · 可在网页完成连接与授权" : "尚未检查";
     if (canVisualAuth && needsInstall && p.state === "not-installed") {
-      return "尚未启用此运行时，点击「启用并连接」可在界面中完成网络检查、组件安装与官方登录。";
+      return "尚未启用此运行时，点击「启用并连接」可在界面完成安装与登录。";
     }
     if (canVisualAuth && (p.state === "needs-login" || p.lastAuthFailure)) {
-      if (authCap?.loginMode === "terminal") {
-        return "尚未登录或登录已过期，请在本机终端运行 qodercn login 完成登录后点「检查」。";
-      }
-      return kind === "pi"
-        ? "尚未配置可用的模型 API Key，点击「配置 API Key」即可验证并隔离保存。"
-        : "尚未登录或登录已过期，点击「网页登录」即可在浏览器完成官方授权，无需打开终端。";
+      if (authCap?.loginMode === "terminal") return "尚未登录或登录已过期，请在本机终端运行 qodercn login。";
+      return kind === "pi" ? "尚未配置可用的模型 API Key。" : "登录已过期 · 点右侧在浏览器完成授权";
     }
-    return p.stateReason;
+    return p.stateReason || "";
   })();
-  return h("section", { class: "card rt-profile", "aria-label": RT_KIND[kind] },
-    h("div", { class: "rt-profile-head" }, h("span", { class: `rt-glyph ${kind}`, "aria-hidden": "true" }, RT_GLYPH[kind]), h("h2", {}, RT_KIND[kind]), badge(st, sk),
-      a && a.control ? h("button", { type: "button", class: "btn small", disabled: probing || !!ui.rt.busy, onclick: () => probe(false) }, probing ? "检查中…" : "检查") : null),
-    !p ? [
-      h("p", { class: "muted small" }, canVisualAuth ? "还没有检查过。可以直接在网页完成连接与授权，或先点「检查」核对当前状态。" : "还没有检查过。检查会在服务进程环境里查找 runtime、核对协议能力与登录状态，不执行模型任务。"),
-      canVisualAuth ? h("div", { class: "rt-profile-cta" },
-        h("button", { type: "button", class: `btn small${visualAuthPrimary ? " primary" : ""}`, "data-key": `rt-visual-auth-${kind}`, disabled: !!ui.rt.busy, onclick: () => rtOpenAuthModal(kind) }, visualAuthLabel)) : null,
-    ] : [
-      h("p", { class: `rt-profile-reason small${sk === "ok" ? " muted" : " warn-text"}` }, friendlyReason),
-      canVisualAuth ? h("div", { class: "rt-profile-cta" },
-        h("button", { type: "button", class: `btn small${visualAuthPrimary ? " primary" : ""}`, "data-key": `rt-visual-auth-${kind}`, disabled: !!ui.rt.busy, onclick: () => rtOpenAuthModal(kind) }, visualAuthLabel)) : null,
-      a && a.control && p.lastAuthFailure && !canVisualAuth ? h("button", { type: "button", class: "btn small primary", disabled: probing, onclick: () => probe(true) }, "已重新登录，重新检查") : null,
-      rtQuotaWarning(p),
+  return { authCap, canVisualAuth, needsInstall, needsLogin, visualAuthLabel, visualAuthPrimary, friendlyReason };
+}
+
+function rtProfileListRow(kind, p, a) {
+  const meta = rtProfileAuthMeta(kind, p, a);
+  const isAlert = rtIsAlertProfile(p, meta.authCap);
+  const [st, sk] = p ? RT_PROFILE_STATE[p.state] || [p.state, ""] : ["未检查", "warn"];
+  const dotTone = !p ? "idle" : (sk === "ok" && !p.lastAuthFailure) ? "ok" : sk === "bad" ? "bad" : "warn";
+  const defs = rtProfileModelDefaults(kind, p);
+  const defaultModelName = defs?.mo?.label || (defs?.model ? defs.model : (p?.models?.find((m) => m.isDefault)?.label || ""));
+  const quota = p && sk === "ok" && !p.lastAuthFailure ? rtRowQuotaInfo(kind, p, defs?.model || "") : null;
+  const s = ui.rt.settings;
+  const ownWs = s?.workspaceRootsByRuntime && s.workspaceRootsByRuntime[kind] != null;
+  const wsNote = ownWs ? (s.workspaceRootsByRuntime[kind].length ? "自定义目录" : "禁止新建") : "";
+
+  const subText = isAlert
+    ? meta.friendlyReason
+    : !p
+      ? "尚未检查 · 点击查看详情"
+      : [defaultModelName, p.identity?.summary || "", wsNote].filter(Boolean).join(" · ") || p.stateReason || "已连接就绪";
+
+  const openDetail = () => rtOpenSheet({ type: "runtime", kind });
+  const probing = ui.rt.busy === `probe-${kind}` || ui.rt.busy === "probe-all";
+  const quickProbe = async (ev) => {
+    ev.stopPropagation();
+    ui.rt.busy = `probe-${kind}`;
+    ui.rt.error = "";
+    renderMain();
+    try {
+      await api(`/api/runtime-profiles/${kind}/probe`, { method: "POST", body: JSON.stringify({ reloggedIn: true }) });
+      await rtLoadProfiles();
+      announce(`${RT_KIND[kind]} 检查完成`);
+    } catch (e) {
+      ui.rt.error = `${RT_KIND[kind]}：${e.message}`;
+    }
+    ui.rt.busy = "";
+    renderMain();
+  };
+
+  let rightCtrl = null;
+  if (isAlert && meta.canVisualAuth) {
+    rightCtrl = h("button", {
+      type: "button",
+      class: "btn small primary",
+      "data-key": `rt-visual-auth-${kind}`,
+      disabled: !!ui.rt.busy,
+      onclick: (ev) => { ev.stopPropagation(); rtOpenAuthModal(kind); },
+    }, meta.visualAuthLabel);
+  } else if (isAlert && a?.control && p?.lastAuthFailure && !meta.canVisualAuth) {
+    rightCtrl = h("button", {
+      type: "button",
+      class: "btn small primary",
+      disabled: probing || !!ui.rt.busy,
+      onclick: quickProbe,
+    }, probing ? "检查中…" : "重新检查");
+  } else if (quota) {
+    rightCtrl = h("div", { class: "rt-row-quota" },
+      h("span", { class: `rt-row-quota-txt${quota.tone ? ` is-${quota.tone}` : ""}` }, `${quota.label} 余 ${quota.remain}%`),
+      h("span", { class: `rt-row-meter${quota.tone ? ` is-${quota.tone}` : ""}`, role: "meter", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(quota.used), "aria-label": `${quota.label} 已用 ${quota.used}%` },
+        typeof rtFill === "function" ? rtFill(quota.used) : h("span", { class: "rt-fill" })));
+  }
+
+  return h("div", {
+    class: `settings-row rt-profile rt-profile-row${isAlert ? " is-alert" : ""}`,
+    role: "button",
+    tabindex: "0",
+    "aria-label": RT_KIND[kind],
+    "data-rt-kind": kind,
+    onclick: openDetail,
+    onkeydown: (ev) => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); openDetail(); } },
+  },
+    h("span", { class: `rt-glyph ${kind} rt-row-glyph`, "aria-hidden": "true" },
+      RT_GLYPH[kind],
+      h("i", { class: `rt-status-dot ${dotTone}`, "aria-hidden": "true" })),
+    h("div", { class: "rt-row-main" },
+      h("div", { class: "rt-row-top" },
+        h("span", { class: "rt-row-name" }, RT_KIND[kind]),
+        badge(st, sk)),
+      h("div", { class: `rt-row-sub${isAlert ? " warn-text" : ""}` }, subText)),
+    h("div", { class: "rt-row-right" },
+      rightCtrl,
+      h("span", { class: "settings-row-chev", "aria-hidden": "true" }, "›")));
+}
+
+function rtGlobalSettingsSection(a) {
+  const s = rtEnsureSettingsShape(ui.rt.settings);
+  if (!s) return null;
+  const editable = !!(a && a.canEditSettings);
+  const wsList = Array.isArray(s.workspaceRoots) ? s.workspaceRoots : [];
+  const wsSummary = wsList.length === 0
+    ? "未配置工作目录"
+    : wsList.length === 1
+      ? wsList[0]
+      : `${wsList[0]} 等 ${wsList.length} 个目录`;
+  const overrides = RT_KINDS
+    .filter((k) => s.workspaceRootsByRuntime && s.workspaceRootsByRuntime[k] != null)
+    .map((k) => s.workspaceRootsByRuntime[k].length ? `${RT_SHORT[k]} 自定义目录` : `${RT_SHORT[k]} 禁止新建`);
+  const wsDesc = overrides.length ? `${wsSummary} · ${overrides.join("、")}` : wsSummary;
+
+  const wsRow = editable
+    ? h("button", {
+        type: "button",
+        class: "settings-row settings-row-link",
+        "data-key": "rt-open-global-ws",
+        onclick: () => rtOpenSheet({ type: "global-ws" }),
+      },
+        h("div", { class: "settings-row-text" },
+          h("span", { class: "settings-row-title" }, "允许新建会话的工作目录"),
+          h("p", { class: "mono" }, wsDesc)),
+        h("span", { class: "settings-row-chev", "aria-hidden": "true" }, "›"))
+    : h("div", { class: "settings-row" },
+        h("div", { class: "settings-row-text" },
+          h("span", { class: "settings-row-title" }, "允许新建会话的工作目录"),
+          h("p", { class: "mono" }, wsDesc)));
+
+  const publicRow = editable
+    ? h("div", { class: "settings-row" },
+        h("div", { class: "settings-row-text" },
+          h("span", { class: "settings-row-title" }, "对外入口允许操作"),
+          h("p", {}, s.publicHistory ? "外网可查看外部会话；开启后可创建、续聊、停止与审批" : "开启后外网入口可创建、续聊、停止与审批")),
+        h("input", {
+          type: "checkbox",
+          role: "switch",
+          class: "settings-switch",
+          "aria-label": "对外入口允许操作",
+          "data-key": "rt-switch-public-control",
+          checked: !!s.publicControl,
+          disabled: !!ui.rt.busy,
+          onchange: (ev) => {
+            const next = ev.target.checked;
+            ev.target.checked = !!s.publicControl;
+            void rtSaveGlobalPatch({ publicControl: next }, next ? "已开启对外控制" : "已关闭对外控制");
+          },
+        }))
+    : h("div", { class: "settings-row" },
+        h("div", { class: "settings-row-text" },
+          h("span", { class: "settings-row-title" }, "对外入口权限"),
+          h("p", {}, `查看${s.publicHistory ? "已开启" : "关闭"} · 控制${s.publicControl ? "已开启" : "关闭"}`)));
+
+  const maxRunControl = a && a.control
+    ? rtMaxRunningPicker(s)
+    : editable
+      ? h("select", {
+          class: "rt-inline-select",
+          "aria-label": "共享账号同时调用上限",
+          disabled: !!ui.rt.busy,
+          onchange: (ev) => void rtSaveGlobalPatch({ maxRunningPerProfile: Number(ev.target.value) }, `并发会话上限已改为 ${ev.target.value}`),
+        }, [1, 2, 3, 4, 5, 6, 7, 8].map((n) => h("option", { value: String(n), selected: s.maxRunningPerProfile === n }, `${n} 个`)))
+      : h("span", { class: "muted small" }, `同时 ${s.maxRunningPerProfile} 个`);
+
+  const maxRunRow = h("div", { class: "settings-row" },
+    h("div", { class: "settings-row-text" },
+      h("span", { class: "settings-row-title" }, "单账号并发会话上限"),
+      h("p", {}, "避免同时跑太多会话撞上额度窗口")),
+    maxRunControl);
+
+  return h("section", { class: "rt-group rt-settings", id: "rt-sec-settings", "aria-label": "全局设置" },
+    h("div", { class: "settings-group-head" },
+      h("div", { class: "settings-group-label" }, "全局设置"),
+      !editable ? h("span", { class: "muted small" }, a && a.control ? "其余只读 · 本机可改" : "只读 · 本机可改") : null),
+    h("div", { class: "card settings-rows" }, wsRow, publicRow, maxRunRow));
+}
+
+function rtToolsSection(a) {
+  const histDisabled = !!(a && !a.history);
+  return h("section", { class: "rt-group", "aria-label": "记录与工具" },
+    h("div", { class: "settings-group-label" }, "记录与工具"),
+    h("div", { class: "card settings-rows" },
+      h("button", {
+        type: "button",
+        class: "settings-row settings-row-link",
+        "data-key": "rt-open-usage",
+        onclick: () => rtOpenSheet({ type: "usage" }),
+      },
+        h("div", { class: "settings-row-text" },
+          h("span", { class: "settings-row-title" }, "近 14 天用量汇总"),
+          h("p", {}, rtUsageQuickSummary())),
+        h("span", { class: "settings-row-chev", "aria-hidden": "true" }, "›")),
+      h("button", {
+        type: "button",
+        class: "settings-row settings-row-link",
+        "data-key": "rt-open-history",
+        onclick: () => {
+          rtOpenSheet({ type: "history" });
+          if (!histDisabled && !ui.rt.history) void rtLoadHistoryNow();
+        },
+      },
+        h("div", { class: "settings-row-text" },
+          h("span", { class: "settings-row-title" }, "本机历史会话（只读）"),
+          h("p", {}, histDisabled ? "当前入口没有开启历史查看" : "查看已授权目录里各运行时原有的本机记录")),
+        h("span", { class: "settings-row-chev", "aria-hidden": "true" }, "›"))));
+}
+
+/* ------------------------------ 统一详情与工具抽屉 ------------------------------ */
+
+function rtConfigSheet(a) {
+  const sheet = ui.rt.sheet;
+  if (!sheet) return null;
+  let title = "";
+  let headExtra = null;
+  let body = null;
+
+  if (sheet.type === "runtime") {
+    const kind = sheet.kind;
+    const p = (ui.rt.profiles || []).find((x) => x.runtimeKind === kind) || null;
+    title = RT_KIND[kind] || kind;
+    const [st, sk] = p ? RT_PROFILE_STATE[p.state] || [p.state, ""] : ["未检查", "warn"];
+    headExtra = [
+      h("span", { class: `rt-glyph ${kind}`, "aria-hidden": "true" }, RT_GLYPH[kind]),
+      badge(st, sk),
+    ];
+    body = rtRuntimeDetailBody(kind, p, a);
+  } else if (sheet.type === "global-ws") {
+    title = "全局工作目录与对外权限";
+    body = rtGlobalWsBody(a);
+  } else if (sheet.type === "usage") {
+    title = "近 14 天用量汇总";
+    body = rtUsageSheetBody();
+  } else if (sheet.type === "history") {
+    title = "本机历史会话（只读）";
+    const hist = ui.rt.history;
+    if (!(a && !a.history)) {
+      headExtra = h("button", {
+        type: "button",
+        class: "btn small",
+        disabled: !!(hist && hist.loading),
+        onclick: () => void rtLoadHistoryNow(),
+      }, hist && hist.loading ? "读取中…" : "刷新");
+    }
+    body = rtHistorySheetBody(a);
+  } else {
+    return null;
+  }
+
+  return h("div", {
+    class: "rt-sheet-overlay",
+    role: "presentation",
+    onclick: (ev) => { if (ev.target === ev.currentTarget) rtCloseSheet(); },
+    onkeydown: (ev) => { if (ev.key === "Escape") rtCloseSheet(); },
+  },
+    h("div", {
+      class: "rt-sheet",
+      role: "dialog",
+      "aria-modal": "true",
+      "aria-label": title,
+      "data-rt-sheet": sheet.type === "runtime" ? `runtime-${sheet.kind}` : sheet.type,
+    },
+      h("header", { class: "rt-sheet-head" },
+        sheet.type === "runtime" ? headExtra[0] : null,
+        h("h2", {}, title),
+        sheet.type === "runtime" ? headExtra[1] : headExtra,
+        h("button", { type: "button", class: "btn small rt-sheet-close", "aria-label": "关闭", onclick: rtCloseSheet }, "✕")),
+      h("div", { class: "rt-sheet-body" }, body)));
+}
+
+function rtRuntimeDetailBody(kind, p, a) {
+  const probing = ui.rt.busy === `probe-${kind}` || ui.rt.busy === "probe-all";
+  const permBusy = ui.rt.busy === `perm-${kind}`;
+  const meta = rtProfileAuthMeta(kind, p, a);
+  const [, sk] = p ? RT_PROFILE_STATE[p.state] || [p.state, ""] : ["未检查", "warn"];
+  const perm = p ? rtProfileDefaultPermission(kind, p) : null;
+  const defs = rtProfileModelDefaults(kind, p);
+  const canEditDefaults = !!(a && a.control && defs);
+  const effortLabel = (e) => `${(typeof RT_EFFORT !== "undefined" && RT_EFFORT[e]) || e}（${e}）`;
+  const channel = p
+    ? (p.transport === "app-server-stdio" ? "Codex app-server（stdio，平台自管进程）"
+      : p.transport === "pi-rpc" ? "Pi RPC（本地进程）"
+      : p.transport === "acp-stdio" ? "Antigravity ACP（stdio，本地进程）"
+      : "Claude Agent SDK（本地进程）")
+    : "";
+
+  const probe = async (relogged) => {
+    ui.rt.busy = `probe-${kind}`;
+    ui.rt.error = "";
+    renderMain();
+    try {
+      await api(`/api/runtime-profiles/${kind}/probe`, { method: "POST", body: JSON.stringify(relogged === true ? { reloggedIn: true } : {}) });
+      await rtLoadProfiles();
+      announce(`${RT_KIND[kind]} 检查完成`);
+    } catch (e) {
+      ui.rt.error = `${RT_KIND[kind]}：${e.message}`;
+    }
+    ui.rt.busy = "";
+    renderMain();
+  };
+
+  const refreshRl = async () => {
+    ui.rt.busy = `rl-${kind}`;
+    renderMain();
+    try {
+      await api(`/api/runtime-profiles/${kind}/rate-limits`, { method: "POST", body: "{}" });
+      await rtLoadProfiles();
+    } catch (e) {
+      ui.rt.error = `${RT_KIND[kind]} 额度：${e.message}`;
+    }
+    ui.rt.busy = "";
+    renderMain();
+  };
+
+  const saveDefaults = async (patch, label) => {
+    if (!p || !perm || !defs) return;
+    const next = { model: defs.model, effort: defs.effort, permissionMode: perm.activeId, ...patch };
+    if (patch.model !== undefined && patch.effort === undefined) {
+      const mo = typeof rtModelOption === "function" ? rtModelOption(p, next.model) : p.models?.find((m) => m.id === next.model);
+      if (!(mo?.efforts || []).includes(next.effort)) next.effort = "";
+    }
+    ui.rt.busy = `perm-${kind}`;
+    ui.rt.error = "";
+    renderMain();
+    try {
+      ui.rt.settings = await api(`/api/runtime-profiles/${kind}/session-defaults`, {
+        method: "PUT",
+        body: JSON.stringify({ defaults: next }),
+      });
+      if (ui.rt.settingsDraft) ui.rt.settingsDraft.defaultSessionByRuntime = ui.rt.settings.defaultSessionByRuntime;
+      if (typeof rtWriteCache === "function") rtWriteCache();
+      announce(`${RT_KIND[kind]} ${label}`);
+    } catch (e) {
+      ui.rt.error = `${RT_KIND[kind]} 默认配置：${e.message}`;
+    }
+    ui.rt.busy = "";
+    renderMain();
+  };
+
+  const savePerm = (nextMode) => saveDefaults({ permissionMode: nextMode }, `默认权限已改为 ${perm.options.find((x) => x.id === nextMode)?.label || nextMode}`);
+
+  // 1. 账号与连接卡
+  const accountCard = h("section", { class: "rt-detail-box" },
+    h("div", { class: "rt-detail-box-head" },
+      h("strong", {}, p?.identity ? p.identity.summary : "账号未知"),
+      p?.checkedAt ? h("span", { class: "muted small", title: rtTime(p.checkedAt) }, `${rtAgo(p.checkedAt)}检查`) : null),
+    (!p || sk !== "ok" || p.lastAuthFailure) ? h("p", { class: `small ${sk === "ok" ? "muted" : "warn-text"} rt-detail-note` }, meta.friendlyReason) : null,
+    p ? rtQuotaWarning(p) : null,
+    h("div", { class: "rt-detail-actions" },
+      meta.canVisualAuth ? h("button", {
+        type: "button",
+        class: `btn small${meta.visualAuthPrimary ? " primary" : ""}`,
+        "data-key": `rt-visual-auth-${kind}`,
+        disabled: !!ui.rt.busy,
+        onclick: () => rtOpenAuthModal(kind),
+      }, meta.visualAuthLabel) : null,
+      a && a.control ? h("button", {
+        type: "button",
+        class: "btn small",
+        disabled: probing || !!ui.rt.busy,
+        onclick: () => probe(false),
+      }, probing ? "检查中…" : "检查连接") : null,
+      a && a.control && p?.lastAuthFailure && !meta.canVisualAuth ? h("button", {
+        type: "button",
+        class: "btn small primary",
+        disabled: probing || !!ui.rt.busy,
+        onclick: () => probe(true),
+      }, "已重新登录，重新检查") : null));
+
+  // 2. 账户额度卡
+  const quotaCard = p ? h("section", { class: "rt-detail-box rt-rl" },
+    h("div", { class: "rt-sec-head" },
+      h("h3", {}, "账户额度"),
+      a && a.control && p.identity ? h("button", {
+        type: "button",
+        class: "btn-link small",
+        disabled: ui.rt.busy === `rl-${kind}`,
+        onclick: refreshRl,
+      }, ui.rt.busy === `rl-${kind}` ? "读取中…" : "刷新") : null),
+    rtQuotaContent(kind, p.rateLimit),
+    kind !== "pi" ? rtQuotaLowSetting(kind, a) : null) : null;
+
+  // 3. 新建会话默认配置
+  const defaultsSection = p ? h("section", { class: "rt-detail-sec" },
+    h("div", { class: "settings-group-label rt-sheet-group-label" }, "默认会话配置"),
+    h("div", { class: "card settings-rows" },
+      p.models.length ? h("div", { class: "settings-row" },
+        h("div", { class: "settings-row-text" }, h("span", { class: "settings-row-title" }, "默认模型")),
+        canEditDefaults
+          ? h("select", {
+              class: "rt-default-perm-select",
+              "aria-label": `${RT_KIND[kind]} 默认模型`,
+              "data-key": `rt-default-model-${kind}`,
+              disabled: permBusy || !!ui.rt.busy,
+              onchange: (ev) => saveDefaults({ model: ev.target.value }, "默认模型已保存"),
+            },
+              defs.sel.defaultAllowed ? h("option", { value: "", selected: !defs.model }, "运行时默认模型") : null,
+              defs.sel.models.map((m) => h("option", { value: m.id, selected: m.id === defs.model }, m.label)))
+          : h("span", { class: "muted small" }, defs?.model ? (defs.mo?.label || defs.model) : "运行时默认模型")) : null,
+      p.models.length ? h("div", { class: "settings-row" },
+        h("div", { class: "settings-row-text" }, h("span", { class: "settings-row-title" }, "默认推理强度")),
+        canEditDefaults && (defs.mo?.efforts || []).length
+          ? h("select", {
+              class: "rt-default-perm-select",
+              "aria-label": `${RT_KIND[kind]} 默认推理强度`,
+              "data-key": `rt-default-effort-${kind}`,
+              disabled: permBusy || !!ui.rt.busy,
+              onchange: (ev) => saveDefaults({ effort: ev.target.value }, "默认推理强度已保存"),
+            },
+              h("option", { value: "", selected: !defs.effort }, typeof rtDefaultEffortLabel === "function" ? rtDefaultEffortLabel(defs.mo) : "runtime 默认"),
+              defs.mo.efforts.map((e) => h("option", { value: e, selected: e === defs.effort }, effortLabel(e))))
+          : h("span", { class: "muted small" }, defs?.effort ? effortLabel(defs.effort) : (defs?.mo?.efforts || []).length ? rtDefaultEffortLabel(defs.mo) : "未报告可选强度")) : null,
+      h("div", { class: "settings-row" },
+        h("div", { class: "settings-row-text" },
+          h("span", { class: "settings-row-title" }, "默认权限"),
+          perm.active.detail ? h("p", { class: perm.activeId === "full-access" || perm.activeId === "bypassPermissions" ? "warn-text" : "" }, perm.active.detail) : null),
+        a && a.control && perm.options.length > 1
+          ? h("select", {
+              class: "rt-default-perm-select",
+              "aria-label": `${RT_KIND[kind]} 默认权限`,
+              "data-key": `rt-default-perm-${kind}`,
+              disabled: permBusy || !!ui.rt.busy,
+              onchange: (ev) => savePerm(ev.target.value),
+            }, perm.options.map((opt) => h("option", { value: opt.id, selected: opt.id === perm.activeId }, opt.label)))
+          : h("span", { class: "muted small", title: perm.active.detail }, perm.active.label)),
+      h("div", { class: "settings-row rt-model-row" },
+        p.models.length ? rtModelAllowlist(kind, p, a) : h("div", { class: "settings-row-text" }, h("span", { class: "settings-row-title" }, "可选模型"), h("p", {}, "未读取到")))),
+    h("p", { class: "settings-note" }, "新建会话优先沿用你上次的选择；没有记录时才用这里的默认。")) : null;
+
+  // 4. 目录与本机历史授权（原「设置与授权」里该运行时的独立配置，收口到这里，默认折叠）
+  const authFold = rtPerRuntimeAuthFold(kind, a);
+
+  // 5. 诊断信息（默认折叠）
+  const diagFold = p ? h("details", { class: "rt-fold" },
+    h("summary", {},
+      h("span", {}, "诊断信息"),
+      h("span", { class: "rt-fold-meta" }, `${p.binaryVersion || "未知版本"} · 位置与能力`)),
+    h("div", { class: "rt-fold-body" },
       h("dl", { class: "kv rt-facts" },
-        h("dt", {}, "账号"), h("dd", { title: p.identity ? `${p.identity.authMode} · 来源 ${p.identity.source}` : "" }, p.identity ? p.identity.summary : "未知"),
-        h("dt", {}, "版本"), h("dd", {}, `${p.binaryVersion || "未知"}${p.sdkVersion ? ` · SDK ${p.sdkVersion}` : ""}`),
-        h("dt", {}, "默认权限"), h("dd", { class: "rt-default-perm" },
-          a && a.control && perm.options.length > 1
-            ? h("div", { class: "rt-default-perm-row" },
-                h("select", {
-                  class: "rt-default-perm-select",
-                  "aria-label": `${RT_KIND[kind]} 默认权限`,
-                  "data-key": `rt-default-perm-${kind}`,
-                  disabled: permBusy || !!ui.rt.busy,
-                  onchange: (ev) => savePerm(ev.target.value),
-                }, perm.options.map((opt) => h("option", { value: opt.id, selected: opt.id === perm.activeId }, opt.label))),
-                permBusy ? h("span", { class: "muted small" }, "保存中…") : null)
-            : h("span", { title: perm.active.detail }, perm.active.label),
-          perm.active.detail ? h("span", { class: `rt-default-perm-note small${perm.activeId === "full-access" || perm.activeId === "bypassPermissions" ? " warn-text" : " muted"}` }, perm.active.detail) : null),
-        p.models.length ? h("dt", {}, "默认模型") : null,
-        p.models.length ? h("dd", { class: "rt-default-perm" },
-          canEditDefaults
-            ? h("div", { class: "rt-default-perm-row" },
-                h("select", {
-                  class: "rt-default-perm-select",
-                  "aria-label": `${RT_KIND[kind]} 默认模型`,
-                  "data-key": `rt-default-model-${kind}`,
-                  disabled: permBusy || !!ui.rt.busy,
-                  onchange: (ev) => saveDefaults({ model: ev.target.value }, "默认模型已保存"),
-                }, defs.sel.defaultAllowed ? h("option", { value: "", selected: !defs.model }, "运行时默认模型") : null,
-                  defs.sel.models.map((m) => h("option", { value: m.id, selected: m.id === defs.model }, m.label))))
-            : h("span", {}, defs?.model ? (defs.mo?.label || defs.model) : "运行时默认模型")) : null,
-        p.models.length ? h("dt", {}, "默认强度") : null,
-        p.models.length ? h("dd", { class: "rt-default-perm" },
-          canEditDefaults && (defs.mo?.efforts || []).length
-            ? h("div", { class: "rt-default-perm-row" },
-                h("select", {
-                  class: "rt-default-perm-select",
-                  "aria-label": `${RT_KIND[kind]} 默认推理强度`,
-                  "data-key": `rt-default-effort-${kind}`,
-                  disabled: permBusy || !!ui.rt.busy,
-                  onchange: (ev) => saveDefaults({ effort: ev.target.value }, "默认推理强度已保存"),
-                }, h("option", { value: "", selected: !defs.effort }, typeof rtDefaultEffortLabel === "function" ? rtDefaultEffortLabel(defs.mo) : "runtime 默认"),
-                  defs.mo.efforts.map((e) => h("option", { value: e, selected: e === defs.effort }, effortLabel(e)))),
-                permBusy ? h("span", { class: "muted small" }, "保存中…") : null)
-            : h("span", { class: "muted" }, defs?.effort ? effortLabel(defs.effort) : (defs?.mo?.efforts || []).length ? rtDefaultEffortLabel(defs.mo) : "该模型未报告可选强度"),
-          h("span", { class: "rt-default-perm-note small muted" }, "新建会话仍优先沿用你上次的选择；没有记录时才用这里的默认。")) : null,
-        h("dt", {}, "检查"), h("dd", { title: rtTime(p.checkedAt) }, rtAgo(p.checkedAt))),
-      h("div", { class: "rt-profile-sec" }, p.models.length ? rtModelAllowlist(kind, p, a) : [h("h3", {}, "模型"), h("p", { class: "muted small" }, "未读取到")]),
-      h("div", { class: "rt-profile-sec rt-rl" },
-        h("div", { class: "rt-sec-head" }, h("h3", {}, "账户额度"),
-          a && a.control && p.identity ? h("button", { type: "button", class: "btn-link small", disabled: ui.rt.busy === `rl-${kind}`, onclick: refreshRl }, ui.rt.busy === `rl-${kind}` ? "读取中…" : "刷新") : null),
-        rtQuotaContent(kind, p.rateLimit),
-        kind !== "pi" ? rtQuotaLowSetting(kind, a) : null),
-      h("details", { class: "rt-profile-more" }, h("summary", { class: "small" }, "详情：位置、通道、能力与生效配置"),
-        h("dl", { class: "kv rt-facts" },
-          h("dt", {}, "位置"), h("dd", { class: "mono small" }, p.binaryPath || "—"),
-          h("dt", {}, "通道"), h("dd", { class: "small" }, channel),
-          h("dt", {}, "身份"), h("dd", { class: "small" }, p.identity ? `${p.identity.authMode} · ${p.identity.derivation === "stable-account-id" ? "稳定账号 ID" : "持久身份分区（无稳定账号 ID）"} · 来源 ${p.identity.source}` : "未知"),
-          h("dt", {}, "权限"), h("dd", { class: "small" }, perm.active.detail || p.permissions.detail),
-          h("dt", {}, "检查于"), h("dd", { class: "small" }, rtTime(p.checkedAt))),
-        h("table", { class: "rt-table rt-cap-table" }, h("tbody", {}, Object.entries(p.capabilities).map(([k, c2]) => h("tr", {},
-          h("td", { class: "rt-cap-name" }, RT_CAP[k] || k), h("td", { class: "rt-cap-status" }, badge({ supported: "支持", unsupported: "不支持", unknown: "未知" }[c2.status] || c2.status, c2.status === "supported" ? "ok" : c2.status === "unsupported" ? "bad" : "warn")),
+        h("dt", {}, "版本"), h("dd", { class: "small" }, `${p.binaryVersion || "未知"}${p.sdkVersion ? ` · SDK ${p.sdkVersion}` : ""}`),
+        h("dt", {}, "位置"), h("dd", { class: "mono small" }, p.binaryPath || "—"),
+        h("dt", {}, "通道"), h("dd", { class: "small" }, channel),
+        h("dt", {}, "身份"), h("dd", { class: "small" }, p.identity ? `${p.identity.authMode} · ${p.identity.derivation === "stable-account-id" ? "稳定账号 ID" : "持久身份分区（无稳定账号 ID）"} · 来源 ${p.identity.source}` : "未知"),
+        h("dt", {}, "检查于"), h("dd", { class: "small" }, rtTime(p.checkedAt))),
+      h("table", { class: "rt-table rt-cap-table" },
+        h("tbody", {}, Object.entries(p.capabilities || {}).map(([k, c2]) => h("tr", {},
+          h("td", { class: "rt-cap-name" }, RT_CAP[k] || k),
+          h("td", { class: "rt-cap-status" }, badge({ supported: "支持", unsupported: "不支持", unknown: "未知" }[c2.status] || c2.status, c2.status === "supported" ? "ok" : c2.status === "unsupported" ? "bad" : "warn")),
           h("td", { class: "rt-cap-reason small muted" }, c2.reason))))),
-        p.configSummary?.length ? h("ul", { class: "small" }, p.configSummary.map((l) => h("li", {}, l))) : null)
-    ]);
+      p.configSummary?.length ? h("ul", { class: "small rt-diag-list" }, p.configSummary.map((l) => h("li", {}, l))) : null)) : null;
+
+  return [accountCard, quotaCard, defaultsSection, authFold, diagFold];
+}
+
+function rtPerRuntimeAuthFold(kind, a) {
+  const s = rtEnsureSettingsShape(ui.rt.settings);
+  if (!s) return null;
+  const editable = !!(a && a.canEditSettings);
+  const src = editable ? rtSettingsDraft() : s;
+  const own = !!(src.workspaceRootsByRuntime && src.workspaceRootsByRuntime[kind] != null);
+  const histOn = !!src.history[kind]?.enabled;
+  const wsSummary = own ? (src.workspaceRootsByRuntime[kind].length ? "自定义目录" : "禁止新建") : "继承全局";
+  const metaText = `${wsSummary} · ${histOn ? "历史已开启" : "历史未开启"}`;
+  const lines = (arr) => (arr || []).join("\n");
+  const parse = (v) => v.split("\n").map((x) => x.trim()).filter(Boolean);
+  const paths = (arr) => arr && arr.length ? h("span", { class: "mono small" }, arr.join("、")) : h("span", { class: "muted small" }, "无");
+
+  if (!editable) {
+    return h("details", { class: "rt-fold" },
+      h("summary", {}, h("span", {}, "目录与本机历史授权"), h("span", { class: "rt-fold-meta" }, metaText)),
+      h("div", { class: "rt-fold-body" },
+        h("dl", { class: "kv rt-facts" },
+          h("dt", {}, "工作目录"), h("dd", {}, own ? (src.workspaceRootsByRuntime[kind].length ? paths(src.workspaceRootsByRuntime[kind]) : h("span", { class: "warn-text small" }, "禁止新建")) : h("span", { class: "muted small" }, "继承全局")),
+          h("dt", {}, "历史授权"), h("dd", {}, histOn ? paths(src.history[kind].roots) : h("span", { class: "muted small" }, "关闭")),
+          kind === "codex" && histOn && (src.history[kind].originators || []).length ? [h("dt", {}, "创建方"), h("dd", { class: "small" }, src.history[kind].originators.join("、"))] : null)));
+  }
+
+  const area = (key, value, oninput, extra = {}) => h("textarea", {
+    rows: String(Math.min(4, Math.max(2, (value || []).length + 1))),
+    "data-key": key,
+    value: lines(value),
+    oninput: (ev) => { oninput(parse(ev.target.value)); rtTouchSettingsBar(); },
+    ...extra,
+  });
+
+  const foldOpen = !!(ui.rt.authFoldOpen && ui.rt.authFoldOpen[kind]);
+  return h("details", {
+    class: "rt-fold",
+    open: foldOpen || own || histOn,
+    ontoggle: (ev) => { (ui.rt.authFoldOpen ||= {})[kind] = ev.currentTarget.open; },
+  },
+    h("summary", {}, h("span", {}, "目录与本机历史授权"), h("span", { class: "rt-fold-meta" }, metaText)),
+    h("div", { class: "rt-fold-body rt-settings" },
+      h("label", { class: "rt-check" },
+        h("input", {
+          type: "checkbox",
+          checked: own,
+          onchange: (ev) => {
+            if (!src.workspaceRootsByRuntime) src.workspaceRootsByRuntime = {};
+            src.workspaceRootsByRuntime[kind] = ev.target.checked ? [] : null;
+            (ui.rt.authFoldOpen ||= {})[kind] = true;
+            renderMain();
+          },
+        }),
+        " 单独配置工作目录（空 = 禁止新建）"),
+      own
+        ? area(`rt-set-ws-${kind}`, src.workspaceRootsByRuntime[kind], (v) => { src.workspaceRootsByRuntime[kind] = v; }, { placeholder: "每行一个绝对路径；留空 = 禁止新建", "aria-label": `${RT_KIND[kind]} 工作目录` })
+        : h("p", { class: "muted small rt-inherit" }, "默认继承全局工作目录根"),
+      h("label", { class: "rt-check", title: RT_HIST_NOTE[kind] },
+        h("input", {
+          type: "checkbox",
+          checked: histOn,
+          onchange: (ev) => {
+            src.history[kind].enabled = ev.target.checked;
+            (ui.rt.authFoldOpen ||= {})[kind] = true;
+            renderMain();
+          },
+        }),
+        " 允许只读这些目录里的历史会话"),
+      histOn ? [
+        area(`rt-set-h-${kind}`, src.history[kind].roots, (v) => { src.history[kind].roots = v; }, { placeholder: "/Users/…/项目目录", "aria-label": `${RT_KIND[kind]} 历史授权目录` }),
+        kind === "codex" ? area("rt-set-orig-codex", src.history[kind].originators || [], (v) => { src.history[kind].originators = v; }, { placeholder: "只读这些创建方，如 Codex Desktop（留空 = 不限）", "aria-label": "Codex 历史创建方" }) : null,
+        h("p", { class: "muted small" }, RT_HIST_NOTE[kind]),
+      ] : null,
+      rtSettingsSaveBar()));
+}
+
+function rtGlobalWsBody(a) {
+  const editable = !!(a && a.canEditSettings);
+  const d = editable ? rtSettingsDraft() : rtEnsureSettingsShape(ui.rt.settings);
+  if (!d) return h("p", { class: "muted small" }, "设置尚未加载。");
+  const lines = (arr) => (arr || []).join("\n");
+  const parse = (v) => v.split("\n").map((x) => x.trim()).filter(Boolean);
+  return h("div", { class: "rt-settings rt-sheet-form" },
+    h("label", { class: "rt-field" },
+      "允许新建会话的工作目录根（每行一个绝对路径）",
+      h("textarea", {
+        rows: String(Math.min(6, Math.max(3, (d.workspaceRoots || []).length + 1))),
+        "data-key": "rt-set-ws",
+        value: lines(d.workspaceRoots),
+        disabled: !editable,
+        oninput: (ev) => { d.workspaceRoots = parse(ev.target.value); rtTouchSettingsBar(); },
+      })),
+    h("div", { class: "rt-detail-box" },
+      h("label", { class: "rt-check" },
+        h("input", {
+          type: "checkbox",
+          checked: !!d.publicHistory,
+          disabled: !editable,
+          onchange: (ev) => { d.publicHistory = ev.target.checked; rtTouchSettingsBar(); },
+        }),
+        " 对外入口可查看外部会话"),
+      h("label", { class: "rt-check" },
+        h("input", {
+          type: "checkbox",
+          checked: !!d.publicControl,
+          disabled: !editable,
+          onchange: (ev) => { d.publicControl = ev.target.checked; rtTouchSettingsBar(); },
+        }),
+        " 对外入口可创建、续聊、停止与审批"),
+      h("p", { class: "muted small rt-detail-note" }, "对外开启前确认：对外登录使用服务端会话（可过期、可单独吊销），且所有可达入口都经过登录或 Cloudflare Access。")),
+    editable ? rtSettingsSaveBar() : null);
+}
+
+function rtSettingsSaveBar() {
+  return h("div", { class: `rt-savebar rt-sheet-savebar${rtSettingsDirty() ? " dirty" : ""}` },
+    h("span", { class: "small" }, "设置有未保存的修改"),
+    h("button", { type: "button", class: "btn primary small", disabled: ui.rt.busy === "settings", onclick: rtSaveSettingsDraft }, ui.rt.busy === "settings" ? "保存中…" : "保存设置"),
+    h("button", { type: "button", class: "btn small", onclick: () => { ui.rt.settingsDraft = null; renderMain(); } }, "放弃修改"));
 }
 
 /** 额度余量 <3% 时发送前的提醒开关：关了就不再弹；「本周期内不再提醒」生效中时给出恢复入口。 */
@@ -724,7 +1297,7 @@ function rtModelAllowlist(kind, p, a) {
     ui.rt.busy = ""; renderMain();
   };
   const head = h("div", { class: "rt-sec-head" },
-    h("h3", {}, "模型"),
+    h("h3", {}, "可选模型"),
     h("span", { class: "muted small" }, saved ? `可选 ${savedIds.length} / ${allIds.length}` : `全部 ${allIds.length} 个可选`),
     editable && !editing[kind] ? h("button", { type: "button", class: "btn-link small", "data-key": `rt-models-edit-${kind}`, onclick: () => { editing[kind] = true; renderMain(); } }, "编辑") : null);
   if (!editing[kind]) {
@@ -741,7 +1314,6 @@ function rtModelAllowlist(kind, p, a) {
   const filters = ui.rt.modelFilter || (ui.rt.modelFilter = {});
   const q = (filters[kind] || "").trim().toLowerCase();
   const many = p.models.length > 12;
-  // 已限定时把已保存勾选的排在前面（按保存的值排，勾选过程中不跳动）
   const ordered = saved ? [...p.models.filter((m) => saved.includes(m.id)), ...p.models.filter((m) => !saved.includes(m.id))] : p.models;
   const shown = q ? ordered.filter((m) => `${m.id} ${m.label}`.toLowerCase().includes(q)) : ordered;
   const setMany = (on) => { const ids = new Set(shown.map((m) => m.id)); drafts[kind] = allIds.filter((x) => on ? ids.has(x) || current.includes(x) : current.includes(x) && !ids.has(x)); renderMain(); };
@@ -764,57 +1336,64 @@ function rtModelAllowlist(kind, p, a) {
       !current.length ? h("span", { class: "field-error small" }, "至少勾选一个模型") : null));
 }
 
-/** 本机已有历史（只读）：从多运行时对话列表里剥离出来，在这里按工作目录查看 */
-function rtHistoryCard(a, active = true) {
-  const hist = ui.rt.history;
-  const load = async () => {
-    ui.rt.history = { loading: true };
-    renderMain();
-    try { const d = await api("/api/session-directory?source=readonly&limit=200"); ui.rt.history = { entries: d.entries || [], total: d.total || 0, notes: d.history || {} }; }
-    catch (e) { ui.rt.history = { error: e.message }; }
-    renderMain();
-  };
-  const notes = hist && hist.notes ? Object.entries(hist.notes).filter(([, x]) => x.error || (x.notes && x.notes.length)).map(([k, x]) => `${RT_KIND[k]}：${x.error || x.notes.join("；")}`) : [];
-  return h("section", { class: "card rt-history-card rt-config-pane", id: "rt-sec-history", "data-rt-pane": "history", "data-rt-pane-active": String(active) },
-    h("div", { class: "rt-profile-head" }, h("h2", {}, "本机历史（只读）"),
-      a && !a.history ? null : h("button", { type: "button", class: "btn small", disabled: !!(hist && hist.loading), onclick: load }, hist && hist.entries ? "刷新" : "查看历史会话")),
-    h("p", { class: "muted small" }, "授权目录里 Codex / Claude Code / Pi / Antigravity / QoderCN 已有的本机会话，只能查看，不能续聊。授权范围在上方「设置与授权」里调整。"),
-    a && !a.history ? h("p", { class: "muted small" }, "当前入口没有开启历史查看") : null,
-    !hist ? null : hist.loading ? h("p", { class: "muted small" }, "加载中…") : hist.error ? h("p", { class: "field-error" }, hist.error) : [
-      notes.length ? h("p", { class: "muted small" }, notes.join("；")) : null,
-      !hist.entries.length ? h("p", { class: "muted small" }, "没有可查看的历史。先在设置里授权目录。") : rtGroupByWorkspace(hist.entries).map((g) => h("details", { class: "rt-hist-group", open: !!(ui.rt.historyOpen || {})[g.key], ontoggle: (ev) => { (ui.rt.historyOpen ||= {})[g.key] = ev.currentTarget.open; } },
-        h("summary", { title: g.path }, h("span", { class: "rt-group-name" }, g.label), h("span", { class: "rt-group-count" }, String(g.entries.length))),
-        h("ul", { class: "rt-ul" }, g.entries.map((e) => h("li", {}, h("a", { class: "rt-item", href: e.href },
-          rtAvatar(e.runtimeKind, e.model),
-          h("span", { class: "rt-item-main" },
-            h("span", { class: "rt-item-top" }, h("span", { class: "rt-item-title" }, e.title), h("time", { class: "rt-item-time" }, rtAgo(e.lastActivityAt))),
-            h("span", { class: "rt-item-sub" }, h("span", { class: "rt-item-model" }, rtModelShort(e.model) || RT_KIND[e.runtimeKind]))))))))),
-      hist.total > hist.entries.length ? h("p", { class: "muted small" }, `共 ${hist.total} 项，显示最近 ${hist.entries.length} 项`) : null
-    ]);
+function rtUsageSheetBody() {
+  const u = ui.rt.usageSummary;
+  if (!u) return h("p", { class: "muted small" }, ui.rt.usageError || "加载中…");
+  const totals = {};
+  for (const d of (u.days || [])) {
+    for (const k of RT_KINDS) {
+      const x = d.byRuntime?.[k];
+      if (!x) continue;
+      totals[k] ||= { input: 0, output: 0, requests: 0 };
+      totals[k].input += Number(x.input) || 0;
+      totals[k].output += Number(x.output) || 0;
+      totals[k].requests += Number(x.requests) || 0;
+    }
+  }
+  const activeKinds = RT_KINDS.filter((k) => totals[k]);
+  const fmt = (x) => x ? `${rtNum(x.input)} / ${rtNum(x.output)}（${x.requests} 次）` : "—";
+  return [
+    activeKinds.length ? h("section", { class: "rt-detail-box" },
+      h("div", { class: "rt-detail-box-head" }, h("strong", {}, "按运行时累计"), h("span", { class: "muted small" }, `近 14 天 · ${u.timeZone || ""}`)),
+      h("dl", { class: "kv rt-facts" }, activeKinds.flatMap((k) => [
+        h("dt", {}, RT_SHORT[k] || RT_KIND[k]),
+        h("dd", { class: "small" }, fmt(totals[k])),
+      ]))) : null,
+    u.days.length ? h("details", { class: "rt-fold", open: true },
+      h("summary", {}, h("span", {}, "按日期明细"), h("span", { class: "rt-fold-meta" }, `${u.days.length} 天`)),
+      h("div", { class: "rt-fold-body" },
+        h("div", { class: "rt-usage-days" }, u.days.map((d) => {
+          const items = RT_KINDS.map((k) => d.byRuntime?.[k] ? `${RT_SHORT[k] || RT_KIND[k]} ${rtNum(d.byRuntime[k].input)}/${rtNum(d.byRuntime[k].output)}` : null).filter(Boolean);
+          return h("div", { class: "rt-usage-day-row" },
+            h("span", { class: "rt-usage-day-date mono" }, d.day),
+            h("span", { class: `small${items.length ? "" : " muted"}` }, items.length ? items.join(" · ") : "无记录"));
+        })))) : h("p", { class: "muted small" }, "这段时间没有可按日期归属的用量"),
+    u.unattributed?.length ? h("p", { class: "small" }, "不分日期（只有会话累计值）：", u.unattributed.map((x) => `${RT_KIND[x.runtimeKind]} ${x.sessions} 个会话，合计 ${rtNum(x.total)} tokens`).join("；")) : null,
+    u.notes?.length ? h("ul", { class: "muted small rt-diag-list" }, u.notes.map((n) => h("li", {}, n))) : null,
+  ];
 }
 
-function rtUsageCard(active = true) {
-  const u = ui.rt.usageSummary;
-  const fmt = (x) => x ? `${rtNum(x.input)} / ${rtNum(x.output)}（${x.requests} 次）` : "—";
-  const cell = (label, x) => h("td", { "data-label": label, ...(x ? {} : { "data-empty": "true" }) }, fmt(x));
-  return h("section", { class: "card rt-usage-card rt-config-pane", id: "rt-sec-usage", "data-rt-pane": "usage", "data-rt-pane-active": String(active) },
-    h("h2", {}, "用量汇总（近 14 天）"),
-    !u ? h("p", { class: "muted small" }, ui.rt.usageError || "加载中…") : [
-      u.days.length ? h("div", { class: "rt-table-wrap rt-usage-wrap", "data-keep-scroll-x": "rt-usage-table" }, h("table", { class: "rt-table rt-usage-table" },
-        h("thead", {}, h("tr", {}, h("th", {}, `日期（${u.timeZone}）`), h("th", {}, "Claude Code 输入 / 输出"), h("th", {}, "Codex 输入 / 输出"), h("th", {}, "Pi 输入 / 输出"), h("th", {}, "Antigravity 输入 / 输出"), h("th", {}, "QoderCN 输入 / 输出"))),
-        h("tbody", {}, u.days.map((d) => {
-          const any = RT_KINDS.some((k) => !!d.byRuntime[k]);
-          return h("tr", { ...(any ? {} : { "data-all-empty": "true" }) },
-            h("td", { class: "rt-usage-day" }, d.day),
-            cell("Claude Code", d.byRuntime["claude-code"]),
-            cell("Codex", d.byRuntime.codex),
-            cell("Pi", d.byRuntime.pi),
-            cell("Antigravity", d.byRuntime.antigravity),
-            cell("QoderCN", d.byRuntime.qodercn));
-        })))) : h("p", { class: "muted small" }, "这段时间没有可按日期归属的用量"),
-      u.unattributed.length ? h("p", { class: "small" }, "不分日期（只有会话累计值）：", u.unattributed.map((x) => `${RT_KIND[x.runtimeKind]} ${x.sessions} 个会话，合计 ${rtNum(x.total)} tokens`).join("；")) : null,
-      h("ul", { class: "muted small" }, u.notes.map((n) => h("li", {}, n)))
-    ]);
+function rtHistorySheetBody(a) {
+  const hist = ui.rt.history;
+  const notes = hist && hist.notes ? Object.entries(hist.notes).filter(([, x]) => x.error || (x.notes && x.notes.length)).map(([k, x]) => `${RT_KIND[k]}：${x.error || x.notes.join("；")}`) : [];
+  if (a && !a.history) return h("p", { class: "muted small" }, "当前入口没有开启历史查看。");
+  return [
+    h("p", { class: "muted small rt-detail-note" }, "授权目录里各运行时原有的本机会话，只能查看，不能续聊。可在各运行时详情的「目录与本机历史授权」中调整范围。"),
+    !hist ? h("button", { type: "button", class: "btn small", onclick: () => void rtLoadHistoryNow() }, "查看历史会话")
+      : hist.loading ? h("p", { class: "muted small" }, "加载中…")
+      : hist.error ? h("p", { class: "field-error" }, hist.error)
+      : [
+          notes.length ? h("p", { class: "muted small" }, notes.join("；")) : null,
+          !hist.entries.length ? h("p", { class: "muted small" }, "没有可查看的历史。可先在对应运行时详情里开启只读历史授权。") : rtGroupByWorkspace(hist.entries).map((g) => h("details", { class: "rt-hist-group", open: !!(ui.rt.historyOpen || {})[g.key], ontoggle: (ev) => { (ui.rt.historyOpen ||= {})[g.key] = ev.currentTarget.open; } },
+            h("summary", { title: g.path }, h("span", { class: "rt-group-name" }, g.label), h("span", { class: "rt-group-count" }, String(g.entries.length))),
+            h("ul", { class: "rt-ul" }, g.entries.map((e) => h("li", {}, h("a", { class: "rt-item", href: e.href, onclick: rtCloseSheet },
+              rtAvatar(e.runtimeKind, e.model),
+              h("span", { class: "rt-item-main" },
+                h("span", { class: "rt-item-top" }, h("span", { class: "rt-item-title" }, e.title), h("time", { class: "rt-item-time" }, rtAgo(e.lastActivityAt))),
+                h("span", { class: "rt-item-sub" }, h("span", { class: "rt-item-model" }, rtModelShort(e.model) || RT_KIND[e.runtimeKind]))))))))),
+          hist.total > hist.entries.length ? h("p", { class: "muted small" }, `共 ${hist.total} 项，显示最近 ${hist.entries.length} 项`) : null,
+        ],
+  ];
 }
 
 const RT_HIST_NOTE = {
@@ -831,87 +1410,16 @@ const RT_HIST_NOTE = {
  */
 function rtMaxRunningPicker(s) {
   const cur = s.maxRunningPerProfile;
-  return h("span", { class: "rt-maxrun" }, "每个共享账号同时 ",
-    h("select", { "aria-label": "并发会话上限", disabled: ui.rt.busy === "max-running", onchange: async (ev) => {
+  return h("span", { class: "rt-maxrun" },
+    h("select", { class: "rt-inline-select", "aria-label": "并发会话上限", disabled: ui.rt.busy === "max-running", onchange: async (ev) => {
       const next = Number(ev.target.value);
       if (next > cur && !confirm(`把并发会话上限从 ${cur} 提高到 ${next}？\n同一账号同时跑更多会话，更容易用满 5 小时 / 周额度。`)) { ev.target.value = String(cur); return; }
       ui.rt.busy = "max-running"; ui.rt.error = "";
-      try { ui.rt.settings = await api("/api/runtime-settings/max-running", { method: "PUT", body: JSON.stringify({ maxRunningPerProfile: next }) }); rtWriteCache(); announce(`并发会话上限已改为 ${next}`); }
+      try { ui.rt.settings = await api("/api/runtime-settings/max-running", { method: "PUT", body: JSON.stringify({ maxRunningPerProfile: next }) }); if (typeof rtWriteCache === "function") rtWriteCache(); announce(`并发会话上限已改为 ${next}`); }
       catch (e) { ui.rt.error = `并发会话上限：${e.message}`; }
       ui.rt.busy = ""; renderMain();
-    } }, [1, 2, 3, 4, 5, 6, 7, 8].map((n) => h("option", { value: String(n), selected: n === cur }, String(n)))),
-    " 个", ui.rt.busy === "max-running" ? h("span", { class: "muted" }, " 保存中…") : null);
-}
-
-function rtSettingsCard(a, active = true) {
-  const s = ui.rt.settings;
-  if (!s) return null;
-  // 服务端总会给全部 runtime；快照缺某一项时补默认，不让一个缺项把整页设置画崩
-  for (const k of RT_KINDS) (s.history ||= {})[k] ||= { enabled: false, roots: [] };
-  const editable = a && a.canEditSettings;
-  const own = (k, src) => src.workspaceRootsByRuntime && src.workspaceRootsByRuntime[k] != null;
-  const paneAttrs = { class: "card rt-settings rt-config-pane", id: "rt-sec-settings", "data-rt-pane": "settings", "data-rt-pane-active": String(active) };
-  if (!editable) {
-    // 对外入口只读：直接给结论，不铺一页禁用的输入框
-    const paths = (arr) => arr.length ? h("span", { class: "mono small" }, arr.join("、")) : h("span", { class: "muted small" }, "无");
-    return h("section", paneAttrs,
-      h("div", { class: "rt-sec-head" }, h("h2", {}, "设置与授权"), h("span", { class: "muted small" }, a && a.control ? "并发上限可以在这里改；其余只读，在本机入口（127.0.0.1）修改" : "只读 · 在本机入口（127.0.0.1）修改")),
-      h("dl", { class: "kv rt-facts" },
-        h("dt", {}, "目录根"), h("dd", { title: "允许新建会话的工作目录根" }, paths(s.workspaceRoots)),
-        h("dt", {}, "对外入口"), h("dd", { class: "small" }, `查看${s.publicHistory ? "已开启" : "关闭"} · 控制${s.publicControl ? "已开启" : "关闭"}`),
-        h("dt", {}, "并发上限"), h("dd", { class: "small" }, a && a.control ? rtMaxRunningPicker(s) : `每个共享账号同时 ${s.maxRunningPerProfile} 个`)),
-      h("div", { class: "rt-settings-grid" }, RT_KINDS.map((k) => h("div", { class: "rt-settings-col" },
-        h("h3", {}, h("span", { class: `rt-glyph ${k}`, "aria-hidden": "true" }, RT_GLYPH[k]), RT_KIND[k]),
-        h("dl", { class: "kv rt-facts" },
-          h("dt", {}, "工作目录"), h("dd", {}, own(k, s) ? (s.workspaceRootsByRuntime[k].length ? paths(s.workspaceRootsByRuntime[k]) : h("span", { class: "warn-text small" }, "禁止新建")) : h("span", { class: "muted small" }, "继承全局")),
-          h("dt", {}, "历史授权"), h("dd", {}, s.history[k].enabled ? paths(s.history[k].roots) : h("span", { class: "muted small" }, "关闭")),
-          k === "codex" && s.history[k].enabled && (s.history[k].originators || []).length ? [h("dt", {}, "创建方"), h("dd", { class: "small" }, s.history[k].originators.join("、"))] : null)))));
-  }
-  const d = ui.rt.settingsDraft || (ui.rt.settingsDraft = JSON.parse(JSON.stringify(s)));
-  const lines = (arr) => arr.join("\n");
-  const parse = (v) => v.split("\n").map((x) => x.trim()).filter(Boolean);
-  // 可选模型在各运行时卡片里单独保存，这里不带上，免得用旧值覆盖
-  const body = () => { const { enabledModelsByRuntime: _m, defaultSessionByRuntime: _d, updatedAt: _u, ...rest } = d; return rest; };
-  const base = () => { const { enabledModelsByRuntime: _m, defaultSessionByRuntime: _d, updatedAt: _u, ...rest } = s; return rest; };
-  const isDirty = () => JSON.stringify(body()) !== JSON.stringify(base());
-  // 输入框只改草稿、不整页重绘；保存条按是否有改动显示
-  const touched = () => { document.querySelector(".rt-savebar")?.classList.toggle("dirty", isDirty()); };
-  const save = async () => {
-    ui.rt.busy = "settings"; ui.rt.error = ""; renderMain();
-    try { ui.rt.settings = await api("/api/runtime-settings", { method: "PUT", body: JSON.stringify(body()) }); ui.rt.settingsDraft = null; announce("设置已保存"); }
-    catch (e) { ui.rt.error = `设置：${e.message}`; }
-    ui.rt.busy = ""; renderMain();
-  };
-  const area = (key, value, oninput, extra = {}) => h("textarea", { rows: String(Math.min(4, Math.max(2, value.length + 1))), "data-key": key, value: lines(value), oninput: (ev) => { oninput(parse(ev.target.value)); touched(); }, ...extra });
-  return h("section", paneAttrs,
-    h("div", { class: "rt-sec-head" }, h("h2", {}, "设置与授权"), h("span", { class: "muted small" }, "只在本机入口可改")),
-    h("div", { class: "rt-settings-top" },
-      h("label", { class: "rt-field" }, "允许新建会话的工作目录根（每行一个绝对路径）",
-        area("rt-set-ws", d.workspaceRoots, (v) => { d.workspaceRoots = v; })),
-      h("div", { class: "rt-settings-side" },
-        h("label", { class: "rt-check" }, h("input", { type: "checkbox", checked: d.publicHistory, onchange: (ev) => { d.publicHistory = ev.target.checked; touched(); } }), " 对外入口可查看外部会话"),
-        h("label", { class: "rt-check" }, h("input", { type: "checkbox", checked: d.publicControl, onchange: (ev) => { d.publicControl = ev.target.checked; touched(); } }), " 对外入口可创建、续聊、停止与审批"),
-        h("label", { class: "rt-check" }, "共享账号同时调用上限 ",
-          h("select", { "aria-label": "共享账号同时调用上限", onchange: (ev) => { d.maxRunningPerProfile = Number(ev.target.value); touched(); } }, [1, 2, 3, 4, 5, 6, 7, 8].map((n) => h("option", { value: String(n), selected: d.maxRunningPerProfile === n }, String(n))))),
-        h("p", { class: "muted small" }, "对外开启前确认：对外登录使用服务端会话（可过期、可单独吊销），且所有可达入口都经过登录或 Cloudflare Access。"))),
-    h("div", { class: "rt-settings-grid" }, RT_KINDS.map((k) => h("fieldset", { class: "rt-settings-col" },
-      h("legend", {}, h("span", { class: `rt-glyph ${k}`, "aria-hidden": "true" }, RT_GLYPH[k]), RT_KIND[k]),
-      h("label", { class: "rt-check" }, h("input", { type: "checkbox", checked: own(k, d), onchange: (ev) => {
-        if (!d.workspaceRootsByRuntime) d.workspaceRootsByRuntime = {};
-        d.workspaceRootsByRuntime[k] = ev.target.checked ? [] : null;
-        renderMain();
-      } }), " 单独配置工作目录（空 = 禁止新建）"),
-      own(k, d) ? area(`rt-set-ws-${k}`, d.workspaceRootsByRuntime[k], (v) => { d.workspaceRootsByRuntime[k] = v; }, { placeholder: "每行一个绝对路径；留空 = 禁止新建", "aria-label": `${RT_KIND[k]} 工作目录` })
-        : h("p", { class: "muted small rt-inherit" }, "继承全局目录根"),
-      h("label", { class: "rt-check", title: RT_HIST_NOTE[k] }, h("input", { type: "checkbox", checked: d.history[k].enabled, onchange: (ev) => { d.history[k].enabled = ev.target.checked; renderMain(); } }), " 允许只读这些目录里的历史会话"),
-      d.history[k].enabled ? [
-        area(`rt-set-h-${k}`, d.history[k].roots, (v) => { d.history[k].roots = v; }, { placeholder: "/Users/…/项目目录", "aria-label": `${RT_KIND[k]} 历史授权目录` }),
-        k === "codex" ? area("rt-set-orig-codex", d.history[k].originators || [], (v) => { d.history[k].originators = v; }, { placeholder: "只读这些创建方，如 Codex Desktop（留空 = 不限）", "aria-label": "Codex 历史创建方" }) : null,
-        h("p", { class: "muted small" }, RT_HIST_NOTE[k])] : null))),
-    h("div", { class: `rt-savebar${isDirty() ? " dirty" : ""}` },
-      h("span", { class: "small" }, "设置有未保存的修改"),
-      h("button", { type: "button", class: "btn primary", disabled: ui.rt.busy === "settings", onclick: save }, ui.rt.busy === "settings" ? "保存中…" : "保存设置"),
-      h("button", { type: "button", class: "btn", onclick: () => { ui.rt.settingsDraft = null; renderMain(); } }, "放弃修改")));
+    } }, [1, 2, 3, 4, 5, 6, 7, 8].map((n) => h("option", { value: String(n), selected: n === cur }, `${n} 个`))),
+    ui.rt.busy === "max-running" ? h("span", { class: "muted small" }, " 保存中…") : null);
 }
 
 // Definitions only; the active route owns reads and rendering.

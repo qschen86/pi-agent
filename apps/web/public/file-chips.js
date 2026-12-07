@@ -96,6 +96,14 @@ function fileChipBuild(reference,context=fileRenderContext){
  if(context?.baseDir&&!/^(?:\/|~\/|file:\/\/)/i.test(reference.path))reference={...reference,path:fileResolveRelative(reference.path,context.baseDir)};
  // 省略了目录的相对路径：带上同一条消息里写过的目录，点开时服务端先按这些目录找
  else if(context?.hints?.length&&!reference.hints&&!/^(?:\/|~\/|file:\/\/)/i.test(reference.path))reference={...reference,hints:context.hints};
+ // 非会话来源的独立文档（如待办文档附件、设计规范）：优先交给自定义链接处理器，否则不画会报错的会话文件按钮
+ if(context?.localFileChips===false){
+  if(typeof context.onOpenFile==='function'){
+   const custom=context.onOpenFile(reference);
+   if(custom)return h('button',{type:'button',class:'file-chip','data-file-type':fileType(reference.path),'data-file-path':reference.path,title:reference.path,'aria-label':`预览 ${reference.label||reference.path.split('/').pop()}：${reference.path}`,onclick:ev=>custom(ev.currentTarget)},fileIcon(fileType(reference.path)),h('span',{class:'file-chip-label'},reference.label||reference.path.split('/').pop()));
+  }
+  return h('span',{class:'file-chip-inert',title:reference.path},reference.label||String(reference.path||'').split('/').pop());
+ }
  // SVG / Mermaid / PlantUML 文件：胶囊里直接显示缩略图，点击用图片查看器放大（diagram-preview.js）
  const diagram=context?.thumbs!==false&&typeof diagramKindForPath==='function'?diagramKindForPath(reference.path):null;
  if(diagram&&fileBase(context)&&typeof diagramFileChip==='function')return diagramFileChip(reference,context,diagram);
@@ -107,8 +115,10 @@ function fileChipBuild(reference,context=fileRenderContext){
  // 位图引用：消息里直接显示缩略图（压缩 WebP），点击进放大查看器；读不到再退回文字胶囊
  const thumbUrl=context?.thumbs!==false&&FILE_ZOOM_IMAGE.test(reference.path)?fileImageUrl(reference.path,context,'thumb',reference.hints):null;
  if(thumbUrl){
-  const img=h('img',{src:thumbUrl,alt:reference.label||name,loading:'lazy',decoding:'async',draggable:'false'});
-  const button=h('button',{type:'button',class:'file-chip file-chip-image','data-file-type':type,'data-file-path':reference.path,'data-file-hints':reference.hints?.length?JSON.stringify(reference.hints):null,title:reference.path,'aria-label':`预览 ${reference.label||name}：${reference.path}`,onclick:ev=>openFilePreview(reference,context,ev.currentTarget)},img);
+  const alt=reference.label||name;
+  const img=h('img',{src:thumbUrl,alt,loading:'lazy',decoding:'async',draggable:'false'});
+  const docCaption=context?.document&&reference.isImageSyntax&&reference.label?h('span',{class:'md-inline-image-cap'},reference.label):null;
+  const button=h('button',{type:'button',class:`file-chip file-chip-image${context?.document?' md-doc-image':''}`,'data-file-type':type,'data-file-path':reference.path,'data-file-hints':reference.hints?.length?JSON.stringify(reference.hints):null,title:reference.path,'aria-label':`预览 ${alt}：${reference.path}`,onclick:ev=>openFilePreview(reference,context,ev.currentTarget)},img,docCaption);
   img.addEventListener('error',()=>button.replaceWith(fileChip(reference,{...context,thumbs:false})),{once:true});
   return button;
  }
@@ -154,7 +164,7 @@ function fileDecorate(container,context){
 }
 /** 大预览独占一行；表格、代码和缩略图内部保留原排版。原文分隔符保留在 DOM，避免复制丢字。 */
 function fileLayoutPreviews(container){
- for(const card of container.querySelectorAll('.file-chip-doc,.file-chip-image,.file-chip-diagram')){
+ for(const card of container.querySelectorAll('.file-chip-doc,.file-chip-image,.file-chip-diagram,.md-inline-image')){
   if(card.closest('td,th,pre,code,.doc-thumb-page'))continue;
   card.classList.add('file-preview-block');
   const next=card.nextSibling;
@@ -179,9 +189,32 @@ function fileImageUrl(path,context,size,hints){
  for(const hint of hints||[])query.append('hint',hint);
  return `${base}/file-content?${query}`;
 }
-/** 图片直接进放大查看器（和看上传图片一样能缩放、拖动）；同一条消息里的其他图片可左右切换 */
+/** Markdown 文档里的图片（本地位图 + 外链/站内/data 图）：同篇文档内可左右切换，自动挂在当前顶层浮层之上 */
+function openMarkdownImageZoom(trigger,context){
+ if(typeof openImageZoom!=='function'||!trigger)return false;
+ const scope=trigger.closest?.('.file-preview-doc,.rt-row,.room-bubble,.rt-md')||document;
+ const items=[];let activeIndex=-1;
+ for(const el of scope.querySelectorAll('.md-inline-image,.file-chip[data-file-type="image"]')){
+  if(el.matches('.md-inline-image')){
+   const src=el.getAttribute('data-md-img-src');if(!src)continue;
+   if(el===trigger)activeIndex=items.length;
+   items.push({src,original:src,name:el.getAttribute('data-md-img-name')||'图片'});
+  }else if(context&&fileBase(context)){
+   const p=el.getAttribute('data-file-path');if(!p||!FILE_ZOOM_IMAGE.test(p))continue;
+   let hints;try{hints=JSON.parse(el.getAttribute('data-file-hints')||'null')||undefined;}catch{}
+   if(el===trigger)activeIndex=items.length;
+   items.push({src:fileImageUrl(p,context,'view',hints),original:fileImageUrl(p,context,undefined,hints),name:p.split('/').pop(),kind:'file',path:p});
+  }
+ }
+ if(!items.length)return false;
+ openImageZoom(items,Math.max(0,activeIndex));
+ return true;
+}
+/** 图片直接进放大查看器（和看上传图片一样能缩放、拖动）；同一条消息或同一篇文档里的其他图片可左右切换 */
 function openImageReference(ref,context,trigger){
  if(typeof openImageZoom!=='function'||!FILE_ZOOM_IMAGE.test(ref.path)||!fileBase(context))return false;
+ // 预览弹窗里的文档配图：按当前文档内的全部图片切图，避免跳去外层会话图库或被弹窗盖住
+ if(trigger?.closest?.('.file-preview-doc'))return openMarkdownImageZoom(trigger,context);
  if(context?.sessionId && typeof rtOpenSessionImages==='function' && rtOpenSessionImages(context.sessionId,{src:fileImageUrl(ref.path,context,'view',ref.hints),original:fileImageUrl(ref.path,context,undefined,ref.hints),name:ref.path.split('/').pop(),kind:'file',path:ref.path,...(ref.hints?.length?{hints:ref.hints}:{})},trigger))return true;
  const scope=trigger?.closest?.('.rt-row,.room-bubble'),paths=[],hintsOf={};
  for(const chip of scope?scope.querySelectorAll('.file-chip[data-file-type="image"]'):[]){const p=chip.getAttribute('data-file-path');if(p&&FILE_ZOOM_IMAGE.test(p)&&!paths.includes(p)){paths.push(p);try{hintsOf[p]=JSON.parse(chip.getAttribute('data-file-hints')||'null')||undefined;}catch{}}}
@@ -316,56 +349,82 @@ function fileArtifactSource(ref,context,trigger){
  const row=trigger?.closest?.('.rt-row[data-ev-key]')||filePreviewTrigger?.closest?.('.rt-row[data-ev-key]'),name=ref.path.split('/').pop();
  return {type:'file',sessionId:context.sessionId,path:ref.path,...(ref.hints?.length?{hints:ref.hints}:{}),name,...(row?.dataset.evKey?{eventKey:row.dataset.evKey}:{}),...(Number(row?.dataset.evSeq)?{eventSeq:Number(row.dataset.evSeq)}:{})};
 }
-async function openFilePreview(ref,context,trigger){
- if(openImageReference(ref,context,trigger))return;
+/** 平台统一的文件 / Markdown 预览器：会话、产物、待办文档附件、设计规范等所有入口共用同一浮层与排版引擎。 */
+async function openUnifiedPreview(spec,trigger){
  // 预览里的 Markdown 链接点开新文件时替换当前面板，焦点仍回到最初的消息
  const origin=trigger?.closest?.('.file-preview-dialog')?filePreviewTrigger:trigger;
- filePreviewClose?.(false);const generation=++filePreviewGeneration;filePreviewTrigger=origin;
- const name=ref.path.split('/').pop(),type=fileType(ref.path),markdown=FILE_MARKDOWN.test(ref.path),html=FILE_HTML.test(ref.path);
- // 产物入口：文件预览从聊天打开时加入，从产物打开时编辑；回到会话只在从产物打开时出现（聊天里本来就在这里）。
- const fromArtifact=!!context?.artifactSource;
- const artifactSource=context?.artifactSource||fileArtifactSource(ref,context,trigger);
- const artifactKind=html||markdown?'document':type==='video'?'video':type==='image'?'image':null;
+ filePreviewClose?.(false,'replace');const generation=++filePreviewGeneration;filePreviewTrigger=origin;
+ const name=spec.name||'文档预览',pathText=spec.path||'',type=spec.type||fileType(pathText||name);
+ const markdown=!!spec.markdown,html=!!spec.html,line=spec.line;
+ const fromArtifact=!!spec.fromArtifact,artifactSource=spec.artifactSource||null,artifactKind=spec.artifactKind||null;
  const canCollect=!!(artifactSource&&artifactKind&&window.piArtifactCollect);
  // Markdown 默认排版、HTML 默认按网页显示；引用带行号时先看原文
- const state={view:(markdown||html)&&!ref.line?'rendered':'raw',wrap:type!=='code',data:null};
- const body=h('div',{class:'file-preview-body'},h('p',{role:'status',class:'muted'},'正在读取…'));
- const meta=h('p',{class:'file-preview-meta',title:'显示文件当前内容，不是消息发出时的快照'},'当前内容');
+ const state={view:spec.view||((markdown||html)&&!line?'rendered':'raw'),wrap:spec.wrap!==undefined?!!spec.wrap:type!=='code',data:null,contentRoot:null};
+ const body=h('div',{class:'file-preview-body',tabindex:'0'},h('p',{role:'status',class:'muted'},'正在读取…'));
+ const meta=h('p',{class:'file-preview-meta',title:spec.metaTitle||'显示文件当前内容'},spec.initialMeta||'当前内容');
  const viewBtn=h('button',{type:'button',class:'btn small ghost file-preview-toggle',hidden:true,onclick:()=>{state.view=state.view==='rendered'?'raw':'rendered';render();}});
  const wrapBtn=h('button',{type:'button',class:'btn small ghost file-preview-toggle',hidden:true,onclick:()=>{state.wrap=!state.wrap;render();}});
  const openLink=h('a',{class:'btn small ghost file-preview-open',target:'_blank',rel:'noopener noreferrer',hidden:true,title:'在新窗口打开网页（同样在沙箱里）'},'新窗口');
- const copyBtn=h('button',{type:'button',class:'btn small ghost file-preview-copy',onclick:()=>{navigator.clipboard?.writeText(ref.path).then(()=>{copyBtn.textContent='已复制';setTimeout(()=>{copyBtn.textContent='复制路径';},1500);}).catch(()=>{});}},'复制路径');
- const close=(restoreFocus=true)=>{if(generation===filePreviewGeneration)filePreviewGeneration++;dialog.close();dialog.remove();if(filePreviewClose===close)filePreviewClose=null;if(restoreFocus&&origin?.isConnected)origin.focus();};
- // 头部两行：文件名 + 操作按钮；路径 + 大小/修改时间（手机全屏时尽量少占高度）
+ const downloadLink=spec.download?.href?h('a',{class:'btn small ghost file-preview-download',href:spec.download.href,download:spec.download.filename||`${name.replace(/\.md$/i,'')}.md`,title:spec.download.title||'下载 .md','aria-label':spec.download.ariaLabel||'下载 .md'},spec.download.label||'下载'):null;
+ const copyMode=spec.copyMode||(pathText?'path':'content');
+ const copyLabel=spec.copyLabel||(copyMode==='content'?'复制全文':'复制路径');
+ const copyBtn=copyMode==='none'?null:h('button',{type:'button',class:'btn small ghost file-preview-copy',onclick:async()=>{
+  const value=copyMode==='content'?(state.data?.text??''):pathText;
+  try{
+   if(typeof rtWriteClipboard==='function')await rtWriteClipboard(String(value));
+   else await navigator.clipboard?.writeText(String(value));
+   copyBtn.textContent='已复制';
+  }catch{copyBtn.textContent='复制失败';}
+  setTimeout(()=>{if(copyBtn.isConnected)copyBtn.textContent=copyLabel;},1500);
+ }},copyLabel);
+ let closed=false;
+ const close=(restoreFocus=true,reason='user')=>{
+  if(closed)return;closed=true;
+  if(generation===filePreviewGeneration)filePreviewGeneration++;
+  try{dialog.close();}catch{}
+  dialog.remove();
+  if(filePreviewClose===close)filePreviewClose=null;
+  spec.onClose?.(reason);
+  if(restoreFocus&&origin?.isConnected)origin.focus();
+ };
+ // 头部两行：文件名 + 操作按钮；路径/副标题 + 大小/修改时间（手机全屏时尽量少占高度）
+ const pathEl=h('p',{class:'file-preview-path',title:pathText||spec.subtitle||name},h('bdi',{},pathText||spec.subtitle||''));
  const head=h('header',{class:'file-preview-head'},
   h('div',{class:'file-preview-title'},h('span',{class:'file-preview-icon','data-file-type':type},fileIcon(type)),h('strong',{title:name},name)),
-  h('div',{class:'file-preview-tools'},viewBtn,wrapBtn,openLink,copyBtn,h('button',{type:'button',class:'btn small ghost file-preview-close','aria-label':'关闭',onclick:()=>close()},'关闭')),
-  h('p',{class:'file-preview-path',title:ref.path},h('bdi',{},ref.path)),meta);
+  h('div',{class:'file-preview-tools'},viewBtn,wrapBtn,openLink,downloadLink,copyBtn,h('button',{type:'button',class:'btn small ghost file-preview-close','aria-label':'关闭',onclick:()=>close(true,'close-button')},'关闭')),
+  pathEl,meta);
  const panel=h('div',{class:'file-preview-panel'},head,body);
- /* 产物：右下角常驻控件；图片把当前画面交给打标，文档只带正文节选（服务端截前 800 字）。 */
  let mediaNode=null;
  const control=canCollect&&typeof window.piArtifactCollect?.control==='function'?window.piArtifactCollect.control({
   kind:artifactKind,title:name,source:artifactSource,variant:'light',
   ...(artifactKind==='image'?{capture:()=>window.piArtifactCollect.captureImageElement(mediaNode)}:{}),
   ...(artifactKind==='document'?{excerpt:()=>state.data?.mode==='text'?state.data.text:''}:{}),
-  actions:fromArtifact?[{label:'回到会话',onClick:()=>{close(false);void window.piArtifactCollect.returnToSession(artifactSource);}}]:[],
+  actions:fromArtifact?[{label:'回到会话',onClick:()=>{close(false,'return-to-session');void window.piArtifactCollect.returnToSession(artifactSource);}}]:[],
  }):null;
- const dialog=h('dialog',{class:'file-preview-dialog','aria-label':'文件预览','data-markdown':markdown?'true':null,'data-html':html?'true':null},panel);
+ const dialog=h('dialog',{
+  class:`file-preview-dialog${spec.dialogClass?` ${spec.dialogClass}`:''}`,
+  'aria-label':spec.ariaLabel||'文件预览',
+  'data-markdown':markdown?'true':null,
+  'data-html':html?'true':null,
+  ...(spec.sourceKind?{'data-preview-source':spec.sourceKind}:{}),
+  ...(spec.noOverlayHistory?{'data-no-overlay-history':''}:{})
+ },panel);
+ if(typeof spec.subbar==='function'){
+  const sub=spec.subbar({dialog,body,panel,getState:()=>state,getContentRoot:()=>state.contentRoot,render:()=>render(),close});
+  if(sub)head.after(sub);
+ }
  if(control){
-  dialog.classList.add("has-artifact-footer");panel.append(control);
+  dialog.classList.add('has-artifact-footer');panel.append(control);
   if(fromArtifact){
-   const tools=h('div',{class:'artifact-preview-tools'},viewBtn,wrapBtn,openLink,copyBtn);
+   const tools=h('div',{class:'artifact-preview-tools'},viewBtn,wrapBtn,openLink,downloadLink,copyBtn);
    control.append(tools);
   }
  }
- dialog.addEventListener('cancel',e=>{e.preventDefault();close();});
+ dialog.addEventListener('cancel',e=>{e.preventDefault();close(true,'cancel');});
  // 点浮层外的遮罩关闭（dialog 本身没有内边距，点到它自己就是点在遮罩上）
- dialog.addEventListener('click',e=>{if(e.target===dialog)close();});
- filePreviewSwipe(head,panel,()=>close());
+ dialog.addEventListener('click',e=>{if(e.target===dialog)close(true,'backdrop');});
+ filePreviewSwipe(head,panel,()=>close(true,'swipe'));
  document.body.append(dialog);dialog.showModal();filePreviewClose=close;
- const base=fileBase(context);
- const query=new URLSearchParams({path:ref.path,...(context?.memberId?{memberId:context.memberId}:{})});
- for(const hint of ref.hints||[])query.append('hint',hint);
  function render(){
   const data=state.data;if(!data||data.mode!=='text')return;
   const rendered=(markdown||html)&&state.view==='rendered';
@@ -374,37 +433,87 @@ async function openFilePreview(ref,context,trigger){
   wrapBtn.hidden=rendered;wrapBtn.textContent=state.wrap?'不换行':'自动换行';
   dialog.toggleAttribute('data-rendered',rendered);
   const notice=data.truncated?h('p',{class:'file-preview-notice'},'文件较大，仅显示前 1 MB'):null;
-  if(rendered&&html){
+  if(rendered&&html&&spec.htmlUrl){
    // 网页放进沙箱 iframe：服务端同时下发 sandbox CSP，页面不同源、不能联网、拿不到控制台的登录状态
-   const url=`${base}/file-content?${query}`;openLink.href=url;
-   body.replaceChildren(h('iframe',{class:'file-preview-html',src:url,title:`网页预览：${name}`,sandbox:'allow-scripts',referrerpolicy:'no-referrer'}));
+   openLink.href=spec.htmlUrl;
+   const frame=h('iframe',{class:'file-preview-html',src:spec.htmlUrl,title:`网页预览：${name}`,sandbox:'allow-scripts',referrerpolicy:'no-referrer'});
+   state.contentRoot=frame;
+   body.replaceChildren(frame);
   }else if(rendered){
-   const dir=ref.path.includes('/')?ref.path.slice(0,ref.path.lastIndexOf('/'))||'/':'';
-   const doc=typeof rtMarkdown==='function'?rtMarkdown(data.text,{...context,baseDir:dir,foldCode:false,docThumbs:false}):h('div',{},data.text);
-   doc.classList.add('file-preview-doc');body.replaceChildren(notice||'',doc);body.scrollTop=0;
+   const dir=pathText.includes('/')?pathText.slice(0,pathText.lastIndexOf('/'))||'/':'';
+   const mdCtx={...(spec.markdownContext||{}),...(dir?{baseDir:dir}:{}),foldCode:false,docThumbs:false,document:true};
+   const doc=typeof rtMarkdown==='function'?rtMarkdown(data.text,mdCtx):h('div',{class:'rt-md'},data.text);
+   doc.classList.add('file-preview-doc');
+   state.contentRoot=doc;
+   body.replaceChildren(notice||'',doc);body.scrollTop=0;
   }else{
-   const code=filePreviewLines(data.text,ref.line,state.wrap);body.replaceChildren(notice||'',code);
+   const code=filePreviewLines(data.text,line,state.wrap);
+   state.contentRoot=code;
+   body.replaceChildren(notice||'',code);
    requestAnimationFrame(()=>code.querySelector('.active')?.scrollIntoView({block:'center'}));
   }
+  spec.onRender?.({view:state.view,rendered,contentRoot:state.contentRoot,data,body,dialog});
  }
  async function load(){
   try{
-   if(!base)throw new Error('无法定位文件所属会话或工作目录');
-   const data=await api(`${base}/file-preview?${query}`);if(generation!==filePreviewGeneration)return;
+   const data=typeof spec.initialText==='string'
+    ?{mode:'text',name,text:spec.initialText,size:spec.size,modifiedAt:spec.modifiedAt,metaText:spec.initialMeta}
+    :await spec.load();
+   if(generation!==filePreviewGeneration||closed)return;
    state.data=data;
-   const info=[filePreviewSize(data.size),data.modifiedAt?`修改于 ${filePreviewTime(data.modifiedAt)}`:''].filter(Boolean).join(' · ');
-   meta.textContent=info||'当前内容';
+   const info=data.metaText||[filePreviewSize(data.size),data.modifiedAt?`修改于 ${filePreviewTime(data.modifiedAt)}`:''].filter(Boolean).join(' · ');
+   meta.textContent=info||spec.initialMeta||'当前内容';
    body.replaceChildren();
    if(data.mode==='text')render();
-   else if(['image','pdf','audio','video'].includes(data.mode)){
-    const url=`${base}/file-content?${query}`;
-    // 视频默认走 720p30 轻量预览（服务端按需转码并缓存）；原片仍可通过不带 size 的地址取。
-    const mediaUrl=data.mode==='video'?`${url}&size=preview`:url;
-    const node=data.mode==='image'?h('img',{src:url,alt:data.name}):data.mode==='pdf'?h('iframe',{src:url,title:data.name,class:'file-preview-pdf'}):data.mode==='video'?h('video',{src:mediaUrl,controls:true,preload:'none',playsinline:''}):h(data.mode,{src:url,controls:true,preload:'metadata'});
+   else if(['image','pdf','audio','video'].includes(data.mode)&&spec.mediaUrlFor){
+    const {url,mediaUrl}=spec.mediaUrlFor(data);
+    const node=data.mode==='image'?h('img',{src:url,alt:data.name||name}):data.mode==='pdf'?h('iframe',{src:url,title:data.name||name,class:'file-preview-pdf'}):data.mode==='video'?h('video',{src:mediaUrl,controls:true,preload:'none',playsinline:''}):h(data.mode,{src:url,controls:true,preload:'metadata'});
     mediaNode=node;
     node.addEventListener('error',()=>body.replaceChildren(h('p',{role:'alert',class:'file-preview-empty'},'浏览器不支持此格式预览')));body.append(h('div',{class:'file-preview-media'},node));
-   }else body.append(h('div',{class:'file-preview-empty'},h('p',{},'暂不支持此格式预览'),h('p',{class:'muted'},`${data.name} · ${data.type} · ${filePreviewSize(data.size)}`)));
-  }catch(e){if(generation!==filePreviewGeneration)return;body.replaceChildren(h('div',{class:'file-preview-empty'},h('p',{role:'alert',class:'field-error'},e.message),h('button',{type:'button',class:'btn small',onclick:()=>{body.replaceChildren(h('p',{role:'status',class:'muted'},'正在读取…'));void load();}},'重试')));}
+   }else body.append(h('div',{class:'file-preview-empty'},h('p',{},'暂不支持此格式预览'),h('p',{class:'muted'},`${data.name||name} · ${data.type||''} · ${filePreviewSize(data.size)}`)));
+  }catch(e){
+   if(generation!==filePreviewGeneration||closed)return;
+   body.replaceChildren(h('div',{class:'file-preview-empty'},h('p',{role:'alert',class:'field-error'},e?.message||'读取失败'),h('button',{type:'button',class:'btn small',onclick:()=>{body.replaceChildren(h('p',{role:'status',class:'muted'},'正在读取…'));void load();}},'重试')));
+  }
  }
  await load();
+ return {dialog,close,render,body};
+}
+/** 独立 Markdown 文档入口（待办文档附件、设计规范等）：走与 openFilePreview 完全一致的预览器 */
+function openMarkdownPreview(spec,trigger){
+ return openUnifiedPreview({
+  ...spec,
+  type:'text',
+  markdown:true,
+  html:false,
+  markdownContext:{localFileChips:false,...(spec.markdownContext||{})}
+ },trigger);
+}
+function closeFilePreview(restoreFocus=false,reason='programmatic'){
+ filePreviewClose?.(restoreFocus,reason);
+}
+async function openFilePreview(ref,context,trigger){
+ if(openImageReference(ref,context,trigger))return;
+ const name=ref.path.split('/').pop(),type=fileType(ref.path),markdown=FILE_MARKDOWN.test(ref.path),html=FILE_HTML.test(ref.path);
+ // 产物入口：文件预览从聊天打开时加入，从产物打开时编辑；回到会话只在从产物打开时出现（聊天里本来就在这里）。
+ const fromArtifact=!!context?.artifactSource;
+ const artifactSource=context?.artifactSource||fileArtifactSource(ref,context,trigger);
+ const artifactKind=html||markdown?'document':type==='video'?'video':type==='image'?'image':null;
+ const base=fileBase(context);
+ const query=new URLSearchParams({path:ref.path,...(context?.memberId?{memberId:context.memberId}:{})});
+ for(const hint of ref.hints||[])query.append('hint',hint);
+ const contentUrl=base?`${base}/file-content?${query}`:'';
+ return openUnifiedPreview({
+  name,path:ref.path,type,markdown,html,line:ref.line,
+  fromArtifact,artifactSource,artifactKind,
+  sourceKind:fromArtifact?'artifact':'session',
+  metaTitle:'显示文件当前内容，不是消息发出时的快照',
+  htmlUrl:contentUrl,
+  markdownContext:context,
+  mediaUrlFor:(data)=>({url:contentUrl,mediaUrl:data.mode==='video'?`${contentUrl}&size=preview`:contentUrl}),
+  load:async()=>{
+   if(!base)throw new Error('无法定位文件所属会话或工作目录');
+   return api(`${base}/file-preview?${query}`);
+  }
+ },trigger);
 }

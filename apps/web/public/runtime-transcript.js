@@ -651,10 +651,81 @@ function rtDisplayTurnNo(turnNo) {
   const turn = ui.rt.view?.session?.turns?.find(t => t.turnNo === turnNo || t.executionTurnNos?.includes(turnNo));
   return turn?.displayTurnNo ?? ui.rt.events?.find(e => e.turnNo === turnNo && e.displayTurnNo)?.displayTurnNo ?? turnNo;
 }
+function rtIsContextInjection(e) {
+  if (!e || e.kind !== "notice" || e.source !== "platform") return false;
+  const key = String(e.key || "");
+  return key.startsWith("platform-memory:") || key.startsWith("platform-design:") || key.startsWith("platform-skill:");
+}
+function rtContextItemSummary(item) {
+  const key = String(item.key || ""), text = String(item.text || "");
+  if (key.startsWith("platform-memory:")) {
+    const inj = item.injection;
+    if (text.startsWith("已补载")) {
+      const n = inj?.count ?? Number(/：(\d+)\s*条/.exec(text)?.[1] || 0);
+      return n ? `补载界面记忆 ${n}` : "补载界面记忆";
+    }
+    if (inj) {
+      const rules = inj.rules?.length || 0;
+      if (inj.count > 0) return `记忆 ${inj.count}${rules ? `（${rules} 强约束）` : ""}`;
+      return `记忆索引${inj.onDemand !== undefined ? ` ${inj.onDemand}` : ""}`;
+    }
+    const m = /记忆：(\d+)\s*条/.exec(text);
+    const r = /其中\s*(\d+)\s*条强约束/.exec(text);
+    if (m) return `记忆 ${m[1]}${r ? `（${r[1]} 强约束）` : ""}`;
+    return "公共记忆";
+  }
+  if (key.startsWith("platform-design:")) return text.includes("已提醒") ? "设计规范提醒" : "设计规范";
+  if (key.startsWith("platform-skill:")) {
+    const names = text.replace(/^已载入平台技能：/, "").trim();
+    return names ? `技能 ${names}` : "平台技能";
+  }
+  return text || "上下文";
+}
+function rtContextItemTitle(item) {
+  const key = String(item.key || "");
+  if (item.injection?.label) return item.injection.label;
+  if (key.startsWith("platform-memory:")) return "平台公共记忆";
+  if (key.startsWith("platform-design:")) return "平台设计规范";
+  if (key.startsWith("platform-skill:")) return "平台技能";
+  return "平台上下文";
+}
+function rtContextInjectionRow(e, sid, { time, flags }) {
+  const items = e.contextGroups || [e];
+  const parts = items.map(rtContextItemSummary);
+  const label = `本轮上下文 · ${parts.join(" · ")}`;
+  const totalChars = items.reduce((sum, item) => sum + (item.injection?.text ? Array.from(item.injection.text).length : 0), 0);
+  return h("section", { "data-ev-key": e.key, "data-ev-seq": String(e.seq), class: "rt-row rt-system-message rt-context-notice", "aria-label": "本轮载入上下文" },
+    rtLazyFold({ class: "rt-context-fold" },
+      h("summary", { class: "rt-context-pill", "aria-label": `${label}，展开或收起明细` },
+        h("span", { class: "rt-context-dot", "aria-hidden": "true" }),
+        h("span", { class: "rt-context-text" }, label),
+        h("span", { class: "rt-system-caret", "aria-hidden": "true" }, "›")),
+      () => h("div", { class: "rt-context-panel" },
+        h("div", { class: "rt-context-panel-head" },
+          h("span", { class: "muted small" }, `共载入 ${items.length} 项平台上下文${totalChars ? ` · 约 ${totalChars.toLocaleString("zh-CN")} 字` : ""}`),
+          time),
+        ...items.map((item) => {
+          const chars = item.injection?.text ? Array.from(item.injection.text).length : 0;
+          const metaParts = [
+            chars ? `${chars.toLocaleString("zh-CN")} 字` : "",
+            item.injection?.onDemand ? `按需索引 ${item.injection.onDemand} 条` : ""
+          ].filter(Boolean);
+          return h("div", { class: "rt-context-item" },
+            h("div", { class: "rt-context-item-head" },
+              h("strong", {}, rtContextItemTitle(item)),
+              metaParts.length ? h("span", { class: "muted small" }, metaParts.join(" · ")) : null),
+            h("p", { class: "rt-context-item-desc" }, item.text || ""),
+            item.injection?.text ? h("details", { class: "rt-context-raw" },
+              h("summary", {}, "查看注入原文"),
+              h("pre", { class: "rt-context-raw-body" }, item.injection.text)) : null);
+        }),
+        flags), null, `${sid}:${e.key}:context`));
+}
 function rtBlocks(events, group = true) {
   const out = [];
   const checks = new Map();
   const background = new Map();
+  const contexts = new Map();
   const recovery = rtRecoveryState();
   // 同一次部署结果可能同时有时间线与平台系统事件两条：只画一行
   const hidden = rtDeploymentNoticeDuplicates(events);
@@ -671,6 +742,16 @@ function rtBlocks(events, group = true) {
       const end = events.find(x => x.kind === "turn-status" && x.turnNo === e.turnNo && ["completed", "cancelled", "failed", "interrupted", "unknown"].includes(x.status));
       const combined = { ...e, backgroundGroups: [e], backgroundEnd: end };
       background.set(key, combined);
+      out.push({ event: combined });
+      continue;
+    }
+    // 同轮的平台载入提示（公共记忆 / 设计规范 / 平台技能）合并为单行可展开胶囊，原始记录保留。
+    if (rtIsContextInjection(e)) {
+      const key = e.turnNo ?? e.key;
+      const existing = contexts.get(key);
+      if (existing) { existing.contextGroups.push(e); continue; }
+      const combined = { ...e, contextGroups: [e] };
+      contexts.set(key, combined);
       out.push({ event: combined });
       continue;
     }
@@ -1334,6 +1415,108 @@ function rtEnforcementEnd(e, sid, time, flags) {
     fold, flags);
 }
 
+/* ------------------------------ 上下文压缩卡 ------------------------------ */
+
+/** 触发方式：Pi 只给三种 reason，其它一律不猜 */
+const RT_COMPACTION_REASON = { manual: "手动压缩", threshold: "达到水位自动压缩", overflow: "超出窗口被迫压缩" };
+/** 压缩设置的来源：用户 Pi 设置 / 平台为 DeepSeek 叠加的默认值 / Pi 默认值 */
+const RT_COMPACTION_SOURCE = { settings: "Pi 设置", "platform-default": "平台 DeepSeek 默认", "pi-default": "Pi 默认" };
+
+/** 触发原因的一句话说明；阈值口径写清是「窗口 − 预留」，没拿到窗口就不写死绝对值 */
+function rtCompactionReasonText(c) {
+  const reserve = Number(c.policy?.reserveTokens) || 0;
+  const water = reserve > 0 ? `（模型窗口 − 预留 ${rtFmtTokensCn(reserve)} tokens）` : "（模型窗口 − 预留 tokens）";
+  if (c.reason === "threshold") return `上下文涨到自动压缩水位${water}`;
+  if (c.reason === "overflow") return "单次请求超出模型窗口，Pi 强制压缩";
+  if (c.reason === "manual") return "用户手动触发压缩";
+  return "触发原因未记录";
+}
+
+/**
+ * 上下文压缩卡：收起时一行给出触发方式与压缩前后 tokens，展开看策略、前后对比与摘要。
+ * 摘要按用户要求再收一层，默认不铺满整屏。
+ */
+function rtCompactionRow(e, sid = rtId(), { time, meta, flags } = {}) {
+  const c = e.compaction || {};
+  const running = c.phase === "start";
+  const aborted = !running && (!!c.aborted || !!c.error);
+  const before = Math.max(0, Math.round(Number(c.tokensBefore) || 0));
+  const after = Math.max(0, Math.round(Number(c.tokensAfter) || 0));
+  const state = aborted ? "bad" : running ? "run" : "ok";
+  const title = aborted ? "上下文压缩已中止" : running ? "正在压缩上下文" : "上下文已压缩";
+  const dropPct = before > 0 && after > 0 ? Math.max(0, Math.round((1 - after / before) * 100)) : null;
+  const reasonTag = RT_COMPACTION_REASON[c.reason] || "";
+  const summaryText = String(c.summary || "");
+  const attrs = { "data-ev-key": e.key, "data-ev-seq": String(e.seq), "data-cmp": c.reason || (running ? "running" : "done") };
+
+  const bar = (label, tokens, pct, kind) => {
+    const fill = h("span", { class: `rt-cmp-bar-fill ${kind}`, "aria-hidden": "true" });
+    // style-src 'self' 会拦内联 style 属性，宽度用 CSSOM 写
+    fill.style.width = `${Math.max(0, Math.min(100, Math.round(pct)))}%`;
+    return h("div", { class: "rt-cmp-bar-row" },
+      h("span", { class: "rt-cmp-bar-label" }, label),
+      h("span", { class: "rt-cmp-bar-track" }, fill),
+      h("span", { class: "rt-cmp-bar-val" }, tokens > 0 ? rtFmtTokensCn(tokens) : "未记录"));
+  };
+  const afterKnown = before > 0 && after > 0;
+  const compare = h("div", { class: "rt-cmp-sec" },
+    h("div", { class: "rt-cmp-sec-head" }, h("span", {}, "压缩前后")),
+    before > 0 || after > 0
+      ? h("div", { class: "rt-cmp-bars" },
+        before > 0 ? bar("压缩前", before, 100, "before") : null,
+        afterKnown ? bar("压缩后", after, (after / before) * 100, "after") : null)
+      : null,
+    afterKnown
+      ? h("p", { class: "rt-cmp-note" }, `本次省下 ${rtFmtTokensCn(before - after)} tokens（−${dropPct}%），压缩后的上下文由摘要与最近保留的原文组成`)
+      : h("p", { class: "rt-cmp-note" }, running ? "压缩还没结束：压缩后大小等 Pi 报告" : before > 0 ? "压缩后大小 Pi 未记录（历史回放只落摘要与压缩前 tokens）" : "压缩前后 tokens 都未记录"));
+
+  const p = c.policy;
+  const kv = (k, v, extra) => h("div", { class: "rt-cmp-kv-row" },
+    h("span", { class: "rt-cmp-kv-k" }, k),
+    h("span", { class: "rt-cmp-kv-v" }, v),
+    extra ? h("span", { class: "rt-cmp-kv-tag" }, extra) : null);
+  const usage = c.summaryUsage || {};
+  const usageTotal = Number(usage.total) || (Number(usage.input) || 0) + (Number(usage.output) || 0);
+  const policy = h("div", { class: "rt-cmp-sec" },
+    h("div", { class: "rt-cmp-sec-head" }, h("span", {}, "压缩策略")),
+    h("div", { class: "rt-cmp-kv" },
+      kv("触发", rtCompactionReasonText(c)),
+      p ? kv("预留", `${rtFmtTokensCn(p.reserveTokens)} tokens`, RT_COMPACTION_SOURCE[p.source] || "") : null,
+      p ? kv("近期保留", `${rtFmtTokensCn(p.keepRecentTokens)} tokens 原文不摘要`, RT_COMPACTION_SOURCE[p.source] || "") : null,
+      p ? kv("自动压缩", p.enabled ? "已开启" : "已关闭") : null,
+      usageTotal > 0 ? kv("摘要用量", `${rtFmtTokensCn(usageTotal)} tokens`) : null,
+      c.firstKeptEntryId ? kv("保留起点", c.firstKeptEntryId) : null),
+    p ? h("p", { class: "rt-cmp-note" }, "触发水位 = 模型窗口 − 预留；窗口大小由模型决定，平台没拿到具体值时不写死") : null,
+    c.error ? h("p", { class: "rt-cmp-note bad" }, `压缩失败：${c.error}`) : null,
+    aborted && !c.error ? h("p", { class: "rt-cmp-note bad" }, "已中止：历史上下文没有被替换，模型仍看到压缩前的内容") : null);
+
+  const chars = Array.from(summaryText).length;
+  const summaryFold = summaryText
+    ? h("details", { class: "rt-cmp-summary" },
+      h("summary", {},
+        h("span", { class: "rt-cmp-summary-title" }, "摘要全文（压缩后模型看到的内容）"),
+        h("span", { class: "rt-cmp-summary-meta" }, `${chars.toLocaleString("zh-CN")} 字`),
+        h("span", { class: "rt-fold-caret", "aria-hidden": "true" }, "›")),
+      h("div", { class: "rt-cmp-summary-body" },
+        h("div", { class: "rt-cmp-summary-actions" }, rtCopyButton(summaryText, "复制摘要", { announce: "已复制压缩摘要" })),
+        h("pre", { class: "rt-cmp-summary-text" }, summaryText)))
+    : h("p", { class: "rt-cmp-note" }, running ? "压缩中：摘要还没生成" : aborted ? "已中止，没有生成新摘要" : "摘要未记录");
+  const what = h("div", { class: "rt-cmp-sec" },
+    h("div", { class: "rt-cmp-sec-head" }, h("span", {}, "压缩了什么")),
+    summaryFold);
+
+  return rtLazyFold({ ...attrs, class: "rt-row fold compaction" },
+    h("summary", {},
+      h("span", { class: `rt-cmp-dot ${state}`, "aria-hidden": "true" }, aborted ? "!" : running ? "" : "✓"),
+      h("span", { class: "rt-fold-title" }, title),
+      reasonTag ? h("span", { class: `rt-cmp-tag ${state}` }, reasonTag) : null,
+      before > 0 ? h("span", { class: "rt-cmp-nums" }, `${rtFmtTokensCn(before)} → ${after > 0 ? rtFmtTokensCn(after) : "?"} tokens${dropPct !== null ? `（−${dropPct}%）` : ""}`) : null,
+      h("span", { class: "rt-fold-caret", "aria-hidden": "true" }, "›"),
+      time),
+    () => h("div", { class: "rt-fold-body rt-cmp-body" }, compare, policy, what, meta ? h("div", { class: "rt-row-meta" }, meta) : null),
+    running ? null : flags, `${sid}:${e.key}`);
+}
+
 function rtEventRow(e, sid = rtId()) {
   if (rtBackgroundTask(e)) return rtBackgroundRow(e, sid);
   const time = e.occurredAt ? h("time", { class: "rt-time", datetime: e.occurredAt, title: rtTime(e.occurredAt) }, new Date(e.occurredAt).toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" })) : null;
@@ -1356,6 +1539,7 @@ function rtEventRow(e, sid = rtId()) {
   if (recovery) return hasTurnCert(e) ? h("div", { ...attrs, class: "rt-recovery-group" }, recovery, rtEnforcementEnd({ ...e, text: e.enforcementGroups?.length ? "强约束校验" : "本轮完成" }, sid, null, null)) : recovery;
   if (e.kind === "turn-status" && hasTurnCert(e)) return rtEnforcementEnd(e, sid, time, flags);
   if (e.kind === "notice" && e.inspection) return rtInspectionCard(e, sid, { time, meta, flags });
+  if (e.contextGroups || rtIsContextInjection(e)) return rtContextInjectionRow(e, sid, { time, flags });
   const deployment = rtDeploymentNotice(e);
   if (deployment) return rtSystemNotice(e, deployment, { sid, time, flags, deployment: true });
   const enforcement = deployment ? null : rtEnforcementNotice(e);
@@ -1422,6 +1606,7 @@ function rtEventRow(e, sid = rtId()) {
   }
   // 运行时记录的「查看图片」：小号预览图，点击看大图
   if (e.kind === "notice" && e.image?.path) return h("div", { ...attrs, class: "rt-row note rt-image-ref-row" }, rtViewedImage(sid, e.image.path, e), time, meta);
+  if (e.kind === "compaction" && e.compaction) return rtCompactionRow(e, sid, { time, meta, flags });
   if (e.kind === "approval") return h("div", { ...attrs, class: "rt-row note" }, h("span", {}, `⚑ ${e.text || ""}`), time);
   if (e.kind === "turn-status") return h("div", { ...attrs, class: `rt-row turn ${e.status || ""}` }, rtTurnEndMeta(e, time));
   if (e.kind === "error") return h("div", { ...attrs, class: "rt-row note bad" }, h("span", {}, rtQuotaRejectNotice(e.text) || e.text || "错误"), time);

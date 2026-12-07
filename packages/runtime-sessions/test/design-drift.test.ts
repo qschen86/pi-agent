@@ -3,11 +3,13 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DESIGN_CONTEXT_MARK, designContextBlock, designDriftProblemLines, hasDesignSystem, isDesignUiFile, MAX_DESIGN_PROBLEMS, type DesignDriftProblem } from "../src/design-drift.js";
+import { DESIGN_CONTEXT_MARK, DESIGN_UI_INTENT, designContextBlock, designDriftProblemLines, designReminderBlock, hasDesignSystem, isDesignUiFile, MAX_DESIGN_PROBLEMS, type DesignDriftProblem } from "../src/design-drift.js";
 import { ENFORCEMENT_PROMPT_MARK } from "../src/memory-enforcement.js";
 import { prependPlatformPreamble, userVisiblePrompt, USER_MESSAGE_MARK } from "../src/platform-skills.js";
 import { RuntimeSessionManager } from "../src/manager.js";
 import { FakeDriver, until, tick } from "./fake-driver.js";
+import type { CapabilityName } from "../src/types.js";
+import type { ProbeOutcome } from "../src/driver.js";
 
 const problem = (file: string, key = "color|#123", lines = [3]): DesignDriftProblem => ({ file, rule: "color-literal", key, lines, hint: "改用 var(--…) 语义色" });
 
@@ -76,9 +78,35 @@ describe("manager: 设计漂移守护", () => {
     const prompt = driver.turns[0]!.args.prompt;
     expect(prompt.startsWith(DESIGN_CONTEXT_MARK)).toBe(true);
     expect(prompt.endsWith(`${USER_MESSAGE_MARK}把按钮改成圆角`)).toBe(true);
-    expect(mgr.store.events(pid).some((e) => e.key === "platform-design:1")).toBe(true);
+    const designNotice = mgr.store.events(pid).find((e) => e.key === "platform-design:1");
+    expect(designNotice?.injection).toEqual({ label: "平台设计规范", text: designContextBlock(), count: 1 });
     expect(mgr.store.events(pid).find((e) => e.key.startsWith("user:"))!.text).toBe("把按钮改成圆角");
   });
+
+  it("supplements UI public memory when a non-UI session switches into UI work on a later turn", async () => {
+    const seen: Array<{ prompt?: string; onlyScenes?: readonly string[] }> = [];
+    mgr.setPublicMemoryProvider((ctx) => {
+      seen.push({ ...(ctx.prompt !== undefined ? { prompt: ctx.prompt } : {}), ...(ctx.onlyScenes ? { onlyScenes: ctx.onlyScenes } : {}) });
+      if (ctx.onlyScenes?.includes("ui")) {
+        return { text: "【平台公共记忆】本轮涉及界面/样式任务，补充载入：\n- 手机端不横向滚动", count: 1, sceneSupplement: true };
+      }
+      return { text: "【平台公共记忆】\n- 用中文沟通", count: 1, onDemand: 3 };
+    });
+    const pid = await start("失败了，看一下原因");
+    expect(seen).toEqual([{ prompt: "失败了，看一下原因" }]);
+    finish(0);
+    await until(() => mgr.store.binding(pid)!.status === "idle", 15000);
+    await mgr.sendTurn(pid, { idempotencyKey: "dd-switch-ui", prompt: "把首页按钮改成圆角", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+    await until(() => driver.turns.length === 2);
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toEqual({ prompt: "把首页按钮改成圆角", onlyScenes: ["ui"] });
+    const sent2 = driver.turns[1]!.args.prompt;
+    expect(sent2).toContain("手机端不横向滚动");
+    expect(sent2).toContain(DESIGN_CONTEXT_MARK);
+    const supNotice = mgr.store.events(pid).find((e) => e.key === "platform-memory:2");
+    expect(supNotice?.text).toBe("已补载界面相关公共记忆：1 条");
+    expect(supNotice?.injection?.text).toContain("手机端不横向滚动");
+  }, 60000);
 
   it("a new violation in a changed stylesheet is sent back once with file and line; fixing it ends the chain", async () => {
     const pid = await start();
@@ -120,20 +148,74 @@ describe("manager: 设计漂移守护", () => {
     expect(driver.turns).toHaveLength(1);
   });
 
-  it("the entry point comes back on the turn after UI files were touched, not on unrelated ones", async () => {
+  it("the entry point comes back on the turn after UI files were touched (as a 1-line reminder once already loaded), not on unrelated ones", async () => {
     const pid = await start();
     put("apps/web/public/styles.css", "a{color:var(--text)}\nb{color:var(--accent)}\n");
     finish(0);
     await until(() => mgr.store.binding(pid)!.status === "idle", 15000);
     await mgr.sendTurn(pid, { idempotencyKey: "dd-turn-2", prompt: "再大一点", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
     await until(() => driver.turns.length === 2);
-    expect(driver.turns[1]!.args.prompt.startsWith(DESIGN_CONTEXT_MARK)).toBe(true);
+    expect(driver.turns[1]!.args.prompt).toBe(`${designReminderBlock()}${USER_MESSAGE_MARK}再大一点`);
     finish(1);
     await until(() => mgr.store.binding(pid)!.status === "idle", 15000);
     await mgr.sendTurn(pid, { idempotencyKey: "dd-turn-3", prompt: "好了", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
     await until(() => driver.turns.length === 3);
     expect(driver.turns[2]!.args.prompt).toBe("好了");
   }, 60000);
+
+  it("non-UI first turns skip the design entry point until UI files are actually touched", async () => {
+    expect(DESIGN_UI_INTENT.test("失败了，看一下原因")).toBe(false);
+    const pid = await start("失败了，看一下原因");
+    expect(driver.turns[0]!.args.prompt).toBe("失败了，看一下原因");
+    expect(mgr.store.events(pid).some((e) => e.key === "platform-design:1")).toBe(false);
+    // 如果这一轮中途真的改到了前端文件，下一轮再补注完整设计规范入口
+    put("apps/web/public/styles.css", "a{color:var(--text)}\nb{color:var(--accent)}\n");
+    finish(0);
+    await until(() => mgr.store.binding(pid)!.status === "idle", 15000);
+    await mgr.sendTurn(pid, { idempotencyKey: "dd-late-2", prompt: "再调一下", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+    await until(() => driver.turns.length === 2);
+    expect(driver.turns[1]!.args.prompt).toBe(`${designContextBlock()}${USER_MESSAGE_MARK}再调一下`);
+  }, 60000);
+
+  it("combines multiple fast-check failures (design drift + deliverable) into a single remediation turn", async () => {
+    mgr.setDeliverableChecker(async () => []);
+    const pid = await start();
+    put("apps/web/public/styles.css", "a{color:var(--text)}\nb{color:#123}\n");
+    finish(0, "已改好，打开 http://127.0.0.1:8780/ 看看");
+    await until(() => driver.turns.length === 2, 15000);
+    const combined = driver.turns[1]!.args.prompt;
+    expect(combined).toContain("综合检查反馈（共 2 项未通过");
+    expect(combined).toContain("【待补齐项 1】");
+    expect(combined).toContain("【待补齐项 2】");
+    expect(combined).toContain("apps/web/public/styles.css:3");
+    expect(combined).toContain("http://127.0.0.1:8780/");
+    // 一次性修完两项后直接结束，不再多次打回
+    put("apps/web/public/styles.css", "a{color:var(--text)}\nb{color:var(--accent)}\n");
+    finish(1, "已改用语义变量并移除本机链接。");
+    await until(() => mgr.store.binding(pid)!.status === "idle", 15000);
+    await tick(100);
+    expect(driver.turns).toHaveLength(2);
+  }, 60000);
+
+  it("falls back runtime guardrails into first-turn user preamble when roleInstructions is unsupported", async () => {
+    const qDriver = new FakeDriver("qodercn");
+    qDriver.probe = async (): Promise<ProbeOutcome> => {
+      const base = await new FakeDriver("qodercn").probe();
+      return { ...base, capabilities: { ...base.capabilities, roleInstructions: { status: "unsupported", reason: "unsupported" } } as Record<CapabilityName, ProbeOutcome["capabilities"][CapabilityName]> };
+    };
+    const qMgr = new RuntimeSessionManager({ dataDir: join(dir, "data-q"), drivers: { qodercn: qDriver }, skipRecovery: true });
+    try {
+      qMgr.updateSettings({ workspaceRoots: [ws] }, "test"); await qMgr.probe("qodercn");
+      const { session } = await qMgr.create({ idempotencyKey: "q-fallback-1", runtimeKind: "qodercn", workspace: ws, title: "q", prompt: "排查下原因", confirmedProfileVersion: qMgr.profile("qodercn")!.checkedAt }, "test");
+      await until(() => qDriver.turns.length === 1);
+      const sent = qDriver.turns[0]!.args;
+      expect(sent.roleInstructions).toBeUndefined();
+      expect(sent.prompt).toContain("【平台运行规范】");
+      expect(sent.prompt).toContain("platform_browser");
+      expect(userVisiblePrompt(sent.prompt)).toBe("排查下原因");
+      expect(qMgr.store.events(session.platformSessionId).find((e) => e.key.startsWith("user:"))!.text).toBe("排查下原因");
+    } finally { qMgr.shutdown(); await tick(35); }
+  });
 
   it("does nothing in a repo without a design system, or without an installed checker", async () => {
     rmSync(join(ws, "docs/design"), { recursive: true });

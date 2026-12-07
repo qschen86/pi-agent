@@ -31,7 +31,7 @@ class CapturingDriver implements RuntimeDriver {
         approval: { status: "supported" as const, reason: "ok" },
         usage: { status: "supported" as const, reason: "ok" },
         rateLimits: { status: "unsupported" as const, reason: "n/a" },
-        roleInstructions: { status: "unsupported" as const, reason: "n/a" },
+        roleInstructions: { status: "supported" as const, reason: "ok" },
         imageInput: { status: "unsupported" as const, reason: "n/a" }
       },
       models: [{ id: this.kind === "pi" ? "deepseek/deepseek-flash" : "default", label: "default", isDefault: true }],

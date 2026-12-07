@@ -120,7 +120,7 @@ export function defaultPlatformScheduledTasks(): PlatformScheduledTaskDefinition
       name: "每周部署复盘",
       schedule: "RRULE:FREQ=WEEKLY;BYDAY=MO;BYHOUR=10;BYMINUTE=0;BYSECOND=0",
       canonicalSchedule: "RRULE:FREQ=WEEKLY;BYDAY=MO;BYHOUR=10;BYMINUTE=0;BYSECOND=0",
-      description: "每周一北京时间 10:00 统计最近 7 天与再往前 7 天的部署数据（提交到上线耗时、失败率、门禁各段耗时、等名额、复用命中、偶发红用例），新建一个 Pi 平台会话做复盘：找出最大的瓶颈、给出改进建议并建待办，只分析不改代码。launchd 每小时检查一次，错过了会补跑。",
+      description: "每周一北京时间 10:00 统计最近 7 天与再往前 7 天的部署数据（提交到上线耗时、失败率、门禁各段耗时、等名额、复用命中、偶发红用例），写成周报；出现明显变差时把结论投给自愈的「平台-CI 部署」板块（判收益、自动修或交人审），数据正常就只写周报，不再单独建复盘会话。launchd 每小时检查一次，错过了会补跑。",
       source: "com.pi-agent.deploy-review"
     },
     {

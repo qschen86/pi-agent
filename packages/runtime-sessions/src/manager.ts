@@ -13,7 +13,7 @@ import { webActivity, type WebActivityItem } from "./web-activity.js";
 import { PROCESS_CLEANUP_INSTRUCTIONS, runtimeRecordInstructions, platformChecks, platformInjections, type PlatformCheckItem, type PlatformInjectionItem } from "./platform-injection.js";
 import { snapshotWorkspace, changedFilesSince, type WorkspaceSnapshot } from "./workspace-evidence.js";
 import { DESIGN_POLISH_FIX, designPolishProblemLines, isPolishUiFile, type DesignPolishChecker } from "./design-polish.js";
-import { DESIGN_DRIFT_FIX, designContextBlock, designDriftProblemLines, hasDesignSystem, isDesignUiFile, type DesignDriftChecker } from "./design-drift.js";
+import { DESIGN_DRIFT_FIX, DESIGN_UI_INTENT, designContextBlock, designDriftProblemLines, designReminderBlock, hasDesignSystem, isDesignUiFile, type DesignDriftChecker } from "./design-drift.js";
 import { beforeAfterFact, readProbeStates, READER_PROBE_IDS, type ProbeReaders } from "./memory-probes.js";
 import { activeRulesOf, composeFeedback, probeIdsOf, ENFORCEMENT_PROMPT_MARK, enforcementRule, MAX_ENFORCEMENT_RETRIES, runModelRules, runRules, ruleTitleOf, turnEvidence, unfinishedChainStart, type ActiveRule, type ModelRuleJudge } from "./memory-enforcement.js";
 import { platformLookups, type PlatformLookupItem } from "./platform-memory-lookups.js";
@@ -1197,7 +1197,7 @@ export class RuntimeSessionManager extends EventEmitter {
   private platformSkillsRoot: string | undefined;
   /** 技能开关（设置里禁用的技能不展开、不进首轮目录）；没配置存盘位置时为 undefined */
   platformSkillSwitches: PlatformSkillSwitches | undefined;
-  private publicMemoryProvider: ((ctx: { runtimeKind: RuntimeKind; workspace: string; repoRoot?: string }) => { text: string; count: number; onDemand?: number; rules?: import("./memory-enforcement.js").ActiveRule[] } | null | undefined) | undefined;
+  private publicMemoryProvider: ((ctx: { runtimeKind: RuntimeKind; workspace: string; repoRoot?: string; prompt?: string; onlyScenes?: readonly ("ui" | "family" | "deploy")[] }) => { text: string; count: number; onDemand?: number; rules?: import("./memory-enforcement.js").ActiveRule[]; sceneSupplement?: boolean } | null | undefined) | undefined;
   /** 平台公共记忆：新会话首轮把已确认的条目补进提示词（和技能目录同一条路径）。提供者必须同步、不抛错；返回空表示不注入。 */
   setPublicMemoryProvider(fn: RuntimeSessionManager["publicMemoryProvider"]): void { this.publicMemoryProvider = fn; }
   /** 公共记忆观察（只读）：首轮注入发生 / 会话里出现一次工具调用 / 一轮结束（即时提炼用）。出错只丢统计，不影响会话。 */
@@ -1547,7 +1547,7 @@ export class RuntimeSessionManager extends EventEmitter {
       return { session: this.store.binding(platformSessionId)!, operation: existing, replayed: true };
     }
     const b = this.managed(platformSessionId);
-    const isRemediation = ["system:memory-enforcement", "system:ui-report-enforcement", "system:deliverable-enforcement", "system:design-drift-enforcement", "system:design-polish-enforcement"].includes(actor);
+    const isRemediation = ["system:memory-enforcement", "system:ui-report-enforcement", "system:deliverable-enforcement", "system:design-drift-enforcement", "system:design-polish-enforcement", "system:combined-enforcement"].includes(actor);
     if (b.turns.at(-1)?.completionPending && !isRemediation) throw new RuntimeError("本轮还在检查并补齐交付；草稿已保留", 409, "RT_BUSY");
     if (this.draining && !(this.finishQueuedOnDrain && input.outbox)) throw new RuntimeError("服务即将重启（部署排空中），暂停新的续聊；草稿已保留", 503, "RT_DRAINING");
     if (b.roomRef && !input.roomDelivery) throw new RuntimeError("请通过群聊的人类消息投递给成员", 409, "ROOM_OWNED");
@@ -2071,7 +2071,7 @@ export class RuntimeSessionManager extends EventEmitter {
       }
       this.continuationFinalizers.delete(pid);
       try {
-        const sent = await this.enforceMemoryRules(pid, turnNo, stopRequested) || await this.enforceDesignDrift(pid, turnNo, stopRequested) || await this.enforceDesignPolish(pid, turnNo, stopRequested) || await this.enforceUiReport(pid, turnNo, stopRequested) || await this.enforceDeliverables(pid, turnNo, stopRequested);
+        const sent = await this.enforceFastChecks(pid, turnNo, stopRequested) || await this.enforceDesignPolish(pid, turnNo, stopRequested);
         if (!sent) {
           const latest = this.store.binding(pid);
           if (latest?.nativeSessionId && this.driver(latest.runtimeKind).continuationState?.(latest.nativeSessionId)?.active) {
@@ -2324,12 +2324,13 @@ export class RuntimeSessionManager extends EventEmitter {
       const skillsOn = this.platformSkillsRoot !== undefined && platformPromptOn;
       const skillPrep = skillsOn
         ? preparePlatformPrompt(input.prompt, { firstTurn: turnNo === 1, root: this.platformSkillsRoot!, autoInvoke: !input.prompt.startsWith(ENFORCEMENT_PROMPT_MARK), ...(this.platformSkillSwitches?.disabledIds().length ? { disabled: this.platformSkillSwitches.disabledIds() } : {}), ...(b.platformSkillsExclude?.length ? { exclude: b.platformSkillsExclude } : {}) })
-        : { prompt: input.prompt, skills: [] as PlatformSkillInfo[], indexed: [] as PlatformSkillInfo[] };
-      // 平台公共记忆：只在会话首轮、同样不进自动化 / 评估会话；失败只是不注入，不影响派发。
+        : { prompt: input.prompt, skills: [] as PlatformSkillInfo[], indexed: [] as PlatformSkillInfo[], injectedText: undefined as string | undefined };
+      // 平台公共记忆：首轮按场景条件注入，同样不进自动化 / 评估会话；失败只是不注入，不影响派发。
       let dispatchPrompt = skillPrep.prompt;
+      const priorEvents = turnNo > 1 ? this.store.events(pid) : [];
       if (platformPromptOn && turnNo === 1 && this.publicMemoryProvider) {
         try {
-          const memory = this.publicMemoryProvider({ runtimeKind: b.runtimeKind, workspace: b.workspace, ...(b.worktree ? { repoRoot: b.worktree.repoRoot } : {}) });
+          const memory = this.publicMemoryProvider({ runtimeKind: b.runtimeKind, workspace: b.workspace, ...(b.worktree ? { repoRoot: b.worktree.repoRoot } : {}), prompt: input.prompt });
           if (memory?.text?.trim()) {
             dispatchPrompt = prependPlatformPreamble(memory.text, dispatchPrompt);
             this.ingest(pid, { key: `platform-memory:${turnNo}`, kind: "notice", text: (memory.count>0?`已载入平台公共记忆：${memory.count} 条`:`已载入公共记忆按需索引${memory.onDemand!==undefined?`：${memory.onDemand} 条`:""}`)+(memory.rules?.length?`，其中 ${memory.rules.length} 条强约束已登记检查规则（每轮结束后校验）`:""), source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", injection: { label: "平台公共记忆", text: memory.text, count: memory.count, ...(memory.onDemand !== undefined ? { onDemand: memory.onDemand } : {}), ...(memory.rules?.length ? { rules: memory.rules } : {}) } }, turnNo);
@@ -2337,20 +2338,49 @@ export class RuntimeSessionManager extends EventEmitter {
           }
         } catch { /* 公共记忆读不了就不注入 */ }
       }
-      // 设计规范入口：本仓库有设计规范时，首轮和「上一轮改过界面文件」的下一轮补一小段；平台自己发的检查反馈不补
-      if (platformPromptOn && this.designDriftChecker && !input.prompt.startsWith(ENFORCEMENT_PROMPT_MARK) && (turnNo === 1 || this.designUiTouched.has(pid)) && hasDesignSystem(this.designRoot(b))) {
-        this.designUiTouched.delete(pid);
-        dispatchPrompt = prependPlatformPreamble(designContextBlock(), dispatchPrompt);
-        this.ingest(pid, { key: `platform-design:${turnNo}`, kind: "notice", text: "已载入设计规范入口（回合结束会检查本轮新增的设计违规）", source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+      // 设计规范入口：按需注入——首次命中界面/样式意图或触碰过界面文件时注入完整入口；已注入后再改界面只发 1 行精简提醒；平台检查反馈不补
+      const touchedDesign = this.designUiTouched.has(pid);
+      const priorDesign = priorEvents.some((e) => e.kind === "notice" && e.key.startsWith("platform-design:"));
+      const enteredUiSceneLater = turnNo > 1 && !priorDesign && !input.prompt.startsWith(ENFORCEMENT_PROMPT_MARK) && (touchedDesign || DESIGN_UI_INTENT.test(input.prompt));
+      if (platformPromptOn && this.designDriftChecker && !input.prompt.startsWith(ENFORCEMENT_PROMPT_MARK) && hasDesignSystem(this.designRoot(b))) {
+        const shouldInjectDesign = touchedDesign || (!priorDesign && DESIGN_UI_INTENT.test(input.prompt));
+        if (shouldInjectDesign) {
+          this.designUiTouched.delete(pid);
+          const reminder = priorDesign && touchedDesign;
+          const block = reminder ? designReminderBlock() : designContextBlock();
+          dispatchPrompt = prependPlatformPreamble(block, dispatchPrompt);
+          this.ingest(pid, { key: `platform-design:${turnNo}`, kind: "notice", text: reminder ? "已提醒沿用设计规范（回合结束会检查本轮新增的设计违规）" : "已载入设计规范入口（回合结束会检查本轮新增的设计违规）", source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", injection: { label: reminder ? "平台设计规范（提醒）" : "平台设计规范", text: block, count: 1 } }, turnNo);
+        }
       }
-      if (skillPrep.skills.length) this.ingest(pid, { key: `platform-skill:${turnNo}`, kind: "notice", text: `已载入平台技能：${skillPrep.skills.map((x) => x.name).join("、")}`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+      // 中途转场补载：首轮非界面会话未加载 UI 类公共记忆，后续首次进入界面任务时自动补载一次
+      if (platformPromptOn && enteredUiSceneLater && this.publicMemoryProvider) {
+        const firstUserText = priorEvents.find((e) => e.kind === "message" && e.role === "user" && e.turnNo === 1)?.text ?? "";
+        const alreadyLoadedUiMemory = DESIGN_UI_INTENT.test(firstUserText) || priorEvents.some((e) => e.kind === "notice" && e.key.startsWith("platform-memory:") && (e.turnNo ?? 0) > 1);
+        if (!alreadyLoadedUiMemory) {
+          try {
+            const extra = this.publicMemoryProvider({ runtimeKind: b.runtimeKind, workspace: b.workspace, ...(b.worktree ? { repoRoot: b.worktree.repoRoot } : {}), prompt: input.prompt, onlyScenes: ["ui"] });
+            if (extra?.sceneSupplement && extra.text?.trim() && extra.count > 0) {
+              dispatchPrompt = prependPlatformPreamble(extra.text, dispatchPrompt);
+              this.ingest(pid, { key: `platform-memory:${turnNo}`, kind: "notice", text: `已补载界面相关公共记忆：${extra.count} 条`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", injection: { label: "平台公共记忆（场景补载）", text: extra.text, count: extra.count } }, turnNo);
+            }
+          } catch { /* 补载失败不影响派发 */ }
+        }
+      }
+      if (skillPrep.skills.length) this.ingest(pid, { key: `platform-skill:${turnNo}`, kind: "notice", text: `已载入平台技能：${skillPrep.skills.map((x) => x.name).join("、")}`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", ...(skillPrep.injectedText ? { injection: { label: "平台技能", text: skillPrep.injectedText, count: skillPrep.skills.length } } : {}) }, turnNo);
       const recordBinding = this.store.binding(pid) ?? b;
-      const recordAccess = this.profile(recordBinding.runtimeKind)?.capabilities.roleInstructions?.status === "supported" && !recordBinding.evaluation && !(recordBinding.roomRef && recordBinding.permissionMode === readOnlyPermissionMode(recordBinding.runtimeKind)) ? this.recordAccessProvider?.(recordBinding,turn.clientMessageId) : undefined;
+      const roleInstructionsSupported = this.profile(recordBinding.runtimeKind)?.capabilities.roleInstructions?.status === "supported";
+      const recordAccess = roleInstructionsSupported && !recordBinding.evaluation && !(recordBinding.roomRef && recordBinding.permissionMode === readOnlyPermissionMode(recordBinding.runtimeKind)) ? this.recordAccessProvider?.(recordBinding,turn.clientMessageId) : undefined;
       if(recordAccess)roleInstructions=[roleInstructions,runtimeRecordInstructions(recordAccess)].filter(Boolean).join("\n\n");
       if (!b.evaluation && !(b.roomRef && b.permissionMode === readOnlyPermissionMode(b.runtimeKind))) {
         platformBrowser = await startPlatformBrowser({sessionId:pid,turnId:turn.clientMessageId,workspace:b.workspace,outputDir:join(b.workspace,".platform-browser",pid),event:e=>sink.event(e),...(this.acceptanceAuthProvider?{acceptanceAuth:this.acceptanceAuthProvider}:{})});
         run.closeBrowser=platformBrowser.dispose;
-        roleInstructions=[roleInstructions,SCREENSHOT_INSTRUCTIONS,LINK_READ_INSTRUCTIONS,PROCESS_CLEANUP_INSTRUCTIONS].filter(Boolean).join("\n\n");
+        if (roleInstructionsSupported) {
+          roleInstructions=[roleInstructions,SCREENSHOT_INSTRUCTIONS,LINK_READ_INSTRUCTIONS,PROCESS_CLEANUP_INSTRUCTIONS].filter(Boolean).join("\n\n");
+        } else if (turnNo === 1 && !input.prompt.startsWith(ENFORCEMENT_PROMPT_MARK)) {
+          // 不支持系统提示追加的 runtime（如 QoderCN）：将运行红线降级拼入首轮前言，避免静默丢失却照常受回合结束强约束拦截
+          const runtimeRules = ["【平台运行规范】本会话运行红线（不必复述）：", SCREENSHOT_INSTRUCTIONS, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS].join("\n");
+          dispatchPrompt = prependPlatformPreamble(runtimeRules, dispatchPrompt);
+        }
       }
       if (b.capabilityGateway && this.capabilityGateway && !b.evaluation && !b.roomRef && b.permissionMode !== readOnlyPermissionMode(b.runtimeKind) && b.permissionMode !== 'plan') {
         const approve=async (req:{id:string;title:string;action:string;scope:string;params?:unknown},signal?:AbortSignal)=>{
@@ -2888,15 +2918,46 @@ export class RuntimeSessionManager extends EventEmitter {
   }
 
   /**
-   * 设计漂移的回合结束检查：本轮（补救链）改过样式 / 前端文件，才用宿主的棘轮对照基线，只反馈本轮新增或恶化的违规。
-   * 有违规就把「哪个文件哪一行、该换成什么」作为系统消息续发给同一会话，最多 MAX_ENFORCEMENT_RETRIES 次；用尽后在时间线留一条通知，不阻断（部署门禁仍是最后一道）。
-   * 返回 true = 已经续发了一轮。任何失败都只是不检查。
+   * 合并回合结束的 4 道快速 / 确定性检查（强约束记忆、设计漂移、界面打磨交付物、交付物可达性）：
+   * 并行采集全部问题；若多项同时不通过，合成一条综合整改反馈一次性续发，避免挤牙膏式分批打回；
+   * 全部通过后再由调用方执行耗时的 Playwright 自动打磨（enforceDesignPolish）。
    */
-  private async enforceDesignDrift(pid: string, turnNo: number, stopRequested: boolean): Promise<boolean> {
+  private async enforceFastChecks(pid: string, turnNo: number, stopRequested: boolean): Promise<boolean> {
+    const results = await Promise.all([
+      this.evaluateMemoryRules(pid, turnNo, stopRequested),
+      this.evaluateDesignDrift(pid, turnNo, stopRequested),
+      this.evaluateUiReport(pid, turnNo, stopRequested),
+      this.evaluateDeliverables(pid, turnNo, stopRequested)
+    ]);
+    const items = results.filter((x): x is NonNullable<typeof x> => !!x);
+    if (!items.length) return false;
+    const latest = this.store.binding(pid);
+    if (!latest?.turns.find((t) => t.turnNo === turnNo)?.completionPending) return false;
+    for (const item of items) item.beforeSend?.();
+    const single = items.length === 1 ? items[0]! : undefined;
+    const key = single ? single.idKey : `ce-${pid}-${turnNo}-${items.map((x) => x.idKey.slice(0, 2)).join("")}`.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
+    const prompt = single
+      ? single.singlePrompt
+      : [
+          `${ENFORCEMENT_PROMPT_MARK}这是平台自动发的综合检查反馈（共 ${items.length} 项未通过，每项最多 ${MAX_ENFORCEMENT_RETRIES} 次），不是用户的新需求。`,
+          ...items.map((item, i) => `【待补齐项 ${i + 1}】\n${item.body}`),
+          "请一次性按上面的步骤全部补齐后重新汇报；不需要道歉或解释，也不要重复已经完成的内容。"
+        ].join("\n\n");
+    const actor = single ? single.actor : "system:combined-enforcement";
+    const r = await this.sendTurn(pid, { idempotencyKey: key, prompt, expectedRevision: latest.bindingRevision }, actor);
+    for (const item of items) item.onSent(r.operation.turnNo);
+    return true;
+  }
+
+  /**
+   * 设计漂移的回合结束检查：本轮（补救链）改过样式 / 前端文件，才用宿主的棘轮对照基线，只反馈本轮新增或恶化的违规。
+   * 有违规就返回待续发项由 enforceFastChecks 统一发出，最多 MAX_ENFORCEMENT_RETRIES 次；用尽后在时间线留一条通知，不阻断（部署门禁仍是最后一道）。
+   */
+  private async evaluateDesignDrift(pid: string, turnNo: number, stopRequested: boolean): Promise<{ idKey: string; actor: string; singlePrompt: string; body: string; beforeSend?: () => void; onSent: (nextTurnNo: number | undefined) => void } | null> {
     try {
       const b = this.store.binding(pid);
       const checker = this.designDriftChecker;
-      if (!b || !checker || stopRequested || this.shuttingDown || this.draining || b.archived || b.conflict || b.turns.at(-1)?.status !== "completed" || b.turns.at(-1)?.turnNo !== turnNo || !this.designDriftApplies(b)) return false;
+      if (!b || !checker || stopRequested || this.shuttingDown || this.draining || b.archived || b.conflict || b.turns.at(-1)?.status !== "completed" || b.turns.at(-1)?.turnNo !== turnNo || !this.designDriftApplies(b)) return null;
       const start = unfinishedChainStart(b.turns, turnNo);
       const prev = this.designDriftEnforcement.get(pid), inChain = prev !== undefined && prev.turnNo >= start && prev.turnNo <= turnNo;
       const attempt = inChain ? prev.attempt : 0, since = inChain ? Math.min(prev.since, start) : start;
@@ -2904,36 +2965,48 @@ export class RuntimeSessionManager extends EventEmitter {
       const first = m ? Math.min(...[...m.keys()].filter((k) => k >= since)) : Infinity;
       const base = m?.get(first);
       const done = () => { this.designDriftEnforcement.delete(pid); this.designBaselines.delete(pid); };
-      if (!base) { this.designDriftEnforcement.delete(pid); return false; }
+      if (!base) { this.designDriftEnforcement.delete(pid); return null; }
       const changedAll = await changedFilesSince(base, this.workspaceRef(b));
       this.designChanged.set(pid, { turnNo, files: changedAll });
       const changed = changedAll.filter(isDesignUiFile);
-      if (!changed.length) { done(); return false; }
+      if (!changed.length) { done(); return null; }
       this.designUiTouched.add(pid);
       const problems = await checker(base.root, changed, { platformSessionId: pid, turnNo, attempt });
-      if (!problems.length) { done(); return false; }
+      if (!problems.length) { done(); return null; }
       const lines = designDriftProblemLines(problems);
       if (attempt >= MAX_ENFORCEMENT_RETRIES) {
         done();
         this.ingest(pid, { key: `design-drift:${turnNo}`, kind: "notice", text: `设计规范检查仍有 ${problems.length} 处新增违规（已提醒 ${attempt} 次，不再自动提醒；部署前仍会被门禁拦下）：${lines.slice(0, 3).join("；")}`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
         this.emit("session", { platformSessionId: pid });
         this.store.audit({ type: "design-drift-exhausted", platformSessionId: pid, turnNo, problems: problems.length });
-        return false;
+        return null;
       }
-      this.ingest(pid, { key: `design-drift:${turnNo}`, kind: "notice", text: `设计规范检查发现本轮新增 ${problems.length} 处违规，已自动反馈给模型要求改掉（第 ${attempt + 1} 次）`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
-      this.emit("session", { platformSessionId: pid });
       const key = `dd-${pid}-${turnNo}-${attempt}`.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
-      const prompt = [
+      const body = [
+        "检查项：本轮改动不能新增设计 token 违规（写死的色值 / px 字号 / px 圆角 / 数字 z-index / 重定义基础 token）",
+        `问题：\n${lines.join("\n")}`,
+        `怎么改：\n${DESIGN_DRIFT_FIX}`
+      ].join("\n\n");
+      const singlePrompt = [
         `${ENFORCEMENT_PROMPT_MARK}这是平台自动发的检查反馈（第 ${attempt + 1} 次，最多 ${MAX_ENFORCEMENT_RETRIES} 次），不是用户的新需求。`,
-        "检查项：本轮改动不能新增设计 token 违规（写死的色值 / px 字号 / px 圆角 / 数字 z-index / 重定义基础 token）", `问题：\n${lines.join("\n")}`, `怎么改：\n${DESIGN_DRIFT_FIX}`,
+        body,
         "请按上面的步骤改完后重新汇报；不需要道歉或解释，也不要重复已经完成的内容。"
       ].join("\n\n");
-      if (!this.store.binding(pid)?.turns.find(t => t.turnNo === turnNo)?.completionPending) return false;
-      const r = await this.sendTurn(pid, { idempotencyKey: key, prompt, expectedRevision: b.bindingRevision }, "system:design-drift-enforcement");
-      if (r.operation.turnNo !== undefined) this.designDriftEnforcement.set(pid, { turnNo: r.operation.turnNo, attempt: attempt + 1, since });
-      this.store.audit({ type: "design-drift-sent", platformSessionId: pid, turnNo, attempt, problems: problems.length });
-      return true;
-    } catch { return false; }
+      return {
+        idKey: key,
+        actor: "system:design-drift-enforcement",
+        singlePrompt,
+        body,
+        beforeSend: () => {
+          this.ingest(pid, { key: `design-drift:${turnNo}`, kind: "notice", text: `设计规范检查发现本轮新增 ${problems.length} 处违规，已自动反馈给模型要求改掉（第 ${attempt + 1} 次）`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+          this.emit("session", { platformSessionId: pid });
+        },
+        onSent: (nextTurnNo) => {
+          if (nextTurnNo !== undefined) this.designDriftEnforcement.set(pid, { turnNo: nextTurnNo, attempt: attempt + 1, since });
+          this.store.audit({ type: "design-drift-sent", platformSessionId: pid, turnNo, attempt, problems: problems.length });
+        }
+      };
+    } catch { return null; }
   }
 
   /**
@@ -2998,93 +3071,110 @@ export class RuntimeSessionManager extends EventEmitter {
   /**
    * 平台技能「界面打磨」的轻量交付检查（ui-report-check.ts）：放行纯对话需求澄清轮次；
    * 当本轮实际交付原型预览（preview.html）或体检/落地报告（report.html）时，核对脚本签名与哈希。
-   * 不通过就把缺什么、怎么补作为系统消息续发给同一会话，最多 MAX_ENFORCEMENT_RETRIES 次；仍不通过就在时间线留一条通知。
-   * 返回 true = 已经续发了一轮（排队消息暂不出队）。任何失败都只是不检查。
+   * 不通过就返回待续发项由 enforceFastChecks 统一发出，最多 MAX_ENFORCEMENT_RETRIES 次。
    */
-  private async enforceUiReport(pid: string, turnNo: number, stopRequested: boolean): Promise<boolean> {
+  private async evaluateUiReport(pid: string, turnNo: number, stopRequested: boolean): Promise<{ idKey: string; actor: string; singlePrompt: string; body: string; beforeSend?: () => void; onSent: (nextTurnNo: number | undefined) => void } | null> {
     try {
       const b = this.store.binding(pid);
-      if (!b || this.platformSkillsRoot === undefined || stopRequested || this.shuttingDown || this.draining || b.archived || b.conflict || b.turns.at(-1)?.status !== "completed" || b.turns.at(-1)?.turnNo !== turnNo) return false;
-      if (b.evaluation || b.projectRef || b.role || (b.roomRef && b.permissionMode === readOnlyPermissionMode(b.runtimeKind))) return false;
-      if (this.platformSkillSwitches && !this.platformSkillSwitches.enabled(UI_SKILL_ID)) return false;
+      if (!b || this.platformSkillsRoot === undefined || stopRequested || this.shuttingDown || this.draining || b.archived || b.conflict || b.turns.at(-1)?.status !== "completed" || b.turns.at(-1)?.turnNo !== turnNo) return null;
+      if (b.evaluation || b.projectRef || b.role || (b.roomRef && b.permissionMode === readOnlyPermissionMode(b.runtimeKind))) return null;
+      if (this.platformSkillSwitches && !this.platformSkillSwitches.enabled(UI_SKILL_ID)) return null;
       const events = this.store.events(pid);
       const start = unfinishedChainStart(b.turns, turnNo);
       const prev = this.uiReportEnforcement.get(pid), inChain = prev !== undefined && prev.turnNo >= start && prev.turnNo <= turnNo;
       const attempt = inChain ? prev.attempt : 0, since = inChain ? Math.min(prev.since, start) : start;
       const problems = uiReportProblems({ events, since, turnNo, assistantText: turnEvidence(events, turnNo).assistantText, workspace: b.workspace, skillRoot: this.platformSkillsRoot });
-      if (!problems?.length) { this.uiReportEnforcement.delete(pid); return false; }
+      if (!problems?.length) { this.uiReportEnforcement.delete(pid); return null; }
       if (attempt >= MAX_ENFORCEMENT_RETRIES) {
         this.uiReportEnforcement.delete(pid);
         this.ingest(pid, { key: `ui-report-enforce:${turnNo}`, kind: "notice", text: `「界面打磨」的交付物仍未交付（已提醒 ${attempt} 次，不再自动提醒）：${problems.join(" ")}`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
         this.emit("session", { platformSessionId: pid });
         this.store.audit({ type: "ui-report-enforcement-exhausted", platformSessionId: pid, turnNo });
-        return false;
+        return null;
       }
-      this.ingest(pid, { key: `ui-report-enforce:${turnNo}`, kind: "notice", text: `「界面打磨」的交付物未通过校验，已自动反馈给模型要求补齐（第 ${attempt + 1} 次）：${problems.join(" ")}`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
-      this.emit("session", { platformSessionId: pid });
       const key = `ur-${pid}-${turnNo}-${attempt}`.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
-      const prompt = [
+      const body = [
+        "检查项：「界面打磨」交付交互原型（preview.html）或验收报告（report.html）时，必须由技能脚本生成并校验通过",
+        `问题：${problems.join("\n")}`,
+        `怎么改：\n${UI_REPORT_FIX}`
+      ].join("\n\n");
+      const singlePrompt = [
         `${ENFORCEMENT_PROMPT_MARK}这是平台自动发的检查反馈（第 ${attempt + 1} 次，最多 ${MAX_ENFORCEMENT_RETRIES} 次），不是用户的新需求。`,
-        "检查项：「界面打磨」交付交互原型（preview.html）或验收报告（report.html）时，必须由技能脚本生成并校验通过", `问题：${problems.join("\n")}`, `怎么改：\n${UI_REPORT_FIX}`,
+        body,
         "请按上面的步骤补齐后重新汇报；不需要道歉或解释，也不要重复已经完成的内容。"
       ].join("\n\n");
-      if (!this.store.binding(pid)?.turns.find(t => t.turnNo === turnNo)?.completionPending) return false;
-      const r = await this.sendTurn(pid, { idempotencyKey: key, prompt, expectedRevision: b.bindingRevision }, "system:ui-report-enforcement");
-      if (r.operation.turnNo !== undefined) this.uiReportEnforcement.set(pid, { turnNo: r.operation.turnNo, attempt: attempt + 1, since });
-      this.store.audit({ type: "ui-report-enforcement-sent", platformSessionId: pid, turnNo, attempt });
-      return true;
-    } catch { return false; }
+      return {
+        idKey: key,
+        actor: "system:ui-report-enforcement",
+        singlePrompt,
+        body,
+        beforeSend: () => {
+          this.ingest(pid, { key: `ui-report-enforce:${turnNo}`, kind: "notice", text: `「界面打磨」的交付物未通过校验，已自动反馈给模型要求补齐（第 ${attempt + 1} 次）：${problems.join(" ")}`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+          this.emit("session", { platformSessionId: pid });
+        },
+        onSent: (nextTurnNo) => {
+          if (nextTurnNo !== undefined) this.uiReportEnforcement.set(pid, { turnNo: nextTurnNo, attempt: attempt + 1, since });
+          this.store.audit({ type: "ui-report-enforcement-sent", platformSessionId: pid, turnNo, attempt });
+        }
+      };
+    } catch { return null; }
   }
 
   /**
    * 交付物可达性检查（deliverable-check.ts）：回复里写给用户的文件路径必须点得开（与点击时同一套定位 + 授权判断），
-   * 且不能把本机地址当链接发给用户。不通过只把「哪个不行、怎么改」作为系统消息续发给同一会话，最多 MAX_ENFORCEMENT_RETRIES 次；
-   * 用尽后静默停下（只记审计，不在时间线给用户加提示）。返回 true = 已经续发了一轮。任何失败都只是不检查。
+   * 且不能把本机地址当链接发给用户。不通过就返回待续发项由 enforceFastChecks 统一发出，最多 MAX_ENFORCEMENT_RETRIES 次。
    */
-  private async enforceDeliverables(pid: string, turnNo: number, stopRequested: boolean): Promise<boolean> {
+  private async evaluateDeliverables(pid: string, turnNo: number, stopRequested: boolean): Promise<{ idKey: string; actor: string; singlePrompt: string; body: string; beforeSend?: () => void; onSent: (nextTurnNo: number | undefined) => void } | null> {
     try {
       const b = this.store.binding(pid);
-      if (!b || stopRequested || this.shuttingDown || this.draining || b.archived || b.conflict || b.turns.at(-1)?.status !== "completed" || b.turns.at(-1)?.turnNo !== turnNo) return false;
-      if (b.evaluation || b.projectRef || b.role || (b.roomRef && b.permissionMode === readOnlyPermissionMode(b.runtimeKind))) return false;
+      if (!b || stopRequested || this.shuttingDown || this.draining || b.archived || b.conflict || b.turns.at(-1)?.status !== "completed" || b.turns.at(-1)?.turnNo !== turnNo) return null;
+      if (b.evaluation || b.projectRef || b.role || (b.roomRef && b.permissionMode === readOnlyPermissionMode(b.runtimeKind))) return null;
       const events = this.store.events(pid);
       const start = unfinishedChainStart(b.turns, turnNo);
       const prev = this.deliverableEnforcement.get(pid), inChain = prev !== undefined && prev.turnNo >= start && prev.turnNo <= turnNo;
       const attempt = inChain ? prev.attempt : 0, since = inChain ? Math.min(prev.since, start) : start;
       const problems = await deliverableProblems({ pid, workspace: b.workspace, runtimeKind: b.runtimeKind, assistantText: turnEvidence(events, turnNo).assistantText, checkFiles: this.deliverableChecker });
-      if (!problems.length) { this.deliverableEnforcement.delete(pid); return false; }
+      if (!problems.length) { this.deliverableEnforcement.delete(pid); return null; }
       if (attempt >= MAX_ENFORCEMENT_RETRIES) {
         this.deliverableEnforcement.delete(pid);
         this.store.audit({ type: "deliverable-enforcement-exhausted", platformSessionId: pid, turnNo, problems: problems.length });
-        return false;
+        return null;
       }
       const key = `dl-${pid}-${turnNo}-${attempt}`.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
-      const prompt = [
+      const body = [
+        "检查项：回复里给用户的文件路径和链接，用户在手机上点开必须能打开",
+        `问题：\n${problems.slice(0, 10).join("\n")}`,
+        `怎么改：\n${DELIVERABLE_FIX}`
+      ].join("\n\n");
+      const singlePrompt = [
         `${ENFORCEMENT_PROMPT_MARK}这是平台自动发的检查反馈（第 ${attempt + 1} 次，最多 ${MAX_ENFORCEMENT_RETRIES} 次），不是用户的新需求。`,
-        "检查项：回复里给用户的文件路径和链接，用户在手机上点开必须能打开", `问题：\n${problems.slice(0, 10).join("\n")}`, `怎么改：\n${DELIVERABLE_FIX}`,
+        body,
         "请按上面的步骤补齐后重新汇报；不需要道歉或解释，也不要重复已经完成的内容。"
       ].join("\n\n");
-      if (!this.store.binding(pid)?.turns.find(t => t.turnNo === turnNo)?.completionPending) return false;
-      const r = await this.sendTurn(pid, { idempotencyKey: key, prompt, expectedRevision: b.bindingRevision }, "system:deliverable-enforcement");
-      if (r.operation.turnNo !== undefined) this.deliverableEnforcement.set(pid, { turnNo: r.operation.turnNo, attempt: attempt + 1, since });
-      this.store.audit({ type: "deliverable-enforcement-sent", platformSessionId: pid, turnNo, attempt });
-      return true;
-    } catch { return false; }
+      return {
+        idKey: key,
+        actor: "system:deliverable-enforcement",
+        singlePrompt,
+        body,
+        onSent: (nextTurnNo) => {
+          if (nextTurnNo !== undefined) this.deliverableEnforcement.set(pid, { turnNo: nextTurnNo, attempt: attempt + 1, since });
+          this.store.audit({ type: "deliverable-enforcement-sent", platformSessionId: pid, turnNo, attempt });
+        }
+      };
+    } catch { return null; }
   }
 
   /**
    * 强约束记忆的回合结束校验：会话首轮注入时登记了规则（注入事件的 rules）才检查。
-   * 不通过就把「哪里不对、怎么改」作为一条系统消息续发给同一会话，最多 MAX_ENFORCEMENT_RETRIES 次；仍不通过就在时间线里留一条通知并停下。
-   * 返回 true = 已经续发了一轮（排队消息暂不出队）。任何失败都只是不检查，不影响会话。
+   * 不通过就返回待续发项由 enforceFastChecks 统一发出，最多 MAX_ENFORCEMENT_RETRIES 次；仍不通过就在时间线里留一条通知并停下。
    */
-  private async enforceMemoryRules(pid: string, turnNo: number, stopRequested: boolean): Promise<boolean> {
+  private async evaluateMemoryRules(pid: string, turnNo: number, stopRequested: boolean): Promise<{ idKey: string; actor: string; singlePrompt: string; body: string; beforeSend?: () => void; onSent: (nextTurnNo: number | undefined) => void } | null> {
     try {
       const b = this.store.binding(pid);
-      if (!b || stopRequested || this.shuttingDown || this.draining || b.archived || b.conflict || b.turns.at(-1)?.status !== "completed" || b.turns.at(-1)?.turnNo !== turnNo) return false;
+      if (!b || stopRequested || this.shuttingDown || this.draining || b.archived || b.conflict || b.turns.at(-1)?.status !== "completed" || b.turns.at(-1)?.turnNo !== turnNo) return null;
       const events = this.store.events(pid), active = [...activeRulesOf(events)];
       if(!b.evaluation && !(b.roomRef && b.permissionMode === readOnlyPermissionMode(b.runtimeKind)))active.push({topicId:"platform-browser",ruleId:"platform-screenshot-provenance",topic:"平台浏览器截图",statement:SCREENSHOT_INSTRUCTIONS});
-      if (!active.length) { this.workspaceBaselines.delete(pid); this.probeBaselines.delete(pid); return false; }
-      // 补救链：上一次反馈发出的那一轮就是这一轮时，证据里的「改了哪些文件」从链的起点算起
-      // 本轮之前被中断（额度 / 失败 / 停止）的回合没检查过，它们改的文件并进本轮的证据；补救反馈那一轮若也被中断，接续轮仍算同一条补救链
+      if (!active.length) { this.workspaceBaselines.delete(pid); this.probeBaselines.delete(pid); return null; }
       const start = unfinishedChainStart(b.turns, turnNo);
       const prev = this.enforcement.get(pid), inChain = prev !== undefined && prev.turnNo >= start && prev.turnNo <= turnNo;
       const attempt = inChain ? prev.attempt : 0, since = inChain ? Math.min(prev.since, start) : start;
@@ -3106,12 +3196,11 @@ export class RuntimeSessionManager extends EventEmitter {
         this.ingest(pid, { key: `memory-enforce-skip:${turnNo}`, kind: "notice", text: `强约束未检查：${skipped.map((x) => `「${x.rule.topic}」`).join("、")}（${skipped[0]!.note}）`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", enforcement: { phase: "skipped", attempt: 0, rules: skipped.map((x) => ({ ...ruleInfo(x.rule), note: x.note })) } }, turnNo);
         this.emit("session", { platformSessionId: pid });
       }
-      // 混合结果也保留通过项，前端才能汇总本轮完整统计。
       if (passed.length) record("passed", `强约束检查通过：${passed.map((a) => `「${a.topic}」`).join("、")}${attempt > 0 ? "（补救后）" : ""}`, passed.map(ruleInfo));
       if (!failed.length) {
         this.workspaceBaselines.delete(pid); this.probeBaselines.delete(pid);
         this.enforcement.delete(pid);
-        return false;
+        return null;
       }
       const failedRules = failed.map((f) => ({ ...ruleInfo(f.rule), problem: f.problem, fix: f.fix }));
       for (const f of failed) try { this.publicMemoryObserver?.enforced?.({ platformSessionId: pid, runtimeKind: b.runtimeKind, topicId: f.rule.topicId, ruleId: f.rule.ruleId, pass: false }); } catch { /* 同上 */ }
@@ -3120,18 +3209,27 @@ export class RuntimeSessionManager extends EventEmitter {
         this.enforcement.delete(pid); this.workspaceBaselines.delete(pid); this.probeBaselines.delete(pid);
         record("exhausted", `强约束检查仍未通过：${names}（已提醒 ${attempt} 次，不再自动提醒）。${failed.map((f) => f.problem).join(" ")}`, failedRules);
         this.store.audit({ type: "memory-enforcement-exhausted", platformSessionId: pid, turnNo, rules: failed.map((f) => f.rule.ruleId) });
-        return false;
+        return null;
       }
-      record("failed", `强约束检查未通过：${names}，已自动反馈给模型要求补齐（第 ${attempt + 1} 次）`, failedRules);
       const key = `me-${pid}-${turnNo}-${attempt}`.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
-      if (!this.store.binding(pid)?.turns.find(t => t.turnNo === turnNo)?.completionPending) return false;
-      const r = await this.sendTurn(pid, { idempotencyKey: key, prompt: composeFeedback(failed, attempt), expectedRevision: b.bindingRevision }, "system:memory-enforcement");
-      if (r.operation.turnNo !== undefined) this.enforcement.set(pid, { turnNo: r.operation.turnNo, attempt: attempt + 1, since });
-      this.store.audit({ type: "memory-enforcement-sent", platformSessionId: pid, turnNo, attempt, rules: failed.map((f) => f.rule.ruleId) });
-      return true;
+      const singlePrompt = composeFeedback(failed, attempt);
+      const body = singlePrompt.split("\n\n").slice(1, -1).join("\n\n");
+      return {
+        idKey: key,
+        actor: "system:memory-enforcement",
+        singlePrompt,
+        body,
+        beforeSend: () => {
+          record("failed", `强约束检查未通过：${names}，已自动反馈给模型要求补齐（第 ${attempt + 1} 次）`, failedRules);
+        },
+        onSent: (nextTurnNo) => {
+          if (nextTurnNo !== undefined) this.enforcement.set(pid, { turnNo: nextTurnNo, attempt: attempt + 1, since });
+          this.store.audit({ type: "memory-enforcement-sent", platformSessionId: pid, turnNo, attempt, rules: failed.map((f) => f.rule.ruleId) });
+        }
+      };
     } catch (e) {
       this.store.audit({ type: "memory-enforcement-skipped", platformSessionId: pid, turnNo, reason: bounded(String((e as Error).message ?? e), 200).text });
-      return false;
+      return null;
     }
   }
 

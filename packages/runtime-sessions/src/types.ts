@@ -466,6 +466,8 @@ export interface ProjectedEvent {
   enforcement?: PlatformEnforcement;
   /** 界面体检状态卡（平台生成）：会话里画成「体检进度 / 体检结果」卡片 */
   inspection?: PlatformInspection;
+  /** 上下文压缩（Pi 原生 compaction_start/end）：界面画成可展开的「上下文已压缩」卡 */
+  compaction?: CompactionEventInfo;
   /** 本轮上下文缓存命中统计：挂在 turn-status 结束行上，点开看首调 / 整轮 / 热窗与前缀明细 */
   cacheStats?: TurnCacheStats;
   /** 本轮结束时的上下文占用与分类占比估算：挂在 turn-status 结束行上，默认收起展示总量，点开看堆叠占比条 */
@@ -479,6 +481,41 @@ export interface ProjectedEvent {
     profile: import("@pi-agent/privacy-guard").PrivacyProfile;
     proxyRequests?: number;
   };
+}
+
+/** 压缩设置：派发时按本轮 provider/model 解析出的实际生效值（与写进沙箱的 settings 同一条路径） */
+export interface CompactionPolicy {
+  enabled: boolean;
+  /** 预留给回复与提示的 tokens；阈值触发水位 = 模型窗口 − reserveTokens */
+  reserveTokens: number;
+  /** 压缩时保留最近多少 tokens 原文不摘要 */
+  keepRecentTokens: number;
+  /** 数值来源：用户 Pi 设置 / 平台为 DeepSeek 叠加的默认值 / Pi 默认值；混合时写 settings */
+  source: "settings" | "platform-default" | "pi-default";
+}
+
+/**
+ * Pi 原生压缩事件的结构化投影。
+ * start 只有触发原因；end 带摘要、压缩前后 tokens 与摘要用量；aborted/error 表示历史没被替换。
+ * 其它 runtime（Claude / Codex）只说一句「上下文已压缩」，没有这段结构化信息。
+ */
+export interface CompactionEventInfo {
+  phase: "start" | "end";
+  /** 触发方式：manual 手动、threshold 达到水位、overflow 单次请求超窗被迫压缩 */
+  reason?: "manual" | "threshold" | "overflow";
+  /** 压缩前上下文 tokens（Pi 实测） */
+  tokensBefore?: number;
+  /** 压缩后上下文 tokens（Pi 的估算值；历史回放时 Pi 不落这个数，省略而不猜） */
+  tokensAfter?: number;
+  /** 摘要正文：压缩后模型实际看到的内容 */
+  summary?: string;
+  /** 生成摘要那一次调用的用量 */
+  summaryUsage?: { input?: number; output?: number; total?: number };
+  policy?: CompactionPolicy;
+  aborted?: boolean;
+  error?: string;
+  /** 压缩后第一段保留的原文条目（核对用，不展示） */
+  firstKeptEntryId?: string;
 }
 
 export interface TurnContextBreakdownPart {

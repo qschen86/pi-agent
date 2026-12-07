@@ -17,7 +17,7 @@ const ui = {
   // 本机文件夹选择器：正在等哪个按钮的结果；各按钮自己的出错信息
   picking: "", pickError: {},
   // 待办记录（大备忘录）：列表新的在前、正在写的内容、正在带的上传图片、正在编辑/忙碌的记录；左侧滑开的记录 id
-  notes: [], notesDraft: "", notesImages: [], notesEdit: null, notesBusy: "", notesError: "", notesFocusInput: false, notesComposerOpen: false, notesFilter: "todo", notesLinkFilter: "all", notesFilterMenu: null, notesMore: null, notesExpanded: null, notesCategories: null, notesFilteredCounts: null,
+  notes: [], notesDraft: "", notesImages: [], notesDocuments: [], notesEdit: null, notesBusy: "", notesError: "", notesFocusInput: false, notesComposerOpen: false, notesFilter: "todo", notesLinkFilter: "all", notesFilterMenu: null, notesMore: null, notesExpanded: null, notesCategories: null, notesFilteredCounts: null,
   // 待办页签 / 日历视图状态（具体形状由 notes.js 初始化）
   notesTab: "records", notesCalendar: null,
   // 待办分页：续读游标 / 是否还有更早的记录 / 状态与分类的全量计数
@@ -868,7 +868,7 @@ function route() {
   else if (rtRoom) { ui.view = rtRoom[1] === "new" ? "rt-room-new" : "rt-room"; if (rtRoom[1] === "new" && typeof rtTrackNewOrigin === "function") rtTrackNewOrigin(previousView, previousHash); roomSelect(rtRoom[1] === "new" ? null : rtRoom[1], previousView !== "rt-room"); }
   else if (rtCompare) { ui.view = "rt-compare"; rtcSelect(rtCompare[1]); }
   else if (rt) { ui.view = "rt"; if (ui.rt.id !== (rt[1] || null) || previousView !== "rt") rtSelect(rt[1] || null); }
-  else if (hash === "#/runtimes") { ui.view = "runtimes"; ui.rt.settingsDraft = null; }
+  else if (hash === "#/runtimes") { ui.view = "runtimes"; ui.rt.settingsDraft = null; ui.rt.sheet = null; }
   else if (settingsRoute) {
     const raw = settingsRoute[1] || "home", extra = settingsRoute[2] || null;
     // 旧地址按能力归组：通知 / 通知服务 → 通知，登录会话 → 登录会话，外部连接 / 技能 → 能力增强，定时任务 / 错误统计 / Codex reset → 自愈。

@@ -622,7 +622,9 @@
       header.append(heading, detailsButton, mkButton("关闭", "×", close, "image-zoom-close"));
       overlay.append(header, stage, prevBtn, nextBtn, footer, details);
     } else overlay.append(bar, stage, prevBtn, nextBtn, footer);
-    document.body.append(overlay);
+    const openDialogs = [...document.querySelectorAll("dialog[open]")];
+    const dialogHost = openDialogs.at(-1) || null;
+    (dialogHost || document.body).append(overlay);
     document.body.classList.add("image-zoom-open");
 
     img.addEventListener("load", () => { stage.classList.remove("loading"); preloadAfterMain?.(); });
@@ -650,7 +652,7 @@
     const onKey = (ev) => {
       // 详情或标签弹层优先处理键盘；承载图片查看器的外层弹层不拦截。
       if ([...document.querySelectorAll("dialog[open]")].some(dialog => !dialog.contains(overlay))) return;
-      if (ev.key === "Escape") { ev.preventDefault(); close(); return; }
+      if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); close(); return; }
       if (ev.key === "ArrowLeft") { ev.preventDefault(); go(-1); return; }
       if (ev.key === "ArrowRight") { ev.preventDefault(); go(1); return; }
       if (ev.key === "+" || ev.key === "=") { ev.preventDefault(); zoomTo(state.scale * 1.25, 0, 0); }

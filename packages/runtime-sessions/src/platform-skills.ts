@@ -78,8 +78,8 @@ export function listPlatformSkills(root = PLATFORM_SKILLS_ROOT, disabled: Disabl
   return enabledSkills(root, disabled).map(({ id, name, description, trigger }) => ({ id, name, description, trigger }));
 }
 
-/** 平台补在提示词最前面的几类前缀（技能说明 / 技能目录、公共记忆、设计规范入口）；前端展示只还原分隔符之后的用户原文。 */
-const PLATFORM_PREFIXES = ["【平台技能", "【平台公共记忆", "【平台设计规范"] as const;
+/** 平台补在提示词最前面的几类前缀（技能说明 / 技能目录、公共记忆、设计规范入口、降级运行规范）；前端展示只还原分隔符之后的用户原文。 */
+const PLATFORM_PREFIXES = ["【平台技能", "【平台公共记忆", "【平台设计规范", "【平台运行规范"] as const;
 const hasPlatformPrefix = (text: string): boolean => PLATFORM_PREFIXES.some((p) => text.startsWith(p));
 
 /** 平台补的技能文字与用户原文之间的分隔；用户原文一定在它后面。展示层靠它还原用户原文。 */
@@ -124,7 +124,7 @@ function mentioned(prompt: string, skills: LoadedSkill[]): LoadedSkill[] {
   return found.sort((a, b) => a.at - b.at).map((f) => f.skill);
 }
 
-export interface SkillExpansion { prompt: string; skills: PlatformSkillInfo[] }
+export interface SkillExpansion { prompt: string; skills: PlatformSkillInfo[]; /** 本轮展开给模型的技能说明正文（不含用户原文），供时间线胶囊展开查看 */ injectedText?: string }
 
 /**
  * 按用户原话自动调用的技能：命中就和用户写 `/技能名` 一样整段展开到这一轮提示词前面，
@@ -157,7 +157,8 @@ export function expandPlatformSkills(prompt: string, root = PLATFORM_SKILLS_ROOT
     s.body,
     "<<<技能说明结束>>>"
   ].join("\n"));
-  return { prompt: `${blocks.join("\n\n")}${USER_MESSAGE_MARK}${prompt}`, skills: used.map(({ id, name, description, trigger }) => ({ id, name, description, trigger })) };
+  const injectedText = blocks.join("\n\n");
+  return { prompt: `${injectedText}${USER_MESSAGE_MARK}${prompt}`, skills: used.map(({ id, name, description, trigger }) => ({ id, name, description, trigger })), injectedText };
 }
 
 /**
@@ -169,7 +170,7 @@ export function platformSkillIndex(root = PLATFORM_SKILLS_ROOT, exclude: readonl
   const skills = enabledSkills(root, disabled).filter((s) => !exclude.includes(s.id));
   if (!skills.length) return "";
   return [
-    "【平台技能】本平台为所有 runtime 提供下面的技能。遇到符合「何时使用」的任务时，先用读文件的工具读取它的 SKILL.md（只读），再按其中的流程执行；与当前任务无关就忽略本段。用户也可以在消息里用 /技能名 直接调用。",
+    "【平台技能】本平台为所有 runtime 提供下面的技能。涉及本平台能力与流程的任务优先使用下列平台技能：遇到符合「何时使用」的任务时，先用读文件的工具读取它的 SKILL.md（只读），再按其中的流程执行；与当前任务无关就忽略本段。用户也可以在消息里用 /技能名 直接调用。",
     ...skills.map((s) => `- ${s.name}（${s.trigger}）：${s.description} 说明文件：${s.file}`)
   ].join("\n");
 }
@@ -189,5 +190,5 @@ export function preparePlatformPrompt(prompt: string, opts: { firstTurn: boolean
   const index = platformSkillIndex(root, skip, disabled);
   if (!index) return { ...expansion, indexed: [] };
   const indexed = listPlatformSkills(root, disabled).filter((k) => !skip.includes(k.id));
-  return { prompt: expansion.skills.length ? `${index}\n\n${expansion.prompt}` : `${index}${USER_MESSAGE_MARK}${prompt}`, skills: expansion.skills, indexed };
+  return { prompt: expansion.skills.length ? `${index}\n\n${expansion.prompt}` : `${index}${USER_MESSAGE_MARK}${prompt}`, skills: expansion.skills, ...(expansion.injectedText ? { injectedText: expansion.injectedText } : {}), indexed };
 }

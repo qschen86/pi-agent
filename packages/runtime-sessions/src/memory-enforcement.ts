@@ -270,10 +270,44 @@ export function runRules(active: readonly ActiveRule[], ev: TurnEvidence): { fai
 
 /** 模型判定的结论：applies=false 表示这一轮不在规则的校验对象范围内（放行）；null = 判定模型没给出可用结论（调用失败 / 输出不合格）。 */
 export type ModelRuleJudge = (input: { rule: ActiveRule; evidence: TurnEvidence }) => Promise<{ applies: boolean; pass: boolean; problem?: string; fix?: string } | null>;
+/**
+ * 模型判定规则的零成本前置过滤：对于依赖特定功能事实（probes）的规则，
+ * 在明显不涉及该领域（如纯排障、纯问答、未碰相关目录且回复/工具无相关迹象）时直接放行，
+ * 避免每轮结束都空跑 DeepSeek 判定模型浪费延迟与 token。
+ * 纯回复类规则（无 probes）或证据不完整时一律返回 true，保证不漏检。
+ */
+const ANDROID_RELEASE_SIGNAL = /(?:\bapk\b|apps\/android|android|gradle|assembleRelease|package-release|原生\s*app|安装包|应用发布|发布新版本)/i;
+const LIVE_DEPLOY_SIGNAL = /(?:部署|上线|更新源|deploy|release|发布|切槽|蓝绿|promote|slot|更新包|构建产物)/i;
+
+export function shouldRunModelRule(rule: ActiveRule, ev: TurnEvidence): boolean {
+  const probes = rule.spec?.probes;
+  if (!probes?.length) return true;
+  const facts = ev.facts ?? {};
+  const changedFiles = Array.isArray(facts["changed-files"]) ? (facts["changed-files"] as unknown[]).map(String) : null;
+  const corpus = [ev.assistantText, ...(ev.toolCalls ?? []), ...ev.editInputs, ...(changedFiles ?? [])].join("\n");
+  const hasDomainProbe = probes.includes("android-release") || probes.includes("live-deploy");
+  if (hasDomainProbe) {
+    if (probes.includes("android-release")) {
+      const f = facts["android-release"] as { changed?: unknown } | undefined;
+      if (f?.changed === true || ANDROID_RELEASE_SIGNAL.test(corpus)) return true;
+    }
+    if (probes.includes("live-deploy")) {
+      const f = facts["live-deploy"] as { changed?: unknown } | undefined;
+      if (f?.changed === true || LIVE_DEPLOY_SIGNAL.test(corpus)) return true;
+    }
+    return false;
+  }
+  // 仅声明了 changed-files：明确取到 0 个改动文件、且无任何编辑工具调用、且规则范围要求有改动时才跳过
+  if (probes.includes("changed-files") && changedFiles !== null && changedFiles.length === 0 && ev.editInputs.length === 0) {
+    if (/(?:改动|修改|改过|变更|新增|提交)/.test(rule.spec?.scope ?? "")) return false;
+  }
+  return true;
+}
+
 /** 对本回合跑一遍模型判定的规则（和代码规则同样的返回形状）；判定失败就放行并留一条「未检查」，不会因为判定模型不可用而让会话被无谓地要求重做。 */
 export async function runModelRules(active: readonly ActiveRule[], ev: TurnEvidence, judge: ModelRuleJudge): Promise<ReturnType<typeof runRules>> {
   const failed: RuleFailure[] = [], passed: ActiveRule[] = [], skipped: Array<{ rule: ActiveRule; note: string }> = [];
-  const mine = active.filter((a) => isModelRule(a) && a.spec!.node === "turn-end");
+  const mine = active.filter((a) => isModelRule(a) && a.spec!.node === "turn-end" && shouldRunModelRule(a, ev));
   const verdicts = await Promise.all(mine.map((rule) => judge({ rule, evidence: ev }).catch(() => null)));
   mine.forEach((a, i) => {
     const v = verdicts[i];

@@ -672,8 +672,8 @@ describe("外部写入冲突（V28-24）", () => {
     const driver = codex as typeof codex & { continuationState: () => { clientMessageId: string; revision: number; active: boolean } };
     driver.continuationState = () => ({ clientMessageId: t.args.clientMessageId, revision: 1, active });
     codex.readContinuation = async () => ({ fingerprint: "s125i124", events: [], active, pending: active });
-    const memory = vi.spyOn(mgr as any, "enforceMemoryRules").mockResolvedValue(false);
-    const ui = vi.spyOn(mgr as any, "enforceUiReport").mockResolvedValue(false);
+    const memory = vi.spyOn(mgr as any, "evaluateMemoryRules").mockResolvedValue(null);
+    const ui = vi.spyOn(mgr as any, "evaluateUiReport").mockResolvedValue(null);
     const drain = vi.spyOn(mgr as any, "drainOutbox").mockResolvedValue(undefined);
     await (mgr as any).completeIdleTurn(pid, 1, false);
     expect(memory).not.toHaveBeenCalled();

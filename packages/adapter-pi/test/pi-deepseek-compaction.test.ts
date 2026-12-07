@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { mkdtempSync, readFileSync, rmSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { PI_DEEPSEEK_COMPACTION, preparePiRuntime } from "../src/pi-runtime-env.js";
+import { PI_COMPACTION_DEFAULTS, PI_DEEPSEEK_COMPACTION, preparePiRuntime, resolvePiCompactionPolicy } from "../src/pi-runtime-env.js";
 
 const made: string[] = [];
 const dir = (prefix: string) => { const d = mkdtempSync(join(tmpdir(), prefix)); made.push(d); return d; };
@@ -63,5 +63,31 @@ describe("DeepSeek 会话的上下文压缩默认值", () => {
   it("没传 provider 时按用户 defaultProvider 判断", () => {
     const rt = preparePiRuntime(dir("pi-compact-rt-"), { sourceAgentDir: source({ defaultProvider: "deepseek" }), compactionDefaults: true });
     expect(written(rt.root)!.compaction.modelOverrides["deepseek/deepseek-flash"]).toEqual(PI_DEEPSEEK_COMPACTION);
+  });
+});
+
+describe("压缩策略解析（界面卡用）", () => {
+  it("没有设置也没有平台默认值时按 Pi 默认值回答", () => {
+    expect(resolvePiCompactionPolicy({ provider: "openai", model: "gpt-5" })).toEqual({ ...PI_COMPACTION_DEFAULTS, source: "pi-default" });
+  });
+  it("DeepSeek 走平台叠加的默认值，与写进沙箱的 settings 同源", () => {
+    expect(resolvePiCompactionPolicy({ provider: "deepseek", model: "deepseek-flash" })).toEqual({
+      enabled: true, reserveTokens: PI_DEEPSEEK_COMPACTION.reserveTokens, keepRecentTokens: PI_DEEPSEEK_COMPACTION.keepRecentTokens, source: "platform-default"
+    });
+    // 其它 DeepSeek 模型也吃到同一份默认值（platform 只按 provider 叠）
+    expect(resolvePiCompactionPolicy({ provider: "deepseek", model: "deepseek-next" }).reserveTokens).toBe(PI_DEEPSEEK_COMPACTION.reserveTokens);
+  });
+  it("用户设置优先于平台默认值，模型级优先于全局", () => {
+    const compaction = { reserveTokens: 200_000, modelOverrides: { "deepseek/deepseek-flash": { reserveTokens: 700_000, keepRecentTokens: 10_000 } } };
+    expect(resolvePiCompactionPolicy({ compaction, provider: "deepseek", model: "deepseek-flash" })).toEqual({
+      enabled: true, reserveTokens: 700_000, keepRecentTokens: 10_000, source: "settings"
+    });
+    expect(resolvePiCompactionPolicy({ compaction, provider: "deepseek", model: "deepseek-v4-pro" })).toEqual({
+      enabled: true, reserveTokens: 200_000, keepRecentTokens: PI_DEEPSEEK_COMPACTION.keepRecentTokens, source: "settings"
+    });
+  });
+  it("评测装配不叠平台默认值；非法数值当作没写", () => {
+    expect(resolvePiCompactionPolicy({ provider: "deepseek", model: "deepseek-flash", platformDefaults: false })).toMatchObject({ reserveTokens: PI_COMPACTION_DEFAULTS.reserveTokens, source: "pi-default" });
+    expect(resolvePiCompactionPolicy({ compaction: { reserveTokens: -5, enabled: "yes" }, provider: "openai" })).toMatchObject({ enabled: true, reserveTokens: PI_COMPACTION_DEFAULTS.reserveTokens });
   });
 });

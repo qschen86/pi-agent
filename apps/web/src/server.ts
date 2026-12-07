@@ -53,7 +53,7 @@ import { getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { ConsoleConflict, ConsoleError, ConsoleService } from "./console.js";
 import type { PickFolderInput } from "./console.js";
-import { NOTE_IMAGE_MAX_BYTES, type NoteImage } from "./notes.js";
+import { NOTE_IMAGE_MAX_BYTES, NOTE_DOCUMENT_MAX_BYTES, NoteDocumentError, type NoteImage } from "./notes.js";
 import { noteCalendarEvents, eventsInRange } from "./calendar.js";
 import { pendingRepeatLabel, pendingScheduleHint } from "./note-schedule-pending.js";
 import { beijingDateKey, beijingDayStartMs } from "./platform-time.js";
@@ -63,6 +63,7 @@ import { STATS_DEFAULT_DAYS, STATS_MAX_DAYS, StatsService } from "./stats.js";
 import { turnOriginsAt } from "./turn-origin.js";
 import { agentCalendarEvents, scanAgentScheduledTasks, type AgentCalendarScanOptions } from "./agent-calendar.js";
 import { GoogleCalendarService } from "./google-calendar.js";
+import { GoogleCalendarSync } from "./google-calendar-sync.js";
 import { noteRefLookup } from "./note-ref-backfill.js";
 import { AuthSessions, type AuthFailureReason } from "./auth-sessions.js";
 import { createDesignDriftChecker, withDesignDriftStats } from "./design-drift-checker.js";
@@ -143,7 +144,7 @@ import { RepairSessions, type RuntimeLike as RepairRuntime } from './diagnostics
 const PUBLIC_DIR = join(dirname(fileURLToPath(import.meta.url)), "../public");
 
 const CSP = [
-  "default-src 'self'", "script-src 'self'", "style-src 'self'", "img-src 'self' data: blob:", "connect-src 'self'",
+  "default-src 'self'", "script-src 'self'", "style-src 'self'", "img-src 'self' data: blob: https:", "connect-src 'self'",
   "object-src 'none'", "base-uri 'none'", "form-action 'self'", "frame-ancestors 'none'"
 ].join("; ");
 // 登录页与浏览器标签页也要显示 pi 图标：这些品牌资源不放进登录门禁。
@@ -243,7 +244,7 @@ export function reconcileSessionNoteRefs(svc: ConsoleService, runtime: RuntimeSe
   } catch (e) { console.error("会话关联待办对账失败：", e); return 0; }
 }
 
-export function createWebApp(svc: ConsoleService, options: { port?: number; dataDir?: string; googleCalendar?: GoogleCalendarService; publicHosts?: string[]; login?: LoginOptions; runtime?: RuntimeSessionManager; runtimeAuth?: RuntimeAuthService; rooms?: RoomService; revealFile?: (absPath: string) => Promise<void>; deployQueue?: DeployQueue; verifyService?: VerifyService; sessionSyncEnabled?:boolean;sessionSyncJournal?:SessionSyncJournal;shutdownSignal?:AbortSignal;submissionsServing?:()=>Promise<boolean>;proxyPort?:number;codexReset?:CodexResetService;runtimeUpdates?:RuntimeUpdatesService; webPush?: WebPushConfig; staticCompression?:boolean;staticEncodingDir?:string;staticReleaseDir?:string; shareFile?: string; evalDir?: string; gameCompanion?: GameCompanionService; plantUml?: PlantUmlRenderer;
+export function createWebApp(svc: ConsoleService, options: { port?: number; dataDir?: string; googleCalendar?: GoogleCalendarService; googleSync?: GoogleCalendarSync; publicHosts?: string[]; login?: LoginOptions; runtime?: RuntimeSessionManager; runtimeAuth?: RuntimeAuthService; rooms?: RoomService; revealFile?: (absPath: string) => Promise<void>; deployQueue?: DeployQueue; verifyService?: VerifyService; sessionSyncEnabled?:boolean;sessionSyncJournal?:SessionSyncJournal;shutdownSignal?:AbortSignal;submissionsServing?:()=>Promise<boolean>;proxyPort?:number;codexReset?:CodexResetService;runtimeUpdates?:RuntimeUpdatesService; webPush?: WebPushConfig; staticCompression?:boolean;staticEncodingDir?:string;staticReleaseDir?:string; shareFile?: string; evalDir?: string; gameCompanion?: GameCompanionService; plantUml?: PlantUmlRenderer;
   /** 股票页左侧记账助手用的模型端口（默认 DeepSeek Flash + 高推理；不传则页面提示暂时不可用） */
   ledgerChatPort?: ModelInvocationPort;
   /** 心愿挑战岛打卡纪念卡小诗（默认 DeepSeek Flash，关闭推理）。 */
@@ -281,6 +282,35 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     return googleCalendar;
   };
   if(svc.noteRelations){svc.noteRelations.resolveExternal=ref=>calendarService().resolveRelationEntry(ref);svc.noteRelations.externalAuthorized=ref=>calendarService().relationAuthorized(ref);}
+  // 双向同步服务也按需创建：映射与基线存在同一个数据目录，不和只读通路混存。
+  let googleSync: GoogleCalendarSync | undefined = options.googleSync;
+  const googleSyncService = (): GoogleCalendarSync => {
+    if (googleSync) return googleSync;
+    const dir = options.dataDir ?? svc.dataDir;
+    if (!dir) throw new ConsoleError("没有可用的日历数据目录");
+    googleSync = new GoogleCalendarSync({ dir, service: calendarService(), notes: svc.notes, onChange: () => svc.emit("update", { sessionId: "", kind: "notes" }) });
+    return googleSync;
+  };
+  // 自动同步：笔记改动后 5 秒防抖推一轮，另有 5 分钟对账轮兜底。
+  // 测试不挂定时器（每次 createWebApp 都会起一个，会拖慢且不可控）。
+  if (process.env["VITEST"] !== "true" && typeof svc.on === "function") {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const kick = () => {
+      let sync: GoogleCalendarSync;
+      try { sync = googleSyncService(); } catch { return; }
+      if (!sync.enabled()) return;
+      void sync.sync().catch(() => undefined);
+    };
+    svc.on("update", (u: { kind?: string }) => {
+      if (u.kind !== "notes") return;
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => { timer = undefined; kick(); }, 5_000);
+      timer.unref?.();
+    });
+    const tick = setInterval(kick, 5 * 60_000);
+    tick.unref?.();
+    options.shutdownSignal?.addEventListener("abort", () => { if (timer) clearTimeout(timer); clearInterval(tick); }, { once: true });
+  }
   let recordAuth:RuntimeRecordAuth|undefined;
   if(options.runtime?.setRecordAccessProvider){recordAuth=new RuntimeRecordAuth(stableRecordRoot(),`http://127.0.0.1:${options.proxyPort??options.port??8780}`);options.runtime.setRecordAccessProvider((binding,turn)=>recordAuth!.issue(binding.platformSessionId,turn));options.runtime.on('session',({platformSessionId}:{platformSessionId:string})=>{const binding=options.runtime!.store.binding(platformSessionId);recordAuth?.retain(platformSessionId,binding&&!binding.archived?binding.turns.filter(t=>t.status==='running'||t.status==='waiting-input').map(t=>t.clientMessageId):[]);});options.runtime.on("archived",({platformSessionId}:{platformSessionId:string})=>recordAuth?.revoke(platformSessionId));options.shutdownSignal?.addEventListener("abort",()=>recordAuth?.dispose(),{once:true});}
   const staticEncodings=new StaticEncodings(options.staticEncodingDir??join(PUBLIC_DIR,".precompressed"),options.staticCompression??process.env["PI_WEB_STATIC_COMPRESSION"]!=="0");
@@ -933,7 +963,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     });
     // 新会话首轮注入：开关默认关；关闭或没有可注入条目时返回 null（manager 不动提示词）
     const injecting=publicMemoryService;
-    if(typeof runtime.setPublicMemoryProvider==='function')runtime.setPublicMemoryProvider(ctx=>{const block=injecting.injectionFor(projectAliasesOf({workspace:ctx.workspace,repoRoot:ctx.repoRoot}));return block?{text:block.text,count:block.count,onDemand:block.onDemand,...(block.rules.length?{rules:block.rules}:{})}:null;});
+    if(typeof runtime.setPublicMemoryProvider==='function')runtime.setPublicMemoryProvider(ctx=>{const block=injecting.injectionFor(projectAliasesOf({workspace:ctx.workspace,repoRoot:ctx.repoRoot}),{...(ctx.prompt!==undefined?{prompt:ctx.prompt}:{}),...(ctx.onlyScenes?.length?{onlyScenes:ctx.onlyScenes}:{})});return block?{text:block.text,count:block.count,onDemand:block.onDemand,...(block.rules.length?{rules:block.rules}:{}),...(block.sceneSupplement?{sceneSupplement:true}:{})}:null;});
     // 即时通道：明确记忆指令、引用纠正及随后确认，本轮结束只提炼当前会话。
     let instantPipeline:PipelineService|undefined;
     const onTurnEnded=(c:{platformSessionId:string;turnNo:number})=>{
@@ -1252,7 +1282,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     const body = await c.req.json<Record<string, unknown>>();
     if (body.actor !== undefined || body.evidence !== undefined || body.relations !== undefined) throw new RelationError("不能伪造来源证据");
     if (body.sourceRefs !== undefined || body.idempotencyKey !== undefined) return svc.noteRelations.create(body, relationContext(c));
-    return svc.addNote(body.text, body.images, body.schedule, { kind: body.kind, timeZone: body.timeZone, pinned: body.pinned, automation: body.automation, schedulePending: body.schedulePending });
+    return svc.addNote(body.text, body.images, body.schedule, { kind: body.kind, timeZone: body.timeZone, pinned: body.pinned, automation: body.automation, schedulePending: body.schedulePending, documentIds: body.documents });
   }, 201, true));
   const relationQuery=(c:Context)=>{let expanded;try{expanded=JSON.parse(c.req.query("expanded")??"[]");}catch{throw new RelationError("展开范围无效");}return {root:parseEntryKey(c.req.query("root")??""),expanded,revision:c.req.query("revision"),cursor:c.req.query("cursor")};};
   app.get("/api/note-relations/graph",c=>handle(c,async()=>{c.header("cache-control","private, no-store");return svc.noteRelations.graph(relationQuery(c));}));
@@ -1312,6 +1342,27 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
       return c.json({ error: (e as Error).message }, 404);
     }
   });
+  // 文档附件：粘贴的长文本按 Markdown 存（.md），记录正文只留摘要。读取时也不解析，页面自己渲染格式。
+  app.post("/api/notes/documents", (c) => handle(c, async () => {
+    const declared = Number(c.req.header("content-length") ?? 0);
+    if (declared > NOTE_DOCUMENT_MAX_BYTES) throw new ConsoleError("一份文档最多 2 MiB");
+    const body = await c.req.json<{ text?: unknown; name?: unknown }>().catch(() => ({} as { text?: unknown; name?: unknown }));
+    return svc.addNoteDocument(body.text, body.name);
+  }, 201));
+  app.get("/api/notes/documents/:id", (c) => {
+    try {
+      const result = svc.readNoteDocument(c.req.param("id"));
+      const filename = encodeURIComponent(`${result.name || "文档"}.md`);
+      return c.body(new Uint8Array(result.bytes), 200, {
+        "content-type": "text/markdown; charset=utf-8",
+        "cache-control": "private, no-store",
+        "x-content-type-options": "nosniff",
+        ...(c.req.query("download") === "1" ? { "content-disposition": `attachment; filename*=UTF-8''${filename}` } : {})
+      });
+    } catch (e) {
+      return c.json({ error: (e as Error).message }, e instanceof NoteDocumentError ? e.status : 404);
+    }
+  });
 
   /* --------------------------- 日历：本地 + Google 只读 --------------------------- */
   const googleInput = (fn: () => unknown) => {
@@ -1350,6 +1401,32 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     }
   });
   app.post("/api/google-calendar/disconnect", (c) => handle(c, async () => calendarService().disconnect()));
+  /* --------------------------- Google 双向同步 --------------------------- */
+  app.get("/api/google-calendar/sync/status", (c) => handle(c, async () => {
+    const sync = googleSyncService();
+    c.header("cache-control", "private, no-store");
+    return { sync: sync.status(), conflicts: sync.conflicts() };
+  }));
+  app.post("/api/google-calendar/sync", (c) => handle(c, async () => {
+    const sync = googleSyncService();
+    const result = await sync.sync();
+    calendarService().invalidate();
+    return { result, sync: sync.status(), conflicts: sync.conflicts() };
+  }));
+  app.post("/api/google-calendar/sync/settings", (c) => handle(c, async () => {
+    const body = await c.req.json<{ enabled?: unknown }>().catch(() => ({} as { enabled?: unknown }));
+    if (typeof body.enabled !== "boolean") throw new ConsoleError("同步开关必须是布尔值");
+    return calendarService().configure({ syncEnabled: body.enabled });
+  }));
+  app.post("/api/google-calendar/conflicts/resolve", (c) => handle(c, async () => {
+    const body = await c.req.json<{ noteId?: unknown; choice?: unknown }>().catch(() => ({} as { noteId?: unknown; choice?: unknown }));
+    if (typeof body.noteId !== "string" || !body.noteId.trim()) throw new ConsoleError("缺少记录 id");
+    if (body.choice !== "local" && body.choice !== "remote") throw new ConsoleError("请选择保留本地还是 Google");
+    const sync = googleSyncService();
+    await sync.resolve(body.noteId.trim(), body.choice);
+    calendarService().invalidate();
+    return { sync: sync.status(), conflicts: sync.conflicts() };
+  }));
   app.get("/api/google-calendar/calendars", (c) => handle(c, async () => ({ calendars: await googleInputAsync(() => calendarService().calendars()) })));
   const calendarBounds = (c: Context): { fromIso: string; toIso: string } => {
     const from = Date.parse(c.req.query("from") ?? ""), to = Date.parse(c.req.query("to") ?? "");
@@ -1539,7 +1616,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
       options.shutdownSignal?.addEventListener('abort', () => wrongBook.stop(), { once: true });
     }
   }
-  // 家庭保单：一家人的保单账本。进入提前量窗口时写一条平台待办（待办自带到期前 1 天的提醒），
+  // 家庭保单：一家人的保单账本。进入提前量窗口时写一条平台待办，缴费前 7 天起每天推一次，
   // 所以应用没打开、手机在兜里，提醒照样到；账本在数据目录的 policy-book/。
   // 只在私有版装配：公开版里这个模块是空桩（没有 start/stop），而 main.ts 只有私有版会传 policyBookPort。
   if (ledgerDir && options.policyBookPort) {

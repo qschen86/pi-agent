@@ -1,7 +1,7 @@
 /** Shared pre-execution policy. Heuristic prevention, not an adversarial code sandbox. */
 import {readFileSync, statSync} from 'node:fs';
 import {resolve,relative,isAbsolute} from 'node:path';
-export const SCREENSHOT_INSTRUCTIONS = `平台浏览器验收：必须使用 platform_browser 工具（MCP 中名为 browser），先 inspect 再交互，可设置 viewport/theme 并 screenshot。禁止为验收临时编写或运行 Playwright/Puppeteer/Selenium/截图脚本，禁止用 shell、文件写入或代码执行绕过。工具不可用时报告原因。打开 console.example.com 时平台已自动带上本轮的验收登录，不要向用户要密码；若仍停在登录页，如实报告，不要尝试绕过。项目已有的自动化回归测试可照常执行；页面服务使用项目现有启动命令。汇报截图必须引用工具返回的原始路径与 receiptId；平台会关联真实工具记录并校验文件哈希。`;
+export const SCREENSHOT_INSTRUCTIONS = `平台浏览器验收：必须用 platform_browser 工具（用法见工具描述），禁止临时写/跑 Playwright/Puppeteer/截图脚本或用 shell/代码绕过（项目既有回归测试除外）；工具不可用时如实报告。打开 console.example.com 已自动带验收登录，勿要密码，停在登录页如实报告。汇报截图须引用原始路径与 receiptId（平台校验哈希）。`;
 const capture = /(?:\.screenshot\s*\(|\[\s*["']screenshot["']\s*\]\s*\(|\bsave_screenshot\s*\(|\bget_screenshot_as_\w+|\bPage\.captureScreenshot\b|\bcapture_screenshot\s*\(|\b(?:playwright|puppeteer)\b[^\n]*\bscreenshot\b|\bscreencapture\b|--screenshot(?:=|\s))/i;
 const runner = /\b(?:node|tsx|ts-node|python[\d.]*|bash|sh|zsh|deno|bun)\b([^\n;&|]*)/g;
 const regression = /(?:^|\/)(?:test|tests|__tests__|e2e)\/|\.(?:test|spec)\.[cm]?[jt]sx?$/i;

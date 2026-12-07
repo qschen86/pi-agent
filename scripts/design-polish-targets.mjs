@@ -8,7 +8,11 @@ const key = t => `${t.appId}:${t.route}`;
 // 名字对不上路由的模块在这里登记自己实际渲染的页面；没登记的按 /<文件名> 前缀猜，猜不到就「无法定位」而永远拿不到通过记录。
 // runtime.js / overlay-history.js / telemetry.js 是所有页面都会加载的会话层脚本，视觉产出集中在会话页（列表 + 详情），
 // 以 /rt 为代理页面：它们改了就必须看一眼会话页，既不假装检查了 42 个页面，也不再落到「定位不到」的空档。
-const aliases = { 'design-harness': '/settings/designharness', 'security-harness': '/settings/securityharness', 'runtime-new': '/rt/new', 'runtime-settings': '/runtimes', 'memory-public': '/memory', 'memory-architecture': '/memory/architecture', 'runtime': '/rt', 'overlay-history': '/rt', 'telemetry': '/rt' };
+// notes-shared.js 同理：文件名对不上任何路由，但它画的记录卡片出现在待办页，取 /notes 当代理页面（下面还有 /notes/categories）。
+// file-chips.js / diagram-preview.js / image-zoom.js 是全站加载的统一预览层脚本，主渲染与交互在会话页，取 /rt 当代理页面。
+const aliases = { 'design-harness': '/settings/designharness', 'security-harness': '/settings/securityharness', 'runtime-new': '/rt/new', 'runtime-settings': '/runtimes', 'memory-public': '/memory', 'memory-architecture': '/memory/architecture', 'runtime': '/rt', 'runtime-chat': '/rt', 'overlay-history': '/rt', 'telemetry': '/rt', 'file-chips': '/rt', 'diagram-preview': '/rt', 'image-zoom': '/rt', 'notes-shared': '/notes' };
+/** 仅在演示会话详情页才会被 route-loader 按需加载的脚本：直接指向演示夹具的首条会话详情路由。 */
+const DIRECT_DEMO_ROUTES = { 'runtime-transcript': '/rt/rt-0000000000000001', 'runtime-detail': '/rt/rt-0000000000000001' };
 const GLOBAL_MAIN_SLUGS = new Set(['styles', 'app', 'index', 'navigation', 'theme', 'keyboard', 'phone-subpage', 'app-back', 'router-stack', 'route-loader']);
 /** 全站公共文件（TOKENS / 全局选择器 / 全局外壳脚本）的抽样代表页：覆盖一级列表、筛选胶囊、设置分类、二级详情、卡片空态五类标准页型，避免 43 页必超预算导致门禁死锁。 */
 export const GLOBAL_SAMPLE_ROUTES = ['/rt', '/notes', '/settings', '/settings/designharness', '/artifacts'];
@@ -16,6 +20,7 @@ export function mainRoutes(file, routes) {
   if (!/^apps\/web\/public\/[^/]+\.(css|js|html)$/.test(file)) return [];
   const slug = posix.basename(file).replace(/\.[^.]+$/, '');
   if (GLOBAL_MAIN_SLUGS.has(slug)) return [...new Set(routes)].sort();
+  if (DIRECT_DEMO_ROUTES[slug]) return [DIRECT_DEMO_ROUTES[slug]];
   const prefix = aliases[slug] ?? `/${slug}`;
   return [...new Set(routes.filter(r => r === prefix || r.startsWith(`${prefix}/`)))].sort();
 }

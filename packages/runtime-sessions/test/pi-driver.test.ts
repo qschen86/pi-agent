@@ -477,3 +477,42 @@ it('blocks live revocation when the active supervisor did not advertise runtime 
  const t=setup();await t.driver.startTurn(t.args,t.sink);
  await expect(t.driver.permissionGrants(t.args.presetSessionId!,{workspace:t.args.workspace,revoke:{}})).rejects.toThrow(/当前 Pi 进程.*本轮结束/);
 });
+it("projects Pi compaction start/end into one keyed card event with policy, tokens and summary", async () => {
+  const t = setup();
+  writeFileSync(join(t.dir, "source", "settings.json"), JSON.stringify({ compaction: { reserveTokens: 700_000 } }));
+  const h = await t.driver.startTurn(t.args, t.sink); const c = t.endpoints.at(-1)!;
+  c.emit("event", { type: "compaction_start", reason: "threshold" });
+  c.emit("event", { type: "compaction_end", reason: "threshold", aborted: false, willRetry: false, result: {
+    summary: "压缩后的摘要正文", firstKeptEntryId: "e-9", tokensBefore: 880_000, estimatedTokensAfter: 42_000, usage: { input: 12_000, output: 900, totalTokens: 12_900 }
+  } });
+  c.emit("event", { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "done" }], timestamp: 1001, stopReason: "stop" } });
+  c.emit("event", { type: "agent_settled" });
+  expect(await h.done).toMatchObject({ status: "completed" });
+  const rows = t.events.filter((e: any) => (e as { key?: string }).key?.startsWith("pi:compaction:") ) as any[];
+  expect(rows).toHaveLength(2);
+  expect(rows[0].key).toBe("pi:compaction:1");
+  expect(rows[0].compaction).toMatchObject({ phase: "start", reason: "threshold" });
+  expect(rows[0].partial).toBe(true);
+  expect(rows[1].key).toBe("pi:compaction:1");
+  expect(rows[1].partial).toBe(false);
+  expect(rows[1].text).toBe("上下文已压缩");
+  expect(rows[1].compaction).toEqual({
+    phase: "end", reason: "threshold", tokensBefore: 880_000, tokensAfter: 42_000, summary: "压缩后的摘要正文",
+    summaryUsage: { input: 12_000, output: 900, total: 12_900 }, aborted: false, firstKeptEntryId: "e-9",
+    policy: { enabled: true, reserveTokens: 700_000, keepRecentTokens: 20_000, source: "settings" }
+  });
+});
+
+it("aborted compaction keeps the row but reports aborted instead of claiming a new summary", async () => {
+  const t = setup();
+  const h = await t.driver.startTurn(t.args, t.sink); const c = t.endpoints.at(-1)!;
+  c.emit("event", { type: "compaction_start", reason: "overflow" });
+  c.emit("event", { type: "compaction_end", reason: "overflow", aborted: true, willRetry: false, errorMessage: "summarizer timeout" });
+  c.emit("event", { type: "message_end", message: { role: "assistant", content: [{ type: "text", text: "done" }], timestamp: 1001, stopReason: "stop" } });
+  c.emit("event", { type: "agent_settled" });
+  await h.done;
+  const last = t.events.filter((e: any) => (e as { key?: string }).key?.startsWith("pi:compaction:")).at(-1) as any;
+  expect(last.text).toBe("上下文压缩已中止");
+  expect(last.compaction).toMatchObject({ phase: "end", reason: "overflow", aborted: true, error: "summarizer timeout" });
+  expect(last.compaction).not.toHaveProperty("summary");
+});

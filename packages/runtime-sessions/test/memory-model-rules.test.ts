@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { beforeAfterFact, isProbeId, PROBE_CATALOG, readProbeStates } from "../src/memory-probes.js";
-import { composeFeedback, isModelRule, probeIdsOf, modelRuleId, runModelRules, runRules, ruleTitleOf, turnEvidence, type ActiveRule, type TurnEvidence } from "../src/memory-enforcement.js";
+import { composeFeedback, isModelRule, probeIdsOf, modelRuleId, runModelRules, runRules, ruleTitleOf, shouldRunModelRule, turnEvidence, type ActiveRule, type TurnEvidence } from "../src/memory-enforcement.js";
 import type { ProjectedEvent } from "../src/types.js";
 
 /** DeepSeek 写的规则（模型判定）：没有对应代码，会话每轮结束由判定模型按四要素核对。 */
@@ -94,5 +94,23 @@ describe("取证项（功能事实）", () => {
     expect(out).toEqual({ "android-release": { versionCode: 1 } });
     const slow = await readProbeStates(["live-deploy"], { "live-deploy": () => new Promise(() => {}) }, 30);
     expect(slow).toEqual({});
+  });
+
+  it("前置过滤：无关排障轮次跳过带领域探针的模型判定，命中相关信号或纯回复规则照常调用", async () => {
+    const androidRule: ActiveRule = { ...MODEL, topicId: "ta", ruleId: modelRuleId("ta"), spec: { ...SPEC, probes: ["changed-files", "android-release"] } };
+    const deployRule: ActiveRule = { ...MODEL, topicId: "td", ruleId: modelRuleId("td"), spec: { ...SPEC, probes: ["live-deploy"] } };
+    const unrelated: TurnEvidence = { assistantText: "查完日志了，是超时导致的。", editInputs: [], toolCalls: ["Read：server.ts"], facts: { "changed-files": [], "android-release": { changed: false }, "live-deploy": { changed: false } } };
+    expect(shouldRunModelRule(androidRule, unrelated)).toBe(false);
+    expect(shouldRunModelRule(deployRule, unrelated)).toBe(false);
+    expect(shouldRunModelRule(MODEL, unrelated)).toBe(true);
+    const androidTouched: TurnEvidence = { ...unrelated, facts: { ...unrelated.facts, "changed-files": ["apps/android/app/build.gradle.kts"] } };
+    expect(shouldRunModelRule(androidRule, androidTouched)).toBe(true);
+    expect(shouldRunModelRule(deployRule, androidTouched)).toBe(false);
+    const deployed: TurnEvidence = { ...unrelated, assistantText: "已部署上线，更新源已同步。" };
+    expect(shouldRunModelRule(deployRule, deployed)).toBe(true);
+
+    const called: string[] = [];
+    await runModelRules([androidRule, deployRule, MODEL], unrelated, async ({ rule }) => { called.push(rule.topicId); return { applies: false, pass: true }; });
+    expect(called).toEqual(["t1"]);
   });
 });

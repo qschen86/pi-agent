@@ -48,6 +48,8 @@ export function readPiSession(file: string): PiSessionRead {
   const events: HistoryRead["events"] = [], usage: HistoryRead["usage"] = [], userMessages: PiSessionRead["userMessages"] = [];
   let lastMessage: Record<string, unknown> | undefined, systemAddendum: string | undefined;
   let title = "", model: string | undefined, updatedAt: string | undefined;
+  /** 压缩条目在会话里的序号：与流式事件的 `pi:compaction:<n>` 键对齐，重开会话不多出一行 */
+  let compactionOrdinal = 0;
   const fingerprintRows: Record<string, unknown>[] = [];
   for (const entry of path) {
     if (entry.type === "session_info") { if (typeof entry.name === "string") title = bounded(entry.name, 80).text; continue; }
@@ -63,7 +65,14 @@ export function readPiSession(file: string): PiSessionRead {
       if (message.role === "assistant" && message.model) model = `${message.provider}/${message.model}`;
       const u = piUsage(message, header.id); if (u) usage.push(u);
     }
-    if (entry.type === "compaction" || entry.type === "branch_summary") events.push({ key: `pi:${entry.type}:${entry.id}`, kind: "compaction", ...bounded(String(entry.summary ?? ""), LIMITS.message), source: "history", parserVersion: "pi-rpc@1", availability: "recorded" });
+    if (entry.type === "compaction" || entry.type === "branch_summary") {
+      compactionOrdinal += 1;
+      const tokensBefore = typeof entry.tokensBefore === "number" && Number.isFinite(entry.tokensBefore) && entry.tokensBefore >= 0 ? Math.round(entry.tokensBefore) : undefined;
+      // Pi 只把摘要、压缩前 tokens 与保留起点写进记录：压缩后大小与触发原因不落盘，界面如实标「未记录」，不估算冒充
+      const summary = bounded(String(entry.summary ?? ""), LIMITS.message);
+      events.push({ key: `pi:compaction:${compactionOrdinal}`, kind: "compaction", ...summary, source: "history", parserVersion: "pi-rpc@1", availability: "recorded",
+        compaction: { phase: "end" as const, ...(summary.text ? { summary: summary.text } : {}), ...(tokensBefore !== undefined ? { tokensBefore } : {}), ...(typeof entry.firstKeptEntryId === "string" ? { firstKeptEntryId: entry.firstKeptEntryId } : {}) } });
+    }
   }
   const titleKind = title.trim() ? "name" : "preview";
   if (!title.trim()) title = bounded(userMessages[0]?.text.split(/[\n。！？]/)[0] ?? "Pi 会话", 80).text;

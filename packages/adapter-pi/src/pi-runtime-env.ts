@@ -70,6 +70,17 @@ export const CODE_LOADING_SETTINGS: readonly string[] = Object.freeze(["packages
 export const PI_DEEPSEEK_COMPACTION = Object.freeze({ reserveTokens: 850_000, keepRecentTokens: 40_000 });
 const DEEPSEEK_COMPACTION_MODELS: readonly string[] = Object.freeze(["deepseek-flash", "deepseek-v4-pro"]);
 
+/** Pi 自己的默认压缩设置（用户没写、平台也没叠默认值时生效）。 */
+export const PI_COMPACTION_DEFAULTS = Object.freeze({ enabled: true, reserveTokens: 16_384, keepRecentTokens: 20_000 });
+
+export interface PiCompactionPolicy {
+  enabled: boolean;
+  reserveTokens: number;
+  keepRecentTokens: number;
+  /** 数值来源；用户设置、平台默认值、Pi 默认值混在一起时按最具体的一层算 */
+  source: "settings" | "platform-default" | "pi-default";
+}
+
 function isRecord(v: unknown): v is Record<string, unknown> {
   return !!v && typeof v === "object" && !Array.isArray(v);
 }
@@ -84,6 +95,43 @@ function withDeepSeekCompaction(user: unknown, model: string | undefined): Recor
     overrides[key] = { ...PI_DEEPSEEK_COMPACTION, ...(isRecord(userOverrides[key]) ? userOverrides[key] : {}) };
   }
   return { ...base, modelOverrides: overrides };
+}
+
+/** 只读的数值归一：非法值当作没写，不拿 0 当设置。 */
+function compactionNumber(v: unknown): number | undefined {
+  return typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v) : undefined;
+}
+function compactionBoolean(v: unknown): boolean | undefined {
+  return typeof v === "boolean" ? v : undefined;
+}
+
+/**
+ * 解析某个 provider/model 实际生效的 compaction 设置（与 preparePiRuntime 写进沙箱的 settings 同一路径）。
+ * 优先级：用户 settings 的模型级覆盖 > 用户 settings 全局 > 平台为 DeepSeek 叠加的默认值 > Pi 默认值。
+ * 只读解析；平台读不到用户设置时按 Pi 默认值如实回答。
+ */
+export function resolvePiCompactionPolicy(options: { compaction?: unknown; provider?: string; model?: string; platformDefaults?: boolean } = {}): PiCompactionPolicy {
+  const user = isRecord(options.compaction) ? options.compaction : {};
+  const userOverrides = isRecord(user["modelOverrides"]) ? user["modelOverrides"] : {};
+  const key = options.provider && options.model ? `${options.provider}/${options.model}` : "";
+  const userModel = key && isRecord(userOverrides[key]) ? userOverrides[key] as Record<string, unknown> : {};
+  // 平台默认值只叠在 DeepSeek 上，和写进沙箱的 settings 完全同源
+  const platformModel = options.platformDefaults !== false && options.provider === "deepseek" && key
+    ? (withDeepSeekCompaction({}, options.model)["modelOverrides"] as Record<string, Record<string, unknown>>)[key]
+    : undefined;
+  const sources = new Set<PiCompactionPolicy["source"]>();
+  const pick = <T>(name: "enabled" | "reserveTokens" | "keepRecentTokens", read: (v: unknown) => T | undefined, fallback: T): T => {
+    const own = read(userModel[name]) ?? read(user[name]);
+    if (own !== undefined) { sources.add("settings"); return own; }
+    const platform = read(platformModel?.[name]);
+    if (platform !== undefined) { sources.add("platform-default"); return platform; }
+    sources.add("pi-default"); return fallback;
+  };
+  const enabled = pick("enabled", compactionBoolean, PI_COMPACTION_DEFAULTS.enabled);
+  const reserveTokens = pick("reserveTokens", compactionNumber, PI_COMPACTION_DEFAULTS.reserveTokens);
+  const keepRecentTokens = pick("keepRecentTokens", compactionNumber, PI_COMPACTION_DEFAULTS.keepRecentTokens);
+  const source: PiCompactionPolicy["source"] = sources.has("settings") ? "settings" : sources.has("platform-default") ? "platform-default" : "pi-default";
+  return { enabled, reserveTokens, keepRecentTokens, source };
 }
 
 const ENV_NAME = /^[A-Z][A-Z0-9_]*$/;

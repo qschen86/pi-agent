@@ -2696,6 +2696,7 @@ function rtLinkedNoteNotice(item) {
               note.text ? h("p", { class: "rt-linked-note-text" }, note.text) : null,
               note.schedule && typeof noteScheduleLabel === "function" ? h("p", { class: "muted small" }, `日程：${noteScheduleLabel(note.schedule)}`) : null,
               typeof noteImageStrip === "function" ? noteImageStrip(note.images || []) : null,
+              typeof noteDocumentStrip === "function" ? noteDocumentStrip(note.documents || []) : null,
               h("p", { class: "muted small" }, `记于 ${stamp(note.createdAt)}`, done && note.doneAt ? ` · 已完成 ${stamp(note.doneAt)}` : ""))),
     ui.rt.linkedNoteError ? h("p", { class: "field-error", role: "alert" }, ui.rt.linkedNoteError) : null,
     h("div", { class: "rt-notice-actions" },

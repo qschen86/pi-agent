@@ -61,6 +61,7 @@ export function platformInjectionItem(e: ProjectedEvent): PlatformInjectionItem 
 export function platformInjections(events: readonly ProjectedEvent[]): PlatformInjectionItem[] {
   const out: PlatformInjectionItem[] = [];
   for (const e of events) {
+    if (!e.key.startsWith("platform-memory:")) continue;
     const item = platformInjectionItem(e);
     if (item) out.push(item);
   }
@@ -78,7 +79,7 @@ export function platformChecks(events: readonly ProjectedEvent[]): PlatformCheck
 
 /** Only paths, never credentials, travel through native developer instructions. */
 export function runtimeRecordInstructions(access:{contextFile:string;clientPath:string}):string{
- return `平台记录入口：需要从本会话新建笔记、待办或日程时，使用 node ${JSON.stringify(access.clientPath)} --context ${JSON.stringify(access.contextFile)}，从 stdin 传 JSON：text、kind（note/todo）、schedule（可选）、schedulePending（可选：已判定为日程但缺起算日期的周期安排，如「每 90 天续费」但没说上次哪天，传 {reason:"missing-anchor",repeat:{freq:"daily",interval:90},suggest:"YYYY-MM-DD",hint:"还在等什么"}）、generationSummary（简短生成依据）、idempotencyKey（同一次创建重试不变）。周期安排缺起算日期时，先在会话里问一句（「上次是哪天？」）拿到日期再用 schedule；问不到也不要当成待办降级记录，用 schedulePending 记成「日程 · 待定时间」，提醒用户补日期。默认继承本会话的明确来源；继续从某个新条目衍生时可传 sourceRefs 替代默认来源。不要读取、输出或改写上下文文件中的凭据；不能根据正文相似度猜测来源。`;
+ return `平台记录入口：新建笔记/待办/日程调用 node ${JSON.stringify(access.clientPath)} --context ${JSON.stringify(access.contextFile)}（stdin 传 JSON，首次使用先跑 --help 看字段）。周期日程缺起算日先问一句，问不到按 --help 用 schedulePending 勿降级为待办；禁止读取/改写上下文凭据，禁止按正文猜来源。`;
 }
 
 /** 注入给所有非只读/非评测会话的进程清理规范，避免 macOS/BSD pkill 误杀代理与后台服务。 */

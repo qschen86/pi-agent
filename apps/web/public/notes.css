@@ -1,0 +1,9 @@
+/* 日历设置里的「Google 双向同步」冲突区（docs/requirements/v4.28-google-calendar-two-way-sync）。
+ * 单独一份小文件：这块 UI 只有日程页用得到，放在 5000 行的 styles.css 里每次改都容易和别处的改动打架。
+ * 只用主界面 TOKENS 区段定义的变量，不写死色值与字号。 */
+.notes-calendar-conflicts { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.notes-calendar-conflict { padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); }
+.notes-calendar-conflict-title { margin: 0 0 2px; font-size: var(--fs-base); overflow-wrap: anywhere; }
+.notes-calendar-conflict p { margin: 0 0 6px; }
+/* 冲突对比一行本地一行 Google：原文换行要保留，窄屏长标题靠 anywhere 折行不裁切。 */
+.notes-calendar-conflict-diff { white-space: pre-wrap; overflow-wrap: anywhere; }

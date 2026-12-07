@@ -7,7 +7,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
-import { buildPiEnvironment, BUILTIN_PROVIDER_ENV, defaultPiConfigDir, preparePiRuntime, providerCredentialPresent, SeatbeltRuntimeGuard } from "@pi-agent/adapter-pi";
+import { buildPiEnvironment, BUILTIN_PROVIDER_ENV, defaultPiConfigDir, preparePiRuntime, providerCredentialPresent, resolvePiCompactionPolicy, SeatbeltRuntimeGuard } from "@pi-agent/adapter-pi";
 import type { RuntimeGuardProvider } from "@pi-agent/runtime-contracts";
 import { cap, capabilitySignature, DriverStageError, type DriverApproval, type HistoryRead, type ProbeOutcome, type RuntimeDriver, type StartTurnArgs, type TurnHandle, type TurnResult, type TurnSink } from "./driver.js";
 import { CAPABILITIES, type ModelOption } from "./types.js";
@@ -42,6 +42,8 @@ const inputDigest = (prompt: string, images?: Array<{ sha256: string }>) => dige
 const PI_READY_MS = 60_000;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function json(file: string): Record<string, unknown> { try { return object(JSON.parse(readFileSync(file, "utf8"))); } catch { return {}; } }
+/** tokens 类字段只接非负整数：Pi 没报就不写，界面显示「未记录」而不是 0 */
+function numeric(v: unknown): number | undefined { return typeof v === "number" && Number.isFinite(v) && v >= 0 ? Math.round(v) : undefined; }
 function atomic(file: string, data: string): void { mkdirSync(dirname(file), { recursive: true, mode: 0o700 }); const tmp = `${file}.tmp-${randomUUID()}`; writeFileSync(tmp, data, { mode: 0o600 }); renameSync(tmp, file); }
 function atomicCopy(source: string, file: string): void {
   mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
@@ -222,6 +224,13 @@ export class PiDriver implements RuntimeDriver {
     let entry: DispatchEntry = { hash: inputDigest(args.prompt, args.images), baseUsers: previous?.userMessages.length ?? 0, state: "prepared", ...(connection.fingerprint ? { runtimeFingerprint: connection.fingerprint } : {}) };
     // 插话：本轮里第 n 条用户消息（0 是本轮输入）；收尾开始后不再接受插话（Pi 空闲时收下的 steer 不会再触发运行）
     let userOrdinal = -1, userKey = `user:${args.clientMessageId}`, settling = false;
+    // 压缩事件：会话内序号从原生记录里已有的压缩次数起算（历史回放用同一套键）
+    let compactionOrdinal = previous?.events.filter((e) => e.kind === "compaction").length ?? 0;
+    let compactionKey: string | undefined;
+    let compactionPolicy: ReturnType<typeof resolvePiCompactionPolicy> | undefined;
+    if (!args.evaluation) {
+      try { compactionPolicy = resolvePiCompactionPolicy({ compaction: json(join(this.source, "settings.json"))["compaction"], provider, model: modelId, platformDefaults: true }); } catch { /* 读不到设置就不写策略，不影响本轮 */ }
+    }
     const save = () => { if (nativeFile && existsSync(nativeFile)) atomicCopy(nativeFile, join(this.sessionDir, `${id}.jsonl`)); };
     const finish = async (result: TurnResult) => {
       if (finished) return; finished = true; abort.abort();
@@ -348,7 +357,29 @@ export class PiDriver implements RuntimeDriver {
           })(); return;
         }
         if (event.type === "extension_error") { void finish({ status: "unknown", reason: "Pi approval extension failed; process stopped" }); return; }
-        if (event.type.includes("compaction") || event.type.includes("retry")) sink.event({ key: `pi:notice:${args.clientMessageId}:${event.type}`, kind: event.type.includes("compaction") ? "compaction" : "notice", text: event.type, source: "stream", parserVersion: "pi-rpc@1", availability: "recorded" });
+        if (event.type === "compaction_start" || event.type === "compaction_end") {
+          // 同一次压缩只占一行：start 建行（进行中），end 用同一个 key 补齐摘要与前后 tokens。
+          // key 用会话内压缩序号，与历史回放的键一致，重开会话不会多出一行重复。
+          const started = event.type === "compaction_start";
+          if (started) compactionOrdinal += 1; else if (compactionKey === undefined) compactionOrdinal += 1;
+          const key = started || compactionKey === undefined ? `pi:compaction:${compactionOrdinal}` : compactionKey;
+          compactionKey = started ? key : undefined;
+          const result = object(event.result), usage = object(result.usage);
+          const tokensBefore = numeric(result.tokensBefore), tokensAfter = numeric(result.estimatedTokensAfter);
+          const summaryUsage = numeric(usage.totalTokens) === undefined && numeric(usage.input) === undefined && numeric(usage.output) === undefined ? undefined
+            : { ...(numeric(usage.input) !== undefined ? { input: numeric(usage.input) } : {}), ...(numeric(usage.output) !== undefined ? { output: numeric(usage.output) } : {}), ...(numeric(usage.totalTokens) !== undefined ? { total: numeric(usage.totalTokens) } : {}) };
+          const reason = event.reason === "manual" || event.reason === "threshold" || event.reason === "overflow" ? event.reason : undefined;
+          const summary = typeof result.summary === "string" && result.summary.trim() ? bounded(result.summary, LIMITS.message) : undefined;
+          sink.event({ key, kind: "compaction",
+            text: started ? "正在压缩上下文" : event.aborted ? "上下文压缩已中止" : "上下文已压缩",
+            compaction: { phase: started ? "start" : "end", ...(reason ? { reason } : {}), ...(tokensBefore !== undefined ? { tokensBefore } : {}), ...(tokensAfter !== undefined ? { tokensAfter } : {}),
+              ...(summary ? { summary: summary.text } : {}), ...(summaryUsage ? { summaryUsage } : {}), ...(compactionPolicy ? { policy: compactionPolicy } : {}),
+              ...(typeof event.aborted === "boolean" && !started ? { aborted: event.aborted } : {}), ...(!started && typeof event.errorMessage === "string" && event.errorMessage ? { error: bounded(event.errorMessage, 400).text } : {}),
+              ...(!started && typeof result.firstKeptEntryId === "string" ? { firstKeptEntryId: result.firstKeptEntryId } : {}) },
+            partial: started ? true : false, source: "stream", parserVersion: "pi-rpc@1", availability: "recorded" });
+          return;
+        }
+        if (event.type.includes("retry")) sink.event({ key: `pi:notice:${args.clientMessageId}:${event.type}`, kind: "notice", text: event.type, source: "stream", parserVersion: "pi-rpc@1", availability: "recorded" });
       });
       client.on("exit", (event: { reason?: string } | undefined) => {
         if (!finished && accepted) void finish(interrupted ? { status: "interrupted" } : {

@@ -39,4 +39,13 @@ describe("platformInjections", () => {
     expect(Array.from(item.text)).toHaveLength(20_000);
     expect(item.chars).toBe(20_010);
   });
+
+  it("侧栏公共记忆卡片只收 platform-memory:*，不把设计规范与平台技能的注入原文混进去", () => {
+    const items = platformInjections([
+      event({ key: "platform-memory:1", injection: { label: "平台公共记忆", text: BODY, count: 1 } }),
+      event({ key: "platform-design:1", text: "已载入设计规范入口", injection: { label: "平台设计规范", text: "【平台设计规范】…", count: 1 } }),
+      event({ key: "platform-skill:1", text: "已载入平台技能：界面打磨", injection: { label: "平台技能", text: "【平台技能：界面打磨】…", count: 1 } })
+    ]);
+    expect(items.map((i) => i.key)).toEqual(["platform-memory:1"]);
+  });
 });

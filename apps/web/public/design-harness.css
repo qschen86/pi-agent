@@ -4,6 +4,7 @@
 .dh-app button,.dh-app input,.dh-app textarea,.dh-app select{font:inherit;color:inherit}
 .dh-app button{cursor:pointer;min-height:var(--touch)}.dh-app button:disabled{cursor:default;color:var(--muted)}
 .dh-app :is(button,input,textarea,select,summary):focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.dh-app .search-bar-input:focus-visible{outline:none}
 .dh-app :is(h1,h2,h3,p){margin:0}.dh-app h1{font-size:var(--fs-h1);line-height:1.5}.dh-app h2{font-size:var(--fs-h2);line-height:1.5}.dh-app h3{font-size:var(--fs-lg);line-height:1.5}
 .dh-app .muted,.dh-app small{color:var(--muted)}.dh-app small{font-size:var(--fs-sm)}
 .dh-app .dh-desktop-title{display:none;font-size:var(--fs-h1);font-weight:650;margin-bottom:var(--page-subtabs-gap)}
@@ -139,6 +140,34 @@
 .dh-app .dh-other-list{list-style:none;margin:var(--sp-2) 0 0;padding:0}
 .dh-app .dh-other-list li{display:flex;justify-content:space-between;flex-wrap:wrap;gap:var(--sp-2);padding:var(--sp-2) 0;border-top:1px solid var(--border);min-width:0}
 .dh-app .dh-other-list li:first-child{border-top:0}
+.dh-app .dh-token-tier{margin:0 0 var(--sp-4)}
+.dh-app .dh-token-tier>.muted{font-size:var(--fs-sm);margin:var(--sp-2) 0 var(--sp-3)}
+
+/* Brand Identity Showcase (Logo, App Icon & Runtime marks) */
+.dh-app .dh-brand-section{--dh-stage-light:#f7f8fd;--dh-stage-dark:#0c0e18;--dh-stage-grid:rgba(128,128,148,.12);margin:0 0 var(--sp-5)}
+.dh-app .dh-brand-logos{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-3);margin:0 0 var(--sp-3)}
+.dh-app .dh-brand-card,.dh-app .dh-brand-icon-card{min-width:0;border:1px solid var(--border);border-radius:var(--r-lg);background:var(--surface);overflow:hidden;display:flex;flex-direction:column}
+.dh-app .dh-brand-stage{display:grid;place-items:center;min-height:calc(var(--touch) * 2);padding:var(--sp-4);border-bottom:1px solid var(--border);background-size:var(--sp-4) var(--sp-4)}
+.dh-app .dh-brand-stage--light{background-color:var(--dh-stage-light);background-image:radial-gradient(var(--dh-stage-grid) 1px,transparent 1px)}
+.dh-app .dh-brand-stage--dark{background-color:var(--dh-stage-dark);background-image:radial-gradient(var(--dh-stage-grid) 1px,transparent 1px)}
+.dh-app .dh-brand-logo-img{display:block;max-width:100%;height:var(--sp-6);width:auto;object-fit:contain}
+.dh-app .dh-brand-body{padding:var(--sp-3);min-width:0;display:grid;gap:var(--sp-1)}
+.dh-app .dh-brand-body strong{font-size:var(--fs-md)}
+.dh-app .dh-brand-body p{font-size:var(--fs-sm);line-height:1.5}
+.dh-app .dh-brand-icons{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--sp-3)}
+.dh-app .dh-brand-icon-stage{position:relative;display:grid;place-items:center;min-height:calc(var(--touch) * 2);padding:var(--sp-4);border-bottom:1px solid var(--border);background:var(--surface-2)}
+.dh-app .dh-brand-icon-img{display:block;width:calc(var(--touch) + var(--sp-3));height:calc(var(--touch) + var(--sp-3));object-fit:contain;border-radius:var(--r-md)}
+.dh-app .dh-brand-icon-stage.is-maskable .dh-brand-icon-img{border-radius:var(--r-sm)}
+.dh-app .dh-maskable-ring{position:absolute;width:var(--touch);height:var(--touch);border:1.5px dashed var(--accent);border-radius:var(--r-pill);pointer-events:none}
+.dh-app .dh-brand-icon-title{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-1)}
+.dh-app .dh-brand-runtimes{margin-top:var(--sp-3)}
+.dh-app .dh-brand-runtimes>.muted{font-size:var(--fs-sm);margin:var(--sp-2) 0 var(--sp-3)}
+.dh-app .dh-runtime-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(calc(var(--touch) * 2 + var(--sp-5)),1fr));gap:var(--sp-2)}
+.dh-app .dh-runtime-chip{display:flex;align-items:center;gap:var(--sp-2);min-width:0;padding:var(--sp-2) var(--sp-3);border:1px solid var(--border);border-radius:var(--r-md);background:var(--bg);font-size:var(--fs-sm)}
+.dh-app .dh-runtime-mark{display:grid;place-items:center;width:var(--sp-5);height:var(--sp-5);border-radius:var(--r-sm);background:var(--dh-stage-light);flex-shrink:0}
+.dh-app .dh-runtime-mark.is-dark{background:var(--dh-stage-dark)}
+.dh-app .dh-runtime-mark img{width:var(--sp-4);height:var(--sp-4);display:block;object-fit:contain}
+.dh-app .dh-runtime-chip span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 /* Live Component Specimens */
 .dh-app .dh-comp-family{margin:0 0 var(--sp-5)}
@@ -151,6 +180,10 @@
 .dh-app .dh-specimen-meta code{font-family:var(--mono);color:var(--text);background:var(--surface-2);padding:0 var(--sp-1);border-radius:var(--r-sm);overflow-wrap:anywhere}
 .dh-app .dh-stage{min-width:0;max-width:100%;overflow-x:clip;border:1px solid var(--border);border-radius:var(--r-md);background:var(--bg);padding:var(--sp-4);display:grid;gap:var(--sp-3)}
 .dh-app .dh-stage-row{display:flex;flex-wrap:wrap;align-items:center;gap:var(--sp-2);min-width:0}
+.dh-app .dh-stage-stack{display:grid;gap:var(--sp-2);min-width:0}
+.dh-app .dh-dot-item{display:inline-flex;align-items:center;gap:var(--sp-1);font-size:var(--fs-sm);color:var(--muted)}
+.dh-app .dh-stage .pi-menu{width:min(100%,240px)}
+.dh-app .dh-stage .error-state{margin:0}
 .dh-app .dh-stage .notice{position:static;max-width:100%;width:100%}
 .dh-app .dh-stage .empty{padding:var(--sp-4) var(--sp-2)}
 .dh-app .dh-stage .dh-skel-line{height:var(--sp-4);border-radius:var(--r-sm)}
@@ -168,5 +201,5 @@
 .dh-app .dh-stage .field input{min-width:0;width:100%;min-height:var(--touch);padding:var(--sp-2) var(--sp-3);border:1px solid var(--border);border-radius:var(--r-md);background:var(--surface)}
 .dh-app .dh-stage .field-label{font-size:var(--fs-md);font-weight:600;color:var(--text)}
 .dh-app .dh-stage .field-error{font-size:var(--fs-sm);color:var(--bad)}
-@media(min-width:761px){.dh-app .dh-swatch-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.dh-app .dh-radius-grid,.dh-app .dh-shadow-grid{grid-template-columns:repeat(3,minmax(0,1fr))}}
-@media(max-width:359px){.dh-app .dh-swatch-grid,.dh-app .dh-radius-grid,.dh-app .dh-shadow-grid{grid-template-columns:minmax(0,1fr)}}
+@media(min-width:761px){.dh-app .dh-swatch-grid{grid-template-columns:repeat(4,minmax(0,1fr))}.dh-app .dh-radius-grid,.dh-app .dh-shadow-grid,.dh-app .dh-brand-icons{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:359px){.dh-app .dh-swatch-grid,.dh-app .dh-radius-grid,.dh-app .dh-shadow-grid,.dh-app .dh-brand-logos,.dh-app .dh-brand-icons{grid-template-columns:minmax(0,1fr)}}

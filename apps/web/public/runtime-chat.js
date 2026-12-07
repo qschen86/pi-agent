@@ -760,7 +760,101 @@ function rtGroupByWorkspace(entries) {
 
 /* ------------------------------ Markdown ------------------------------ */
 
-const RT_SAFE_URL = /^https?:\/\//i;
+const RT_SAFE_URL = /^(?:https?:\/\/|mailto:)/i;
+const RT_DIRECT_IMG_URL = /^(?:https?:\/\/|\/(?:api|icons|logos|assets)\/|data:image\/(?:png|jpe?g|gif|webp|avif);base64,[A-Za-z0-9+/=\s]+$)/i;
+/** 解析 Markdown 链接/图片括号内的目标与可选标题（支持 <...> 和 "..." / '...'） */
+function rtParseLinkTarget(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return { url: "", title: "" };
+  if (s.startsWith("<")) {
+    const end = s.indexOf(">");
+    if (end > 0) {
+      const rest = s.slice(end + 1).trim();
+      const tm = /^(?:"([^"]*)"|'([^']*)')$/.exec(rest);
+      return { url: s.slice(1, end).trim(), title: tm ? (tm[1] ?? tm[2] ?? "") : "" };
+    }
+  }
+  const tm = /^(\S+)\s+(?:"([^"]*)"|'([^']*)')$/.exec(s);
+  if (tm) return { url: tm[1], title: tm[2] ?? tm[3] ?? "" };
+  return { url: s, title: "" };
+}
+/** 标题文字 → 文内锚点 slug（中英文兼容，重复标题追加序号） */
+function rtMarkdownSlug(text) {
+  return String(text || "").trim().toLowerCase()
+    .replace(/[`*_~[\]()]/g, "")
+    .replace(/[^\p{L}\p{N}\s-]/gu, "")
+    .replace(/\s+/g, "-")
+    .replace(/-+/g, "-")
+    .replace(/^-|-$/g, "") || "section";
+}
+function rtAnchorLink(rawTarget, children) {
+  const raw = rawTarget.slice(1);
+  let decoded = raw;
+  try { decoded = decodeURIComponent(raw); } catch {}
+  const wanted = rtMarkdownSlug(decoded);
+  return h("a", {
+    class: "rt-md-anchor",
+    href: rawTarget,
+    "data-md-target": decoded,
+    onclick: (ev) => {
+      ev.preventDefault();
+      const scope = ev.currentTarget.closest(".file-preview-doc, .rt-md") || document;
+      const headings = [...scope.querySelectorAll("[data-md-anchor]")];
+      const hit = headings.find((el) => el.dataset.mdAnchor === decoded || el.dataset.mdAnchor === raw || el.dataset.mdAnchor === wanted);
+      hit?.scrollIntoView({ behavior: "smooth", block: "start" });
+    }
+  }, children);
+}
+/** Markdown 图片 ![alt](target)：本地文件走 fileChip，外链/站内/data 图直接渲染并在失败时优雅降级 */
+function rtMarkdownImage(alt, rawTarget) {
+  const { url, title } = rtParseLinkTarget(rawTarget);
+  const ctx = typeof fileRenderContext === "undefined" ? undefined : fileRenderContext;
+  if (!url) return h("span", { class: "rt-md-imgref" }, "▣ ", alt || "图片");
+  if (RT_DIRECT_IMG_URL.test(url)) {
+    const cleanAlt = String(alt || "").replace(/\\([\\[\]])/g, "$1").trim();
+    const fallbackName = cleanAlt || title || url.split("?")[0].split("/").pop() || "图片";
+    if (ctx?.thumbs === false || ctx?.inert) {
+      return h("span", { class: "rt-md-imgref", title: url }, "▣ ", fallbackName);
+    }
+    const captionText = title || (ctx?.document && cleanAlt ? cleanAlt : "");
+    const img = h("img", {
+      src: url,
+      alt: cleanAlt || fallbackName,
+      loading: "lazy",
+      decoding: "async",
+      referrerpolicy: "no-referrer",
+      draggable: "false"
+    });
+    const btn = h("button", {
+      type: "button",
+      class: "md-inline-image",
+      "data-md-img-src": url,
+      "data-md-img-name": fallbackName,
+      title: title || cleanAlt || url,
+      "aria-label": `放大查看图片：${fallbackName}`,
+      onclick: (ev) => {
+        if (typeof openMarkdownImageZoom === "function") openMarkdownImageZoom(ev.currentTarget);
+        else if (typeof openImageZoom === "function") openImageZoom([{ src: url, name: fallbackName }], 0);
+      }
+    }, img, captionText ? h("span", { class: "md-inline-image-cap" }, captionText) : null);
+    img.addEventListener("error", () => {
+      const link = /^https?:\/\//i.test(url) && !rtLocalOnlyUrl(url)
+        ? h("a", { class: "md-image-fallback-link", href: url, target: "_blank", rel: "noopener noreferrer" }, "原图链接 ↗")
+        : null;
+      btn.replaceWith(h("span", { class: "md-image-fallback", "data-md-img-failed": "true", title: url },
+        h("span", { class: "md-image-fallback-icon", "aria-hidden": "true" }, "🖼"),
+        h("span", { class: "md-image-fallback-text" }, `${fallbackName}（图片加载失败）`),
+        link));
+    }, { once: true });
+    return btn;
+  }
+  const ref = typeof fileReference === "function" ? fileReference(url, true, true) : null;
+  if (ref && typeof fileChip === "function") {
+    const cleanAlt = String(alt || "").replace(/\\([\\[\]])/g, "$1").trim();
+    return fileChip({ ...ref, ...(cleanAlt ? { label: cleanAlt } : {}), isImageSyntax: true });
+  }
+  return h("span", { class: "rt-md-imgref", title: url }, "▣ ", alt || url.split("/").pop() || "图片");
+}
 /** 本机 / 局域网地址：只有开着平台的那台机器（或同一局域网）能打开，手机走公网入口点了必然打不开 */
 const RT_LOCAL_HOST = /^(?:localhost|0\.0\.0\.0|\[::1?\]|127(?:\.\d{1,3}){3}|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|[^.]+\.local)$/i;
 function rtLocalOnlyUrl(href) {
@@ -790,6 +884,7 @@ function rtFaceHref(href) {
 /** 外链：本机地址在当前入口打不开时只留文字（鼠标悬停说明原因）；其余照常新窗口打开，
  *  只有站内路由在 App 里改成端内换页（同一处路由，不在系统浏览器里另开一个网页）。 */
 function rtExternalLink(href, children) {
+  if (/^mailto:/i.test(href)) return h("a", { href }, children);
   if (rtLocalOnlyUrl(href)) return h("span", { class: "rt-local-link", "data-local-only": "true", title: `仅开着平台的那台电脑能打开：${href}` }, children);
   const face = rtFaceHref(href);
   if (face !== href) return h("a", { href: face }, children);
@@ -909,38 +1004,38 @@ function rtMessageSessionTextParts(text, context) {
   out.push(...plain(s.slice(last))); return out;
 }
 
-/** Markdown 图片 ![alt](path)：正文里显示为小标签，图片本身由消息下方的预览卡片展示（远程图片受 CSP 限制不加载） */
+/** Markdown 行内：支持图片（本地/外链/data）、链接（含文内锚点）、代码、强调与裸链接 */
 function rtInline(text) {
-  if (typeof fileChip !== "undefined") return rtInlineText(text);
-  const parts = String(text).split(/(!\[[^\]\n]*\]\([^)\s]+\))/);
-  if (parts.length === 1) return rtInlineText(text);
-  return parts.flatMap((part, i) => {
-    if (i % 2 === 0) return part ? rtInlineText(part) : [];
-    const m = /^!\[([^\]\n]*)\]\(([^)\s]+)\)$/.exec(part);
-    return [h("span", { class: "rt-md-imgref", title: m[2] }, "▣ ", m[1] || m[2].split("/").pop())];
-  });
+  return rtInlineText(text);
 }
-/** 行内：`code`、**粗体**、*斜体*、~~删除线~~、[文字](链接)、裸链接 */
+/** 行内：`code`、**粗体**、*斜体*、~~删除线~~、![图](地址)、[文字](链接)、裸链接 */
 function rtInlineText(text) {
   const out = [];
-  const re = /(`+)([\s\S]*?[^`])\1(?!`)|\*\*([^*\n]+?)\*\*|__([^_\n]+?)__|~~([^~\n]+?)~~|!?\[((?:\\.|[^\]\\\n])+)\]\((<[^>\n]+>|[^)\n]+)\)|(?<![\w*])\*([^*\n]+?)\*(?![\w*])|(?<![\w])_([^_\n]+?)_(?![\w])|(https?:\/\/[^\s<>()\]]+[^\s<>()\].,;:!?'"，。；：！？）])/g;
+  const re = /(`+)([\s\S]*?[^`])\1(?!`)|\*\*([^*\n]+?)\*\*|__([^_\n]+?)__|~~([^~\n]+?)~~|!\[((?:\\.|[^\]\\\n])*)\]\((<[^>\n]+>|[^)\n]+)\)|\[((?:\\.|[^\]\\\n])+)\]\((<[^>\n]+>|[^)\n]+)\)|(?<![\w*])\*([^*\n]+?)\*(?![\w*])|(?<![\w])_([^_\n]+?)_(?![\w])|(https?:\/\/[^\s<>()\]]+[^\s<>()\].,;:!?'"，。；：！？）])/g;
   let last = 0;
   for (let m; (m = re.exec(text));) {
     if (m.index > last) out.push(...rtBareSessionTextParts(text.slice(last, m.index)));
     if (m[1]) { const value = m[2].replace(/^ (.*) $/, "$1"), ref = typeof fileInlineCodeReference === "function" ? fileInlineCodeReference(value) : null; out.push(ref ? fileChip(ref) : h("code", { class: "rt-ic" }, value)); }
     else if (m[3] || m[4]) out.push(h("strong", {}, rtInline(m[3] || m[4])));
     else if (m[5]) out.push(h("del", {}, rtInline(m[5])));
-    else if (m[6]) {
-      const target = m[7].trim().replace(/^<|>$/g, "");
-      const sessionRef = !m[0].startsWith("!") && rtMessageSessionReference(m[6], target, text.slice(re.lastIndex));
-      if (sessionRef) { out.push(rtMessageSessionChip(sessionRef)); re.lastIndex += sessionRef.consumed; last = re.lastIndex; continue; }
-      const ref = typeof fileReference === "function" ? fileReference(target, true, true) : null;
-      // 目录（末段没有扩展名）预览不了，就不做成可点胶囊：只显示作者写的文字
-      const directory = !ref && typeof fileHasExtension === "function" && /^(?:\/|~\/|file:\/\/|\.\.?\/)/.test(target) && !fileHasExtension(target);
-      out.push(ref ? fileChip({...ref,label:m[6]}) : directory ? h("span", { class: "rt-path-text", title: target }, rtInline(m[6])) : RT_SAFE_URL.test(target) ? rtExternalLink(target, rtInline(m[6])) : `${m[6]} (${m[7]})`);
+    else if (m[7] !== undefined) {
+      out.push(rtMarkdownImage(m[6], m[7]));
     }
-    else if (m[8] || m[9]) out.push(h("em", {}, rtInline(m[8] || m[9])));
-    else if (m[10]) out.push(rtExternalLink(m[10], m[10]));
+    else if (m[8]) {
+      const { url: target } = rtParseLinkTarget(m[9]);
+      const sessionRef = rtMessageSessionReference(m[8], target, text.slice(re.lastIndex));
+      if (sessionRef) { out.push(rtMessageSessionChip(sessionRef)); re.lastIndex += sessionRef.consumed; last = re.lastIndex; continue; }
+      if (target.startsWith("#") && target.length > 1 && !target.startsWith("#/")) {
+        out.push(rtAnchorLink(target, rtInline(m[8])));
+      } else {
+        const ref = typeof fileReference === "function" ? fileReference(target, true, true) : null;
+        // 目录（末段没有扩展名）预览不了，就不做成可点胶囊：只显示作者写的文字
+        const directory = !ref && typeof fileHasExtension === "function" && /^(?:\/|~\/|file:\/\/|\.\.?\/)/.test(target) && !fileHasExtension(target);
+        out.push(ref ? fileChip({ ...ref, label: m[8] }) : directory ? h("span", { class: "rt-path-text", title: target }, rtInline(m[8])) : RT_SAFE_URL.test(target) ? rtExternalLink(target, rtInline(m[8])) : `${m[8]} (${m[9]})`);
+      }
+    }
+    else if (m[10] || m[11]) out.push(h("em", {}, rtInline(m[10] || m[11])));
+    else if (m[12]) out.push(rtExternalLink(m[12], m[12]));
     last = re.lastIndex;
   }
   if (last < text.length) out.push(...rtBareSessionTextParts(text.slice(last)));
@@ -1066,10 +1161,50 @@ function rtMdList(lines, context) {
     }));
 }
 
+function rtTableAligns(line) {
+  return rtTableRow(line).map((cell) => {
+    const s = cell.trim();
+    if (s.startsWith(":") && s.endsWith(":")) return "center";
+    if (s.endsWith(":")) return "right";
+    return null;
+  });
+}
+
+function rtParseFrontmatter(lines) {
+  if (!lines.length || lines[0].trim() !== "---") return null;
+  let end = -1;
+  const max = Math.min(lines.length, 60);
+  for (let k = 1; k < max; k++) {
+    const t = lines[k].trim();
+    if (t === "---" || t === "...") { end = k; break; }
+  }
+  if (end <= 1) return null;
+  const entries = [];
+  for (let k = 1; k < end; k++) {
+    const raw = lines[k];
+    if (!raw.trim() || raw.trim().startsWith("#")) continue;
+    const kv = /^([A-Za-z0-9_.-]+)\s*:\s*(.*)$/.exec(raw);
+    if (kv) entries.push([kv[1], kv[2].trim()]);
+    else if (/^\s+/.test(raw) && entries.length) entries[entries.length - 1][1] = `${entries[entries.length - 1][1]} ${raw.trim()}`.trim();
+    else return null;
+  }
+  return entries.length ? { end, entries } : null;
+}
+
 function rtMarkdownBlocks(lines, context) {
   const out = [];
   let i = 0;
   const isBlockStart = (l) => /^\s*(```|~~~)/.test(l) || /^#{1,6}\s/.test(l) || /^\s*>/.test(l) || RT_LIST_RE.test(l) || /^\s*([-*_])(\s*\1){2,}\s*$/.test(l);
+  const childCtx = context?._inBlock ? context : { ...context, _inBlock: true };
+  if (context?.document && !context?._inBlock) {
+    const fm = rtParseFrontmatter(lines);
+    if (fm) {
+      out.push(h("details", { class: "rt-md-frontmatter" },
+        h("summary", {}, `文档属性（${fm.entries.length} 项）`),
+        h("dl", { class: "rt-md-frontmatter-list" }, ...fm.entries.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v || "—")]))));
+      i = fm.end + 1;
+    }
+  }
   while (i < lines.length) {
     const line = lines[i];
     if (!line.trim()) { i++; continue; }
@@ -1083,12 +1218,24 @@ function rtMarkdownBlocks(lines, context) {
       continue;
     }
     const head = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
-    if (head) { out.push(h(`h${Math.min(6, head[1].length + 2)}`, { class: "rt-h" }, rtInline(head[2]))); i++; continue; }
+    if (head) {
+      const level = head[1].length;
+      const baseSlug = rtMarkdownSlug(head[2]);
+      let anchor = baseSlug;
+      if (context?._slugs) {
+        const seen = context._slugs.get(baseSlug) || 0;
+        context._slugs.set(baseSlug, seen + 1);
+        if (seen > 0) anchor = `${baseSlug}-${seen}`;
+      }
+      out.push(h(`h${Math.min(6, level + 2)}`, { class: "rt-h", "data-level": String(level), "data-md-anchor": anchor }, rtInline(head[2])));
+      i++;
+      continue;
+    }
     if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) { out.push(h("hr", {})); i++; continue; }
     if (/^\s*>/.test(line)) {
       const body = [];
       while (i < lines.length && /^\s*>/.test(lines[i])) body.push(lines[i++].replace(/^\s*>\s?/, ""));
-      out.push(h("blockquote", {}, rtMarkdownBlocks(body, context)));
+      out.push(h("blockquote", {}, rtMarkdownBlocks(body, childCtx)));
       continue;
     }
     if (RT_LIST_RE.test(line)) {
@@ -1097,11 +1244,12 @@ function rtMarkdownBlocks(lines, context) {
         if (lines[i].trim()) body.push(lines[i]);
         i++;
       }
-      out.push(rtMdList(body, context));
+      out.push(rtMdList(body, childCtx));
       continue;
     }
     if (line.includes("|") && i + 1 < lines.length && RT_TABLE_SEP.test(lines[i + 1])) {
       const header = rtTableRow(line);
+      const aligns = rtTableAligns(lines[i + 1]);
       const rows = [];
       i += 2;
       while (i < lines.length && lines[i].includes("|") && lines[i].trim()) rows.push(rtTableRow(lines[i++]));
@@ -1109,8 +1257,8 @@ function rtMarkdownBlocks(lines, context) {
       const shotCol = header.map((_, k) => rows.some((r) => rtTableShotCell(r[k] || "")));
       const shots = shotCol.some(Boolean);
       out.push(h("div", { class: "rt-table-wrap" }, h("table", { class: shots ? "rt-md-table rt-md-shots" : "rt-md-table" },
-        h("thead", {}, h("tr", {}, header.map((c, k) => h("th", { class: shots && !shotCol[k] ? "rt-md-label" : null }, rtInline(c))))),
-        h("tbody", {}, rows.map((r) => h("tr", {}, header.map((_, k) => h("td", { class: shots && !shotCol[k] ? "rt-md-label" : null }, rtInline(r[k] || "")))))))));
+        h("thead", {}, h("tr", {}, header.map((c, k) => h("th", { class: shots && !shotCol[k] ? "rt-md-label" : null, "data-align": aligns[k] || null }, rtInline(c))))),
+        h("tbody", {}, rows.map((r) => h("tr", {}, header.map((_, k) => h("td", { class: shots && !shotCol[k] ? "rt-md-label" : null, "data-align": aligns[k] || null }, rtInline(r[k] || "")))))))));
       continue;
     }
     const para = [];
@@ -1124,15 +1272,15 @@ function rtMarkdownBlocks(lines, context) {
   return out;
 }
 
-/** 助手回复：Markdown 排版（只生成 DOM 节点，不解释 HTML） */
+/** 助手回复与 Markdown 文档：统一排版（只生成 DOM 节点，不解释 HTML） */
 function rtMarkdown(text, context) {
   const previous = typeof fileRenderContext === "undefined" ? undefined : fileRenderContext;
   // 整条消息里写过的目录，省略了目录的相对路径据此定位
   const hints = typeof fileDirectoryHints === "function" ? fileDirectoryHints(text) : [];
-  if (hints.length && !context?.baseDir) context = { ...context, hints };
-  if (typeof fileChip !== "undefined") fileRenderContext = context;
+  const nextContext = { ...(context || {}), ...(hints.length && !context?.baseDir ? { hints } : {}), _slugs: new Map() };
+  if (typeof fileChip !== "undefined") fileRenderContext = nextContext;
   try {
-    const doc = h("div", { class: "rt-md" }, rtMarkdownBlocks(String(text || "").replace(/\r\n?/g, "\n").split("\n"), context));
+    const doc = h("div", { class: "rt-md" }, rtMarkdownBlocks(String(text || "").replace(/\r\n?/g, "\n").split("\n"), nextContext));
     return typeof fileLayoutPreviews === "function" ? fileLayoutPreviews(doc) : doc;
   }
   finally { if (typeof fileChip !== "undefined") fileRenderContext = previous; }

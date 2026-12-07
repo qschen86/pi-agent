@@ -463,6 +463,53 @@ function noteFileSize(bytes) {
   return n >= 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.ceil(n / 1024))} KB`;
 }
 
+function noteDocumentUrl(doc, download) {
+  return `/api/notes/documents/${encodeURIComponent(doc.id)}${download ? "?download=1" : ""}`;
+}
+
+/** 记录里的文档附件：粘贴的长文本按 Markdown 存在服务端，正文只留摘要，点卡片看带格式的全文 */
+function noteDocumentStrip(documents) {
+  if (!documents || !documents.length) return null;
+  return h("div", { class: "note-documents rt-attachment-strip" }, documents.map((doc) =>
+    h("button", { type: "button", class: "rt-attachment-card note-document-card", "aria-label": `查看文档附件 ${doc.name}`, onclick: (ev) => void notePreviewDocument(doc, {}, ev.currentTarget) },
+      h("span", { class: "note-document-icon", "aria-hidden": "true" }, "📄"),
+      h("span", { class: "rt-attachment-name" }, doc.name),
+      h("span", { class: "small muted" }, `Markdown · ${Number(doc.chars) || 0} 字`))));
+}
+
+/* ------------------------------ 文档附件：走平台统一 Markdown 预览器 ------------------------------ */
+
+/** 文档附件预览：拉起平台统一的 Markdown 预览器（支持基本格式、图片、流程图、原文切换、复制全文与下载 .md） */
+async function notePreviewDocument(doc, options = {}, trigger = null) {
+  const name = doc?.name || options.name || "文档附件";
+  const localText = typeof options.text === "string" ? options.text : "";
+  const chars = Number(doc?.chars || options.chars) || 0;
+  const metaText = chars ? `Markdown 文档 · ${chars} 字` : "Markdown 文档";
+  if (typeof openMarkdownPreview !== "function") return;
+  return openMarkdownPreview({
+    name,
+    subtitle: `${name.replace(/\.md$/i, "")}.md`,
+    initialMeta: metaText,
+    metaTitle: "待办文档附件",
+    sourceKind: "note-document",
+    copyMode: "content",
+    copyLabel: "复制全文",
+    download: doc?.id ? { href: noteDocumentUrl(doc, true), filename: `${name.replace(/\.md$/i, "")}.md`, label: "下载", title: "下载 .md", ariaLabel: "下载 .md" } : null,
+    ...(localText || !doc?.id ? { initialText: localText } : {
+      load: async () => {
+        const res = await fetch(noteDocumentUrl(doc), { credentials: "same-origin" });
+        if (!res.ok) {
+          const payload = await res.json().catch(() => ({}));
+          throw new Error(payload?.error || "文档读取失败");
+        }
+        const text = await res.text();
+        const count = chars || [...text].length;
+        return { mode: "text", name, text, size: doc?.byteSize, metaText: count ? `Markdown 文档 · ${count} 字` : "Markdown 文档" };
+      }
+    })
+  }, trigger);
+}
+
 
 /** 复制记录里的图片到新会话附件；取不到或运行时不可用就跳过，不影响文字引用。 */
 async function noteCopyImages(images, key = "new") {

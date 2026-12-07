@@ -8,6 +8,11 @@ const NOTE_WEEKDAY = ["日", "一", "二", "三", "四", "五", "六"];
 const NOTE_IMAGE_ACCEPT = "image/png,image/jpeg,image/webp";
 const NOTE_IMAGE_KINDS = ["image/png", "image/jpeg", "image/webp"];
 const NOTE_MAX_IMAGES = 9;
+// 粘贴的长文本不往正文里塞：超过这个字数就转成文档附件，正文只留摘要（与服务端 NOTE_MAX_DOCUMENTS 一致）。
+const NOTE_DOCUMENT_MIN_CHARS = 1000;
+const NOTE_DOCUMENT_SUMMARY_CHARS = 120;
+const NOTE_DOCUMENT_NAME_CHARS = 40;
+const NOTE_MAX_DOCUMENTS = 3;
 const NOTE_IMAGE_MAX_BYTES = 10 * 1024 ** 2;
 // 与对话附件同一套压缩口径：超过阈值的大图先在浏览器里缩到长边 1600、尽量压到 640 KB 再上传。
 const NOTE_IMAGE_MAX_SIDE = 1600, NOTE_IMAGE_TARGET_BYTES = 640 * 1024, NOTE_IMAGE_REENCODE_BYTES = 400 * 1024;
@@ -242,13 +247,29 @@ function noteDropImage(items, ev) {
   noteAddFiles(items, files);
 }
 
-/** 粘贴：剪贴板里有图片就上传，同时保留其中的文字 */
-function notePaste(items, ev) {
-  const files = Array.from(ev.clipboardData?.files || []).filter((f) => NOTE_IMAGE_KINDS.includes(f.type));
+/** 粘贴：长文本转成文档附件，图片就上传，同时保留其中的文字 */
+function notePaste(items, ev, documents) {
+  const data = ev.clipboardData;
+  const files = Array.from(data?.files || []).filter((f) => NOTE_IMAGE_KINDS.includes(f.type));
+  const text = data?.getData?.("text/plain") || "";
+  const el = ev.target;
+  const docs = documents || [];
+  // 长文本：正文只留摘要，全文转成文档附件（待办列表不会被一大段粘贴内容撑开）。
+  if (text.trim().length > NOTE_DOCUMENT_MIN_CHARS) {
+    ev.preventDefault();
+    if (docs.length >= NOTE_MAX_DOCUMENTS) {
+      announce(`一条记录最多 ${NOTE_MAX_DOCUMENTS} 份文档附件，这次按原文粘贴`);
+      if (text && el && typeof el.setRangeText === "function") {
+        const start = el.selectionStart ?? el.value.length, end = el.selectionEnd ?? start;
+        el.setRangeText(text, start, end, "end");
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      }
+    } else void noteAttachDocument(text, el, docs);
+    if (files.length) noteAddFiles(items, files);
+    return;
+  }
   if (!files.length) return;
   ev.preventDefault();
-  const text = ev.clipboardData?.getData?.("text/plain") || "";
-  const el = ev.target;
   if (text && el && typeof el.setRangeText === "function") {
     const start = el.selectionStart ?? el.value.length, end = el.selectionEnd ?? start;
     el.setRangeText(text, start, end, "end");
@@ -256,6 +277,57 @@ function notePaste(items, ev) {
     el.dispatchEvent(new Event("input", { bubbles: true }));
   }
   noteAddFiles(items, files);
+}
+
+/** 草稿里的文档附件：已保存的带着 document 元数据，上传中的先带着全文用来预览。 */
+function noteDocumentItems(documents) {
+  return (documents || []).map((document) => ({ document, name: document.name, state: "ready", error: "" }));
+}
+function noteDocumentChars(item) { return Number(item?.document?.chars ?? item?.chars) || 0; }
+function noteDraftHasDocument(items) { return (items || []).some((i) => i.state === "ready" || !!i.text); }
+function noteDraftDocumentIds(items) { return (items || []).filter((i) => i.state === "ready" && i.document).map((i) => i.document.id); }
+
+/** 摘要：压成一行、截到 120 字，并明确指向附件；正文里不再出现全文。 */
+function noteDocumentSummary(text) {
+  const flat = String(text || "").replace(/\s+/g, " ").trim();
+  const clipped = flat.length > NOTE_DOCUMENT_SUMMARY_CHARS ? `${flat.slice(0, NOTE_DOCUMENT_SUMMARY_CHARS)}…` : flat;
+  return `${clipped}\n（完整内容见文档附件）`;
+}
+
+/** 附件名取首行：列表里能认出这是哪段内容 */
+function noteDocumentName(text) {
+  const first = String(text || "").split("\n").map((line) => line.trim()).find(Boolean) || "粘贴的文本";
+  const flat = first.replace(/\s+/g, " ");
+  return flat.length > NOTE_DOCUMENT_NAME_CHARS ? `${flat.slice(0, NOTE_DOCUMENT_NAME_CHARS)}…` : flat;
+}
+
+/** 粘贴超长文本：先把摘要填进正文（立刻看到变短了），全文在后台存成文档附件。 */
+async function noteAttachDocument(text, el, docs) {
+  const epoch = noteOperationEpoch;
+  const item = { name: noteDocumentName(text), state: "uploading", error: "", text, chars: [...String(text)].length, document: null };
+  docs.push(item);
+  if (el && typeof el.setRangeText === "function") {
+    const start = el.selectionStart ?? el.value.length, end = el.selectionEnd ?? start;
+    el.setRangeText(noteDocumentSummary(text), start, end, "end");
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+  }
+  noteRenderCurrent();
+  try {
+    const document = await api("/api/notes/documents", { method: "POST", body: JSON.stringify({ text, name: item.name }) });
+    if (epoch !== noteOperationEpoch || !docs.includes(item)) return;
+    item.document = document;
+    item.name = document.name;
+    item.text = "";
+    item.state = "ready";
+    announce("内容较长，已转成文档附件");
+  } catch (e) {
+    if (epoch !== noteOperationEpoch) return;
+    item.state = "failed";
+    item.error = e.message || "文档附件保存失败";
+    announce(`文档附件没存上：${item.error}`);
+  } finally {
+    if (epoch === noteOperationEpoch) noteRenderCurrent();
+  }
 }
 
 function notePreviewImage(image) {
@@ -361,6 +433,18 @@ function noteImageDraftStrip(items, disabled, remove) {
       h("button", { type: "button", class: "btn small", disabled, "aria-label": `移除图片 ${item.name}`, onclick: () => remove(item) }, item.intakeId ? "取消此次导入" : "移除"))));
 }
 
+/** 草稿里的文档附件：卡片显示名字与字数，点开看全文；上传中 / 失败都有明确状态。 */
+function noteDocumentDraftStrip(items, disabled, remove) {
+  return h("div", { class: `notes-documents${items.length ? "" : " empty"}` }, items.map((item) =>
+    h("div", { class: "note-draft-document" },
+      h("button", { type: "button", class: "note-document-open", "aria-label": `预览文档附件 ${item.name}`, onclick: (ev) => notePreviewDocument(item.document, { text: item.text, name: item.name, chars: noteDocumentChars(item) }, ev.currentTarget) },
+        h("span", { class: "note-document-icon", "aria-hidden": "true" }, "📄"),
+        h("span", { class: "note-document-title" },
+          h("span", { class: "note-draft-name", title: item.name }, item.name),
+          h("span", { class: `small${item.state === "failed" ? " warn" : " muted"}`, role: item.state === "failed" ? "alert" : null }, item.state === "uploading" ? "文档附件保存中…" : item.state === "failed" ? (item.error || "文档附件保存失败") : `Markdown · ${noteDocumentChars(item)} 字`))),
+      h("button", { type: "button", class: "btn small", disabled, "aria-label": `移除文档附件 ${item.name}`, onclick: () => remove(item) }, "移除"))));
+}
+
 function noteImagePicker(items, disabled) {
   const input = h("input", {
     type: "file", accept: NOTE_IMAGE_ACCEPT, multiple: true, hidden: true, "aria-label": "添加图片",
@@ -422,7 +506,7 @@ function notePatchComposer() {
   if (ui.view !== 'notes') return;
   const form = document.querySelector('.notes-composer');
   if (!form) return;
-  const busy = ui.notesBusy === 'new', items = ui.notesImages || [];
+  const busy = ui.notesBusy === 'new', items = ui.notesImages || [], docs = ui.notesDocuments || (ui.notesDocuments = []);
   form.setAttribute('aria-busy', String(busy));
   noteKeepHeadInPlace(() => form.classList.toggle('is-open', noteComposerShouldOpen()));
   const oldRelationFields = form.querySelector('.notes-relation-fields'), nextRelationFields = noteRelationComposerFields();
@@ -431,13 +515,19 @@ function notePatchComposer() {
   if (input && input.value !== (ui.notesDraft || '')) input.value = ui.notesDraft || '';
   const button = form.querySelector('#notes-save-btn');
   if (button) {
+    const docsBusy = docs.some(item => item.state === 'uploading'), docsFailed = docs.some(item => item.state === 'failed');
     button.textContent = busy ? '保存中…' : '记下';
-    button.disabled = busy || noteDraftBusy(items) || noteDraftBlocked(items) || (!String(ui.notesDraft || '').trim() && !noteDraftHasImage(items));
+    button.disabled = busy || noteDraftBusy(items) || noteDraftBlocked(items) || docsBusy || docsFailed || (!String(ui.notesDraft || '').trim() && !noteDraftHasImage(items) && !noteDraftHasDocument(docs));
   }
   const strip = form.querySelector('.notes-images');
   if (strip) strip.replaceWith(noteImageDraftStrip(items, busy, item => {
     if (item.intakeId) { noteCancelIntake(item.intakeId); return; }
     const index = items.indexOf(item); if (index >= 0) items.splice(index, 1);
+    notePatchComposer();
+  }));
+  const docStrip = form.querySelector('.notes-documents');
+  if (docStrip) docStrip.replaceWith(noteDocumentDraftStrip(docs, busy, item => {
+    const index = docs.indexOf(item); if (index >= 0) docs.splice(index, 1);
     notePatchComposer();
   }));
   // 浮层里也要看得到保存失败的原因（页面顶部那条错误被遮罩挡住了）
@@ -460,7 +550,7 @@ function noteAbandonRelatedDraft() {
   if (ui.notesBusy) return;
   if (noteComposerHasContent() && !confirm('放弃本次关联创建的草稿？')) return;
   for (const item of ui.notesImages || []) noteReleaseLocalImage(item);
-  ui.notesDraft = ''; delete ui.notesDraftKind; ui.notesImages = []; noteClearRelationDraft(); ui.notesComposerOpen = false; noteCloseSheet(); noteRenderCurrent();
+  ui.notesDraft = ''; delete ui.notesDraftKind; ui.notesImages = []; ui.notesDocuments = []; noteClearRelationDraft(); ui.notesComposerOpen = false; noteCloseSheet(); noteRenderCurrent();
 }
 /** 「新增子关联」：直接打开普通新建表单，只带来源；类型（笔记/待办/日程）与分类跟普通新建一样，保存后由 AI 判断。 */
 function noteRelatedMenu(ref, disabled, beforeAction) {
@@ -506,9 +596,11 @@ async function noteCreate(text) {
   const epoch = noteOperationEpoch, revision = ui.notesDraftRevision || 0;
   const kindEpoch = noteKindManualEpoch;
   const relationDraft = ui.notesRelationDraft, relationSnapshot = relationDraft ? structuredClone(relationDraft) : null;
-  const draft = ui.notesDraft, draftImages = ui.notesImages;
+  const draft = ui.notesDraft, draftImages = ui.notesImages, draftDocuments = ui.notesDocuments;
   const submittedItems = [...(ui.notesImages || [])];
+  const submittedDocs = [...(ui.notesDocuments || [])];
   let images = noteDraftReadyIds(submittedItems);
+  let documents = noteDraftDocumentIds(submittedDocs);
   const queryBefore = noteQueryKey();
   const fromSheet = !!noteSheet;
   let saved = false;
@@ -525,7 +617,8 @@ async function noteCreate(text) {
       if (item.state !== 'ready') throw new Error(item.error || '图片上传失败，请重试');
     }
     images = noteDraftReadyIds(submittedItems);
-    const note = await api("/api/notes", { method: "POST", body: JSON.stringify({ text, images, ...(ui.notesDraftKind === 'todo' ? { kind: 'todo' } : {}), timeZone: noteTimeZone(), ...relationPayload }) });
+    documents = noteDraftDocumentIds(submittedDocs);
+    const note = await api("/api/notes", { method: "POST", body: JSON.stringify({ text, images, documents, ...(ui.notesDraftKind === 'todo' ? { kind: 'todo' } : {}), timeZone: noteTimeZone(), ...relationPayload }) });
     if (epoch !== noteOperationEpoch) return;
     saved = true;
     void window.imageIntake?.saved(submittedItems.map(i => i.intakeId).filter(Boolean));
@@ -543,11 +636,12 @@ async function noteCreate(text) {
     if (noteFilter() === "done" && !noteStatusDone(note)) ui.notesFilter = "todo";
     ui.notesCategory = ""; ui.notesCategories = []; ui.notesFilteredCounts = null;
     ui.notesFocusNote = note.id;
-    if (revision === (ui.notesDraftRevision || 0) && ui.notesDraft === draft && ui.notesImages === draftImages && JSON.stringify(noteDraftReadyIds(ui.notesImages)) === JSON.stringify(images)) {
+    if (revision === (ui.notesDraftRevision || 0) && ui.notesDraft === draft && ui.notesImages === draftImages && ui.notesDocuments === draftDocuments && JSON.stringify(noteDraftReadyIds(ui.notesImages)) === JSON.stringify(images) && JSON.stringify(noteDraftDocumentIds(ui.notesDocuments)) === JSON.stringify(documents)) {
       ui.notesDraft = "";
       delete ui.notesDraftKind;
       if (ui.notesRelationDraft === relationDraft) noteClearRelationDraft();
       if (ui.notesImages) ui.notesImages.splice(0);
+      if (ui.notesDocuments) ui.notesDocuments.splice(0);
       ui.notesComposerOpen = false; // 记下后收回成单按钮
     }
     if (ui.notesRelationDraft && ui.notesRelationDraft === relationDraft) ui.notesRelationDraft.idempotencyKey = noteRelationRequestKey();
@@ -2360,7 +2454,9 @@ async function noteSaveEdit(id) {
   if (!edit) return;
   const text = (edit.text ?? "").trim();
   const images = noteDraftReadyIds(edit.images);
-  if (!text && !images.length) return;
+  const documents = noteDraftDocumentIds(edit.documents);
+  if (!text && !images.length && !documents.length) return;
+  if ((edit.documents || []).some((item) => item.state === "uploading" || item.state === "failed")) return;
   // 目录还开着就点了保存：把已勾选的分类当作确认，免得白选。
   noteApplyCategoryPicker(edit);
   const epoch = noteOperationEpoch, submitted = JSON.stringify(edit);
@@ -2372,7 +2468,7 @@ async function noteSaveEdit(id) {
     const categoryPatch = Array.isArray(edit.categoryIds)
       ? edit.categoryIds.length === 1 ? { categoryId: edit.categoryIds[0] } : { categoryIds: edit.categoryIds }
       : edit.categoryId ? { categoryId: edit.categoryId } : {};
-    const note = await api(`/api/notes/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ text, images, timeZone: noteTimeZone(), ...(edit.newCategory ? { newCategory: edit.newCategory, categoryVersion: ui.noteTaxonomy?.version, ...(Array.isArray(edit.categoryIds) && edit.categoryIds.length ? { categoryIds: edit.categoryIds } : {}) } : categoryPatch), ...(edit.reclassify ? { reclassify: true } : {}) }) });
+    const note = await api(`/api/notes/${encodeURIComponent(id)}`, { method: "PATCH", body: JSON.stringify({ text, images, documents, timeZone: noteTimeZone(), ...(edit.newCategory ? { newCategory: edit.newCategory, categoryVersion: ui.noteTaxonomy?.version, ...(Array.isArray(edit.categoryIds) && edit.categoryIds.length ? { categoryIds: edit.categoryIds } : {}) } : categoryPatch), ...(edit.reclassify ? { reclassify: true } : {}) }) });
     if (epoch !== noteOperationEpoch) return;
     ui.notes = (ui.notes || []).map((n) => (n.id === id ? noteKeepSessions(n, note) : n));
     // 编辑可能改动分类输入，具体分档以服务端事件后的全量计数为准
@@ -2499,21 +2595,24 @@ async function noteRemove(id) {
 function noteComposer() {
   const busy = ui.notesBusy === "new";
   const items = ui.notesImages || [];
-  const uploading = noteDraftBusy(items);
-  const failed = noteDraftBlocked(items);
-  const hasContent = !!(ui.notesDraft || "").trim() || noteDraftHasImage(items);
+  const docs = ui.notesDocuments || (ui.notesDocuments = []);
+  const uploading = noteDraftBusy(items) || docs.some((i) => i.state === "uploading");
+  const failed = noteDraftBlocked(items) || docs.some((i) => i.state === "failed");
+  const hasContent = !!(ui.notesDraft || "").trim() || noteDraftHasImage(items) || noteDraftHasDocument(docs);
   const canSave = !busy && !uploading && !failed && hasContent;
   const save = () => {
     const text = (ui.notesDraft || "").trim();
     const current = ui.notesImages || [];
-    if ((!text && !noteDraftHasImage(current)) || ui.notesBusy || noteDraftBusy(current) || noteDraftBlocked(current)) return;
+    const currentDocs = ui.notesDocuments || [];
+    if ((!text && !noteDraftHasImage(current) && !noteDraftHasDocument(currentDocs)) || ui.notesBusy || noteDraftBusy(current) || noteDraftBlocked(current) || currentDocs.some((i) => i.state === "uploading")) return;
     void noteCreate(text);
   };
   const remove = (item) => { if (item.intakeId) { noteCancelIntake(item.intakeId); return; } const arr = ui.notesImages || []; const idx = arr.indexOf(item); if (idx >= 0) arr.splice(idx, 1); noteRenderCurrent(); };
+  const removeDoc = (item) => { const arr = ui.notesDocuments || []; const idx = arr.indexOf(item); if (idx >= 0) arr.splice(idx, 1); noteRenderCurrent(); };
   const picker = noteImagePicker(items, busy);
   const area = h("textarea", {
     class: "notes-input", "data-key": "notes-input", rows: "4",
-    placeholder: "记笔记、待办或日程……AI 会自动归类，带时间的会进日程（可粘贴图片，⌘ / Ctrl + Enter 保存）",
+    placeholder: "记笔记、待办或日程……AI 会自动归类，带时间的会进日程（可粘贴图片，长文本会存成 Markdown 文档附件，⌘ / Ctrl + Enter 保存）",
     value: ui.notesDraft || "",
     "aria-label": "记下一条笔记、待办或日程",
     oncompositionstart: () => { ui.notesDraftRevision = (ui.notesDraftRevision || 0) + 1; },
@@ -2521,9 +2620,9 @@ function noteComposer() {
       ui.notesDraft = e.target.value;
       ui.notesDraftRevision = (ui.notesDraftRevision || 0) + 1;
       const btn = document.getElementById("notes-save-btn");
-      if (btn) btn.disabled = !!ui.notesBusy || noteDraftBusy(items) || noteDraftBlocked(items) || (!e.target.value.trim() && !noteDraftHasImage(items));
+      if (btn) btn.disabled = !!ui.notesBusy || noteDraftBusy(items) || noteDraftBlocked(items) || docs.some((i) => i.state === "uploading" || i.state === "failed") || (!e.target.value.trim() && !noteDraftHasImage(items) && !noteDraftHasDocument(docs));
     },
-    onpaste: (e) => notePaste(items, e),
+    onpaste: (e) => notePaste(items, e, docs),
     ondrop: (e) => noteDropImage(items, e),
     ondragover: (e) => { if (e.dataTransfer?.types?.includes("Files")) e.preventDefault(); },
     onkeydown: (e) => { if (!e.isComposing && e.keyCode !== 229 && (e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); save(); } }
@@ -2544,6 +2643,7 @@ function noteComposer() {
     area,
     picker.input,
     noteImageDraftStrip(items, busy, remove),
+    noteDocumentDraftStrip(docs, busy, removeDoc),
     h("div", { class: "notes-composer-actions" },
       h("div", { class: "notes-composer-tools" }, picker.button,
         h("span", { class: "muted small notes-hint" }, "可粘贴图片，或从相册选择")),
@@ -2553,7 +2653,7 @@ function noteComposer() {
 /** 输入区有内容（文字/图片）或正在保存时一律保持展开，免得收起后看不到草稿。 */
 function noteComposerHasContent() {
   const items = ui.notesImages || [];
-  return !!String(ui.notesDraft || "").trim() || items.length > 0 || !!ui.notesBusy || !!(ui.notesRelationDraft?.start || ui.notesRelationDraft?.end);
+  return !!String(ui.notesDraft || "").trim() || items.length > 0 || (ui.notesDocuments || []).length > 0 || !!ui.notesBusy || !!(ui.notesRelationDraft?.start || ui.notesRelationDraft?.end);
 }
 function noteComposerShouldOpen() { return !!ui.notesComposerOpen || noteComposerHasContent(); }
 
@@ -2824,7 +2924,7 @@ function noteBeginEdit(note, focus) {
   if (!note || ui.notesEdit || ui.notesBusy) return false;
   for (const id of notePendingExpand.keys()) noteCancelPendingExpand(id);
   ui.notesQuickCategory = null;
-  ui.notesEdit = { id: note.id, text: note.text, images: noteImageItems(note.images) };
+  ui.notesEdit = { id: note.id, text: note.text, images: noteImageItems(note.images), documents: noteDocumentItems(note.documents) };
   ui.notesEditFocus = focus ? note.id : null;
   renderMain();
   return true;
@@ -2970,6 +3070,11 @@ function noteEditImages(items) {
   return { picker, remove };
 }
 
+/** 编辑里的文档附件：可以移除；新粘的长文本也会变成附件（与新建输入区同一口径） */
+function noteEditDocuments() {
+  return { remove: (item) => { const arr = ui.notesEdit.documents || []; const idx = arr.indexOf(item); if (idx >= 0) arr.splice(idx, 1); renderMain(); } };
+}
+
 /** 「引用到新会话」的首条消息：标注记下的时间，正文用 markdown 引用块。 */
 function noteConversationPrompt(note) {
   const raw = String(note.text || "");
@@ -2979,6 +3084,7 @@ function noteConversationPrompt(note) {
   // 待定日程也要跟着走：引到会话里时对方知道这是「还差一个起算日期」的日程。
   if (note.schedulePending) parts.push("", `日程（待定时间）：${notePendingText(note.schedulePending)}`);
   if ((note.images || []).length) parts.push("", "（这条记录附带的图片见附件）");
+  if ((note.documents || []).length) parts.push("", `（这条记录附带的 Markdown 文档：${note.documents.map((d) => `${d.name}（${d.chars} 字）`).join("、")}）`);
   return parts.join("\n");
 }
 
@@ -3144,6 +3250,7 @@ function noteSearchFields(note) {
     for (const name of [row.primary, row.secondary]) if (typeof name === "string" && name) fields.push({ kind: "category", label: "分类", text: name });
   }
   for (const image of note?.images || []) if (image?.name) fields.push({ kind: "image", label: "图片", text: image.name });
+  for (const document of note?.documents || []) if (document?.name) fields.push({ kind: "document", label: "文档", text: document.name });
   for (const session of note?.sessions || []) if (session?.title) fields.push({ kind: "session", label: "会话", text: session.title });
   return fields;
 }
@@ -4758,15 +4865,17 @@ function noteEntry(note) {
   if (ui.notesEdit && ui.notesEdit.id === note.id) {
     const edit = ui.notesEdit;
     const items = edit.images || [];
-    const uploading = noteDraftBusy(items);
-    const failed = noteDraftFailed(items);
-    const canSave = !busy && !uploading && !failed && (!!(ui.notesEdit.text || "").trim() || items.some((i) => i.state === "ready"));
+    const docs = edit.documents || (edit.documents = []);
+    const uploading = noteDraftBusy(items) || docs.some((i) => i.state === "uploading");
+    const failed = noteDraftFailed(items) || docs.some((i) => i.state === "failed");
+    const canSave = !busy && !uploading && !failed && (!!(ui.notesEdit.text || "").trim() || items.some((i) => i.state === "ready") || noteDraftHasDocument(docs));
     const { picker, remove } = noteEditImages(items);
+    const { remove: removeDoc } = noteEditDocuments();
     const area = h("textarea", {
       class: "notes-edit", "data-key": `note-edit-${note.id}`, rows: "4", value: ui.notesEdit.text,
       "aria-label": "编辑这条记录",
       oninput: (e) => { ui.notesEdit.text = e.target.value; noteEditAutosize(e.target); },
-      onpaste: (e) => notePaste(items, e),
+      onpaste: (e) => notePaste(items, e, docs),
       ondrop: (e) => noteDropImage(items, e),
       ondragover: (e) => { if (e.dataTransfer?.types?.includes("Files")) e.preventDefault(); },
       onkeydown: (e) => {
@@ -4788,6 +4897,7 @@ function noteEntry(note) {
     return h("li", { class: "note-entry editing" }, area,
       picker.input,
       noteImageDraftStrip(items, busy, remove),
+      noteDocumentDraftStrip(docs, busy, removeDoc),
       noteCategoryEditor(note, busy),
       h("div", { class: "note-actions" },
         picker.button,
@@ -4860,6 +4970,8 @@ function noteEntry(note) {
       : pinAction,
     noteSearchOtherHits(note),
     noteImageStrip(images));
+  // 文档附件不进折叠区：收起全文时它仍然可见，点一下就能读全文
+  const documents = noteDocumentStrip(note.documents || []);
   const meta = h("div", { class: "note-meta" },
     note.schedule ? h("button", {
       type: "button", class: "note-schedule-badge",
@@ -4889,7 +5001,7 @@ function noteEntry(note) {
     onclick: (ev) => { ev.stopPropagation(); noteEntryToggle(li); }
   }, expanded ? "收起" : "展开全文");
   const row = h("div", { class: "note-entry-row" },
-    h("div", { class: "note-main" }, body, toggle, meta),
+    h("div", { class: "note-main" }, body, toggle, documents, meta),
     h("div", { class: "note-actions" },
       noteKindPendingBadge(note),
       h("time", { class: "note-time", datetime: note.createdAt, title: noteStamp(note.createdAt) }, noteClock(note.createdAt)),
@@ -4966,7 +5078,7 @@ function noteCalendarState() {
       scope: "human", view: "week", selected: today, dateFilter: today, anchorToday: true,
       sheetOpen: false, hiddenSources: [], pickerOpen: false, pickerYear: 0,
       clientIdDraft: "", clientSecretDraft: "", calendarIdsDraft: "", sharedUrlsDraft: "", token: 0,
-      agentTasks: 0, agentWarnings: []
+      sync: null, syncConflicts: [], agentTasks: 0, agentWarnings: []
     };
   } else if (ui.notesCalendar.anchorToday === undefined) ui.notesCalendar.anchorToday = true;
   return ui.notesCalendar;
@@ -5647,7 +5759,7 @@ function noteCalendarSheet(st) {
       }, st.loading ? "刷新中…" : "刷新日历"),
       h("button", {
         type: "button", class: "notes-calendar-menu-item", "data-key": "calendar-menu-settings",
-        onclick: () => { st.sheetOpen = false; st.settingsOpen = true; noteReplaceCalendarPanel(); }
+        onclick: () => { st.sheetOpen = false; st.settingsOpen = true; noteReplaceCalendarPanel(); void noteGoogleSyncReload().then(() => noteReplaceCalendarPanel()); }
       }, "日历来源与设置"),
       h("p", { class: "notes-calendar-sheet-hint" }, "在上方日历筛选中选择本地、Google 或 Agent 日程。")));
 }
@@ -5686,7 +5798,7 @@ function noteGoogleSettings(st) {
   return h("section", { class: "notes-calendar-settings" },
     h("h2", { class: "notes-calendar-settings-title" }, "日历设置（Google / iCloud）"),
     h("p", { class: "muted small" }, "Agent 日历会读取 pi-agent 平台自己的定时任务（Web 进程内定时任务与 launchd 平台任务），只读展示，不在平台里修改或删除；每小时及更频繁的任务按天显示为全天。"),
-    h("p", { class: "muted small" }, "公开分享的 Google / iCloud 日历不需要 OAuth：把公开地址或 embed 链接贴进来即可。Google 私有日历也可以贴“秘密地址（iCal 格式）”，同样不需要 OAuth；如果拿不到秘密地址，再用下面的 OAuth。平台不会把本地日程写回外部日历，也不读写 Google 待办。"),
+    h("p", { class: "muted small" }, "公开分享的 Google / iCloud 日历不需要 OAuth：把公开地址或 embed 链接贴进来即可。Google 私有日历也可以贴“秘密地址（iCal 格式）”，同样不需要 OAuth；如果拿不到秘密地址，再用下面的 OAuth。本地日程会同步到单独的「heji日历」，不写主日历；两边都改过时会列在下面让你选。"),
     h("label", { class: "notes-calendar-ids" }, "日历地址：Google / iCloud 公开链接或秘密 iCal（每行一个）",
       h("textarea", { rows: "3", value: sharedUrls, placeholder: "https://calendar.google.com/calendar/embed?src=...\nhttps://p204-caldav.icloud.com.cn/published/2/...", "data-key": "google-shared-urls", oninput: (e) => { st.sharedUrlsDraft = e.target.value; } })),
     h("p", { class: "muted small" }, "支持 Google embed / cid / 公开 ICS / 秘密 iCal，也支持 iCloud 已发布日历链接（/published/...）。保存后立即读取，不需要授权。"),
@@ -5718,7 +5830,15 @@ function noteGoogleSettings(st) {
           onchange: (e) => noteGoogleToggleCalendar(st, calendar.id, e.target.checked)
         }),
         h("span", {}, calendar.summary || calendar.id),
-        calendar.primary ? h("span", { class: "muted small" }, "（主日历）") : null))) : null);
+        calendar.primary ? h("span", { class: "muted small" }, "（主日历）") : null))) : null,
+    h("h3", { class: "notes-calendar-subhead" }, `双向同步（Google「heji日历」）`),
+    h("p", { class: "muted small" }, "带时间的待办 / 日程默认同步到这个专用日历；Google 侧的改动会回写到本地；重复日程用 Google 的重复规则，农历重复按实例逐条推。两边都改过时不会自动选，下面列出来让你定。"),
+    h("p", { class: "notes-calendar-menu-status notes-calendar-status", "data-key": "google-sync-status", role: "status" }, noteGoogleSyncLine(st)),
+    h("div", { class: "note-actions" },
+      h("button", { type: "button", class: "btn small primary", disabled: busy || !st.sync?.available, "data-key": "google-sync-now", onclick: () => void noteGoogleSyncNow() }, busy === "sync" ? "同步中…" : "立即同步"),
+      st.sync ? h("button", { type: "button", class: "btn small", disabled: busy, "data-key": "google-sync-toggle", onclick: () => void noteGoogleSyncToggle() }, st.sync.enabled ? "关闭双向同步" : "开启双向同步") : null),
+    st.sync && !st.sync.available && st.sync.reason ? h("p", { class: "muted small", "data-key": "google-sync-reason" }, st.sync.reason) : null,
+    noteGoogleSyncConflicts(st));
 }
 
 function noteGoogleToggleCalendar(st, id, checked) {
@@ -5948,6 +6068,9 @@ function noteCalendarPanelChildren() {
     h("button", { type: "button", class: "btn small", onclick: () => { st.notice = ""; noteReplaceCalendarPanel(); } }, "知道了")));
   if (st.error) alerts.push(h("p", { class: "error", role: "alert" }, st.error));
   if (st.googleError) alerts.push(h("p", { class: "error", role: "alert" }, st.googleError));
+  if (st.sync?.conflicts) alerts.push(h("p", { class: "notes-calendar-notice", role: "status", "data-key": "calendar-conflict-notice" },
+    `${st.sync.conflicts} 条日程与 Google 冲突，需要选保留哪边`,
+    h("button", { type: "button", class: "btn small", "data-key": "calendar-open-conflicts", onclick: () => { st.settingsOpen = true; noteReplaceCalendarPanel(); } }, "去处理")));
   if (data?.errors?.length) alerts.push(h("div", { class: "notes-calendar-errors" }, data.errors.map((error) => h("p", { class: "field-error small", role: "alert" }, error))));
   // 读取中的提示不再占一行（会把网格顶下去、读完又顶回来）：放在顶栏底边的细进度条里，见 noteCalendarTopbar。
   const alertBox = alerts.length ? h("div", { class: "notes-calendar-alerts" }, alerts) : null;
@@ -6059,6 +6182,9 @@ async function noteLoadCalendar(force = false) {
     apply({});
   }) : null;
   await Promise.allSettled([localTask, agentTask, googleTask].filter(Boolean));
+  if (st.token !== token) return;
+  // 同步状态只影响提示与设置页，拉不到不影响日历本身。
+  if (scope !== "agent") await noteGoogleSyncReload();
   if (st.token !== token) return;
   st.loading = false;
   noteReplaceCalendarPanel();
@@ -6318,6 +6444,100 @@ async function noteGoogleLoadCalendars() {
   } finally {
     st.busy = "";
     noteReplaceCalendarPanel();
+  }
+}
+
+/* ------------------------- Google 双向同步（heji日历） ------------------------- */
+
+function noteGoogleSyncLine(st) {
+  const sync = st.sync;
+  if (!sync) return "正在读取同步状态…";
+  if (!sync.available) return sync.reason || "同步暂不可用";
+  return [
+    `同步到「${sync.calendarName}」${sync.items} 条`,
+    sync.conflicts ? `${sync.conflicts} 条冲突待处理` : "无冲突",
+    sync.lastPushAt ? `上次同步 ${noteStamp(sync.lastPushAt)}` : "还没同步过"
+  ].join(" · ");
+}
+
+/** 两边都改过的日程：显示两边的内容，让用户明确选一个。 */
+function noteGoogleSyncConflicts(st) {
+  const conflicts = st.syncConflicts || [];
+  if (!conflicts.length) return null;
+  return h("div", { class: "notes-calendar-conflicts", "data-key": "google-sync-conflicts" },
+    h("p", { class: "muted small" }, "这些日程两边都改过，选一边保留："),
+    ...conflicts.map((conflict) => h("div", { class: "notes-calendar-conflict", "data-key": "google-conflict", "data-note": conflict.noteId },
+      h("p", { class: "notes-calendar-conflict-title" }, conflict.title || "日程",
+        h("span", { class: "muted small" }, conflict.reason === "remote-deleted" ? "（Google 侧已删除）" : "（两边都改过）")),
+      h("p", { class: "muted small notes-calendar-conflict-diff" }, conflict.reason === "remote-deleted"
+        ? "保留本地会在 Google 重新建一条；保留 Google 会删掉这条本地日程，笔记正文保留。"
+        : `本地：${noteGoogleSyncFieldText(conflict.local)}\nGoogle：${noteGoogleSyncFieldText(conflict.remote)}`),
+      h("div", { class: "note-actions" },
+        h("button", { type: "button", class: "btn small primary", disabled: !!st.busy, "data-key": "google-conflict-local", onclick: () => void noteGoogleResolveConflict(conflict.noteId, "local") }, "保留本地"),
+        h("button", { type: "button", class: "btn small", disabled: !!st.busy, "data-key": "google-conflict-remote", onclick: () => void noteGoogleResolveConflict(conflict.noteId, "remote") }, conflict.reason === "remote-deleted" ? "删掉本地日程" : "保留 Google")))));
+}
+
+function noteGoogleSyncFieldText(fields) {
+  if (!fields) return "—";
+  const when = fields.allDay ? `${fields.start} 全天` : `${noteStamp(fields.start)} – ${noteStamp(fields.end)}`;
+  return `${fields.title || "（无标题）"}｜${when}`;
+}
+
+/** 拉一次同步状态；日历页与设置页都靠它，失败不影响日历本身。 */
+async function noteGoogleSyncReload() {
+  const st = noteCalendarState();
+  try {
+    const data = await api("/api/google-calendar/sync/status");
+    st.sync = data?.sync || null;
+    st.syncConflicts = data?.conflicts || [];
+  } catch {
+    st.sync = null;
+    st.syncConflicts = [];
+  }
+}
+
+async function noteGoogleSyncNow() {
+  const st = noteCalendarState();
+  if (st.busy) return;
+  st.busy = "sync"; st.error = "";
+  noteReplaceCalendarPanel();
+  try {
+    const data = await api("/api/google-calendar/sync", { method: "POST", body: "{}" });
+    st.sync = data?.sync || null;
+    st.syncConflicts = data?.conflicts || [];
+    const result = data?.result || {};
+    st.notice = result.skipped
+      ? (result.errors?.[0] || "同步已跳过。")
+      : `同步完成：推送 ${result.created || 0} 新建 / ${result.updated || 0} 更新 / ${result.deleted || 0} 删除，拉取 ${result.pulled || 0} 条${result.conflicts ? `，${result.conflicts} 条冲突待处理` : ""}。${result.errors?.[0] || ""}`;
+    st.data = null;
+    await noteLoadCalendar(true);
+  } catch (e) {
+    st.error = e.message || "同步失败";
+  } finally {
+    st.busy = "";
+    noteReplaceCalendarPanel();
+  }
+}
+
+async function noteGoogleSyncToggle() {
+  const st = noteCalendarState();
+  const status = await noteGoogleAction("/api/google-calendar/sync/settings", { enabled: !(st.sync?.enabled ?? true) }, "sync-toggle");
+  if (status) {
+    st.notice = status.syncEnabled === false ? "双向同步已关闭：本地日程不再推送到 Google。" : "双向同步已开启。";
+    await noteGoogleSyncReload();
+    noteReplaceCalendarPanel();
+  }
+}
+
+async function noteGoogleResolveConflict(noteId, choice) {
+  const st = noteCalendarState();
+  const data = await noteGoogleAction("/api/google-calendar/conflicts/resolve", { noteId, choice }, "resolve");
+  if (data) {
+    st.sync = data.sync || st.sync;
+    st.syncConflicts = data.conflicts || [];
+    st.notice = choice === "local" ? "已用本地内容覆盖 Google。" : "已用 Google 的内容覆盖本地。";
+    st.data = null;
+    await noteLoadCalendar(true);
   }
 }
 
@@ -8300,7 +8520,7 @@ function noteCategoryBadge(note) {
   const quickOpen = ui.notesQuickCategory === note.id;
   const editCategory = () => {
     ui.notesQuickCategory = null;
-    ui.notesEdit = { id: note.id, text: note.text, images: noteImageItems(note.images) };
+    ui.notesEdit = { id: note.id, text: note.text, images: noteImageItems(note.images), documents: noteDocumentItems(note.documents) };
     ui.notesEdit.categoryPanelOpen = true;
     renderMain();
   };

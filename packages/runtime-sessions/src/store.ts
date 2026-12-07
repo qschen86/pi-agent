@@ -587,6 +587,9 @@ export class RuntimeStore {
         let e: ProjectedEvent;
         try { e = JSON.parse(line) as ProjectedEvent; } catch { continue; } // 半行（写到一半崩溃）跳过
         if (e.role === "user" && e.text) e = { ...e, text: userVisiblePrompt(e.text) };   // 早先落盘的事件里带着平台补的技能文字
+        // 旧版 Pi 驱动把 compression 当普通通知写盘（key 里是事件名，text 就是 compaction_start/end）。
+        // 现在同一次压缩由 `pi:compaction:<n>` 一张卡表示，这些不可读的旧行读盘时丢掉，避免时间线上多出两行灰字。
+        if (e.kind === "compaction" && !e.compaction && /^pi:notice:.*:compaction_(?:start|end)$/.test(e.key)) continue;
         const i = log.byKey.get(e.key);
         if (i === undefined) { log.byKey.set(e.key, log.events.length); log.events.push(e); }
         else log.events[i] = { ...e, ...platformSourceOf(log.events[i]!, e), seq: log.events[i]!.seq };   // 同 key 重复记录保留 platform（见 platformSourceOf）

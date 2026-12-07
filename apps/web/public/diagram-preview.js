@@ -18,6 +18,7 @@ const DIAGRAM_SVG_NS = "http://www.w3.org/2000/svg";
 function diagramKindForLang(lang, source) {
   const l = String(lang || "").toLowerCase(), text = String(source || "");
   if (l === "mermaid" || l === "mmd") return "mermaid";
+  if (l === "flowchart" && /^\s*(?:flowchart|graph)\s+(?:TB|TD|BT|RL|LR)\b/i.test(text)) return "mermaid";
   if (l === "plantuml" || l === "puml") return "plantuml";
   if (l === "svg" && /^\s*(?:<\?xml[^>]*>\s*)?(?:<!--[\s\S]*?-->\s*)*<svg[\s>]/i.test(text)) return "svg";
   if (!l || l === "text" || l === "txt") { if (/^\s*@start(?:uml|mindmap|gantt|salt|json|yaml|wbs)\b/i.test(text)) return "plantuml"; }

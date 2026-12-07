@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -73,4 +73,17 @@ it("mergeEvent still takes text and attachments from the native re-read while ke
   const merged = mergeEvent(old, { ...userEvent("history"), text: "记住，不要直接给我apk包，直接发布\n[image]" });
   expect(merged).toMatchObject({ source: "platform", seq: 3, text: "记住，不要直接给我apk包，直接发布" });
   expect(merged.attachments).toEqual(old.attachments);
+});
+it("drops legacy Pi compaction notice rows (raw event names) but keeps the new compaction card", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rt-cmp-legacy-")); dirs.push(dir);
+  const store = new RuntimeStore(dir);
+  mkdirSync(join(store.dir, "events"), { recursive: true });
+  writeFileSync(join(store.dir, "events", "s1.jsonl"), [
+    { key: "pi:notice:msg-1:compaction_start", seq: 3, turnNo: 2, kind: "compaction", text: "compaction_start" },
+    { key: "pi:notice:msg-1:compaction_end", seq: 4, turnNo: 2, kind: "compaction", text: "compaction_end" },
+    // 真正的压缩卡（不带 phase 之外的旧通知）与其它通知都要留着
+    { key: "pi:compaction:1", seq: 5, turnNo: 2, kind: "compaction", text: "上下文已压缩", compaction: { phase: "end", tokensBefore: 300000 } },
+    { key: "pi:notice:msg-1:auto_retry_start", seq: 6, turnNo: 2, kind: "notice", text: "auto_retry_start" }
+  ].map((e) => JSON.stringify(e)).join("\n") + "\n");
+  expect(store.events("s1").map((e) => e.key)).toEqual(["pi:compaction:1", "pi:notice:msg-1:auto_retry_start"]);
 });

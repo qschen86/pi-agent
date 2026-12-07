@@ -46,6 +46,20 @@ export interface NoteImage {
 }
 
 /**
+ * 记录里附带的一份文档（粘贴进来的长文本），按 Markdown 存：字节在 notes-documents/ 下，按 id 取。
+ * 记录正文只留摘要，全文在这里：待办列表不会被一大段粘贴内容撑开。
+ */
+export interface NoteDocument {
+  id: string;
+  name: string;
+  /** 新建一律存 text/markdown；历史记录曾用 text/plain，读盘和接口都兼容 */
+  mimeType: "text/markdown" | "text/plain";
+  byteSize: number;
+  /** 字数（按字符算，展示「N 字」用），与 byteSize 不同：中文一字三字节 */
+  chars: number;
+}
+
+/**
  * 待办的日程时间：至少有一端；只有 start / 只有 end 也成立（日历上按 1 小时块展示）。
  * 存 ISO 时间，页面按本地时区显示；全天日程（allDay）的 start / end 是 YYYY-MM-DD（end 含当天）。
  * repeats 是不相邻的另外几天的开始时间（「11 号、12 号晚上 7 点」），格式与 start 相同；
@@ -216,6 +230,8 @@ export interface Note {
   doneAt?: string;
   /** 附带的图片；没有图片时字段缺省 */
   images?: NoteImage[];
+  /** 附带的文档（长文本转成的附件）；没有时字段缺省 */
+  documents?: NoteDocument[];
   /** 关联日程的开始 / 结束时间；没有时间时字段缺省，不进入日历 */
   schedule?: NoteSchedule;
   /** 已判定为日程、但还缺起算日期；与 schedule 互斥，补上日期后清掉 */
@@ -253,6 +269,18 @@ export const NOTE_IMAGE_MAX_BYTES = 10 * 1024 ** 2;
 const NOTE_IMAGE_MAX_SIDE = 16384;
 const NOTE_IMAGE_MAX_PIXELS = 40_000_000;
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+
+/** 文档附件的上限：一条记录最多挂几份、单份字数与字节 */
+export const NOTE_MAX_DOCUMENTS = 3;
+export const NOTE_DOCUMENT_MAX_CHARS = 200_000;
+export const NOTE_DOCUMENT_MAX_BYTES = 2 * 1024 ** 2;
+
+function isDocument(value: unknown): value is NoteDocument {
+  const d = value as Partial<NoteDocument> | null;
+  return !!d && typeof d === "object" && typeof d.id === "string" && d.id.length > 0
+    && typeof d.name === "string" && (d.mimeType === "text/markdown" || d.mimeType === "text/plain")
+    && typeof d.byteSize === "number" && typeof d.chars === "number";
+}
 
 function isImage(value: unknown): value is NoteImage {
   const i = value as Partial<NoteImage> | null;
@@ -326,6 +354,7 @@ function cloneNote(note: Note): Note {
     ...(automation ? { automation: { ...automation } } : {}),
     ...(note.writing ? { writing: { ...note.writing } } : {}),
     ...(note.images ? { images: note.images.map((i) => ({ ...i })) } : {}),
+    ...(note.documents ? { documents: note.documents.map((d) => ({ ...d })) } : {}),
     ...(note.schedule ? { schedule: cloneSchedule(note.schedule) } : {}),
     ...(note.schedulePending ? { schedulePending: cloneSchedulePending(note.schedulePending) } : {})
   };
@@ -339,6 +368,7 @@ function isNote(value: unknown): value is Note {
     && (n.done === undefined || typeof n.done === "boolean")
     && (n.doneAt === undefined || typeof n.doneAt === "string")
     && (n.images === undefined || (Array.isArray(n.images) && n.images.every(isImage)))
+    && (n.documents === undefined || (Array.isArray(n.documents) && n.documents.every(isDocument)))
     && (n.schedule === undefined || (!!n.schedule && typeof n.schedule === "object" && !Array.isArray(n.schedule)))
     && (n.schedulePending === undefined || isNoteSchedulePending(n.schedulePending));
 }
@@ -523,6 +553,139 @@ export class NoteImageStore {
   }
 }
 
+interface StoredNoteDocument extends NoteDocument { sha256?: string }
+const publicDocument = ({ sha256: _h, ...document }: StoredNoteDocument): NoteDocument => document;
+
+/** 文档校验 / 读取失败的输入问题（对应 400/404/413） */
+export class NoteDocumentError extends Error {
+  constructor(message: string, readonly status: 400 | 404 | 413 = 400) { super(message); }
+}
+
+/**
+ * 待办文档附件：粘贴进来的长文本按 Markdown 存（扩展名 .md），点开按格式预览。
+ *
+ * 每份两个文件：`.md` 正文、`.json` 元数据（名字、字数、字节、哈希）。
+ * 同一份文本再粘一次时用硬链接复用内容，不多占空间；删掉任一条不影响另一条。
+ * 只存文本：.docx / PDF 这类二进制不属于这个入口。
+ */
+export class NoteDocumentStore {
+  constructor(readonly root: string) {
+    mkdirSync(root, { recursive: true, mode: 0o700 });
+  }
+
+  private file(id: string, ext: "md" | "txt" | "json"): string {
+    if (!/^doc-[a-f0-9]{32}$/.test(id)) throw new NoteDocumentError("文档不存在", 404);
+    return join(this.root, `${id}.${ext}`);
+  }
+
+  /** 正文文件：新文档是 .md，兼容旧版存下的 .txt */
+  private contentFile(id: string): string | undefined {
+    const md = this.file(id, "md");
+    if (existsSync(md)) return md;
+    const txt = this.file(id, "txt");
+    return existsSync(txt) ? txt : undefined;
+  }
+
+  private stored(id: string): StoredNoteDocument | undefined {
+    try { return JSON.parse(readFileSync(this.file(id, "json"), "utf8")) as StoredNoteDocument; } catch { return undefined; }
+  }
+
+  /** 正文文件在、字节数对得上才算数 */
+  private intact(record: StoredNoteDocument): boolean {
+    const f = this.contentFile(record.id);
+    if (!f) return false;
+    try { return statSync(f).size === record.byteSize; } catch { return false; }
+  }
+
+  private all(): StoredNoteDocument[] {
+    if (!existsSync(this.root)) return [];
+    return readdirSync(this.root).flatMap((f) => { const m = /^(doc-[a-f0-9]{32})\.json$/.exec(f); const r = m ? this.stored(m[1]!) : undefined; return r && isDocument(r) ? [r] : []; });
+  }
+
+  /** 同一份内容只存一份：新 id 的文件硬链接到已存的那份 */
+  private copyOf(base: StoredNoteDocument, name: string): NoteDocument {
+    const from = this.contentFile(base.id);
+    if (!from) throw new NoteDocumentError("文档内容缺失，请重新粘贴", 404);
+    const record: StoredNoteDocument = { id: `doc-${randomUUID().replace(/-/g, "")}`, name: name.slice(0, 200), mimeType: "text/markdown", byteSize: base.byteSize, chars: base.chars, ...(base.sha256 ? { sha256: base.sha256 } : {}) };
+    try {
+      const to = this.file(record.id, "md");
+      try { linkSync(from, to); } catch { copyFileSync(from, to); }
+      this.saveRecord(record);
+    } catch (e) { this.remove(record.id); throw e; }
+    return publicDocument(record);
+  }
+
+  private saveRecord(record: StoredNoteDocument): void {
+    const target = this.file(record.id, "json");
+    const tmp = `${target}.tmp-${randomUUID()}`;
+    writeFileSync(tmp, JSON.stringify(record), { mode: 0o600 });
+    renameSync(tmp, target);
+  }
+
+  metadata(id: string): NoteDocument {
+    const f = this.file(id, "json");
+    if (!existsSync(f)) throw new NoteDocumentError("文档附件不存在，请重新粘贴", 404);
+    try { return publicDocument(JSON.parse(readFileSync(f, "utf8")) as StoredNoteDocument); }
+    catch { throw new NoteDocumentError("文档元数据损坏，请重新粘贴", 404); }
+  }
+
+  /** 校验引用的一组文档 id，重复去掉；不合法或不存在时给出可读的输入错误 */
+  resolve(ids: unknown): NoteDocument[] {
+    if (ids === undefined) return [];
+    if (!Array.isArray(ids) || ids.some((id) => typeof id !== "string")) throw new NoteDocumentError("文档列表格式不对");
+    const unique = [...new Set(ids as string[])];
+    if (unique.length > NOTE_MAX_DOCUMENTS) throw new NoteDocumentError(`一条记录最多 ${NOTE_MAX_DOCUMENTS} 份文档附件`);
+    return unique.map((id) => this.metadata(id));
+  }
+
+  /** 存一份文本；换行统一成 \n，同内容复用已存的那份 */
+  save(text: unknown, name: unknown): NoteDocument {
+    if (typeof text !== "string") throw new NoteDocumentError("文档内容格式不对");
+    const body = text.replace(/\r\n?/g, "\n");
+    if (!body.trim()) throw new NoteDocumentError("文档内容为空");
+    if (body.includes("\u0000")) throw new NoteDocumentError("文档内容包含无效字符");
+    if (body.length > NOTE_DOCUMENT_MAX_CHARS) throw new NoteDocumentError(`一份文档最多 ${NOTE_DOCUMENT_MAX_CHARS} 个字符`, 413);
+    const bytes = Buffer.from(body, "utf8");
+    if (bytes.length > NOTE_DOCUMENT_MAX_BYTES) throw new NoteDocumentError("文档内容超过 2 MiB", 413);
+    const fallback = (body.split("\n").find((line) => line.trim()) ?? "粘贴的文本").replace(/^#{1,6}\s+/, "").trim().slice(0, 40) || "粘贴的文本";
+    const storedName = typeof name === "string" && name.trim() ? name.trim().slice(0, 200) : fallback;
+    const digest = createHash("sha256").update(bytes).digest("hex");
+    for (const base of this.all().filter((r) => r.sha256 === digest)) {
+      if (!this.intact(base)) continue;
+      try { return this.copyOf(base, storedName); } catch { /* 刚被清掉：重新写一份 */ }
+    }
+    const record: StoredNoteDocument = {
+      id: `doc-${randomUUID().replace(/-/g, "")}`, name: storedName, mimeType: "text/markdown",
+      byteSize: bytes.length, chars: [...body].length, sha256: digest
+    };
+    try {
+      writeFileSync(this.file(record.id, "md"), bytes, { mode: 0o600 });
+      this.saveRecord(record);
+    } catch (e) { this.remove(record.id); throw e; }
+    return publicDocument(record);
+  }
+
+  read(id: string): { bytes: Buffer; mimeType: "text/markdown"; name: string } {
+    const record = this.metadata(id);
+    const f = this.contentFile(id);
+    if (!f) throw new NoteDocumentError("文档内容缺失，请重新粘贴", 404);
+    return { bytes: readFileSync(f), mimeType: "text/markdown", name: record.name };
+  }
+
+  remove(id: string): void {
+    for (const ext of ["md", "txt", "json"] as const) rmSync(this.file(id, ext), { force: true });
+  }
+
+  /** 清掉没有被任何记录引用的文档（例如粘完长文本没保存就离开）。 */
+  prune(keep: Set<string>): void {
+    if (!existsSync(this.root)) return;
+    for (const f of readdirSync(this.root)) {
+      const m = /^(doc-[a-f0-9]{32})\.(md|txt|json)$/.exec(f);
+      if (m && !keep.has(m[1]!)) rmSync(join(this.root, f), { force: true });
+    }
+  }
+}
+
 export interface NoteReceiptArchive { _noteRelations: { schemaVersion: 1; retiredReceipts: RelationReceipt[] } }
 export type NoteSnapshot = Array<Note | NoteReceiptArchive>;
 function archiveReceipts(rows: readonly unknown[], strict = false): RelationReceipt[] {
@@ -551,6 +714,8 @@ function uniqueReceipts(receipts: readonly RelationReceipt[]): RelationReceipt[]
 export class NoteStore {
   /** 图片字节与元数据的存取；记录里引用它的 id */
   readonly images: NoteImageStore;
+  /** 文档附件（长文本）的存取；记录里引用它的 id */
+  readonly documents: NoteDocumentStore;
   /** 始终保持「新的在前」的顺序 */
   private notes: Note[];
   private committed: Note[] = [];
@@ -560,6 +725,7 @@ export class NoteStore {
   constructor(private readonly file: string) {
     mkdirSync(dirname(file), { recursive: true });
     this.images = new NoteImageStore(join(dirname(file), "notes-images"));
+    this.documents = new NoteDocumentStore(join(dirname(file), "notes-documents"));
     this.notes = this.load();
     this.committed = structuredClone(this.notes);
     try { buildRelationIndex(this.notes); this.relationReceipts(); } catch (e) { this.writeProblem = (e as Error).message; }
@@ -624,10 +790,13 @@ export class NoteStore {
     catch (e) { try { rmSync(tmp, { force: true }); } catch {} throw e; }
     const retained = new Set(candidate.flatMap(n => (n.images ?? []).map(i => i.id)));
     const discarded = this.committed.flatMap(n => n.images ?? []).filter(i => !retained.has(i.id));
+    const keptDocs = new Set(candidate.flatMap(n => (n.documents ?? []).map(d => d.id)));
+    const discardedDocs = this.committed.flatMap(n => n.documents ?? []).filter(d => !keptDocs.has(d.id));
     this.notes = candidate;
     this.retiredReceipts = structuredClone(retired);
     this.committed = structuredClone(candidate);
     for (const image of discarded) { try { this.images.remove(image.id); } catch (e) { console.error("图片回收失败", (e as Error).message); } }
+    for (const document of discardedDocs) { try { this.documents.remove(document.id); } catch (e) { console.error("文档回收失败", (e as Error).message); } }
   }
 
   mutateRelations<T>(run: (draft: Note[]) => T, context?: RelationContext, cause: "deleted" | "trimmed" = "deleted"): T {
@@ -662,11 +831,12 @@ export class NoteStore {
     return hit ? cloneNote(hit) : undefined;
   }
 
-  add(text: string, at = new Date().toISOString(), images: NoteImage[] = [], schedule?: NoteSchedule, meta: { kind?: NoteKind; kindSource?: "ai" | "user"; kindPending?: boolean; pinned?: boolean; writing?: NoteWriting; automation?: NoteAutomation; schedulePending?: NoteSchedulePending } = {}, apply?: (notes: Note[], note: Note) => void, context?: RelationContext): Note {
+  add(text: string, at = new Date().toISOString(), images: NoteImage[] = [], schedule?: NoteSchedule, meta: { kind?: NoteKind; kindSource?: "ai" | "user"; kindPending?: boolean; pinned?: boolean; writing?: NoteWriting; automation?: NoteAutomation; schedulePending?: NoteSchedulePending; documents?: NoteDocument[] } = {}, apply?: (notes: Note[], note: Note) => void, context?: RelationContext): Note {
     const note: Note = {
       id: `n-${randomUUID()}`, text, createdAt: at,
       ...(meta.automation ? { automation: { ...meta.automation } } : {}),
       ...(images.length ? { images: images.map((i) => ({ ...i })) } : {}),
+      ...(meta.documents?.length ? { documents: meta.documents.map((d) => ({ ...d })) } : {}),
       ...(schedule ? { schedule: cloneSchedule(schedule) } : {}),
       ...(meta.schedulePending ? { schedulePending: cloneSchedulePending(meta.schedulePending) } : {}),
       ...(meta.kind ? { kind: meta.kind } : {}),
@@ -712,7 +882,7 @@ export class NoteStore {
    * 只改提供的字段；改文字、图片或日程时刷新 updatedAt（`touch: false` 时不刷新，例如 AI 判断大类写入时间），
    * 改完成状态时维护 doneAt。kindSource 传 null 表示清掉。
    */
-  update(id: string, patch: { text?: string; images?: NoteImage[]; done?: boolean; schedule?: NoteSchedule | null; schedulePending?: NoteSchedulePending | null; kind?: NoteKind; kindSource?: "ai" | "user" | null; kindPending?: boolean; pinned?: boolean; touch?: boolean; writing?: NoteWriting | null }, at = new Date().toISOString()): Note | undefined {
+  update(id: string, patch: { text?: string; images?: NoteImage[]; documents?: NoteDocument[]; done?: boolean; schedule?: NoteSchedule | null; schedulePending?: NoteSchedulePending | null; kind?: NoteKind; kindSource?: "ai" | "user" | null; kindPending?: boolean; pinned?: boolean; touch?: boolean; writing?: NoteWriting | null }, at = new Date().toISOString()): Note | undefined {
     const index = this.notes.findIndex((n) => n.id === id);
     if (index < 0) return undefined;
     // 把旧告警识别出的来源一并保留，编辑正文后也不会退回人的日历。
@@ -722,6 +892,7 @@ export class NoteStore {
     if (patch.text !== undefined && patch.text !== this.notes[index]!.text && patch.writing === undefined) delete next.writing;
     if (patch.writing !== undefined) { if (patch.writing) next.writing = { ...patch.writing }; else delete next.writing; }
     if (patch.images !== undefined) { if (patch.images.length) next.images = patch.images.map((i) => ({ ...i })); else delete next.images; }
+    if (patch.documents !== undefined) { if (patch.documents.length) next.documents = patch.documents.map((d) => ({ ...d })); else delete next.documents; }
     if (patch.done !== undefined) { next.done = patch.done; if (patch.done) next.doneAt = at; else delete next.doneAt; }
     if (patch.schedule !== undefined) {
       if (patch.schedule) { next.schedule = cloneSchedule(patch.schedule); delete next.schedulePending; }
@@ -739,7 +910,7 @@ export class NoteStore {
       if (patch.pinned) { next.pinned = true; if (!next.pinnedAt) next.pinnedAt = at; }
       else { delete next.pinned; delete next.pinnedAt; }
     }
-    if (patch.touch ?? (patch.text !== undefined || patch.images !== undefined || patch.schedule !== undefined || patch.schedulePending !== undefined)) next.updatedAt = at;
+    if (patch.touch ?? (patch.text !== undefined || patch.images !== undefined || patch.documents !== undefined || patch.schedule !== undefined || patch.schedulePending !== undefined)) next.updatedAt = at;
     this.notes[index] = next;
     this.save("deleted", {actor:{kind:patch.touch===false?"system":"user",scopeId:"local"},channel:"web"}, at);
     return this.get(id);

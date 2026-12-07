@@ -5,7 +5,7 @@ import { PublicMemoryStore, mutationVersion } from './store.js';
 import { HitLog, type UsageStats } from './hits.js';
 import { classifyIndexRead } from '../../../../../packages/runtime-sessions/src/platform-memory-lookups.js';
 import { indexFileNames } from './index-files.js';
-import { buildInjection } from './pipeline/injection.js';
+import { buildInjection, type MemoryScene } from './pipeline/injection.js';
 import { moduleOfTopic, renderTopicCatalog, renderTopicDetails, renderTopicMap, renderTopicSearch, searchTopics, topicIndexFiles, topicSid, TOPIC_SEARCH_LIMIT } from './pipeline/topic-index.js';
 import type { Topic } from './pipeline/types.js';
 import { PublicMemoryError, type PublicData } from './types.js';
@@ -23,7 +23,7 @@ export interface PublicMemoryOptions {
   baseUrl?: string;
 }
 
-export interface InjectionBlock { text: string; count: number; /** 强约束且有检测规则的条目，注入时登记到会话 */ rules: ActiveRule[]; global: number; project: number; chars: number; estTokens: number; withoutBrief: number; onDemand: number; indexPath: string | null; indexAvailable: boolean; indexError: string | null }
+export interface InjectionBlock { text: string; count: number; /** 强约束且有检测规则的条目，注入时登记到会话 */ rules: ActiveRule[]; global: number; project: number; chars: number; estTokens: number; withoutBrief: number; onDemand: number; indexPath: string | null; indexAvailable: boolean; indexError: string | null; /** true = 中途转场场景补载块 */ sceneSupplement?: boolean }
 
 /**
  * 平台公共记忆的服务层：设置（注入开关 / 每日提炼开关）、新会话首轮注入、按需查阅索引（文件 + 接口兜底）、使用率统计。
@@ -197,15 +197,27 @@ export class PublicMemoryService {
    * projects 是这个会话的项目可能出现的所有名字（见 projects.ts）。
    * 开关关闭、没有可注入也没有可查阅的条目时返回 null。force 用于预览（忽略开关）。
    */
-  injectionFor(projects: readonly string[], opts: { force?: boolean } = {}): InjectionBlock | null {
+  injectionFor(projects: readonly string[], opts: { force?: boolean; prompt?: string; onlyScenes?: readonly Exclude<MemoryScene, 'always'>[] } = {}): InjectionBlock | null {
     if (!this.store.read().settings.injectEnabled && !opts.force) return null;
     const topics = this.opts.topicsSource();
     const names = new Set(projects);
     const project = [...new Set(topics.filter(t => t.tier !== 'material' && t.domain === 'project' && t.project && names.has(t.project)).map(t => t.project!))][0] ?? null;
-    const r = buildInjection(topics, project, { indexDir: this.indexDir, baseUrl: this.opts.baseUrl ?? 'http://127.0.0.1:8780' });
+    const r = buildInjection(topics, project, {
+      indexDir: this.indexDir,
+      baseUrl: this.opts.baseUrl ?? 'http://127.0.0.1:8780',
+      ...(opts.prompt !== undefined ? { prompt: opts.prompt } : {}),
+      ...(opts.onlyScenes?.length ? { onlyScenes: opts.onlyScenes } : {})
+    });
     const resident = r.personal.length + r.goal.length + r.project.length + r.enforced.length;
-    if (!resident && !r.onDemand.length) return null;
+    if (!r.text.trim() || (!resident && !r.onDemand.length)) return null;
     try { this.ensureIndex(); } catch { /* 接口兜底 */ }
-    return { text: r.text, count: resident, rules: r.rules, global: r.personal.length + r.enforced.filter(t => t.domain === 'personal').length, project: r.goal.length + r.project.length + r.enforced.filter(t => t.domain === 'project').length, chars: r.chars, estTokens: r.estTokens, withoutBrief: 0, onDemand: r.onDemand.length, indexPath: this.indexError ? null : this.indexPath(project), indexAvailable: !this.indexError, indexError: this.indexError };
+    return {
+      text: r.text, count: resident, rules: r.rules,
+      global: r.personal.length + r.enforced.filter(t => t.domain === 'personal').length,
+      project: r.goal.length + r.project.length + r.enforced.filter(t => t.domain === 'project').length,
+      chars: r.chars, estTokens: r.estTokens, withoutBrief: 0, onDemand: r.onDemand.length,
+      indexPath: this.indexError ? null : this.indexPath(project), indexAvailable: !this.indexError, indexError: this.indexError,
+      ...(r.sceneSupplement ? { sceneSupplement: true } : {})
+    };
   }
 }

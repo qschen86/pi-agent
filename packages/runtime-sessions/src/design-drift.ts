@@ -17,6 +17,9 @@ export const DESIGN_CONTEXT_MARK = "【平台设计规范】";
 export const MAX_DESIGN_PROBLEMS = 12;
 const BASELINE_FILE = "apps/web/.design/ratchet-baseline.json";
 
+/** 判断用户输入是否涉及界面/样式/前端改造，用于按需注入设计规范入口（避免纯排障、后端、架构会话白白加载）。 */
+export const DESIGN_UI_INTENT = /(?:界面|页面|前端|样式|视觉|交互|布局|排版|组件|按钮|弹层|弹窗|卡片|导航|底栏|顶栏|侧栏|图标|主题|夜间模式|深色|浅色|配色|颜色|色值|字号|字体|圆角|间距|阴影|动画|手机端|移动端|响应式|首页|设计稿|原型|设计规范|token|\b(?:ui|ux|css|html|svg|dom|layout|style|styles\.css)\b)/i;
+
 /** 棘轮看的界面文件：主界面 public 下的样式表和 JS，以及子应用的主样式表。 */
 export const isDesignUiFile = (path: string): boolean => /^apps\/web\/public\/[^/]+\.(?:css|js)$/.test(path) || /^apps\/[^/]+\/styles\.css$/.test(path);
 
@@ -32,6 +35,11 @@ export function designContextBlock(): string {
     "- 原则与模式页：docs/design/ui-principles.md、docs/design/patterns/，按需再读。",
     "- 回合结束平台会用 `node scripts/design-ratchet.mjs` 同口径检查新增违规；确有必要写 `/* ratchet-ok: 原因 */`，不要放宽 ratchet-baseline.json。"
   ].join("\n");
+}
+
+/** 同一会话已注入过完整设计规范后，再次改动界面时的 1 行精简提醒（避免反复贴 300 字全文）。 */
+export function designReminderBlock(): string {
+  return `${DESIGN_CONTEXT_MARK}继续沿用本仓库设计规范：使用对应应用的 design-tokens.css 变量（不写死色值 / px 字号 / px 圆角 / 数字 z-index），勿放宽 ratchet-baseline.json。`;
 }
 
 export const DESIGN_DRIFT_FIX = [

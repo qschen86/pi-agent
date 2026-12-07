@@ -8,6 +8,7 @@ export * from "./agent-calendar.js";
 export * from "./platform-scheduled-tasks.js";
 export * from "./runtime-configs.js";
 export * from "./google-calendar.js";
+export * from "./google-calendar-sync.js";
 export * from "./ics-calendar.js";
 export * from "./reveal.js";
 export * from "./pick-folder.js";

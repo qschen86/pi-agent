@@ -15,7 +15,7 @@ export const QUOTA_RESUME_MAX_STREAK = 8;
 /** 用掉 ≥ 这个比例就当作窗口已耗尽。 */
 const EXHAUSTED = 99;
 
-export const QUOTA_RESUME_PROMPT = "额度已恢复（平台自动继续，无需人工）。请从刚才因额度中断的地方继续推进：先简单核对当前进度，已经完成的部分不用重做，然后接着做完。";
+export const QUOTA_RESUME_PROMPT = "额度已恢复（平台自动继续；需求与方案已在前轮确认，本次属于既定任务续接，无需再次向用户确认方案）。请从刚才因额度中断的地方继续推进：先简单核对当前进度，已经完成的部分不用重做，然后接着做完。";
 
 export interface QuotaResumePlan {
   /** 应当重试的时刻（毫秒时间戳，已含余量） */

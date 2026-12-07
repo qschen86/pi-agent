@@ -79,6 +79,13 @@ describe("uiReportProblems", () => {
   it("requires a real draft when the user asks for one, unless the reply declares a clarification-only turn", () => {
     const ask = [readSkill(1), userSays(1, "/界面打磨 帮我出一版设置页的设计稿")];
     expect(UI_DRAFT_INTENT.test("帮我重新设计首页")).toBe(true);
+    expect(UI_DRAFT_INTENT.test("给手机端卡片出几个方案")).toBe(true);
+    expect(UI_DRAFT_INTENT.test("把导航栏样式改版一下")).toBe(true);
+    // 非 UI 讨论里的宽泛词（几个方案 / 改版 / 比之前的 / 原型）不误触发界面打磨
+    expect(UI_DRAFT_INTENT.test("后端接口给我出几个方案")).toBe(false);
+    expect(UI_DRAFT_INTENT.test("把 prompt 注入策略改版一下")).toBe(false);
+    expect(UI_DRAFT_INTENT.test("分析一下这个架构比之前的有什么区别")).toBe(false);
+    expect(UI_DRAFT_INTENT.test("写个 Python 压测脚本原型")).toBe(false);
     // 不交稿也不声明 → 提醒补齐
     expect(uiReportProblems({ events: ask, since: 1, turnNo: 1, assistantText: "我看了下现在的结构。", workspace: ws })![0]).toContain("用户这一轮要的是设计稿");
     // 明写本轮只澄清需求 → 放行（用户能看见为什么没给稿）

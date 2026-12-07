@@ -115,8 +115,8 @@ export const APPS = [
     description: '记笔记、待办和日程，含日历与推荐任务。关闭后入口和相关功能隐藏，已有数据保留。',
     api: ['notes', 'note-categories', 'note-iterations', 'note-relations'], pages: [], views: ['notes'],
     routeModules: ['notes', 'note-relations', 'note-relation-graph'],
-    assets: ['notes.js', 'notes-shared.js', 'note-relations.js', 'note-relation-graph.js'], sources: [],
-    data: ['notes.json', 'note-categories.json', 'note-categories.json.before-event-topic-v1.bak', 'note-iterations.json', 'note-iterations-runs.jsonl', 'notes-images/']
+    assets: ['notes.js', 'notes-shared.js', 'notes.css', 'note-relations.js', 'note-relation-graph.js'], sources: [],
+    data: ['notes.json', 'note-categories.json', 'note-categories.json.before-event-topic-v1.bak', 'note-iterations.json', 'note-iterations-runs.jsonl', 'notes-images/', 'notes-documents/']
   },
   {
     id: 'calendar', name: '日程', tier: 'optional', // 界面嵌在笔记里，随「笔记、待办与日程」开关一起开关，不单独出现在设置里

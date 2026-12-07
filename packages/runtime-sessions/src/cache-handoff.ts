@@ -141,14 +141,14 @@ export function handoffTail(events: ProjectedEvent[]): { user?: string; assistan
 }
 
 /** 手动「接力干活」的首条消息：和额度恢复自动续聊同一种口气，不让用户填 */
-export const RELAY_PROMPT = "用户手动接力（无需再确认）。请先看旧会话最近的几轮对话，再核对工作目录里的当前改动和进度，已经完成的部分不用重做，然后接着做完。";
+export const RELAY_PROMPT = "用户手动接力（需求与方案已在旧会话确认，本次属于既定任务续接，无需再次向用户确认方案）。请先看旧会话最近的几轮对话，再核对工作目录里的当前改动和进度，已经完成的部分不用重做，然后接着做完。";
 
 export function handoffPreamble(o: { title: string; platformSessionId: string; transcriptPath: string; idleMs?: number; contextTokens?: number; relay?: { fromRuntime: string; toRuntime: string }; tail: { user?: string; assistant?: string } }): string {
   const hours = o.idleMs !== undefined ? `（空闲约 ${o.idleMs >= 3_600_000 ? `${(o.idleMs / 3_600_000).toFixed(1)} 小时` : `${Math.round(o.idleMs / 60_000)} 分钟`}${o.contextTokens ? `，上下文约 ${Math.round(o.contextTokens / 1000)}k token` : ""}）` : "";
   return [
     o.relay
-      ? `【平台接力】这是用户手动从会话「${o.title}」（${o.platformSessionId}）接力过来的新会话${o.relay.fromRuntime === o.relay.toRuntime ? "" : `（runtime 从 ${o.relay.fromRuntime} 换成 ${o.relay.toRuntime}）`}：旧会话已归档，工作目录、分支和待办关联已经转到本会话，直接接着做。`
-      : `【平台接续】这是从会话「${o.title}」（${o.platformSessionId}）接续的新会话${hours}：旧会话的缓存已经过期，继续用它每一步都要重新读很长的上下文，所以平台改成新开会话。旧会话已归档，工作目录、分支和待办关联已经转到本会话，直接接着做。`,
+      ? `【平台接力】这是用户手动从会话「${o.title}」（${o.platformSessionId}）接力过来的新会话${o.relay.fromRuntime === o.relay.toRuntime ? "" : `（runtime 从 ${o.relay.fromRuntime} 换成 ${o.relay.toRuntime}）`}：旧会话已归档，工作目录、分支和待办关联已经转到本会话；需求与方案已在旧会话确认，属于既定任务续接，直接接着做。`
+      : `【平台接续】这是从会话「${o.title}」（${o.platformSessionId}）接续的新会话${hours}：旧会话的缓存已经过期，继续用它每一步都要重新读很长的上下文，所以平台改成新开会话。旧会话已归档，工作目录、分支和待办关联已经转到本会话；已确认的任务直接接着做，无需重新确认方案。`,
     `旧会话的完整对话（只含人的消息和助手的文字回复，不含工具输出）在：${o.transcriptPath}`,
     "不要整份读：先看最后几轮（例如 tail -c 20000），需要某个细节时再 grep 关键词，读多了会白白消耗额度。",
     ...(o.tail.user ? ["", "旧会话里用户最近一条消息：", o.tail.user] : []),

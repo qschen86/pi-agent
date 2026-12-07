@@ -7,3 +7,5 @@ export function cleanPayDay(){return undefined}
 export function cleanPolicyNo(){return undefined}
 export function cleanDraft(){return undefined}
 export function readPolicyDrafts(){return undefined}
+export const POLICY_BOOK_PDF_READ_CONFIG = undefined;
+export function readPolicyDraftsFromText(){return undefined}
