@@ -20,8 +20,8 @@ export type { GitWorkspaceInfo, LaneDiff } from "./worktree.js";
 
 export * from "./permissions.js";
 export { planQuotaResume, stillExhaustedUntil, QUOTA_RESUME_MAX_STREAK, QUOTA_RESUME_PROMPT } from "./quota-resume.js";
-export { RELAY_PROMPT, assessCacheHandoff, cacheTtl, estimateContextTokens, CACHE_HANDOFF_DEFAULT_TOKENS, CACHE_HANDOFF_CLAUDE_DEFAULT_TOKENS, cacheHandoffDefaultThreshold } from "./cache-handoff.js";
-export type { CacheHandoffAssessment } from "./cache-handoff.js";
+export { RELAY_PROMPT, assessCacheHandoff, assessLargeContext, LARGE_CONTEXT_HINT_TOKENS, cacheTtl, estimateContextTokens, CACHE_HANDOFF_DEFAULT_TOKENS, CACHE_HANDOFF_CLAUDE_DEFAULT_TOKENS, cacheHandoffDefaultThreshold } from "./cache-handoff.js";
+export type { CacheHandoffAssessment, LargeContextHint } from "./cache-handoff.js";
 export { buildTurnContextStats, inferModelContextWindow, type BuildTurnContextStatsInput } from "./context-stats.js";
 export {
   CacheMonitor, computePrefixFingerprint, diffPrefixFields, evaluateTurnCache, buildTurnCacheStats,
@@ -47,8 +47,14 @@ export { QUICK_REPLY_CONFIG, QUICK_REPLY_POLICY_VERSION, MAX_REPLIES, AUTO_REDEP
 export type { QuickReply, QuickReplyResult } from "./quick-replies.js";
 export { PlatformSkillSwitches, PlatformSkillSwitchError, type PlatformSkillSwitchesView } from "./platform-skill-switches.js";
 export { PLATFORM_SKILLS_ROOT, PLATFORM_SKILL_MAX_CHARS, listPlatformSkills, mentionedPlatformSkills, expandPlatformSkills, platformSkillIndex, preparePlatformPrompt, prependPlatformPreamble, userVisiblePrompt, USER_MESSAGE_MARK } from "./platform-skills.js";
-export { DESIGN_CONTEXT_MARK, DESIGN_UI_INTENT, designContextBlock, designReminderBlock, hasDesignSystem, isDesignUiFile } from "./design-drift.js";
-export type { DesignDriftChecker, DesignDriftMeta, DesignDriftProblem } from "./design-drift.js";
+export { DESIGN_AESTHETIC_TIER_LINE, DESIGN_CONTEXT_MARK, DESIGN_CHECK_UNAVAILABLE, DESIGN_MWG_LINE, DESIGN_MWG_SKILL_NAME, DESIGN_UI_INTENT, designContextBlock, designLegacyReminderBlock, designReminderBlock, hasDesignSystem, isDesignUiFile } from "./design-drift.js";
+export type { DesignDriftChecker, DesignDriftMeta, DesignDriftProblem, DesignLegacyChecker, DesignLegacyFinding, DesignLegacyResult } from "./design-drift.js";
+export { DESIGN_VISUAL_CATEGORIES, SEVERITY_LABEL, designVisualLine, designVisualReminderBlock } from "./design-review.js";
+export type { DesignVisualCategory, DesignVisualFinding, DesignVisualReviewInput, DesignVisualReviewResult, DesignVisualReviewer, DesignVisualSeverity } from "./design-review.js";
+export { DESIGN_MODES, DESIGN_POLICY_VERSION, DESIGN_REGISTRY_FILE, collectDesignChanges, designAppOf, designChangeSummary, forgetDesignRegistry, isRegisteredUiFile, readDesignRegistry, registryDesignEnabled, registryGovernsDesign, relativeInApp } from "./design-contract.js";
+export type { AppDesignRegistration, DesignChangeGroup, DesignChangeSet, DesignMode, DesignRegistry, DesignSource, DesignTargetProfile, DesignUiLevel } from "./design-contract.js";
+export { MAX_CONTEXT_APPS, MAX_CONTEXT_SECTION_CHARS, REVISION_INDEX_FILE, REVISION_STORE_SEGMENTS, designContextAppLine, designRevisionSigned, digestOfSnapshot, renderDesignAppSection, renderDesignRevisionChange, resolveDesignContext, revisionStoreRoot } from "./design-context.js";
+export type { DesignContextResolution, DesignRevisionRef, DesignRevisionState, EffectiveDesignContext } from "./design-context.js";
 export { BLOCKING_KINDS, DESIGN_POLISH_FIX, MAX_POLISH_PROBLEMS, MAX_POLISH_ROUTES, MAX_POLISH_SHOTS, POLISH_RECORD_FILE, designPolishFingerprint, designPolishKindLabel, designPolishLedgerEntries, designPolishProblemLines, isBlockingKind, isPolishUiFile, keepPassedEntries, pickPolishRoutes } from "./design-polish.js";
 export type { DesignPolishChecker, DesignPolishLedgerEntry, DesignPolishMeta, DesignPolishProblem, DesignPolishResult } from "./design-polish.js";
 export { appendDesignDriftEvent, bjDate, designDriftEvent, readDesignDriftEvents, summarizeDesignDrift } from "./design-drift-stats.js";

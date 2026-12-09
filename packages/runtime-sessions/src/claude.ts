@@ -143,6 +143,9 @@ export class ClaudeDriver implements RuntimeDriver {
   ): Record<string, string> {
     return allowlistedEnv({
       CLAUDE_AGENT_SDK_CLIENT_APP: "pi-agent/2.8",
+      // 关掉 claude.ai 账号连接器：它们每轮开头先被摘掉、约 7 秒后重连，导致每轮首个请求的 tools 数组
+      // 与轮内后续请求不同（41↔49），两条缓存链互不相通，新一轮首调 prompt cache 整段失效。
+      ENABLE_CLAUDEAI_MCP_SERVERS: "false",
       ...(platformSessionId ? { PI_AGENT_RUNTIME_SESSION_ID: platformSessionId } : {}),
       // Claude Code 每次查询起一个进程，所以会话级令牌可以经 env 注入：
       // 配置里只写 ${PI_PLATFORM_MCP_TOKEN}，令牌不出现在命令行、不落盘。

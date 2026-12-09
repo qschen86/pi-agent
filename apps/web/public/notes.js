@@ -1387,7 +1387,7 @@ function notePendingScheduleDialog(focusId) {
       if (!rows.size) { close(); noteAnnouncePendingAdded(entry); }
     };
     submit.addEventListener("click", () => void apply());
-    input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); void apply(); } });
+    input.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); void apply(); } });
     rows.set(entry.id, row);
     return row;
   }));

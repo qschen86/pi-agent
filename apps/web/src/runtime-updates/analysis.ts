@@ -30,7 +30,11 @@ export const COMPAT_NOTES: Record<UpdateKind, string[]> = {
     "依赖的 SDK 接口：query、listSessions、getSessionMessages、getSessionInfo、resolveSettings；query 的选项（权限模式、hooks、MCP、agents）与消息帧结构变化会直接影响会话与历史回放。",
     "插话（steer）依赖未文档化的 `command_lifecycle started` 帧，`result.user_message_uuids` 作兜底；SDK 若改动或移除这些帧，插话会退回普通排队。",
     "登录凭据由本机 claude CLI 管理，平台只读脱敏身份；认证方式或 token 刷新行为变化会表现为 401，需要重新 `claude auth login`。",
-    "SDK 版本号与 CLI 版本号不同步（CLI 版本在 SDK 包的 manifest.json 里）；SDK 更新日志里常以「对齐 Claude Code vX」描述 CLI 变化。"
+    "SDK 版本号与 CLI 版本号不同步（CLI 版本在 SDK 包的 manifest.json 里）；SDK 更新日志里常以「对齐 Claude Code vX」描述 CLI 变化。",
+    "hooks 必须是数组（事件 → matcher 数组，matcher.hooks → 回调数组）；Set、生成器、普通对象、true、数字从 0.3.327 起被 query()/startup()/prewarm() 直接拒绝。平台只有一处 hooks（platformBrowser 的 PreToolUse 扫描），已是数组写法，新增 hook 不要退回旧写法。",
+    "MCP 服务自 0.3.333 起默认经 initialize 请求（--await-initialize）传给 Claude Code，要求自带 CLI ≥ 2.1.326；平台不设 pathToClaudeCodeExecutable，永远用 SDK 自带 CLI，所以改 SDK 版本就等于换 CLI，不要单独指到更旧的 CLI。",
+    "setPermissionMode() 自 0.3.332 起返回 { mode }；平台不调用它（权限模式在 query 选项里一次性给定，默认 default），旧返回值写法不会被用到。",
+    "上次升级 0.3.286 → 0.3.337（2026-12-07）：对接代码无需改动。验证方法：升级前后各跑一遍 runtime-sessions 测试并按失败用例清单做差异比较（本机 agent 沙箱里已有 EPERM / 浏览器启动失败，只看总数会误判）；再用 SDK 直接 query 一次，确认 system/init 的 mcp_servers 为 connected、hooks 数组被接受；真实模型会话要有本机 Claude 登录态（探测 executable）才能冒烟。"
   ],
   codex: [
     "平台用 Codex app-server（stdio JSON-RPC）驱动，二进制优先用 ChatGPT.app 内置的 CLI（通常是 alpha 版，随 App 自动更新），也可用环境变量 PI_AGENT_CODEX_BIN 指定独立安装的 codex。",

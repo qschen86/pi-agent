@@ -12,7 +12,8 @@ const key = t => `${t.appId}:${t.route}`;
 // file-chips.js / diagram-preview.js / image-zoom.js 是全站加载的统一预览层脚本，主渲染与交互在会话页，取 /rt 当代理页面。
 const aliases = { 'design-harness': '/settings/designharness', 'security-harness': '/settings/securityharness', 'runtime-new': '/rt/new', 'runtime-settings': '/runtimes', 'memory-public': '/memory', 'memory-architecture': '/memory/architecture', 'runtime': '/rt', 'runtime-chat': '/rt', 'overlay-history': '/rt', 'telemetry': '/rt', 'file-chips': '/rt', 'diagram-preview': '/rt', 'image-zoom': '/rt', 'notes-shared': '/notes' };
 /** 仅在演示会话详情页才会被 route-loader 按需加载的脚本：直接指向演示夹具的首条会话详情路由。 */
-const DIRECT_DEMO_ROUTES = { 'runtime-transcript': '/rt/rt-0000000000000001', 'runtime-detail': '/rt/rt-0000000000000001' };
+// element-remodel.js 是全站加载的「元素改造」层，入口在会话列表（与待办卡片）；room-page.js 是群聊页按需加载的模块，只有群聊页（新建群）会加载它。
+const DIRECT_DEMO_ROUTES = { 'runtime-transcript': '/rt/rt-0000000000000001', 'runtime-detail': '/rt/rt-0000000000000001', 'element-remodel': '/rt', 'room-page': '/rt/room/new' };
 const GLOBAL_MAIN_SLUGS = new Set(['styles', 'app', 'index', 'navigation', 'theme', 'keyboard', 'phone-subpage', 'app-back', 'router-stack', 'route-loader']);
 /** 全站公共文件（TOKENS / 全局选择器 / 全局外壳脚本）的抽样代表页：覆盖一级列表、筛选胶囊、设置分类、二级详情、卡片空态五类标准页型，避免 43 页必超预算导致门禁死锁。 */
 export const GLOBAL_SAMPLE_ROUTES = ['/rt', '/notes', '/settings', '/settings/designharness', '/artifacts'];

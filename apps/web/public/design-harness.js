@@ -26,10 +26,11 @@ const FLOWS=[
 {w:'ai',t:'自由构建',s:'继承变量与组件，不限制业务创新；颜色、字号、圆角、层级只用变量。'},
 {w:'auto',t:'增量规范检查',s:'回合结束对照基线查 6 类硬编码；有新增违规就续发给会话改，最多 2 次，不打断编码。'},
 {w:'auto',t:'交付前自动打磨',s:'本轮改过界面文件时，起演示预览，查手机 / PC × 浅 / 夜；阻断问题自动续发修。',jump:[1,'没通过？看「打磨没过」'],edge:'通过'},
+{w:'auto',t:'AI 视觉评审',s:'打磨通过后，后台把截图交给看图模型对照规范评审；重要和一般问题下一轮提醒一次，只提醒、不拦发布。'},
 {w:'user',t:'确认发布',s:'发布需要你单独确认。'},
 {w:'gate',t:'部署门禁',s:'改过的每个界面文件，都要有「内容相同、检查通过」的记账，缺一就拦。',jump:[2,'被拦？看「门禁拦截」'],edge:'放行'},
 {w:'auto',t:'上线与持续观察',s:'后台 UI 评审按平台配置夜检；发现问题、规则过期都回到持续改进。',jump:[4,'发现问题？看「线上问题」'],end:true}
-],foot:['图里只画已经在跑的环节；独立视觉评审（L2）还没做，不在图里。','夜检不是实时监控。']},
+],foot:['图里只画已经在跑的环节。','视觉评审在后台跑，只提醒不拦发布；夜检不是实时监控。']},
 {tab:'打磨没过',title:'分支：交付前自动打磨没通过',lead:'回合结束，平台检查本轮改过的界面；有阻断问题就把清单直接发回会话，让 AI 自己修。',nodes:[
 {w:'ai',t:'回合结束',s:'本轮改过界面文件才触发；只改后端或文档不触发。'},
 {w:'auto',t:'起演示预览并检查',s:'脱敏演示数据，不连线上。手机 390 / PC 1280 × 浅 / 夜，首屏和滚到底，截图最多 12 张。'},
@@ -97,7 +98,7 @@ function flowSvg(flow,uid,live){
  flow.nodes.forEach((n,i)=>{const a=lay[i],b=lay[i+1];if(b)edge(n.fork?a.bottom:a.y+a.h,b.y,n.edge);if(n.loop)loop(i,n.loop);});
  const H=y-GAP+8;svg.setAttribute('viewBox','0 0 '+W+' '+H);return svg;
 }
-let shell,app;let layer=null;let catalog=null,loading=false,loadError='';let fileGeneration=0;
+let shell,app;let layer=null;let catalog=null,mwg=null,loading=false,loadError='';let fileGeneration=0;
 function esc(v){return String(v).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
 function cards(){return '<div class="dh-directory">'+LAYERS.map((l,i)=>`<button class="file dh-layer" data-action="openLayer(${i})"><span class="dh-ordinal">${l.num}</span><span><strong>${l.name}</strong><small>${l.desc}</small></span><span class="dh-count">${['5 条','共享变量','4 类','14 项'][i]}</span><em aria-hidden="true">→</em></button>`).join('')+'</div>';}
 function fileRows(ids){return ids.map(i=>`<button class="file" data-action="readFile(${i})"><span><strong>${esc(FILES[i].name)}</strong><small>${esc(FILES[i].path)}</small></span><em>${FILES[i].available===false?'不可用':'阅读 →'}</em></button>`).join('');}
@@ -125,6 +126,12 @@ function chooseInheritance(i){inheritIndex=i;shell.querySelector('#inherit-case'
 const SECTIONS=[['overview','规范'],['assets','设计资产'],['workflow','流程与迭代'],['log','变更日志']];
 let section='overview';
 let selectedAppId='heji-web',assetTheme='light',compFamily='all';
+let contracts=null,contractsLoading=false,contractsError='',contractApp='',contractNotice='';
+let reviews=null,reviewsLoading=false,reviewsError='',reviewForm={appId:'',route:''},reviewNotice='',reviewTimer=0;
+let contractEditor=null,contractLand=null,contractLandPanel=null;
+let contractDetail=null,contractDetailError='',contractDetailLoading=false,contractForm=null;
+let contractShots=null,contractShotsTimer=0,contractShotsBusy='';
+let contractRef=null;
 const sectionScroll={},sectionDetails={};
 const ROOT='#/settings/designharness',TAB_STATE='piDesignHarnessTabs';
 let activeRoute='',filePage=null,readerScroll=0,entrySection='overview',tabLayer=false,tabOwner='',dhPreviewHandle=null;
@@ -138,14 +145,16 @@ function navigate(hash){if(location.hash===hash){activeRoute='';syncRoute();retu
 function navigation(){const r=routeInfo();return{internal:r.kind!=='root',title:r.kind==='flow'?'核心工作流':r.kind==='layer'?LAYERS[r.id].name:r.kind==='file'?FILES[r.id].name:r.kind==='quote'?'引用并修改':'设计 harness',backHref:r.kind==='quote'?pageRoute('file',r.id,r.parent):r.kind==='file'&&r.parent!==null?pageRoute('layer',r.parent):r.kind==='root'?'#/settings':ROOT,backLabel:r.kind==='quote'?'返回文档':r.kind==='file'&&r.parent!==null?'返回'+LAYERS[r.parent].name:r.kind==='root'?(tabLayer?'返回进入时的标签':'返回设置'):'返回设计 harness'};}
 function historyOwner(){const n=history.state?.piNav;return n?`${n.gen}:${n.idx}`:ROOT;}
 function syncTabLayer(){if(location.hash!==ROOT)return;if(window.piTabHistory){const owner=historyOwner();if(history.state?.[TAB_STATE]?.owner!==owner){window.piTabHistory.beginPage?.();history.replaceState({...history.state,[TAB_STATE]:{owner}},'',location.href);}tabOwner=owner;return;}const owner=historyOwner(),marker=history.state?.[TAB_STATE];if(marker?.owner===owner){tabOwner=owner;entrySection=marker.entry;section=marker.current;tabLayer=true;}else if(tabOwner!==owner){tabOwner=owner;entrySection=section;tabLayer=false;if(marker){const state={...history.state};delete state[TAB_STATE];history.replaceState(state,'',location.href);}}}
-function mainSection(){return section==='workflow'||section==='loop'?'workflow':section==='assets'||section==='components'?'assets':section==='log'?'log':'overview';}
-function subNavigation(){const group=mainSection();if(group==='workflow'){const items=[['workflow','设计流程'],['loop','持续改进']];return `<div class="inpage-tabs dh-subnav" data-tab-nav="design-harness-sub" role="tablist" aria-label="流程分区">${items.map(([id,label])=>`<button role="tab" aria-selected="${section===id}" data-action="goSection('${id}')">${label}</button>`).join('')}</div>`;}if(group==='assets'){const items=[['assets','变量画廊'],['components','组件活样本']];return `<div class="inpage-tabs dh-subnav" data-tab-nav="design-harness-assets" role="tablist" aria-label="设计资产分区">${items.map(([id,label])=>`<button role="tab" aria-selected="${section===id}" data-action="goSection('${id}')">${label}</button>`).join('')}</div>`;}return '';}
+function mainSection(){return section==='workflow'||section==='loop'||section==='review'?'workflow':section==='assets'||section==='components'||section==='contracts'?'assets':section==='log'?'log':'overview';}
+function subNavigation(){const group=mainSection();if(group==='workflow'){const items=[['workflow','设计流程'],['loop','持续改进'],['review','视觉评审']];return `<div class="inpage-tabs dh-subnav" data-tab-nav="design-harness-sub" role="tablist" aria-label="流程分区">${items.map(([id,label])=>`<button role="tab" aria-selected="${section===id}" data-action="goSection('${id}')">${label}</button>`).join('')}</div>`;}if(group==='assets'){const items=[['assets','变量画廊'],['components','组件活样本'],['contracts','设计合同']];return `<div class="inpage-tabs dh-subnav" data-tab-nav="design-harness-assets" role="tablist" aria-label="设计资产分区">${items.map(([id,label])=>`<button role="tab" aria-selected="${section===id}" data-action="goSection('${id}')">${label}</button>`).join('')}</div>`;}return '';}
 function renderNavigation(){const n=shell.querySelector('#section-nav');n.hidden=routeInfo().kind!=='root';n.className='section-nav';n.innerHTML='<div class="inpage-tabs dh-primary-tabs" role="tablist" aria-label="内容分区" data-tab-nav="design-harness">'+SECTIONS.map(([id,name])=>`<button role="tab" id="nav-${id}" aria-controls="section-panel" aria-selected="${mainSection()===id}" tabindex="${mainSection()===id?0:-1}" data-action="goSection('${id}')">${name}</button>`).join('')+'</div>';}
 function sectionTitle(title,desc){return `<div class="section-heading"><h2>${esc(title)}</h2><p class="muted">${esc(desc)}</p></div>`;}
 function versionTag(v){return v?`<span class="tag neutral dh-version">${esc(v)}</span>`:'';}
 const RULE_LABEL={'color-literal':'写死色值','font-size-px':'写死字号','radius-px':'写死圆角','z-index-literal':'写死层级','inline-style-literal':'JS 里内联色值','base-token-redefine':'重定义基础 token','deprecated-token':'使用已弃用旧档'};
 function driftPanel(){const d=catalog?.drift;if(!d)return '';const head=`<div class="section-head"><h2>漂移统计</h2><small>近 ${esc(d.days)} 天 · 回合内检查</small></div>`;if(!d.hits&&!d.cleared)return `<section class="dh-drift">${head}<p class="muted">近 ${esc(d.days)} 天没有新增设计违规。改界面时，规则命中会记在这里。</p></section>`;const rows=(list,key)=>list.slice(0,3).map(x=>`<li><span>${esc(key==='rule'?(RULE_LABEL[x.rule]||x.rule):x[key])}</span><b>${esc(x.count)}</b></li>`).join('');return `<section class="dh-drift">${head}<dl class="dh-drift-nums"><div><dt>命中</dt><dd>${esc(d.hits)} 次</dd></div><div><dt>违规</dt><dd>${esc(d.violations)} 处</dd></div><div><dt>之后改好</dt><dd>${esc(d.cleared)} 次</dd></div></dl>`+(d.byRule&&d.byRule.length?`<details class="panel"><summary>最常踩的规则与文件</summary><h3>规则</h3><ul class="dh-drift-list">${rows(d.byRule,'rule')}</ul><h3>文件</h3><ul class="dh-drift-list">${rows(d.byFile,'file')}</ul></details>`:'')+`<p class="dh-drift-note muted">提醒用尽仍未改掉的会在会话时间线留通知，部署门禁是最后一道。</p></section>`;}
-function overview(){return '<p class="dh-purpose muted">'+(catalog?.changelog?.version?'当前版本 '+versionTag(catalog.changelog.version)+' · ':'')+'原则定取舍，规范定做法，真实验收看体验。</p>'+latestChange()+driftPanel()+'<div class="section-head"><h2>基础规范</h2><small>四层 · 同一套设计</small></div>'+cards()+`<details class="panel dh-all-files"><summary>查阅全部 ${FILES.length} 个核心文件</summary><div class="file-list">${fileRows(FILES.map((_,i)=>i))}</div></details>`;}
+// 外部规范（WP4）：上游 Modern Web Guidance 的状态、各应用存量与近 14 天回合检查；不可用要直说，不显示成正常。
+function mwgPanel(){if(!mwg)return '';const head=`<div class="section-head"><h2>外部规范</h2><small>Modern Web Guidance · 只提醒不拦</small></div>`;if(mwg.failed)return `<section class="dh-mwg">${head}<p class="muted">暂时读不到外部规范状态。</p></section>`;const st=mwg.status||{};if(!st.available)return `<section class="dh-mwg">${head}<p class="dh-mwg-off" role="status">不可用：${esc(st.reason||'原因未知')}。AI 写界面前查不到现代写法，回合结束也不会扫描。</p></section>`;const rows=(mwg.baselines||[]).map(b=>`<li><span>${esc(b.name||b.appId)}</span><b>${b.total===null?esc(b.error||'无基线'):esc(b.total)+' 处'}</b></li>`).join('');const total=(mwg.baselines||[]).reduce((n,b)=>n+(b.total||0),0);const a=mwg.activity||{found:0,scans:0,days:14,topGuides:[]};const top=(a.topGuides||[]).map(g=>`<li><span>${esc(g.id)}</span><b>${esc(g.count)}</b></li>`).join('');return `<section class="dh-mwg">${head}<dl class="dh-drift-nums"><div><dt>指南</dt><dd>${esc(st.guides)} 篇</dd></div><div><dt>存量</dt><dd>${esc(total)} 处</dd></div><div><dt>近 ${esc(a.days)} 天新增</dt><dd>${esc(a.found)} 处</dd></div></dl>`+(rows?`<details class="panel"><summary>各应用存量${top?'与常见问题':''}</summary><h3>存量（基线）</h3><ul class="dh-drift-list">${rows}</ul>${top?`<h3>近 ${esc(a.days)} 天常见</h3><ul class="dh-drift-list">${top}</ul>`:''}</details>`:'')+`<p class="dh-drift-note muted">版本 ${esc(st.version)}（锁定）· 遥测已关闭 · ${esc(st.license||'')}。视觉以本规范为准，MWG 只管实现写法；回合结束只提醒比存量多出来的过时写法。</p></section>`;}
+function overview(){return '<p class="dh-purpose muted">'+(catalog?.changelog?.version?'当前版本 '+versionTag(catalog.changelog.version)+' · ':'')+'原则定取舍，规范定做法，真实验收看体验。</p>'+latestChange()+driftPanel()+mwgPanel()+'<div class="section-head"><h2>基础规范</h2><small>四层 · 同一套设计</small></div>'+cards()+`<details class="panel dh-all-files"><summary>查阅全部 ${FILES.length} 个核心文件</summary><div class="file-list">${fileRows(FILES.map((_,i)=>i))}</div></details>`;}
 function flowEntry(){return `<button class="dh-flow-card" data-action="openFlow(0)" aria-label="查看核心工作流图：主流程和 ${FLOWS.length-1} 个分支场景"><span class="dh-flow-head"><strong>核心工作流图</strong><em>点击查看 →</em></span><small>从提需求到上线，含 ${FLOWS.length-1} 个分支场景，可切换查看。</small><span class="dh-flow-peek" aria-hidden="true">${flowSvg(FLOWS[0],'peek',false).outerHTML}</span></button>`;}
 function openFlow(i){sectionScroll[section]=scrollPosition();navigate(`${ROOT}/file-${FILES.length+i}`);}
 function chooseFlow(i){flowIndex=i;paintFlow();}
@@ -302,6 +311,310 @@ function componentsView(){
 function chooseAssetApp(id){selectedAppId=id;home();scrollContent(0);}
 function chooseAssetTheme(t){assetTheme=t;home();}
 function chooseCompFamily(id){compFamily=id;home();scrollContent(0);}
+
+// ---- 设计合同（WP8）：只读状态 + 人批准生效/回退；写入规则与 scripts/lib/design-revisions.mjs 一致 ----
+const REV_STATUS={draft:'草稿',active:'生效中',archived:'已归档'};
+const CONTRACT_HEALTH={ok:['健康',''],attention:['需要处理','warn'],unversioned:['还没有生效版本','neutral'],error:['读取失败','warn'],unavailable:['校验不可用','neutral']};
+const CHANGE_LABEL={added:'新增',removed:'删除',changed:'修改'};
+function contractHealth(app){return CONTRACT_HEALTH[app.health]||CONTRACT_HEALTH.error;}
+function contractTag(app){const [label,tone]=contractHealth(app);return `<span class="tag ${tone}">${esc(label)}</span>`;}
+function findingsHtml(findings,limit=12){
+ if(!findings||!findings.length)return '<p class="muted">没有发现问题。</p>';
+ const shown=findings.slice(0,limit);
+ return `<ul class="dh-findings">${shown.map(f=>`<li class="is-${esc(f.severity)}"><b>${esc(f.severity==='error'?'错误':f.severity==='warning'?'提醒':'说明')}</b><span>${esc(f.rule)}</span><span>${esc(f.message)}</span></li>`).join('')}</ul>`+(findings.length>limit?`<p class="muted">还有 ${findings.length-limit} 条。</p>`:'');
+}
+function diffHtml(diff){
+ if(!diff)return '';
+ const p=diff.payload||{},tokens=p.tokens,assets=p.assets||[];
+ if(p.empty)return `<section class="dh-contract-diff"><h4>与生效版本 ${esc(diff.from)} 的差异</h4><p class="muted">没有差异。</p></section>`;
+ const assetHtml=assets.length?`<ul class="dh-findings">${assets.map(a=>`<li><b>${esc(CHANGE_LABEL[a.change]||a.change)}</b><span>${esc(a.path)}</span></li>`).join('')}</ul>`:'';
+ let tokenHtml='';
+ if(tokens&&!tokens.empty){
+  const rows=[...(tokens.added||[]).map(t=>['+',t.path,undefined,t.value]),...(tokens.removed||[]).map(t=>['-',t.path,t.value,undefined]),...(tokens.changed||[]).map(t=>['~',t.path,t.from,t.to])];
+  const shown=rows.slice(0,40);
+  tokenHtml=`<ul class="dh-findings">${shown.map(([k,path,from,to])=>`<li><b>${k}</b><span>${esc(path)}</span><span>${from===undefined?esc(JSON.stringify(to)):`${esc(JSON.stringify(from))} → ${esc(JSON.stringify(to))}`}</span></li>`).join('')}</ul>`+(rows.length>shown.length?`<p class="muted">还有 ${rows.length-shown.length} 项 token 差异，用命令行 diff 看全量。</p>`:'');
+ }
+ return `<section class="dh-contract-diff"><h4>与生效版本 ${esc(diff.from)} 的差异</h4>${assetHtml}${tokenHtml||''}</section>`;
+}
+const COLOR_RE=/^(#[0-9a-f]{3,8}|rgba?\(|hsla?\(|oklch\(|color-mix\()/i;
+function tokenSwatch(v){return typeof v==='string'&&COLOR_RE.test(v.trim())?`<span class="dh-accept-chip" data-dh-prop="--dh-v" data-dh-val="${esc(v)}" aria-hidden="true"></span>`:'';}
+function tokenVal(v){return v===undefined?'':typeof v==='string'?v:JSON.stringify(v);}
+function acceptHtml(d){
+ const c=d.changes,skip=d.skip||(d.skip=new Set());
+ if(!c.items.length&&!c.bodyChanged)return `<section class="dh-contract-diff"><h4>与生效版本 ${esc(c.from)} 的差异</h4><p class="muted">没有差异。</p></section>`;
+ const rows=c.items.map(i=>`<li><label class="dh-accept-row"><input type="checkbox" data-accept-path="${esc(i.path)}" ${skip.has(i.path)?'':'checked'}><b>${esc(CHANGE_LABEL[i.change]||i.change)}</b><span class="dh-accept-path">${esc(i.path)}</span><span class="dh-accept-vals">${i.change!=='added'?`${tokenSwatch(i.from)}<s>${esc(tokenVal(i.from))}</s>`:''}${i.change==='changed'?'<span aria-hidden="true">→</span>':''}${i.change!=='removed'?`${tokenSwatch(i.value)}<span>${esc(tokenVal(i.value))}</span>`:''}</span></label></li>`).join('');
+ const body=c.bodyChanged?`<li><label class="dh-accept-row"><input type="checkbox" data-accept-path="__body__" ${skip.has('__body__')?'':'checked'}><b>正文</b><span class="dh-accept-path">说明文字（非 token 部分）有改动</span></label></li>`:'';
+ const n=c.items.filter(i=>!skip.has(i.path)).length+(c.bodyChanged&&!skip.has('__body__')?1:0),total=c.items.length+(c.bodyChanged?1:0);
+ const busy=d.busy?'disabled':'';
+ return `<section class="dh-contract-diff dh-accept"><h4>与生效版本 ${esc(c.from)} 的差异 · 逐条勾选</h4><p class="muted">颜色左边是生效版、右边是这一版。取消勾选的项不会搬过去。</p><ul class="dh-findings dh-accept-list">${rows}${body}</ul><p class="muted" role="status">已选 ${n}/${total} 项</p>${d.acceptError?`<p class="dh-form-error" role="alert">${esc(d.acceptError)}</p>`:''}<div class="dh-contract-form-actions"><button type="button" class="quiet" data-action="contractAccept()" ${busy||!n||n===total?'disabled':''}>只保留勾选项，存成新草稿</button><button type="button" class="btn small" data-action="contractLandOpen()" ${busy||!n?'disabled':''}>交给 AI 落地</button></div></section>`;
+}
+function editorHtml(app){
+ const e=contractEditor;if(!e||e.appId!==app.appId)return '';
+ if(e.loading)return '<p class="muted" role="status">正在读取这一版的 DESIGN.md…</p>';
+ const hint=app.tokenAuthority==='design-md'?'DESIGN.md 是这个应用的 token 源：存成草稿后，交给 AI 落地（写入工作区并重新生成），工作区与存档一致后才能批准。':'这个应用的 token 源是 CSS：编辑出来的是目标稿，不能直接生效；存好后看差异，逐条勾选，再交给 AI 落地到 CSS。';
+ return `<section class="dh-contract-form dh-contract-editor" aria-label="编辑 DESIGN.md"><h4>在 ${esc(e.base)} 上编辑 DESIGN.md</h4><p class="muted">${esc(hint)}只写平台存档，不改仓库文件。</p><label>DESIGN.md<textarea id="contract-designmd" rows="18" spellcheck="false" autocomplete="off" ${e.busy?'disabled':''}>${esc(e.text)}</textarea></label>${e.error?`<p class="dh-form-error" role="alert">${esc(e.error)}</p>`:''}<div class="dh-contract-form-actions"><button type="button" class="quiet" data-action="contractEditCancel()">取消</button><button type="button" class="btn small" data-action="contractEditSave()" ${e.busy?'disabled':''}>${e.busy?'校验中…':'校验并存为草稿'}</button></div></section>`;
+}
+async function contractEdit(revision){
+ contractEditor={appId:contractApp,base:revision,text:'',loading:true};contractForm=null;contractNotice='';home();
+ try{const d=await api('/api/design-harness/contracts/'+encodeURIComponent(contractApp)+'/'+encodeURIComponent(revision));if(!contractEditor||contractEditor.base!==revision)return;if(typeof d.designMd!=='string'){contractEditor=null;contractNotice='';contractDetailError=`${revision} 没有 DESIGN.md，不能在它上面编辑。`;}else{contractEditor.text=d.designMd;contractEditor.loading=false;}}
+ catch(e){if(contractEditor)contractEditor={...contractEditor,loading:false,error:e?.message||'读不到这一版。'};}
+ if(routeInfo().kind==='root'&&section==='contracts'){home();document.getElementById('contract-designmd')?.focus({preventScroll:true});}
+}
+function contractEditCancel(){contractEditor=null;home();}
+async function contractEditSave(){
+ const e=contractEditor;if(!e||e.busy||e.loading)return;
+ const el=document.getElementById('contract-designmd');if(el)e.text=el.value;
+ const current=contracts?.apps.find(a=>a.appId===e.appId);if(!current)return;
+ e.busy=true;e.error='';home();
+ try{
+  const r=await api('/api/design-harness/contracts/'+encodeURIComponent(e.appId)+'/edit',{method:'POST',body:JSON.stringify({designMd:e.text,baseRevision:e.base,expectedRevision:current.activeRevision})});
+  contractEditor=null;await loadContracts();contractNotice=`已存成草稿 ${r.revision}：还没生效。点「看差异」逐条确认。`;home();
+ }catch(err){e.busy=false;e.error=err?.message||'存档失败';home();}
+}
+function acceptPicked(d){const skip=d.skip||new Set();return{accept:d.changes.items.map(i=>i.path).filter(p=>!skip.has(p)),body:!!d.changes.bodyChanged&&!skip.has('__body__')};}
+async function contractAccept(){
+ const d=contractDetail;if(!d||!d.changes||d.busy)return;
+ const current=contracts?.apps.find(a=>a.appId===d.appId);if(!current)return;
+ const pick=acceptPicked(d);d.busy=true;d.acceptError='';home();
+ try{const r=await api('/api/design-harness/contracts/'+encodeURIComponent(d.appId)+'/accept',{method:'POST',body:JSON.stringify({fromRevision:d.revision.revision,accept:pick.accept,body:pick.body,expectedRevision:current.activeRevision})});
+  contractDetail=null;await loadContracts();contractNotice=`已存成新草稿 ${r.revision}：只含勾选的 ${pick.accept.length+(pick.body?1:0)} 项。`;home();}
+ catch(err){d.busy=false;d.acceptError=err?.message||'没存成';home();}
+}
+function landPrompt(app,d,pick){
+ const items=d.changes.items.filter(i=>pick.accept.includes(i.path));
+ const line=i=>`- ${CHANGE_LABEL[i.change]||i.change} ${i.path}：${i.change==='added'?tokenVal(i.value):i.change==='removed'?`删除（原值 ${tokenVal(i.from)}）`:`${tokenVal(i.from)} → ${tokenVal(i.value)}`}`;
+ const how=app.tokenAuthority==='design-md'
+  ?[`token 权威是 DESIGN.md：把目标稿写进 ${app.workspace}/.design/DESIGN.md（只带上面勾选的改动），再运行 node scripts/design-md.mjs generate --app ${app.appId} --write 重新生成，不要手改生成物。`]
+  :[`token 权威是 CSS（legacy-source）：按 ${app.workspace}/.design/token-map.json 找到每个 token 对应的 CSS 变量，改 CSS 源（colors.dark.* 对应夜间主题）；不要手改 .design/DESIGN.md，它是导出视图。`,`改完运行 node scripts/design-md.mjs export --app ${app.appId} 确认导出结果里这些 token 已是目标值；用到这些变量的页面在手机浅色 / 夜间各看一眼。`];
+ return [`请把设计合同里已确认的差异落地到「${app.name}」（${app.appId}，工作区 ${app.workspace}）。`,`生效版本 ${d.changes.from}，目标稿 ${d.revision.revision}（${SOURCE_LABEL[d.revision.source]||d.revision.source}）。目标稿全文：node scripts/design-revisions.mjs show --app ${app.appId} --revision ${d.revision.revision} --snapshot`,'','只落地这些改动（没列出的不要动）：',...items.map(line),...(pick.body?['- 正文：目标稿的说明文字有改动，同步到这个应用的设计规范文档（design-system.md 等）。']:[]),'',...how,'完成后不要批准生效：告诉我去 设置 → 设计 harness → 设计合同 起草当前工作区这一版，由人看差异后批准。'].join('\n');
+}
+async function contractLandOpen(){
+ const d=contractDetail;if(!d||!d.changes)return;
+ const app=contracts?.apps.find(a=>a.appId===d.appId);if(!app)return;
+ const pick=acceptPicked(d);if(!pick.accept.length&&!pick.body)return;
+ contractLand={appId:d.appId,revision:d.revision.revision,prompt:landPrompt(app,d,pick),count:pick.accept.length+(pick.body?1:0)};contractLandPanel=null;home();
+ document.getElementById('contract-land')?.scrollIntoView({block:'nearest'});
+}
+function mountContractLand(){
+ const slot=app?.querySelector('#contract-land');if(!slot||!contractLand)return;
+ if(contractLandPanel&&contractLandPanel._for===contractLand){slot.replaceWith(contractLandPanel);return;}
+ const land=contractLand;const panel=h('section',{class:'dh-contract-form dh-contract-land','aria-label':'交给 AI 落地'});panel._for=land;contractLandPanel=panel;slot.replaceWith(panel);
+ panel.append(h('p',{role:'status'},'正在准备会话…'));
+ (async()=>{try{
+  await rtLoadProfiles();
+  const defaults={...rtForm()},profiles=(ui.rt.profiles||[]).filter(p=>p.state==='executable');
+  const runtime=h('select',{'aria-label':'落地会话运行时'},profiles.map(p=>h('option',{value:p.runtimeKind,selected:p.runtimeKind===defaults.runtimeKind},RT_KIND[p.runtimeKind]||p.runtimeKind)));
+  const workspace=h('input',{'aria-label':'落地会话工作目录',value:catalog?.workspace||defaults.workspace||''});
+  const prompt=h('textarea',{'aria-label':'交给会话的说明',rows:'8',spellcheck:'false'});prompt.value=land.prompt;
+  const status=h('p',{role:'status','aria-live':'polite'});
+  const send=h('button',{type:'submit',class:'btn small',disabled:!profiles.length},'新建会话去落地');
+  const cancel=h('button',{type:'button',class:'quiet',onclick:()=>{contractLand=null;contractLandPanel=null;home();}},'取消');
+  const config=()=>{const kind=runtime.value;return{runtimeKind:kind,model:rtDraftValue(kind,'model')||'',effort:rtDraftValue(kind,'effort')||'',permissionMode:rtDraftValue(kind,'permissionMode')||rtDefaultPermission(kind)};};
+  let job=null,timer=0;
+  const form=h('form',{},h('h4',{},`交给 AI 落地 · ${land.revision} 的 ${land.count} 项`),h('p',{class:'muted'},'新建一个独立工作区的会话，按下面的说明改源码；改完由你在这里起草、看差异、批准。'),h('label',{},'说明',prompt),h('div',{class:'dh-conversation-config'},h('label',{},'运行时',runtime),h('label',{},'工作目录',workspace)),status,h('div',{class:'dh-contract-form-actions'},cancel,send));
+  form.onsubmit=e=>{e.preventDefault();if(job?.running)return;if(!prompt.value.trim()){status.textContent='说明不能是空的';return;}if(!workspace.value.trim().startsWith('/')){status.textContent='请填写有效的绝对工作目录';workspace.focus();return;}
+   if(!job)job=rtBgSubmit({...config(),key:rtKey(),workspace:workspace.value.trim(),worktree:true,prompt:prompt.value.trim(),attachmentIds:[]},[],{hash:location.hash});else void rtBgRun(job);
+   runtime.disabled=workspace.disabled=prompt.disabled=send.disabled=true;status.textContent='正在创建会话…';
+   const tick=()=>{clearTimeout(timer);if(!panel.isConnected&&contractLandPanel!==panel)return;if(job.createdId){status.replaceChildren(h('span',{},'会话已创建 '),h('a',{href:'#/rt/'+job.createdId},'打开会话'));send.hidden=true;cancel.textContent='收起';return;}if(job.error&&!job.running){status.textContent=job.error;send.textContent='重试创建';send.disabled=false;return;}timer=setTimeout(tick,300);};tick();
+  };
+  panel.replaceChildren(form);if(!profiles.length)status.textContent='暂无可执行的运行时，请先在设置中检查连接';
+ }catch(error){panel.replaceChildren(h('p',{role:'alert'},error?.message||'准备会话失败'));}})();
+}
+function formHtml(){
+ if(!contractForm)return '';
+ const f=contractForm;
+ const title=f.kind==='draft'?'起草当前工作区这一版':f.kind==='activate'?'批准生效':'回退到这一版';
+ const hint=f.kind==='draft'?'只写平台数据目录的存档，不改仓库文件、不改生效版本。起草后还要人批准才会生效。':f.kind==='activate'?'生效后，之后的设计注入与发布门禁都会读这一版。':'回退不会顺带切换 token 权威；代码变更仍要单独处理。';
+ return `<section class="dh-contract-form" aria-label="${esc(title)}"><h4>${esc(title)}${f.revision?` · ${esc(f.revision)}`:''}</h4><p class="muted">${esc(hint)}</p>${f.kind!=='draft'?`<label>谁批准<input id="contract-approver" value="${esc(f.approver||'')}" autocomplete="off" placeholder="填名字，写进审计流水"></label>`:''}${f.kind==='rollback'?`<label>为什么回退<input id="contract-reason" value="${esc(f.reason||'')}" autocomplete="off" placeholder="至少 4 个字"></label>`:''}${f.kind==='activate'?`<label>原因（可选）<input id="contract-reason" value="${esc(f.reason||'')}" autocomplete="off" placeholder="为什么改这一版"></label>`:''}${f.error?`<p class="dh-form-error" role="alert">${esc(f.error)}</p>`:''}<div class="dh-contract-form-actions"><button type="button" class="quiet" data-action="contractCancel()">取消</button><button type="button" class="btn small" data-action="contractSubmit()" ${f.busy?'disabled':''}>${f.busy?'处理中…':esc(f.kind==='draft'?'确认起草':f.kind==='activate'?'确认生效':'确认回退')}</button></div></section>`;
+}
+function when(v){if(!v)return '';const d=new Date(v);return Number.isNaN(d.getTime())?String(v):d.toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});}
+function targetOnly(r){return (r.source==='edited'||r.source==='reference')&&r.authority!=='design-md';}
+function revisionHtml(r){
+ const tone=r.status==='active'?'':r.status==='draft'?'warn':'neutral';
+ const approved=r.approvedBy?` · ${esc(r.approvedBy)} 批准`:'';
+ return `<article class="dh-rev"><div class="dh-rev-head"><strong>${esc(r.revision)}</strong><span class="tag ${tone}">${esc(REV_STATUS[r.status]||r.status)}</span></div><p class="muted">${esc(r.authority)} · ${esc(SOURCE_LABEL[r.source]||r.source||'未知来源')}${r.parentRevision?` · 基于 ${esc(r.parentRevision)}`:''} · ${esc(when(r.createdAt))}${approved}</p>${targetOnly(r)&&r.status==='draft'?'<p class="dh-rev-hint muted">目标稿：CSS 才是这个应用的 token 源，不能直接生效。先「看差异」交给 AI 落地，落地后起草当前工作区这一版再批准。</p>':''}<div class="dh-rev-actions"><button type="button" class="quiet" data-action="contractDetail('${esc(r.revision)}')">看差异</button><button type="button" class="quiet" data-action="contractEdit('${esc(r.revision)}')">在这版上编辑</button>${r.status==='draft'&&!targetOnly(r)?`<button type="button" class="quiet" data-action="contractActivate('${esc(r.revision)}')">批准生效</button>`:''}${r.status==='archived'?`<button type="button" class="quiet" data-action="contractRollback('${esc(r.revision)}')">回退到这一版</button>`:''}</div></article>`;
+}
+const SOURCE_LABEL={reference:'参考别处',edited:'设置页编辑',existing:'沿用现有',generated:'由 DESIGN.md 生成',imported:'导入',extracted:'从源码提取',inherited:'继承'};
+function contractsView(){
+ const head=sectionTitle('设计合同','每个应用只有一份生效合同；草稿要先通过校验，再由人批准生效。');
+ if(contractsLoading&&!contracts)return head+'<div class="dh-loading" role="status">正在读取设计合同…</div>';
+ if(contractsError)return head+`<section class="error-state dh-error" role="alert"><h3 class="error-state-title">暂时无法读取设计合同</h3><p class="error-state-desc">${esc(contractsError)}</p><div class="error-state-actions"><button type="button" class="btn small" data-action="contractsRetry()">重新读取</button></div></section>`;
+ if(!contracts)return head+'<p class="muted">正在读取…</p>';
+ if(!contracts.available)return head+`<section class="panel"><h3>合同存储不可用</h3><p class="muted">${esc(contracts.reason||'读不到 revision 表。')}</p><p class="muted">设置页不会把读不到当成没问题；命令行可在源码树里继续。</p></section>`;
+ if(!contracts.apps.length)return head+'<section class="panel"><p class="muted">应用注册表里还没有应用。</p></section>';
+ const app=contracts.apps.find(a=>a.appId===contractApp)||contracts.apps[0];
+ contractApp=app.appId;
+ const chips=`<div class="dh-asset-bar rt-chips" role="group" aria-label="选择应用">${contracts.apps.map(a=>`<button type="button" class="filter-chip" aria-pressed="${a.appId===app.appId}" data-action="chooseContractApp('${esc(a.appId)}')">${esc(a.name)}${a.activeRevision?` · ${esc(a.activeRevision)}`:''}</button>`).join('')}</div>`;
+ const active=app.revisions.find(r=>r.revision===app.activeRevision);
+ const meta=`<section class="dh-asset-meta"><div class="dh-asset-meta-head"><h3>${esc(app.name)}</h3>${contractTag(app)}</div><div class="dh-asset-stats"><span>模式 ${esc(app.mode)}</span><span>适配器 ${esc(app.adapterId)}</span><span>token 权威 ${esc(app.tokenAuthority)}</span><span>${app.revisions.length} 个版本</span></div>${active?`<div class="dh-asset-links"><span class="muted">生效 ${esc(active.revision)} · ${esc(active.digest.slice(0,12))}</span></div>`:''}</section>`;
+ const notice=contractNotice?`<p class="dh-contract-notice" role="status">${esc(contractNotice)}</p>`:'';
+ const health=app.validation?`<section class="dh-contract-health"><div class="section-head"><h3>生效版本校验</h3><small>${app.validation.ok?'通过':'有错误'}</small></div>${findingsHtml(app.validation.findings)}</section>`:'';
+ const form=contractForm&&contractForm.appId===app.appId?formHtml():'';
+ const detail=contractDetail&&contractDetail.appId===app.appId?`<section class="dh-contract-detail"><div class="section-head"><h3>${esc(contractDetail.revision.revision)} · ${esc(REV_STATUS[contractDetail.revision.status]||contractDetail.revision.status)}</h3><button type="button" class="quiet" data-action="contractCloseDetail()">收起</button></div>${contractDetail.revision.source==='reference'&&contractDetail.sourceRefs?.length?`<p class="muted dh-contract-ref-src">来源：${esc(contractDetail.sourceRefs.join('；'))}</p>`:''}${shotsHtml(app,contractDetail.revision.revision)}${findingsHtml(contractDetail.validation.findings)}<ul class="dh-findings">${contractDetail.assets.map(a=>`<li><b>${esc(a.bytes)} B</b><span>${esc(a.path)}</span></li>`).join('')}</ul>${contractDetail.changes?acceptHtml(contractDetail):diffHtml(contractDetail.diff)}</section>`:(contractDetailLoading?'<p class="muted" role="status">正在读取版本详情…</p>':contractDetailError?`<p class="dh-form-error" role="alert">${esc(contractDetailError)}</p>`:'');
+ const list=app.revisions.length?app.revisions.map(revisionHtml).join(''):'<p class="muted">还没有任何版本。先起草一版，再请人批准生效。</p>';
+ const actions=`<div class="dh-contract-actions"><button type="button" class="btn small" data-action="contractDraft()">起草当前工作区这一版</button>${app.activeRevision?'<button type="button" class="quiet" data-action="contractRefOpen()">参考别处起草目标稿</button>':''}</div>`;
+ const audit=app.audit.length?`<details class="panel"><summary>审计流水（最近 ${app.audit.length} 条）</summary><ul class="dh-findings">${app.audit.map(e=>`<li><b>${esc(e.action||'')}</b><span>${esc(when(e.at))}</span><span>${esc(e.revision||e.prevActive||'')}${e.approvedBy?` · ${esc(e.approvedBy)}`:''}${e.reason?` · ${esc(e.reason)}`:''}</span></li>`).join('')}</ul></details>`:'';
+ const store=`<details class="panel"><summary>存储位置与边界</summary><dl class="pairs"><dt>存储</dt><dd>${esc(contracts.storeRoot)}</dd><dt>边界</dt><dd>合同存档在平台数据目录，改仓库文件仍走 Git；生效版本会影响设计注入与发布门禁。</dd></dl></details>`;
+ return head+chips+notice+meta+actions+form+refHtml(app)+editorHtml(app)+health+detail+(contractLand&&contractLand.appId===app.appId?'<div id="contract-land"></div>':'')+`<div class="section-head"><h2>版本</h2><small>草稿 → 人批准 → 生效；回退只能回到曾经生效过的版本</small></div><div class="dh-rev-list">${list}</div>`+audit+store;
+}
+// 合同每一版的页面效果图：起草后后台自动截，老版本可补截（只截得到和当前代码一致的版本，目标稿用 token 覆盖预览）。
+const SHOT_LABEL={'phone-light':'手机 · 浅色','phone-dark':'手机 · 夜间','pc-light':'电脑 · 浅色','pc-dark':'电脑 · 夜间'},SHOT_SIZE={phone:[390,844],pc:[1280,800]};
+async function loadContractShots(){
+ const appId=contractApp;if(!appId)return;
+ try{const r=await api('/api/design-harness/contract-shots/'+encodeURIComponent(appId));if(contractApp!==appId)return;contractShots={appId,available:r.available!==false,reason:r.reason||'',shots:r.shots||{}};}
+ catch(e){if(contractApp===appId)contractShots={appId,available:false,reason:e?.message||'读不到效果图。',shots:{}};}
+ finally{shotsSchedule();if(routeInfo().kind==='root'&&section==='contracts')home();}
+}
+function shotsSchedule(){clearTimeout(contractShotsTimer);contractShotsTimer=0;if(Object.values(contractShots?.shots||{}).some(m=>m.state==='queued'||m.state==='running'))contractShotsTimer=setTimeout(()=>{contractShotsTimer=0;if(routeInfo().kind==='root'&&section==='contracts'&&contractDetail)void loadContractShots();},4000);}
+async function contractShotsRequest(revision){
+ if(contractShotsBusy||!contractApp)return;contractShotsBusy=revision;contractNotice='';home();
+ try{await api('/api/design-harness/contract-shots/'+encodeURIComponent(contractApp)+'/'+encodeURIComponent(revision),{method:'POST',body:'{}'});}
+ catch(e){contractNotice=`${revision} 截不了：${e?.message||'请稍后再试。'}`;}
+ finally{contractShotsBusy='';await loadContractShots();}
+}
+function shotFigure(appId,rev,meta,name,role){
+ const [w,hgt]=SHOT_SIZE[name.split('-')[0]];
+ const cap=`<figcaption><b>${esc(role)}</b> ${esc(rev)} · ${esc(SHOT_LABEL[name])}</figcaption>`;
+ if(meta?.state==='done'&&meta.shots.includes(name+'.png'))return `<figure class="dh-shot">${cap}<img src="/api/design-harness/contract-shots/${encodeURIComponent(appId)}/${encodeURIComponent(rev)}/${name}.png?v=${encodeURIComponent(meta.at)}" alt="${esc(`${rev} ${SHOT_LABEL[name]}`)}" width="${w}" height="${hgt}" loading="lazy" decoding="async"></figure>`;
+ const busy=meta&&(meta.state==='queued'||meta.state==='running');
+ const msg=!meta?'还没截图':meta.state==='queued'?'排队截图中…':meta.state==='running'?'正在截图…':meta.state==='failed'?(meta.reason||'没截成'):'这一版没有这张';
+ return `<figure class="dh-shot">${cap}<div class="dh-shot-empty"${busy?' role="status"':''}>${esc(msg)}</div></figure>`;
+}
+function shotsHtml(app,revision){
+ const head='<h4>页面效果</h4>';
+ if(!contractShots||contractShots.appId!==app.appId)return `<section class="dh-shots">${head}<p class="muted" role="status">正在读取效果图…</p></section>`;
+ if(!contractShots.available)return `<section class="dh-shots">${head}<p class="muted">${esc(contractShots.reason||'效果图不可用。')}</p></section>`;
+ const active=app.activeRevision&&app.activeRevision!==revision?app.activeRevision:null;
+ const mine=contractShots.shots[revision],theirs=active?contractShots.shots[active]:null;
+ const have=new Set([...(mine?.shots||[]),...(theirs?.shots||[])].map(n=>n.replace(/\.png$/,'')));
+ const names=have.size?Object.keys(SHOT_LABEL).filter(n=>have.has(n)):['phone-light','phone-dark'];
+ const row=n=>`<div class="dh-shot-row${active?' is-pair':''}">${active?shotFigure(app.appId,active,theirs,n,'生效版'):''}${shotFigure(app.appId,revision,mine,n,active?'这一版':'')}</div>`;
+ const phone=names.filter(n=>n.startsWith('phone')).map(row).join(''),pc=names.filter(n=>n.startsWith('pc'));
+ const note=mine?.mode==='preview'?'这一版是目标稿，还没落到代码里：图是把它的颜色、圆角和字号临时套到当前页面上截的预览。':mine?.mode==='source'?'图截自和这一版一致的代码。':'起草后会在后台自动截图；老版本只截得到和当前代码一致的那一版。';
+ const busy=m=>m&&(m.state==='queued'||m.state==='running');
+ const btn=(rev,m,label)=>`<button type="button" class="btn small" data-action="contractShotsRequest('${esc(rev)}')" ${busy(m)||contractShotsBusy?'disabled':''}>${label}</button>`;
+ const actions=[btn(revision,mine,mine?.state==='done'?`重新截 ${revision}`:`截 ${revision}`),...(active&&theirs?.state!=='done'?[btn(active,theirs,`补截生效版 ${active}`)]:[])].join('');
+ return `<section class="dh-shots">${head}<p class="muted">${esc(note)}</p>${phone}${pc.length?`<details class="dh-shots-pc"><summary>电脑端</summary>${pc.map(row).join('')}</details>`:''}<div class="dh-shots-actions">${actions}</div></section>`;
+}
+// 参考别处起草目标稿：公开网址（后台无头浏览器读样式）或仓库里另一个应用；只覆盖生效版已有的同名 token。
+function contractRefOpen(){contractRef={appId:contractApp,url:'',fromApp:'',busy:'',error:''};contractForm=null;contractEditor=null;contractNotice='';home();document.getElementById('contract-ref-url')?.focus({preventScroll:true});}
+function contractRefCancel(){contractRef=null;home();}
+function refHtml(app){
+ const r=contractRef;if(!r||r.appId!==app.appId)return '';
+ const others=(contracts?.apps||[]).filter(a=>a.appId!==app.appId);
+ const dis=r.busy?'disabled':'';
+ const status=r.busy==='url'?'<p class="muted" role="status">正在打开网址读样式（浅色、夜间各一次，约 10～30 秒）…</p>':r.busy==='app'?'<p class="muted" role="status">正在读取参考应用的 token…</p>':'';
+ return `<section class="dh-contract-form dh-contract-ref" aria-label="参考别处起草目标稿"><h4>参考别处起草目标稿</h4><p class="muted">只取颜色、字号、圆角，覆盖生效版 ${esc(app.activeRevision)} 里已有的同名 token，存成目标稿：不能直接生效，看差异后挑着接受或交给 AI 落地。只写平台存档，不改仓库文件。</p><label>参考网址<input id="contract-ref-url" type="url" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://example.com" value="${esc(r.url)}" ${dis}></label><p class="muted">只读公网页面；内网、本机地址（包括跳转过去的）会被拦截。</p><div class="dh-contract-form-actions"><button type="button" class="btn small" data-action="contractRefSubmit('url')" ${dis}>读取并起草</button></div>${others.length?`<label>参考应用<select id="contract-ref-app" ${dis}>${others.map(a=>`<option value="${esc(a.appId)}" ${a.appId===r.fromApp?'selected':''}>${esc(a.name)}</option>`).join('')}</select></label><div class="dh-contract-form-actions"><button type="button" class="quiet" data-action="contractRefSubmit('app')" ${dis}>按它起草</button></div>`:''}${status}${r.error?`<p class="dh-form-error" role="alert">${esc(r.error)}</p>`:''}<div class="dh-contract-form-actions"><button type="button" class="quiet" data-action="contractRefCancel()" ${dis}>取消</button></div></section>`;
+}
+async function contractRefSubmit(kind){
+ const r=contractRef;if(!r||r.busy)return;
+ const current=contracts?.apps.find(a=>a.appId===r.appId);if(!current)return;
+ r.url=document.getElementById('contract-ref-url')?.value.trim()||'';r.fromApp=document.getElementById('contract-ref-app')?.value||'';
+ if(kind==='url'&&!/^https?:\/\/\S+$/i.test(r.url)){r.error='请填 http:// 或 https:// 开头的网址。';home();return;}
+ if(kind==='app'&&!r.fromApp){r.error='请选一个参考应用。';home();return;}
+ r.busy=kind;r.error='';home();
+ try{
+  const res=await api('/api/design-harness/contracts/'+encodeURIComponent(r.appId)+'/reference',{method:'POST',body:JSON.stringify({...(kind==='url'?{url:r.url}:{fromApp:r.fromApp}),expectedRevision:current.activeRevision})});
+  contractRef=null;await loadContracts();
+  contractNotice=`已起草目标稿 ${res.revision}：从参考里取到 ${res.changes.length} 项改动${res.notes?.length?`（${res.notes.join('；')}）`:''}。下面是和生效版的差异，挑着接受或交给 AI 落地。`;
+  await contractDetailOpen(res.revision);
+ }catch(e){if(contractRef===r){r.busy='';r.error=e?.message||'没起草成。';home();}}
+}
+async function loadContracts(){
+ if(contractsLoading)return;
+ contractsLoading=true;contractsError='';
+ try{contracts=await api('/api/design-harness/contracts');if(!contractApp||!contracts.apps.some(a=>a.appId===contractApp))contractApp=selectedAppId&&contracts.apps.some(a=>a.appId===selectedAppId)?selectedAppId:(contracts.apps[0]?.appId||'');}
+ catch(e){contractsError=e?.message||'请检查连接后重试。';}
+ finally{contractsLoading=false;if(routeInfo().kind==='root'&&section==='contracts')home();}
+}
+function contractsRetry(){contracts=null;contractsError='';void loadContracts();}
+function chooseContractApp(id){contractApp=id;contractRef=null;contractShots=null;clearTimeout(contractShotsTimer);contractShotsTimer=0;contractNotice='';contractDetail=null;contractDetailError='';contractForm=null;contractEditor=null;contractLand=null;contractLandPanel=null;home();scrollContent(0);}
+function contractDraft(){contractForm={appId:contractApp,kind:'draft'};contractDetail=null;contractNotice='';home();}
+function contractActivate(revision){contractForm={appId:contractApp,kind:'activate',revision};contractNotice='';home();}
+function contractRollback(revision){contractForm={appId:contractApp,kind:'rollback',revision};contractNotice='';home();}
+function contractCancel(){contractForm=null;home();}
+function contractCloseDetail(){contractLand=null;contractLandPanel=null;contractDetail=null;contractDetailError='';home();}
+async function contractDetailOpen(revision){
+ contractLand=null;contractLandPanel=null;contractDetail=null;contractDetailError='';contractDetailLoading=true;home();
+ try{contractDetail=await api('/api/design-harness/contracts/'+encodeURIComponent(contractApp)+'/'+encodeURIComponent(revision));void loadContractShots();}
+ catch(e){contractDetailError=e?.message||'读不到这个版本。';}
+ finally{contractDetailLoading=false;if(routeInfo().kind==='root'&&section==='contracts')home();}
+}
+async function contractSubmit(){
+ const f=contractForm;if(!f||f.busy)return;
+ const current=contracts?.apps.find(a=>a.appId===f.appId);if(!current){contractForm=null;home();return;}
+ const read=id=>{const el=document.getElementById(id);return el?el.value.trim():'';};
+ if(f.kind!=='draft'){
+  const approver=read('contract-approver');
+  const reason=read('contract-reason');
+  f.approver=approver;f.reason=reason;
+  if(!approver){f.error='必须填谁批准了这次操作，会写进审计流水。';home();return;}
+  if(f.kind==='rollback'&&reason.length<4){f.error='回退要写原因（至少 4 个字）。';home();return;}
+ }
+ const expected=current.activeRevision;
+ f.busy=true;f.error='';home();
+ try{
+  let result;
+  if(f.kind==='draft')result=await api('/api/design-harness/contracts/'+encodeURIComponent(f.appId)+'/draft',{method:'POST',body:JSON.stringify({expectedRevision:expected})});
+  else if(f.kind==='activate')result=await api('/api/design-harness/contracts/'+encodeURIComponent(f.appId)+'/activate',{method:'POST',body:JSON.stringify({revision:f.revision,expectedRevision:expected,approvedBy:f.approver,reason:f.reason||undefined})});
+  else result=await api('/api/design-harness/contracts/'+encodeURIComponent(f.appId)+'/rollback',{method:'POST',body:JSON.stringify({targetRevision:f.revision,expectedRevision:expected,approvedBy:f.approver,reason:f.reason})});
+  contractForm=null;contractDetail=null;
+  await loadContracts();
+  contractNotice=f.kind==='draft'?`已起草 ${result.revision}：还没生效，校验通过后由人批准。`:f.kind==='activate'?`已生效 ${result.activeRevision}（原 ${result.prevActive||'无'}）。`:`已回退到 ${result.activeRevision}（原 ${result.prevActive}）。`;
+  home();
+ }catch(e){
+  f.busy=false;f.error=e?.status?(e.message||'操作被拒绝，没有做任何修改。'):'请求没有送达或响应中断：先刷新确认当前版本，不要直接重试。';home();
+ }
+}
+const REVIEW_SEV={major:'重要',minor:'一般',suggestion:'建议'};
+const REVIEW_CAT={hierarchy:'层级',spacing:'间距',color:'颜色',typography:'字体',consistency:'一致性',state:'状态',copy:'文案','anti-pattern':'反模式','dark-mode':'夜间',other:'其他'};
+const REVIEW_SRC={'turn-end':'回合末自动',manual:'手动'};
+function reviewShotUrl(id,name){return '/api/design-harness/visual-review/shots/'+encodeURIComponent(id)+'/'+encodeURIComponent(name);}
+function reviewCounts(findings){const n={major:0,minor:0,suggestion:0};for(const f of findings||[])if(n[f.severity]!==undefined)n[f.severity]++;return n;}
+function reviewItem(r){
+ const n=reviewCounts(r.findings);
+ const tag=r.status!=='ok'?'<span class="tag neutral">没评成</span>':n.major?`<span class="tag bad">${n.major} 个重要</span>`:n.minor?`<span class="tag warn">${n.minor} 个一般</span>`:'<span class="tag">没有问题</span>';
+ const where=[...new Set((r.routes||[]).map(x=>String(x)))].join('、')||'—';
+ const meta=`${esc(REVIEW_SRC[r.source]||r.source)} · ${esc(when(r.at))}${r.session?` · 会话 ${esc(String(r.session).slice(0,8))}${r.turnNo?` 第 ${esc(r.turnNo)} 轮`:''}`:''}`;
+ const body=r.status!=='ok'?`<p class="muted">${esc(r.reason||'原因未知')}</p>`:(r.findings.length?`<ul class="dh-findings dh-review-findings">${r.findings.map(f=>`<li class="is-${esc(f.severity)}"><b>${esc(REVIEW_SEV[f.severity]||f.severity)}</b><span class="dh-review-cat">${esc(REVIEW_CAT[f.category]||f.category)}</span><span><strong>${esc(f.where)}</strong>：${esc(f.message)}${f.fix?`<em>建议：${esc(f.fix)}</em>`:''}${f.rule?`<small>${esc(f.rule)}${f.viewport?` · ${f.viewport==='pc'?'电脑':'手机'}`:''}${f.theme?` · ${f.theme==='dark'?'夜间':'浅色'}`:''}</small>`:''}</span></li>`).join('')}</ul>`:'<p class="muted">模型没有指出问题。</p>')+(r.summary?`<p class="dh-review-summary muted">${esc(r.summary)}</p>`:'');
+ const shots=(r.shots||[]).length?`<div class="dh-review-shots">${r.shots.map((s,i)=>`<figure><button type="button" class="dh-review-shot" aria-label="放大看 ${s.viewport==='pc'?'电脑':'手机'} ${s.theme==='dark'?'夜间':'浅色'}" data-action="reviewZoom('${esc(r.id)}-${i}')"><img loading="lazy" alt="${esc(s.route)} ${s.viewport==='pc'?'电脑':'手机'} ${s.theme==='dark'?'夜间':'浅色'}" src="${esc(reviewShotUrl(r.id,s.name))}"></button><figcaption>${s.viewport==='pc'?'电脑':'手机'} · ${s.theme==='dark'?'夜间':'浅色'}</figcaption></figure>`).join('')}</div>`:'';
+ return `<details class="panel dh-review"><summary><span class="dh-review-title">${esc(where)}</span>${tag}</summary><p class="muted dh-review-meta">${meta} · ${esc(r.model||'')} · ${esc(Math.round((r.durationMs||0)/1000))} 秒</p>${body}${shots}</details>`;
+}
+function reviewView(){
+ const head=sectionTitle('视觉评审','看图模型对照规范逐张看截图，给出层级、间距、颜色等问题；只提醒，不拦发布。');
+ if(reviewsLoading&&!reviews)return head+'<div class="dh-loading" role="status">正在读取视觉评审…</div>';
+ if(reviewsError)return head+`<section class="error-state dh-error" role="alert"><h3 class="error-state-title">暂时无法读取视觉评审</h3><p class="error-state-desc">${esc(reviewsError)}</p><div class="error-state-actions"><button type="button" class="btn small" data-action="reviewsRetry()">重新读取</button></div></section>`;
+ if(!reviews)return head+'<p class="muted">正在读取…</p>';
+ const job=reviews.job;
+ const running=job&&job.state==='running';
+ const apps=reviews.apps||[];
+ if(!reviewForm.appId||!apps.some(a=>a.appId===reviewForm.appId))reviewForm.appId=apps.some(a=>a.appId===selectedAppId)?selectedAppId:(apps[0]?.appId||'');
+ const form=reviews.available?`<section class="dh-contract-form dh-review-form"><h4>手动评审一个页面</h4><p class="muted">在一次性演示环境里截手机和电脑、浅色和夜间，再交给看图模型。大约需要 3～5 分钟，可以先去别的分页，回来再看结果。</p><label>应用<select id="review-app" ${running?'disabled':''}>${apps.map(a=>`<option value="${esc(a.appId)}" ${a.appId===reviewForm.appId?'selected':''}>${esc(a.name)}</option>`).join('')}</select></label><label>页面路径<input id="review-route" type="text" inputmode="url" autocomplete="off" placeholder="/ 或 #/settings" value="${esc(reviewForm.route)}" ${running?'disabled':''}></label><div class="dh-contract-form-actions">${running?'<span class="muted" role="status">正在评审…</span>':''}<button type="button" class="btn small" data-action="reviewStart()" ${running||!apps.length?'disabled':''}>开始评审</button></div></section>`:`<section class="panel"><h3>视觉评审不可用</h3><p class="muted">${esc(reviews.reason||'宿主没有配置看图模型。')}</p><p class="muted">回合末不会自动评审，也不能手动发起；L1 截图检查照常进行。</p></section>`;
+ const jobLine=job&&!running?(job.state==='failed'?`<p class="dh-form-error" role="alert">上次手动评审（${esc(job.route)}）没成功：${esc(job.reason||'原因未知')}</p>`:''):'';
+ const notice=reviewNotice?`<p class="dh-contract-notice" role="status">${esc(reviewNotice)}</p>`:'';
+ const list=(reviews.reviews||[]).length?reviews.reviews.map(reviewItem).join(''):'<p class="muted">还没有评审记录。改过界面的回合通过截图检查后会自动评审一次，也可以在上面手动发起。</p>';
+ return head+notice+jobLine+form+`<div class="section-head"><h2>最近评审</h2><small>最多 20 条 · 截图保留最近 60 次</small></div><div class="dh-review-list">${list}</div>`;
+}
+async function loadReviews(){
+ if(reviewsLoading)return;
+ reviewsLoading=true;reviewsError='';
+ const prev=reviews?.job;
+ try{reviews=await api('/api/design-harness/visual-review');
+  if(prev&&prev.state==='running'&&reviews.job&&reviews.job.id===prev.id&&reviews.job.state!=='running')reviewNotice=reviews.job.state==='done'?`${reviews.job.route} 评审完成，结果在下面第一条。`:'';
+ }catch(e){reviewsError=e?.message||'请检查连接后重试。';}
+ finally{reviewsLoading=false;reviewSchedule();if(routeInfo().kind==='root'&&section==='review')home();}
+}
+function reviewSchedule(){clearTimeout(reviewTimer);reviewTimer=0;if(reviews?.job?.state==='running')reviewTimer=setTimeout(()=>{reviewTimer=0;if(routeInfo().kind==='root'&&section==='review')void loadReviews();},4000);}
+function reviewZoom(key){const m=/^(.+)-(\d+)$/.exec(String(key));if(!m)return;const id=m[1],index=Number(m[2]);const r=reviews?.reviews?.find(x=>x.id===id);if(!r||typeof window.openImageZoom!=='function')return;window.openImageZoom(r.shots.map(s=>({src:reviewShotUrl(r.id,s.name),name:`${s.route} · ${s.viewport==='pc'?'电脑':'手机'} · ${s.theme==='dark'?'夜间':'浅色'}`})),index);}
+function reviewsRetry(){reviews=null;reviewsError='';void loadReviews();}
+function reviewReadForm(){const a=document.getElementById('review-app'),r=document.getElementById('review-route');if(a)reviewForm.appId=a.value;if(r)reviewForm.route=r.value.trim();}
+async function reviewStart(){
+ reviewReadForm();reviewNotice='';
+ if(!reviewForm.route)reviewForm.route='/';
+ try{const r=await api('/api/design-harness/visual-review',{method:'POST',body:JSON.stringify({appId:reviewForm.appId,route:reviewForm.route})});if(reviews)reviews.job=r.job;}
+ catch(e){reviewNotice='';reviewsError='';if(reviews)reviews.job={state:'failed',route:reviewForm.route,reason:e?.message||'请求没有送达'};}
+ reviewSchedule();home();
+}
 function hydratePreviews(){
  if(!app)return;
  for(const el of app.querySelectorAll('[data-dh-prop]')){
@@ -309,7 +622,7 @@ function hydratePreviews(){
   if(val)el.style.setProperty(el.dataset.dhProp,val);
  }
 }
-function home(){currentFile=null;layer=null;renderNavigation();const back=shell.closest('.settings-app')?.querySelector('.settings-back');if(back)back.setAttribute('aria-label',navigation().backLabel);const views={overview,assets:assetsView,components:componentsView,workflow,loop:loopView,log:logView};app.innerHTML=subNavigation()+`<section id="section-panel" role="tabpanel" aria-labelledby="nav-${mainSection()}">${views[section]()}</section>`;hydratePreviews();shell.querySelectorAll('.loop-tabs').forEach(n=>{n.classList.add('rt-chips');n.querySelectorAll('button').forEach(b=>b.classList.add('filter-chip'));});app.querySelectorAll('details').forEach((d,i)=>d.open=!!sectionDetails[section]?.[i]);window.piSegSync?.();}
+function home(){currentFile=null;layer=null;renderNavigation();const back=shell.closest('.settings-app')?.querySelector('.settings-back');if(back)back.setAttribute('aria-label',navigation().backLabel);const views={overview,assets:assetsView,components:componentsView,contracts:contractsView,workflow,loop:loopView,review:reviewView,log:logView};app.innerHTML=subNavigation()+`<section id="section-panel" role="tabpanel" aria-labelledby="nav-${mainSection()}">${views[section]()}</section>`;hydratePreviews();shell.querySelectorAll('.loop-tabs').forEach(n=>{n.classList.add('rt-chips');n.querySelectorAll('button').forEach(b=>b.classList.add('filter-chip'));});app.querySelectorAll('details').forEach((d,i)=>d.open=!!sectionDetails[section]?.[i]);window.piSegSync?.();if(section==='contracts')mountContractLand();if(section==='contracts'&&!contracts&&!contractsLoading&&!contractsError)void loadContracts();if(section==='review'&&!reviewsLoading&&!reviewsError){if(!reviews)void loadReviews();else if(reviews.job?.state==='running'&&!reviewTimer)void loadReviews();}}
 function setTabState(id){if(id===section)return;const previous=section;sectionScroll[previous]=scrollPosition();sectionDetails[previous]=[...app.querySelectorAll('details')].map(d=>d.open);section=id;if(window.piTabHistory){home();window.piTabHistory.sync();scrollContent(sectionScroll[id]||0);return;}try{if(!tabLayer&&id!==entrySection){tabOwner=historyOwner();history.pushState({...history.state,[TAB_STATE]:{owner:tabOwner,entry:entrySection,current:id}},'',location.href);tabLayer=true;}else if(tabLayer&&id===entrySection){history.back();tabLayer=false;}else if(tabLayer){history.replaceState({...history.state,[TAB_STATE]:{owner:tabOwner,entry:entrySection,current:id}},'',location.href);}}catch{/* View switching remains usable if history is unavailable. */}home();scrollContent(sectionScroll[id]||0);}
 function goSection(id){if(routeInfo().kind!=='root'){section=id;navigate(ROOT);return;}setTabState(id);}
 function openLayer(i){sectionScroll[section]=scrollPosition();navigate(pageRoute('layer',i));}
@@ -538,9 +851,9 @@ async function openConversation(panel,file,f,selection){
   panel.replaceChildren(form);showSettings();if(!profiles.length)status.textContent='暂无可执行的运行时，请先在设置中检查连接';request.focus({preventScroll:true});panel.scrollIntoView({block:'nearest'});
  }catch(error){panel.replaceChildren(h('p',{role:'alert'},error.message||'准备会话失败'),h('button',{type:'button',class:'btn',onclick:()=>openConversation(panel,file,f,selection)},'重试'));}
 }
-async function refreshCatalog(){if(loading)return;loading=true;loadError='';paintNotice();try{catalog=await api('/api/design-harness');catalog.files.forEach((f,i)=>{if(FILES[i])Object.assign(FILES[i],f);else FILES[i]={...f};});}catch{loadError='暂时无法更新设计规范，请检查连接后重试。';}finally{loading=false;if(routeInfo().kind==='root')home();paintNotice();}}
+async function refreshCatalog(){if(loading)return;loading=true;loadError='';paintNotice();try{const mwgLoad=api('/api/design-harness/mwg').then(v=>v,()=>({failed:true}));catalog=await api('/api/design-harness');mwg=await mwgLoad;catalog.files.forEach((f,i)=>{if(FILES[i])Object.assign(FILES[i],f);else FILES[i]={...f};});}catch{loadError='暂时无法更新设计规范，请检查连接后重试。';}finally{loading=false;if(routeInfo().kind==='root')home();paintNotice();}}
 function paintNotice(){if(!shell)return;const n=shell.querySelector('.dh-notice');n.replaceChildren();if(loadError)n.append(h('section',{class:'error-state dh-error',role:'alert'},h('h3',{class:'error-state-title'},'暂时无法更新设计规范'),h('p',{class:'error-state-desc'},loadError),h('div',{class:'error-state-actions'},h('button',{type:'button',class:'btn small',onclick:refreshCatalog},'重新读取'))));if(routeInfo().kind==='root'&&loading&&!catalog)n.append(h('div',{class:'dh-loading',role:'status'},'正在读取规范与检查结果…'));}
-function render(){syncTabLayer();if(!shell){shell=h('section',{class:'dh-app','aria-label':'设计 harness'},h('div',{class:'dh-desktop-title'},'设计 harness'),h('nav',{id:'section-nav','aria-label':'设计 harness 分区'}),h('div',{class:'dh-notice'}),h('div',{class:'dh-content'}));app=shell.querySelector('.dh-content');shell.addEventListener('click',e=>{const demo=e.target.closest('[data-dh-demo]');if(demo&&shell.contains(demo)){const kind=demo.dataset.dhDemo;if(kind==='clear-search'){const inp=demo.closest('.search-bar')?.querySelector('.search-bar-input');if(inp){inp.value='';inp.focus();}return;}if(kind==='open-sheet'||kind==='open-dialog'){const target=kind==='open-sheet'?'sheet':'dialog';const dlg=demo.closest('.dh-stage')?.querySelector(`dialog[data-dh-modal="${target}"]`);if(dlg&&typeof dlg.showModal==='function'){if(!dlg.open)dlg.showModal();}return;}if(kind==='close-modal'){const dlg=demo.closest('dialog');if(dlg&&dlg.open)dlg.close();return;}if(kind==='menu-item'){const st=demo.closest('.dh-stage')?.querySelector('[data-dh-menu-status]');if(st)st.textContent='已触发：'+demo.textContent.trim();return;}if(kind==='retry'){const st=demo.closest('.error-state')?.querySelector('[data-dh-retry-status]');if(st)st.textContent='已发起重试（示例）';return;}const grp=demo.parentElement;if(grp){if(kind==='tab'){grp.querySelectorAll('[data-dh-demo="tab"]').forEach(b=>b.setAttribute('aria-selected',String(b===demo)));}else{grp.querySelectorAll(`[data-dh-demo="${kind}"]`).forEach(b=>b.setAttribute('aria-pressed',String(b===demo)));}window.piSegSync?.();}return;}const el=e.target.closest('[data-action]');if(!el||!shell.contains(el))return;const m=/^(\w+)\((?:(\d+)|'([a-z-]+)')?\)/.exec(el.dataset.action);if(!m||!ACTIONS[m[1]])return;e.preventDefault();ACTIONS[m[1]](m[2]!==undefined?Number(m[2]):m[3]);});shell.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches?.('g[data-action]')){e.preventDefault();e.target.dispatchEvent(new MouseEvent('click',{bubbles:true}));return;}const group=e.target.closest('[role="tablist"],.rt-chips');if(!group||!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const bs=[...group.querySelectorAll('button')],from=bs.indexOf(e.target);const to=e.key==='Home'?0:e.key==='End'?bs.length-1:Math.max(0,Math.min(bs.length-1,from+(e.key==='ArrowRight'?1:-1)));bs[to]?.click();const key=bs[to]?.dataset.action;[...shell.querySelectorAll('button')].find(b=>b.dataset.action===key)?.focus();});}syncRoute();shell.querySelector('.dh-desktop-title').hidden=routeInfo().kind!=='root';if(!catalog&&!loading&&!loadError)void refreshCatalog();return shell;}
-const ACTIONS={goSection,goLoop,chooseLoopArea,chooseAssetApp,chooseAssetTheme,chooseCompFamily,openLayer,openFlow,chooseFlow,readFile,chooseLoop,chooseInheritance,refreshCatalog,retryFile};
+function render(){syncTabLayer();if(!shell){shell=h('section',{class:'dh-app','aria-label':'设计 harness'},h('div',{class:'dh-desktop-title'},'设计 harness'),h('nav',{id:'section-nav','aria-label':'设计 harness 分区'}),h('div',{class:'dh-notice'}),h('div',{class:'dh-content'}));app=shell.querySelector('.dh-content');shell.addEventListener('click',e=>{const demo=e.target.closest('[data-dh-demo]');if(demo&&shell.contains(demo)){const kind=demo.dataset.dhDemo;if(kind==='clear-search'){const inp=demo.closest('.search-bar')?.querySelector('.search-bar-input');if(inp){inp.value='';inp.focus();}return;}if(kind==='open-sheet'||kind==='open-dialog'){const target=kind==='open-sheet'?'sheet':'dialog';const dlg=demo.closest('.dh-stage')?.querySelector(`dialog[data-dh-modal="${target}"]`);if(dlg&&typeof dlg.showModal==='function'){if(!dlg.open)dlg.showModal();}return;}if(kind==='close-modal'){const dlg=demo.closest('dialog');if(dlg&&dlg.open)dlg.close();return;}if(kind==='menu-item'){const st=demo.closest('.dh-stage')?.querySelector('[data-dh-menu-status]');if(st)st.textContent='已触发：'+demo.textContent.trim();return;}if(kind==='retry'){const st=demo.closest('.error-state')?.querySelector('[data-dh-retry-status]');if(st)st.textContent='已发起重试（示例）';return;}const grp=demo.parentElement;if(grp){if(kind==='tab'){grp.querySelectorAll('[data-dh-demo="tab"]').forEach(b=>b.setAttribute('aria-selected',String(b===demo)));}else{grp.querySelectorAll(`[data-dh-demo="${kind}"]`).forEach(b=>b.setAttribute('aria-pressed',String(b===demo)));}window.piSegSync?.();}return;}const el=e.target.closest('[data-action]');if(!el||!shell.contains(el))return;const m=/^(\w+)\((?:(\d+)|'([a-z0-9-]+)')?\)/.exec(el.dataset.action);if(!m||!ACTIONS[m[1]])return;e.preventDefault();ACTIONS[m[1]](m[2]!==undefined?Number(m[2]):m[3]);});shell.addEventListener('input',e=>{if(e.target.id==='contract-designmd'&&contractEditor)contractEditor.text=e.target.value;else if(e.target.id==='review-route')reviewForm.route=e.target.value.trim();});shell.addEventListener('change',e=>{const p=e.target.dataset?.acceptPath;if(p&&contractDetail?.changes){const skip=contractDetail.skip||(contractDetail.skip=new Set());if(e.target.checked)skip.delete(p);else skip.add(p);home();[...app.querySelectorAll('[data-accept-path]')].find(n=>n.dataset.acceptPath===p)?.focus({preventScroll:true});}});shell.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches?.('g[data-action]')){e.preventDefault();e.target.dispatchEvent(new MouseEvent('click',{bubbles:true}));return;}const group=e.target.closest('[role="tablist"],.rt-chips');if(!group||!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const bs=[...group.querySelectorAll('button')],from=bs.indexOf(e.target);const to=e.key==='Home'?0:e.key==='End'?bs.length-1:Math.max(0,Math.min(bs.length-1,from+(e.key==='ArrowRight'?1:-1)));bs[to]?.click();const key=bs[to]?.dataset.action;[...shell.querySelectorAll('button')].find(b=>b.dataset.action===key)?.focus();});}syncRoute();shell.querySelector('.dh-desktop-title').hidden=routeInfo().kind!=='root';if(!catalog&&!loading&&!loadError)void refreshCatalog();return shell;}
+const ACTIONS={goSection,goLoop,chooseLoopArea,chooseAssetApp,chooseAssetTheme,chooseCompFamily,chooseContractApp,contractDraft,contractActivate,contractRollback,contractCancel,contractSubmit,contractDetail:contractDetailOpen,contractCloseDetail,contractsRetry,contractEdit,contractEditCancel,contractEditSave,contractAccept,contractLandOpen,contractShotsRequest,contractRefOpen,contractRefCancel,contractRefSubmit,reviewStart,reviewsRetry,reviewZoom,openLayer,openFlow,chooseFlow,readFile,chooseLoop,chooseInheritance,refreshCatalog,retryFile};
 window.piDesignHarness={render,navigation};window.piRouteModules?.register('design-harness',{render});
 })();

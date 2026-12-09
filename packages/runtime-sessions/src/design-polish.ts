@@ -44,9 +44,22 @@ export interface DesignPolishResult {
   files?: string[];
   durationMs?: number;
   fileResults?: Array<{ path: string; status: "passed" | "failed" | "skipped"; reason?: string; targets: Array<{ appId: string; route: string }> }>;
+  /**
+   * 发布门禁证据（WP7）：这次检查按新证据合同写了几条、有没有算不出指纹而跳过的应用。
+   * 缺这条记录时部署门禁不会把这轮检查当成候选证据，所以失败要显式带出来。
+   */
+  evidence?: { written: number; ledger?: string; error?: string; skipped?: Array<{ appId: string; reason: string }> };
 }
 
-export interface DesignPolishMeta { platformSessionId?: string; turnNo?: number; attempt?: number }
+export interface DesignPolishMeta {
+  platformSessionId?: string;
+  turnNo?: number;
+  attempt?: number;
+  /** 本轮命中的登记应用与各自的界面文件（WP1）：多应用时按应用分别规划目标。 */
+  apps?: Array<{ appId: string; files: string[] }>;
+  /** 看起来是界面文件、却不在任何登记工作区里的路径。 */
+  ambiguous?: string[];
+}
 /** root = 工作区 git 根；changed = 本轮改过的界面文件（相对 root）。检查器自己负责超时，不抛出（抛出视为没检查）。 */
 export type DesignPolishChecker = (root: string, changed: readonly string[], meta?: DesignPolishMeta) => Promise<DesignPolishResult>;
 

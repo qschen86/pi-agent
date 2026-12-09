@@ -8,6 +8,7 @@ import { deploymentActionsSupported, withDeploymentActions } from './deployment-
 // 部署结束后（成功、测试没过、回滚都算）给请求它的会话续聊一条消息，让它接着验证。
 //
 //   node scripts/deploy-when-idle.mjs request --ref <提交> [--notify-session <ID>|auto|none] [--hours <N>]
+//        [--design-polish-bypass "原因"] [--design-evidence-bypass "原因"]
 //   node scripts/deploy-when-idle.mjs status
 //   node scripts/deploy-when-idle.mjs watch          （守候进程本身，由 request 拉起）
 //
@@ -18,6 +19,8 @@ import { deploymentActionsSupported, withDeploymentActions } from './deployment-
 // - deploy-gui.sh 退出码 75 = 忙/被锁，回去继续等；门禁失败的确认由 gate 负责，外层不重跑整轮。
 // - deploy-gui.sh 退出码 78 = 失败的测试线上版本同样红（主线本身坏了，比如写死日期的用例过期）：请求保持排队、不通知失败，
 //   本请求冷却到期或集成输入变化时再试，后续请求继续预发。冷却状态保存在请求中，等待时间不计入请求期限。
+// - 候选还要过发布门禁证据（WP7）：候选指纹、生效 revision、检查器规则版本、依赖与配置都要和证据台账里的记录对得上，
+//   必需目标都有 passed 证据才放行；证据由回合结束的自动检查写进宿主台账。确实来不及就带 --design-evidence-bypass "原因"。
 // - 请求带 ffBranch（会话页「提交并在空闲时部署」：提交在会话分支上，还没进 main）：部署成功（退出码 0 且线上就是目标）
 //   后才把 ffBranch 快进到目标（未检出时比较并交换，干净检出时同步索引与工作区；有本地改动或不能快进就不动，
 //   发布照常收尾并记录同步受阻原因；分支发生并发分叉才重新集成）。部署失败 ffBranch 不动。
@@ -375,16 +378,48 @@ export function designPolishGap(repo, baseline, sha, { root = ROOT, bypass } = {
   if (result?.status === "bypassed") return { bypassed: String(result.detail ?? "界面检查门禁被紧急绕过") };
   return null;
 }
-/** 候选的两道设计门禁：变更日志、界面检查。 */
-const candidateGap = (repo, baseline, sha, opts) => designChangelogGap(repo, baseline, sha) ?? designPolishGap(repo, baseline, sha, opts);
+/**
+ * 发布门禁证据（WP7）：候选的候选指纹、生效 revision、规则版本、依赖与配置都要对得上，必需目标都有 passed 证据才放行。
+ * 证据由回合结束的自动检查写进宿主证据台账；这里只读台账，不接受任何工作区自报。
+ * 紧急绕过：部署请求带 --design-evidence-bypass "原因"，真正用到时写审计 design-evidence-bypass.log。
+ * 控制目录里没有 design-evidence.mjs（控制器还没升级）时不拦，只当没检查。
+ * @returns {{ok:false, conflicts:string[], gate:string, detail:string}|{bypassed:string}|null}
+ */
+export function designEvidenceGap(repo, baseline, sha, { root = ROOT, bypass } = {}) {
+  const script = fileURLToPath(new URL("./design-evidence.mjs", import.meta.url));
+  if (!existsSync(script) || !baseline || !sha) return null;
+  const args = [script, "gate-all", "--json", "--cwd", repo, "--base", baseline, "--rev", sha, "--gui-root", root, "--ledger", join(root, "data", "apps", "deploy-ops", "diagnostics", "design-evidence", "ledger.jsonl")];
+  const r = spawnSync(process.execPath, args, { encoding: "utf8", timeout: 120_000, maxBuffer: 8 * 1024 * 1024 });
+  let result;
+  try { result = JSON.parse(r.stdout); } catch { return null; }
+  if (result?.status === "pass" || result?.status === "skipped") return null;
+  const lines = (result?.apps ?? []).filter((a) => a.status !== "pass").map((a) => `${a.appId}${a.claim ? `（${a.claim}，覆盖 ${a.covered ?? 0}/${a.total ?? 0}）` : ""}：${(a.reasons ?? []).map((x) => x.code).join("、") || a.detail || a.status}`);
+  const detail = `${result.status === "unavailable" ? "发布门禁证据不可用" : "发布门禁证据不足"}：${lines.join("；") || "没有可用的检查证据"}`;
+  // 原因太短不算绕过（与请求入口同一口径：至少 6 个字）
+  if (bypass?.reason !== undefined && String(bypass.reason).trim().length >= 6) {
+    try {
+      const log = join(whenIdleDirs(root).home, "design-evidence-bypass.log");
+      mkdirSync(dirname(log), { recursive: true });
+      appendFileSync(log, `${new Date().toISOString()} ${bypass.reason}${bypass.note ? `（${bypass.note}）` : ""}：${lines.join("；")}\n`);
+    } catch { /* 审计写不进去也要放行：原因已记在部署日志里 */ }
+    return { gate: "design-evidence", bypassed: `发布门禁证据被紧急绕过（${bypass.reason}）：${lines.join("；")}` };
+  }
+  return { ok: false, conflicts: [], gate: "design-evidence", detail: `${detail}。让会话改完再跑一轮检查（回合结束会自动记证据），或对这个候选跑 scripts/design-polish-gate.mjs attest 补齐；确实要紧急上线就带 --design-evidence-bypass "原因" 重新请求` };
+}
+
+/** 候选的三道设计门禁：变更日志、界面检查（P2）、发布门禁证据（WP7）。 */
+const candidateGap = (repo, baseline, sha, { root = ROOT, bypass, evidenceBypass } = {}) =>
+  designChangelogGap(repo, baseline, sha)
+  ?? designPolishGap(repo, baseline, sha, { root, ...(bypass ? { bypass } : {}) })
+  ?? designEvidenceGap(repo, baseline, sha, { root, ...(evidenceBypass ? { bypass: evidenceBypass } : {}) });
 
 /** Build a disposable host-owned candidate. Never modify a session worktree or main before gates pass. */
-export function integrateDeploy({ repo, target, live, branch = "main", root = ROOT, designPolishBypass }) {
+export function integrateDeploy({ repo, target, live, branch = "main", root = ROOT, designPolishBypass, designEvidenceBypass }) {
   const baseline = git(repo, "rev-parse", "--verify", `refs/heads/${branch}^{commit}`);
   if (!baseline) return { ok: false, conflicts: [], detail: `找不到 ${branch} 分支` };
-  const gate = (sha) => candidateGap(repo, baseline, sha, { root, ...(designPolishBypass ? { bypass: designPolishBypass } : {}) });
+  const gate = (sha) => candidateGap(repo, baseline, sha, { root, ...(designPolishBypass ? { bypass: designPolishBypass } : {}), ...(designEvidenceBypass ? { evidenceBypass: designEvidenceBypass } : {}) });
   // 门禁放行时带上「被绕过」的说明，调用方写进日志
-  const passed = (extra) => (extra?.bypassed ? { designPolishBypass: extra.bypassed } : {});
+  const passed = (extra) => (extra?.bypassed ? (extra.gate === "design-evidence" ? { designEvidenceBypass: extra.bypassed } : { designPolishBypass: extra.bypassed }) : {});
   // 目标已包含 main 和线上时本可原样上线；但它自己的资源版本号过期（部署门禁 v27-assets 必红）就走下面的集成，由宿主重算后补一个提交
   if ([baseline, live].filter(Boolean).every(sha => isAncestor(repo, sha, target)) && !staleAssetVersions(repo, target))
     { const gap = gate(target); return gap && gap.ok === false ? gap : { ok: true, sha: target, branch, cleanup() {}, ...passed(gap) }; }
@@ -835,7 +870,7 @@ export function enqueueRollback({ repo, expectedLive, expectedSha, notifySession
  * 登记一次空闲时部署，并确保有守候进程在等。命令行（会话里的 --when-idle）与 Web 服务（会话页按钮）共用。
  * 失败抛 Error（带 code）。startWatcher=false 只给测试用。
  */
-function enqueueUnlocked({ repo, sha, ref = sha, notifySession = null, runtimeKind, hours = 6, root = ROOT, startWatcher = true, ffBranch, ffFrom, action, expectedLive, designPolishBypass }) {
+function enqueueUnlocked({ repo, sha, ref = sha, notifySession = null, runtimeKind, hours = 6, root = ROOT, startWatcher = true, ffBranch, ffFrom, action, expectedLive, designPolishBypass, designEvidenceBypass }) {
   const fail = (code, message) => Object.assign(new Error(message), { code });
   const d = whenIdleDirs(root);
   if (!git(repo, "for-each-ref", "--contains", sha, "--format=%(refname)", "refs/heads", "refs/tags")) throw fail("NOT_ON_BRANCH", `提交 ${sha.slice(0, 7)} 不在任何分支或标签上，先提交到分支再请求部署`);
@@ -855,7 +890,7 @@ function enqueueUnlocked({ repo, sha, ref = sha, notifySession = null, runtimeKi
   const requestedAt = new Date().toISOString();
   const id = `${requestedAt.replace(/[-:.TZ]/g, "")}-${sha.slice(0, 7)}`;
   if (ffBranch && !(ffFrom && isAncestor(repo, ffFrom, sha))) throw fail("NOT_FAST_FORWARD", `提交 ${sha.slice(0, 7)} 不是 ${ffBranch}（${ffFrom?.slice(0, 7) ?? "-"}）的后续提交，部署成功后也没法快进`);
-  const req = { id, sha, ref, ...(action === "rollback" ? { action, expectedLive } : {}), subject: commitSubject(repo, sha), repo, requestedAt, deadline: new Date(Date.now() + hours * 3600_000).toISOString(), liveAtRequest: live ?? null, notifySession, ...(runtimeKind ? { runtimeKind } : {}), ...(ffBranch ? { ffBranch, ffFrom } : {}), ...(designPolishBypass ? { designPolishBypass } : {}) };
+  const req = { id, sha, ref, ...(action === "rollback" ? { action, expectedLive } : {}), subject: commitSubject(repo, sha), repo, requestedAt, deadline: new Date(Date.now() + hours * 3600_000).toISOString(), liveAtRequest: live ?? null, notifySession, ...(runtimeKind ? { runtimeKind } : {}), ...(ffBranch ? { ffBranch, ffFrom } : {}), ...(designPolishBypass ? { designPolishBypass } : {}), ...(designEvidenceBypass ? { designEvidenceBypass } : {}) };
   const tmp = join(d.requests, `.${id}.tmp`);
   writeFileSync(tmp, JSON.stringify(req, null, 2)); renameSync(tmp, join(d.requests, `${id}.json`));
 
@@ -890,13 +925,17 @@ async function request(argv) {
   const hours = Number(arg(argv, "--hours") || 6);
   const bypassIdx = argv.indexOf("--design-polish-bypass");
   const designPolishBypass = bypassIdx >= 0 ? String(argv[bypassIdx + 1] ?? "").trim() : undefined;
+  const evidenceBypassIdx = argv.indexOf("--design-evidence-bypass");
+  const designEvidenceBypass = evidenceBypassIdx >= 0 ? String(argv[evidenceBypassIdx + 1] ?? "").trim() : undefined;
+  if (designEvidenceBypass !== undefined && designEvidenceBypass.length < 6) { console.error("--design-evidence-bypass 必须写原因（至少 6 个字），例如：--design-evidence-bypass \"线上故障热修，来不及补界面证据\""); process.exit(2); }
   if (designPolishBypass !== undefined && designPolishBypass.length < 6) { console.error("--design-polish-bypass 必须写原因（至少 6 个字），例如：--design-polish-bypass \"线上故障热修，界面检查环境不可用\""); process.exit(2); }
   let r;
-  try { r = enqueue({ repo, sha, ref, notifySession: who.id ?? null, hours, ...(designPolishBypass ? { designPolishBypass } : {}) }); }
+  try { r = enqueue({ repo, sha, ref, notifySession: who.id ?? null, hours, ...(designPolishBypass ? { designPolishBypass } : {}), ...(designEvidenceBypass ? { designEvidenceBypass } : {}) }); }
   catch (e) { console.error(e.message); process.exit(2); }
   console.log(`已登记：空闲时部署 ${sha.slice(0, 7)}（${r.request.subject}）`);
   console.log(`线上现在是 ${r.live?.slice(0, 7) ?? "-"}；最多等 ${hours} 小时`);
   if (designPolishBypass) console.log(`⚠ 已声明紧急绕过界面检查门禁（原因：${designPolishBypass}），真正用到时会写入审计日志`);
+  if (designEvidenceBypass) console.log(`⚠ 已声明紧急绕过发布门禁证据（原因：${designEvidenceBypass}），真正用到时会写入审计日志`);
   console.log(who.id ? `部署结束后会给会话 ${who.id} 发结果（${who.how}）` : `部署结束后不会通知会话：${who.why}`);
   console.log(`守候进程 ${r.watcherPid}；日志 ${r.log}；查看排队：scripts/deploy-gui.sh --status`);
   console.log("请结束这一轮：只要还有会话在跑，部署就会一直等着。");
@@ -1377,7 +1416,7 @@ async function watch() {
         const deadline = requestDeadline(q, priorHold, nowMs);
         const resumed = priorHold ? { baselineRed: null, ...(Number.isFinite(deadline) ? { deadline: new Date(deadline).toISOString() } : {}) } : undefined;
         if (!markRequests([q], stageStartedAt, resumed).length) { log("要预发的请求刚被取消"); continue; }
-        const candidate = integrateDeploy({ repo, target: q.sha, live: step.base, branch, ...(q.designPolishBypass ? { designPolishBypass: { reason: q.designPolishBypass, note: `请求 ${q.id}（${q.sha.slice(0, 7)}）` } } : {}) });
+        const candidate = integrateDeploy({ repo, target: q.sha, live: step.base, branch, ...(q.designPolishBypass ? { designPolishBypass: { reason: q.designPolishBypass, note: `请求 ${q.id}（${q.sha.slice(0, 7)}）` } } : {}), ...(q.designEvidenceBypass ? { designEvidenceBypass: { reason: q.designEvidenceBypass, note: `请求 ${q.id}（${q.sha.slice(0, 7)}）` } } : {}) });
         const skip = (detail) => { writeStaged({ ...staged, skipped: { ...staged.skipped, [q.id]: { sha: q.sha, at: new Date().toISOString(), detail } } }); markRequests([q], undefined); log(`${q.sha.slice(0, 7)} 叠加失败（${detail}），先跳过，切换后以新线上版本重试`); };
         if (!candidate.ok) {
           log(candidate.detail);
@@ -1389,13 +1428,14 @@ async function watch() {
             ? await autoResolveIntegration(q, candidate, { repo, branch, live: liveCommit() }) : undefined;
           if (auto?.handled) { log(`${q.sha.slice(0, 7)} 集成冲突，已交给会话 ${q.notifySession} 解决`); continue; }
           if (q.notifySession && !auto) clearAutoResolve(q.notifySession);
-          await notify(q, "failed", { live: liveCommit(), detail: `${failureSentence(candidate.detail)}。线上与 ${branch} 未改动${auto?.detail ? `。${auto.detail}` : candidate.gate === "design-polish" ? "；按上面的出路处理后，重新请求部署即可" : "，解决后再请求部署"}。` });
+          await notify(q, "failed", { live: liveCommit(), detail: `${failureSentence(candidate.detail)}。线上与 ${branch} 未改动${auto?.detail ? `。${auto.detail}` : candidate.gate === "design-polish" || candidate.gate === "design-evidence" ? "；按上面的出路处理后，重新请求部署即可" : "，解决后再请求部署"}。` });
           continue;
         }
         const sha = candidate.sha;
         const logFile = join(HOME_DIR, `stage-${new Date().toISOString().replace(/[-:.TZ]/g, "").slice(0, 14)}-${sha.slice(0, 7)}.log`);
         appendFileSync(logFile, `预发：请求 ${q.sha}，叠加在 ${step.base ?? "-"} 上，候选 ${sha}\n`);
         if (candidate.designPolishBypass) { appendFileSync(logFile, `${candidate.designPolishBypass}\n`); log(`${q.sha.slice(0, 7)} ${candidate.designPolishBypass}`); }
+        if (candidate.designEvidenceBypass) { appendFileSync(logFile, `${candidate.designEvidenceBypass}\n`); log(`${q.sha.slice(0, 7)} ${candidate.designEvidenceBypass}`); }
         const extraFiles = extraIntegratedFiles(repo, { base: live, requestSha: q.sha, candidateSha: sha });
         if (extraFiles.length) {
           const shown = extraFiles.slice(0, 20).join("、") + (extraFiles.length > 20 ? ` 等共 ${extraFiles.length} 个` : "");
@@ -1438,7 +1478,8 @@ async function watch() {
         const covered = markRequests(step.covered, new Date().toISOString());
         const branch = step.covered[0]?.ffBranch ?? "main";
         const bypassReq = covered.find((c) => c.designPolishBypass);
-        const candidate = covered.length ? integrateDeploy({ repo, target: step.sha, live: step.sha, branch, ...(bypassReq ? { designPolishBypass: { reason: bypassReq.designPolishBypass, note: `请求 ${covered.map((c) => c.id).join("、")}` } } : {}) }) : { ok: false, detail: "请求都已被取消", conflicts: [] };
+        const evidenceBypassReq = covered.find((c) => c.designEvidenceBypass);
+        const candidate = covered.length ? integrateDeploy({ repo, target: step.sha, live: step.sha, branch, ...(bypassReq ? { designPolishBypass: { reason: bypassReq.designPolishBypass, note: `请求 ${covered.map((c) => c.id).join("、")}` } } : {}), ...(evidenceBypassReq ? { designEvidenceBypass: { reason: evidenceBypassReq.designEvidenceBypass, note: `请求 ${covered.map((c) => c.id).join("、")}` } } : {}) }) : { ok: false, detail: "请求都已被取消", conflicts: [] };
         const drop = (why) => { log(`刷新预发失败（${why}），丢弃预发重新叠加`); markRequests(covered, undefined); clearStaged(); retireStagedRef(repo, undefined); };
         if (!candidate.ok) { drop(candidate.detail); continue; }
         try {

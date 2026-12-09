@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { DESIGN_CONTEXT_MARK, DESIGN_UI_INTENT, designContextBlock, designDriftProblemLines, designReminderBlock, hasDesignSystem, isDesignUiFile, MAX_DESIGN_PROBLEMS, type DesignDriftProblem } from "../src/design-drift.js";
+import { DESIGN_CHECK_UNAVAILABLE, DESIGN_CONTEXT_MARK, DESIGN_UI_INTENT, designContextBlock, designDriftProblemLines, designReminderBlock, hasDesignSystem, isDesignUiFile, MAX_DESIGN_PROBLEMS, type DesignDriftProblem, type DesignDriftMeta } from "../src/design-drift.js";
 import { ENFORCEMENT_PROMPT_MARK } from "../src/memory-enforcement.js";
 import { prependPlatformPreamble, userVisiblePrompt, USER_MESSAGE_MARK } from "../src/platform-skills.js";
 import { RuntimeSessionManager } from "../src/manager.js";
@@ -46,7 +46,7 @@ describe("design drift: pure helpers", () => {
 });
 
 describe("manager: 设计漂移守护", () => {
-  let dir: string, ws: string, mgr: RuntimeSessionManager, driver: FakeDriver, calls: Array<{ root: string; changed: string[] }>;
+  let dir: string, ws: string, mgr: RuntimeSessionManager, driver: FakeDriver, calls: Array<{ root: string; changed: string[]; meta?: DesignDriftMeta }>;
   const put = (rel: string, text: string) => { mkdirSync(dirname(join(ws, rel)), { recursive: true }); writeFileSync(join(ws, rel), text); };
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: ws });
   beforeEach(async () => {
@@ -57,8 +57,8 @@ describe("manager: 设计漂移守护", () => {
     mgr = new RuntimeSessionManager({ dataDir: join(dir, "data"), drivers: { codex: driver }, skipRecovery: true });
     mgr.updateSettings({ workspaceRoots: [ws] }, "test"); await mgr.probe("codex");
     // 假棘轮：样式表里出现 #123 就算一处新增违规
-    mgr.setDesignDriftChecker((root, changed) => {
-      calls.push({ root, changed: [...changed] });
+    mgr.setDesignDriftChecker((root, changed, meta) => {
+      calls.push({ root, changed: [...changed], ...(meta ? { meta } : {}) });
       return readFileSync(join(root, "apps/web/public/styles.css"), "utf8").includes("#123") ? [problem("apps/web/public/styles.css")] : [];
     });
   });
@@ -217,7 +217,47 @@ describe("manager: 设计漂移守护", () => {
     } finally { qMgr.shutdown(); await tick(35); }
   });
 
-  it("does nothing in a repo without a design system, or without an installed checker", async () => {
+  it("按注册表把一轮改动分到各自应用；没登记的界面文件单独提示", async () => {
+    put("skills/platform/ui-design-refinement/targets.json", JSON.stringify({ schemaVersion: 3, policyVersion: "v1", targets: [
+      { appId: "heji-web", workspace: "apps/web", adapterId: "heji-web", mode: "enforced" },
+      { appId: "policy-book", workspace: "apps/policy-book", adapterId: "static-site", mode: "enforced" },
+    ] }));
+    const seen: Array<{ changed: string[]; meta?: DesignDriftMeta }> = [];
+    mgr.setDesignDriftChecker((root, changed, meta) => { seen.push({ changed: [...changed], ...(meta ? { meta } : {}) }); return []; });
+    const pid = await start();
+    put("apps/web/public/styles.css", "a{color:var(--text)}\nc{color:var(--muted)}\n");
+    put("apps/policy-book/styles.css", "b{color:var(--text)}\n");
+    put("projects/other/index.html", "<!doctype html>\n");
+    put("projects/other/App.tsx", "export default () => null;\n");
+    finish(0);
+    await until(() => mgr.store.binding(pid)!.status === "idle", 15000);
+    await tick(100);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.changed).toEqual(["apps/policy-book/styles.css", "apps/web/public/styles.css"]);
+    expect(seen[0]!.meta?.apps).toEqual([
+      { appId: "heji-web", files: ["apps/web/public/styles.css"] },
+      { appId: "policy-book", files: ["apps/policy-book/styles.css"] },
+    ]);
+    expect(seen[0]!.meta?.ambiguous).toEqual(["projects/other/App.tsx", "projects/other/index.html"]);
+    expect(mgr.store.events(pid).find((e) => e.key === "design-unregistered:1")?.text).toContain("2 个界面文件不属于任何已登记应用");
+  }, 60000);
+
+  it("检查器没装也注入规范，并明确这轮没有自动检查", async () => {
+    mgr.setDesignDriftChecker(undefined);
+    const pid = await start();
+    const prompt = driver.turns[0]!.args.prompt;
+    expect(prompt.startsWith(DESIGN_CONTEXT_MARK)).toBe(true);
+    expect(prompt).toContain(DESIGN_CHECK_UNAVAILABLE);
+    expect(mgr.store.events(pid).find((e) => e.key === "platform-design:1")?.text).toContain("自动检查器不可用");
+    put("apps/web/public/styles.css", "b{color:#123}\n");
+    finish(0);
+    await until(() => mgr.store.binding(pid)!.status === "idle", 15000);
+    await tick(100);
+    expect(calls).toHaveLength(0);
+    expect(driver.turns).toHaveLength(1);
+  }, 60000);
+
+  it("does nothing in a repo without a design system", async () => {
     rmSync(join(ws, "docs/design"), { recursive: true });
     expect(hasDesignSystem(ws)).toBe(false);
     const pid = await start();

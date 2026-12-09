@@ -166,7 +166,7 @@ function rtComposerSignature(v) {
   const images = v.session?.platformSessionId ? rtImageDrafts[v.session.platformSessionId] : undefined;
   const outboxEdit = ui.rt.outboxEdit ? [ui.rt.outboxEdit, rtImageDrafts[rtOutboxKey(ui.rt.outboxEdit.messageId)]] : null;
   // 入口权限（ui.rt.access）也在里面：发送 / 排队的处理函数捕获了它，原地更新不换处理函数，权限变了必须重建
-  return JSON.stringify([v, typeof rtTurnSummaryModeEnabled === "function" && rtTurnSummaryModeEnabled(), ui.rt.coldPrompt, ui.rt.access, ui.rt.sessionUsageLoading, ui.rt.sessionUsageError, ui.rt.runtimeGrants, ui.rt.busy, ui.rt.quickBusy, ui.rt.error, ui.rt.flash, ui.rt.deploy, ui.rt.deployWait, ui.rt.deploymentQueue, images, outboxEdit, ui.rt.outboxBusy, ui.rt.linkedRecommendationNotes, ui.rt.linkedNote, ui.rt.linkedNoteFor, ui.rt.linkedNoteBusy, ui.rt.linkedNoteError, rtLastAssistantKey(), ui.rt.quickReplies[v.session?.platformSessionId]]);
+  return JSON.stringify([v, typeof rtTurnSummaryModeEnabled === "function" && rtTurnSummaryModeEnabled(), ui.rt.coldPrompt, ui.rt.bigCtxNew, ui.rt.bigCtxSeq, ui.rt.access, ui.rt.sessionUsageLoading, ui.rt.sessionUsageError, ui.rt.runtimeGrants, ui.rt.busy, ui.rt.quickBusy, ui.rt.error, ui.rt.flash, ui.rt.deploy, ui.rt.deployWait, ui.rt.deploymentQueue, images, outboxEdit, ui.rt.outboxBusy, ui.rt.linkedRecommendationNotes, ui.rt.linkedNote, ui.rt.linkedNoteFor, ui.rt.linkedNoteBusy, ui.rt.linkedNoteError, rtLastAssistantKey(), ui.rt.quickReplies[v.session?.platformSessionId]]);
 }
 
 /**
@@ -323,6 +323,45 @@ function rtColdCachePanel(id, send) {
       h("button", { type: "button", class: "btn small", onclick: () => { ui.rt.coldPrompt = null; rtRenderSoft(); } }, "先不发")));
 }
 
+/* 上下文过大：缓存再热，每一步也要把整段上下文重新读一遍，越往后越费额度。
+   服务端算好 v.largeContext（默认 ≥30 万 token），这里在输入框上方建议新开会话接着做，不拦发送：
+   选「下一条新开会话发送」后，下一条消息走接续（旧会话归档、工作目录和待办转过去）；
+   选「继续在这里」本机记住当时的上下文，再涨 10 万才再提醒。 */
+const RT_BIG_CTX_KEY = "pi.rt.largeContextDismissed";
+const RT_BIG_CTX_REMIND_STEP = 100000;
+function rtBigCtxDismissedMap() {
+  try { const m = JSON.parse(localStorage.getItem(RT_BIG_CTX_KEY) || "{}"); return m && typeof m === "object" ? m : {}; } catch { return {}; }
+}
+function rtBigCtxDismissed(id, tokens) {
+  const at = rtBigCtxDismissedMap()[id];
+  return typeof at === "number" && tokens < at + RT_BIG_CTX_REMIND_STEP;
+}
+function rtBigCtxDismiss(id, tokens) {
+  const m = rtBigCtxDismissedMap();
+  delete m[id]; m[id] = tokens;
+  const keys = Object.keys(m);
+  for (const k of keys.slice(0, Math.max(0, keys.length - 200))) delete m[k];
+  try { localStorage.setItem(RT_BIG_CTX_KEY, JSON.stringify(m)); } catch { /* 存不下就只在这次页面里不提醒 */ }
+  ui.rt.bigCtxSeq = (ui.rt.bigCtxSeq || 0) + 1;
+}
+
+function rtLargeContextPanel(v, id, canSend) {
+  const lc = v.largeContext;
+  if (!lc || !canSend || ui.rt.coldPrompt?.id === id) return null;
+  if (ui.rt.bigCtxNew === id) {
+    return h("div", { class: "rt-large-context", role: "status" },
+      h("p", { class: "small rt-large-context-text" }, "下一条消息会新开会话发送：沿用工作目录和待办，这个会话自动归档。"),
+      h("div", { class: "rt-large-context-actions" },
+        h("button", { type: "button", class: "btn small", onclick: () => { ui.rt.bigCtxNew = null; rtRenderSoft(); } }, "撤销")));
+  }
+  if (rtBigCtxDismissed(id, lc.contextTokens)) return null;
+  return h("div", { class: "rt-large-context", role: "status" },
+    h("p", { class: "small rt-large-context-text" }, `这个会话的上下文已约 ${Math.round(lc.contextTokens / 1000)}k token，每一步都要把整段重新读一遍，越往后越费额度。建议新开会话接着做：沿用工作目录和待办，这个会话自动归档。`),
+    h("div", { class: "rt-large-context-actions" },
+      h("button", { type: "button", class: "btn small primary", disabled: !!ui.rt.busy, onclick: () => { ui.rt.bigCtxNew = id; rtRenderSoft(); document.querySelector(".rt-input")?.focus(); } }, "下一条新开会话发送"),
+      h("button", { type: "button", class: "btn small", onclick: () => { rtBigCtxDismiss(id, lc.contextTokens); rtRenderSoft(); } }, "继续在这里")));
+}
+
 /*
  * 接续关系：新会话标明从哪个会话接续，被归档的旧会话标明已转到哪个新会话。
  * 就是标题标签行里的一个图标 + 数字（跟关联待办同一个样式），点开是同一个弹层。
@@ -333,8 +372,10 @@ function rtHandoffTag(s) {
   const toNew = !from;
   const lead = toNew ? "已转到" : "接续自", label = toNew ? "新会话" : "旧会话";
   const title = ref.title || ref.platformSessionId;
-  const relayed = s.handoff?.reason === "relay";
-  const why = relayed ? (toNew ? "已手动接力，这个会话已归档" : "手动接力自旧会话，旧会话已归档") : toNew ? "缓存已过期，这个会话已归档" : "缓存已过期，旧会话已归档";
+  const reason = s.handoff?.reason;
+  const why = reason === "relay" ? (toNew ? "已手动接力，这个会话已归档" : "手动接力自旧会话，旧会话已归档")
+    : reason === "large-context" ? (toNew ? "上下文过大，已新开会话接着做，这个会话已归档" : "旧会话上下文过大，新开会话接着做，旧会话已归档")
+    : toNew ? "缓存已过期，这个会话已归档" : "缓存已过期，旧会话已归档";
   const href = `#/rt/${encodeURIComponent(ref.platformSessionId)}`;
   const open = !!ui.rt.handoffOpen;
   const jump = () => { rtToggleHandoff(false); location.hash = href; };
@@ -1816,9 +1857,12 @@ function rtComposer(v, recoveryText, directOpts) {
       // 缓存变冷时用户在输入框上方选过「新开会话」或「继续旧会话」：只用这一次
       const coldChoice = ui.rt.cacheChoice?.id === id ? ui.rt.cacheChoice.mode : "";
       ui.rt.cacheChoice = null;
-      const envelope = pending || {key, prompt: text, attachmentIds: isQuick ? [] : rtImageIds(id), expectedRevision: s.bindingRevision, ...(effort ? {effort} : {}), ...(coldChoice ? {cacheHandoff: coldChoice} : {})};
+      // 上下文过大提醒里选过「下一条新开会话发送」：这一条走接续，只用一次
+      const bigNew = !coldChoice && !running && !queueMode && ui.rt.bigCtxNew === id;
+      if (bigNew) ui.rt.bigCtxNew = null;
+      const envelope = pending || {key, prompt: text, attachmentIds: isQuick ? [] : rtImageIds(id), expectedRevision: s.bindingRevision, ...(effort ? {effort} : {}), ...(coldChoice ? {cacheHandoff: coldChoice} : bigNew ? {cacheHandoff: "new", handoffReason: "large-context"} : {})};
       if (!isQuick) { rtImageDraft(id).pending = envelope; rtSaveImageDraft(id); }
-      const accepted=await api(`/api/runtime-sessions/${id}/turns`, { method: "POST", onDeploymentWait: () => { void rtLoadDeploymentQueue(id, sendGen).then(() => { if (rtReadCurrent(id, sendGen)) rtRenderSoft(); }); submitOp?.cancel('deploy-queued'); if (!isQuick) ui.rt.deployWait = { id, key }; if (rtReadCurrent(id, sendGen)) { ui.rt.flash = isQuick ? "消息已排队，部署完成后自动发送" : ""; rtRenderSoft(); } }, body: JSON.stringify({ idempotencyKey: key, prompt: envelope.prompt, attachmentIds: envelope.attachmentIds, expectedRevision: envelope.expectedRevision, ...(effort ? { effort } : {}), ...(envelope.cacheHandoff ? { cacheHandoff: envelope.cacheHandoff } : {}) }) });
+      const accepted=await api(`/api/runtime-sessions/${id}/turns`, { method: "POST", onDeploymentWait: () => { void rtLoadDeploymentQueue(id, sendGen).then(() => { if (rtReadCurrent(id, sendGen)) rtRenderSoft(); }); submitOp?.cancel('deploy-queued'); if (!isQuick) ui.rt.deployWait = { id, key }; if (rtReadCurrent(id, sendGen)) { ui.rt.flash = isQuick ? "消息已排队，部署完成后自动发送" : ""; rtRenderSoft(); } }, body: JSON.stringify({ idempotencyKey: key, prompt: envelope.prompt, attachmentIds: envelope.attachmentIds, expectedRevision: envelope.expectedRevision, ...(effort ? { effort } : {}), ...(envelope.cacheHandoff ? { cacheHandoff: envelope.cacheHandoff } : {}), ...(envelope.handoffReason ? { handoffReason: envelope.handoffReason } : {}) }) });
       submitOp?.success();
       await rtLoadDeploymentQueue(id, sendGen);
       if (ui.rt.deployWait?.id === id && ui.rt.deployWait.key === key) ui.rt.deployWait = null;
@@ -1884,6 +1928,7 @@ function rtComposer(v, recoveryText, directOpts) {
     rtAutoResolveNote(id),
     rtRecoveryState() ? null : rtQuotaResumeNote(s, !!(a && a.control)),
     rtColdCachePanel(id, send),
+    rtLargeContextPanel(v, id, canRun && !running && !queueMode && !blocked && !s.archived),
     pendingSend && !deployQueued && !deploymentMessages.some(m => m.key === pendingSend.key) ? rtPendingSendNote(id, pendingSend, send, blocked) : null,
     s.conflict && a && a.control ? h("p", { class: "small" }, "确认没有 CLI / Desktop 在继续这个会话后，可以", h("button", { type: "button", class: "btn small", disabled: ui.rt.statusConfirmed === false || !!ui.rt.busy, onclick: resume }, "核对并恢复写入")) : null,
     queueSession.outbox.length ? rtOutboxPanel(queueSession, { canEdit: canQueue && canRun, canRemove: !blocked && rtOutboxAllowed(s) && !!canRun, running }) : null,

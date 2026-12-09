@@ -144,10 +144,44 @@ function rtRuntimeSortRank(kind, profile, priority = rtRuntimePriorityList()) {
   if (!profile || profile.state !== "executable") return 200 + base;
   return rtRuntimeQuotaExhausted(kind, profile) ? 100 + base : base;
 }
+/**
+ * 「无额度」档里再细分先后（用户要求，2026-12-07）：卡片上第一行是 5 小时窗口、第二行是周窗口。
+ * 1. 第二行还有额度（只有 5h 用满）的排前面——几小时后就能恢复，长窗口也用满的要等更久；
+ * 2. 都只剩第一行用满时，第一行重置更早（↻ 更小）的排前面；
+ * 3. 没有窗口额度（Pi 只有余额）或长窗口也用满的，回落到用户优先级。
+ * 单窗口运行时（只有 5h）同样算「第二行还有额度」：它只是短窗口用满，重置就在几小时内。
+ */
+function rtQuotaRecoveryKey(kind, profile, now = Date.now()) {
+  const rl = profile?.rateLimit;
+  const scoped = rl?.available && Array.isArray(rl.windows) && rl.windows.length
+    ? (typeof rtQuotaForModel === "function" ? rtQuotaForModel(rl, kind) : rl)
+    : null;
+  const windows = scoped?.windows || [];
+  if (!windows.length) return { secondRow: 1, resetAt: Infinity };
+  const rest = windows.slice(1);
+  const secondRow = rest.length && !rest.every((w) => !rtQuotaWindowUnavailable(w, now)) ? 1 : 0;
+  const resetAt = Date.parse(windows[0]?.resetsAt || "");
+  return { secondRow, resetAt: Number.isFinite(resetAt) ? resetAt : Infinity };
+}
 function rtOrderedNewKinds(profiles) {
   const byKind = new Map((profiles || []).map((p) => [p.runtimeKind, p]));
   const priority = rtRuntimePriorityList();
-  return [...RT_KINDS].sort((a, b) => rtRuntimeSortRank(a, byKind.get(a), priority) - rtRuntimeSortRank(b, byKind.get(b), priority));
+  const now = Date.now();
+  const rank = (kind) => rtRuntimeSortRank(kind, byKind.get(kind), priority);
+  return [...RT_KINDS].sort((a, b) => {
+    const ra = rank(a), rb = rank(b);
+    // 档位不同（有额度 / 无额度 / 未就绪）先按档位；只有「可执行但无额度」这一档按恢复先后细分
+    if (Math.floor(ra / 100) !== Math.floor(rb / 100)) return ra - rb;
+    if (Math.floor(ra / 100) === 1) {
+      const ka = rtQuotaRecoveryKey(a, byKind.get(a), now), kb = rtQuotaRecoveryKey(b, byKind.get(b), now);
+      if (ka.secondRow !== kb.secondRow) return ka.secondRow - kb.secondRow;
+      if (!ka.secondRow && ka.resetAt !== kb.resetAt) {
+        if (ka.resetAt < kb.resetAt) return -1;
+        if (ka.resetAt > kb.resetAt) return 1;
+      }
+    }
+    return ra - rb;
+  });
 }
 /**
  * 选 runtime 的横滑条（新建页卡片、列表筛选、列表底部方框）都用这一套：条数不固定，放不下时只在条内左右滑，页面本身不横向动。

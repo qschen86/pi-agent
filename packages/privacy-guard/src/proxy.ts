@@ -13,6 +13,7 @@ import { randomBytes } from "node:crypto";
 import type { PrivacyGuardEngine } from "./engine.js";
 import type { StreamingDeanonymizer } from "./streaming.js";
 import type { PrivacyProfile, PrivacySourceChannel } from "./types.js";
+import { PrivacyTraceRecorder, bodySha, type PrivacyTraceOptions } from "./trace.js";
 
 export type LlmWireProtocol = "openai" | "anthropic" | "auto";
 
@@ -554,6 +555,8 @@ export interface LocalPrivacyProxyOptions {
   host?: string;
   port?: number;
   fetchImpl?: typeof fetch;
+  /** 请求体差异追踪（默认关闭；也可用环境变量 PI_AGENT_PRIVACY_TRACE_FILE 打开） */
+  trace?: PrivacyTraceOptions;
 }
 
 /** 宿主机本地 LLM Privacy Proxy */
@@ -563,10 +566,12 @@ export class LocalPrivacyProxy {
   private readonly host: string;
   private readonly routes = new Map<string, InternalRoute>();
   private readonly fetchImpl: typeof fetch;
+  private readonly trace: PrivacyTraceRecorder;
 
   constructor(private readonly options: LocalPrivacyProxyOptions) {
     this.host = options.host ?? "127.0.0.1";
     this.fetchImpl = options.fetchImpl ?? fetch;
+    this.trace = new PrivacyTraceRecorder(options.trace);
   }
 
   get port(): number {
@@ -716,6 +721,18 @@ export class LocalPrivacyProxy {
           detectedProtocol = detectProtocol(route.protocol, pathname, parsed);
           const sanitized = await anonymizeLlmRequestBody(parsed, detectedProtocol, this.options.engine, route);
           outgoingBody = Buffer.from(JSON.stringify(sanitized), "utf8");
+          if (this.trace.active()) {
+            this.trace.record({
+              sessionId: route.sessionId,
+              ...(route.trackerKey ? { trackerKey: route.trackerKey } : {}),
+              requestIndex: route.requestCount,
+              path: new URL(targetUrl).pathname,
+              protocol: detectedProtocol,
+              incomingBodySha: bodySha(bodyBuf),
+              outgoingBodySha: bodySha(outgoingBody),
+              body: sanitized
+            });
+          }
         }
       } catch {
         // 非法 JSON 原样透传

@@ -486,6 +486,8 @@ describe("Claude 驱动 × SDK 替身（F03）", () => {
     expect(Object.keys(env).some((k) => /API_KEY|TOKEN|SECRET/.test(k))).toBe(false);
     // 会话里的命令（deploy-gui.sh --when-idle）据此回发部署结果
     expect(env["PI_AGENT_RUNTIME_SESSION_ID"]).toBe("ps-claude-1");
+    // claude.ai 连接器每轮开头重连会让首个请求 tools 与轮内不一致，整段 prompt cache 失效
+    expect(env["ENABLE_CLAUDEAI_MCP_SERVERS"]).toBe("false");
     expect(out.native).toEqual(["22222222-2222-2222-2222-222222222222"]);
     expect(out.models).toEqual(["claude-sonnet-5"]);
     const texts = out.events.filter((e) => e.key === "claude:text:msg_A:0");

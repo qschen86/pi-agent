@@ -6,4 +6,5 @@ export * from "./recognizers.js";
 export * from "./vault.js";
 export * from "./streaming.js";
 export * from "./engine.js";
+export * from "./trace.js";
 export * from "./proxy.js";

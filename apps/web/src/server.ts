@@ -67,8 +67,10 @@ import { GoogleCalendarSync } from "./google-calendar-sync.js";
 import { noteRefLookup } from "./note-ref-backfill.js";
 import { AuthSessions, type AuthFailureReason } from "./auth-sessions.js";
 import { createDesignDriftChecker, withDesignDriftStats } from "./design-drift-checker.js";
+import { createDesignMwgChecker, designMwgOverview, withDesignMwgStats } from "./design-mwg-checker.js";
+import { ManualDesignReviews, createDesignVisualReviewer, mountDesignVisualReview } from "./design-visual-review.js";
 import { createDesignPolishChecker } from "./design-polish-checker.js";
-import { RuntimeAuthFlowManager, allowlistedEnv, readDesignDriftEvents, summarizeDesignDrift, type RuntimeKind, type RuntimeSessionManager, type UsageRecord } from "@pi-agent/runtime-sessions";
+import { RuntimeAuthFlowManager, allowlistedEnv, readDesignDriftEvents, revisionStoreRoot, summarizeDesignDrift, type RuntimeKind, type RuntimeSessionManager, type UsageRecord } from "@pi-agent/runtime-sessions";
 import { diagnosticsDir } from "./diagnostics/server-diagnostics.js";
 import { mountRuntimeRoutes, type RuntimeAuthCapability, type RuntimeAuthService } from "./runtime-routes.js";
 import { mountUploadRequestDiagnostics } from "./upload-diagnostics.js";
@@ -88,7 +90,9 @@ import { mountAndroidReleaseRoutes } from "./android-release-routes.js";
 import { resolveAndroidConfig } from "./android-config.js";
 import { loadProbeKey, mountLanNetworkRoute, probePort } from "./lan-probe.js";
 import { mountHostStatsRoute } from "./host-stats.js";
-import { mountDesignHarness } from "./design-harness.js";
+import { DESIGN_ROOT, mountDesignHarness } from "./design-harness.js";
+import { loadRevisionsModule, mountDesignContracts } from "./design-contracts.js";
+import { RevisionShots, mountRevisionShots } from "./design-revision-shots.js";
 import { mountSecurityHarness } from "./security-harness.js";
 import type { CodexResetService } from "./codex-reset/service.js";
 import { mountCodexResetRoutes } from "./codex-reset/routes.js";
@@ -253,6 +257,8 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
   challengeIconPort?: ModelInvocationPort;
   /** 错题本：识图、出题、验题、讲解共用的模型端口；不传就只能浏览已有数据。 */
   wrongBookPort?: ModelInvocationPort;
+  /** 应用界面 AI 视觉评审（设计 harness WP9）：看图模型，用量记「平台 · 视觉评审」；不配就不启用。 */
+  designReviewPort?: ModelInvocationPort;
   /** 家庭保单：截图识别（抄字段，不直接入库）；不传就只能手填。 */
   policyBookPort?: ModelInvocationPort;
   /** 可选应用开关（设置里启用 / 关闭）：edition 'full' 是完整实例（默认全开，保持现状）；'homebrew' 是公开版（默认只开基础）。不传按完整实例。 */
@@ -538,10 +544,28 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     return c.json({ binding: authId(c) ?? localIntakeBinding });
   });
   app.get("/api/auth/sessions", (c) => { c.header('Cache-Control', 'private, no-store'); return c.json({ enabled: !!auth, public: isPublic(c), current: authId(c) ?? null, sessions: auth ? auth.list() : [] }); });
-  mountDesignHarness(app, c => !isPublic(c) || !!options.runtime?.settings().publicControl, undefined, async () => {
+  const designControl = (c: Context) => !isPublic(c) || !!options.runtime?.settings().publicControl;
+  mountDesignHarness(app, designControl, undefined, async () => {
     // 漂移统计（v4.25）：近 14 天回合内棘轮命中的条数、规则与文件；读不到就当没有数据，不影响页面。
     try { return summarizeDesignDrift(readDesignDriftEvents(join(diagnosticsDir(ledgerDir), "design-drift"), 14), 14); } catch { return null; }
   });
+  // 现代网页写法（WP4）：上游工具状态、各应用过时写法存量、近 14 天回合检查；不可用要如实显示。
+  app.get('/api/design-harness/mwg', async c => {
+    c.header('Cache-Control', 'private, no-store');
+    if (!designControl(c)) return c.json({ error: '需要平台控制权限才能查看设计规范与源码', code: 'RT_FORBIDDEN' }, 403);
+    return c.json(await designMwgOverview(DESIGN_ROOT, ledgerDir ? join(diagnosticsDir(ledgerDir), "design-mwg") : null));
+  });
+  // 应用界面 AI 视觉评审（WP9）：回合末后台评审 + 页面手动评审，记录与截图副本在宿主诊断目录。
+  const designReviewDir = ledgerDir ? join(diagnosticsDir(ledgerDir), "design-review") : null;
+  mountDesignVisualReview(app, designControl, { dir: designReviewDir, available: !!options.designReviewPort, manual: designReviewDir ? new ManualDesignReviews({ port: options.designReviewPort, root: DESIGN_ROOT, dir: designReviewDir }) : null });
+  // 设计合同（WP8）：revision 表与批准/回退；与 runtime 注入、发布门禁读的是同一份存储。
+  const contractStore = ledgerDir ? revisionStoreRoot(ledgerDir) : "";
+  const contractShots = ledgerDir ? new RevisionShots({ root: DESIGN_ROOT, storeRoot: contractStore, dir: join(diagnosticsDir(ledgerDir), "design-revision-shots") }) : null;
+  mountRevisionShots(app, designControl, contractShots, async (appId) => {
+    const mod = await loadRevisionsModule(DESIGN_ROOT);
+    return mod.listRevisions(contractStore, appId).revisions.map((r) => r.revision);
+  });
+  mountDesignContracts(app, designControl, { root: DESIGN_ROOT, storeRoot: contractStore, onDraft: (appId, revision) => { void contractShots?.request(appId, revision, "draft"); } });
   app.post('/api/auth/device-session/renew', c => {
     c.header('Cache-Control', 'private, no-store');
     const id = authId(c);
@@ -898,11 +922,25 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
       const driftDir = join(diagnosticsDir(ledgerDir), "design-drift");
       void createDesignDriftChecker().then((checker) => { if (checker) mgr.setDesignDriftChecker(withDesignDriftStats(checker, driftDir)); }).catch(() => {});
     }
+    // 现代网页写法（WP4）：宿主 scripts/lib/mwg.mjs 不在就不启用；上游包没装时检查器照样注入，由它在会话里报「不可用」
+    if (options.runtime && typeof options.runtime.setDesignLegacyChecker === 'function') {
+      const mgr = options.runtime;
+      const mwgDir = join(diagnosticsDir(ledgerDir), "design-mwg");
+      void createDesignMwgChecker().then((checker) => { if (checker) mgr.setDesignLegacyChecker(withDesignMwgStats(checker, mwgDir)); }).catch(() => {});
+    }
+    // 视觉评审（WP9）：L1 通过后后台评审，只记录 + 下一轮提醒；没有看图模型就不启用
+    if (options.runtime && typeof options.runtime.setDesignVisualReviewer === 'function' && ledgerDir) {
+      const reviewer = createDesignVisualReviewer(options.designReviewPort, join(diagnosticsDir(ledgerDir), "design-review"));
+      if (reviewer) options.runtime.setDesignVisualReviewer(reviewer);
+    }
     // 交付前自动打磨 L1（v4.26）：宿主的 scripts/design-polish.mjs 或 Playwright 不可用时不启用，不影响会话
     if (options.runtime && typeof options.runtime.setDesignPolishChecker === 'function') {
       const mgr = options.runtime;
       const ledgerFile = join(diagnosticsDir(ledgerDir), "design-polish", "ledger.jsonl");
-      void createDesignPolishChecker(undefined, undefined, ledgerFile).then((checker) => { if (checker) mgr.setDesignPolishChecker(checker); }).catch(() => {});
+      // 发布门禁证据（WP7）：同一轮检查按候选指纹再记一份 v2，部署守候进程读它判定放行
+      const evidenceLedgerFile = join(diagnosticsDir(ledgerDir), "design-evidence", "ledger.jsonl");
+      void createDesignPolishChecker(undefined, undefined, ledgerFile, { evidenceLedgerFile, designRevisionsRoot: revisionStoreRoot(ledgerDir) })
+        .then((checker) => { if (checker) mgr.setDesignPolishChecker(checker); }).catch(() => {});
     }
     mountRuntimeRoutes(app, options.runtime, {
       serviceNotifications: svc.serviceNotifications,

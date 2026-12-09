@@ -1180,7 +1180,9 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
         return mgr.handoffSession(sessionId, {
           idempotencyKey: String(entry.body['idempotencyKey'] ?? ''), prompt: String(entry.body['prompt'] ?? ''),
           ...(Array.isArray(entry.body['attachmentIds']) ? { attachmentIds: entry.body['attachmentIds'] as string[] } : {}),
-          ...(typeof entry.body['effort'] === 'string' && entry.body['effort'] ? { effort: entry.body['effort'] as string } : {}), reason: 'manual'
+          ...(typeof entry.body['effort'] === 'string' && entry.body['effort'] ? { effort: entry.body['effort'] as string } : {}),
+          // 上下文过大提醒里选的「新开会话」与缓存变冷时选的区分开：接续说明口径不同
+          reason: entry.body['handoffReason'] === 'large-context' ? 'large-context' : 'manual'
         }, entry.actor);
       }
       if (choice !== 'continue') {

@@ -323,7 +323,8 @@ function renderRtNew(opts = {}) {
         h("p", { class: "rt-heji-sub" }, home ? "选一个运行时直接开始，或从左侧继续进行中的会话" : "按当前余量优先级排序，点选即可开始"))),
     h("section", { class: "rt-new-dock", "aria-label": home ? "合己即用输入框" : "新建运行时会话" },
       rtNewModeSwitch(),
-      // 单行可横向滑动的运行时优先级条：有额度按 Codex → Antigravity → Claude Code → Pi 排序，无额度自动后置
+      // 单行可横向滑动的运行时优先级条：有额度按 Codex → Antigravity → Claude Code → Pi 排序，无额度自动后置；
+      // 无额度档里再细分：只 5h 用满（周窗口还有额度）的在前，其次按 5h 重置更早的在先（见 rtOrderedNewKinds）
       h("div", { class: "rt-runtime-choices", role: "radiogroup", "aria-label": "运行时", "data-keep-scroll-x": "rt-new-runtimes" }, orderedKinds.map((kind) => {
         const profile = profiles.find((x) => x.runtimeKind === kind);
         const checking = kind === "antigravity" && ui.rt.antigravityCheck;

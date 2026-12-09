@@ -6,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { RuntimeSessionManager } from "../src/manager.js";
 import { QUOTA_RESUME_PROMPT } from "../src/quota-resume.js";
-import { assessCacheHandoff, buildTranscript, cacheTtl, estimateContextTokens, handoffTail, handoffTitle } from "../src/cache-handoff.js";
+import { assessCacheHandoff, assessLargeContext, buildTranscript, cacheTtl, estimateContextTokens, handoffTail, handoffTitle } from "../src/cache-handoff.js";
 import type { ProjectedEvent, UsageRecord } from "../src/types.js";
 import { FakeDriver, until, tick } from "./fake-driver.js";
 
@@ -117,6 +117,28 @@ describe("交接材料", () => {
     expect(handoffTail(events)).toEqual({ user: "第二问", assistant: "第二答" });
   });
 });
+describe("assessLargeContext：上下文过大提醒（不看缓存冷热）", () => {
+  const ctx = (n: number) => [rec({ input: 10, cachedInput: n - 10 })];
+  it("默认 30 万起提醒，缓存还热也提醒；阈值可调，≤0 或功能关闭就不提醒", () => {
+    const warm = plain({ endedAgoMs: 60_000 });
+    expect(assessLargeContext(warm, ctx(299_999))).toBeUndefined();
+    expect(assessLargeContext(warm, ctx(300_000))).toEqual({ contextTokens: 300_000, thresholdTokens: 300_000 });
+    expect(assessLargeContext(warm, ctx(542_000))).toEqual({ contextTokens: 542_000, thresholdTokens: 300_000 });
+    expect(assessLargeContext(warm, ctx(250_000), { thresholdTokens: 200_000 })).toEqual({ contextTokens: 250_000, thresholdTokens: 200_000 });
+    expect(assessLargeContext(warm, ctx(900_000), { thresholdTokens: 0 })).toBeUndefined();
+    expect(assessLargeContext(warm, ctx(900_000), { enabled: false })).toBeUndefined();
+    expect(assessLargeContext(warm, [])).toBeUndefined();
+  });
+  it("运行中、群聊、已归档、有冲突、有排队消息、没有原生会话都不提醒", () => {
+    const base = plain({ endedAgoMs: 60_000 }), big = ctx(500_000);
+    expect(assessLargeContext({ ...base, turns: [{ ...base.turns[0]!, status: "running" as const }] }, big)).toBeUndefined();
+    expect(assessLargeContext({ ...base, roomRef: { roomId: "r", memberId: "m" } }, big)).toBeUndefined();
+    expect(assessLargeContext({ ...base, archived: true }, big)).toBeUndefined();
+    expect(assessLargeContext({ ...base, outbox: [{ messageId: "m", prompt: "x", actor: "a", createdAt: "t" }] }, big)).toBeUndefined();
+    expect(assessLargeContext({ ...base, nativeSessionId: undefined }, big)).toBeUndefined();
+  });
+});
+
 
 /* ------------------------------ 管理器：新开会话接续 ------------------------------ */
 
@@ -220,6 +242,24 @@ describe("handoffSession：新开会话接续并归档旧会话", () => {
     const b = await mgr.handoffSession(id, { idempotencyKey: k, prompt: "继续", reason: "manual" }, "local");
     expect(b.replayed).toBe(true);
     expect(b.session.platformSessionId).toBe(a.session.platformSessionId);
+  });
+
+  it("上下文过大提醒：会话画面带 largeContext；选新开会话后接续说明讲的是上下文太大而不是缓存过期", async () => {
+    const id = await startSession();
+    end(1, { status: "completed" }); await until(() => binding(id).status === "idle");
+    mgr.store.addUsage(id, rec({ usageScope: "session", counterMode: "cumulative", input: 1_000_000, contextTokens: 420_000, sampledAt: new Date().toISOString(), sourceRef: "codex:thread/tokenUsage/updated" }));
+    expect(mgr.cacheHandoff(id)).toMatchObject({ eligible: true, due: false, skip: "cache-warm" });
+    expect(mgr.sessionView(id).largeContext).toEqual({ contextTokens: 420_000, thresholdTokens: 300_000 });
+    mgr.updateSettings({ cacheHandoff: { largeContextTokens: 500_000 } }, "local");
+    expect(mgr.sessionView(id).largeContext).toBeUndefined();
+    mgr.updateSettings({ cacheHandoff: {} }, "local");
+    const r = await mgr.handoffSession(id, { idempotencyKey: key(), prompt: "接着做", reason: "large-context" }, "local");
+    await until(() => driver.turns.length === 2);
+    const prompt = driver.turns[1]!.args.prompt;
+    expect(prompt).toContain("上下文太大"); expect(prompt).toContain("420k"); expect(prompt).not.toContain("缓存已经过期"); expect(prompt).toContain("接着做");
+    expect(binding(r.session.platformSessionId).handoff?.reason).toBe("large-context");
+    expect(binding(id).handoff?.reason).toBe("large-context");
+    expect(mgr.sessionView(id).largeContext).toBeUndefined(); // 已归档不再提醒
   });
 
   it("运行中或不满足条件的会话不能接续，什么都不会改", async () => {

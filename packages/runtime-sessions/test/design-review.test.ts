@@ -1,0 +1,122 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { DesignPolishResult } from "../src/design-polish.js";
+import { DESIGN_CONTEXT_MARK } from "../src/design-drift.js";
+import { MAX_REVIEW_SHOWN, designVisualLine, designVisualReminderBlock, type DesignVisualFinding, type DesignVisualReviewInput, type DesignVisualReviewResult } from "../src/design-review.js";
+import { USER_MESSAGE_MARK } from "../src/platform-skills.js";
+import { RuntimeSessionManager } from "../src/manager.js";
+import { FakeDriver, until, tick } from "./fake-driver.js";
+
+const f = (o: Partial<DesignVisualFinding> = {}): DesignVisualFinding => ({ severity: "major", category: "hierarchy", appId: "heji-web", route: "/notes", viewport: "phone", theme: "light", where: "顶部操作区", message: "两个主按钮抢视线", ...o });
+
+describe("视觉评审提醒文案", () => {
+  it("一行写清页面、视口主题、位置与问题；超过上限折叠并指向设计 harness", () => {
+    expect(designVisualLine(f())).toContain("/notes");
+    expect(designVisualLine(f())).toContain("顶部操作区");
+    const many = Array.from({ length: MAX_REVIEW_SHOWN + 2 }, (_, i) => f({ where: `位置${i}`, fix: "降级一个", rule: "原则 2" }));
+    const block = designVisualReminderBlock(many);
+    expect(block.startsWith(DESIGN_CONTEXT_MARK)).toBe(true);
+    expect(block).toContain("（建议：降级一个）〔原则 2〕");
+    expect(block).toContain(`另有 2 条`);
+    expect(block).not.toContain(`位置${MAX_REVIEW_SHOWN}`);
+    expect(block).toContain("可能看错");
+  });
+});
+
+describe("manager：回合末视觉评审只记录、下一轮提醒，不续发", () => {
+  let dir: string, ws: string, mgr: RuntimeSessionManager, driver: FakeDriver;
+  let inputs: DesignVisualReviewInput[];
+  let next: DesignVisualReviewResult | "throw";
+  let polish: DesignPolishResult;
+  const put = (rel: string, text: string) => { mkdirSync(dirname(join(ws, rel)), { recursive: true }); writeFileSync(join(ws, rel), text); };
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: ws });
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), "rt-review-")); ws = join(dir, "work"); mkdirSync(ws);
+    put("apps/web/.design/ratchet-baseline.json", "{}"); put("docs/design/ui-principles.md", "# p"); put("apps/web/public/notes.js", "// a\n");
+    git("init", "-q"); git("add", "-A"); git("commit", "-qm", "init");
+    driver = new FakeDriver("codex"); inputs = [];
+    mgr = new RuntimeSessionManager({ dataDir: join(dir, "data"), drivers: { codex: driver }, skipRecovery: true });
+    mgr.updateSettings({ workspaceRoots: [ws] }, "test"); await mgr.probe("codex");
+    mgr.setDesignDriftChecker(() => []);
+    polish = { status: "passed", routes: ["/notes"], advisories: [], problems: [], shots: [".design-polish/shots/heji-web-notes-phone-light-initial.png"] };
+    mgr.setDesignPolishChecker(async () => polish);
+    next = { status: "ok", reviewId: "r1", findings: [], shots: 1 };
+    mgr.setDesignVisualReviewer(async (input) => { inputs.push(input); if (next === "throw") throw new Error("boom"); return next; });
+  });
+  afterEach(async () => { mgr.shutdown(); await tick(35); rmSync(dir, { recursive: true, force: true }); });
+  const start = async (prompt = "把笔记页改一下") => {
+    const { session } = await mgr.create({ idempotencyKey: "review-create-1", runtimeKind: "codex", workspace: ws, title: "t", prompt, confirmedProfileVersion: mgr.profile("codex")!.checkedAt } as never, "test");
+    await until(() => driver.turns.length === 1);
+    return session.platformSessionId;
+  };
+  const finish = (n: number, text = "已改好。") => {
+    driver.turns[n]!.sink.event({ key: `msg-${n}`, kind: "message", role: "assistant", text, source: "stream", parserVersion: "t", availability: "recorded" });
+    driver.turns[n]!.finish({ status: "completed" });
+  };
+  const send = async (pid: string, key: string, prompt: string) => {
+    await mgr.sendTurn(pid, { idempotencyKey: key, prompt, expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+  };
+
+  it("截图检查通过后用同一批截图评审；重要 / 一般问题记一条、不续发，下一轮人发消息时提醒一次", async () => {
+    next = { status: "ok", reviewId: "r1", shots: 1, findings: [f(), f({ severity: "minor", category: "spacing", where: "列表", message: "行距太挤" }), f({ severity: "suggestion", where: "底部", message: "可以更轻" })] };
+    const pid = await start();
+    put("apps/web/public/notes.js", "// b\n");
+    finish(0);
+    await until(() => mgr.store.events(pid).some((e) => e.key === "design-review:1"), 15000);
+    await until(() => mgr.store.binding(pid)!.status === "idle", 15000);
+    await tick(100);
+    expect(driver.turns).toHaveLength(1);
+    expect(inputs).toEqual([expect.objectContaining({ root: ws, shots: polish.shots, routes: ["/notes"], platformSessionId: pid, turnNo: 1, source: "turn-end" })]);
+    const notice = mgr.store.events(pid).find((e) => e.key === "design-review:1")!.text!;
+    expect(notice).toContain("2 条问题（重要 1 / 一般 1 / 另有建议 1；只提醒，不拦");
+    expect(notice).toContain("顶部操作区");
+
+    await send(pid, "review-turn-02", "继续");
+    await until(() => driver.turns.length === 2);
+    const p2 = driver.turns[1]!.args.prompt;
+    expect(p2).toContain(designVisualReminderBlock([f(), f({ severity: "minor", category: "spacing", where: "列表", message: "行距太挤" })]));
+    expect(p2).not.toContain("可以更轻");
+    expect(p2.endsWith(`${USER_MESSAGE_MARK}继续`)).toBe(true);
+    expect(mgr.store.events(pid).find((e) => e.key === "platform-design-review:2")?.injection?.label).toBe("视觉评审提醒");
+
+    // 提醒过的不再重复
+    finish(1);
+    await until(() => mgr.store.binding(pid)!.status === "idle", 15000);
+    next = { status: "ok", reviewId: "r2", shots: 1, findings: [] };
+    await send(pid, "review-turn-03", "好");
+    await until(() => driver.turns.length === 3);
+    expect(driver.turns[2]!.args.prompt).not.toContain("视觉评审");
+  }, 60000);
+
+  it("没有问题记一条“没有发现明显问题”；模型失败如实记没评成；没有截图或没有评审器就不跑", async () => {
+    const pid = await start();
+    put("apps/web/public/notes.js", "// b\n");
+    finish(0);
+    await until(() => mgr.store.events(pid).some((e) => e.key === "design-review:1"), 15000);
+    expect(mgr.store.events(pid).find((e) => e.key === "design-review:1")!.text).toContain("没有发现明显问题");
+
+    await until(() => mgr.store.binding(pid)!.status === "idle", 15000);
+    next = { status: "failed", reason: "看图模型超时" };
+    await send(pid, "review-turn-02", "再改");
+    await until(() => driver.turns.length === 2);
+    put("apps/web/public/notes.js", "// c\n");
+    finish(1);
+    await until(() => mgr.store.events(pid).some((e) => e.key === "design-review:2"), 15000);
+    expect(mgr.store.events(pid).find((e) => e.key === "design-review:2")!.text).toContain("视觉评审没能完成（看图模型超时）");
+
+    await until(() => mgr.store.binding(pid)!.status === "idle", 15000);
+    polish = { ...polish, shots: [] };
+    await send(pid, "review-turn-03", "再改一次");
+    await until(() => driver.turns.length === 3);
+    put("apps/web/public/notes.js", "// d\n");
+    finish(2);
+    await until(() => mgr.store.binding(pid)!.status === "idle", 15000);
+    await tick(200);
+    expect(inputs).toHaveLength(2);
+    expect(mgr.store.events(pid).some((e) => e.key === "design-review:3")).toBe(false);
+    expect(driver.turns).toHaveLength(3);
+  }, 60000);
+});

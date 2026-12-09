@@ -2335,9 +2335,9 @@ button.rt-note-chip:hover, button.rt-note-chip:focus-visible { border-color: var
 /* 冲突自动解决：输入框上方的说明行；需要人处理时用告警色 */
 .rt-auto-resolve { margin: 0 0 6px; overflow-wrap: anywhere; }
 .rt-quota-resume .btn { margin-left: 8px; }
-.rt-cold-cache { margin: 0 0 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); }
-.rt-cold-cache-text { margin: 0 0 8px; overflow-wrap: anywhere; }
-.rt-cold-cache-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.rt-cold-cache, .rt-large-context { margin: 0 0 8px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface-2); }
+.rt-cold-cache-text, .rt-large-context-text { margin: 0 0 8px; overflow-wrap: anywhere; }
+.rt-cold-cache-actions, .rt-large-context-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
 .rt-deploy-human { color: var(--bad); }
 

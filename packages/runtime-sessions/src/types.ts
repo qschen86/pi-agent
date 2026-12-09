@@ -225,7 +225,7 @@ export interface SessionBinding {
     from?: { platformSessionId: string; title: string; transcriptPath?: string };
     to?: { platformSessionId: string; title: string };
     at: string;
-    reason: "quota-resume" | "manual" | "relay";
+    reason: "quota-resume" | "manual" | "relay" | "large-context";
     idleMs?: number;
     contextTokens?: number;
   };
@@ -329,6 +329,8 @@ export interface PlatformInjection {
   onDemand?: number;
   /** 强约束记忆登记到本会话的检测规则：每轮结束后平台据此检查（见 memory-enforcement.ts） */
   rules?: import("./memory-enforcement.js").ActiveRule[];
+  /** 设计规范注入覆盖的应用与生效 revision（如「heji-web r0003、policy-book 未签发」），供时间线核对用的是哪一版 */
+  apps?: string;
 }
 
 /**
@@ -755,8 +757,11 @@ export interface RuntimeSettings {
   publicHistory: boolean;
   /** 宿主配置的共享账号调用上限（1–8，初始2），同时限制单个profile；项目不能自行提高。 */
   maxRunningPerProfile: number;
-  /** 缓存变冷后的长上下文会话改为新开会话接续：enabled 默认开；thresholdTokens 默认 Claude 10 万、其余 20 万 */
-  cacheHandoff?: { enabled?: boolean; thresholdTokens?: number };
+  /**
+   * 缓存变冷后的长上下文会话改为新开会话接续：enabled 默认开；thresholdTokens 默认 Claude 10 万、其余 20 万。
+   * largeContextTokens：缓存还热、但上下文已经很大时，在输入框上方建议新开会话（默认 30 万，≤0 关闭）。
+   */
+  cacheHandoff?: { enabled?: boolean; thresholdTokens?: number; largeContextTokens?: number };
   updatedAt?: string;
 }
 

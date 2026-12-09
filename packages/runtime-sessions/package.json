@@ -11,7 +11,7 @@
   "description": "V2.8：Codex / Claude Code 原生会话的创建、观察、续聊、停止与历史只读读取（runtime-native，不冒充合约门禁）",
   "dependencies": {
     "@pi-agent/model-port": "*",
-    "@anthropic-ai/claude-agent-sdk": "0.3.286",
+    "@anthropic-ai/claude-agent-sdk": "0.3.337",
     "@pi-agent/adapter-pi": "*",
     "@pi-agent/runtime-contracts": "*",
     "sharp": "^0.34.5",

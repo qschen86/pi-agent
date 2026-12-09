@@ -427,7 +427,7 @@
       error.textContent = "";
       redraw();
     };
-    input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); save(); } });
+    input.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); save(); } });
     return h("div", { class: "artifact-nav-menu__rename" },
       h("label", { class: "artifact-nav-menu__label" }, "导航里的名称"),
       h("div", { class: "artifact-nav-menu__rename-line" }, input,

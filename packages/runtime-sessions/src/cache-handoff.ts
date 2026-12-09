@@ -16,6 +16,12 @@ export const CACHE_HANDOFF_DEFAULT_TOKENS = 200_000;
 /** Claude 1 小时缓存写入单价为普通输入的 2x（缓存读取的 20x），10 万上下冷重启成本已显著，默认阈值下调至 10 万 */
 export const CACHE_HANDOFF_CLAUDE_DEFAULT_TOKENS = 100_000;
 
+/**
+ * 上下文过大的提醒线：缓存再热，每一步也要把整段上下文读一遍（缓存读取按 0.1 倍计），
+ * 50 万上下文跑 50 步就是约 250 万等效输入；到这条线就在输入框上方建议新开会话接着做。
+ */
+export const LARGE_CONTEXT_HINT_TOKENS = 300_000;
+
 export function cacheHandoffDefaultThreshold(kind: RuntimeKind): number {
   return kind === "claude-code" ? CACHE_HANDOFF_CLAUDE_DEFAULT_TOKENS : CACHE_HANDOFF_DEFAULT_TOKENS;
 }
@@ -101,6 +107,29 @@ export function assessCacheHandoff(
   return { ...base, ...common, eligible: true, due: true };
 }
 
+export interface LargeContextHint {
+  contextTokens: number;
+  thresholdTokens: number;
+}
+
+/**
+ * 上下文过大提醒：不看缓存冷不冷，只看最近一次请求带的上下文是否到了提醒线，以及会话本身能不能被新开会话接走。
+ * 取不到上下文、会话正在跑、没有原生会话、群聊 / 对比 / 项目会话、已归档、有冲突、有排队消息都不提醒。
+ */
+export function assessLargeContext(
+  b: Pick<SessionBinding, "turns" | "archived" | "roomRef" | "comparisonRef" | "projectRef" | "evaluation" | "conflict" | "nativeSessionId" | "outbox" | "status">,
+  usage: UsageRecord[],
+  opts: { thresholdTokens?: number; enabled?: boolean } = {}
+): LargeContextHint | undefined {
+  const thresholdTokens = opts.thresholdTokens ?? LARGE_CONTEXT_HINT_TOKENS;
+  if (opts.enabled === false || !(thresholdTokens > 0)) return undefined;
+  if (b.archived || b.roomRef || b.comparisonRef || b.projectRef || b.evaluation || b.conflict || !b.nativeSessionId || b.outbox?.length) return undefined;
+  if (b.turns.some((t) => ["queued", "running", "waiting-input"].includes(t.status))) return undefined;
+  const ctx = estimateContextTokens(usage);
+  if (!ctx || ctx.tokens < thresholdTokens) return undefined;
+  return { contextTokens: ctx.tokens, thresholdTokens };
+}
+
 /**
  * 接续出来的新会话的标题：沿用最原始会话的名字，最前面加「续N·」（第一次接续是续2，再接续是续3……），
  * 这样会话列表里一眼分得清哪个是接续链上最新的，又只多占 3 个字符。旧会话本身就是接续出来的，才去掉它标题开头的「续N·」；
@@ -143,11 +172,13 @@ export function handoffTail(events: ProjectedEvent[]): { user?: string; assistan
 /** 手动「接力干活」的首条消息：和额度恢复自动续聊同一种口气，不让用户填 */
 export const RELAY_PROMPT = "用户手动接力（需求与方案已在旧会话确认，本次属于既定任务续接，无需再次向用户确认方案）。请先看旧会话最近的几轮对话，再核对工作目录里的当前改动和进度，已经完成的部分不用重做，然后接着做完。";
 
-export function handoffPreamble(o: { title: string; platformSessionId: string; transcriptPath: string; idleMs?: number; contextTokens?: number; relay?: { fromRuntime: string; toRuntime: string }; tail: { user?: string; assistant?: string } }): string {
+export function handoffPreamble(o: { title: string; platformSessionId: string; transcriptPath: string; idleMs?: number; contextTokens?: number; largeContext?: boolean; relay?: { fromRuntime: string; toRuntime: string }; tail: { user?: string; assistant?: string } }): string {
   const hours = o.idleMs !== undefined ? `（空闲约 ${o.idleMs >= 3_600_000 ? `${(o.idleMs / 3_600_000).toFixed(1)} 小时` : `${Math.round(o.idleMs / 60_000)} 分钟`}${o.contextTokens ? `，上下文约 ${Math.round(o.contextTokens / 1000)}k token` : ""}）` : "";
   return [
     o.relay
       ? `【平台接力】这是用户手动从会话「${o.title}」（${o.platformSessionId}）接力过来的新会话${o.relay.fromRuntime === o.relay.toRuntime ? "" : `（runtime 从 ${o.relay.fromRuntime} 换成 ${o.relay.toRuntime}）`}：旧会话已归档，工作目录、分支和待办关联已经转到本会话；需求与方案已在旧会话确认，属于既定任务续接，直接接着做。`
+      : o.largeContext
+        ? `【平台接续】这是用户从会话「${o.title}」（${o.platformSessionId}）新开出来接着做的会话${o.contextTokens ? `（旧会话上下文约 ${Math.round(o.contextTokens / 1000)}k token）` : ""}：旧会话上下文太大，每一步都要把整段重新读一遍，所以新开会话。旧会话已归档，工作目录、分支和待办关联已经转到本会话；已确认的任务直接接着做，无需重新确认方案。`
       : `【平台接续】这是从会话「${o.title}」（${o.platformSessionId}）接续的新会话${hours}：旧会话的缓存已经过期，继续用它每一步都要重新读很长的上下文，所以平台改成新开会话。旧会话已归档，工作目录、分支和待办关联已经转到本会话；已确认的任务直接接着做，无需重新确认方案。`,
     `旧会话的完整对话（只含人的消息和助手的文字回复，不含工具输出）在：${o.transcriptPath}`,
     "不要整份读：先看最后几轮（例如 tail -c 20000），需要某个细节时再 grep 关键词，读多了会白白消耗额度。",

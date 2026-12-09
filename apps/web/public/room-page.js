@@ -389,7 +389,7 @@ function roomTitleEditor(room, control) {
   const input = h("input", { value: typeof r.renameDraft === "string" ? r.renameDraft : room.title, maxlength: 120, "aria-label": "群名称", "data-key": "room-rename", disabled,
     oninput: (ev) => { r.renameDraft = ev.target.value; } });
   const save = () => { const t = input.value.trim(); if (!t || t === room.title) { r.renameDraft = ""; input.value = room.title; return; } r.renameDraft = ""; void roomAction(async () => { await api(`/api/rooms/${r.id}/title`, { method: "PATCH", body: JSON.stringify({ title: t }) }); await roomRefresh(); await rtLoadDir(); }); };
-  input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); save(); } });
+  input.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); save(); } });
   return h("label", { class: "room-rename" }, "群名称", input, h("button", { type: "button", class: "btn small", disabled, onclick: save }, "保存"));
 }
 function roomSettings(settings, change, disabled = false) {

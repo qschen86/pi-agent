@@ -821,6 +821,7 @@
       redraw();
     }
     input.addEventListener("keydown", (event) => {
+      if (event.isComposing || event.keyCode === 229) return; // 中文输入法选词时的回车 / Esc 归输入法
       if (event.key === "Enter") { event.preventDefault(); commitNote(); }
       else if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); noteAt = null; input.hidden = true; input.value = ""; }
     });

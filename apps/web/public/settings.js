@@ -73,7 +73,7 @@
     { id: "notifications", group: "orb", label: "通知", desc: "push、通知服务与轻提示" },
     { id: "permissions", group: "orb", label: "授权", desc: "截图、相册与系统权限" },
     { id: "collections", group: "library", label: "分类管理", desc: "新建、改名、合并与排序" },
-    { id: "apps", group: "library", label: "可选应用", desc: "可选应用的开关，基础应用始终开启" },
+    { id: "apps", group: "library", label: "可选应用", desc: "可选应用开关，基础应用常开" },
     { id: "runtimes", group: "base", label: "运行时接入", desc: "连接检查与模型" },
     { id: "resources", group: "base", label: "账户资源", desc: "模型、搜索、抓取的凭据与余额" },
     // 登录会话原来在「通知及授权」页底部；授权页只留设备权限，登录会话自己占一条。
@@ -1528,14 +1528,14 @@
   function homeSection() {
     const services = statusServices(), profiles = statusProfiles(), scenes = statusScenes();
     const todo = [];
-    if (pendingNotifications().length) todo.push({ label: "push 通知没开", note: "收到消息不会有提醒", href: "#/settings/notifications" });
-    if (pendingPermissions().length) todo.push({ label: "设备权限没开", note: "截图与相册用不了", href: "#/settings/permissions" });
-    if (services?.pending) todo.push({ label: `${services.pending} 个服务待确认`, note: "凭据或额度没读到", href: "#/settings/resources" });
-    if (profiles?.login) todo.push({ label: `${profiles.login} 个运行时待登录`, note: "登不上就跑不了", href: "#/settings/runtimes" });
+    if (pendingNotifications().length) todo.push({ label: "push 通知未开启", note: "收到消息不会有提醒", href: "#/settings/notifications" });
+    if (pendingPermissions().length) todo.push({ label: "设备权限未开启", note: "截图与相册用不了", href: "#/settings/permissions" });
+    if (services?.pending) todo.push({ label: `账户资源 ${services.pending} 项待确认`, note: "凭据或额度没读到", href: "#/settings/resources" });
+    if (profiles?.login) todo.push({ label: `运行时 ${profiles.login} 个待登录`, note: "登不上就跑不了", href: "#/settings/runtimes" });
     const readings = [
-      { label: "运行时", value: profiles ? `${profiles.ready}/${profiles.total}` : "—", note: "可执行" },
+      { label: "运行时", value: profiles ? `${profiles.ready}/${profiles.total}` : "—", note: profiles ? "可执行" : "还没读到" },
       { label: "账户资源", value: services ? String(services.total) : "—", note: services ? (services.pending ? `${services.pending} 项待确认` : "状态正常") : "还没读到" },
-      { label: "通知场景", value: scenes ? `${scenes.on}/${scenes.total}` : "—", note: scenes ? "轻提示已开" : "还没读到" },
+      { label: "通知场景", value: scenes ? `${scenes.on}/${scenes.total}` : "—", note: scenes ? (pendingNotifications().length ? "push 未开启" : "push 已开启") : "还没读到" },
       { label: "迭代升级", value: String(statusUpgrades()), note: "个新版本" },
     ];
     const shown = todo.slice(0, 3);

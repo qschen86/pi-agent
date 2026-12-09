@@ -89,7 +89,9 @@ export function baselineRedForRequest(request: Pick<WhenIdleRequest, "action" | 
 export function baselineRedWait(request: Pick<WhenIdleRequest, "sha">, state: BaselineRedState | undefined, now: { live?: string; base?: string; branchTip?: string }, nowMs?: number): BaselineRedState | undefined;
 export function requestDeadline(request: Pick<WhenIdleRequest, "deadline">, state?: BaselineRedState, nowMs?: number): number;
 
-export function integrateDeploy(input: { repo: string; target: string; live?: string; branch?: string; root?: string; designPolishBypass?: { reason: string; note?: string } }): { ok: true; sha: string; branch: string; cleanup(): void; /** 界面检查门禁被紧急绕过时的说明 */ designPolishBypass?: string } | { ok: false; retry?: boolean; conflicts: string[]; detail: string; /** 被哪道设计门禁拦下（界面检查门禁） */ gate?: "design-polish" };
+export function integrateDeploy(input: { repo: string; target: string; live?: string; branch?: string; root?: string; designPolishBypass?: { reason: string; note?: string }; designEvidenceBypass?: { reason: string; note?: string } }): { ok: true; sha: string; branch: string; cleanup(): void; /** 界面检查门禁被紧急绕过时的说明 */ designPolishBypass?: string; /** 发布门禁证据被紧急绕过时的说明 */ designEvidenceBypass?: string } | { ok: false; retry?: boolean; conflicts: string[]; detail: string; /** 被哪道设计门禁拦下（界面检查门禁 / 发布门禁证据） */ gate?: "design-polish" | "design-evidence" };
+/** 发布门禁证据（WP7）：候选指纹、生效 revision、规则版本、依赖与配置都要和证据台账里的记录对得上才放行；控制目录里没有脚本时不拦。 */
+export function designEvidenceGap(repo: string, baseline: string, sha: string, options?: { root?: string; bypass?: { reason: string; note?: string } }): { ok: false; conflicts: string[]; gate: "design-evidence"; detail: string } | { gate: "design-evidence"; bypassed: string } | null;
 /** 去掉失败原因句末的标点，便于拼进整句通知 */
 export function failureSentence(detail: unknown): string;
 export function resolveIntegratedAssetConflicts(text: string): string | undefined;
