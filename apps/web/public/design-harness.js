@@ -131,7 +131,7 @@ let reviews=null,reviewsLoading=false,reviewsError='',reviewForm={appId:'',route
 let contractEditor=null,contractLand=null,contractLandPanel=null;
 let contractDetail=null,contractDetailError='',contractDetailLoading=false,contractForm=null;
 let contractShots=null,contractShotsTimer=0,contractShotsBusy='';
-let contractRef=null;
+let contractRef=null,contractExport=null;
 const sectionScroll={},sectionDetails={};
 const ROOT='#/settings/designharness',TAB_STATE='piDesignHarnessTabs';
 let activeRoute='',filePage=null,readerScroll=0,entrySection='overview',tabLayer=false,tabOwner='',dhPreviewHandle=null;
@@ -455,7 +455,7 @@ function contractsView(){
  const actions=`<div class="dh-contract-actions"><button type="button" class="btn small" data-action="contractDraft()">起草当前工作区这一版</button>${app.activeRevision?'<button type="button" class="quiet" data-action="contractRefOpen()">参考别处起草目标稿</button>':''}</div>`;
  const audit=app.audit.length?`<details class="panel"><summary>审计流水（最近 ${app.audit.length} 条）</summary><ul class="dh-findings">${app.audit.map(e=>`<li><b>${esc(e.action||'')}</b><span>${esc(when(e.at))}</span><span>${esc(e.revision||e.prevActive||'')}${e.approvedBy?` · ${esc(e.approvedBy)}`:''}${e.reason?` · ${esc(e.reason)}`:''}</span></li>`).join('')}</ul></details>`:'';
  const store=`<details class="panel"><summary>存储位置与边界</summary><dl class="pairs"><dt>存储</dt><dd>${esc(contracts.storeRoot)}</dd><dt>边界</dt><dd>合同存档在平台数据目录，改仓库文件仍走 Git；生效版本会影响设计注入与发布门禁。</dd></dl></details>`;
- return head+chips+notice+meta+actions+form+refHtml(app)+editorHtml(app)+health+detail+(contractLand&&contractLand.appId===app.appId?'<div id="contract-land"></div>':'')+`<div class="section-head"><h2>版本</h2><small>草稿 → 人批准 → 生效；回退只能回到曾经生效过的版本</small></div><div class="dh-rev-list">${list}</div>`+audit+store;
+ return head+chips+notice+meta+actions+form+refHtml(app)+editorHtml(app)+health+detail+(contractLand&&contractLand.appId===app.appId?'<div id="contract-land"></div>':'')+`<div class="section-head"><h2>版本</h2><small>草稿 → 人批准 → 生效；回退只能回到曾经生效过的版本</small></div><div class="dh-rev-list">${list}</div>`+exportHtml(app)+audit+store;
 }
 // 合同每一版的页面效果图：起草后后台自动截，老版本可补截（只截得到和当前代码一致的版本，目标稿用 token 覆盖预览）。
 const SHOT_LABEL={'phone-light':'手机 · 浅色','phone-dark':'手机 · 夜间','pc-light':'电脑 · 浅色','pc-dark':'电脑 · 夜间'},SHOT_SIZE={phone:[390,844],pc:[1280,800]};
@@ -496,6 +496,29 @@ function shotsHtml(app,revision){
  const actions=[btn(revision,mine,mine?.state==='done'?`重新截 ${revision}`:`截 ${revision}`),...(active&&theirs?.state!=='done'?[btn(active,theirs,`补截生效版 ${active}`)]:[])].join('');
  return `<section class="dh-shots">${head}<p class="muted">${esc(note)}</p>${phone}${pc.length?`<details class="dh-shots-pc"><summary>电脑端</summary>${pc.map(row).join('')}</details>`:''}<div class="dh-shots-actions">${actions}</div></section>`;
 }
+// 导出给其他工具：Tailwind v3 / v4 / DTCG，转换交给官方 @google/design.md 导出器；有生效合同用生效版，没有用当前代码。
+const EXPORT_ORDER=['dtcg','tailwind-v4','tailwind'];
+function exportHtml(app){
+ const e=contractExport&&contractExport.appId===app.appId?contractExport:null;
+ const head=`<div class="section-head"><h3>导出给其他工具</h3><small>${esc(app.activeRevision?`生效合同 ${app.activeRevision}`:'当前代码（还没有生效合同）')}</small></div><p class="muted">转成 Figma Tokens Studio、Style Dictionary（DTCG）或 Tailwind 项目能直接用的文件；深色按各格式惯例一起导出。只读，不改仓库也不改合同。</p>`;
+ if(!e||(!e.loading&&!e.formats&&!e.error))return `<section class="dh-contract-health dh-export">${head}<div class="dh-contract-form-actions"><button type="button" class="btn small" data-action="contractExportLoad()">准备导出文件</button></div></section>`;
+ if(e.loading)return `<section class="dh-contract-health dh-export">${head}<p class="muted" role="status">正在生成导出文件…</p></section>`;
+ if(e.error&&!e.formats)return `<section class="dh-contract-health dh-export">${head}<p class="dh-form-error" role="alert">${esc(e.error)}</p><div class="dh-contract-form-actions"><button type="button" class="quiet" data-action="contractExportLoad()">重试</button></div></section>`;
+ const rows=EXPORT_ORDER.map(f=>{const r=e.formats[f];if(!r)return '';if(r.error)return `<article class="dh-export-row"><h4>${esc(r.label||f)}</h4><p class="dh-form-error" role="alert">${esc(r.error)}</p></article>`;
+  const links=r.files.map(x=>`<a class="dh-export-file" href="/api/design-harness/contract-export/${encodeURIComponent(app.appId)}?format=${encodeURIComponent(f)}&file=${encodeURIComponent(x.name)}&download=1" download="${esc(x.name)}" title="${esc(x.name)}"><span>${esc(x.name)}</span><small>${Math.max(1,Math.round(x.content.length/1024))} KB</small></a>`).join('');
+  return `<article class="dh-export-row"><h4>${esc(r.label)}</h4>${r.notes?.length?`<p class="muted">${esc(r.notes.join('；'))}</p>`:''}<div class="dh-export-files">${links}</div></article>`;}).join('');
+ return `<section class="dh-contract-health dh-export">${head}${rows}<p class="muted">官方导出器 @google/design.md ${esc(e.version||'')}；来源：${esc(e.source||'')}</p></section>`;
+}
+async function contractExportLoad(){
+ const appId=contractApp;if(contractExport?.appId===appId&&contractExport.loading)return;
+ const state={appId,loading:true,formats:null,error:'',version:'',source:''};contractExport=state;home();
+ const results=await Promise.all(EXPORT_ORDER.map(f=>api('/api/design-harness/contract-export/'+encodeURIComponent(appId)+'?format='+encodeURIComponent(f)).then(r=>[f,r],err=>[f,{error:err?.message||'导出失败'}])));
+ if(contractExport!==state)return;
+ const ok=results.find(([,r])=>!r.error);
+ state.loading=false;
+ if(!ok){state.error=results[0][1].error;home();return;}
+ state.formats=Object.fromEntries(results);state.version=ok[1].version;state.source=ok[1].source;home();
+}
 // 参考别处起草目标稿：公开网址（后台无头浏览器读样式）或仓库里另一个应用；只覆盖生效版已有的同名 token。
 function contractRefOpen(){contractRef={appId:contractApp,url:'',fromApp:'',busy:'',error:''};contractForm=null;contractEditor=null;contractNotice='';home();document.getElementById('contract-ref-url')?.focus({preventScroll:true});}
 function contractRefCancel(){contractRef=null;home();}
@@ -528,7 +551,7 @@ async function loadContracts(){
  finally{contractsLoading=false;if(routeInfo().kind==='root'&&section==='contracts')home();}
 }
 function contractsRetry(){contracts=null;contractsError='';void loadContracts();}
-function chooseContractApp(id){contractApp=id;contractRef=null;contractShots=null;clearTimeout(contractShotsTimer);contractShotsTimer=0;contractNotice='';contractDetail=null;contractDetailError='';contractForm=null;contractEditor=null;contractLand=null;contractLandPanel=null;home();scrollContent(0);}
+function chooseContractApp(id){contractApp=id;contractRef=null;contractExport=null;contractShots=null;clearTimeout(contractShotsTimer);contractShotsTimer=0;contractNotice='';contractDetail=null;contractDetailError='';contractForm=null;contractEditor=null;contractLand=null;contractLandPanel=null;home();scrollContent(0);}
 function contractDraft(){contractForm={appId:contractApp,kind:'draft'};contractDetail=null;contractNotice='';home();}
 function contractActivate(revision){contractForm={appId:contractApp,kind:'activate',revision};contractNotice='';home();}
 function contractRollback(revision){contractForm={appId:contractApp,kind:'rollback',revision};contractNotice='';home();}
@@ -854,6 +877,6 @@ async function openConversation(panel,file,f,selection){
 async function refreshCatalog(){if(loading)return;loading=true;loadError='';paintNotice();try{const mwgLoad=api('/api/design-harness/mwg').then(v=>v,()=>({failed:true}));catalog=await api('/api/design-harness');mwg=await mwgLoad;catalog.files.forEach((f,i)=>{if(FILES[i])Object.assign(FILES[i],f);else FILES[i]={...f};});}catch{loadError='暂时无法更新设计规范，请检查连接后重试。';}finally{loading=false;if(routeInfo().kind==='root')home();paintNotice();}}
 function paintNotice(){if(!shell)return;const n=shell.querySelector('.dh-notice');n.replaceChildren();if(loadError)n.append(h('section',{class:'error-state dh-error',role:'alert'},h('h3',{class:'error-state-title'},'暂时无法更新设计规范'),h('p',{class:'error-state-desc'},loadError),h('div',{class:'error-state-actions'},h('button',{type:'button',class:'btn small',onclick:refreshCatalog},'重新读取'))));if(routeInfo().kind==='root'&&loading&&!catalog)n.append(h('div',{class:'dh-loading',role:'status'},'正在读取规范与检查结果…'));}
 function render(){syncTabLayer();if(!shell){shell=h('section',{class:'dh-app','aria-label':'设计 harness'},h('div',{class:'dh-desktop-title'},'设计 harness'),h('nav',{id:'section-nav','aria-label':'设计 harness 分区'}),h('div',{class:'dh-notice'}),h('div',{class:'dh-content'}));app=shell.querySelector('.dh-content');shell.addEventListener('click',e=>{const demo=e.target.closest('[data-dh-demo]');if(demo&&shell.contains(demo)){const kind=demo.dataset.dhDemo;if(kind==='clear-search'){const inp=demo.closest('.search-bar')?.querySelector('.search-bar-input');if(inp){inp.value='';inp.focus();}return;}if(kind==='open-sheet'||kind==='open-dialog'){const target=kind==='open-sheet'?'sheet':'dialog';const dlg=demo.closest('.dh-stage')?.querySelector(`dialog[data-dh-modal="${target}"]`);if(dlg&&typeof dlg.showModal==='function'){if(!dlg.open)dlg.showModal();}return;}if(kind==='close-modal'){const dlg=demo.closest('dialog');if(dlg&&dlg.open)dlg.close();return;}if(kind==='menu-item'){const st=demo.closest('.dh-stage')?.querySelector('[data-dh-menu-status]');if(st)st.textContent='已触发：'+demo.textContent.trim();return;}if(kind==='retry'){const st=demo.closest('.error-state')?.querySelector('[data-dh-retry-status]');if(st)st.textContent='已发起重试（示例）';return;}const grp=demo.parentElement;if(grp){if(kind==='tab'){grp.querySelectorAll('[data-dh-demo="tab"]').forEach(b=>b.setAttribute('aria-selected',String(b===demo)));}else{grp.querySelectorAll(`[data-dh-demo="${kind}"]`).forEach(b=>b.setAttribute('aria-pressed',String(b===demo)));}window.piSegSync?.();}return;}const el=e.target.closest('[data-action]');if(!el||!shell.contains(el))return;const m=/^(\w+)\((?:(\d+)|'([a-z0-9-]+)')?\)/.exec(el.dataset.action);if(!m||!ACTIONS[m[1]])return;e.preventDefault();ACTIONS[m[1]](m[2]!==undefined?Number(m[2]):m[3]);});shell.addEventListener('input',e=>{if(e.target.id==='contract-designmd'&&contractEditor)contractEditor.text=e.target.value;else if(e.target.id==='review-route')reviewForm.route=e.target.value.trim();});shell.addEventListener('change',e=>{const p=e.target.dataset?.acceptPath;if(p&&contractDetail?.changes){const skip=contractDetail.skip||(contractDetail.skip=new Set());if(e.target.checked)skip.delete(p);else skip.add(p);home();[...app.querySelectorAll('[data-accept-path]')].find(n=>n.dataset.acceptPath===p)?.focus({preventScroll:true});}});shell.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches?.('g[data-action]')){e.preventDefault();e.target.dispatchEvent(new MouseEvent('click',{bubbles:true}));return;}const group=e.target.closest('[role="tablist"],.rt-chips');if(!group||!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const bs=[...group.querySelectorAll('button')],from=bs.indexOf(e.target);const to=e.key==='Home'?0:e.key==='End'?bs.length-1:Math.max(0,Math.min(bs.length-1,from+(e.key==='ArrowRight'?1:-1)));bs[to]?.click();const key=bs[to]?.dataset.action;[...shell.querySelectorAll('button')].find(b=>b.dataset.action===key)?.focus();});}syncRoute();shell.querySelector('.dh-desktop-title').hidden=routeInfo().kind!=='root';if(!catalog&&!loading&&!loadError)void refreshCatalog();return shell;}
-const ACTIONS={goSection,goLoop,chooseLoopArea,chooseAssetApp,chooseAssetTheme,chooseCompFamily,chooseContractApp,contractDraft,contractActivate,contractRollback,contractCancel,contractSubmit,contractDetail:contractDetailOpen,contractCloseDetail,contractsRetry,contractEdit,contractEditCancel,contractEditSave,contractAccept,contractLandOpen,contractShotsRequest,contractRefOpen,contractRefCancel,contractRefSubmit,reviewStart,reviewsRetry,reviewZoom,openLayer,openFlow,chooseFlow,readFile,chooseLoop,chooseInheritance,refreshCatalog,retryFile};
+const ACTIONS={goSection,goLoop,chooseLoopArea,chooseAssetApp,chooseAssetTheme,chooseCompFamily,chooseContractApp,contractDraft,contractActivate,contractRollback,contractCancel,contractSubmit,contractDetail:contractDetailOpen,contractCloseDetail,contractsRetry,contractEdit,contractEditCancel,contractEditSave,contractAccept,contractLandOpen,contractShotsRequest,contractRefOpen,contractRefCancel,contractRefSubmit,contractExportLoad,reviewStart,reviewsRetry,reviewZoom,openLayer,openFlow,chooseFlow,readFile,chooseLoop,chooseInheritance,refreshCatalog,retryFile};
 window.piDesignHarness={render,navigation};window.piRouteModules?.register('design-harness',{render});
 })();

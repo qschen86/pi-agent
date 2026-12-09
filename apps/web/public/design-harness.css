@@ -214,6 +214,14 @@
 .dh-app .dh-contract-form label{display:grid;gap:var(--sp-1);margin-top:var(--sp-3);font-size:var(--fs-base);font-weight:600}
 .dh-app .dh-contract-form input,.dh-app .dh-contract-form select{width:100%;min-height:var(--touch);padding:var(--sp-2) var(--sp-3);border:1px solid var(--border);border-radius:var(--r-md);background:var(--bg);font-weight:400}
 .dh-app .dh-contract-ref .dh-contract-form-actions{margin-top:var(--sp-2)}
+.dh-app .dh-export{margin-top:var(--sp-5)}
+.dh-app .dh-export-row{margin-top:var(--sp-3);padding-top:var(--sp-3);border-top:1px solid var(--border)}
+.dh-app .dh-export-row h4{margin:0;font-size:var(--fs-base)}
+.dh-app .dh-export-row p{margin:var(--sp-1) 0 0}
+.dh-app .dh-export-files{display:flex;flex-wrap:wrap;gap:var(--sp-2);margin-top:var(--sp-2)}
+.dh-app .dh-export-file{display:inline-flex;align-items:center;gap:var(--sp-2);max-width:100%;min-height:var(--touch);padding:0 var(--sp-3);border:1px solid var(--border);border-radius:var(--r-md);background:var(--bg);color:var(--accent);font-size:var(--fs-sm);text-decoration:none}
+.dh-app .dh-export-file span{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dh-app .dh-export-file small{flex:none;color:var(--muted)}
 .dh-app .dh-contract-ref-src{margin:0 0 var(--sp-3);font-size:var(--fs-sm);overflow-wrap:anywhere}
 .dh-app .dh-contract-form-actions{display:flex;justify-content:flex-end;align-items:center;gap:var(--sp-3);margin-top:var(--sp-3)}
 .dh-app .dh-form-error{margin:var(--sp-3) 0 0!important;color:var(--bad);font-size:var(--fs-base)}

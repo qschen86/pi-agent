@@ -2369,7 +2369,8 @@ export class RuntimeSessionManager extends EventEmitter {
       const touchedDesign = this.designUiTouched.has(pid);
       const priorDesign = priorEvents.some((e) => e.kind === "notice" && e.key.startsWith("platform-design:"));
       const enteredUiSceneLater = turnNo > 1 && !priorDesign && !input.prompt.startsWith(ENFORCEMENT_PROMPT_MARK) && (touchedDesign || DESIGN_UI_INTENT.test(input.prompt));
-      if (platformPromptOn && !input.prompt.startsWith(ENFORCEMENT_PROMPT_MARK) && hasDesignSystem(this.designRoot(b))) {
+      const designPromptOn = this.designScope(b);
+      if (designPromptOn && !input.prompt.startsWith(ENFORCEMENT_PROMPT_MARK) && hasDesignSystem(this.designRoot(b))) {
         const uiIntent = DESIGN_UI_INTENT.test(input.prompt);
         // 生效设计上下文（WP2）：按应用展开「哪一版合同在生效」+ token 入口 + 组件/模式索引。
         // revision 变了（重新签发或回退）也触发一次注入，避免模型沿用上一轮的变量名或取值。
@@ -2393,7 +2394,7 @@ export class RuntimeSessionManager extends EventEmitter {
       }
       // 现代网页写法（WP4）：上一轮回合末扫出比基线多的过时写法，这一轮派发时提醒一次（平台检查反馈轮不补，等人发的下一轮）。
       const legacyPending = this.designLegacyPending.get(pid);
-      if (platformPromptOn && legacyPending?.length && !input.prompt.startsWith(ENFORCEMENT_PROMPT_MARK)) {
+      if (designPromptOn && legacyPending?.length && !input.prompt.startsWith(ENFORCEMENT_PROMPT_MARK)) {
         this.designLegacyPending.delete(pid);
         const block = designLegacyReminderBlock(legacyPending);
         dispatchPrompt = prependPlatformPreamble(block, dispatchPrompt);
@@ -2401,7 +2402,7 @@ export class RuntimeSessionManager extends EventEmitter {
       }
       // 视觉评审（WP9）：上一轮后台评审出的重要 / 一般问题，这一轮人发消息时提醒一次。
       const reviewPending = this.designReviewPending.get(pid);
-      if (platformPromptOn && reviewPending?.length && !input.prompt.startsWith(ENFORCEMENT_PROMPT_MARK)) {
+      if (designPromptOn && reviewPending?.length && !input.prompt.startsWith(ENFORCEMENT_PROMPT_MARK)) {
         this.designReviewPending.delete(pid);
         const block = designVisualReminderBlock(reviewPending);
         dispatchPrompt = prependPlatformPreamble(block, dispatchPrompt);
@@ -2965,7 +2966,13 @@ export class RuntimeSessionManager extends EventEmitter {
       return { contexts: [], warnings: [`设计合同解析失败：${(e as Error).message}`], fingerprint: "error", storeRoot: this.designRevisionsRoot ?? "" };
     }
   };
-  private designDriftApplies = (b: SessionBinding): boolean => !!this.designDriftChecker && !b.evaluation && !b.projectRef && !b.role && !(b.roomRef && b.permissionMode === readOnlyPermissionMode(b.runtimeKind)) && hasDesignSystem(this.designRoot(b));
+  /**
+   * 设计治理（规范注入 + 回合末检查 + 写法 / 评审提醒）的适用范围：只豁免评估会话、项目角色会话（旧栈）和群聊只读成员。
+   * 群聊可写成员也带 role 绑定（room-member），但它在自己的 worktree 里真改界面文件，必须同样注入并检查——
+   * 不能沿用「有 role 就不给平台提示词」的口径（那条管的是公共记忆和技能，不是设计治理）。
+   */
+  private designScope = (b: SessionBinding): boolean => !b.evaluation && !b.projectRef && !(b.role && !b.roomRef) && !(b.roomRef && b.permissionMode === readOnlyPermissionMode(b.runtimeKind));
+  private designDriftApplies = (b: SessionBinding): boolean => !!this.designDriftChecker && this.designScope(b) && hasDesignSystem(this.designRoot(b));
 
   /** 回合开始给带设计规范的工作区拍一次快照，回合结束据此知道本轮改过哪些界面文件。与强约束记忆各拍各的，互不清理。 */
   private async markDesignBaseline(b: SessionBinding, turnNo: number): Promise<void> {
@@ -3049,6 +3056,14 @@ export class RuntimeSessionManager extends EventEmitter {
       });
       if (!problems.length) { done(); return null; }
       const lines = designDriftProblemLines(problems);
+      // 群聊成员只能由人在群里 @ 投递（ROOM_OWNED），平台不能自己续一轮：如实记下违规，留给人决定，部署门禁仍会拦。
+      if (b.roomRef) {
+        done();
+        this.ingest(pid, { key: `design-drift:${turnNo}`, kind: "notice", text: `设计规范检查发现本轮新增 ${problems.length} 处违规（群聊成员不自动续轮，请在群聊里 @ 它改；部署前仍会被门禁拦下）：${lines.slice(0, 3).join("；")}`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+        this.emit("session", { platformSessionId: pid });
+        this.store.audit({ type: "design-drift-room", platformSessionId: pid, turnNo, problems: problems.length });
+        return null;
+      }
       if (attempt >= MAX_ENFORCEMENT_RETRIES) {
         done();
         this.ingest(pid, { key: `design-drift:${turnNo}`, kind: "notice", text: `设计规范检查仍有 ${problems.length} 处新增违规（已提醒 ${attempt} 次，不再自动提醒；部署前仍会被门禁拦下）：${lines.slice(0, 3).join("；")}`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
@@ -3202,6 +3217,13 @@ export class RuntimeSessionManager extends EventEmitter {
         return false;
       }
       const lines = designPolishProblemLines(result.problems);
+      if (b.roomRef) {
+        this.designPolishEnforcement.delete(pid);
+        this.ingest(pid, { key: `design-polish:${turnNo}`, kind: "notice", text: `界面检查发现 ${lines.length} 类问题（群聊成员不自动续轮，请在群聊里 @ 它改）：${lines.slice(0, 3).join("；")}`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+        this.emit("session", { platformSessionId: pid });
+        this.store.audit({ type: "design-polish-room", platformSessionId: pid, turnNo, problems: result.problems.length });
+        return false;
+      }
       if (attempt >= MAX_ENFORCEMENT_RETRIES) {
         this.designPolishEnforcement.delete(pid);
         this.ingest(pid, { key: `design-polish:${turnNo}`, kind: "notice", text: `界面检查仍有 ${lines.length} 类问题（已提醒 ${attempt} 次，不再自动提醒）：${lines.slice(0, 3).join("；")}`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);

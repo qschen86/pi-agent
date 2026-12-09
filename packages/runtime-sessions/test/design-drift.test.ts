@@ -257,6 +257,45 @@ describe("manager: 设计漂移守护", () => {
     expect(driver.turns).toHaveLength(1);
   }, 60000);
 
+  // 群聊成员都带 role 绑定（room-member）。可写成员在自己的 worktree 里真改界面文件，必须同样注入规范并做回合末检查；
+  // 但成员只能由人在群里 @ 投递（ROOM_OWNED），查到违规只留通知、不自动续轮。只读成员仍豁免。
+  const startMember = async (permissionMode: string, prompt = "把按钮改成圆角") => {
+    const { session } = await mgr.create({ idempotencyKey: `dd-room-${permissionMode}`, runtimeKind: "codex", workspace: ws, title: "群 · @a", prompt: "等待人类 @", permissionMode,
+      roomRef: { roomId: "room-1", memberId: "mem-1" }, deferFirstTurn: true, role: { definitionRef: "room-member@1", templateVersion: "room@1", instructions: "你是群聊成员 @a" },
+      confirmedProfileVersion: mgr.profile("codex")!.checkedAt } as never, "test");
+    const pid = session.platformSessionId;
+    await expect(mgr.sendTurn(pid, { idempotencyKey: `dd-room-direct-${permissionMode}`, prompt, expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test")).rejects.toMatchObject({ code: "ROOM_OWNED" });
+    await mgr.sendTurn(pid, { idempotencyKey: `dd-room-turn-${permissionMode}`, prompt, expectedRevision: mgr.store.binding(pid)!.bindingRevision, roomDelivery: true } as never, "test");
+    await until(() => driver.turns.length === 1);
+    return pid;
+  };
+
+  it("群聊可写成员：注入规范、回合末照样检查；查到违规只在时间线留通知，不绕过群聊自动续轮", async () => {
+    const pid = await startMember("auto-review");
+    expect(driver.turns[0]!.args.prompt.startsWith(DESIGN_CONTEXT_MARK)).toBe(true);
+    expect(mgr.store.events(pid).find((e) => e.key.startsWith("platform-design:"))?.injection?.label).toBe("平台设计规范");
+    put("apps/web/public/styles.css", "a{color:var(--text)}\nb{color:#123}\n");
+    finish(0);
+    await until(() => mgr.store.events(pid).some((e) => e.key.startsWith("design-drift:")), 15000);
+    await tick(100);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ changed: ["apps/web/public/styles.css"] });
+    const notice = mgr.store.events(pid).find((e) => e.key.startsWith("design-drift:"))!;
+    expect(notice.text).toContain("群聊成员不自动续轮");
+    expect(notice.text).toContain("apps/web/public/styles.css:3");
+    expect(driver.turns).toHaveLength(1);
+  }, 60000);
+
+  it("群聊只读成员：不注入规范、不检查", async () => {
+    await startMember("read-only");
+    expect(driver.turns[0]!.args.prompt.startsWith(DESIGN_CONTEXT_MARK)).toBe(false);
+    put("apps/web/public/styles.css", "b{color:#123}\n");
+    finish(0);
+    await tick(300);
+    expect(calls).toHaveLength(0);
+    expect(driver.turns).toHaveLength(1);
+  }, 60000);
+
   it("does nothing in a repo without a design system", async () => {
     rmSync(join(ws, "docs/design"), { recursive: true });
     expect(hasDesignSystem(ws)).toBe(false);

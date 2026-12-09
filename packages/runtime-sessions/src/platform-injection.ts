@@ -79,7 +79,7 @@ export function platformChecks(events: readonly ProjectedEvent[]): PlatformCheck
 
 /** Only paths, never credentials, travel through native developer instructions. */
 export function runtimeRecordInstructions(access:{contextFile:string;clientPath:string}):string{
- return `平台记录入口：新建笔记/待办/日程调用 node ${JSON.stringify(access.clientPath)} --context ${JSON.stringify(access.contextFile)}（stdin 传 JSON，首次使用先跑 --help 看字段）。周期日程缺起算日先问一句，问不到按 --help 用 schedulePending 勿降级为待办；禁止读取/改写上下文凭据，禁止按正文猜来源。`;
+ return `平台记录入口：新建笔记/待办/日程调用 node ${JSON.stringify(access.clientPath)} --context ${JSON.stringify(access.contextFile)}（stdin 传 JSON，首次使用先跑 --help 看字段）；text 只写事项本身，不带「记录一下」「提醒我」这类交代和提醒词；提醒提前量与时间分别用 schedule 与正文里的提前量表达。周期日程缺起算日先问一句，问不到按 --help 用 schedulePending 勿降级为待办；禁止读取/改写上下文凭据，禁止按正文猜来源。`;
 }
 
 /** 注入给所有非只读/非评测会话的进程清理规范，避免 macOS/BSD pkill 误杀代理与后台服务。 */

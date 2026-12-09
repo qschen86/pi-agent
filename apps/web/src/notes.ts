@@ -220,6 +220,8 @@ export interface Note {
   text: string;
   /** AI 基础整理的原文与待人工决定的建议；只针对当前正文。 */
   writing?: NoteWriting;
+  /** 正文是按原话改写的日程标题（原话不保留）：标题里不再有「提前多久」这类提醒语，改标题时不要因此把已存的提醒算丢。 */
+  titleFromAi?: boolean;
   /** 记下的时刻（ISO） */
   createdAt: string;
   /** 最近一次编辑的时刻；从未编辑过则为空 */
@@ -367,6 +369,7 @@ function isNote(value: unknown): value is Note {
     && (n.updatedAt === undefined || typeof n.updatedAt === "string")
     && (n.done === undefined || typeof n.done === "boolean")
     && (n.doneAt === undefined || typeof n.doneAt === "string")
+    && (n.titleFromAi === undefined || typeof n.titleFromAi === "boolean")
     && (n.images === undefined || (Array.isArray(n.images) && n.images.every(isImage)))
     && (n.documents === undefined || (Array.isArray(n.documents) && n.documents.every(isDocument)))
     && (n.schedule === undefined || (!!n.schedule && typeof n.schedule === "object" && !Array.isArray(n.schedule)))
@@ -882,7 +885,7 @@ export class NoteStore {
    * 只改提供的字段；改文字、图片或日程时刷新 updatedAt（`touch: false` 时不刷新，例如 AI 判断大类写入时间），
    * 改完成状态时维护 doneAt。kindSource 传 null 表示清掉。
    */
-  update(id: string, patch: { text?: string; images?: NoteImage[]; documents?: NoteDocument[]; done?: boolean; schedule?: NoteSchedule | null; schedulePending?: NoteSchedulePending | null; kind?: NoteKind; kindSource?: "ai" | "user" | null; kindPending?: boolean; pinned?: boolean; touch?: boolean; writing?: NoteWriting | null }, at = new Date().toISOString()): Note | undefined {
+  update(id: string, patch: { text?: string; images?: NoteImage[]; documents?: NoteDocument[]; done?: boolean; schedule?: NoteSchedule | null; schedulePending?: NoteSchedulePending | null; kind?: NoteKind; kindSource?: "ai" | "user" | null; kindPending?: boolean; titleFromAi?: boolean; pinned?: boolean; touch?: boolean; writing?: NoteWriting | null }, at = new Date().toISOString()): Note | undefined {
     const index = this.notes.findIndex((n) => n.id === id);
     if (index < 0) return undefined;
     // 把旧告警识别出的来源一并保留，编辑正文后也不会退回人的日历。
@@ -906,6 +909,7 @@ export class NoteStore {
     if (patch.kind !== undefined) next.kind = patch.kind;
     if (patch.kindSource !== undefined) { if (patch.kindSource) next.kindSource = patch.kindSource; else delete next.kindSource; }
     if (patch.kindPending !== undefined) { if (patch.kindPending) next.kindPending = true; else delete next.kindPending; }
+    if (patch.titleFromAi !== undefined) { if (patch.titleFromAi) next.titleFromAi = true; else delete next.titleFromAi; }
     if (patch.pinned !== undefined) {
       if (patch.pinned) { next.pinned = true; if (!next.pinnedAt) next.pinnedAt = at; }
       else { delete next.pinned; delete next.pinnedAt; }

@@ -88,6 +88,25 @@ export interface ReferenceModule {
   draftFromReference(input: Record<string, unknown>): { revision: string; digest: string };
 }
 const referenceCache = new Map<string, Promise<ReferenceModule>>();
+
+const EXPORT_LIB = 'scripts/lib/design-export.mjs';
+export interface ExportModule {
+  EXPORT_FORMATS: Record<string, { label: string; hint: string }>;
+  exportSourceOf(input: { repoRoot: string; storeRoot: string; appId: string }): { text: string; base: string; source: string; revision: string | null };
+  exportDesign(text: string, format: string, opts: { base: string; source: string }): Promise<{ format: string; version: string; files: Array<{ name: string; mime: string; content: string }>; notes: string[] }>;
+}
+const exportCache = new Map<string, Promise<ExportModule>>();
+/** 导出库同样只从源码树导入；缺文件时明确不可用。 */
+export function loadExportModule(root: string): Promise<ExportModule> {
+  const file = join(root, EXPORT_LIB);
+  if (!existsSync(file)) return Promise.reject(Object.assign(new Error(`找不到 ${EXPORT_LIB}（当前源码树不支持导出）`), { code: 'unavailable' }));
+  let pending = exportCache.get(file);
+  if (!pending) {
+    pending = (import(pathToFileURL(file).href) as Promise<ExportModule>).catch((e) => { exportCache.delete(file); throw e; });
+    exportCache.set(file, pending);
+  }
+  return pending;
+}
 /** 参考起草的库同样只从源码树导入；缺文件时明确不可用。 */
 export function loadReferenceModule(root: string): Promise<ReferenceModule> {
   const file = join(root, REFERENCE_LIB);
@@ -232,6 +251,33 @@ export function mountDesignContracts(
   app.get('/api/design-harness/contracts', async (c) => {
     const denied = guard(c); if (denied) return denied;
     return c.json(await designContracts(options.root, options.storeRoot));
+  });
+
+  // 导出给其他工具（Tailwind v3 / v4 / DTCG）：有生效合同用生效版存档，没有用当前代码；只读，不写仓库也不改合同。
+  // 单独的前缀：/contracts/:appId/:revision 会把 /contracts/x/export 当成版本号。
+  app.get('/api/design-harness/contract-export/:appId', async (c) => {
+    const denied = guard(c); if (denied) return denied;
+    const appId = c.req.param('appId');
+    const format = c.req.query('format') ?? '';
+    try {
+      const mod = await loadExportModule(options.root);
+      if (!(format in mod.EXPORT_FORMATS)) return c.json({ error: `不支持的导出格式：${format || '（空）'}（可选：${Object.keys(mod.EXPORT_FORMATS).join(' / ')}）`, code: 'input' }, 400);
+      const src = mod.exportSourceOf({ repoRoot: options.root, storeRoot: options.storeRoot, appId });
+      const out = await mod.exportDesign(src.text, format, { base: src.base, source: src.source });
+      // ?download=1&file=<文件名>：直接回这个文件（附件），页面上用普通链接下载，手机 PWA 也稳。
+      if (c.req.query('download')) {
+        const file = out.files.find((f) => f.name === c.req.query('file'));
+        if (!file) return c.json({ error: `这次导出里没有文件 ${c.req.query('file') ?? '（空）'}（可能生效版本刚变了，刷新后再下）`, code: 'input' }, 404);
+        c.header('Content-Type', `${file.mime}; charset=utf-8`);
+        c.header('Content-Disposition', `attachment; filename="${file.name.replace(/[^A-Za-z0-9._-]/g, '_')}"`);
+        return c.body(file.content);
+      }
+      return c.json({ appId, format, label: mod.EXPORT_FORMATS[format]!.label, source: src.source, revision: src.revision, version: out.version, notes: out.notes, files: out.files });
+    } catch (e) {
+      const err = e as Error & { code?: string };
+      const status = err.code === 'unavailable' ? 503 : err.code === 'emit' ? 422 : errorStatus(err.code);
+      return c.json({ error: err.message, code: err.code ?? 'export-error' }, status as 400);
+    }
   });
 
   app.get('/api/design-harness/contracts/:appId/:revision', async (c) => {

@@ -12,13 +12,14 @@ import { noteMatchesSearch, parseNoteSearchQuery } from "./note-search.js";
 import { NoteIterations } from "./note-iterations.js";
 import { NoteCategories } from "./note-categories.js";
 import { NoteKinds } from "./note-kind.js";
+import { queueLegacyScheduleTitles } from "./note-title-backfill.js";
 import { NOTE_MAX_CATEGORIES } from "./note-category-policy.js";
 import { alignLunarStart } from "./lunar.js";
 import { NoteStore, NOTE_MAX_LENGTH, NOTE_SCHEDULE_MAX_REPEATS, NoteImageError, NoteDocumentError, isNoteRepeat, isNoteRemind, normalizeNoteRepeat } from "./notes.js";
 import type { Note, NoteDocument, NoteImage, NoteImportEntry, NoteKind, NoteRepeat, NoteSchedule, NoteSchedulePending, NoteWriting } from "./notes.js";
 import { noteDisplayKind, isNoteAutomation } from "./notes.js";
 import { noteScheduleExpired } from "./calendar.js";
-import { withNoteRemind } from "./note-reminder.js";
+import { withNoteRemind, explicitNoteRemindOffsets } from "./note-reminder.js";
 import { pendingScheduleSuggest, scheduleFromPending } from "./note-schedule-pending.js";
 import { EventEmitter } from "node:events";
 import { realpathSync, statSync } from "node:fs";
@@ -477,7 +478,7 @@ export class ConsoleService extends EventEmitter {
       ...(kind || isEvent ? { kind: kind ?? "todo", kindSource: "user" as const } : this.noteKinds.enabled ? { kindPending: true } : {}),
       ...(pendingSchedule ? { schedulePending: pendingSchedule } : {}),
       ...(options.pinned ? { pinned: true } : {}),
-      ...(this.noteKinds.enabled && body && !isEvent && !options.skipWriting ? { writing: { state: "pending" as const } } : {})
+      ...(this.noteKinds.enabled && body && !options.skipWriting && !isNoteAutomation(options.automation) ? { writing: { state: "pending" as const } } : {})
     };
     const note = this.notes.add(body, undefined, images, plannedSchedule ?? undefined, { ...meta, ...(documents.length ? { documents } : {}) }, options.applyRelations, options.relationContext);
     if (note.automation) {
@@ -489,6 +490,17 @@ export class ConsoleService extends EventEmitter {
     this.noteCategories.sync();
     this.noteIterations.sync();
     return this.noteRelations.decorate([this.noteCategories.decorate(note)])[0];
+  }
+
+  /**
+   * 存量：把还照抄原话（「记录一下，明天三点提醒我开会」）的日程排一次标题改写。
+   * 走新建时同一条模型链路（规则见 note-title-backfill.ts），幂等：改写成功后不再命中。
+   */
+  backfillScheduleTitles(): number {
+    if (!this.noteKinds.enabled) return 0;
+    const queued = queueLegacyScheduleTitles(this.notes);
+    if (queued.length) this.noteKinds.enqueue("");
+    return queued.length;
   }
 
   /**
@@ -597,7 +609,15 @@ export class ConsoleService extends EventEmitter {
     // 本次显式给了提醒（补日期这类操作）就以它为准，不被「正文里没写提前多久」覆盖。
     if (patch.schedule !== undefined || patch.text !== undefined) {
       const schedule = next.schedule !== undefined ? next.schedule : existing.schedule;
-      if (schedule) next.schedule = keepExplicitRemind(withNoteRemind(schedule, next.text !== undefined ? next.text : existing.text), next.schedule !== undefined ? next.schedule : null);
+      const text = next.text !== undefined ? next.text : existing.text;
+      if (schedule) {
+        // 正文是 AI 改写的标题时，提醒语已经不在正文里：这次没写新的提前量，就沿用已存的提醒，
+        // 不把用户明说过的提醒算丢，也不让标题里的场景词改写原来的提醒。
+        const stored = schedule.remind ?? existing.schedule?.remind;
+        next.schedule = existing.titleFromAi && !explicitNoteRemindOffsets(text).length
+          ? stored ? { ...schedule, remind: { ...stored, offsets: [...stored.offsets] } } : schedule
+          : keepExplicitRemind(withNoteRemind(schedule, text), next.schedule !== undefined ? next.schedule : null);
+      }
     }
     if (patch.done !== undefined) {
       if (typeof patch.done !== "boolean") throw new ConsoleError("done 必须是布尔值");

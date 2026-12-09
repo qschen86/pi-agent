@@ -2,8 +2,12 @@
  * Each synchronous critical section owns a unique intent. Only an OS-confirmed dead
  * local PID is skipped; unreadable/foreign/live owners remain fences. Dead intents
  * stay as evidence so concurrent recovery never unlinks a successor's lock.
+ * A live PID that the OS started after the intent was last written is a reused PID,
+ * not the intent's owner (2026-12-08: a Nov 14 intent fenced every scope once macOS
+ * gave its PID to sirittsd), so that intent counts as dead too.
  */
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { createHash, randomUUID } from "node:crypto";
 import { hostname } from "node:os";
 import { join } from "node:path";
@@ -14,6 +18,35 @@ function dead(pid: number): boolean {
  try { process.kill(pid, 0); return false; }
  catch (error) { return (error as NodeJS.ErrnoException).code === "ESRCH"; }
 }
+// Only intents untouched this long pay for a process-start lookup; a real owner holds
+// the mutex for one synchronous section, so it is never this old in practice.
+const REUSE_CHECK_AFTER_MS = 5_000;
+const reused = new Set<string>();
+/** Seconds since the process started, from ps etime ([[dd-]hh:]mm:ss); undefined when unknown. */
+function elapsedSeconds(pid: number): number | undefined {
+ let out: string;
+ try { out = execFileSync("ps", ["-o", "etime=", "-p", String(pid)], {encoding: "utf8", env: {...process.env, LC_ALL: "C"}, timeout: 2_000, stdio: ["ignore", "pipe", "ignore"]}).trim(); }
+ catch { return; }
+ const match = /^(?:(\d+)-)?(?:(\d+):)?(\d+):(\d+)$/.exec(out);
+ if (!match) return;
+ const [, d, h, m, sec] = match;
+ return ((Number(d ?? 0) * 24 + Number(h ?? 0)) * 60 + Number(m)) * 60 + Number(sec);
+}
+/** True only with OS proof that the live process holding `pid` started after the intent was written. */
+function reusedPid(path: string, name: string, pid: number): boolean {
+ if (reused.has(name)) return true;
+ let written: number;
+ try { written = statSync(path).mtimeMs; } catch { return false; }
+ const now = Date.now();
+ if (now - written < REUSE_CHECK_AFTER_MS) return false;
+ const elapsed = elapsedSeconds(pid);
+ if (elapsed === undefined) return false;
+ // etime is whole seconds (floored); allow one second of slack so a real owner never looks younger.
+ const startedAt = now - (elapsed + 1) * 1000;
+ if (startedAt <= written) return false;
+ reused.add(name);
+ return true;
+}
 function intents(dir: string, own: string): Array<{name: string; ticket: number | null}> | undefined {
  const result: Array<{name: string; ticket: number | null}> = [];
  for (const name of readdirSync(dir)) {
@@ -22,7 +55,7 @@ function intents(dir: string, own: string): Array<{name: string; ticket: number 
   if (!match || match[1] !== host || !Number.isSafeInteger(Number(match[2]))) return;
   const pid = Number(match[2]);
   // Filename ownership is published atomically even if death interrupted its content.
-  if (dead(pid)) continue;
+  if (dead(pid) || reusedPid(join(dir, name), name, pid)) continue;
   let value: Intent;
   try { value = JSON.parse(readFileSync(join(dir, name), "utf8")); }
   catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; return; }
