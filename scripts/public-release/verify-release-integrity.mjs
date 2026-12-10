@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { validatePayload } from '../../apps/homebrew/src/payload.mjs';
 import { assertSafeTree, scanSecrets } from '../../apps/homebrew/src/release-safety.mjs';
+import { checkReleaseDesign } from './design-assets.mjs';
 
 const options = Object.fromEntries(process.argv.slice(2).reduce((out, item, i, all) => { if (i % 2 === 0) out.push([item.replace(/^--/, ''), all[i + 1]]); return out; }, []));
 for (const key of ['release', 'pi-source', 'npm-source', 'image-sources', 'evidence']) assert.ok(options[key], `Missing ${key}`);
@@ -62,8 +63,18 @@ try {
   for (const [, file] of html.matchAll(/(?:src|href)="\/([^"?#]+\.(?:js|css))(?:[?"#])/g)) assert.ok(existsSync(join(payload, 'layout/apps/web/public', file)), 'Missing static asset');
   // Rebuild from the actual published source archive, with a clean lockfile install.
   console.log('Archive safety, checksums, dependency licenses and static resources: passed');
+  // 设计资产：必要资产缺失、私有资产漏出就拦；装完冒烟跑不起来（环境 / 网络）只提醒并写进证据。
+  stage = 'design assets';
+  const designAssets = checkReleaseDesign(sourceRoot, { stage: 'assets' });
+  assert.equal(designAssets.decision, 'pass', `Design assets: ${designAssets.detail}`);
+  console.log(`Design assets in source archive: passed (${designAssets.total} files)`);
   stage = 'source lockfile installation';
   run('npm', ['ci', '--ignore-scripts', '--no-audit', '--no-fund'], sourceRoot);
+  stage = 'design smoke';
+  const designSmoke = checkReleaseDesign(sourceRoot, { stage: 'installed' });
+  assert.notEqual(designSmoke.decision, 'block', `Design smoke: ${designSmoke.detail}`);
+  if (designSmoke.decision === 'warn') console.warn(`::warning title=Design smoke unavailable::${designSmoke.detail}`);
+  else console.log('Design contract parsing and honest-unavailable panel after clean install: passed');
   stage = 'source rebuild';
   const rebuilt = join(root, 'rebuilt');
   run(process.execPath, ['scripts/build-homebrew-payload.mjs', '--output', rebuilt, '--pi-source', options['pi-source'], '--npm-source', options['npm-source'], '--image-sources', options['image-sources']], sourceRoot);
@@ -80,7 +91,7 @@ try {
   stage = 'rebuilt payload smoke';
   run(process.execPath, ['scripts/check-homebrew-payload.mjs', rebuilt], sourceRoot);
   mkdirSync(options.evidence, { recursive: true });
-  writeFileSync(join(options.evidence, 'integrity.json'), JSON.stringify({ schema: 1, version, archiveHash: digest(join(options.release, `pi-agent-${version}-macos-arm64.tar.gz`)), assetManifestHash: digest(join(options.release, 'SHA256SUMS')), security: true, packageIntegrity: true, sourceRebuild: true, payloadSmoke: true }, null, 2));
+  writeFileSync(join(options.evidence, 'integrity.json'), JSON.stringify({ schema: 1, version, archiveHash: digest(join(options.release, `pi-agent-${version}-macos-arm64.tar.gz`)), assetManifestHash: digest(join(options.release, 'SHA256SUMS')), security: true, packageIntegrity: true, sourceRebuild: true, payloadSmoke: true, designAssets: { policy: designAssets.policy, assets: 'ok', smoke: designSmoke.status, ...(designSmoke.decision === 'warn' ? { warning: designSmoke.detail } : {}) } }, null, 2));
   console.log('Release security, integrity, source rebuild and payload smoke: passed');
 } catch (error) {
   // Child stderr may contain upstream configuration; never echo it or command arguments.

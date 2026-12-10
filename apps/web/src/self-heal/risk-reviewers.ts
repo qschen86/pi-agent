@@ -5,7 +5,7 @@
  *   调用前先查额度快照：已耗尽的直接跳过不试，挑第 1 个可用的发起无副作用只读单轮评审；
  * - 所有备选都没有可用额度时交由 evaluateRisk 直接转人工。
  */
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { ModelInvocationPort, RoleModelConfig } from "@pi-agent/model-port";
@@ -92,8 +92,9 @@ function formatResetBeijing(ts: number): string {
 export function createDriverModelPort(
   workspaceRoot: string,
   driver: RuntimeDriver,
-  opts: { model: string; effort?: string; onRateLimit?: (s: Omit<RateLimitSnapshot, "identityScopeId" | "runtimeKind">) => void }
+  opts: { model: string; effort?: string; onRateLimit?: (s: Omit<RateLimitSnapshot, "identityScopeId" | "runtimeKind">) => void; purpose?: string }
 ): ModelInvocationPort {
+  const purpose = opts.purpose ?? "自愈风险评估";
   let fatalCallError: Error | undefined;
   return {
     async complete(config, call) {
@@ -112,6 +113,8 @@ export function createDriverModelPort(
             ...(opts.effort ? { effort: opts.effort } : {}),
             clientMessageId: randomUUID(),
             prompt: call.prompt,
+            // 看图评审（v4.30 P0-c）：模型端口收到的图片原样交给 runtime 驱动（Claude / Codex 都支持图片输入）
+            ...(call.images?.length ? { images: call.images.map((i) => { const data = Buffer.from(i.bytes).toString("base64"); return { mimeType: i.mediaType, data, sha256: createHash("sha256").update(i.bytes).digest("hex") }; }) } : {}),
             roleInstructions: `${call.system}\n只输出符合要求的 JSON，不要调用任何工具、不要读取文件、不要访问网络。`,
             readOnlyRoom: true,
             permissionMode: readOnlyPermissionMode(driver.kind)
@@ -127,13 +130,13 @@ export function createDriverModelPort(
                 messages.set(event.key, event.text);
               }
             },
-            async approval() { return { approve: false, reason: "自愈风险评估不允许工具操作" }; }
+            async approval() { return { approve: false, reason: `${purpose}不允许工具操作` }; }
           }
         );
         const deadline = new Promise<never>((_, reject) => {
           timeout = setTimeout(() => {
             void handle.interrupt().catch(() => {});
-            reject(new Error(`${driver.kind} 风险评估调用超时`));
+            reject(new Error(`${driver.kind} ${purpose}调用超时`));
           }, config.timeoutMs);
           timeout.unref();
         });
@@ -186,48 +189,44 @@ export async function resolveRiskReviewers(deps: RiskReviewerRuntimeDeps): Promi
   const order = deps.backupOrder ?? RISK_BACKUP_RUNTIMES;
   const backups: RiskReviewer[] = [];
   for (const kind of order) {
-    const profile = deps.profile(kind);
-    if (!profile?.identity) {
-      backups.push({ label: kind, skipReason: "未检查连接或未登录" });
-      continue;
-    }
-    const chosen = resolveRuntimeDefaultModel(kind, profile, settings);
-    if (!chosen) {
-      backups.push({ label: kind, skipReason: "没有可用的默认模型" });
-      continue;
-    }
-    const label = `${kind}/${chosen.model}`;
-    const quota = await deps.readRateLimit(kind, profile.identity.identityScopeId).catch(() => undefined);
-    const exhaustedUntil = quota
-      ? stillExhaustedUntil(quota, now().getTime(), { runtimeKind: kind, model: chosen.model, ...(chosen.modelLabel ? { modelLabel: chosen.modelLabel } : {}) })
-      : undefined;
-    if (exhaustedUntil) {
-      backups.push({ label, skipReason: `额度已耗尽（预计 ${formatResetBeijing(exhaustedUntil)} 重置）` });
-      continue;
-    }
-    const driver = deps.driver(kind);
-    if (!driver) {
-      backups.push({ label, skipReason: "运行时驱动未就绪" });
-      continue;
-    }
-    const scopeId = profile.identity.identityScopeId;
-    const port = createDriverModelPort(deps.workspaceRoot, driver, {
-      model: chosen.model,
-      ...(chosen.effort ? { effort: chosen.effort } : {}),
-      ...(deps.saveRateLimit ? { onRateLimit: (s) => deps.saveRateLimit!(kind, scopeId, s) } : {})
-    });
-    const config: RoleModelConfig = {
-      role: "selfHealRisk" as RoleModelConfig["role"],
-      provider: kind,
-      model: chosen.model,
-      ...(chosen.effort ? { thinking: chosen.effort as RoleModelConfig["thinking"] } : {}),
-      promptVersion: "selfHealRisk@1",
-      schemaVersion: "selfHealRisk@1",
-      timeoutMs: 300_000,
-      maxAttempts: 2
-    };
-    backups.push({ runtime: kind, label, port, config });
+    backups.push(await resolveRuntimeSeat(kind, deps, { role: "selfHealRisk" as RoleModelConfig["role"], promptVersion: "selfHealRisk@1", schemaVersion: "selfHealRisk@1", timeoutMs: 300_000, maxAttempts: 2 }));
   }
 
   return { primary, backups };
+}
+
+/** 一个订阅制 runtime 席位能不能用、用哪个模型：未登录 / 没默认模型 / 额度耗尽 / 驱动没就绪都给出跳过原因，不试。 */
+export async function resolveRuntimeSeat(
+  kind: RuntimeKind,
+  deps: Pick<RiskReviewerRuntimeDeps, "workspaceRoot" | "settings" | "profile" | "driver" | "readRateLimit" | "saveRateLimit" | "now">,
+  base: Pick<RoleModelConfig, "role" | "promptVersion" | "schemaVersion" | "timeoutMs" | "maxAttempts">,
+  purpose?: string
+): Promise<RiskReviewer> {
+  const now = deps.now ?? (() => new Date());
+  const profile = deps.profile(kind);
+  if (!profile?.identity) return { label: kind, skipReason: "未检查连接或未登录" };
+  const chosen = resolveRuntimeDefaultModel(kind, profile, deps.settings());
+  if (!chosen) return { label: kind, skipReason: "没有可用的默认模型" };
+  const label = `${kind}/${chosen.model}`;
+  const quota = await deps.readRateLimit(kind, profile.identity.identityScopeId).catch(() => undefined);
+  const exhaustedUntil = quota
+    ? stillExhaustedUntil(quota, now().getTime(), { runtimeKind: kind, model: chosen.model, ...(chosen.modelLabel ? { modelLabel: chosen.modelLabel } : {}) })
+    : undefined;
+  if (exhaustedUntil) return { label, skipReason: `额度已耗尽（预计 ${formatResetBeijing(exhaustedUntil)} 重置）` };
+  const driver = deps.driver(kind);
+  if (!driver) return { label, skipReason: "运行时驱动未就绪" };
+  const scopeId = profile.identity.identityScopeId;
+  const port = createDriverModelPort(deps.workspaceRoot, driver, {
+    model: chosen.model,
+    ...(chosen.effort ? { effort: chosen.effort } : {}),
+    ...(deps.saveRateLimit ? { onRateLimit: (s) => deps.saveRateLimit!(kind, scopeId, s) } : {}),
+    ...(purpose ? { purpose } : {})
+  });
+  const config: RoleModelConfig = {
+    ...base,
+    provider: kind,
+    model: chosen.model,
+    ...(chosen.effort ? { thinking: chosen.effort as RoleModelConfig["thinking"] } : {})
+  };
+  return { runtime: kind, label, port, config };
 }

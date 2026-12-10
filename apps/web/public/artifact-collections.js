@@ -413,7 +413,7 @@
   /** 修改标签：和待办编辑态同款——已选是 chips，＋添加分类展开左一级 / 右二级两列，可多选、可新建。 */
   function openTagEditor(target, options = {}) {
     if (!target) return null;
-    const dialog = hh("dialog", { class: "artifact-tag-sheet", "aria-label": "修改标签" });
+    const dialog = hh("dialog", { class: "artifact-tag-sheet", "aria-label": "修改标签", closedby: "any" });
     const head = hh("header", { class: "artifact-tag-head" });
     const body = hh("div", { class: "artifact-tag-body" });
     const foot = hh("footer", { class: "artifact-tag-foot" });
@@ -441,7 +441,6 @@
     };
     const close = () => { try { dialog.close(); } catch { /* 已关闭 */ } dialog.remove(); };
     dialog.addEventListener("cancel", (event) => { event.preventDefault(); close(); });
-    dialog.addEventListener("click", (event) => { if (event.target === dialog) close(); });
 
     function drawHead() {
       head.replaceChildren(
@@ -584,7 +583,7 @@
     };
     if (!ctx.item && ctx.source) ctx.item = findBySource(ctx.source);
 
-    const dialog = hh("dialog", { class: "artifact-collect-sheet", "aria-label": "加入产物" });
+    const dialog = hh("dialog", { class: "artifact-collect-sheet", "aria-label": "加入产物", closedby: "any" });
     const head = hh("header", { class: "artifact-collect-head" });
     const body = hh("div", { class: "artifact-collect-body" });
     const foot = hh("footer", { class: "artifact-collect-foot" });
@@ -592,7 +591,6 @@
 
     const close = () => { try { dialog.close(); } catch { /* 已关闭 */ } dialog.remove(); };
     dialog.addEventListener("cancel", (ev) => { ev.preventDefault(); close(); });
-    dialog.addEventListener("click", (ev) => { if (ev.target === dialog) close(); });
 
     function setBusy(busy) { ctx.busy = busy; draw(); }
 
@@ -1347,9 +1345,9 @@
     const dialog = document.createElement("dialog");
     dialog.className = "artifact-collect-sheet artifact-category-manager";
     dialog.setAttribute("aria-label", "产物分类管理");
+    dialog.setAttribute("closedby", "any");
     const close = () => { try { dialog.close(); } catch { /* 已关闭 */ } dialog.remove(); onChange?.(); };
     dialog.addEventListener("cancel", (ev) => { ev.preventDefault(); close(); });
-    dialog.addEventListener("click", (ev) => { if (ev.target === dialog) close(); });
     HOST = { getFilter: () => "", onSelect: null, onClose: close, title: "分类 · 我的产物" };
     dialog.append(directory());
     document.body.append(dialog);

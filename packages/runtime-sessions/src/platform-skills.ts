@@ -79,7 +79,7 @@ export function listPlatformSkills(root = PLATFORM_SKILLS_ROOT, disabled: Disabl
 }
 
 /** 平台补在提示词最前面的几类前缀（技能说明 / 技能目录、公共记忆、设计规范入口、降级运行规范）；前端展示只还原分隔符之后的用户原文。 */
-const PLATFORM_PREFIXES = ["【平台技能", "【平台公共记忆", "【平台设计规范", "【平台运行规范"] as const;
+const PLATFORM_PREFIXES = ["【平台技能", "【平台公共记忆", "【平台设计规范", "【平台运行规范", "【平台表达规范"] as const;
 const hasPlatformPrefix = (text: string): boolean => PLATFORM_PREFIXES.some((p) => text.startsWith(p));
 
 /** 平台补的技能文字与用户原文之间的分隔；用户原文一定在它后面。展示层靠它还原用户原文。 */

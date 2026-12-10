@@ -1,16 +1,56 @@
 // 回合检查与 attest 共用的目标规划及覆盖判定；只读源码与 git diff，不执行候选代码。
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join, posix } from 'node:path';
 
 export const COVERAGE_VERSION = 2;
+
+/* ------------------- 候选提交口径：三道门禁（界面检查 / attest / 发布证据）共用 ------------------- */
+
+/** 入口 HTML 里的资源版本号由部署集成按各文件字节重算并补提交（宿主生成），不算界面改动。 */
+export const VERSIONED_HTML = 'apps/web/public/index.html';
+export const stripAssetVersions = (text) => String(text).replace(/((?:src|href)=["'][^"'?]+)\?v=[a-f0-9]+(?=["'])/g, '$1');
+/** 两份入口 HTML 去掉资源版本号后相同 = 只改了版本号。任一份读不到时不算（照常当界面改动）。 */
+export const versionOnlyHtmlChange = (before, after) => before !== undefined && after !== undefined && stripAssetVersions(before).trim() === stripAssetVersions(after).trim();
+
+const gitIn = (repo, args, opts = {}) => spawnSync('git', ['-C', repo, '-c', 'core.hooksPath=/dev/null', ...args], { encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, ...opts });
+/** 在提交上读文件；rev 为空或 'WORKTREE' 时读工作区。读不到返回 undefined。 */
+export function readAt(repo, rev, path) {
+  if (!rev || rev === 'WORKTREE') { try { return readFileSync(join(repo, path), 'utf8'); } catch { return undefined; } }
+  const r = gitIn(repo, ['show', `${rev}:${path}`]);
+  return r.status === 0 ? r.stdout : undefined;
+}
+/** 改动清单里去掉「只改了资源版本号」的入口 HTML（与界面检查门禁同口径）。 */
+export function dropVersionOnlyHtml(repo, base, rev, changed) {
+  if (!changed.includes(VERSIONED_HTML)) return changed;
+  return versionOnlyHtmlChange(readAt(repo, base, VERSIONED_HTML), readAt(repo, rev, VERSIONED_HTML)) ? changed.filter((p) => p !== VERSIONED_HTML) : changed;
+}
+/**
+ * 把候选提交里规划要读的目录导出成只读快照（git archive → 临时目录）。
+ * 部署守候进程在主检出目录里跑，工作区是旧 main；规划必须看候选里的源码，不能看运行目录。
+ * 返回 { dir, cleanup }；提交里没有的目录跳过。
+ */
+export function snapshotAt(repo, rev, paths) {
+  const dir = mkdtempSync(join(tmpdir(), 'polish-plan-'));
+  const cleanup = () => rmSync(dir, { recursive: true, force: true });
+  const present = [...new Set(paths)].filter((p) => gitIn(repo, ['cat-file', '-e', `${rev}:${p}`]).status === 0);
+  if (!present.length) return { dir, cleanup };
+  const archive = spawnSync('git', ['-C', repo, '-c', 'core.hooksPath=/dev/null', 'archive', '--format=tar', rev, '--', ...present], { maxBuffer: 512 * 1024 * 1024 });
+  if (archive.status !== 0) { cleanup(); throw new Error(`导不出 ${rev} 的源码快照：${String(archive.stderr ?? '').trim() || 'git archive 失败'}`); }
+  const untar = spawnSync('tar', ['-x', '-C', dir], { input: archive.stdout, maxBuffer: 64 * 1024 * 1024 });
+  if (untar.status !== 0) { cleanup(); throw new Error(`解不开 ${rev} 的源码快照：${String(untar.stderr ?? '').trim() || 'tar 失败'}`); }
+  return { dir, cleanup };
+}
 const key = t => `${t.appId}:${t.route}`;
 // 名字对不上路由的模块在这里登记自己实际渲染的页面；没登记的按 /<文件名> 前缀猜，猜不到就「无法定位」而永远拿不到通过记录。
 // runtime.js / overlay-history.js / telemetry.js 是所有页面都会加载的会话层脚本，视觉产出集中在会话页（列表 + 详情），
 // 以 /rt 为代理页面：它们改了就必须看一眼会话页，既不假装检查了 42 个页面，也不再落到「定位不到」的空档。
 // notes-shared.js 同理：文件名对不上任何路由，但它画的记录卡片出现在待办页，取 /notes 当代理页面（下面还有 /notes/categories）。
 // file-chips.js / diagram-preview.js / image-zoom.js 是全站加载的统一预览层脚本，主渲染与交互在会话页，取 /rt 当代理页面。
-const aliases = { 'design-harness': '/settings/designharness', 'security-harness': '/settings/securityharness', 'runtime-new': '/rt/new', 'runtime-settings': '/runtimes', 'memory-public': '/memory', 'memory-architecture': '/memory/architecture', 'runtime': '/rt', 'runtime-chat': '/rt', 'overlay-history': '/rt', 'telemetry': '/rt', 'file-chips': '/rt', 'diagram-preview': '/rt', 'image-zoom': '/rt', 'notes-shared': '/notes' };
+// runtime-directory.js（会话列表）、runtime-attachments.js（输入区附件）、notifications.js（会话页的通知铃）、
+// host-stats.js（连接浮层里的主机状态）、session-persistence.js（会话时间线的本地缓存）画在会话页，取 /rt；artifact-collections.js 是产物页的分类 / 收藏，artifacts-eval.js 是产物页「评测产物」分类与评测详情，都取 /artifacts。
+const aliases = { 'runtime-directory': '/rt', 'runtime-attachments': '/rt', 'notifications': '/rt', 'host-stats': '/rt', 'splash': '/rt', 'session-persistence': '/rt', 'artifact-collections': '/artifacts', 'artifacts-eval': '/artifacts', 'design-harness': '/settings/designharness', 'security-harness': '/settings/securityharness', 'dev-harness': '/settings/devharness', 'runtime-new': '/rt/new', 'runtime-settings': '/runtimes', 'memory-public': '/memory', 'memory-architecture': '/memory/architecture', 'runtime': '/rt', 'runtime-chat': '/rt', 'overlay-history': '/rt', 'telemetry': '/rt', 'file-chips': '/rt', 'diagram-preview': '/rt', 'image-zoom': '/rt', 'notes-shared': '/notes' };
 /** 仅在演示会话详情页才会被 route-loader 按需加载的脚本：直接指向演示夹具的首条会话详情路由。 */
 // element-remodel.js 是全站加载的「元素改造」层，入口在会话列表（与待办卡片）；room-page.js 是群聊页按需加载的模块，只有群聊页（新建群）会加载它。
 const DIRECT_DEMO_ROUTES = { 'runtime-transcript': '/rt/rt-0000000000000001', 'runtime-detail': '/rt/rt-0000000000000001', 'element-remodel': '/rt', 'room-page': '/rt/room/new' };
@@ -61,17 +101,20 @@ const SETTINGS_SECTION_PATTERNS = [
   [/\bruntimesSection\b/, ['/settings/runtimes']],
   [/\bselfHeal|\bsh[A-Z]/, ['/settings/selfheal']],
   [/\bdesignHarness/, ['/settings/designharness']],
+  [/dev[-_]?harness/i, ['/settings/devharness']],
   [/\bruntimeUpdates|\bappVersion|\bversionSection|\binstallsSection/, ['/settings/upgrades']],
   [/\bapplicationSection|\bappsSection/, ['/settings/application']],
   [/\bsettingsHeader\b|\bmanagementTabs\b|\bhomeSection\b|\bsettingsNav\b|\bSECTIONS\b|\bSUBS\b|\brender\b/, ['/settings']],
 ];
 
-function gitDiffHunks(root, file, base) {
+function gitDiffHunks(root, file, base, src) {
   if (!root || !existsSync(join(root, file))) return null;
-  const run = (...args) => spawnSync('git', ['-C', root, '-c', 'core.hooksPath=/dev/null', ...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
-  const ref = base || run('merge-base', 'HEAD', 'main').stdout.trim();
+  // 给了候选提交（src.rev）就按「基线 → 候选」两个提交比，不看运行目录的工作区
+  const gitRoot = src?.rev ? src.repo : root;
+  const run = (...args) => spawnSync('git', ['-C', gitRoot, '-c', 'core.hooksPath=/dev/null', ...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
+  const ref = base || run('merge-base', src?.rev ?? 'HEAD', 'main').stdout.trim();
   if (!ref) return null;
-  const diff = run('diff', '--unified=0', ref, '--', file);
+  const diff = src?.rev ? run('diff', '--unified=0', ref, src.rev, '--', file) : run('diff', '--unified=0', ref, '--', file);
   if (diff.status !== 0 || !diff.stdout.trim()) return null;
   const hunks = [];
   let cur = null;
@@ -116,8 +159,8 @@ function enclosingCssSelector(lines, lineNo) {
   return '';
 }
 
-function scopeStylesRoutes(root, file, routes, base) {
-  const hunks = gitDiffHunks(root, file, base);
+function scopeStylesRoutes(root, file, routes, base, src) {
+  const hunks = gitDiffHunks(root, file, base, src);
   if (!hunks) return null;
   let text; try { text = readFileSync(join(root, file), 'utf8'); } catch { return null; }
   const lines = text.split('\n');
@@ -164,8 +207,8 @@ function enclosingJsSymbol(lines, lineNo) {
   return '';
 }
 
-function scopeSettingsRoutes(root, file, routes, base) {
-  const hunks = gitDiffHunks(root, file, base);
+function scopeSettingsRoutes(root, file, routes, base, src) {
+  const hunks = gitDiffHunks(root, file, base, src);
   if (!hunks) return null;
   let text; try { text = readFileSync(join(root, file), 'utf8'); } catch { return null; }
   const lines = text.split('\n');
@@ -190,9 +233,9 @@ function scopeSettingsRoutes(root, file, routes, base) {
   return valid.length ? valid : null;
 }
 
-function scopedMainRoutes(root, file, routes, base) {
-  if (file === 'apps/web/public/styles.css') return scopeStylesRoutes(root, file, routes, base);
-  if (file === 'apps/web/public/settings.js') return scopeSettingsRoutes(root, file, routes, base);
+function scopedMainRoutes(root, file, routes, base, src) {
+  if (file === 'apps/web/public/styles.css') return scopeStylesRoutes(root, file, routes, base, src);
+  if (file === 'apps/web/public/settings.js') return scopeSettingsRoutes(root, file, routes, base, src);
   return null;
 }
 
@@ -219,12 +262,17 @@ function staticPages(root, appDir, file) {
   return pages;
 }
 
-export function planPolishTargets({ root, changed, routes, targets = [], maxRoutes = 3, subRoutes = {}, base }) {
+/**
+ * root：读源码的目录（工作区，或 snapshotAt 导出的候选快照）。
+ * repo + rev：按候选提交规划时给（rev 不是 WORKTREE）：改动小节按「base → rev」两个提交比，不看 root 的 git 状态。
+ */
+export function planPolishTargets({ root, changed, routes, targets = [], maxRoutes = 3, subRoutes = {}, base, repo, rev }) {
+  const src = rev && rev !== 'WORKTREE' && repo ? { repo, rev } : undefined;
   const files = [];
   for (const path of changed) {
     let required = [], reason;
     if (path.startsWith('apps/web/public/')) {
-      const scoped = scopedMainRoutes(root, path, routes, base);
+      const scoped = scopedMainRoutes(root, path, routes, base, src);
       let picked = scoped ?? mainRoutes(path, routes);
       if (!scoped && isGlobalMainFile(path)) {
         const routeSet = new Set(routes);
@@ -267,4 +315,39 @@ export function fileCoverage(file, results) {
   if (failed) return { status: 'failed', reason: failed.reason };
   if (found.some(r => !r || r.status !== 'passed')) return { status: 'skipped', reason: found.find(r => r?.status === 'skipped')?.reason ?? '目标页面未全部完成检查' };
   return { status: 'passed' };
+}
+
+/* --------------------------- 界面裁定：人判过「不用修」的先例 --------------------------- */
+// 先例存在自愈的界面裁定里（source: 'polish'）：同一应用、同一页面、同一类问题、同一个元素才放行；
+// scope 'global'（原因选「规范该调整」）放行所有页面上的同一类问题和同一个元素（元素必须有，不能空着放行整类）。
+// 回合结束的自动检查与手动 attest 都在算覆盖结论之前调用它，部署门禁只读结论，不用改。
+
+/** 元素归一：去空白与标点，大小写不敏感（与自愈 normalizeElement 同口径）。 */
+export const normalizeRulingElement = (v) => String(v ?? '').toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, '');
+/** 问题的「元素」：能定位就用定位（选择器 + 文本片段）；脚本报错这类没有位置的，用报错原文。 */
+export const polishProblemElement = (p) => String(p?.where || p?.detail || '').slice(0, 200);
+
+export function polishRulingFor(problem, rulings) {
+  const element = normalizeRulingElement(polishProblemElement(problem));
+  const appId = problem.appId ?? 'heji-web';
+  return (rulings ?? []).find((r) => r?.source === 'polish' && r.principle === problem.kind && normalizeRulingElement(r.element) === element &&
+    (r.scope === 'global' ? element.length > 0 : r.route === problem.route && (r.appId ?? 'heji-web') === appId));
+}
+
+/**
+ * 按裁定放行：命中先例的问题移到 ruled（带 rulingId），不再算阻断；某页面的阻断问题全被放行时，
+ * 这一页的结论从 failed 改回 passed（检查本身没跑完的仍是 skipped）。没有先例时原样返回。
+ */
+export function applyPolishRulings(run, rulings) {
+  const problems = run?.problems ?? [];
+  const kept = [], ruled = [];
+  for (const p of problems) { const r = polishRulingFor(p, rulings); if (r) ruled.push({ ...p, rulingId: r.id }); else kept.push(p); }
+  if (!ruled.length) return { ...run, ruled: [] };
+  const coverage = (run.coverage ?? []).map((t) => {
+    if (t.status !== 'failed') return t;
+    const mine = (p) => (p.appId ?? 'heji-web') === t.appId && p.route === t.route;
+    if (kept.some(mine) || !ruled.some(mine)) return t;
+    return { ...t, status: t.reason ? 'skipped' : 'passed', ruled: ruled.filter(mine).length };
+  });
+  return { ...run, problems: kept, coverage, ruled };
 }

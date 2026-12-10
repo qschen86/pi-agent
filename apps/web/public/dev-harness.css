@@ -1,0 +1,87 @@
+/* 研发 harness（settings → 基础）：只读。外壳与行列表复用 .card / .settings-rows / .badge / .rt-chips + .filter-chip / .error-state / .empty。 */
+.dvh-app { min-width: 0; width: 100%; overflow-x: clip; color: var(--text); font-size: var(--fs-base); line-height: 1.6; padding-bottom: var(--safe-area-inset-bottom); }
+.dvh-app [hidden] { display: none !important; }
+.dvh-app :is(h1, h2, h3, p) { margin: 0; }
+.dvh-app h2 { font-size: var(--fs-h2); line-height: 1.5; }
+.dvh-app small { color: var(--muted); font-size: var(--fs-sm); }
+.dvh-app .dvh-desktop-title { display: none; font-size: var(--fs-h1); font-weight: 650; margin-bottom: var(--page-subtabs-gap); }
+.dvh-app .dvh-content { min-width: 0; padding: var(--sp-3) 0 var(--sp-6); }
+
+.dvh-app .dvh-section { margin-top: var(--sp-5); }
+.dvh-app .dvh-section:first-child { margin-top: 0; }
+.dvh-app .dvh-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-1) var(--sp-3); flex-wrap: wrap; margin-bottom: var(--sp-2); }
+.dvh-app .dvh-section-head h2 { white-space: nowrap; }
+.dvh-app .card { margin-top: 0; padding: 0; }
+.dvh-app .card + .card, .dvh-app .dvh-stats + .card { margin-top: var(--sp-3); }
+.dvh-app .dvh-empty { padding: var(--sp-5) var(--sp-3); }
+
+/* 行：标题 + 阶段标记一行，说明两行内 */
+.dvh-app .dvh-row { min-height: var(--touch); }
+.dvh-app .dvh-row-title { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; }
+.dvh-app .dvh-row-title b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-base); }
+.dvh-app .dvh-row-title .badge { flex: none; }
+.dvh-app .dvh-reason { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+.dvh-app .dvh-subhead { padding-block: var(--sp-2); }
+.dvh-app .dvh-subhead b { font-size: var(--fs-base); }
+.dvh-app .dvh-file { overflow-wrap: anywhere; }
+.dvh-app .dvh-count { flex: none; color: var(--muted); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+
+/* 指标格：手机两列，桌面四列；返工三格一行 */
+.dvh-app .dvh-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); margin: 0; }
+.dvh-app .dvh-stats > div { min-width: 0; padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); }
+.dvh-app .dvh-stats dt { color: var(--muted); font-size: var(--fs-sm); }
+.dvh-app .dvh-stats dd { margin: var(--sp-1) 0 0; font-size: var(--fs-h2); font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.dvh-app .dvh-stats.dvh-stats-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+/* 按周表格：数字右对齐，窄屏不横滑 */
+.dvh-app .dvh-table-wrap { padding: var(--sp-2) var(--sp-3); }
+.dvh-app .dvh-table { width: 100%; border-collapse: collapse; font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+.dvh-app .dvh-table caption { text-align: left; color: var(--muted); padding-bottom: var(--sp-1); }
+.dvh-app .dvh-table :is(th, td) { padding: var(--sp-1) 0; text-align: right; white-space: nowrap; border-top: 1px solid var(--border); font-weight: 400; }
+.dvh-app .dvh-table thead th { color: var(--muted); border-top: 0; }
+.dvh-app .dvh-table :is(th, td):first-child { text-align: left; }
+.dvh-app .dvh-table tbody th { font-weight: 600; }
+
+/* 筛选 */
+.dvh-app .dvh-filters { display: grid; gap: var(--sp-1); margin-bottom: var(--sp-3); }
+.dvh-app .dvh-filter { display: flex; align-items: flex-start; gap: var(--sp-2); min-width: 0; }
+.dvh-app .dvh-filter-label { flex: none; width: 4.5em; line-height: var(--touch); color: var(--muted); font-size: var(--fs-sm); }
+.dvh-app .dvh-filter .rt-chips { flex: 1 1 auto; min-width: 0; }
+.dvh-app .dvh-filter .filter-chip { min-height: var(--touch); padding: 0 var(--sp-2); font-size: var(--fs-sm); }
+.dvh-app .dvh-more { display: flex; flex-direction: column; align-items: center; gap: var(--sp-2); margin-top: var(--sp-3); }
+.dvh-app .dvh-more .btn { min-height: var(--touch); }
+.dvh-app .dvh-more-error { color: var(--bad); }
+.dvh-app .dvh-foot { margin-top: var(--sp-5); color: var(--muted); font-size: var(--fs-sm); }
+
+/* 详情 */
+.dvh-app .dvh-detail { display: grid; gap: var(--sp-3); }
+.dvh-app .dvh-detail .card + .card { margin-top: 0; }
+.dvh-app .dvh-detail .dvh-section { margin-top: var(--sp-2); }
+.dvh-app .dvh-summary, .dvh-app .dvh-evidence { display: grid; gap: var(--sp-2); padding: var(--sp-4); }
+.dvh-app .dvh-summary-head { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
+.dvh-app .dvh-summary-reason { overflow-wrap: anywhere; }
+.dvh-app .dvh-open { justify-self: start; min-height: var(--touch); display: inline-flex; align-items: center; text-decoration: none; }
+.dvh-app .dvh-muted { color: var(--muted); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.dvh-app .dvh-facts .settings-row { align-items: flex-start; gap: var(--sp-3); padding-block: var(--sp-2); }
+.dvh-app .dvh-fact-key { flex: none; width: 5.5em; color: var(--muted); font-size: var(--fs-sm); padding-top: 1px; }
+.dvh-app .dvh-fact-value { flex: 1 1 auto; min-width: 0; overflow-wrap: anywhere; }
+
+/* 经过：左侧轴点，状态色同时有文字 */
+.dvh-app .dvh-timeline { list-style: none; margin: 0; padding: 0 0 0 var(--sp-4); border-left: 2px solid var(--border); display: grid; gap: var(--sp-3); }
+.dvh-app .dvh-timeline li { position: relative; min-width: 0; }
+.dvh-app .dvh-timeline li::before { content: ""; position: absolute; left: calc(-1 * var(--sp-4) - 6px); top: 6px; width: 10px; height: 10px; border-radius: var(--r-pill); background: var(--muted); }
+.dvh-app .dvh-timeline li.dvh-ev-ok::before { background: var(--ok); }
+.dvh-app .dvh-timeline li.dvh-ev-bad::before { background: var(--bad); }
+.dvh-app .dvh-timeline li.dvh-ev-warn::before { background: var(--warn); }
+.dvh-app .dvh-ev-time { display: block; color: var(--muted); font-size: var(--fs-sm); }
+.dvh-app .dvh-timeline p { color: var(--muted); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+
+@media (min-width: 761px) {
+  .dvh-app .dvh-desktop-title:not([hidden]) { display: block; }
+  .dvh-app .dvh-content { max-width: 1000px; }
+  .dvh-app .dvh-stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .settings-app-head[data-dev-harness-inner="true"] .settings-back { display: grid; }
+}
+@media (max-width: 359px) {
+  .dvh-app .dvh-stats.dvh-stats-3 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

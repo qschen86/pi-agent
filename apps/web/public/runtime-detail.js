@@ -2289,7 +2289,7 @@ function rtLastAssistantKey() {
     if (e.kind === "turn-status") { if (!turnEnd) turnEnd = e; continue; }
     if (e.kind !== "message") continue;
     if (e.role === "user") {
-      if (typeof rtDeploymentNotice === "function" && (rtDeploymentNotice(e) || rtEnforcementNotice(e))) return e.key;
+      if (typeof rtPlatformMessage === "function" && rtPlatformMessage(e)) return e.key;
       return turnEnd && RT_RETRY_TURN.has(turnEnd.status) ? turnEnd.key : "";
     }
     // 空正文的助手消息（中断时可能只有错误）继续往前找，最终按这一轮的结束记录挂推荐

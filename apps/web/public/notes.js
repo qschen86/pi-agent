@@ -1392,13 +1392,12 @@ function notePendingScheduleDialog(focusId) {
     return row;
   }));
   const closeButton = h("button", { type: "button", class: "btn notes-pending-close", "data-key": "notes-pending-close" }, "关闭");
-  const dialog = h("dialog", { class: "notes-pending-dialog", "aria-labelledby": "notes-pending-title" },
+  const dialog = h("dialog", { class: "notes-pending-dialog", "aria-labelledby": "notes-pending-title", closedby: "any" },
     h("div", { class: "notes-pending-dialog-head" }, heading), status, body,
     h("div", { class: "notes-pending-dialog-actions" }, closeButton));
   const close = () => { try { dialog.close(); } catch { /* 已经关了 */ } dialog.remove(); };
   closeButton.addEventListener("click", close);
   dialog.addEventListener("cancel", (ev) => { ev.preventDefault(); close(); });
-  dialog.addEventListener("click", (ev) => { if (ev.target === dialog) close(); });
   (document.body || document.documentElement).append(dialog);
   dialog.showModal();
   const first = focusId ? dialog.querySelector(`[data-pending-row="${CSS.escape(focusId)}"] .notes-pending-date`) : null;
@@ -3707,50 +3706,7 @@ if (typeof window !== "undefined") {
   });
 }
 
-// 筛选行右端数字前的日历图标：与「今天」卡片的日历图标同一图形，缩小到字号大小，跟着数字一起进日历。
-const NOTE_COUNT_CALENDAR_ICON = '<svg class="notes-count-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="16.5" rx="3"/><path d="M8 2.5v4M16 2.5v4M3 10h18"/></svg>';
-
-/**
- * 筛选行右端的数字。
- *
- * 只有「日程」大类才把数字变成日历入口：日历里装的就是日程，在日程 tab 上点结果数进日历是同一件事；
- * 笔记 / 待办 跟日历没有对应关系，那里的数字只是「这个筛选下有几条」，保持原来的纯数字、不可点。
- * 两种情况都用同一个 #notes-count 装数字，局部刷新只改这一处文本。
- */
-function noteCountEntry(count) {
-  const entry = h("button", {
-    type: "button", id: "notes-count-entry", class: "notes-count-entry", "data-key": "notes-count-calendar",
-    "aria-haspopup": "dialog", title: `打开日历（不含 Agent 日程），当前筛选 ${count} 条`,
-    onclick: () => noteOpenCalendarFor("human")
-  },
-    h("span", { class: "notes-count-icon-wrap", "aria-hidden": "true" }),
-    h("span", { id: "notes-count", class: "muted small notes-count", "aria-hidden": "true" }, String(count)));
-  entry.querySelector(".notes-count-icon-wrap").innerHTML = NOTE_COUNT_CALENDAR_ICON;
-  noteSyncCountEntry(count, entry);
-  return entry;
-}
-
-/** 结果数字变化时同步按钮的可访问名与提示，读屏念到的是「打开日历」而不是一个孤零零的数字。 */
-function noteSyncCountEntry(count, node = document.getElementById("notes-count-entry")) {
-  if (!node) return;
-  const label = `打开日历，查看非 Agent 日程（当前筛选结果 ${count} 条）`;
-  node.setAttribute("aria-label", label);
-  node.title = `打开日历（不含 Agent 日程），当前筛选 ${count} 条`;
-  node.dataset.count = String(count);
-}
-
-/** 笔记 / 待办 大类的行末数字：纯数字，不带图标也不可点（与 v3.38 之前一致）。 */
-function noteCountNumber(count) {
-  return h("span", {
-    id: "notes-count", class: "muted small notes-count",
-    title: `筛选结果 ${count} 条`, "aria-label": `筛选结果 ${count} 条`
-  }, String(count));
-}
-
-/** 行末数字按当前大类决定形态：日程 → 日历入口按钮；笔记 / 待办 → 纯数字。 */
-function noteCountNode(count) {
-  return noteCountNumber(count);
-}
+// 筛选行只放筛选，不再渲染行末的结果条数（2026-12-08 用户裁定：孤零零一个数字看不出含义）。
 
 /** 日历来源直接平铺，多选状态与日期网格、列表及计数共用。 */
 function noteCalendarSourceFilters() {
@@ -3785,15 +3741,13 @@ function noteFilterBar() {
         ? { all: cc.all?.[""] ?? 0, todo: cc.todo?.[""] ?? 0, done: cc.done?.[""] ?? 0 }
         : client;
   if (noteKindFilter() === "event" && !ui.notesCalendarRecord) counts = { all: noteCalendarListEvents("all").length, todo: noteCalendarListEvents("todo").length, done: noteCalendarListEvents("done").length };
-  const filtered = noteFilteredCount();
   return h("div", { class: `notes-filters${noteCalendarInlineOpen() ? " notes-calendar-filters" : ""}`, id: "notes-filters", "aria-label": "待办筛选" },
     ui.notesFilterMenu === "category" ? h("div", { class: "notes-filter-backdrop", "aria-hidden": "true", onclick: () => { ui.notesFilterMenu = null; noteRefreshList(); } }) : null,
-    // 日历数量已在 Tab 展示，筛选栏不重复计数。
+    // 筛选栏只留筛选本身：结果条数已在页头大类 tab 上，行末不再放孤零零的数字。
     h("div", { class: "notes-filter-row" },
       h("div", { class: "notes-filter-groups" },
         noteCalendarInlineOpen() ? noteCalendarSourceFilters() : null,
-        NOTE_FILTER_DIMENSIONS.filter((dim) => noteKindHasDimension(dim.key)).map((dim) => noteFilterDropdown(dim, counts))),
-      noteCalendarInlineOpen() ? null : noteCountNode(filtered)),
+        NOTE_FILTER_DIMENSIONS.filter((dim) => noteKindHasDimension(dim.key)).map((dim) => noteFilterDropdown(dim, counts)))),
     ui.notesFilterMenu === "category" ? noteCategoryDirectory() : null);
 }
 
@@ -4620,17 +4574,6 @@ function noteRefreshList({ keepDirectory = false } = {}) {
   const title = document.getElementById("notes-list-title");
   if (title) noteMorphListTitle(title, noteListTitle());
   noteSyncKindResult();
-  const count = document.getElementById("notes-count");
-  if (count) {
-    const n = noteFilteredCount();
-    count.textContent = String(n);
-    // 日程 tab 上是日历入口按钮（可访问名要带「打开日历」），笔记 / 待办 上是纯数字
-    if (document.getElementById("notes-count-entry")?.contains(count)) noteSyncCountEntry(n);
-    else {
-      count.title = `筛选结果 ${n} 条`;
-      count.setAttribute("aria-label", `筛选结果 ${n} 条`);
-    }
-  }
   const error = document.getElementById("notes-error");
   if (error) { error.textContent = ui.notesError || ""; error.hidden = !ui.notesError; }
   noteSyncReadNotice();

@@ -15,6 +15,7 @@
  */
 import { AUTO_RESOLVE_MAX, autoResolveKey, autoResolvePrompt, readGateRetry, writeGateRetry } from "../../../scripts/deploy-when-idle.mjs";
 import type { RuntimeSessionManager, SessionBinding } from "@pi-agent/runtime-sessions";
+import { originOf } from "@pi-agent/runtime-sessions";
 import { DeployConflictError, type AutoResolveState, type DeployQueue } from "./deploy-queue.js";
 
 const ACTIVE = ["creating", "running", "waiting-input", "stopping"];
@@ -51,7 +52,8 @@ export function createDeployAutoResolver(mgr: RuntimeSessionManager, queue: Depl
       const r = await mgr.sendTurn(pid, {
         idempotencyKey: autoResolveKey(pid, attempt),
         prompt: autoResolvePrompt({ branch, conflicts: conflict.conflicts, attempt, stage: "request" }),
-        expectedRevision: cur.bindingRevision
+        expectedRevision: cur.bindingRevision,
+        origin: originOf("harness.deploy-auto-resolve", { causedBy: `${pid}#${attempt}` })
       }, ACTOR);
       mgr.store.audit({ type: "deploy-auto-resolve", platformSessionId: pid, phase: "resolving", attempts: attempt, conflicts: conflict.conflicts, operationId: r.operation.operationId });
       return queue.saveAutoResolve({ ...base, phase: "resolving", operationId: r.operation.operationId });

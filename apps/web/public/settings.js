@@ -61,6 +61,8 @@
     designharness: '<rect x="4" y="4" width="6" height="6" rx="2"/><rect x="14" y="4" width="6" height="6" rx="2"/><rect x="4" y="14" width="6" height="6" rx="2"/><path d="M14 17h6m-3-3v6"/>',
     // 安全 harness：圆角盾牌 + 勾
     securityharness: '<path d="M12 3.4 19 6.2v5.4c0 4.5-3 7.6-7 9-4-1.4-7-4.5-7-9V6.2l7-2.8z"/><path d="M9.2 12.1 11.1 14l3.8-4"/>',
+    // 研发 harness：提交节点连成的分支
+    devharness: '<circle cx="6.5" cy="5.8" r="2.2"/><circle cx="6.5" cy="18.2" r="2.2"/><circle cx="17.5" cy="8.6" r="2.2"/><path d="M6.5 8v8M17.5 10.8c0 3.6-4.4 4.6-8.8 5.6"/>',
     // 迭代升级：圆角立方体
     upgrades: '<path d="M12 3.6 19.8 8v8L12 20.4 4.2 16V8z"/><path d="M4.2 8 12 12.4 19.8 8M12 12.4v8"/>',
   };
@@ -84,6 +86,7 @@
     { id: "selfheal", group: "base", label: "自愈", desc: "夜间检查、分层与待处理" },
     { id: "designharness", group: "base", label: "设计 harness", desc: "基础规范、Loop 与核心文件" },
     { id: "securityharness", group: "base", label: "安全 harness", desc: "可逆脱敏、规则词库与防护链路" },
+    { id: "devharness", group: "base", label: "研发 harness", desc: "改动进度、卡点与返工" },
     { id: "upgrades", group: "base", label: "迭代升级", desc: "新稳定版检测与更新记录" },
   ];
   // 旧分组 ID 兼容映射（除了 app.js 路由重定向，也保护直接设置 ui.settings.section 的场景）。
@@ -1127,7 +1130,8 @@
     const ru = ruDetailRoute();
     const dh = section() === "designharness" ? window.piDesignHarness?.navigation?.() : null;
     const sec = section() === "securityharness" ? window.piSecurityHarness?.navigation?.() : null;
-    const harness = dh || sec;
+    const dvh = section() === "devharness" ? window.piDevHarness?.navigation?.() : null;
+    const harness = dh || sec || dvh;
     const shPending = shPendingRoute();
     const sh = shBoardRoute();
     const shRoundId = shRoundRoute();
@@ -1162,7 +1166,7 @@
       // 完整路由环境下由 router-stack 统一退栈回能力增强列表页；仅加载 settings.js 的单测环境兜底就地回首页。
       ...(connSub && !window.piRouter && typeof window.route !== "function" ? { onclick: (ev) => { ev.preventDefault(); connectionHome(); } } : {}),
     };
-    return h("header", { class: "settings-app-head page-navigation-head", "data-design-harness-inner": dh?.internal ? "true" : null, "data-security-harness-inner": sec?.internal ? "true" : null },
+    return h("header", { class: "settings-app-head page-navigation-head", "data-design-harness-inner": dh?.internal ? "true" : null, "data-security-harness-inner": sec?.internal ? "true" : null, "data-dev-harness-inner": dvh?.internal ? "true" : null },
       h("div", { class: "settings-head-row" },
         // 返回只留一个图标（不再带「返回」文字），标题紧跟其后左对齐。
         (!root || phone.matches) ? h("a", backAttrs, backIcon()) : null,
@@ -1600,6 +1604,18 @@
       else void loading.finally(() => { s.securityHarnessLoading = false; if (ui.view === "settings" && section() === "securityharness") renderMain(); });
     }
     return modulePlaceholder("安全 harness", !!s.securityHarnessLoading);
+  }
+
+  function devHarnessSection() {
+    if (window.piDevHarness) return window.piDevHarness.render();
+    const s = state();
+    if (!s.devHarnessLoading) {
+      s.devHarnessLoading = true;
+      const loading = ensureSectionModule("dev-harness");
+      if (!loading) s.devHarnessLoading = false;
+      else void loading.finally(() => { s.devHarnessLoading = false; if (ui.view === "settings" && section() === "devharness") renderMain(); });
+    }
+    return modulePlaceholder("研发 harness", !!s.devHarnessLoading);
   }
 
   // 外部资源：主导航里的「资源」搬进设置，内容和 #/resources 是同一份（嵌入模式去掉它自己的页头）。
@@ -2112,7 +2128,7 @@
     ]);
   }
   function selfHealArchDialog() {
-    const dialog = h("dialog", { class: "sh-arch-dialog", "aria-labelledby": "sh-arch-title" });
+    const dialog = h("dialog", { class: "sh-arch-dialog", "aria-labelledby": "sh-arch-title", closedby: "any" });
     const close = () => dialog.close();
     dialog.append(
       h("div", { class: "sh-arch-panel" },
@@ -2126,8 +2142,7 @@
               h("p", { class: "sh-arch-hint" }, "一层一个触发条件，定时任务按这个归；板块与执行都在层里。"),
               shArchLayers(shLayers(), state().shOverview?.tasks || [], state().shOverview?.boards || [], close))),
           h("div", { class: "sh-arch-pane", hidden: "hidden", "data-sh-arch-stage-pane": "" }))));
-    // 点背景关闭（点卡片不关）；关闭后把焦点还给入口按钮，键盘用户不会掉到页面顶上。
-    dialog.addEventListener("click", (ev) => { if (ev.target === dialog) close(); });
+    // 点背景关闭交给 closedby（点卡片不关）；关闭后把焦点还给入口按钮，键盘用户不会掉到页面顶上。
     dialog.addEventListener("close", () => document.querySelector("[data-self-heal-arch]")?.focus());
     return dialog;
   }
@@ -3332,11 +3347,11 @@
     const open = shIsOpen("ui-rulings");
     const revoke = (r) => void shAct(`ui-ruling:${r.id}`, () => api(`/api/self-heal/ui-rulings/${encodeURIComponent(r.id)}`, { method: "DELETE" }), "已撤销，同类问题之后照常出方案");
     return h("div", { class: "sh-ui-rulings", "data-sh-ui-rulings": "" },
-      h("button", { type: "button", class: "sh2-textbtn muted", "data-sh-ui-rulings-toggle": "", "aria-expanded": String(open), onclick: () => shToggle("ui-rulings") }, `已裁定可接受 ${rulings.length} 条（夜检遇到同类直接放行）${open ? " ▾" : " ›"}`),
+      h("button", { type: "button", class: "sh2-textbtn muted", "data-sh-ui-rulings-toggle": "", "aria-expanded": String(open), onclick: () => shToggle("ui-rulings") }, `已裁定可接受 ${rulings.length} 条（夜检和界面检查遇到同类直接放行）${open ? " ▾" : " ›"}`),
       open ? h("ul", { class: "sh-ui-list" }, [...rulings].sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).map((r) =>
         h("li", { class: "sh-ui-row sh-ui-ruling", "data-sh-ui-ruling": r.id },
           h("div", { class: "sh-ui-main" },
-            h("div", { class: "sh-ui-title" }, h("b", {}, r.element), shPill(r.scope === "global" ? "全站" : r.routeName, ""), r.reason ? shPill((SH_REJECT_REASONS.find(([v]) => v === r.reason) || [])[1] || r.reason, "") : null),
+            h("div", { class: "sh-ui-title" }, h("b", {}, r.element), r.source === "polish" ? shPill("界面检查", "") : null, shPill(r.scope === "global" ? "全站" : r.routeName, ""), r.reason ? shPill((SH_REJECT_REASONS.find(([v]) => v === r.reason) || [])[1] || r.reason, "") : null),
             h("div", { class: "sh-ui-meta" }, `${r.problem}${r.note ? `（${r.note}）` : ""}${r.hits ? ` · 已放行 ${r.hits} 次` : ""}`)),
           h("button", { type: "button", class: "sh2-textbtn", "data-sh-ui-ruling-revoke": "", disabled: !!state().shBusy, onclick: () => revoke(r) }, "撤销")))) : null);
   }
@@ -6114,7 +6129,7 @@
     document.querySelector("dialog.connection-use-sheet")?.close();
     const previous = document.activeElement;
     let selected = c.resources[0];
-    const dialog = h("dialog", { class: "connection-use-sheet", "aria-labelledby": "connection-use-sheet-title" });
+    const dialog = h("dialog", { class: "connection-use-sheet", "aria-labelledby": "connection-use-sheet-title", closedby: "any" });
     const close = () => dialog.close();
     const list = h("div", { class: "connection-sheet-list" }, c.resources.map((r) => h("label", { class: "connection-sheet-option" },
       h("input", { type: "radio", name: "conn-use-res", value: r, checked: r === selected, onchange: () => { selected = r; } }),
@@ -6126,7 +6141,6 @@
       list,
       h("button", { class: "btn primary", type: "button", onclick: () => { close(); void connectionTry(c, selected); } }, "进入新会话"));
     dialog.addEventListener("close", () => { dialog.remove(); if (previous?.isConnected) previous.focus(); }, { once: true });
-    dialog.addEventListener("click", (ev) => { if (ev.target === dialog) { const rect = dialog.getBoundingClientRect(); if (ev.clientX < rect.left || ev.clientX > rect.right || ev.clientY < rect.top || ev.clientY > rect.bottom) close(); } });
     document.body.append(dialog);
     dialog.showModal();
   }
@@ -6374,13 +6388,12 @@
     async openPicker(context,onSelect) {
       document.querySelector("dialog.connection-picker")?.close();
       const previous=document.activeElement;
-      const dialog=h("dialog",{class:"connection-picker","aria-labelledby":"connection-picker-title"});
+      const dialog=h("dialog",{class:"connection-picker","aria-labelledby":"connection-picker-title",closedby:"any"});
       const content=h("div",{class:"connection-picker-body"});
       const close=()=>dialog.close();
       dialog.append(h("div",{class:"connection-heading"},h("h2",{id:"connection-picker-title"},"选择账号与资源"),h("button",{class:"btn small",type:"button","aria-label":"关闭连接选择",onclick:close},"关闭")),content);
       window.addEventListener("hashchange",close);
       dialog.addEventListener("close",()=>{window.removeEventListener("hashchange",close);dialog.remove();if(previous?.isConnected)previous.focus();},{once:true});
-      dialog.addEventListener("click",ev=>{if(ev.target===dialog){const rect=dialog.getBoundingClientRect();if(ev.clientX<rect.left||ev.clientX>rect.right||ev.clientY<rect.top||ev.clientY>rect.bottom)close();}});
       document.body.append(dialog);dialog.showModal();
       const management=()=>h("a",{class:"btn",href:"#/settings/enhancement",onclick:()=>{state().returnHash=location.hash;resetConnectionsHomeState();close();}},"连接或管理账号");
       const load=async()=>{
@@ -6410,6 +6423,7 @@
   const SECTION_VIEWS = {
     designharness: designHarnessSection,
     securityharness: securityHarnessSection,
+    devharness: devHarnessSection,
     reply: replySection,
     memory: memorySection,
     notifications: notificationsSection,

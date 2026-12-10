@@ -10,6 +10,8 @@
  * - POST /api/self-heal/boards/:id/ignore、DELETE /api/self-heal/ignore/:id   屏蔽 / 恢复一类报错
  * - POST /api/self-heal/findings/:id/decision   待人类审核的结论：批准修复 / 不修复（UI 结论的不修复可带 reason / note，沉淀成界面裁定）
  * - DELETE /api/self-heal/ui-rulings/:id   撤销一条界面裁定
+ * - GET  /api/self-heal/polish-rulings          部署前界面检查（L1）的先例（会话里的「界面检查」卡片据此标「已放行」）
+ * - POST /api/self-heal/polish-rulings          会话里对一处界面检查问题判「不用修」：记成先例，之后的界面检查同页同类同元素直接放行
  * - POST /api/self-heal/findings/:id/deploy     修复已提交、等你确认部署的结论：让修复会话部署上线
  * - POST /api/self-heal/findings/merge-clusters 把同一根因被指纹拆开的待审结论合并成一条（其余沉为子项）
  * - POST /api/self-heal/migrate-debug           一次性：旧「平台 / debug」待办 → 结论，然后删掉那些待办（先备份 JSON）
@@ -17,6 +19,7 @@
  */
 import type { Context, Hono } from "hono";
 import { catalogModel, effortProblem } from "@pi-agent/schemas";
+import { BLOCKING_KINDS } from "@pi-agent/runtime-sessions";
 import { scanAgentScheduledTasks } from "../agent-calendar.js";
 import type { ServerDiagnostics } from "../diagnostics/server-diagnostics.js";
 import { boardById, boardOfTask, isBoardId } from "./boards.js";
@@ -24,6 +27,9 @@ import type { IntakeItem, IntakeSource } from "./intake.js";
 import { UI_RULING_REASON_LABEL, type TaskRef, type UiRulingReason } from "./store.js";
 import { SELF_HEAL_LAYERS, layerById, layerOfTask } from "./layers.js";
 import { SelfHealError } from "./service.js";
+
+/** 部署前界面检查里会阻断的问题类型；只有这些能判「不用修」（提示类本来就不拦）。 */
+const POLISH_RULING_KINDS = new Set<string>(BLOCKING_KINDS);
 
 /** 归到某个板块的夜间任务（来源与 Agent 日历是同一份清单）。 */
 const scheduledTasks = () => { try { return scanAgentScheduledTasks().tasks; } catch { return []; } };
@@ -227,6 +233,24 @@ export function mountSelfHealRoutes(app: Hono, diagnostics: ServerDiagnostics | 
     if (match.length < 3 || match.length > 200) return c.json({ error: "屏蔽关键词需要 3 到 200 个字", code: "SELF_HEAL_IGNORE_INPUT" }, 400);
     const reason = typeof b["reason"] === "string" ? b["reason"].trim().slice(0, 200) : "";
     return c.json({ rule: s.store.addIgnore(id, match, reason) }, 201);
+  });
+  app.get("/api/self-heal/polish-rulings", (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const s = service(); if (!s) return off(c);
+    return c.json({ rulings: s.store.uiRulings().filter((r) => r.source === "polish") });
+  });
+  app.post("/api/self-heal/polish-rulings", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const s = service(); if (!s) return off(c);
+    const b = await body(c);
+    const str = (k: string, max: number): string => typeof b[k] === "string" ? (b[k] as string).trim().slice(0, max) : "";
+    const appId = str("appId", 60), route = str("route", 200), kind = str("kind", 40), element = str("element", 200), detail = str("detail", 200);
+    if (!/^[a-z0-9][a-z0-9-]*$/.test(appId) || !route || !POLISH_RULING_KINDS.has(kind) || !element)
+      return c.json({ error: "要有应用、页面、问题类型和元素", code: "POLISH_RULING_INPUT" }, 400);
+    const reason = b["reason"];
+    if (reason !== undefined && reason !== "" && !(typeof reason === "string" && reason in UI_RULING_REASON_LABEL)) return c.json({ error: "reason 不合法", code: "POLISH_RULING_INPUT" }, 400);
+    const sessionId = str("platformSessionId", 80);
+    return c.json({ ruling: s.addPolishRuling({ appId, route, kind, element, detail: detail || element, ...(reason ? { reason: reason as UiRulingReason } : {}), ...(str("note", 120) ? { note: str("note", 120) } : {}), ...(sessionId ? { platformSessionId: sessionId } : {}) }) }, 201);
   });
   app.delete("/api/self-heal/ui-rulings/:id", (c) => {
     c.header("Cache-Control", "private, no-store");

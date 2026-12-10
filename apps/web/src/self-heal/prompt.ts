@@ -25,6 +25,7 @@ export function fixPrompt(finding: Finding, plan: Plan, mode: FixMode): string {
     "",
     "硬性要求：",
     "- 只在当前 worktree 里改；补一条能复现这个问题的回归测试，跑相关测试并通过后再提交。",
+    "- 平台会做反向验证：把你新增 / 改过的测试放到改动前的代码上跑，必须因断言失败（只因缺少新导出而失败不算）；放到你的提交上跑，必须通过。旧代码上也能通过的测试证明不了修复，不会自动上线。提交前可以自查：`node scripts/reverse-verify.mjs --repo . --head HEAD`。",
     gated
       ? [
         "- 不改变用户可感知的功能、界面、交互和文案。",

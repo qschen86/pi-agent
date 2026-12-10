@@ -42,8 +42,8 @@ export interface DesignReviewRecord {
   durationMs: number;
 }
 
-interface AppReg { appId: string; name?: string; workspace: string; themes?: string[] }
-function registry(root: string): AppReg[] {
+export interface AppReg { appId: string; name?: string; workspace: string; themes?: string[] }
+export function registry(root: string): AppReg[] {
   for (const base of [root, HOST_ROOT]) {
     try { return (JSON.parse(readFileSync(join(base, "skills/platform/ui-design-refinement/targets.json"), "utf8")).targets as AppReg[]).filter((t) => t && typeof t.appId === "string"); } catch { /* 换一个根 */ }
   }

@@ -274,6 +274,31 @@ export async function workspaceGitState(workspace: string, wt?: { repoRoot: stri
   } catch { return undefined; }
 }
 
+/** 仓库登记的全部工作树路径（第一项是主检出目录）；目录已不存在的跳过。取不到返回 []。 */
+export async function listRepoWorktrees(repoRoot: string): Promise<string[]> {
+  try {
+    const out = await git(repoRoot, ["worktree", "list", "--porcelain"]);
+    return out.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice("worktree ".length).trim()).filter((p) => p && existsSync(p));
+  } catch { return []; }
+}
+
+/** 工作树里已跟踪文件的未提交状态（不含未跟踪文件）：主检出目录直接 -C，会话 worktree 走登记的 gitdir。取不到 → undefined。 */
+export async function trackedDirtyState(repoRoot: string, tree: string, main: boolean): Promise<{ head: string; dirty: string[] } | undefined> {
+  try {
+    const g = (args: string[]): Promise<string> => main ? git(tree, args) : wtGit(repoRoot, tree, args);
+    const [head, status] = await Promise.all([g(["rev-parse", "HEAD"]).then((x) => x.trim()).catch(() => ""), g(["status", "--porcelain=v1", "-z", "--untracked-files=no"])]);
+    const dirty: string[] = [];
+    const recs = status.split("\0");
+    for (let i = 0; i < recs.length; i++) {
+      const r = recs[i]!;
+      if (r.length < 4) continue;
+      dirty.push(r.slice(3));
+      if (r[0] === "R" || r[0] === "C") i++;
+    }
+    return { head, dirty };
+  } catch { return undefined; }
+}
+
 /** from → to 之间本分支自己提交过的路径（只走第一父链、不含合并提交，所以合并 main 带进来的别人的改动不算；from 不是 to 的祖先，如被 rebase 过，返回空）。 */
 export async function committedPathsBetween(workspace: string, wt: { repoRoot: string; path: string } | undefined, from: string, to: string): Promise<string[]> {
   try {

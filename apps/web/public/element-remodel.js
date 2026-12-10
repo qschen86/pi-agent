@@ -190,20 +190,19 @@
   function piRemodelMenuOpen(el, at) {
     document.querySelectorAll("dialog.pi-remodel-menu").forEach((d) => d.remove());
     const label = piRemodelElementLabel(el);
-    const opened = Date.now();
     const close = () => { try { dialog.close(); } catch { /* 已经关了 */ } dialog.remove(); };
     const start = h("button", {
       type: "button", class: "pi-remodel-menu-item", role: at ? "menuitem" : null, "data-key": "pi-remodel-start",
       onclick: () => { close(); void piRemodelStart(el); }
     }, "改造");
-    const dialog = h("dialog", { class: `pi-remodel-menu${at ? " at-point" : ""}`, "aria-label": `元素操作：${label}` },
+    const dialog = h("dialog", { class: `pi-remodel-menu${at ? " at-point" : ""}`, "aria-label": `元素操作：${label}`, closedby: "any" },
       // 弹层里只留动作本身：标题和说明会盖住元素、也拖慢一眼决策（元素名放在 aria-label 里）。
       h("div", { class: "pi-remodel-menu-body", role: at ? "menu" : null },
         start,
         at ? null : h("button", { type: "button", class: "pi-remodel-menu-item cancel", onclick: close }, "取消")));
+    // 点遮罩关闭交给 closedby="any"，与 Esc 一样先发 cancel。长按 / 右键弹出后那次松手不算点外面，
+    // 由 overlay-history.js 统一拦掉（按下时菜单还没打开）。
     dialog.addEventListener("cancel", (ev) => { ev.preventDefault(); close(); });
-    // 触屏长按的手指刚抬起时不算点空白处；电脑右键菜单没有这个问题
-    dialog.addEventListener("click", (ev) => { if (ev.target === dialog && (at || Date.now() - opened > 350)) close(); });
     if (at) dialog.addEventListener("contextmenu", (ev) => { ev.preventDefault(); if (ev.target === dialog) close(); });
     document.body.append(dialog);
     dialog.showModal();

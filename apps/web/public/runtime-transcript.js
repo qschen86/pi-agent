@@ -67,7 +67,7 @@ function rtRecoveryState(s = ui.rt.view?.session, events = ui.rt.events) {
   if (!end || !["failed", "interrupted", "unknown"].includes(end.status)) return null;
   if (s.turns?.length && s.turns.at(-1).turnNo !== end.turnNo) return null;
   const index = events.indexOf(end);
-  if (events.slice(index + 1).some(e => e.kind === "message" && e.role === "user" && !rtDeploymentNotice(e) && !rtEnforcementNotice(e))) return null;
+  if (events.slice(index + 1).some(e => e.kind === "message" && e.role === "user" && !rtPlatformMessage(e))) return null;
   const start = events.findLastIndex((e, i) => i < index && (e.kind === "turn-status" || (e.kind === "message" && e.role === "user")));
   const rows = events.slice(start + 1, index + 1).filter(e => !e.subagent && (end.turnNo === undefined || e.turnNo === end.turnNo));
   const raw = [...new Set([...rows.filter(e => e.kind === "error" || rtStandaloneQuotaError(e)).map(e => e.text), end.text, s.statusReason].filter(Boolean))].join("\n");
@@ -230,13 +230,13 @@ function rtEventsForTurn(events, target) {
   let start = idx;
   while (start > 0) {
     const prev = events[start - 1];
-    if (prev.kind === "turn-status" || (prev.kind === "message" && prev.role === "user" && !rtDeploymentNotice(prev) && !rtEnforcementNotice(prev))) break;
+    if (prev.kind === "turn-status" || (prev.kind === "message" && prev.role === "user" && !rtPlatformMessage(prev))) break;
     start--;
   }
   let end = idx;
   while (end + 1 < events.length) {
     const next = events[end + 1];
-    if (next.kind === "message" && next.role === "user" && !rtDeploymentNotice(next) && !rtEnforcementNotice(next)) break;
+    if (next.kind === "message" && next.role === "user" && !rtPlatformMessage(next)) break;
     end++;
     if (next.kind === "turn-status") break;
   }
@@ -981,10 +981,12 @@ function rtBackgroundRow(e, sid) {
 }
 
 /** Deployment results expose only their outcome and version; details stay folded. */
-function rtSystemNotice(e, notice, { sid, time, flags, deployment }) {
+function rtSystemNotice(e, notice, { sid, time, flags, deployment, inline }) {
   const compact = deployment ? rtDeploymentCompact(notice) : { summary: notice.summary };
   const summary = () => h("span", { class: "rt-system-summary", title: compact.summary }, compact.summary);
-  return h("section", { "data-ev-key": e.key, "data-ev-seq": String(e.seq), class: `rt-row rt-system-message rt-system-compact${deployment ? " rt-deployment-notice" : ""}`, "aria-label": deployment ? "自动部署通知" : "强约束检查反馈" },
+  // inline：混合消息里的平台段，放在用户行内、气泡上方，不单独占一行事件（定位键留给外层用户行）
+  const where = inline ? { class: "rt-system-message rt-system-compact rt-system-inline" } : { "data-ev-key": e.key, "data-ev-seq": String(e.seq), class: `rt-row rt-system-message rt-system-compact${deployment ? " rt-deployment-notice" : ""}` };
+  return h("section", { ...where, "aria-label": deployment ? "自动部署通知" : notice.harness ? `平台自动消息：${notice.title}` : "强约束检查反馈" },
     rtLazyFold({ class: "rt-system-details" }, h("summary", { "aria-label": `${notice.title}，展开或收起详情` },
       h("span", { class: "rt-system-head" },
         h("span", { class: `rt-system-result ${notice.tone}` }, notice.title),
@@ -1001,7 +1003,7 @@ function rtSystemNotice(e, notice, { sid, time, flags, deployment }) {
         notice.detail ? rtText(notice.detail, sid) : null,
         notice.log ? h("div", { class: "rt-system-log" }, h("span", {}, "部署日志"), rtText(notice.log, sid)) : null,
         deployment && typeof rtDeployNoticeGateSection === "function" ? rtDeployNoticeGateSection(e, sid) : null,
-        flags), null, `${sid}:${e.key}:${deployment ? "deployment" : "enforcement"}`));
+        flags), null, `${sid}:${e.key}:${deployment ? "deployment" : inline ? "platform-part" : notice.harness ? "harness" : "enforcement"}`));
 }
 
 /** 创建安全内联 SVG 元素（避免 innerHTML，遵循全局 DOM 构建约定）。 */
@@ -1517,6 +1519,181 @@ function rtCompactionRow(e, sid = rtId(), { time, meta, flags } = {}) {
     running ? null : flags, `${sid}:${e.key}`);
 }
 
+/**
+ * 部署前界面检查（L1）发现的阻断问题：默认一行（原提示），展开逐条列问题，每条可判「不用修」。
+ * 判了就记成界面裁定先例（自愈 → 已裁定可接受，可撤销）：同一应用同一页同一类问题同一元素，以后的界面检查直接放行；
+ * 原因选「规范该调整」对所有页面放行。数据是平台写的 designPolish（宿主检查结果的结构化摘要）。
+ */
+const RT_POLISH_REASONS = [["intentional", "有意为之"], ["minor", "影响太小"], ["rule-change", "规范该调整"], ["other", "其他"]];
+const rtPolishNorm = (v) => String(v || "").toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
+/** 先例列表：每次打开页面读一次，判完 / 撤销后就地更新。 */
+let rtPolishRulings = null, rtPolishRulingsLoading = null;
+function rtLoadPolishRulings() {
+  if (rtPolishRulings) return Promise.resolve(rtPolishRulings);
+  return rtPolishRulingsLoading ||= api("/api/self-heal/polish-rulings")
+    .then((r) => (rtPolishRulings = Array.isArray(r?.rulings) ? r.rulings : []))
+    .catch(() => (rtPolishRulings = []))
+    .finally(() => { rtPolishRulingsLoading = null; });
+}
+function rtPolishRulingOf(p) {
+  const el = rtPolishNorm(p.element);
+  return (rtPolishRulings || []).find((r) => r.principle === p.kind && rtPolishNorm(r.element) === el &&
+    (r.scope === "global" ? el.length > 0 : r.route === p.route && (r.appId || "heji-web") === (p.appId || "heji-web")));
+}
+function rtDesignPolishRow(e, sid = rtId(), { time, meta, flags } = {}) {
+  const c = e.designPolish || {};
+  const problems = (Array.isArray(c.problems) ? c.problems : []).filter((p) => p && p.kind && p.element);
+  const attrs = { "data-ev-key": e.key, "data-ev-seq": String(e.seq), "data-design-polish": "" };
+  const list = h("ul", { class: "rt-dq-list rt-dp-list" });
+  let picking = "", busy = false;
+  const keyOf = (p) => `${p.appId}|${p.route}|${p.kind}|${p.element}`;
+  const record = async (p, reason) => {
+    busy = true; paint();
+    try {
+      const r = await api("/api/self-heal/polish-rulings", { method: "POST", body: JSON.stringify({ appId: p.appId || "heji-web", route: p.route, kind: p.kind, element: p.element, detail: p.detail, reason, platformSessionId: sid }) });
+      if (r?.ruling) rtPolishRulings = [...(rtPolishRulings || []).filter((x) => x.id !== r.ruling.id), r.ruling];
+      picking = "";
+      window.piNotice?.show({ key: `dp-ruling:${keyOf(p)}`, tone: "ok", text: "已记为先例", note: reason === "rule-change" ? "所有页面的同类问题以后直接放行" : "这一页的同类问题以后直接放行" });
+    } catch (err) {
+      window.piNotice?.show({ key: `dp-ruling:${keyOf(p)}`, tone: "error", text: "没记上", note: err?.message || "稍后再试" });
+    } finally { busy = false; paint(); }
+  };
+  const revoke = async (p, ruling) => {
+    busy = true; paint();
+    try {
+      await api(`/api/self-heal/ui-rulings/${encodeURIComponent(ruling.id)}`, { method: "DELETE" });
+      rtPolishRulings = (rtPolishRulings || []).filter((x) => x.id !== ruling.id);
+      window.piNotice?.show({ key: `dp-ruling:${keyOf(p)}`, tone: "ok", text: "已撤销先例", note: "同类问题之后照常要求修" });
+    } catch (err) {
+      window.piNotice?.show({ key: `dp-ruling:${keyOf(p)}`, tone: "error", text: "没撤销成", note: err?.message || "稍后再试" });
+    } finally { busy = false; paint(); }
+  };
+  function paint() {
+    list.replaceChildren(...problems.map((p) => {
+      const k = keyOf(p), ruling = rtPolishRulingOf(p);
+      const where = [p.appId && p.appId !== "heji-web" ? p.appId : "", `#${p.route}`, p.kindLabel || p.kind].filter(Boolean).join(" · ");
+      const action = ruling
+        ? h("span", { class: "rt-dp-ruled" }, h("span", { class: "rt-cmp-tag ok" }, ruling.scope === "global" ? "已放行（所有页面）" : "已放行（这一页）"),
+          h("button", { type: "button", class: "sh2-textbtn muted", "data-dp-revoke": "", disabled: busy, onclick: () => revoke(p, ruling) }, "撤销"))
+        : picking === k
+          ? h("div", { class: "rt-dp-pick" },
+            h("p", { class: "rt-cmp-note" }, "为什么可以不修？选一个就记下："),
+            h("div", { class: "sh2-reasons", role: "group", "aria-label": "不用修的原因" }, ...RT_POLISH_REASONS.map(([value, label]) =>
+              h("button", { type: "button", class: "sh2-reason", "data-dp-reason": value, disabled: busy, onclick: () => record(p, value) }, label))),
+            h("button", { type: "button", class: "sh2-textbtn muted", "data-dp-cancel": "", onclick: () => { picking = ""; paint(); } }, "取消"))
+          : h("button", { type: "button", class: "sh2-textbtn", "data-dp-skip": "", disabled: busy, onclick: () => { picking = k; paint(); } }, "不用修…");
+      return h("li", { "data-dp-item": "" },
+        h("span", { class: "rt-dq-where" }, where),
+        h("span", {}, p.detail || p.element),
+        p.element && p.element !== p.detail ? h("span", { class: "rt-dq-fix" }, `位置：${p.element}`) : null,
+        Array.isArray(p.combos) && p.combos.length ? h("span", { class: "rt-dq-fix" }, `出现在：${p.combos.join("、")}`) : null,
+        action);
+    }), ...(Number(c.more) > 0 ? [h("li", { class: "rt-dq-more" }, `还有 ${Number(c.more)} 类，改完上面这些后会再检查一遍`)] : []));
+  }
+  const body = () => {
+    paint();
+    rtLoadPolishRulings().then(paint);
+    return h("div", { class: "rt-fold-body rt-cmp-body" },
+      h("div", { class: "rt-cmp-sec" }, h("div", { class: "rt-cmp-sec-head" }, h("span", {}, "发现的问题")), list),
+      h("p", { class: "rt-cmp-note" }, "确实不用修的，点「不用修…」记成先例：这一页同类问题以后直接放行，不用再走紧急绕过；选「规范该调整」对所有页面放行。先例可在 设置 → 自愈 →「已裁定可接受」里撤销。"),
+      meta ? h("div", { class: "rt-row-meta" }, meta) : null);
+  };
+  return rtLazyFold({ ...attrs, class: "rt-row fold design-polish" },
+    h("summary", {},
+      h("span", { class: "rt-cmp-dot bad", "aria-hidden": "true" }, "!"),
+      h("span", { class: "rt-fold-title" }, "界面检查"),
+      h("span", { class: "rt-cmp-tag bad" }, `${problems.length + (Number(c.more) || 0)} 类问题`),
+      h("span", { class: "rt-dq-headline" }, e.text || ""),
+      h("span", { class: "rt-fold-caret", "aria-hidden": "true" }, "›"),
+      time),
+    body, flags, `${sid}:${e.key}`);
+}
+
+/**
+ * 原型质量验收卡（v4.30 P0-d）：默认一行（结论 + 第一条原因），展开看三道检查、要修的问题和截图。
+ * 数据是平台写的 designCandidate（宿主检查结果的人话摘要），截图按 runId + 文件名经设计接口读取。
+ */
+const RT_DQ_LAYER = { L0: "规范检查", L1: "浏览器检查", L2: "视觉评审" };
+const RT_DQ_STATE = { accepted: ["ok", "已验收"], "needs-review": ["warn", "未验收"], draft: ["run", "草稿"], "ready-for-review": ["run", "待评审"], rejected: ["bad", "未通过"], superseded: ["run", "已被新版替换"] };
+function rtDesignCandidateRow(e, sid = rtId(), { time, meta, flags } = {}) {
+  const c = e.designCandidate || {};
+  const [tone, stateText] = RT_DQ_STATE[c.state] || ["warn", "未验收"];
+  const shadow = c.mode !== "enforce";
+  const reasons = Array.isArray(c.reasons) ? c.reasons.filter(Boolean) : [];
+  const headline = c.state === "accepted" ? "三道检查都通过" : reasons[0] || "";
+  const attrs = { "data-ev-key": e.key, "data-ev-seq": String(e.seq), "data-dq": c.state || "unknown" };
+  const kv = (k, v, extra, cls) => h("div", { class: "rt-cmp-kv-row" },
+    h("span", { class: "rt-cmp-kv-k" }, k),
+    h("span", { class: `rt-cmp-kv-v${cls ? ` ${cls}` : ""}` }, v),
+    extra ? h("span", { class: "rt-cmp-kv-tag" }, extra) : null);
+  const l2 = c.l2 || null;
+  const layerText = (l) => {
+    if (l.status === "passed") return ["通过", ""];
+    if (l.status === "failed") return [l.layer === "L2" ? `有 ${Number(l.findings) || 0} 处要修` : `发现 ${Number(l.findings) || 0} 处问题`, "bad"];
+    return [`没跑成${l.reason ? `：${l.reason}` : ""}`, "warn"];
+  };
+  const layers = (Array.isArray(c.layers) ? c.layers : []).map((l) => {
+    const [text, cls] = layerText(l);
+    const extra = l.layer === "L2" && l2 ? [l2.reviewer, Number.isFinite(l2.weightedScore) ? `综合 ${Number(l2.weightedScore).toFixed(1)}/5` : ""].filter(Boolean).join(" · ") : "";
+    return kv(RT_DQ_LAYER[l.layer] || l.layer, text, extra, cls);
+  });
+  const checks = h("div", { class: "rt-cmp-sec" },
+    h("div", { class: "rt-cmp-sec-head" }, h("span", {}, "三道检查")),
+    h("div", { class: "rt-cmp-kv" }, ...layers),
+    h("p", { class: "rt-cmp-note" }, [
+      c.appId ? `应用 ${c.appId}` : "",
+      c.scope === "registered" ? `设计合同 ${c.contract || "未签发"}` : "临时范围（按平台原则）",
+      c.targets ? `共 ${c.targets} 个画面（方案 × 屏 × 设备 × 主题）` : "",
+    ].filter(Boolean).join(" · ")));
+
+  const items = [];
+  const more = (shown, total) => total > shown ? h("li", { class: "rt-dq-more" }, `还有 ${total - shown} 处，见原型检查记录`) : null;
+  const l0 = Array.isArray(c.l0) ? c.l0 : [], l1 = Array.isArray(c.l1) ? c.l1 : [];
+  const l2f = l2 && Array.isArray(l2.findings) ? l2.findings : [];
+  if (l0.length) items.push(h("div", { class: "rt-dq-group" }, h("div", { class: "rt-dq-group-head" }, "规范"),
+    h("ul", { class: "rt-dq-list" }, ...l0.map((t) => h("li", {}, t)), more(l0.length, Number(c.l0Total) || 0))));
+  if (l1.length) items.push(h("div", { class: "rt-dq-group" }, h("div", { class: "rt-dq-group-head" }, "画面"),
+    h("ul", { class: "rt-dq-list" }, ...l1.map((t) => h("li", {}, t)), more(l1.length, Number(c.l1Total) || 0))));
+  if (l2f.length) items.push(h("div", { class: "rt-dq-group" }, h("div", { class: "rt-dq-group-head" }, "视觉评审"),
+    h("ul", { class: "rt-dq-list" }, ...l2f.map((f) => h("li", {},
+      h("span", { class: "rt-dq-where" }, [f.target, f.location].filter(Boolean).join(" · ")),
+      h("span", {}, f.evidence || ""),
+      f.fix ? h("span", { class: "rt-dq-fix" }, `改法：${f.fix}`) : null)),
+    more(l2f.length, Number(c.l2Total) || 0)),
+    Number(l2.others) > 0 ? h("p", { class: "rt-cmp-note" }, `另有 ${Number(l2.others)} 条可选建议不要求修`) : null));
+  const problems = items.length ? h("div", { class: "rt-cmp-sec" }, h("div", { class: "rt-cmp-sec-head" }, h("span", {}, "要修的问题")), ...items) : null;
+
+  const shots = (Array.isArray(c.shots) ? c.shots : []).filter((s) => s && typeof s.name === "string");
+  const shotUrl = (s) => `/api/design-harness/candidates/${encodeURIComponent(c.runId || "")}/shots/${encodeURIComponent(s.name)}${c.version ? `?v=${encodeURIComponent(c.version)}` : ""}`;
+  const gallery = shots.map((s) => ({ src: shotUrl(s), original: shotUrl(s), name: s.label || s.name }));
+  const shotSec = shots.length ? h("div", { class: "rt-cmp-sec" },
+    h("div", { class: "rt-cmp-sec-head" }, h("span", {}, "截图")),
+    h("div", { class: "rt-dq-shots" }, ...shots.map((s, i) => {
+      const img = h("img", { src: gallery[i].src, alt: s.label || s.name, loading: "lazy", decoding: "async" });
+      const btn = h("button", { type: "button", class: "rt-dq-shot", title: `查看大图：${s.label || s.name}`, "aria-label": `查看截图 ${s.label || s.name}`,
+        onclick: () => { if (typeof openImageZoom === "function") openImageZoom(gallery, i); } },
+        img, h("span", { class: "rt-dq-shot-label" }, s.label || s.name));
+      img.addEventListener("error", () => img.replaceWith(h("span", { class: "rt-dq-shot-missing" }, "截图已清理或无权查看")));
+      return btn;
+    }))) : null;
+
+  const note = h("p", { class: "rt-cmp-note" }, shadow
+    ? "观察期：只记录结论，不拦截交付；「已验收」要三道检查都通过。"
+    : "「已验收」要三道检查都通过；未验收的原型不能说成已完成。");
+
+  return rtLazyFold({ ...attrs, class: "rt-row fold design-quality" },
+    h("summary", {},
+      h("span", { class: `rt-cmp-dot ${tone}`, "aria-hidden": "true" }, tone === "ok" ? "✓" : "!"),
+      h("span", { class: "rt-fold-title" }, "原型质量验收"),
+      h("span", { class: `rt-cmp-tag ${tone}` }, stateText),
+      headline ? h("span", { class: "rt-dq-headline" }, headline) : null,
+      shadow ? h("span", { class: "rt-cmp-tag" }, "观察期") : null,
+      h("span", { class: "rt-fold-caret", "aria-hidden": "true" }, "›"),
+      time),
+    () => h("div", { class: "rt-fold-body rt-cmp-body" }, checks, problems, shotSec, note, meta ? h("div", { class: "rt-row-meta" }, meta) : null),
+    flags, `${sid}:${e.key}`);
+}
+
 function rtEventRow(e, sid = rtId()) {
   if (rtBackgroundTask(e)) return rtBackgroundRow(e, sid);
   const time = e.occurredAt ? h("time", { class: "rt-time", datetime: e.occurredAt, title: rtTime(e.occurredAt) }, new Date(e.occurredAt).toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" })) : null;
@@ -1544,6 +1721,8 @@ function rtEventRow(e, sid = rtId()) {
   if (deployment) return rtSystemNotice(e, deployment, { sid, time, flags, deployment: true });
   const enforcement = deployment ? null : rtEnforcementNotice(e);
   if (enforcement) return rtSystemNotice(e, enforcement, { sid, time, flags });
+  const harness = rtHarnessNotice(e);
+  if (harness) return rtSystemNotice(e, harness, { sid, time, flags });
   if (e.kind === "image") {
     const image = e.image || {};
     const url = `/api/runtime-sessions/${encodeURIComponent(sid)}/images/${encodeURIComponent(e.seq)}`;
@@ -1561,10 +1740,16 @@ function rtEventRow(e, sid = rtId()) {
       fallback, image.prompt ? h("details", {}, h("summary", {}, "图片描述"), h("div", { class: "rt-text" }, image.prompt)) : null,
       flags, h("div", { class: "rt-row-meta" }, time, meta));
   }
-  if (e.kind === "message" && e.role === "user") return h("div", { ...attrs, class: "rt-row user" },
-    h("div", { class: "rt-bubble user" }, rtText(e.text, sid), rtAttachmentHistory(e.attachments, sid)), flags,
-    e.partial || typeof fileChip === "function" ? null : rtFileStrip(sid, rtFileRefs(e.text)),
-    h("div", { class: "rt-row-meta" }, time, meta, rtRememberButton(sid, e), copy(e.text)));
+  if (e.kind === "message" && e.role === "user") {
+    // 混合消息：气泡里只放用户原话，平台段（接续说明等）收进上方同款平台卡片
+    const parts = rtMessageParts(e);
+    const said = parts ? parts.userText : e.text;
+    return h("div", { ...attrs, class: "rt-row user" },
+      parts ? rtSystemNotice(e, parts.platform, { sid, time, flags: null, inline: true }) : null,
+      h("div", { class: "rt-bubble user" }, rtText(said, sid), rtAttachmentHistory(e.attachments, sid)), flags,
+      e.partial || typeof fileChip === "function" ? null : rtFileStrip(sid, rtFileRefs(said)),
+      h("div", { class: "rt-row-meta" }, time, meta, rtRememberButton(sid, parts ? { ...e, text: said } : e), copy(said)));
+  }
   if (e.kind === "message") {
     // QoderCN 没用量时 CLI 会把自己的报错当正文吐出来（403 + pricingUrl）：只留结论，入口放恢复区按钮
     const reject = rtQuotaRejectNotice(e.text);
@@ -1607,6 +1792,8 @@ function rtEventRow(e, sid = rtId()) {
   // 运行时记录的「查看图片」：小号预览图，点击看大图
   if (e.kind === "notice" && e.image?.path) return h("div", { ...attrs, class: "rt-row note rt-image-ref-row" }, rtViewedImage(sid, e.image.path, e), time, meta);
   if (e.kind === "compaction" && e.compaction) return rtCompactionRow(e, sid, { time, meta, flags });
+  if (e.kind === "notice" && e.designCandidate) return rtDesignCandidateRow(e, sid, { time, meta, flags });
+  if (e.kind === "notice" && e.designPolish && Array.isArray(e.designPolish.problems) && e.designPolish.problems.length) return rtDesignPolishRow(e, sid, { time, meta, flags });
   if (e.kind === "approval") return h("div", { ...attrs, class: "rt-row note" }, h("span", {}, `⚑ ${e.text || ""}`), time);
   if (e.kind === "turn-status") return h("div", { ...attrs, class: `rt-row turn ${e.status || ""}` }, rtTurnEndMeta(e, time));
   if (e.kind === "error") return h("div", { ...attrs, class: "rt-row note bad" }, h("span", {}, rtQuotaRejectNotice(e.text) || e.text || "错误"), time);

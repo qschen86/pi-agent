@@ -3,11 +3,10 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildCatalog, canonicalProjectOf } from '../projects.js';
 import { looksSensitive } from '../sensitive.js';
-import { originOfActor, readActorIndex } from './origin.js';
+import { extractUserContent, resolveMessageOrigin, type MessageOrigin, type MessageSegment } from '@pi-agent/runtime-sessions';
+import { readActorIndex } from './origin.js';
 import type { CapturedMessage, MessageContext, SessionDigest, Shipped } from './types.js';
 
-/** 平台代发的消息（不是用户说的话）：部署通知、额度恢复自动续聊、群聊框架、故障诊断待办。 */
-const AUTO_PREFIXES = ['[pi-agent 自动', '额度已恢复（平台自动', '[群聊 ', '[故障诊断'];
 const SHIPPED_RE = /已上线：([0-9a-f]{7,40})（(.+?)）。/s;
 /**
  * 「问询」平台记忆时，首条消息里带着一个引用块（格式见 memory-public.js 的 pmAskPrompt / runtime-chat.js 的 rtNoteQuoteOne）：
@@ -40,10 +39,14 @@ export function memoryRevisionContext(text: string, previousHuman = ''): string 
   if (!direct && CONFIRM_PRINCIPLE.test(own) && !QUESTION.test(own) && !/(?:不要|别|不用|不再)按/.test(own) && classifyMessage(previous) === 'user' && corrects(previous)) return memoryQuoteContext(previousHuman);
 }
 export type MessageClass = 'user' | 'shipped' | 'auto';
+/**
+ * 只看正文的旧口径（没有来源记录的历史消息、即时通道的二次过滤）：是不是平台的自动消息，
+ * 由统一来源模块的历史兼容规则判断（V3.2：旧前缀只放在 message-origin.ts）；部署通知另外解析出上线记录。
+ */
 export function classifyMessage(text: string): MessageClass {
   const t = text.trimStart();
   if (t.startsWith('[pi-agent 自动部署通知]') && SHIPPED_RE.test(t)) return 'shipped';
-  return AUTO_PREFIXES.some(p => t.startsWith(p)) ? 'auto' : 'user';
+  return resolveMessageOrigin({ kind: 'message', role: 'user', text: t })?.kind === 'harness' ? 'auto' : 'user';
 }
 export function parseShipped(text: string, at: string, sessionId: string): Shipped | null {
   const m = SHIPPED_RE.exec(text);
@@ -81,6 +84,7 @@ export function captureSessions(opts: CaptureOptions): CaptureResult {
   const eventsDir = appData(opts.dataDir, 'memory').foreign('runtime-sessions', 'runtime', 'events');
   const only = opts.sessionIds ? new Set(opts.sessionIds) : null;
   const out: SessionDigest[] = [];
+  const roomSeen = new Set<string>();
   for (const b of bindings) {
     const sid = b.platformSessionId!;
     if (only && !only.has(sid)) continue;
@@ -95,7 +99,7 @@ export function captureSessions(opts: CaptureOptions): CaptureResult {
     let lastAssistant = '', lastSystem = '', previousHuman = ''; // 指代只关联紧邻的上一条人类消息
     for (const line of readFileSync(file, 'utf8').split('\n')) {
       if (!line.trim()) continue;
-      let e: { kind?: string; role?: string; source?: string; key?: string; text?: string; recordedAt?: string; turnNo?: number };
+      let e: { kind?: string; role?: string; source?: string; key?: string; text?: string; recordedAt?: string; turnNo?: number; origin?: MessageOrigin; segments?: MessageSegment[]; subagent?: string; remediation?: { afterTurnNo: number; rootTurnNo: number } };
       try { e = JSON.parse(line); } catch { continue; }
       if (e.kind === 'message' && e.role === 'assistant' && typeof e.text === 'string' && e.text.trim()) { lastAssistant = e.text; continue; }
       const isPlatformUser = e.kind === 'message' && e.role === 'user' && e.source === 'platform';
@@ -106,14 +110,21 @@ export function captureSessions(opts: CaptureOptions): CaptureResult {
       e.text = stripMemoryQuotes(e.text);
       const at = e.recordedAt ?? '';
       if (opts.since && at < opts.since) continue;
-      const cls = classifyMessage(e.text);
-      if (cls === 'shipped') { const s = parseShipped(e.text, at, sid); if (s) { shipped.push(s); stats.shipped++; } lastSystem = e.text; continue; }
+      if (e.text.trimStart().startsWith('[pi-agent 自动部署通知]') && SHIPPED_RE.test(e.text)) { const s = parseShipped(e.text, at, sid); if (s) { shipped.push(s); stats.shipped++; } lastSystem = e.text; continue; }
       if (isPlatformNotice) continue;
-      // 不是人发的：前缀认得出的自动消息，或审计里记的发送者是系统 / 评测 harness / 宿主。不进记忆，只留作后面那句话的上下文。
-      const systemActor = e.key ? originOfActor(actorOfMessage.get(e.key)) === 'system' : false;
-      if (cls === 'auto' || systemActor) { if (systemActor && cls !== 'auto') stats.systemActorMessages++; else stats.autoMessages++; lastSystem = e.text; continue; }
-      const revision = memoryRevisionContext(rawText, previousHuman);
-      previousHuman = rawText;
+      // 谁说的（V3.2）：有来源记录看来源（混合消息只取用户段）；旧数据按审计里的发送者 + 旧前缀补算。
+      // 旧数据里 local / public 的消息虽然记为「未验证」，仍按迁移前的口径当用户的话：会话有新消息时会整段重新提炼，
+      // 如果改口径，已有记忆会被成批撤掉（方案 §8「不做无依据的批量删除」）。新消息一律有来源，不受影响。
+      const legacyActor = e.key ? actorOfMessage.get(e.key) : undefined;
+      const origin = resolveMessageOrigin({ kind: 'message', role: 'user', text: rawText, ...(e.origin ? { origin: e.origin } : {}), ...(e.subagent ? { subagent: e.subagent } : {}), ...(e.remediation ? { remediation: e.remediation } : {}) }, { ...(legacyActor ? { legacyActor } : {}) });
+      const own = extractUserContent({ kind: 'message', role: 'user', text: rawText, ...(e.origin ? { origin: e.origin } : {}), ...(e.segments ? { segments: e.segments } : {}) }, { hints: { ...(legacyActor ? { legacyActor } : {}) } });
+      if (!own.trim()) { if (origin?.kind === 'harness' && legacyActor && origin.channel === 'legacy' && origin.verified) stats.systemActorMessages++; else stats.autoMessages++; lastSystem = e.text; continue; }
+      // 群聊同一条人类消息会投递给每个成员：只算一次证据
+      const roomMessage = e.segments?.find(x => x.origin.kind === 'user' && x.origin.producer === 'user.room')?.origin.causedBy;
+      if (roomMessage) { if (roomSeen.has(roomMessage)) continue; roomSeen.add(roomMessage); }
+      e.text = stripMemoryQuotes(own);
+      const revision = memoryRevisionContext(own, previousHuman);
+      previousHuman = own;
       if (!e.text.trim()) continue;                       // 只有引用，不构成依据，也不延续前一次纠正
       if (looksSensitive(e.text) || (revision && looksSensitive(revision))) { stats.sensitiveDropped++; previousHuman = ''; lastAssistant = ''; lastSystem = ''; continue; }
       const context: MessageContext = {};

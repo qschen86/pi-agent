@@ -46,7 +46,11 @@ export type Finding = {
   repairSessions?: Array<{ platformSessionId: string; workspace: string; preparedAt: string; runtimeKind: string | null }>;
   /** C 期：最近一次导入的修复会话报告摘要（结论以会话为准） */
   repair?: { platformSessionId: string; importedAt: string; reportHash: string; disposition: string; evidenceLevel: string; summary: string; agreesWithTriage: boolean | null; limitations: string[]; exit: string };
-  fix?: { commit?: string; tests?: string[]; mergedAt?: string; releasedIn?: string; activatedAt?: string };
+  fix?: { commit?: string; tests?: string[]; mergedAt?: string; releasedIn?: string; activatedAt?: string;
+    /** 平台跑的反向验证（development-harness §P0-2）：结论 + 一句话；证据全文在 <诊断目录>/reverse-check/ */
+    reverseCheck?: { head: string; base: string | null; verdict: string; summary: string; checkedAt: string;
+      /** 提交里有、报告 fix.files / fix.tests 没登记的文件（.diagnostics 除外）：混入了别的改动或漏报 */
+      unlisted?: string[] } };
   verification?: { at: string; result: "pending" | "verified" | "insufficient" | "recurred"; detail: string;
     progress?: { days: number; attempts: number; minAttempts: number; observeDays: number; recurrences: number; quality: string } };
   history: Array<{ at: string; status: FindingStatus; reason: string }>;

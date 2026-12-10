@@ -97,6 +97,8 @@ export interface TurnRecord {
   scheduledFor?: string;
   /** 平台 turn 号（本会话内递增） */
   turnNo: number;
+  /** 这一轮输入的实际来源（V3.2）；没有的是旧数据，按 continuationOf 计轮次 */
+  origin?: import("./message-origin.js").MessageOrigin;
   nativeTurnId?: string;
   status: TurnStatus;
   statusReason?: string;
@@ -170,6 +172,8 @@ export interface SessionBinding {
   noteRef?: { noteId: string };
   /** 首轮技能目录里不列出的平台技能 id：评测要一个「没装这个技能」的干净基线时由创建请求设置 */
   platformSkillsExclude?: string[];
+  /** 平台表达规范（主动画图）：会话首轮决定启用时打上；没有标记的会话（老会话 / 首轮时开关关着）不追补 */
+  presentationPolicy?: true;
   recommendationRef?: RecommendationRef;
   /**
    * 会话自己的 git worktree（创建时勾选）：path 是 worktree 根，workspace 是其中的实际工作目录（原目录在仓库子目录时不同）；
@@ -270,6 +274,9 @@ export interface OutboxMessage {
   effort?: string;
   /** 入队的人：出队时以其身份解析图片 */
   actor: string;
+  /** 入队时认定的来源（V3.2）；出队发送时原样带过去。旧数据没有，按 actor 认定为用户 */
+  origin?: import("./message-origin.js").MessageOrigin;
+  segments?: import("./message-origin.js").MessageSegment[];
   createdAt: string;
   updatedAt?: string;
   /** 正在插话（送进运行中的第 turnNo 轮）：送达后移出队列；本轮结束仍未送达就清掉，照常排队 */
@@ -309,6 +316,9 @@ export interface OperationRecord {
   /** 每一步的原生响应摘要与可恢复关联键 */
   steps: Array<{ at: string; step: string; detail: string }>;
   turnNo?: number;
+  /** 输入的实际来源（V3.2）：在操作准备阶段与操作一起落盘，重启恢复时据此还原 */
+  origin?: import("./message-origin.js").MessageOrigin;
+  segments?: import("./message-origin.js").MessageSegment[];
   /** Claude：平台预先分配的原生会话 ID（创建前持久化，重启后据此核对） */
   presetNativeId?: string;
 }
@@ -441,6 +451,10 @@ export interface ProjectedEvent {
   seq: number;
   kind: EventKind;
   role?: "user" | "assistant" | "system";
+  /** 平台认定的实际来源（V3.2）；判断请走 message-origin.ts，不要直接比 role */
+  origin?: import("./message-origin.js").MessageOrigin;
+  /** 混合输入的分段来源（平台段 + 用户段） */
+  segments?: import("./message-origin.js").MessageSegment[];
   text?: string;
   attachments?: import("./attachments.js").ImageAttachment[];
   image?: { path?: string; prompt?: string; status: string };
@@ -470,6 +484,10 @@ export interface ProjectedEvent {
   inspection?: PlatformInspection;
   /** 上下文压缩（Pi 原生 compaction_start/end）：界面画成可展开的「上下文已压缩」卡 */
   compaction?: CompactionEventInfo;
+  /** 部署前界面检查（L1，平台生成）：发现的阻断问题逐条列出，会话里可判「不用修」记成先例 */
+  designPolish?: import("./design-polish.js").DesignPolishCard;
+  /** 原型质量验收（v4.30，平台生成）：时间线画成可展开的「原型质量验收」卡 */
+  designCandidate?: import("./design-candidate.js").PlatformDesignCandidate;
   /** 本轮上下文缓存命中统计：挂在 turn-status 结束行上，点开看首调 / 整轮 / 热窗与前缀明细 */
   cacheStats?: TurnCacheStats;
   /** 本轮结束时的上下文占用与分类占比估算：挂在 turn-status 结束行上，默认收起展示总量，点开看堆叠占比条 */
@@ -748,6 +766,11 @@ export interface RuntimeSettings {
    * 跟随账号保存在服务端，各设备共用同一份。
    */
   quotaLowPromptByRuntime?: Partial<Record<RuntimeKind, QuotaLowPromptPref>>;
+  /**
+   * 回复里主动画图（平台表达规范）：off = 该运行时的新会话不再注入规范，已启用的会话下一轮起也不再带。
+   * 默认开启；只影响给模型的指引，不影响消息里已有图表的预览。
+   */
+  presentationPolicyByRuntime?: Partial<Record<RuntimeKind, { off?: boolean }>>;
   /** 历史只读授权：按项目根目录限定（空 = 未授权） */
   /** originators：只列这些创建方的会话（Codex 原生记录的 originator，如 Codex Desktop）；空 = 不限 */
   history: Record<RuntimeKind, { enabled: boolean; roots: string[]; originators?: string[] }>;

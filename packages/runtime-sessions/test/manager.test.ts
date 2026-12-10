@@ -1,6 +1,7 @@
 import {SCREENSHOT_INSTRUCTIONS} from "../../pi-runtime/src/screenshot-policy.mjs";
 import {LINK_READ_INSTRUCTIONS} from "../src/public-link-reader.js";
 import {PROCESS_CLEANUP_INSTRUCTIONS} from "../src/platform-injection.js";
+import { PRESENTATION_POLICY } from "../src/presentation-policy.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1913,7 +1914,8 @@ it("dispatches a public link fallback to Antigravity at the normal chat entry", 
   await until(() => antigravity.turns.length === 1);
   const turn = antigravity.turns[0]!;
   expect(turn.args.prompt).toBe(prompt);
-  expect(turn.args.roleInstructions).toBe([SCREENSHOT_INSTRUCTIONS, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS].join("\n\n"));
+  // 普通会话还会带平台表达规范（生成式消息 V1.1）
+  expect(turn.args.roleInstructions).toBe([SCREENSHOT_INSTRUCTIONS, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS, PRESENTATION_POLICY].join("\n\n"));
   expect(turn.args.platformBrowser?.socketPath).toBeTruthy();
   turn.finish({ status: "completed" });
 });
@@ -2296,6 +2298,21 @@ describe("单聊归档删除 worktree", () => {
     expect(existsSync(wt.path)).toBe(false);
     await expect(mgr.sendTurn(session.platformSessionId, { idempotencyKey: key(), prompt: "继续", expectedRevision: mgr.store.binding(session.platformSessionId)!.bindingRevision }, "test")).rejects.toThrow(/worktree.*删除/);
   });
+  it("越界写入：回合期间改了主检出目录 → 记审计和时间线通知，只记录不提醒（不续发）；自己 worktree 的改动不算", async () => {
+    const session = await setup(), pid = session.platformSessionId, wt = session.worktree!;
+    const boundaryAudit = () => readFileSync(join(mgr.store.dir, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((e) => e.type === "boundary-write");
+    expect(boundaryAudit()).toEqual([]);
+    await mgr.sendTurn(pid, { idempotencyKey: key(), prompt: "改一下", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+    await until(() => codex.turns.length === 2);
+    writeFileSync(join(wt.path, "a.txt"), "own worktree\n");
+    writeFileSync(join(ws, "a.txt"), "written into main checkout\n");
+    codex.turns[1]!.finish({ status: "completed" });
+    await until(() => boundaryAudit().length === 1);
+    expect(boundaryAudit()[0]).toMatchObject({ platformSessionId: pid, turnNo: 2, confidence: "solo", files: 1, trees: [{ path: ws, main: true, files: ["a.txt"] }] });
+    expect(mgr.store.events(pid).some((e: any) => e.key === "boundary-write:2" && e.kind === "notice")).toBe(true);
+    await until(() => mgr.store.binding(pid)!.status === "idle" && !mgr.store.binding(pid)!.turns.at(-1)?.completionPending);
+    expect(codex.turns).toHaveLength(2);
+  });
   it("运行或排队中的会话不能归档删除，清理期间不能恢复或删除记录", async () => {
     const session = await setup(), wt = session.worktree!;
     mgr.store.updateBinding(session.platformSessionId, b => { b.turns[0]!.status = "queued"; });
@@ -2555,4 +2572,65 @@ it("auto-reprobes previously probed runtimes on startup when driver capabilitySi
   await mgr.recovered;
   await tick(80);
   expect(thirdProbes).toBe(0);
+});
+
+describe("平台表达规范（生成式消息 V1.1 WP1）", () => {
+  const finishAndSend = async (kind: RuntimeKind, pid: string, n: number, prompt = "接着聊") => {
+    const d = driver(kind);
+    d.turns[n - 1]!.finish({ status: "completed" });
+    await until(() => mgr.store.binding(pid)!.status === "idle");
+    await mgr.sendTurn(pid, { idempotencyKey: key(), prompt, expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "t");
+    await until(() => d.turns.length === n + 1);
+    return d.turns[n]!;
+  };
+
+  it.each(["codex", "claude-code"] as const)("%s 普通会话每轮在系统提示里带规范；设置关掉后下一轮起不再带", async (kind) => {
+    const { session } = await create(kind, "讲讲消息流架构");
+    const pid = session.platformSessionId, d = driver(kind);
+    await until(() => d.turns.length === 1);
+    expect(d.turns[0]!.args.roleInstructions).toBe([SCREENSHOT_INSTRUCTIONS, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS, PRESENTATION_POLICY].join("\n\n"));
+    expect(d.turns[0]!.args.prompt).toBe("讲讲消息流架构");
+    expect(mgr.store.binding(pid)!.presentationPolicy).toBe(true);
+    expect((await finishAndSend(kind, pid, 1)).args.roleInstructions).toContain(PRESENTATION_POLICY);
+    mgr.updateSettings({ presentationPolicyByRuntime: { [kind]: { off: true } } }, "test");
+    expect((await finishAndSend(kind, pid, 2)).args.roleInstructions).not.toContain("【平台表达规范】");
+  });
+
+  it("首轮时开关是关的会话（以及上线前的老会话）之后打开也不追补，只有新会话生效", async () => {
+    mgr.updateSettings({ presentationPolicyByRuntime: { codex: { off: true } } }, "test");
+    const { session } = await create("codex", "首轮关着");
+    const pid = session.platformSessionId;
+    await until(() => codex.turns.length === 1);
+    expect(codex.turns[0]!.args.roleInstructions).not.toContain("【平台表达规范】");
+    expect(mgr.store.binding(pid)!.presentationPolicy).toBeUndefined();
+    mgr.updateSettings({ presentationPolicyByRuntime: { codex: undefined } }, "test");
+    expect((await finishAndSend("codex", pid, 1)).args.roleInstructions).not.toContain("【平台表达规范】");
+    // 关掉的只是这个 runtime
+    const other = await create("claude-code", "另一个 runtime");
+    await until(() => claude.turns.length === 1);
+    expect(claude.turns[0]!.args.roleInstructions).toContain(PRESENTATION_POLICY);
+    expect(mgr.store.binding(other.session.platformSessionId)!.presentationPolicy).toBe(true);
+  });
+
+  it("不支持系统提示追加的 runtime 只在首轮前言里给一次", async () => {
+    const p = mgr.profile("codex")!;
+    p.capabilities.roleInstructions = { status: "unsupported", reason: "测试：不支持" };
+    mgr.store.saveProfile(p);
+    const { session } = await create("codex", "画个流程");
+    const pid = session.platformSessionId;
+    await until(() => codex.turns.length === 1);
+    expect(codex.turns[0]!.args.roleInstructions ?? "").not.toContain("【平台表达规范】");
+    expect(codex.turns[0]!.args.prompt).toContain(PRESENTATION_POLICY);
+    expect(codex.turns[0]!.args.prompt.endsWith("【用户消息】\n画个流程")).toBe(true);
+    const second = await finishAndSend("codex", pid, 1, "第二轮");
+    expect(second.args.prompt).toBe("第二轮");
+  });
+
+  it("角色会话不注入（平台写的提示词，不带给人用的表达规范）", async () => {
+    const role = { definitionRef: "presentation-check@1.0.0", templateVersion: "1", instructions: "你是测试角色。" };
+    const { session } = await create("codex", "x", { role });
+    await until(() => codex.turns.length === 1);
+    expect(codex.turns[0]!.args.roleInstructions).not.toContain("【平台表达规范】");
+    expect(mgr.store.binding(session.platformSessionId)!.presentationPolicy).toBeUndefined();
+  });
 });

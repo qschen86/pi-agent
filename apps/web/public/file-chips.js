@@ -403,6 +403,7 @@ async function openUnifiedPreview(spec,trigger){
  }):null;
  const dialog=h('dialog',{
   class:`file-preview-dialog${spec.dialogClass?` ${spec.dialogClass}`:''}`,
+  closedby:'any',
   'aria-label':spec.ariaLabel||'文件预览',
   'data-markdown':markdown?'true':null,
   'data-html':html?'true':null,
@@ -421,8 +422,7 @@ async function openUnifiedPreview(spec,trigger){
   }
  }
  dialog.addEventListener('cancel',e=>{e.preventDefault();close(true,'cancel');});
- // 点浮层外的遮罩关闭（dialog 本身没有内边距，点到它自己就是点在遮罩上）
- dialog.addEventListener('click',e=>{if(e.target===dialog)close(true,'backdrop');});
+ // 点浮层外的遮罩关闭交给 closedby（走上面的 cancel；老版本 Safari 由 overlay-history.js 兜底）
  filePreviewSwipe(head,panel,()=>close(true,'swipe'));
  document.body.append(dialog);dialog.showModal();filePreviewClose=close;
  function render(){

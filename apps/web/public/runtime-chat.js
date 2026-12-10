@@ -95,6 +95,86 @@ function rtEnforcementNotice(event) {
   const count = [...text.matchAll(/(?:^|\n)（\d+）记忆「/g)].length;
   return { title: event.remediation ? "本轮自动补齐" : "强约束检测", tone: "warn", summary: count ? `未通过 ${count}` : "未通过", detail: text.slice(RT_ENFORCEMENT_MARK.length).trim() };
 }
+/**
+ * 平台自动消息（会话流 V3.2 §9）：原生里是用户输入、来源是平台（origin.kind = harness）的消息，
+ * 画成弱化的平台卡片，标题写「谁 · 为什么」，自动指令收进详情；不再冒充用户气泡。
+ * 只认服务端写入的来源；没有来源的历史消息保持原来的显示（部署通知、强约束反馈仍按正文识别）。
+ */
+const RT_HARNESS_TITLES = {
+  "harness.quota-resume": "额度恢复 · 自动继续",
+  "harness.deploy-auto-resolve": "自动部署 · 合并冲突交回",
+  "harness.deploy-gate-retry": "自动部署 · 门禁修复",
+  "harness.deploy-result": "自动部署 · 结果通知",
+  "harness.verify-notify": "验证服务 · 结果通知",
+  "harness.self-heal": "会话自愈 · 自动修复",
+  "harness.runtime-upgrade": "运行时 · 自动升级",
+  "harness.handoff": "会话接续 · 交接说明",
+  "harness.room-delivery": "群聊 · 转来你的指令",
+  "harness.recommendation": "推荐任务 · 任务说明",
+  "harness.enforcement.memory": "强约束检查 · 自动补齐",
+  "harness.enforcement.ui-report": "界面报告检查 · 自动补齐",
+  "harness.enforcement.deliverable": "交付检查 · 自动补齐",
+  "harness.enforcement.design-drift": "设计漂移检查 · 自动补齐",
+  "harness.enforcement.design-polish": "设计打磨检查 · 自动补齐",
+  "harness.enforcement.combined": "综合检查 · 自动补齐"
+};
+function rtHarnessCard(producer, text) {
+  text = String(text || "").trim();
+  // 摘要只取第一行，去掉「[pi-agent 自动部署]」「【平台接续】」这类机器前缀；全文在详情里
+  const first = (text.split("\n").find(line => line.trim()) || "").replace(/^\s*(?:\[[^\]\n]{1,30}\]|【[^】\n]{1,20}】)\s*/, "").trim();
+  return { title: RT_HARNESS_TITLES[producer] || "平台自动消息", tone: "", summary: first || "平台自动发送", detail: text, harness: true };
+}
+/**
+ * 群聊投递（格式见 apps/web/src/room-prompts.ts renderRoomDelivery）：写明真实作者——指令是你在群里发的，
+ * 引用段是哪位成员说的；展开后按「@成员 的发言」排版，不露出 <quote> 标记和设备编号。
+ * 认不出格式（旧版或改过的模板）时退回通用平台卡片。
+ */
+function rtRoomDeliveryCard(text) {
+  text = String(text || "");
+  const head = /^\[群聊 \S+「([^」\n]*)」· 你是 @([^\s·\]]+)(?: · 成员：([^\]\n]*))?\]/.exec(text);
+  if (!head) return null;
+  const [, title, alias, roster] = head;
+  const quotes = [...text.matchAll(/<quote msg="#(\d+)" from="([^"]*)"[^>]*>\n?([\s\S]*?)\n?<\/quote>/g)].map(m => ({ seq: m[1], from: m[2], text: m[3].trim() }));
+  const authors = [...new Set(quotes.map(q => q.from))];
+  const more = /## 需要更多上下文时按需查阅[^\n]*\n([\s\S]*)$/.exec(text)?.[1]?.trim();
+  const detail = [
+    `你在群聊「${title}」里 @${alias} 发出这条指令${roster ? `（成员：${roster}）` : ""}`,
+    ...quotes.map(q => `引用 ${q.from} 的发言（#${q.seq}，仅供参考）：\n${q.text}`),
+    more ? `需要更多上下文时查阅：\n${more}` : ""
+  ].filter(Boolean).join("\n\n");
+  return { title: RT_HARNESS_TITLES["harness.room-delivery"], tone: "", harness: true, detail,
+    summary: `你在「${title}」里 @${alias}${authors.length ? ` · 引用 ${authors.join("、")}${quotes.length === 1 ? ` #${quotes[0].seq}` : ` 共 ${quotes.length} 条`}` : ""}` };
+}
+/**
+ * 混合消息（平台说明 + 用户原话，§9）：用户段是用户的话，平台段（接续说明、推荐任务说明等）收进平台卡片。
+ * 平台段只存引用不存正文，正文从整条消息里去掉用户原话得到。没有分段、或没有平台段时返回 null。
+ */
+function rtMessageParts(event) {
+  if (event?.kind !== "message" || event.role !== "user" || !Array.isArray(event.segments)) return null;
+  const platform = event.segments.find(s => s?.origin?.kind === "harness");
+  if (!platform) return null;
+  const said = event.segments.filter(s => s?.origin?.kind === "user" && String(s.text || "").trim()).map(s => String(s.text));
+  let rest = String(event.text || "");
+  for (const text of said) {
+    const at = rest.lastIndexOf(text);
+    if (at >= 0) rest = rest.slice(0, at) + rest.slice(at + text.length);
+  }
+  const card = platform.origin.producer === "harness.room-delivery" ? rtRoomDeliveryCard(rest) : null;
+  return { userText: said.join("\n\n").trim(), platform: card || rtHarnessCard(platform.origin.producer, rest) };
+}
+function rtHarnessNotice(event) {
+  if (event?.kind !== "message" || event.role !== "user") return null;
+  // 只有平台段、没有用户原话（例如没写补充的推荐任务）：整条是平台消息，不伪造用户气泡
+  const parts = rtMessageParts(event);
+  if (parts) return parts.userText || event.attachments?.length ? null : parts.platform;
+  const origin = event.origin;
+  if (!origin || origin.kind !== "harness" || origin.channel === "legacy") return null;
+  return rtHarnessCard(origin.producer, event.text);
+}
+/** 平台发来的消息（部署通知 / 强约束反馈 / 其他平台自动消息）：都不是用户的发言，不算用户轮次的边界。 */
+function rtPlatformMessage(event) {
+  return rtDeploymentNotice(event) || rtEnforcementNotice(event) || rtHarnessNotice(event);
+}
 /*
  * 多运行时 chat 的展示部件：模型系列图标 + 运行时角标、按工作目录分组、助手回复的 Markdown 排版。
  *
@@ -1085,8 +1165,11 @@ function rtCopyButton(getText, label = "复制", opts = {}) {
 const RT_CODE_FOLD_LINES = 12;
 const RT_CODE_FOLD_CHARS = 900;
 
-/** 图表代码块（```mermaid / ```plantuml / ```svg）显示成缩略图，其余照旧是代码块 */
-function rtCodeBlock(code, lang, context) {
+/**
+ * 图表代码块（```mermaid / ```plantuml / ```svg）显示成缩略图，其余照旧是代码块。
+ * block.closed：这个代码块在原文里有没有写出结尾围栏（消息被截断 / 还在生成时为 false）。
+ */
+function rtCodeBlock(code, lang, context, block) {
   const text = String(code ?? "");
   const diagram = typeof diagramKindForLang === "function" && !(context && context.diagrams === false) ? diagramKindForLang(lang, text) : null;
   if (diagram) return diagramBlock(diagram, text, lang, { streaming: !!(context && context.streaming), fallback: (source) => rtPlainCodeBlock(source, lang, context) });
@@ -1191,10 +1274,33 @@ function rtParseFrontmatter(lines) {
   return entries.length ? { end, entries } : null;
 }
 
+/*
+ * 代码块围栏（按 CommonMark 的 fenced code block 规则）：
+ * - 开头：至少 3 个 ` 或 ~；反引号围栏的语言标记里不能再有反引号。缩进不限（这里不支持缩进式代码块，
+ *   列表里的围栏常常缩进较深，沿用原来的宽松规则）。
+ * - 结尾：同一种字符、长度不短于开头、后面只能有空白——带语言标记的行（如 ```mermaid）不是结尾。
+ *   所以外层 ``` 里写的 Mermaid 教程会整体留作源码，不会被内层围栏截断、误出图。
+ * - 开头缩进了 n 个空格，正文每行最多去掉 n 个前导空格。
+ */
+function rtFenceOpen(line) {
+  const m = /^([ \t]*)(`{3,}|~{3,})(.*)$/.exec(String(line || ""));
+  if (!m) return null;
+  const info = m[3].trim();
+  if (m[2][0] === "`" && info.includes("`")) return null;
+  return { char: m[2][0], size: m[2].length, indent: m[1].length, lang: (/^[\w+#.-]*/.exec(info) || [""])[0] };
+}
+function rtFenceCloses(line, fence) {
+  const m = /^[ \t]*(`{3,}|~{3,})[ \t]*$/.exec(String(line || ""));
+  return !!m && m[1][0] === fence.char && m[1].length >= fence.size;
+}
+function rtFenceDedent(line, indent) {
+  return indent ? line.replace(new RegExp(`^[ \\t]{0,${indent}}`), "") : line;
+}
+
 function rtMarkdownBlocks(lines, context) {
   const out = [];
   let i = 0;
-  const isBlockStart = (l) => /^\s*(```|~~~)/.test(l) || /^#{1,6}\s/.test(l) || /^\s*>/.test(l) || RT_LIST_RE.test(l) || /^\s*([-*_])(\s*\1){2,}\s*$/.test(l);
+  const isBlockStart = (l) => !!rtFenceOpen(l) || /^#{1,6}\s/.test(l) || /^\s*>/.test(l) || RT_LIST_RE.test(l) || /^\s*([-*_])(\s*\1){2,}\s*$/.test(l);
   const childCtx = context?._inBlock ? context : { ...context, _inBlock: true };
   if (context?.document && !context?._inBlock) {
     const fm = rtParseFrontmatter(lines);
@@ -1208,13 +1314,14 @@ function rtMarkdownBlocks(lines, context) {
   while (i < lines.length) {
     const line = lines[i];
     if (!line.trim()) { i++; continue; }
-    const fence = /^\s*(```+|~~~+)\s*([\w+#.-]*)/.exec(line);
+    const fence = rtFenceOpen(line);
     if (fence) {
       const body = [];
       i++;
-      while (i < lines.length && !lines[i].trim().startsWith(fence[1])) body.push(lines[i++]);
+      while (i < lines.length && !rtFenceCloses(lines[i], fence)) body.push(rtFenceDedent(lines[i++], fence.indent));
+      const closed = i < lines.length;
       i++;
-      out.push(rtCodeBlock(body.join("\n"), fence[2], context));
+      out.push(rtCodeBlock(body.join("\n"), fence.lang, context, { closed }));
       continue;
     }
     const head = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);

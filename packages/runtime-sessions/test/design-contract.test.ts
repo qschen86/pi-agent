@@ -3,8 +3,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
-  collectDesignChanges, designAppOf, DESIGN_REGISTRY_FILE, forgetDesignRegistry,
-  isRegisteredUiFile, readDesignRegistry, registryDesignEnabled, registryGovernsDesign, relativeInApp,
+  collectDesignChanges, designAppOf, designModesFileOf, DESIGN_REGISTRY_FILE, forgetDesignRegistry,
+  isRegisteredUiFile, readDesignModeOverrides, readDesignRegistry, registryDesignEnabled, registryGovernsDesign, relativeInApp, setDesignModeOverridesFile,
 } from "../src/design-contract.js";
 import { DESIGN_CHECK_UNAVAILABLE, designContextBlock, hasDesignSystem, isDesignUiFile } from "../src/design-drift.js";
 import { isPolishUiFile } from "../src/design-polish.js";
@@ -143,6 +143,33 @@ describe("design contract: 应用注册表与 adapter", () => {
     const set = collectDesignChanges(root, ["projects/unknown-app/src/App.tsx", "apps/web/src/server.ts", "scripts/deploy.mjs", "apps/homebrew/lib/build.mjs", "README.md"]);
     expect(set.apps).toEqual([]);
     expect(set.ambiguous).toEqual(["projects/unknown-app/src/App.tsx"]);
+  });
+
+  it("设置页调过的严格度覆盖注册表登记值：只提醒照样检查，不检查就退出治理；坏条目回到登记值", () => {
+    registryOf();
+    const store = join(root, "data", "ui-refinement", "design-revisions");
+    const modes = designModesFileOf(store);
+    expect(modes).toBe(join(root, "data", "ui-refinement", "design-modes.json"));
+    mkdirSync(dirname(modes), { recursive: true });
+    writeFileSync(modes, JSON.stringify({ schemaVersion: 1, apps: { "policy-book": { mode: "off" }, "heji-web": { mode: "advisory" }, "family-recipe": { mode: "strict" } } }));
+    try {
+      setDesignModeOverridesFile(modes);
+      expect([...readDesignModeOverrides()]).toEqual([["policy-book", "off"], ["heji-web", "advisory"]]);
+      const registry = readDesignRegistry(root)!;
+      expect(registry.apps.find((a) => a.appId === "heji-web")).toMatchObject({ mode: "advisory", registryMode: "enforced" });
+      expect(registry.apps.find((a) => a.appId === "policy-book")).toMatchObject({ mode: "off", registryMode: "enforced" });
+      // 不合法的值不覆盖：回到登记的 advisory，也不出现 registryMode
+      expect(registry.apps.find((a) => a.appId === "family-recipe")).toEqual(expect.objectContaining({ mode: "advisory" }));
+      expect(registry.apps.find((a) => a.appId === "family-recipe")!.registryMode).toBeUndefined();
+      // 关掉的应用不再进需要治理的分组
+      const set = collectDesignChanges(root, ["apps/policy-book/styles.css", "apps/web/public/styles.css"]);
+      expect(set.apps.map((g) => g.appId)).toEqual(["heji-web"]);
+      expect(set.off.map((g) => g.appId)).toEqual(["policy-book"]);
+      // 覆盖文件坏掉：当没有覆盖，治理照旧，不会因此关掉
+      writeFileSync(modes, "{坏");
+      expect(readDesignRegistry(root)!.apps.find((a) => a.appId === "policy-book")!.mode).toBe("enforced");
+    } finally { setDesignModeOverridesFile(undefined); }
+    expect(readDesignRegistry(root)!.apps.find((a) => a.appId === "heji-web")!.mode).toBe("enforced");
   });
 
   it("mode=off 的应用单独列出，不并入需要治理的界面文件", () => {

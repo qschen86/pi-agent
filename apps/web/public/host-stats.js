@@ -113,9 +113,11 @@
     if (!wanted()) return;
     controller?.abort();
     const mine = controller = new AbortController();
-    const timeout = setTimeout(() => mine.abort(), TIMEOUT_MS);
+    // 超时与「新一轮 / 停止轮询」打断合成一个 signal（AbortSignal.any；老 Safari 没有就退回手动计时）
+    const timeout = typeof AbortSignal.any === "function" ? null : setTimeout(() => mine.abort(), TIMEOUT_MS);
+    const signal = timeout === null ? AbortSignal.any([mine.signal, AbortSignal.timeout(TIMEOUT_MS)]) : mine.signal;
     try {
-      const res = await fetch("/api/host/stats", { cache: "no-store", credentials: "same-origin", headers: { "X-Requested-With": "XMLHttpRequest" }, signal: mine.signal });
+      const res = await fetch("/api/host/stats", { cache: "no-store", credentials: "same-origin", headers: { "X-Requested-With": "XMLHttpRequest" }, signal });
       // 未登录 / 旧版本服务端没有这个接口：整块与缩略行都不显示，连接状态说明照旧。
       if (res.status === 401 || res.status === 404) {
         // 不消费响应体时浏览器会一直挂着这条连接（route-loading 的 networkidle 用例暴露过）。

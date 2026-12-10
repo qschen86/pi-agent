@@ -40,9 +40,16 @@ export function notifyKey(requestId: string): string;
 /** 先记录平台结果，再按需唤醒模型；delivery 用于隔离实际通知传输。 */
 export function notify(q: Pick<WhenIdleRequest, "id" | "sha" | "notifySession" | "subject"> & { requestSha?: string }, outcome: Parameters<typeof notifyPrompt>[0]["outcome"], extra: { logFile?: string; live?: string; detail?: string; attempt?: number; max?: number }, delivery?: {
   record: (session: string, key: string, text: string, outcome: string) => Promise<boolean>;
-  send: (session: string, key: string, text: string, outcome: string) => Promise<unknown>;
-  retry: (q: unknown, text: string, extra: unknown) => Promise<unknown>;
+  send: (session: string, key: string, text: string, outcome: string, fields?: Parameters<typeof notifyPrompt>[0]) => Promise<unknown>;
+  retry: (q: unknown, text: string, extra: unknown, fields?: Parameters<typeof notifyPrompt>[0]) => Promise<unknown>;
 }): Promise<unknown>;
+
+/** 需要唤醒会话的部署结果 / 集成冲突：脚本写记录、只报 id，服务端读记录生成消息（会话流 V3.2 §4.4） */
+export type DeployReportType = "deploy-outcome" | "deploy-integration";
+export const DEPLOY_REPORT_TYPES: readonly DeployReportType[];
+export interface DeployReportRecord { type: DeployReportType; requestId: string; session: string; key?: string; fields: Record<string, unknown>; createdAt?: string }
+export function writeDeployOutcome(record: Omit<DeployReportRecord, "createdAt">, root?: string): void;
+export function readDeployOutcome(type: string, requestId: string, root?: string): DeployReportRecord | undefined;
 
 export function shouldWakeSessionForDeploy(outcome: "ok" | "already-live" | "rejected" | "failed" | "expired" | "gate-retry", detail?: string): boolean;
 export function failureHints(logText: string): string[];
@@ -89,7 +96,12 @@ export function baselineRedForRequest(request: Pick<WhenIdleRequest, "action" | 
 export function baselineRedWait(request: Pick<WhenIdleRequest, "sha">, state: BaselineRedState | undefined, now: { live?: string; base?: string; branchTip?: string }, nowMs?: number): BaselineRedState | undefined;
 export function requestDeadline(request: Pick<WhenIdleRequest, "deadline">, state?: BaselineRedState, nowMs?: number): number;
 
-export function integrateDeploy(input: { repo: string; target: string; live?: string; branch?: string; root?: string; designPolishBypass?: { reason: string; note?: string }; designEvidenceBypass?: { reason: string; note?: string } }): { ok: true; sha: string; branch: string; cleanup(): void; /** 界面检查门禁被紧急绕过时的说明 */ designPolishBypass?: string; /** 发布门禁证据被紧急绕过时的说明 */ designEvidenceBypass?: string } | { ok: false; retry?: boolean; conflicts: string[]; detail: string; /** 被哪道设计门禁拦下（界面检查门禁 / 发布门禁证据） */ gate?: "design-polish" | "design-evidence" };
+/** 合并后自动补检的结果：ran=false 表示没法补检（缺检查器、依赖准备失败）。 */
+export interface RecheckResult { ran: boolean; ok?: boolean; detail: string }
+export type RecheckRunner = ((input: { path: string; root: string }) => RecheckResult) & { available?: (root: string) => boolean };
+/** 用线上槽位 current/ 的检查器补检候选工作区，写宿主的界面检查台账与发布证据台账。 */
+export const recheckDesign: ((input: { path: string; root?: string; timeoutSec?: number; prepare?: boolean }) => RecheckResult) & { available: (root?: string) => boolean };
+export function integrateDeploy(input: { repo: string; target: string; live?: string; branch?: string; root?: string; designPolishBypass?: { reason: string; note?: string }; designEvidenceBypass?: { reason: string; note?: string }; /** 界面门禁没过时的自动补检；false 关掉 */ recheck?: RecheckRunner | false }): { ok: true; sha: string; branch: string; cleanup(): void; /** 界面检查门禁被紧急绕过时的说明 */ designPolishBypass?: string; /** 发布门禁证据被紧急绕过时的说明 */ designEvidenceBypass?: string } | { ok: false; retry?: boolean; conflicts: string[]; detail: string; /** 被哪道设计门禁拦下（界面检查门禁 / 发布门禁证据） */ gate?: "design-polish" | "design-evidence"; /** 合并后自动补检的结论 */ recheck?: string };
 /** 发布门禁证据（WP7）：候选指纹、生效 revision、规则版本、依赖与配置都要和证据台账里的记录对得上才放行；控制目录里没有脚本时不拦。 */
 export function designEvidenceGap(repo: string, baseline: string, sha: string, options?: { root?: string; bypass?: { reason: string; note?: string } }): { ok: false; conflicts: string[]; gate: "design-evidence"; detail: string } | { gate: "design-evidence"; bypassed: string } | null;
 /** 去掉失败原因句末的标点，便于拼进整句通知 */

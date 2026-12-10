@@ -2,7 +2,8 @@
  * 增量读取三类报错来源（只读，不改源文件）：
  * - 会话事件 <dataDir>/runtime/events/<会话>.jsonl：`kind=tool` 且 `status=failed` 的事件；
  * - 部署日志 <guiRoot>/when-idle/history.log：失败的部署；
- * - 审计 <dataDir>/runtime/audit.jsonl：`memory-enforcement-exhausted`（强约束重试用尽）；
+ * - 审计 <dataDir>/runtime/audit.jsonl：`memory-enforcement-exhausted`（强约束重试用尽），以及 `boundary-write`（worktree 会话改到了
+ *   主检出目录或其他会话的 worktree；只收能基本认定是本会话的 solo，规则记为 `boundary-write`；早期记录带 followUp=true 的是反馈后那一轮，不收）；
  * - 门禁 <guiRoot>/test-gates/flaky-tests.jsonl：复跑才通过的测试文件。
  * 每个文件只读游标之后追加的部分；第一次（没有游标）只回填 sinceMs 之后有改动的文件。
  * 整份事件目录有几百 MB，所以按块读、行级先用字符串过滤再解析 JSON，并且每个文件之间让出事件循环。
@@ -261,6 +262,9 @@ function exhaustedProblem(runtimeDir: string, sessionId: string, turnNo: number)
   return "";
 }
 
+/** 越界写入在错误统计里的规则 ID（不是记忆条目里的规则，标题见 service.ts）。 */
+export const BOUNDARY_RULE = "boundary-write";
+
 export async function collectEnforcementExhausted(o: CollectOptions): Promise<number> {
   const file = join(o.runtimeDir, "audit.jsonl");
   if (!existsSync(file)) return 0;
@@ -272,10 +276,22 @@ export async function collectEnforcementExhausted(o: CollectOptions): Promise<nu
   let added = 0;
   const next = await readLines(file, from, st.size, (line) => {
     t.lines++;
-    if (!line.includes("memory-enforcement-exhausted")) { t.unrelated++; return; }
-    let e: { at?: string; type?: string; platformSessionId?: string; turnNo?: number; rules?: string[] };
+    if (!line.includes("memory-enforcement-exhausted") && !line.includes('"boundary-write"')) { t.unrelated++; return; }
+    let e: { at?: string; type?: string; platformSessionId?: string; turnNo?: number; rules?: string[]; confidence?: string; followUp?: boolean; trees?: Array<{ path?: string; main?: boolean; files?: string[] }> };
     try { e = JSON.parse(line); } catch { t.malformed++; return; }
     const at = Date.parse(e.at ?? "");
+    if (e.type === "boundary-write") {
+      if (e.confidence !== "solo" || e.followUp) { t.notFailure++; return; }
+      if (!Number.isFinite(at)) { t.malformed++; return; }
+      if (at < o.sinceMs) { t.tooOld++; return; }
+      if (!e.platformSessionId) { t.malformed++; return; }
+      const runtime = o.runtimeOfSession(e.platformSessionId);
+      const where = (e.trees ?? []).slice(0, 2).map((x) => `${x.main ? "主检出目录" : "worktree"} ${x.path ?? "?"}：${(x.files ?? []).slice(0, 3).join("、")}`).join("；");
+      const occ: Occurrence = { kind: "memory", runtime, fingerprint: memoryFingerprint(BOUNDARY_RULE), at, sessionId: e.platformSessionId, sample: `越界写入｜第 ${e.turnNo ?? "?"} 回合｜${where}`.slice(0, 260), key: `memory:${e.at}|${e.platformSessionId}|${BOUNDARY_RULE}` };
+      if (runtime === "unknown") t.unknownRecorded++;
+      if (o.store.add(occ)) { added++; t.added++; t.stored++; } else { t.duplicateOccurrences++; t.duplicateLines++; }
+      return;
+    }
     if (e.type !== "memory-enforcement-exhausted") { t.notFailure++; return; }
     if (!Number.isFinite(at)) { t.malformed++; return; }
     if (at < o.sinceMs) { t.tooOld++; return; }

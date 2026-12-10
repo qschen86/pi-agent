@@ -441,7 +441,7 @@ function rtSettingsDraft() {
 }
 
 function rtSettingsBody(src) {
-  const { enabledModelsByRuntime: _m, defaultSessionByRuntime: _d, quotaLowPromptByRuntime: _q, updatedAt: _u, ...rest } = src;
+  const { enabledModelsByRuntime: _m, defaultSessionByRuntime: _d, quotaLowPromptByRuntime: _q, presentationPolicyByRuntime: _pp, updatedAt: _u, ...rest } = src;
   return rest;
 }
 
@@ -1098,6 +1098,7 @@ function rtRuntimeDetailBody(kind, p, a) {
               onchange: (ev) => savePerm(ev.target.value),
             }, perm.options.map((opt) => h("option", { value: opt.id, selected: opt.id === perm.activeId }, opt.label)))
           : h("span", { class: "muted small", title: perm.active.detail }, perm.active.label)),
+      rtPresentationPolicyRow(kind, a),
       h("div", { class: "settings-row rt-model-row" },
         p.models.length ? rtModelAllowlist(kind, p, a) : h("div", { class: "settings-row-text" }, h("span", { class: "settings-row-title" }, "可选模型"), h("p", {}, "未读取到")))),
     h("p", { class: "settings-note" }, "新建会话优先沿用你上次的选择；没有记录时才用这里的默认。")) : null;
@@ -1242,6 +1243,34 @@ function rtSettingsSaveBar() {
     h("span", { class: "small" }, "设置有未保存的修改"),
     h("button", { type: "button", class: "btn primary small", disabled: ui.rt.busy === "settings", onclick: rtSaveSettingsDraft }, ui.rt.busy === "settings" ? "保存中…" : "保存设置"),
     h("button", { type: "button", class: "btn small", onclick: () => { ui.rt.settingsDraft = null; renderMain(); } }, "放弃修改"));
+}
+
+/**
+ * 回复里主动画图（平台表达规范）：开着时，这个运行时的新会话会被告知「流程、架构、时序这类内容可以直接画 Mermaid 图」。
+ * 关掉只影响给模型的指引：已启用的会话下一轮起不再带，消息里已有的图照常显示。会话首轮决定，打开后老会话不追补。
+ */
+function rtPresentationPolicyRow(kind, a) {
+  const on = !ui.rt.settings?.presentationPolicyByRuntime?.[kind]?.off;
+  const busy = ui.rt.busy === `presentation-${kind}`;
+  const save = async (enabled) => {
+    ui.rt.busy = `presentation-${kind}`; ui.rt.error = ""; renderMain();
+    try {
+      ui.rt.settings = await api(`/api/runtime-profiles/${kind}/presentation-policy`, { method: "PUT", body: JSON.stringify({ off: !enabled }) });
+      if (ui.rt.settingsDraft) ui.rt.settingsDraft.presentationPolicyByRuntime = ui.rt.settings.presentationPolicyByRuntime;
+      if (typeof rtWriteCache === "function") rtWriteCache();
+      announce(`${RT_KIND[kind]} ${enabled ? "主动画图已开启，新会话生效" : "主动画图已关闭"}`);
+    } catch (e) { ui.rt.error = `${RT_KIND[kind]} 主动画图：${e.message}`; }
+    ui.rt.busy = ""; renderMain();
+  };
+  return h("div", { class: "settings-row", "data-key": `rt-presentation-${kind}` },
+    h("div", { class: "settings-row-text" },
+      h("span", { class: "settings-row-title" }, "回复里主动画图"),
+      h("p", {}, "流程、架构、时序、状态这类内容，让模型直接画成图。新会话生效。")),
+    h("input", {
+      type: "checkbox", role: "switch", class: "settings-switch", "aria-label": `${RT_KIND[kind]} 回复里主动画图`,
+      "data-key": `rt-presentation-on-${kind}`, checked: on, disabled: busy || !(a && a.control),
+      onchange: (ev) => save(ev.target.checked),
+    }));
 }
 
 /** 额度余量 <3% 时发送前的提醒开关：关了就不再弹；「本周期内不再提醒」生效中时给出恢复入口。 */

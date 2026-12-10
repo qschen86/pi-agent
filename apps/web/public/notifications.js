@@ -325,8 +325,7 @@ window.sessionNotifications = (() => {
   }
   function open() {
     if (!dialog) {
-      dialog = h("dialog", { class: "notification-dialog", "aria-label": "本设备会话通知" });
-      dialog.addEventListener("click", e => { if (e.target === dialog) { const r = dialog.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) dialog.close(); } });
+      dialog = h("dialog", { class: "notification-dialog", "aria-label": "本设备会话通知", closedby: "any" });
       document.body.append(dialog);
     }
     if (!dialog.open) dialog.showModal(); renderPanel(); void restore();

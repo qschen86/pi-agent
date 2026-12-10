@@ -1285,21 +1285,20 @@ function rtRelayDialogOpen(entry) {
       busy = false; start.disabled = false; start.textContent = "重试"; error.hidden = false; error.textContent = `接力没成功：${e.message || e}`; paint();
     }
   });
-  const dialog = h("dialog", { class: "rt-row-menu rt-relay", "aria-label": `接力干活：${entry.title || entry.id}` },
+  const dialog = h("dialog", { class: "rt-row-menu rt-relay", "aria-label": `接力干活：${entry.title || entry.id}`, closedby: "any" },
     h("div", { class: "rt-row-menu-body" },
       h("p", { class: "rt-row-menu-title" }, `接力干活 · ${entry.title || entry.id}`),
       h("p", { class: "muted small rt-relay-hint" }, "新会话接管这个会话的工作目录、分支和待办，旧会话归档。选新会话用哪个 runtime："),
       list, error,
       h("div", { class: "rt-relay-actions" },
         h("button", { type: "button", class: "btn", onclick: close }, "取消"), start)));
+  // 点遮罩（closedby）与 Esc 都先发 cancel：接力进行中不关
   dialog.addEventListener("cancel", (ev) => { ev.preventDefault(); if (!busy) close(); });
-  dialog.addEventListener("click", (ev) => { if (ev.target === dialog && !busy) close(); });
   paint();
   document.body.append(dialog); dialog.showModal();
 }
 function rtRowMenuOpen(entry, at, li) {
   document.querySelectorAll("dialog.rt-row-menu").forEach(el => el.remove());
-  const opened = Date.now();
   const close = () => { try { dialog.close(); } catch { /* 已经关了 */ } dialog.remove(); };
   const quote = h("button", { type: "button", class: "rt-row-menu-item", role: at ? "menuitem" : null, "data-key": "rt-row-menu-quote", onclick: () => { close(); rtQuoteSessionToNew(entry); } }, "引用发起新会话");
   const relayWhy = rtRelayUnavailable(entry);
@@ -1314,16 +1313,16 @@ function rtRowMenuOpen(entry, at, li) {
     }
   }, "改造");
   // 电脑右键：贴着鼠标的小菜单，只有菜单项；触屏长按：底部半屏，带标题和取消
-  const dialog = h("dialog", { class: `rt-row-menu${at ? " at-point" : ""}`, "aria-label": `会话操作：${entry.title || entry.id}` },
+  const dialog = h("dialog", { class: `rt-row-menu${at ? " at-point" : ""}`, "aria-label": `会话操作：${entry.title || entry.id}`, closedby: "any" },
     h("div", { class: "rt-row-menu-body", role: at ? "menu" : null },
       at ? null : h("p", { class: "rt-row-menu-title" }, entry.title || entry.id),
       quote,
       relay,
       remodel,
       at ? null : h("button", { type: "button", class: "rt-row-menu-item cancel", onclick: close }, "取消")));
+  // 点遮罩关闭交给 closedby="any"，与 Esc 一样先发 cancel。长按 / 右键弹出后那次松手不算点外面，
+  // 由 overlay-history.js 统一拦掉（按下时菜单还没打开）。
   dialog.addEventListener("cancel", (ev) => { ev.preventDefault(); close(); });
-  // 触屏长按的手指刚抬起时不算点空白处（右键菜单没有这个问题）
-  dialog.addEventListener("click", (ev) => { if (ev.target === dialog && (at || Date.now() - opened > 350)) close(); });
   // 菜单外再点右键：关掉这一个，不弹系统菜单
   if (at) dialog.addEventListener("contextmenu", (ev) => { ev.preventDefault(); if (ev.target === dialog) close(); });
   document.body.append(dialog); dialog.showModal();

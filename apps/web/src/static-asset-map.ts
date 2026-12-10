@@ -3,6 +3,8 @@ export const STATIC: Record<string, string> = {
   "/design-harness.js": "design-harness.js",
   "/security-harness.css": "security-harness.css",
   "/security-harness.js": "security-harness.js",
+  "/dev-harness.css": "dev-harness.css",
+  "/dev-harness.js": "dev-harness.js",
   "/open-source-release.css": "open-source-release.css",
   "/open-source-release.js": "open-source-release.js",
   "/communications.js": "communications.js",

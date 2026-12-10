@@ -57,6 +57,7 @@ const ROLE_CHANNELS: Record<string, DeepSeekChannel> = {
 /** 角色到应用-功能的映射；同一角色有审查/记忆等变体时按提示词版本再细分。 */
 export function deepSeekChannelOf(config: Pick<RoleModelConfig, "role" | "promptVersion"> & { model?: string }): DeepSeekChannel {
   if (config.role === "noteIteration" && /review/i.test(config.promptVersion)) return { app: "待办", feature: "推荐任务审查" };
+  if (config.role === "errorStatsAssess" && /promote/i.test(config.promptVersion)) return { app: "平台", feature: "经验升级评估" };
   if (config.role === "gameCompanion" && /memory/i.test(config.promptVersion)) return { app: "产物", feature: "小马伙伴记忆" };
   return ROLE_CHANNELS[config.role] ?? { app: "平台", feature: config.role };
 }

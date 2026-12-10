@@ -143,6 +143,52 @@
     }
   });
 
+  /*
+   * 长按 / 右键弹出的菜单：手指（鼠标键）在菜单打开前就按下了，菜单弹出后松手，浏览器的原生点外面关闭
+   * 会把这次松手当成点了遮罩，菜单一闪就没。规则：按下那一刻还没打开的弹层，这次松手发来的 cancel 一律不关。
+   * 只拦松手引起的（按着时或刚松手的同一刻），Esc、系统返回（overlay-history 合成的 cancel）照常关。
+   */
+  let openAtPress = new WeakSet(), pressing = false, releasedAt = -1;
+  document.addEventListener("pointerdown", () => {
+    openAtPress = new WeakSet(document.querySelectorAll("dialog[open]"));
+    pressing = true;
+  }, true);
+  const release = (ev) => { pressing = false; releasedAt = ev.timeStamp; };
+  document.addEventListener("pointerup", release, true);
+  document.addEventListener("pointercancel", release, true);
+  document.addEventListener("cancel", (ev) => {
+    const dialog = ev.target;
+    if (!ev.isTrusted || !(dialog instanceof HTMLDialogElement) || dialog.getAttribute("closedby") !== "any") return;
+    const fromRelease = pressing || (releasedAt >= 0 && ev.timeStamp - releasedAt < 50);
+    if (!fromRelease || openAtPress.has(dialog)) return;
+    ev.preventDefault();
+    ev.stopImmediatePropagation();
+  }, true);
+
+  /*
+   * 点遮罩关闭（Modern Web Guidance「light-dismiss-a-dialog」）：弹层自己写 closedby="any"，交给浏览器。
+   * 浏览器不认这个属性（Safari）时在这里统一兜底，口径与原生一致：
+   *   - 按下和松手都落在遮罩上才算（在弹层里按下拖出来松手、长按打开菜单后松手，都不关）；
+   *   - 点在弹层盒子里（含内边距）不关；
+   *   - 先发 cancel，页面自己的 cancel 处理（执行中不能关、关前收尾）照常执行。
+   */
+  if (typeof HTMLDialogElement === "function" && !("closedBy" in HTMLDialogElement.prototype)) {
+    const lightDismissable = (target) => target instanceof HTMLDialogElement && target.open && target.getAttribute("closedby") === "any";
+    const onBackdrop = (dialog, ev) => {
+      const r = dialog.getBoundingClientRect();
+      return ev.clientX < r.left || ev.clientX > r.right || ev.clientY < r.top || ev.clientY > r.bottom;
+    };
+    let pressed = null;
+    document.addEventListener("pointerdown", (ev) => { pressed = lightDismissable(ev.target) && onBackdrop(ev.target, ev) ? ev.target : null; }, true);
+    document.addEventListener("click", (ev) => {
+      const dialog = ev.target;
+      const from = pressed;
+      pressed = null;
+      if (from !== dialog || !lightDismissable(dialog) || !onBackdrop(dialog, ev)) return;
+      closeDialog(dialog);
+    });
+  }
+
   let scheduled = false;
   const schedule = () => {
     if (scheduled) return;

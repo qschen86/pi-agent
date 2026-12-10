@@ -145,6 +145,17 @@ function sessionInspectionFields(c) {
   }
   return out;
 }
+// 原型质量验收卡：只留展示字段（不落宿主路径）。
+function sessionDesignCandidateFields(c) {
+  const list = (v, max) => (Array.isArray(v) ? v : []).slice(0, max);
+  const out = { ...sessionDisplayFields(c, 'runId state mode appId scope contract targets version l0Total l1Total l2Total'),
+    reasons: list(c.reasons, 8).filter(x => typeof x === 'string'),
+    layers: list(c.layers, 3).map(x => sessionDisplayFields(x, 'layer status reason findings')),
+    l0: list(c.l0, 5).filter(x => typeof x === 'string'), l1: list(c.l1, 5).filter(x => typeof x === 'string'),
+    shots: list(c.shots, 8).map(x => sessionDisplayFields(x, 'name label baseline')) };
+  if (c.l2 && typeof c.l2 === 'object') out.l2 = { ...sessionDisplayFields(c.l2, 'reviewer verdict weightedScore others'), findings: list(c.l2.findings, 5).map(x => sessionDisplayFields(x, 'severity target location evidence fix confidence')) };
+  return out;
+}
 function sessionDisplayProjection(resource, value) {
   const rt = resource.kind === 'rt';
   const items = (Array.isArray(value.items) ? value.items : []).slice(-(rt ? 100 : 50)).map(item => {
@@ -155,6 +166,8 @@ function sessionDisplayProjection(resource, value) {
       if (item.tool) out.tool = sessionDisplayFields(item.tool, 'name input output status exitCode');
       if (item.enforcement) out.enforcement = { ...sessionDisplayFields(item.enforcement, 'phase attempt'), rules: (Array.isArray(item.enforcement.rules) ? item.enforcement.rules : []).map(rule => sessionDisplayFields(rule, 'topicId ruleId topic statement title note problem fix')) };
       if (item.inspection) out.inspection = sessionInspectionFields(item.inspection);
+      if (item.designCandidate) out.designCandidate = sessionDesignCandidateFields(item.designCandidate);
+      if (item.designPolish) out.designPolish = { ...sessionDisplayFields(item.designPolish, 'more ruled'), problems: (Array.isArray(item.designPolish.problems) ? item.designPolish.problems : []).slice(0, 8).map(x => ({ ...sessionDisplayFields(x, 'appId route kind kindLabel element detail'), combos: (Array.isArray(x.combos) ? x.combos : []).filter(c => typeof c === 'string').slice(0, 8) })) };
       if (item.backgroundTask) out.backgroundTask = sessionDisplayFields(item.backgroundTask, 'id status startedAt endedAt description');
       if (item.image) out.image = sessionDisplayFields(item.image, 'path status');
       if (Array.isArray(item.attachments)) out.attachments = item.attachments.map(x => sessionDisplayFields(x, 'attachmentId originalName mimeType byteSize width height sha256 expiresAt'));

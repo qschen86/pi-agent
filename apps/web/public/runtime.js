@@ -4807,6 +4807,7 @@ function rtScheduledGroup(iso) {
 function rtScheduledSheet(modal) {
   const { dialog } = modal;
   dialog.classList.add('rt-scheduled-sheet');
+  dialog.setAttribute('closedby', 'any'); // 点遮罩关闭（老版本 Safari 由 overlay-history.js 兜底）
   const head = dialog.querySelector('.rt-schedule-head');
   const closeBtn = head.querySelector('button');
   closeBtn.className = 'rt-sheet-close';
@@ -4814,7 +4815,6 @@ function rtScheduledSheet(modal) {
   const count = h('span', { class: 'rt-scheduled-total' });
   head.querySelector('h2').append(count);
   dialog.insertBefore(h('div', { class: 'rt-sheet-grab', 'aria-hidden': 'true' }), head);
-  dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });
   // 宽屏：不再是底部面板，而是紧贴会话列表右侧展开的一列（顶端、最大高度跟列表一致）；找不到列表就居中
   const place = () => {
     if (rtPhone.matches) { dialog.style.left = dialog.style.top = dialog.style.maxHeight = ''; return; }

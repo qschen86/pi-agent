@@ -1,4 +1,5 @@
 import type { ProjectedEvent, RuntimeKind, SessionBinding, UsageRecord } from "./types.js";
+import { extractUserContent, resolveMessageOrigin } from "./message-origin.js";
 
 /**
  * 缓存变冷后的续聊：模型服务端的提示缓存空闲一阵就失效，之后第一次请求要把整段上下文重新写入缓存。
@@ -145,7 +146,6 @@ export function handoffTitle(old: { title: string; handoff?: { from?: unknown } 
 
 /* ------------------------------ 交接材料 ------------------------------ */
 
-const PLATFORM_AUTO = /^(额度已恢复（平台自动继续|【平台强约束检查未通过】|\[pi-agent 自动验证通知\])/;
 const cut = (s: string, n: number): string => s.length > n ? `${s.slice(0, n)}…（已截断）` : s;
 
 /** 只保留「人的消息」和「助手的文字回复」：不含工具输出、推理和平台通知，纯文本，不调用任何模型 */
@@ -155,7 +155,8 @@ export function buildTranscript(title: string, events: ProjectedEvent[]): string
     if (e.kind !== "message" || (e.role !== "user" && e.role !== "assistant") || e.partial) continue;
     const text = (e.text ?? "").trim();
     if (!text) continue;
-    const who = e.role === "user" ? (PLATFORM_AUTO.test(text) ? "平台自动消息" : "用户") : "助手";
+    const kind = resolveMessageOrigin(e)?.kind;
+    const who = kind === "user" ? "用户" : kind === "harness" ? "平台自动消息" : "助手";
     lines.push(`## ${who}${e.turnNo ? ` · 第 ${e.turnNo} 轮` : ""}${e.occurredAt ? ` · ${e.occurredAt}` : ""}`, "", cut(text, 6000), "");
   }
   return lines.join("\n");
@@ -164,9 +165,9 @@ export function buildTranscript(title: string, events: ProjectedEvent[]): string
 /** 交接摘录：最近一条用户消息 + 最近一条助手回复，用来让新会话马上知道刚才在做什么 */
 export function handoffTail(events: ProjectedEvent[]): { user?: string; assistant?: string } {
   const msgs = events.filter((e) => e.kind === "message" && !e.partial && (e.text ?? "").trim());
-  const lastUser = [...msgs].reverse().find((e) => e.role === "user" && !PLATFORM_AUTO.test(e.text!.trim()));
+  const lastUser = [...msgs].reverse().map((e) => extractUserContent(e).trim()).find(Boolean);
   const lastAssistant = [...msgs].reverse().find((e) => e.role === "assistant");
-  return { ...(lastUser ? { user: cut(lastUser.text!.trim(), 3000) } : {}), ...(lastAssistant ? { assistant: cut(lastAssistant.text!.trim(), 4000) } : {}) };
+  return { ...(lastUser ? { user: cut(lastUser, 3000) } : {}), ...(lastAssistant ? { assistant: cut(lastAssistant.text!.trim(), 4000) } : {}) };
 }
 
 /** 手动「接力干活」的首条消息：和额度恢复自动续聊同一种口气，不让用户填 */

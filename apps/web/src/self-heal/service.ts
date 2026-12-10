@@ -36,6 +36,9 @@ import { benefitCrossedThreshold, benefitOf, costTierOf, judgeLoss, LOSS_LABEL, 
 import type { HealDoctor, HealReportRef } from "./doctors.js";
 import { RESULT_LABEL, UI_RULING_REASON_LABEL, type UiRuling, type UiRulingReason, type BoardSettings, type Check, type Finding, type NightlyRegressionStatus, type PendingDigest, type PendingSummary, type Result, type SelfHealStore, type SkipRecord } from "./store.js";
 
+/** 反向验证的结果：blocks = 测试证明不了修复（旧实现上也通过 / 新实现上失败），不自动上线。 */
+export type ReverseGate = { state: "pending" } | { state: "done"; blocks: boolean; summary: string };
+
 /** 预览失败原因给人看：额度类的原始英文提示换成一句人话，并保留重试入口。 */
 export function friendlyPreviewFailure(reason: string, quotaFlag?: boolean): string {
   if (classifyFailure(reason, quotaFlag) !== "quota") return reason;
@@ -319,6 +322,11 @@ export interface SelfHealDeps {
   deployRequests?: () => Promise<Map<string, DeployRequestLike>>;
   /** 改动检查通过后，在修复会话里再发一条消息让它部署 */
   requestDeploy?: (sessionId: string, files: string[], opts: { attempt: number; by: "auto" | "human"; head?: string }) => Promise<void>;
+  /**
+   * 反向验证（docs/requirements/development-harness §P0-2）：平台自己在旧 / 新两棵代码树上跑修复带的测试。
+   * 改动核对通过后、让会话部署前调用；pending 时结论留在「修复中」等下一轮对账。不给就不做这一步。
+   */
+  reverseCheck?: (head: string) => ReverseGate;
   /** href 不传时落在自愈一级页；有人要办的事应传「等你决定」页，别让通知点进去什么都看不到 */
   notify: (n: { id: string; title: string; body: string; at?: string; href?: string }) => void;
   /** 读取每晚全部测试的状态（<guiRoot>/control/nightly-regression.json）；未安装或不存在返回 null */
@@ -891,7 +899,7 @@ export class SelfHealService {
       } catch (e) { this.deps.log?.(`服务端事件采集失败（本轮跳过）：${(e as Error).message}`); }
       // 第 2 层 UI 自愈：高访问量页面升级了界面才核对；失败只记一笔，不拖垮整轮夜检
       try {
-        const ui = await this.deps.uiReview?.collect({ settings: store.boardSettings("design"), runId, rulings: store.uiRulings(), onRulingHits: (ids) => store.hitUiRulings(ids) });
+        const ui = await this.deps.uiReview?.collect({ settings: store.boardSettings("design"), runId, rulings: store.uiRulings().filter((r) => r.source !== "polish"), onRulingHits: (ids) => store.hitUiRulings(ids) });
         if (ui) {
           items.push(...ui.items);
           const designCheck = checkOf("design");
@@ -1087,7 +1095,8 @@ export class SelfHealService {
       ...(item.plan.proposal.length || item.plan.acceptance.length ? { plan: item.plan } : {}),
       ...(item.uiContext ? { uiContext: item.uiContext } : {}),
       ...(item.uiIssues?.length ? { uiIssues: item.uiIssues } : {}),
-      ...(item.members?.length ? { members: [...new Set(item.members)] } : {})
+      ...(item.members?.length ? { members: [...new Set(item.members)] } : {}),
+      ...(item.proposalOnly ? { proposalOnly: true } : {})
     };
     store.touchImpact(finding, item.impact);
     for (const ref of item.refs ?? []) store.addTask(finding, ref);
@@ -1109,6 +1118,13 @@ export class SelfHealService {
     if (item.source === "ui") {
       finding.fixClass = "perceptible";
       if (!finding.uiPreview) await this.startUiPreview(finding);
+      return {};
+    }
+    // 经验升级提议：升级成规则 / 测试 / 文档是改平台约束，只交人审核；不判收益、不分类、不自动开会话
+    if (item.proposalOnly) {
+      finding.proposalOnly = true;
+      if (item.verdict === "skip") { store.setResult(finding, "no-fix", `AI 评审不建议升级：${clip(item.reason, 160)}`); return {}; }
+      store.setResult(finding, "awaiting-human", "经验升级提议：同类问题反复出现，建议升级成规则 / 测试 / 文档，请审核（不会自动修改）");
       return {};
     }
     // 一、收益
@@ -1235,7 +1251,7 @@ export class SelfHealService {
     const { store } = this.deps;
     const trace = this.deps.traceFindings();
     const waiting = store.state.findings
-      .filter((f) => !f.parentId && (f.result === "awaiting-human" || f.result === "failed") && !awaitingDeploy(f)
+      .filter((f) => !f.parentId && !f.proposalOnly && (f.result === "awaiting-human" || f.result === "failed") && !awaitingDeploy(f)
         && !f.resultReason.startsWith(QUEUE_PREFIX) && roiStale(f.roi, f.impact, now))
       .sort((a, b) => (b.impact?.occurrences ?? 0) - (a.impact?.occurrences ?? 0));
     for (const f of waiting) {
@@ -1528,7 +1544,16 @@ export class SelfHealService {
   private async gateByDiff(f: Finding, task: Finding["tasks"][number], out: SessionOutcome, collectNotes?: Array<{ id: string; text: string }>): Promise<boolean> {
     const head = out.head ?? "";
     const verdict = judgeDiff(out.files ?? []);
+    // 范围合格才值得反向验证；还在跑就先不落任何记录，下一轮对账再来（这里返回 false，不会重复加提交记录）
+    const reverse = verdict.ok && head && this.deps.reverseCheck ? this.deps.reverseCheck(head) : undefined;
+    if (reverse?.state === "pending") return false;
     this.store.addTask(f, { type: "commit", label: `提交 ${head.slice(0, 7)}（未合入 main）`, ref: head });
+    if (reverse?.state === "done") f.analysis.push(reverse.summary);
+    if (reverse?.state === "done" && reverse.blocks) {
+      this.store.setResult(f, "awaiting-human", `修复已完成并提交，但${clip(reverse.summary, 160)}，等你确认部署`);
+      this.emitFindingResult(f, collectNotes);
+      return true;
+    }
     if (!verdict.ok) {
       f.analysis.push(`改动核对：不能自动上线——${verdict.reasons.join("；")}`);
       this.store.setResult(f, "awaiting-human", `修复已完成并提交，但改动超出自动上线范围（${clip(verdict.reasons.join("；"), 160)}），等你确认部署`);
@@ -1885,6 +1910,24 @@ export class SelfHealService {
     })));
     this.uiSnapshotCache = null;
     return issues.length;
+  }
+
+  /**
+   * 部署前界面检查（L1）里人判「不用修」：记成 source=polish 的界面裁定。默认只放行这一页；
+   * 原因选「规范该调整」放行所有页面上的同一类问题 + 同一个元素。之后的界面检查命中就按先例放行，不算阻断。
+   */
+  addPolishRuling(input: { appId: string; route: string; kind: string; element: string; detail: string; reason?: UiRulingReason; note?: string; platformSessionId?: string }): UiRuling {
+    const note = input.note?.trim().slice(0, 120);
+    const [rule] = this.store.addUiRulings([{
+      source: "polish", appId: input.appId, route: input.route,
+      routeName: input.appId === "heji-web" ? routeNameOf(input.route) : `${input.appId} ${input.route}`,
+      scope: input.reason === "rule-change" ? "global" : "page",
+      principle: input.kind, element: input.element.slice(0, 200), problem: input.detail.slice(0, 200),
+      ...(input.reason ? { reason: input.reason } : {}), ...(note ? { note } : {}),
+      findingId: `polish:${input.platformSessionId ?? "manual"}`,
+    }]);
+    this.uiSnapshotCache = null;
+    return rule!;
   }
 
   /** 撤销一条界面裁定：之后夜检遇到同类问题照常出方案。 */

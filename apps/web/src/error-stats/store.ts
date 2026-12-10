@@ -32,6 +32,8 @@ export interface Assessment {
   title: string; reason: string; rootCause: string; impact: string; proposal: string[]; benefit: string; cost: string; risk: string; acceptance: string[];
   /** 评估时的次数与 runtime 数：之后次数翻倍 / 新 runtime 加入 / 超过 14 天才重新评估 */
   total: number; runtimes: number; costUsd: number; model?: string;
+  /** 经验升级评估（promote|<指纹>）：评估时出现在几个不同日期、提议升级成什么 */
+  days?: number; promoteTo?: "rule" | "test" | "doc";
 }
 export interface MergeLogEntry { at: string; canonical: string; members: string[]; reason: string }
 export type RunTrigger = "schedule" | "catch-up" | "manual";
@@ -67,6 +69,8 @@ export interface State {
   reviewed: Record<string, string>;
   mergeLog: MergeLogEntry[];
   assessments: Record<string, Assessment>;
+  /** 经验升级评估（按代表指纹）：和「值不值得修」分开存，各自复评 */
+  promotions?: Record<string, Assessment>;
   todos: Record<string, TodoRecord>;
   runs: RunRecord[];
   backfilledAt?: string;
@@ -87,7 +91,7 @@ export function normalizeRun(r: Partial<RunRecord> & { startedAt: string; date: 
 const empty = (): State => ({ version: 1, cursors: { events: {}, deploy: { offset: 0 }, audit: { offset: 0 } }, buckets: {}, seen: {}, merges: {}, reviewed: {}, mergeLog: [], assessments: {}, todos: {}, runs: [] });
 
 export interface RuntimeStat { count: number; days: number; sessions: string[]; last: number; sample: string }
-export interface FingerprintStat { fingerprint: string; kind: ErrorKind; members: string[]; total: number; first: number; last: number; runtimes: Partial<Record<StatsRuntime, RuntimeStat>> }
+export interface FingerprintStat { fingerprint: string; kind: ErrorKind; members: string[]; total: number; first: number; last: number; runtimes: Partial<Record<StatsRuntime, RuntimeStat>>; /** 出现在几个不同的北京日期（所有 runtime 合起来） */ days?: number }
 
 export class ErrorStatsStore {
   readonly file: string;
@@ -150,6 +154,7 @@ export class ErrorStatsStore {
     const live = new Set<string>();
     for (const day of Object.values(this.state.buckets)) for (const k of Object.keys(day)) live.add(this.resolve(k.split("\u0001")[1]!));
     for (const fp of Object.keys(this.state.assessments)) if (!live.has(fp) && !this.state.todos[fp]) delete this.state.assessments[fp];
+    for (const fp of Object.keys(this.state.promotions ?? {})) if (!live.has(fp)) delete this.state.promotions![fp];
     this.state.runs = this.state.runs.slice(-90);
     this.state.mergeLog = this.state.mergeLog.slice(-200);
   }
@@ -184,10 +189,14 @@ export class ErrorStatsStore {
         if (b.last >= r.last) { r.last = b.last; r.sample = b.sample; }
         const dk = `${canonical}\u0001${runtime}`;
         const set = dayCount.get(dk) ?? new Set(); set.add(date); dayCount.set(dk, set);
+        const all = dayCount.get(canonical) ?? new Set(); all.add(date); dayCount.set(canonical, all);
         out.set(canonical, s);
       }
     }
-    for (const s of out.values()) for (const [rt, r] of Object.entries(s.runtimes)) r.days = dayCount.get(`${s.fingerprint}\u0001${rt}`)?.size ?? 0;
+    for (const s of out.values()) {
+      for (const [rt, r] of Object.entries(s.runtimes)) r.days = dayCount.get(`${s.fingerprint}\u0001${rt}`)?.size ?? 0;
+      s.days = dayCount.get(s.fingerprint)?.size ?? 0;
+    }
     return out;
   }
 

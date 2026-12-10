@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { isDesignUiFile } from "./design-drift.js";
+import { DESIGN_CONTEXT_MARK, isDesignUiFile } from "./design-drift.js";
 import { mainRoutes } from "../../../scripts/design-polish-targets.mjs";
 
 /**
@@ -9,11 +9,12 @@ import { mainRoutes } from "../../../scripts/design-polish-targets.mjs";
  */
 export type DesignPolishViewport = "phone" | "pc";
 export type DesignPolishTheme = "light" | "dark";
-export type DesignPolishState = "initial" | "scrolled";
+/** 首屏、滚到底，以及检查器拦截接口造出来的三种状态：加载中（接口不回）、空数据、接口出错。 */
+export type DesignPolishState = "initial" | "scrolled" | "loading" | "empty" | "error";
 /** 阻断类：命中就要求会话修。 */
-export type DesignPolishBlockingKind = "script-error" | "console-error" | "image-broken" | "h-scroll" | "text-clipped" | "text-overlap";
+export type DesignPolishBlockingKind = "script-error" | "console-error" | "image-broken" | "h-scroll" | "text-clipped" | "text-overlap" | "state-blank";
 /** 仅记录：存量多、误报风险高，先收数据，不触发续发。 */
-export type DesignPolishAdvisoryKind = "tap-target" | "small-font" | "double-back";
+export type DesignPolishAdvisoryKind = "tap-target" | "small-font" | "double-back" | "stuck-loading";
 export type DesignPolishKind = DesignPolishBlockingKind | DesignPolishAdvisoryKind;
 
 export interface DesignPolishProblem {
@@ -35,6 +36,8 @@ export interface DesignPolishResult {
   /** 阻断类问题（status=failed 时非空）。 */
   problems: DesignPolishProblem[];
   advisories: DesignPolishProblem[];
+  /** 命中界面裁定（人判过「不用修」的先例）而放行的问题，不算阻断。 */
+  ruled?: Array<DesignPolishProblem & { rulingId: string }>;
   /** 截图文件（相对工作区）。 */
   shots: string[];
   /** skipped 的原因，给统计和排查用。 */
@@ -49,6 +52,15 @@ export interface DesignPolishResult {
    * 缺这条记录时部署门禁不会把这轮检查当成候选证据，所以失败要显式带出来。
    */
   evidence?: { written: number; ledger?: string; error?: string; skipped?: Array<{ appId: string; reason: string }> };
+  /** 视觉基准比对（只提醒）：首屏截图和人确认过的基准比，变了几张、新页面几张、涉及哪些页面。 */
+  visual?: { compareId: string; changed: number; added: number; pages: string[] };
+}
+
+/** 通过提示里附的视觉基准一句话：没有变化就不说。 */
+export function visualBaselineNote(visual: DesignPolishResult["visual"]): string {
+  if (!visual || (!visual.changed && !visual.added)) return "";
+  const parts = [visual.changed ? `${visual.changed} 张画面和基准不同` : "", visual.added ? `${visual.added} 张新画面还没有基准` : ""].filter(Boolean);
+  return `；${parts.join("、")}，到 设置 → 设计 harness → 视觉基准 确认`;
 }
 
 export interface DesignPolishMeta {
@@ -59,6 +71,8 @@ export interface DesignPolishMeta {
   apps?: Array<{ appId: string; files: string[] }>;
   /** 看起来是界面文件、却不在任何登记工作区里的路径。 */
   ambiguous?: string[];
+  /** 后台补查（v4.30 P0-d）：回合内预算不够的文件转后台分批查完，页数上限和时长上限更大。 */
+  background?: boolean;
 }
 /** root = 工作区 git 根；changed = 本轮改过的界面文件（相对 root）。检查器自己负责超时，不抛出（抛出视为没检查）。 */
 export type DesignPolishChecker = (root: string, changed: readonly string[], meta?: DesignPolishMeta) => Promise<DesignPolishResult>;
@@ -69,7 +83,7 @@ export const MAX_POLISH_SHOTS = 12;
 export const MAX_POLISH_PROBLEMS = 8;
 export const POLISH_RECORD_FILE = ".design-polish/record.json";
 
-export const BLOCKING_KINDS: readonly DesignPolishBlockingKind[] = ["script-error", "console-error", "image-broken", "h-scroll", "text-clipped", "text-overlap"];
+export const BLOCKING_KINDS: readonly DesignPolishBlockingKind[] = ["script-error", "console-error", "image-broken", "h-scroll", "text-clipped", "text-overlap", "state-blank"];
 export const isBlockingKind = (k: string): k is DesignPolishBlockingKind => (BLOCKING_KINDS as readonly string[]).includes(k);
 
 /** 打磨看的界面文件：棘轮看的那批，再加主界面的 HTML 入口。 */
@@ -91,13 +105,13 @@ export function designPolishFingerprint(entries: ReadonlyArray<{ path: string; b
 
 const KIND_LABEL: Record<DesignPolishKind, string> = {
   "script-error": "页面脚本报错", "console-error": "控制台报错", "image-broken": "图片加载失败", "h-scroll": "手机出现横向滚动",
-  "text-clipped": "文字被裁切", "text-overlap": "文字互相重叠", "tap-target": "可点区域偏小", "small-font": "字号偏小", "double-back": "重复的返回控件"
+  "text-clipped": "文字被裁切", "text-overlap": "文字互相重叠", "state-blank": "整页空白", "tap-target": "可点区域偏小", "small-font": "字号偏小", "double-back": "重复的返回控件", "stuck-loading": "出错后仍在加载"
 };
 export const designPolishKindLabel = (k: DesignPolishKind): string => KIND_LABEL[k] ?? k;
 
 const VIEWPORT_LABEL: Record<DesignPolishViewport, string> = { phone: "手机", pc: "PC" };
 const THEME_LABEL: Record<DesignPolishTheme, string> = { light: "浅色", dark: "夜间" };
-const STATE_LABEL: Record<DesignPolishState, string> = { initial: "首屏", scrolled: "滚到底" };
+const STATE_LABEL: Record<DesignPolishState, string> = { initial: "首屏", scrolled: "滚到底", loading: "加载中", empty: "空数据", error: "接口出错" };
 
 /** 反馈给模型的问题清单：同一类问题在同一页同一元素只留一条（合并出现的组合），最多 MAX_POLISH_PROBLEMS 条。 */
 export function designPolishProblemLines(problems: readonly DesignPolishProblem[]): string[] {
@@ -110,6 +124,34 @@ export function designPolishProblemLines(problems: readonly DesignPolishProblem[
   }
   const all = [...merged.values()].map(({ p, combos }) => `${p.appId && p.appId !== "heji-web" ? p.appId + " " : ""}#${p.route}  ${designPolishKindLabel(p.kind)}：${p.detail}${p.where ? `（${p.where}）` : ""}  出现在：${combos.join("、")}`);
   return all.length > MAX_POLISH_PROBLEMS ? [...all.slice(0, MAX_POLISH_PROBLEMS), `……另有 ${all.length - MAX_POLISH_PROBLEMS} 类，改完上面这些后平台会再检查一遍`] : all;
+}
+
+/** 会话里「界面检查」提示的结构化部分：逐条问题可判「不用修」（记成界面裁定先例）。 */
+export interface DesignPolishCardItem {
+  appId: string;
+  route: string;
+  kind: DesignPolishKind;
+  kindLabel: string;
+  /** 匹配先例用的元素：能定位就是定位（选择器 + 文本片段），否则是报错原文；与宿主 polishProblemElement 同口径。 */
+  element: string;
+  detail: string;
+  combos: string[];
+}
+export interface DesignPolishCard { problems: DesignPolishCardItem[]; more?: number; ruled?: number }
+
+export function designPolishCard(result: Pick<DesignPolishResult, "problems" | "ruled">): DesignPolishCard {
+  const merged = new Map<string, DesignPolishCardItem>();
+  for (const p of result.problems) {
+    const appId = p.appId ?? "heji-web", element = String(p.where || p.detail || "").slice(0, 200);
+    const key = `${appId}|${p.route}|${p.kind}|${element}`;
+    const combo = `${VIEWPORT_LABEL[p.viewport]}${THEME_LABEL[p.theme]}${STATE_LABEL[p.state]}`;
+    const got = merged.get(key);
+    if (got) { if (!got.combos.includes(combo)) got.combos.push(combo); continue; }
+    merged.set(key, { appId, route: p.route, kind: p.kind, kindLabel: designPolishKindLabel(p.kind), element, detail: String(p.detail ?? "").slice(0, 200), combos: [combo] });
+  }
+  const all = [...merged.values()];
+  const ruled = result.ruled?.length ?? 0;
+  return { problems: all.slice(0, MAX_POLISH_PROBLEMS), ...(all.length > MAX_POLISH_PROBLEMS ? { more: all.length - MAX_POLISH_PROBLEMS } : {}), ...(ruled ? { ruled } : {}) };
 }
 
 export const DESIGN_POLISH_FIX = [
@@ -139,4 +181,28 @@ export function designPolishLedgerEntries(opts: { files: ReadonlyArray<{ path: s
     const note = covered?.reason ?? summary ?? (covered ? undefined : "缺少逐文件页面覆盖记录");
     return { v: 1, coverageVersion: 2, targets: covered?.targets ?? [], path: f.path, blob: f.blob, status, at, source: "turn-end", ...(session ? { session } : {}), ...(note ? { summary: note.slice(0, 200) } : {}) };
   });
+}
+
+/** 后台补查（v4.30 P0-d）：回合内因为页数预算没查的文件。 */
+export const isPolishBudgetReason = (reason: string | undefined): boolean => !!reason && /预算/.test(reason);
+export const POLISH_BACKGROUND_MINUTES = 10;
+
+/** 没查完的文件和它们要查的页面数（去重）；filter 只挑某类原因（如预算不足）。 */
+export function polishUnchecked(result: Pick<DesignPolishResult, "fileResults">, filter: (reason: string | undefined) => boolean = () => true): { files: string[]; routes: number } {
+  const files: string[] = []; const routes = new Set<string>();
+  for (const f of result.fileResults ?? []) {
+    if (f.status !== "skipped" || !filter(f.reason)) continue;
+    files.push(f.path);
+    for (const t of f.targets) routes.add(`${t.appId}:${t.route}`);
+  }
+  return { files, routes: routes.size };
+}
+
+/** 后台补查发现的问题：下一轮人发消息时提醒一次（只提醒，不自动续轮）。 */
+export function designPolishReminderBlock(lines: readonly string[]): string {
+  return [
+    `${DESIGN_CONTEXT_MARK}上一轮改到的页面在后台补查（手机 / PC × 浅色 / 夜间）时发现下面的问题，请在这一轮顺手修掉（不必复述）：`,
+    ...lines.map((l) => `- ${l}`),
+    `怎么改：\n${DESIGN_POLISH_FIX}`,
+  ].join("\n");
 }

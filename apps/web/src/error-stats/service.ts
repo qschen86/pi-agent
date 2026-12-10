@@ -5,7 +5,8 @@
  * 3. 触发待办（平台 / debug，由人决定修不修）：
  *    - 工具 / 部署：近 30 天内同一指纹出现在 ≥2 个 runtime，且每个 runtime 至少 2 次（过滤偶发）；不要求日期连续；
  *    - 记忆强约束：任意 runtime 重试用尽 1 次就建（规则本身可能有问题）；
- *    - 门禁 flaky：同一个测试文件近 7 天「复跑才通过」≥3 次就建（规则触发，不调 AI；隔离由门禁自己自动做，这里只通知）。
+ *    - 门禁 flaky：同一个测试文件近 7 天「复跑才通过」≥3 次就建（规则触发，不调 AI；隔离由门禁自己自动做，这里只通知）；
+ *    - 经验升级（P3）：同一指纹近 30 天出现在 ≥3 个不同日期，另评「要不要升级成规则 / 测试 / 文档」，值得的投给自愈只交人审核（见 promote.ts）。
  * 每个指纹只建一次；待办完成 / 删除视为人的决定，之后只有新证据才再提醒。
  * 时间一律按北京时间（UTC+8）：独立调度每晚 23:50 跑；现在由报错夜检（03:00，见 self-heal/）发起，待办里的时间也是北京时间。
  */
@@ -24,9 +25,10 @@ import { GATE_FLAKY_MIN_7D, GATE_FLAKY_WINDOW_DAYS, readQuarantine } from "./fla
 import { runMerge } from "./merge.js";
 import { assess, needsAssessment, worthDoing } from "./assess.js";
 import { buildAssessmentContext } from "./context.js";
+import { assessPromotion, MAX_PROMOTE_PER_RUN, needsPromotion, promoteCandidate } from "./promote.js";
 import { RUNTIMES, type StatsRuntime } from "./normalize.js";
 import { type Assessment, type ErrorStatsStore, WINDOW_DAYS, type FingerprintStat, type RunRecord, type RunTrigger } from "./store.js";
-import { statsItem, type IntakeSink } from "../self-heal/intake.js";
+import { promoteItem, statsItem, type IntakeSink } from "../self-heal/intake.js";
 
 /** 每个 runtime 至少出现几次，才算「出现在这个 runtime」。 */
 export const MIN_PER_RUNTIME = 2;
@@ -55,6 +57,7 @@ const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n)}…` : t
 
 function titleOf(s: FingerprintStat, ruleTitle?: (id: string) => string | undefined): string {
   const [kind, ...rest] = s.fingerprint.split("|");
+  if (kind === "memory" && rest[0] === "boundary-write") return "越界写入：worktree 会话改到了主检出目录或其他会话的 worktree";
   if (kind === "memory") { const id = rest[0] ?? ""; return `记忆强约束「${ruleTitle?.(id) ?? id}」重试用尽仍未通过`; }
   if (kind === "deploy") return `部署失败：${rest.slice(0, 3).join(" · ")}`.slice(0, 40);
   const [tool, ...more] = rest;
@@ -169,6 +172,7 @@ export class ErrorStatsService {
       if (!triggerOf(s, recent.get(s.fingerprint)?.total)) continue;
       if (needsAssessment(store.state.assessments[s.fingerprint], s.total, Object.keys(s.runtimes).length, now)) assess++;
     }
+    for (const s of stats.values()) if (promoteCandidate(s) && needsPromotion(store.state.promotions?.[s.fingerprint], s.days ?? 0, now)) assess++;
     return { assess, fresh };
   }
 
@@ -291,12 +295,44 @@ export class ErrorStatsService {
       items.push(statsItem(s.fingerprint, a, triggerOf(s, recent.get(s.fingerprint)?.total) ?? undefined));
       store.save();
     }
+    items.push(...await this.promotions(run, stats, () => run.assessed! < MAX_ASSESS_PER_RUN && spent < budget, (usd) => { spent += usd; }, addNote));
     options.intake?.submit(items);
     run.submitted = (run.submitted ?? 0) + items.length; // 另一来源（链路分诊）也可能已经投过
     // 历史页只留摘要：标题 / 结论 / 把握 / 理由（处置与决定都在自愈里）
     run.assessments = [...(run.assessments ?? []), ...items.map((i) => ({ title: i.title, verdict: i.verdict, confidence: i.confidence, reason: i.reason }))];
     addNote(`投给自愈 ${items.length} 条`);
     return items.length;
+  }
+
+  /**
+   * 经验升级（P3）：出现在 ≥3 个不同日期的指纹另评一次「要不要升级成规则 / 测试 / 文档」。
+   * 排在普通评估之后，共用单晚个数 / 花费上限；只有这一轮新评出「值得升级」的才投（已经提过的在自愈里等人，不重复提）。
+   */
+  private async promotions(run: RunRecord, stats: Map<string, FingerprintStat>, canSpend: () => boolean, onSpend: (usd: number) => void, addNote: (t: string) => void): Promise<Array<ReturnType<typeof promoteItem>>> {
+    const { store, options } = this;
+    if (!options.port) return [];
+    const now = this.now();
+    const guiRoot = options.guiRoot ?? process.env["PI_AGENT_GUI_ROOT"] ?? join(homedir(), ".pi-agent-gui");
+    const out: Array<ReturnType<typeof promoteItem>> = [];
+    const pending = [...stats.values()]
+      .filter((s) => promoteCandidate(s) && needsPromotion(store.state.promotions?.[s.fingerprint], s.days ?? 0, now))
+      .sort((a, b) => (b.days ?? 0) - (a.days ?? 0) || b.total - a.total);
+    let tried = 0;
+    for (const s of pending) {
+      if (tried >= MAX_PROMOTE_PER_RUN || !canSpend()) { run.deferred++; continue; }
+      tried++;
+      const context = buildAssessmentContext(s, { store, guiRoot, now, sessionTitle: this.bindings().titleOf, ...(options.repoRoot ? { repoRoot: options.repoRoot } : {}), ...(options.ruleInfo ? { ruleInfo: options.ruleInfo } : {}) });
+      const r = await assessPromotion({ port: options.port, stat: s, context, now: this.now });
+      onSpend(r.costUsd); run.costUsd = Math.round((run.costUsd + r.costUsd) * 1e6) / 1e6; run.assessed!++;
+      if (!r.ok) { addNote(`经验升级评估失败：${r.error}`); continue; }
+      (store.state.promotions ??= {})[s.fingerprint] = r.value; store.save();
+      // 不投的也留在历史页（投了的由调用方和普通候选一起记）
+      if (!worthDoing(r.value)) { run.assessments = [...(run.assessments ?? []), { title: `经验升级：${r.value.title}`, verdict: r.value.verdict, confidence: r.value.confidence, reason: r.value.reason }]; continue; }
+      run.worth!++;
+      out.push(promoteItem(s.fingerprint, r.value));
+    }
+    if (out.length) addNote(`经验升级提议 ${out.length} 条（${out.map((i) => i.title.replace(/^经验升级：/, "")).join("、").slice(0, 80)}）`);
+    return out;
   }
 }
 

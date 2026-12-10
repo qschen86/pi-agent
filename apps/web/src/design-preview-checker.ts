@@ -1,0 +1,398 @@
+import { createHash } from "node:crypto";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import type { Context, Hono } from "hono";
+import {
+  MAX_CARD_SHOTS, RUNS_DIRNAME, deriveCandidateState, designL0Line, designL1Line, previewProblem, readDesignRegistry, resolveDesignContext,
+  type DesignCandidateCheckResult, type DesignCandidateChecker, type DesignCandidateState, type DesignCandidateSummary, type DesignL0Finding, type DesignL1Finding, type DesignL2Summary, type DesignLayerEvidence, type DesignQualityMode,
+} from "@pi-agent/runtime-sessions";
+import { actionablePreviewFindings, designSystemExcerpt, pickPreviewShots, previewReviewLayer, shotLabel, type PreviewReviewResult, type PreviewReviewShot, type PreviewReviewer } from "./design-preview-review.js";
+
+/**
+ * 原型候选检查器（v4.30 P0-a，docs/requirements/v4.30-design-quality-loop）：
+ *   1. 核对原型是技能脚本生成的（签名 + preview.json 哈希），读 preview.json / screens.json；
+ *   2. 绑定身份：appId 在注册表里 → 该应用合同与 token；不在 → 临时范围 provisional；
+ *   3. 平台自己算指纹（屏内容 + 清单 + 应用 token + 合同），不信工作区里任何状态文件；
+ *   4. L0 静态规范检查：用宿主自己的 scripts/design-ratchet.mjs 同一套规则扫原型自己写的样式（不扫内联进来的应用 token / 主样式表）；
+ *   5. 候选档案和事件写进宿主可信目录（不进工作区，被检查的模型改不了）。
+ *   6. L1 浏览器检查（P0-b）：宿主 scripts/design-polish.mjs 的 runPreviewPolish 逐屏加载打包好的内屏，外壳单独验；截图放宿主目录给 L2 用。
+ *   7. L2 视觉评审（P0-c）：把 L1 内屏截图（迭代稿另带上一版截图）、用户原话、规范摘要、L0 / L1 结论交给看图评审（Claude → Antigravity → Codex，额度耗尽换下一个）；
+ *      没评成 / 结论不确定都记为没跑成，不是通过。
+ */
+const HOST_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+export const CANDIDATE_SCHEMA = 1;
+export const QUALITY_POLICY_VERSION = "v4.30-p0c";
+const MAX_JSON_BYTES = 32 * 1024 * 1024;
+const MAX_L0_RECORDED = 50;
+const MAX_HISTORY = 10;
+const MAX_L1_RECORDED = 50;
+/** 截图按候选保留最近这么多份，旧的删掉。 */
+const KEEP_SHOT_RUNS = 40;
+const RUN_ID = /^ui-\d{8}-\d{4}-[a-z0-9]{4}$/;
+
+interface RatchetHit { rule: string; key: string; line: number; text: string }
+interface Ratchet {
+  scanCss(css: string, opts?: { file?: string; web?: boolean }): { hits: RatchetHit[]; exempt: number };
+  scanDeprecatedCss(css: string, opts?: { file?: string }): { hits: RatchetHit[] } | RatchetHit[];
+  RULES: Record<string, string>;
+  DEPRECATED_TOKENS?: Record<string, string>;
+}
+
+interface PreviewTarget { direction: string; screen: string; viewport: string; theme: string }
+interface ProbeItem extends PreviewTarget { state: string; kind: string; detail: string; where?: string }
+interface PreviewPolishResult {
+  status: "ok" | "skipped"; reason?: string; durationMs: number;
+  problems: ProbeItem[]; advisories: ProbeItem[];
+  shots: Array<PreviewTarget & { file: string; state: string }>;
+  coverage: Array<PreviewTarget & { status: "passed" | "failed" | "skipped"; reason?: string }>;
+  uncovered: Array<PreviewTarget & { reason: string }>;
+  shell: { status: "passed" | "failed"; checked: number; problems: Array<{ kind: string; detail: string; where?: string }> } | null;
+}
+interface PreviewRunner { runPreviewPolish(opts: { screens: Array<{ direction: string; screen: string; html: string }>; targets: PreviewTarget[]; shellHtml?: string; out?: string; timeoutMs?: number; tokenCheck?: boolean }): Promise<PreviewPolishResult> }
+
+export interface DesignQualityPolicy { version: string; preview: { mode: DesignQualityMode } }
+/** 策略由平台持有：<storeDir>/policy.json；读不到就是观察期（shadow）。被检查的模型碰不到这个目录。 */
+export function readQualityPolicy(storeDir: string): DesignQualityPolicy {
+  try {
+    const raw = JSON.parse(readFileSync(join(storeDir, "policy.json"), "utf8")) as { version?: unknown; preview?: { mode?: unknown } };
+    const mode = raw?.preview?.mode === "enforced" ? "enforced" : "shadow";
+    return { version: typeof raw.version === "string" ? raw.version : QUALITY_POLICY_VERSION, preview: { mode } };
+  } catch { return { version: QUALITY_POLICY_VERSION, preview: { mode: "shadow" } }; }
+}
+
+/** 档案里的一层证据（比摘要多时间）。 */
+interface StoredLayer extends DesignLayerEvidence { at: string }
+export interface StoredCandidate {
+  v: typeof CANDIDATE_SCHEMA;
+  id: string;
+  kind: "preview";
+  appId: string;
+  scope: "registered" | "provisional";
+  contract: string;
+  policy: { version: string; mode: DesignQualityMode };
+  sourceFingerprint: string;
+  baseline: string | null;
+  targets: Array<{ direction: string; screen: string; viewport: string; theme: string; state: string }>;
+  state: DesignCandidateState;
+  reasons: string[];
+  layers: StoredLayer[];
+  l0: DesignL0Finding[];
+  /** L1 阻断类问题（跨组合合并）与只记录类（含渲染规则 off-token-*）。 */
+  l1: DesignL1Finding[];
+  l1Advisories: DesignL1Finding[];
+  /** L1 截图（相对 storeDir），L2 评审读这里。 */
+  shots: Array<PreviewTarget & { file: string; state: string }>;
+  uncovered: Array<PreviewTarget & { reason: string }>;
+  /** L2 完整结果（评审没配 / 没截图时为空）。 */
+  l2?: PreviewReviewResult;
+  root: string;
+  session?: string;
+  turnNo?: number;
+  firstSeenAt: string;
+  at: string;
+  history: Array<{ fingerprint: string; state: DesignCandidateState; at: string }>;
+}
+
+interface PreviewMeta { runId: string; appId: string; viewports?: unknown; themes?: unknown; baseline?: { runId?: string } | null; directions: Array<{ id: string; screens: Array<{ id: string }> }> }
+interface ScreensSnapshot { runId: string; appId: string; directions: Array<{ id: string; screens: Array<{ id: string; html: string }> }> }
+
+const sha = (...parts: string[]) => { const h = createHash("sha256"); for (const p of parts) h.update(p).update("\0"); return h.digest("hex"); };
+const readSmall = (file: string): string => { const raw = readFileSync(file); if (raw.byteLength > MAX_JSON_BYTES) throw new Error(`${file} 过大`); return raw.toString("utf8"); };
+const asList = (v: unknown, fallback: string[]): string[] => Array.isArray(v) && v.length ? v.filter((x): x is string => typeof x === "string") : fallback;
+/** 清单里的设备写法（phone / mobile / pc / desktop …）归一。 */
+const normViewport = (v: string): string => (/phone|mobile|手机/i.test(v) ? "phone" : /pc|desktop|桌面/i.test(v) ? "pc" : v);
+
+/** 这些内联样式属于应用自身（token 定义、应用主样式表），它们的存量问题归应用棘轮管，不算原型新写的。 */
+export function isAppStylesheet(href: string, appCss: readonly string[]): boolean {
+  const h = href.replace(/[?#].*$/, "").replace(/\\/g, "/");
+  if (/(^|\/)\.design\/design-tokens\.css$/.test(h)) return true;
+  if (/(^|\/)apps\/web\/public\/[^/]+\.css$/.test(h) || /(^|\/)apps\/[^/]+\/styles\.css$/.test(h)) return true;
+  return appCss.some((css) => h === css || h.endsWith(`/${css}`));
+}
+
+interface StyleBlock { source: string; css: string; app: boolean }
+/** 一屏里的样式：<style> 块（打包时内联的带 data-inlined-from）与 style="" 属性；平台注入的改动标记样式跳过。 */
+export function screenStyles(html: string, appCss: readonly string[]): StyleBlock[] {
+  const out: StyleBlock[] = [];
+  for (const m of html.matchAll(/<style\b([^>]*)>([\s\S]*?)<\/style>/gi)) {
+    const attrs = m[1] ?? "";
+    if (/\bdata-pi-marks\b/.test(attrs)) continue;
+    const from = /\bdata-inlined-from="([^"]*)"/.exec(attrs)?.[1];
+    out.push({ source: from ? from.replace(/&quot;/g, '"').replace(/&amp;/g, "&") : "own", css: m[2] ?? "", app: !!from && isAppStylesheet(from, appCss) });
+  }
+  const attrs = [...html.replace(/<style\b[\s\S]*?<\/style>/gi, "").replace(/<script\b[\s\S]*?<\/script>/gi, "").matchAll(/\sstyle\s*=\s*(["'])([\s\S]*?)\1/gi)].map((m) => m[2] ?? "").filter((s) => s.trim());
+  // 每个 style 属性单独一行，行号 = 第几个 style 属性
+  if (attrs.length) out.push({ source: "style-attr", css: attrs.map((a) => `x{${a.replace(/[\r\n]+/g, " ")}}`).join("\n"), app: false });
+  return out;
+}
+
+/** L0 静态：只扫原型自己写的样式；登记应用额外要求屏里真的引入了该应用的 token。 */
+export function previewL0(snapshot: ScreensSnapshot, ratchet: Ratchet, opts: { registered: boolean; appCss: readonly string[] }): { findings: DesignL0Finding[]; screens: number; scanned: number; errors: string[] } {
+  const merged = new Map<string, DesignL0Finding>();
+  const errors: string[] = [];
+  let screens = 0, scanned = 0;
+  const add = (f: Omit<DesignL0Finding, "screens">, screen: string) => {
+    const k = `${f.source}|${f.rule}|${f.key}|${f.line}`;
+    const got = merged.get(k);
+    if (got) { if (!got.screens.includes(screen)) got.screens.push(screen); } else merged.set(k, { ...f, screens: [screen] });
+  };
+  for (const d of snapshot.directions ?? []) for (const s of d.screens ?? []) {
+    screens++;
+    const screen = `${d.id}/${s.id}`;
+    const blocks = screenStyles(String(s.html ?? ""), opts.appCss);
+    for (const b of blocks) {
+      if (b.app) continue;
+      scanned++;
+      try {
+        for (const h of ratchet.scanCss(b.css, { file: b.source }).hits) add({ rule: h.rule, key: h.key, source: b.source, line: b.source === "style-attr" ? 0 : h.line, text: h.text, hint: ratchet.RULES[h.rule] ?? "改用设计 token" }, screen);
+        const dep = ratchet.scanDeprecatedCss(b.css, { file: b.source });
+        for (const h of Array.isArray(dep) ? dep : dep.hits) add({ rule: h.rule, key: h.key, source: b.source, line: b.source === "style-attr" ? 0 : h.line, text: h.text, hint: ratchet.DEPRECATED_TOKENS?.[h.key] ? `${h.key} 已弃用，改用 ${ratchet.DEPRECATED_TOKENS[h.key]}` : ratchet.RULES[h.rule] ?? "改用收敛后的主档 token" }, screen);
+      } catch (e) { errors.push(`${screen} ${b.source}：${(e as Error).message.slice(0, 120)}`); }
+    }
+    if (opts.registered && !blocks.some((b) => b.app)) {
+      add({ rule: "tokens-not-linked", key: "design-tokens.css", source: "screen", line: 0, text: "屏里没有引入应用的 design-tokens.css", hint: "用 <link rel=\"stylesheet\" href=\"…/.design/design-tokens.css\"> 引入目标应用的 token，再用 var(--…) 写样式" }, screen);
+    }
+  }
+  return { findings: [...merged.values()], screens, scanned, errors };
+}
+
+function writeAtomic(file: string, text: string): void {
+  mkdirSync(dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.tmp`;
+  writeFileSync(tmp, text);
+  renameSync(tmp, file);
+}
+
+export interface PreviewCheckerOptions { hostRoot?: string; storeDir: string; designRevisionsRoot?: string; now?: () => Date; l1TimeoutMs?: number; reviewer?: PreviewReviewer }
+
+/** 宿主的棘轮脚本（含 postcss 依赖）不在就不启用（返回 undefined），整套原型候选检查自动关闭。 */
+export async function createDesignPreviewChecker(opts: PreviewCheckerOptions): Promise<DesignCandidateChecker | undefined> {
+  let ratchet: Ratchet;
+  try { ratchet = await import(pathToFileURL(join(opts.hostRoot ?? HOST_ROOT, "scripts/design-ratchet.mjs")).href) as Ratchet; } catch { return undefined; }
+  // 浏览器检查脚本可以不在：不在时 L1 记为没能运行（不是通过），L0 照跑。
+  let runner: PreviewRunner | undefined;
+  try { runner = await import(pathToFileURL(join(opts.hostRoot ?? HOST_ROOT, "scripts/design-polish.mjs")).href) as PreviewRunner; if (typeof runner.runPreviewPolish !== "function") runner = undefined; } catch { runner = undefined; }
+  return async (input) => {
+    const out: DesignCandidateCheckResult[] = [];
+    for (const runId of input.runIds) {
+      try { out.push(await checkOne(runId, input, ratchet, runner, opts)); } catch (e) { out.push({ status: "invalid", runId, reason: `检查失败：${(e as Error).message.slice(0, 160)}` }); }
+    }
+    return out;
+  };
+}
+
+async function checkOne(runId: string, input: Parameters<DesignCandidateChecker>[0], ratchet: Ratchet, runner: PreviewRunner | undefined, opts: PreviewCheckerOptions): Promise<DesignCandidateCheckResult> {
+  if (!RUN_ID.test(runId)) return { status: "invalid", runId, reason: "运行编号不合法" };
+  const root = input.roots.find((r) => existsSync(join(r, RUNS_DIRNAME, runId, "preview.json")));
+  if (!root) return { status: "invalid", runId, reason: "工作区里找不到这份原型的 preview.json" };
+  const dir = join(root, RUNS_DIRNAME, runId);
+  const bad = previewProblem(join(dir, "preview.html"));
+  if (bad) return { status: "invalid", runId, reason: `原型交付物不合法：${bad}` };
+  const metaRaw = readSmall(join(dir, "preview.json"));
+  const meta = JSON.parse(metaRaw) as PreviewMeta;
+  if (!existsSync(join(dir, "screens.json"))) return { status: "invalid", runId, reason: "缺少 screens.json（每屏的打包内容），无法检查" };
+  const screensRaw = readSmall(join(dir, "screens.json"));
+  const screens = JSON.parse(screensRaw) as ScreensSnapshot;
+  if (screens.runId !== runId || meta.runId !== runId || screens.appId !== meta.appId) return { status: "invalid", runId, reason: "screens.json 与 preview.json 的运行编号或应用对不上" };
+
+  // 身份与合同
+  const reg = readDesignRegistry(root)?.apps.find((a) => a.appId === meta.appId && a.mode !== "off");
+  const registered = !!reg;
+  let contract = "临时范围", contractFp = "provisional";
+  let tokensRaw = "";
+  if (reg) {
+    let ctx;
+    try { ctx = resolveDesignContext(root, opts.designRevisionsRoot ? { storeRoot: opts.designRevisionsRoot } : {}).contexts.find((c) => c.appId === reg.appId); } catch { ctx = undefined; }
+    contract = ctx?.revision ? ctx.revision.revision : "未签发";
+    contractFp = ctx?.revision ? `${ctx.revision.revision}:${ctx.revision.digest}` : `unsigned:${ctx?.state ?? "unknown"}`;
+    try { tokensRaw = readFileSync(join(root, reg.workspace, ".design/design-tokens.css"), "utf8"); } catch { tokensRaw = ""; }
+  }
+  const fingerprint = sha(`candidate@${CANDIDATE_SCHEMA}`, metaRaw, screensRaw, tokensRaw, contractFp);
+
+  // 目标：方案 × 屏 × 设备 × 主题（L1 每个目标都看首屏 + 滚到底）
+  const viewports = asList(meta.viewports, ["phone"]).map(normViewport);
+  const themes = asList(meta.themes, ["light"]);
+  const targets = (meta.directions ?? []).flatMap((d) => (d.screens ?? []).flatMap((s) => viewports.flatMap((viewport) => themes.map((theme) => ({ direction: d.id, screen: s.id, viewport, theme, state: "initial" })))));
+
+  const policy = readQualityPolicy(opts.storeDir);
+  const file = join(opts.storeDir, "candidates", `${runId}.json`);
+  let prev: StoredCandidate | undefined;
+  try { prev = JSON.parse(readFileSync(file, "utf8")) as StoredCandidate; } catch { prev = undefined; }
+  const at = (opts.now ?? (() => new Date()))().toISOString();
+
+  // 内容没变就沿用证据；但上次评审没跑成（额度、登录、超时）而现在配了评审器时要重试，不能永远卡在「没跑成」
+  const retryReview = !!opts.reviewer && prev?.layers?.find((l) => l.layer === "L2")?.status === "skipped";
+  if (prev && !retryReview && prev.sourceFingerprint === fingerprint && prev.policy?.version === policy.version && prev.policy?.mode === policy.preview.mode) {
+    return { status: "ok", candidate: summaryOf(prev, true) };
+  }
+
+  const appCss = reg ? [reg.primaryCss, `${reg.workspace}/.design/design-tokens.css`].filter((x): x is string => !!x) : [];
+  const l0 = previewL0(screens, ratchet, { registered, appCss });
+  const l0Layer: StoredLayer = l0.errors.length && !l0.scanned
+    ? { layer: "L0", status: "skipped", reason: l0.errors[0]!, at }
+    : { layer: "L0", status: l0.findings.length ? "failed" : "passed", findings: l0.findings.length, ...(l0.errors.length ? { reason: `${l0.errors.length} 段样式解析失败，未检查` } : {}), at };
+  const l1 = await previewL1({ runner, screens, targets, shellHtml: readShell(dir), shotsDir: join(opts.storeDir, "shots", runId), storeDir: opts.storeDir, tokenCheck: registered, ...(opts.l1TimeoutMs ? { timeoutMs: opts.l1TimeoutMs } : {}) });
+  let l2: PreviewReviewResult | undefined, l2Why: string | undefined;
+  if (!opts.reviewer) l2Why = "宿主没有配置看图评审";
+  else if (!l1.shots.length) l2Why = "浏览器检查没有留下截图，无法评审";
+  else {
+    const abs = (s: StoredCandidate["shots"][number]): PreviewReviewShot => ({ ...s, file: join(opts.storeDir, s.file) });
+    l2 = await opts.reviewer({
+      runId, appId: meta.appId, scope: registered ? "registered" : "provisional", contract, requirement: String((meta as { requirement?: unknown }).requirement ?? ""),
+      fidelity: (meta as { fidelity?: unknown }).fidelity === "sketch" ? "sketch" : "hifi",
+      ...(input.userText ? { userText: input.userText } : {}),
+      ...(reg ? { designSystem: designSystemExcerpt(root, reg.workspace) } : {}),
+      shots: l1.shots.map(abs), baselineShots: baselineShots(opts.storeDir, meta.baseline?.runId).map(abs),
+      l0: l0.findings.map(designL0Line), l1: l1.findings.map(designL1Line),
+    });
+  }
+  const layers: StoredLayer[] = [
+    l0Layer,
+    { ...l1.layer, at },
+    { ...previewReviewLayer(l2, l2Why), at },
+  ];
+  const { state, reasons } = deriveCandidateState(layers);
+  const record: StoredCandidate = {
+    v: CANDIDATE_SCHEMA, id: runId, kind: "preview", appId: meta.appId, scope: registered ? "registered" : "provisional", contract,
+    policy: { version: policy.version, mode: policy.preview.mode }, sourceFingerprint: fingerprint, baseline: meta.baseline?.runId ?? null,
+    targets, state, reasons, layers, l0: l0.findings.slice(0, MAX_L0_RECORDED),
+    l1: l1.findings.slice(0, MAX_L1_RECORDED), l1Advisories: l1.advisories.slice(0, MAX_L1_RECORDED), shots: l1.shots, uncovered: l1.uncovered, ...(l2 ? { l2 } : {}), root,
+    ...(input.platformSessionId ? { session: input.platformSessionId } : {}), ...(input.turnNo !== undefined ? { turnNo: input.turnNo } : {}),
+    firstSeenAt: prev?.firstSeenAt ?? at, at,
+    history: prev ? [...(prev.history ?? []), { fingerprint: prev.sourceFingerprint, state: prev.state, at: prev.at }].slice(-MAX_HISTORY) : [],
+  };
+  writeAtomic(file, `${JSON.stringify(record, null, 2)}\n`);
+  try {
+    appendFileSync(join(opts.storeDir, "events.jsonl"), `${JSON.stringify({ at, runId, appId: record.appId, scope: record.scope, mode: record.policy.mode, state, fingerprint, session: record.session, turnNo: record.turnNo, screens: l0.screens, targets: targets.length, l0: { status: l0Layer.status, findings: l0.findings.length, rules: countRules(l0.findings) }, l1: { status: l1.layer.status, ...(l1.layer.reason ? { reason: l1.layer.reason } : {}), findings: l1.findings.length, kinds: countKinds(l1.findings), advisories: countKinds(l1.advisories), shots: l1.shots.length, uncovered: l1.uncovered.length, durationMs: l1.durationMs }, l2: l2Stats(l2, layers[2]!) })}\n`);
+  } catch { /* 统计记不下来不影响结论 */ }
+  pruneShots(opts.storeDir);
+  return { status: "ok", candidate: summaryOf(record, false, l0.findings) };
+}
+
+/** 上一版候选在宿主目录里的截图（被清理了就没有，不影响这次评审）。 */
+function baselineShots(storeDir: string, baseline: string | undefined): StoredCandidate["shots"] {
+  if (!baseline || !RUN_ID.test(baseline)) return [];
+  try {
+    const prev = JSON.parse(readFileSync(join(storeDir, "candidates", `${baseline}.json`), "utf8")) as StoredCandidate;
+    return (prev.shots ?? []).filter((s) => existsSync(join(storeDir, s.file)));
+  } catch { return []; }
+}
+
+function l2Stats(r: PreviewReviewResult | undefined, layer: DesignLayerEvidence): Record<string, unknown> {
+  if (!r) return { status: layer.status, ...(layer.reason ? { reason: layer.reason } : {}) };
+  if (r.status !== "ok") return { status: layer.status, reason: r.reason, attempts: r.attempts.map((a) => a.reviewer), durationMs: r.durationMs };
+  const bySeverity = r.findings.reduce<Record<string, number>>((m, f) => { m[f.severity] = (m[f.severity] ?? 0) + 1; return m; }, {});
+  return { status: layer.status, reviewer: r.reviewer, verdict: r.verdict, weightedScore: r.weightedScore, scores: r.dimensionScores, findings: bySeverity, actionable: actionablePreviewFindings(r.findings).length, shots: r.shots.length, baselineShots: r.shots.filter((s) => s.baseline).length, attempts: r.attempts.map((a) => a.reviewer), durationMs: r.durationMs };
+}
+
+function l2Summary(r: PreviewReviewResult | undefined): DesignL2Summary | undefined {
+  if (!r || r.status !== "ok") return undefined;
+  const must = actionablePreviewFindings(r.findings);
+  return {
+    reviewer: r.reviewer, verdict: r.verdict, ...(r.weightedScore !== undefined ? { weightedScore: r.weightedScore } : {}),
+    findings: must.map((f) => ({ severity: f.severity, target: f.target, location: f.location, evidence: f.evidence, fix: f.fix, confidence: f.confidence })), others: r.findings.length - must.length,
+  };
+}
+
+const readShell = (dir: string): string | undefined => { try { return readSmall(join(dir, "preview.html")); } catch { return undefined; } };
+
+/** 同一屏、同一类问题、同一元素跨设备 / 主题 / 状态合并成一条。 */
+export function mergeProbeItems(items: readonly ProbeItem[]): DesignL1Finding[] {
+  const merged = new Map<string, DesignL1Finding>();
+  for (const p of items) {
+    const screen = `${p.direction}/${p.screen}`;
+    const key = `${screen}|${p.kind}|${p.where ?? p.detail}`;
+    const combo = `${p.viewport}/${p.theme}/${p.state}`;
+    const got = merged.get(key);
+    if (got) { if (!got.combos.includes(combo)) got.combos.push(combo); } else merged.set(key, { kind: p.kind, detail: p.detail, ...(p.where ? { where: p.where } : {}), screen, combos: [combo] });
+  }
+  return [...merged.values()];
+}
+
+interface L1Outcome { layer: DesignLayerEvidence; findings: DesignL1Finding[]; advisories: DesignL1Finding[]; shots: StoredCandidate["shots"]; uncovered: StoredCandidate["uncovered"]; durationMs: number }
+
+/** L1：结果按「有阻断问题 → failed；有目标没检查成 / 没覆盖 → skipped（不是通过）；全查过且干净 → passed」归类。 */
+async function previewL1(o: { runner: PreviewRunner | undefined; screens: ScreensSnapshot; targets: PreviewTarget[]; shellHtml?: string; shotsDir: string; storeDir: string; tokenCheck: boolean; timeoutMs?: number }): Promise<L1Outcome> {
+  const none = (reason: string): L1Outcome => ({ layer: { layer: "L1", status: "skipped", reason }, findings: [], advisories: [], shots: [], uncovered: [], durationMs: 0 });
+  if (!o.runner) return none("宿主没有浏览器检查脚本");
+  try { rmSync(o.shotsDir, { recursive: true, force: true }); } catch { /* 旧截图删不掉不影响新检查 */ }
+  const screens = (o.screens.directions ?? []).flatMap((d) => (d.screens ?? []).map((s) => ({ direction: d.id, screen: s.id, html: String(s.html ?? "") })));
+  const r = await o.runner.runPreviewPolish({ screens, targets: o.targets, ...(o.shellHtml ? { shellHtml: o.shellHtml } : {}), out: o.shotsDir, tokenCheck: o.tokenCheck, ...(o.timeoutMs ? { timeoutMs: o.timeoutMs } : {}) });
+  if (r.status !== "ok") return { ...none(r.reason ?? "浏览器检查没能运行"), durationMs: r.durationMs };
+  const shellItems: ProbeItem[] = (r.shell?.problems ?? []).map((p) => ({ direction: "外壳", screen: "", viewport: "pc", theme: "light", state: "initial", ...p }));
+  const findings = mergeProbeItems([...r.problems, ...shellItems]).map((f) => (f.screen === "外壳/" ? { ...f, screen: "外壳" } : f));
+  const advisories = mergeProbeItems(r.advisories);
+  const notChecked = r.coverage.filter((c) => c.status === "skipped");
+  const shots = r.shots.map((s) => ({ ...s, file: relative(o.storeDir, s.file).split("\\").join("/") }));
+  const layer: DesignLayerEvidence = findings.length
+    ? { layer: "L1", status: "failed", findings: findings.length }
+    : notChecked.length || r.uncovered.length || (o.shellHtml && !r.shell)
+      ? { layer: "L1", status: "skipped", reason: [notChecked.length ? `${notChecked.length} 个目标没检查成（${notChecked[0]!.reason ?? "未知原因"}）` : "", r.uncovered.length ? `${r.uncovered.length} 个目标未覆盖（${r.uncovered[0]!.reason}）` : ""].filter(Boolean).join("；") || "预览外壳没检查" }
+      : { layer: "L1", status: "passed", findings: 0 };
+  return { layer, findings, advisories, shots, uncovered: r.uncovered, durationMs: r.durationMs };
+}
+
+const countKinds = (fs: readonly DesignL1Finding[]): Record<string, number> => fs.reduce<Record<string, number>>((m, f) => { m[f.kind] = (m[f.kind] ?? 0) + 1; return m; }, {});
+
+function pruneShots(storeDir: string): void {
+  try {
+    const root = join(storeDir, "shots");
+    const dirs = readdirSync(root).filter((n) => RUN_ID.test(n)).map((n) => ({ n, at: statSync(join(root, n)).mtimeMs })).sort((a, b) => b.at - a.at);
+    for (const d of dirs.slice(KEEP_SHOT_RUNS)) rmSync(join(root, d.n), { recursive: true, force: true });
+  } catch { /* 清理失败不影响检查 */ }
+}
+
+const countRules = (fs: readonly DesignL0Finding[]): Record<string, number> => fs.reduce<Record<string, number>>((m, f) => { m[f.rule] = (m[f.rule] ?? 0) + 1; return m; }, {});
+
+function summaryOf(c: StoredCandidate, unchanged: boolean, l0 = c.l0): DesignCandidateSummary {
+  return {
+    runId: c.id, appId: c.appId, scope: c.scope, contract: c.contract, mode: c.policy.mode, state: c.state, fingerprint: c.sourceFingerprint, unchanged,
+    targets: c.targets.length, layers: c.layers.map(({ at: _at, ...l }) => l), l0, l1: c.l1 ?? [], shots: c.shots?.length ?? 0, ...(l2Summary(c.l2) ? { l2: l2Summary(c.l2)! } : {}), reasons: c.reasons,
+    shotList: cardShots(c),
+  };
+}
+
+/** 卡片截图的文件名白名单（与 design-polish.mjs 的 screenFile 命名一致）；截图接口按同一规则校验。 */
+export const CARD_SHOT_NAME = /^[A-Za-z0-9_-]{1,160}\.png$/;
+export const isCandidateRunId = (id: string): boolean => RUN_ID.test(id);
+
+/**
+ * 卡片上放哪几张图：先放视觉评审点名的、再放浏览器检查有问题的（含滚到底），最后每屏按手机浅色优先补齐。
+ * 只放本候选目录里的图（上一版截图不放卡片），文件名不合规的直接丢。
+ */
+function cardShots(c: StoredCandidate, max = MAX_CARD_SHOTS): Array<{ name: string; label: string }> {
+  const prefix = `shots/${c.id}/`;
+  const own = (c.shots ?? []).filter((s) => s.file.startsWith(prefix) && CARD_SHOT_NAME.test(s.file.slice(prefix.length)));
+  const key = (t: PreviewTarget & { state?: string }) => `${t.direction}/${t.screen}/${t.viewport}/${t.theme}/${t.state ?? ""}`;
+  const out: typeof own = [];
+  const add = (s: (typeof own)[number] | undefined) => { if (s && !out.includes(s) && out.length < max) out.push(s); };
+  const review = c.l2?.status === "ok" ? c.l2 : undefined;
+  for (const f of review ? actionablePreviewFindings(review.findings) : []) {
+    const shot = review!.shots[f.shot - 1];
+    if (shot && !shot.baseline) add(own.find((s) => key(s) === key(shot)));
+  }
+  const problemKeys = new Set((c.l1 ?? []).flatMap((f) => f.combos?.length ? f.combos.map((cb) => `${f.screen}/${cb}`) : []));
+  for (const s of own) if (problemKeys.has(`${s.direction}/${s.screen}/${s.viewport}/${s.theme}/${s.state}`)) add(s);
+  for (const s of pickPreviewShots(own.map((s) => ({ ...s })), [], max)) add(own.find((o) => key(o) === key(s)));
+  return out.map((s) => ({ name: s.file.slice(prefix.length), label: shotLabel(s) }));
+}
+
+/**
+ * 卡片截图接口（v4.30 P0-d）：GET /api/design-harness/candidates/:runId/shots/:name。
+ * 只读宿主候选目录 shots/<runId>/ 下按白名单命名的 png；与设计页同一个权限守卫。
+ */
+export function mountDesignCandidateShots(app: Hono, allowed: (c: Context) => boolean, storeDir: string | null): void {
+  app.get("/api/design-harness/candidates/:runId/shots/:name", (c) => {
+    c.header("Cache-Control", "private, no-store");
+    if (!allowed(c)) return c.json({ error: "需要平台控制权限才能查看原型截图", code: "RT_FORBIDDEN" }, 403);
+    const runId = c.req.param("runId"); const name = c.req.param("name");
+    if (!storeDir || !RUN_ID.test(runId) || !CARD_SHOT_NAME.test(name)) return c.json({ error: "截图不存在", code: "NOT_FOUND" }, 404);
+    const file = join(storeDir, "shots", runId, name);
+    let body: Buffer;
+    try { body = readFileSync(file); } catch { return c.json({ error: "截图已清理或不存在", code: "NOT_FOUND" }, 404); }
+    c.header("Content-Type", "image/png");
+    c.header("Cache-Control", "private, max-age=3600");
+    return c.body(new Uint8Array(body));
+  });
+}

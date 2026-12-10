@@ -4,6 +4,7 @@
  * 一个进程一个实例，由 main.ts 创建并传给 createWebApp；测试按需传入。
  * 任何一步失败都只记进 health，不影响业务请求本身。
  */
+import type { ReverseCheckService } from "../development-harness/reverse-check.js";
 import { appData } from "../app-data.js";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
@@ -50,6 +51,8 @@ export class ServerDiagnostics {
   /** 每晚错误统计：设置页「错误统计」的手动触发与运行历史（main.ts 接上） */
   errorStats: ErrorStatsService | undefined;
   selfHeal: SelfHealService | undefined;
+  /** 反向验证（main.ts 接上）：修复报告导入后，平台自己在旧 / 新实现上跑登记的回归测试 */
+  reverseCheck: ReverseCheckService | undefined;
 
   private manifest: () => ReleaseIdentity | undefined;
 

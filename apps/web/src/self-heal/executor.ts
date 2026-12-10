@@ -1,5 +1,5 @@
 /** 修复执行器：只在创建前择优；已创建的会话始终沿用原运行时。 */
-import { DEFAULT_RUNTIME_PRIORITY, REQUIRED_FOR_CREATE, RUNTIME_KINDS, type CreateInput, type RuntimeKind, type RuntimeSessionManager } from "@pi-agent/runtime-sessions";
+import { DEFAULT_RUNTIME_PRIORITY, originOf, REQUIRED_FOR_CREATE, RUNTIME_KINDS, type CreateInput, type RuntimeKind, type RuntimeSessionManager } from "@pi-agent/runtime-sessions";
 import { filterQuotaWindowsForModel } from "../../../../packages/runtime-sessions/src/quota-resume.js";
 import { resolveRuntimeDefaultModel } from "./risk-reviewers.js";
 import type { LaunchInput } from "./service.js";
@@ -69,7 +69,8 @@ export async function launchSelfHealFix(input: LaunchInput, deps: {
       // 夜间执行沿用原修复入口的免人工工具审批语义。
       permissionMode: kind === "codex" ? "full-access" : kind === "pi" ? "pi-native" : "bypassPermissions",
       model: chosen.model, ...(chosen.effort ? { effort: chosen.effort } : {}),
-      ...(input.noteId ? { noteRef: { noteId: input.noteId } } : {})
+      ...(input.noteId ? { noteRef: { noteId: input.noteId } } : {}),
+      origin: originOf("harness.self-heal", input.noteId ? { causedBy: `note:${input.noteId}` } : {})
     };
     try { runtime.preflightCreate(create); }
     catch (e) { skip(kind, (e as Error).message); continue; }

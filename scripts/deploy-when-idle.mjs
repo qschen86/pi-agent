@@ -369,7 +369,7 @@ const branchLabel = (sha) => `main（${String(sha).slice(0, 7)}）`;
 export function designPolishGap(repo, baseline, sha, { root = ROOT, bypass } = {}) {
   const script = fileURLToPath(new URL("./design-polish-gate.mjs", import.meta.url));
   if (!existsSync(script) || !baseline || !sha) return null;
-  const args = [script, "--json", "--cwd", repo, "--base", baseline, "--head", sha, "--ledger", join(root, "data", "apps", "deploy-ops", "diagnostics", "design-polish", "ledger.jsonl")];
+  const args = [script, "--json", "--cwd", repo, "--base", baseline, "--head", sha, "--ledger", join(root, "data", "apps", "deploy-ops", "diagnostics", "design-polish", "ledger.jsonl"), "--gui-root", root];
   if (bypass?.reason !== undefined) args.push("--bypass", String(bypass.reason), "--bypass-log", join(whenIdleDirs(root).home, "design-polish-bypass.log"), ...(bypass.note ? ["--bypass-note", String(bypass.note)] : []));
   const r = spawnSync(process.execPath, args, { encoding: "utf8", timeout: 30_000, maxBuffer: 4 * 1024 * 1024 });
   let result;
@@ -413,8 +413,96 @@ const candidateGap = (repo, baseline, sha, { root = ROOT, bypass, evidenceBypass
   ?? designPolishGap(repo, baseline, sha, { root, ...(bypass ? { bypass } : {}) })
   ?? designEvidenceGap(repo, baseline, sha, { root, ...(evidenceBypass ? { bypass: evidenceBypass } : {}) });
 
-/** Build a disposable host-owned candidate. Never modify a session worktree or main before gates pass. */
-export function integrateDeploy({ repo, target, live, branch = "main", root = ROOT, designPolishBypass, designEvidenceBypass }) {
+/* ---------------- 合并后自动补检：界面门禁没过时，守候进程自己用线上版本的检查器查一次候选 ---------------- */
+// 主应用的发布证据按整个应用的界面内容算，别的会话合进 main 一次，排队中的请求就对不上了。
+// 所以界面检查 / 发布证据门禁没过时，先在宿主的临时工作区里补检一次（检查器用线上槽位 current/ 的可信代码，
+// 不执行候选自带的检查脚本），写进宿主台账后重新判；仍没过才退回会话。同一份候选内容（按 tree 哈希）只自动补检一次。
+const RECHECK_GATES = new Set(["design-polish", "design-evidence"]);
+const RECHECK_MEMO_LIMIT = 50;
+const recheckMemoFile = (root) => join(whenIdleDirs(root).home, "design-recheck.json");
+const readRecheckMemo = (root) => { try { const m = JSON.parse(readFileSync(recheckMemoFile(root), "utf8")); return m && typeof m === "object" ? m : {}; } catch { return {}; } };
+function rememberRecheck(root, tree, result) {
+  const memo = { ...readRecheckMemo(root), [tree]: { at: new Date().toISOString(), ok: !!result.ok, detail: String(result.detail ?? "").slice(0, 300) } };
+  const keep = Object.entries(memo).sort((a, b) => String(b[1].at).localeCompare(String(a[1].at))).slice(0, RECHECK_MEMO_LIMIT);
+  try { mkdirSync(whenIdleDirs(root).home, { recursive: true }); writeFileSync(recheckMemoFile(root), JSON.stringify(Object.fromEntries(keep), null, 2)); } catch { /* 记不下来只会多补检一次 */ }
+}
+
+/**
+ * 用线上版本的检查器补检一个候选工作区：先按锁文件准备独立依赖（预览要起候选自己的服务），
+ * 再跑 current/scripts/design-polish-gate.mjs attest，写宿主的界面检查台账与发布证据台账。
+ * @returns {{ran:boolean, ok?:boolean, detail:string}} ran=false 表示没法补检（缺检查器、依赖准备失败），调用方照旧拦
+ */
+export function recheckDesign({ path, root = ROOT, timeoutSec = 900, prepare = true }) {
+  if (!recheckDesign.available(root)) return { ran: false, detail: "线上版本里没有界面检查脚本，没法自动补检" };
+  // current 是指向槽位的软链接；检查器按「真实路径 == 启动参数」判断是否作为命令运行，经软链接启动会静默什么都不做
+  const host = realpathSync(join(root, "current"));
+  const script = join(host, "scripts", "design-polish-gate.mjs");
+  const prep = fileURLToPath(new URL("./prepare-dependencies.mjs", import.meta.url));
+  if (prepare && existsSync(join(path, "package-lock.json")) && existsSync(prep)) {
+    const r = spawnSync(process.execPath, [prep, "--repo", path], { encoding: "utf8", timeout: 600_000, maxBuffer: 8 * 1024 * 1024 });
+    if (r.status !== 0) return { ran: false, detail: `候选依赖准备失败，没法自动补检：${String(r.stderr || r.error?.message || "").trim().split("\n").pop()?.slice(0, 160) ?? ""}` };
+  }
+  const diag = join(root, "data", "apps", "deploy-ops", "diagnostics");
+  const r = spawnSync(process.execPath, [script, "attest", "--root", path, "--ledger", join(diag, "design-polish", "ledger.jsonl"), "--max-routes", "50", "--timeout", String(timeoutSec)], {
+    cwd: host, encoding: "utf8", timeout: (timeoutSec + 120) * 1000, maxBuffer: 16 * 1024 * 1024,
+    // GUI 根目录与门禁的 --gui-root 同一口径：候选指纹里的生效合同从这里解析，口径不一致证据就对不上
+    env: { ...process.env, PI_AGENT_GUI_ROOT: root, PI_AGENT_EVIDENCE_LEDGER: join(diag, "design-evidence", "ledger.jsonl") },
+  });
+  let res;
+  try { res = JSON.parse(r.stdout); } catch {
+    const why = r.error?.code === "ETIMEDOUT" ? `超过 ${Math.round(timeoutSec / 60)} 分钟` : `检查器输出无法解析：${String(r.stderr || r.error?.message || r.stdout || "").trim().split("\n").slice(-1)[0]?.slice(0, 160) ?? ""}`;
+    return { ran: true, ok: false, detail: `自动补检没跑完（${why}）` };
+  }
+  const pages = Array.isArray(res.routes) ? res.routes.length : 0;
+  if (res.status === "passed" || res.status === "none") return { ran: true, ok: true, detail: `自动补检通过（${pages} 页）` };
+  const failed = (res.fileResults ?? []).filter((f) => f.status !== "passed").map((f) => `${f.path}（${f.reason ?? (f.status === "failed" ? "检查发现问题" : "没查完")}）`);
+  return { ran: true, ok: false, detail: `自动补检没通过：${res.problems ? `${res.problems} 个问题；` : ""}${failed.slice(0, 4).join("、") || res.status}` };
+}
+
+/** 这台宿主有没有线上检查器可用（没有就保持旧行为：直接退回会话）。 */
+recheckDesign.available = (root = ROOT) => existsSync(join(root, "current", "scripts", "design-polish-gate.mjs"));
+
+/** 门禁没过时补检一次再重判；不在补检范围、补检过同一份内容、或没法补检时原样返回第一次的结论。 */
+function gateWithRecheck({ repo, root, sha, gate, recheck, worktree }) {
+  const first = gate(sha);
+  if (!recheck || !first || first.ok !== false || !RECHECK_GATES.has(first.gate)) return first;
+  if (typeof recheck.available === "function" && !recheck.available(root)) return first;
+  const tree = git(repo, "rev-parse", `${sha}^{tree}`);
+  // 只跳过「补检过且没过」的同一份内容；补检通过后门禁又拦（台账被清、口径变了）可以再查
+  const seen = tree ? readRecheckMemo(root)[tree] : undefined;
+  if (seen && !seen.ok) return { ...first, detail: `${failureSentence(first.detail)}（这份候选已自动补检过：${seen.detail}）` };
+  // 写进这台宿主（root）的守候日志：测试用临时 root 时不会写到真实日志里
+  const say = (msg) => { try { const file = whenIdleDirs(root).log; mkdirSync(dirname(file), { recursive: true }); appendFileSync(file, `[${new Date().toISOString().replace("T", " ").slice(0, 19)}] ${msg}\n`); } catch { /* 日志写不进去不影响判定 */ } };
+  let wt;
+  try { wt = worktree(); } catch (e) { return { ...first, detail: `${failureSentence(first.detail)}（没法自动补检：${String(e?.message ?? e).slice(0, 120)}）` }; }
+  let result;
+  try { say(`${String(sha).slice(0, 7)} 界面门禁没过，用线上检查器自动补检一次`); result = recheck({ path: wt.path, root }); }
+  catch (e) { result = { ran: false, detail: `自动补检出错：${String(e?.message ?? e).slice(0, 160)}` }; }
+  finally { wt.cleanup?.(); }
+  if (tree && result.ran) rememberRecheck(root, tree, result);
+  say(`${String(sha).slice(0, 7)} ${result.detail}`);
+  const again = result.ok ? gate(sha) : first;
+  if (!again || again.ok !== false) return again;
+  return { ...again, recheck: result.detail, detail: `${failureSentence(again.detail)}（${result.ran ? "合并后已自动补检一次" : "没能自动补检"}：${failureSentence(result.detail)}）` };
+}
+
+/** 临时只读检出某个提交（原样上线路径没有集成工作区时补检用），用完删掉。 */
+function scratchWorktree(repo, sha, root) {
+  const home = whenIdleDirs(root).home;
+  mkdirSync(home, { recursive: true });
+  const parent = mkdtempSync(join(home, "recheck-"));
+  const path = join(parent, "worktree");
+  const add = spawnSync("git", ["-C", repo, "-c", "core.hooksPath=/dev/null", "worktree", "add", "--detach", path, sha], { encoding: "utf8" });
+  const cleanup = () => { spawnSync("git", ["-C", repo, "-c", "core.hooksPath=/dev/null", "worktree", "remove", "--force", path]); rmSync(parent, { recursive: true, force: true }); };
+  if (add.status !== 0) { cleanup(); throw new Error(add.stderr?.trim() || "创建补检工作区失败"); }
+  return { path, cleanup };
+}
+
+/**
+ * Build a disposable host-owned candidate. Never modify a session worktree or main before gates pass.
+ * recheck：界面门禁没过时的自动补检（默认 recheckDesign；传 false 关掉，测试可注入替身）。
+ */
+export function integrateDeploy({ repo, target, live, branch = "main", root = ROOT, designPolishBypass, designEvidenceBypass, recheck = recheckDesign }) {
   const baseline = git(repo, "rev-parse", "--verify", `refs/heads/${branch}^{commit}`);
   if (!baseline) return { ok: false, conflicts: [], detail: `找不到 ${branch} 分支` };
   const gate = (sha) => candidateGap(repo, baseline, sha, { root, ...(designPolishBypass ? { bypass: designPolishBypass } : {}), ...(designEvidenceBypass ? { evidenceBypass: designEvidenceBypass } : {}) });
@@ -422,7 +510,7 @@ export function integrateDeploy({ repo, target, live, branch = "main", root = RO
   const passed = (extra) => (extra?.bypassed ? (extra.gate === "design-evidence" ? { designEvidenceBypass: extra.bypassed } : { designPolishBypass: extra.bypassed }) : {});
   // 目标已包含 main 和线上时本可原样上线；但它自己的资源版本号过期（部署门禁 v27-assets 必红）就走下面的集成，由宿主重算后补一个提交
   if ([baseline, live].filter(Boolean).every(sha => isAncestor(repo, sha, target)) && !staleAssetVersions(repo, target))
-    { const gap = gate(target); return gap && gap.ok === false ? gap : { ok: true, sha: target, branch, cleanup() {}, ...passed(gap) }; }
+    { const gap = gateWithRecheck({ repo, root, sha: target, gate, recheck, worktree: () => scratchWorktree(repo, target, root) }); return gap && gap.ok === false ? gap : { ok: true, sha: target, branch, cleanup() {}, ...passed(gap) }; }
   const home = whenIdleDirs(root).home;
   mkdirSync(home, { recursive: true });
   const parent = mkdtempSync(join(home, "integration-"));
@@ -469,7 +557,8 @@ export function integrateDeploy({ repo, target, live, branch = "main", root = RO
     }
     const sha = git(path, "rev-parse", "HEAD");
     if (![baseline, live, target].filter(Boolean).every(s => isAncestor(repo, s, sha))) throw new Error("集成提交未包含全部输入版本");
-    const gap = gate(sha);
+    // 补检直接用这个集成工作区（内容就是候选）；补检准备的依赖目录被 .gitignore 忽略，不改变候选
+    const gap = gateWithRecheck({ repo, root, sha, gate, recheck, worktree: () => ({ path }) });
     if (gap && gap.ok === false) { cleanup(); return gap; }
     return { ok: true, sha, branch, cleanup, ...passed(gap) };
   } catch (e) { cleanup(); return { ok: false, conflicts: [], detail: e.message }; }
@@ -490,6 +579,36 @@ export function extraIntegratedFiles(repo, { base, requestSha, candidateSha }) {
 }
 
 /** 续聊接口的幂等键只接受 [A-Za-z0-9_-]{8,80}：同一请求重试不会发两条 */
+/**
+ * 需要唤醒会话的部署结果（门禁修复 / 失败 / 带红上线）：先写成一条结果记录，再只把请求 id 报给 Web 服务；
+ * 服务端读这条记录、核对后用同一个 notifyPrompt 模板生成消息，来源记为平台（会话流 V3.2 §4.4）。
+ * 记录里只放 notifyPrompt 的入参；脚本不再把消息正文 POST 给会话。
+ */
+export const DEPLOY_REPORT_TYPES = ["deploy-outcome", "deploy-integration"];
+const outcomeFile = (type, requestId, root) => join(whenIdleDirs(root).home, "outcomes", `${type}-${String(requestId).replace(/[^A-Za-z0-9_-]/g, "_")}.json`);
+const OUTCOME_TTL_MS = 7 * 24 * 3600_000;
+export function writeDeployOutcome(record, root = ROOT) {
+  if (!DEPLOY_REPORT_TYPES.includes(record.type)) throw new Error(`未知的部署上报类型 ${record.type}`);
+  const file = outcomeFile(record.type, record.requestId, root);
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  writeFileSync(`${file}.tmp`, JSON.stringify({ ...record, createdAt: new Date().toISOString() }, null, 2), { mode: 0o600 });
+  renameSync(`${file}.tmp`, file);
+  // 顺手清掉一周前的旧记录
+  try {
+    for (const name of readdirSync(dirname(file))) {
+      const f = join(dirname(file), name);
+      if (name.endsWith(".json") && Date.now() - statSync(f).mtimeMs > OUTCOME_TTL_MS) rmSync(f, { force: true });
+    }
+  } catch { /* 清理失败不影响通知 */ }
+}
+export function readDeployOutcome(type, requestId, root = ROOT) {
+  if (!DEPLOY_REPORT_TYPES.includes(type) || !/^[A-Za-z0-9_-]{1,120}$/.test(String(requestId ?? ""))) return undefined;
+  try {
+    const r = JSON.parse(readFileSync(outcomeFile(type, requestId, root), "utf8"));
+    return r?.type === type && r.requestId === requestId && typeof r.session === "string" && r.fields && typeof r.fields === "object" ? r : undefined;
+  } catch { return undefined; }
+}
+
 export const notifyKey = (requestId) => `deploy-when-idle-${String(requestId).replace(/[^A-Za-z0-9_-]/g, "-")}`.slice(0, 80);
 
 /**
@@ -954,15 +1073,17 @@ function status() {
 
 /* ------------------------------ watch ------------------------------ */
 
-export async function notify(q, outcome, extra, delivery = { record: recordNoticeToSession, send: sendToSession, retry: gateRetryNotify }) {
+const sendOutcome = (session, _key, _prompt, label, fields) => sendToSession(session, { type: "deploy-outcome", requestId: fields.requestId, fields }, label);
+export async function notify(q, outcome, extra, delivery = { record: recordNoticeToSession, send: sendOutcome, retry: gateRetryNotify }) {
   if (!q.notifySession) return;
-  const prompt = notifyPrompt({ outcome, sha: q.sha, subject: q.subject ?? "", logFile: extra.logFile ?? LOG, live: extra.live, detail: extra.detail, requestSha: q.requestSha, requestId: q.id, attempt: extra.attempt, max: extra.max });
+  const fields = { outcome, sha: q.sha, subject: q.subject ?? "", logFile: extra.logFile ?? LOG, live: extra.live, detail: extra.detail, requestSha: q.requestSha, requestId: q.id, attempt: extra.attempt, max: extra.max };
+  const prompt = notifyPrompt(fields);
   // 一条结果只写一条事件：需要唤醒模型时只发一轮消息（那条用户消息本身就是结果记录），
   // 发不出去才退回平台系统事件；不需要唤醒时只写平台系统事件。
   // 两者都写会让时间线出现两条一模一样的部署通知（带红上线、失败等唤醒场景）。
-  if (outcome === "gate-retry") return delivery.retry(q, prompt, extra);
+  if (outcome === "gate-retry") return delivery.retry(q, prompt, extra, fields);
   if (!shouldWakeSessionForDeploy(outcome, extra.detail)) return delivery.record(q.notifySession, notifyKey(q.id), prompt, outcome);
-  const sent = await delivery.send(q.notifySession, notifyKey(q.id), prompt, outcome);
+  const sent = await delivery.send(q.notifySession, notifyKey(q.id), prompt, outcome, fields);
   if (sent !== undefined) return;
   return delivery.record(q.notifySession, notifyKey(q.id), prompt, outcome);
 }
@@ -986,9 +1107,9 @@ async function recordNoticeToSession(session, idempotencyKey, text, label) {
  * 门禁失败后的自动修复：把修复指令发给会话，并记下「等这一轮结束」的状态（Web 服务在那一轮结束后自动重新登记部署）。
  * 消息发不出去时交给人（状态标 needs-human，原因写在界面上）。
  */
-async function gateRetryNotify(q, prompt, extra) {
+async function gateRetryNotify(q, prompt, extra, fields) {
   const base = { session: q.notifySession, attempts: extra.attempt, max: extra.max, conflicts: extra.files ?? [], stage: "gate", head: q.sha, branch: q.ffBranch };
-  const operationId = await sendToSession(q.notifySession, notifyKey(q.id), prompt, `自动重试 ${extra.attempt}/${extra.max}`);
+  const operationId = await sendToSession(q.notifySession, { type: "deploy-outcome", requestId: q.id, fields }, `自动重试 ${extra.attempt}/${extra.max}`);
   if (operationId === undefined) {
     writeAutoResolve({ ...base, phase: "needs-human", reason: "门禁没过，但没能把修复任务发给会话" });
     return;
@@ -1001,19 +1122,24 @@ async function gateRetryNotify(q, prompt, extra) {
   }
 }
 
-/** 给会话续聊一条消息；返回受理的操作 id（没发出去返回 undefined） */
-async function sendToSession(session, idempotencyKey, prompt, label) {
+/**
+ * 让 Web 服务按结果记录唤醒会话；返回受理的操作 id（没发出去返回 undefined）。
+ * 只上报请求 id（V3.2 §4.4）：正文由服务端读结果记录、用 notifyPrompt 生成，idempotencyKey / prompt 不再发给服务端。
+ */
+async function sendToSession(session, report, label) {
+  try { writeDeployOutcome({ ...report, session }); }
+  catch (e) { log(`通知会话 ${session} 写结果记录失败（${label}）：${e.message}`); return undefined; }
   // 刚重启时服务和会话都在恢复，会话也可能正被用户续聊：每 20 秒试一次，最多 30 分钟
   for (let i = 0; i < 90; i++) {
     const v = await getJson(`/api/runtime-sessions/${encodeURIComponent(session)}`);
     const s = v?.session;
     if (s && s.status === "idle") {
       try {
-        const r = await postJson(`/api/runtime-sessions/${encodeURIComponent(session)}/turns`, { idempotencyKey, prompt, expectedRevision: s.bindingRevision });
+        const r = await postJson("/api/platform/reports", { type: report.type, requestId: report.requestId, session });
         if (r.status === 201) { log(`已通知会话 ${session}（${label}）`); return r.body?.operation?.operationId ?? ""; }
         log(`通知会话 ${session} 被拒（${r.status} ${r.body?.code ?? ""} ${r.body?.error ?? ""}）`);
         // 只重试临时的版本冲突和服务重启；RT_IDENTITY（登录身份空间变了）重试不会成功，直接放弃
-        const retryable = r.status === 503 || (r.status === 409 && r.body?.code === "RT_CONFLICT");
+        const retryable = r.status === 503 || (r.status === 409 && (r.body?.code === "RT_CONFLICT" || r.body?.code === "RT_BUSY"));
         if (!retryable) return undefined;
       } catch (e) { log(`通知会话 ${session} 出错：${e.message}`); }
     } else if (s && !["running", "creating", "waiting-input", "stopping"].includes(s.status)) {
@@ -1040,8 +1166,9 @@ async function autoResolveIntegration(q, candidate, { repo, branch, live }) {
   }
   const tip = git(repo, "rev-parse", `refs/heads/${branch}`);
   const liveOutside = live && tip && !isAncestor(repo, live, tip) ? live : undefined;
-  const prompt = autoResolvePrompt({ branch, conflicts: candidate.conflicts, attempt, stage: "integration", ...(liveOutside ? { live: liveOutside } : {}) });
-  const operationId = await sendToSession(q.notifySession, autoResolveKey(q.notifySession, attempt), prompt, `解决冲突 ${attempt}/${AUTO_RESOLVE_MAX}`);
+  // 只上报请求 id；服务端读记录后用同一个 autoResolvePrompt 生成消息（V3.2 §4.4）
+  const fields = { branch, conflicts: candidate.conflicts, attempt, stage: "integration", ...(liveOutside ? { live: liveOutside } : {}) };
+  const operationId = await sendToSession(q.notifySession, { type: "deploy-integration", requestId: q.id, key: autoResolveKey(q.notifySession, attempt), fields }, `解决冲突 ${attempt}/${AUTO_RESOLVE_MAX}`);
   if (operationId === undefined) {
     const reason = `部署前集成冲突（${candidate.conflicts.join("、")}），但没能把解决冲突的消息发给会话`;
     writeAutoResolve({ ...base, attempts: prev?.attempts ?? 0, phase: "needs-human", reason });

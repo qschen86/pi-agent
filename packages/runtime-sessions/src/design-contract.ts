@@ -30,6 +30,8 @@ export interface AppDesignRegistration {
   workspace: string;
   adapterId: string;
   mode: DesignMode;
+  /** 注册表里登记的 mode；平台设置页改过严格度时 mode 是生效值，这里留原值方便显示「默认」。 */
+  registryMode?: DesignMode;
   primaryCss?: string;
   themes?: string[];
   /** 显式登记的检查目标；省略表示「由 adapter 与应用预览自己枚举」，不要为了填表编路由。 */
@@ -105,10 +107,58 @@ const modeOf = (raw: unknown): DesignMode | undefined => (typeof raw === "string
 const cache = new Map<string, { key: string; registry: DesignRegistry | null }>();
 
 /**
- * 读工作区里的应用注册表。没有注册表返回 null（旧工作区走兼容判据）；缓存按 文件 mtime + size 失效。
- * path 参数只为测试注入，正常调用传 workspace 根。
+ * 检查严格度（设置 → 设计 harness → 应用详情）：人在页面上调过的 mode 存在宿主数据目录
+ * `ui-refinement/design-modes.json`（与设计合同存档同一父目录），覆盖注册表里登记的 mode；注册表文件本身不改。
+ * 部署门禁（scripts/lib/design-evidence.mjs 的 readModeOverrides）读同一个文件、同一口径，有对拍测试。
+ */
+export const DESIGN_MODES_FILE = "design-modes.json";
+/** revision 表根（…/ui-refinement/design-revisions）→ 严格度覆盖文件。 */
+export const designModesFileOf = (revisionStoreRoot: string): string => join(dirname(revisionStoreRoot), DESIGN_MODES_FILE);
+let modesFile: string | undefined;
+let modesCache: { file: string; stamp: string; map: ReadonlyMap<string, DesignMode> } | undefined;
+let merged = new WeakMap<DesignRegistry, { stamp: string; registry: DesignRegistry }>();
+const NO_OVERRIDES: ReadonlyMap<string, DesignMode> = new Map();
+
+/** 宿主装配时告诉本模块覆盖文件在哪；不设就只用注册表登记的 mode（测试、脚本、旧宿主）。 */
+export function setDesignModeOverridesFile(file: string | undefined): void {
+  modesFile = file;
+  modesCache = undefined;
+  merged = new WeakMap();
+}
+
+/** 读严格度覆盖：文件不存在、读坏或值不合法的条目一律忽略（回到注册表登记值），不因为覆盖文件坏了就关掉治理。 */
+export function readDesignModeOverrides(file: string | undefined = modesFile): ReadonlyMap<string, DesignMode> {
+  if (!file || !existsSync(file)) return NO_OVERRIDES;
+  let stamp: string;
+  try { const st = statSync(file); stamp = `${st.mtimeMs}:${st.size}`; } catch { return NO_OVERRIDES; }
+  if (modesCache && modesCache.file === file && modesCache.stamp === stamp) return modesCache.map;
+  const map = new Map<string, DesignMode>();
+  try {
+    const raw = JSON.parse(readFileSync(file, "utf8")) as { apps?: Record<string, { mode?: unknown } | undefined> };
+    for (const [appId, v] of Object.entries(raw?.apps ?? {})) { const mode = modeOf(v?.mode); if (mode) map.set(appId, mode); }
+  } catch { /* 坏文件当没有覆盖 */ }
+  modesCache = { file, stamp, map };
+  return map;
+}
+
+/**
+ * 读工作区里的应用注册表，并叠加宿主的严格度覆盖。没有注册表返回 null（旧工作区走兼容判据）；
+ * 缓存按 文件 mtime + size 失效。path 参数只为测试注入，正常调用传 workspace 根。
  */
 export function readDesignRegistry(root: string, file = DESIGN_REGISTRY_FILE): DesignRegistry | null {
+  const base = readRegistryFile(root, file);
+  if (!base) return base;
+  const overrides = readDesignModeOverrides();
+  if (!overrides.size || !base.apps.some((a) => overrides.has(a.appId))) return base;
+  const stamp = modesCache?.stamp ?? "";
+  const hit = merged.get(base);
+  if (hit && hit.stamp === stamp) return hit.registry;
+  const registry: DesignRegistry = { ...base, apps: base.apps.map((a) => { const mode = overrides.get(a.appId); return mode && mode !== a.mode ? { ...a, mode, registryMode: a.mode } : a; }) };
+  merged.set(base, { stamp, registry });
+  return registry;
+}
+
+function readRegistryFile(root: string, file: string): DesignRegistry | null {
   const abs = join(root, file);
   if (!existsSync(abs)) return null;
   let stamp: string;

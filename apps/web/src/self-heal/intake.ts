@@ -10,6 +10,7 @@
 import type { HealDoctor } from "./doctors.js";
 import type { UiContext } from "./ui-preview.js";
 import type { Assessment } from "../error-stats/store.js";
+import { PROMOTE_LABEL, promoteKey } from "../error-stats/promote.js";
 import type { Impact, UiIssueRecord } from "./store.js";
 import { boardOfFingerprint, type BoardId } from "./boards.js";
 import type { Plan } from "./policy.js";
@@ -57,6 +58,8 @@ export interface IntakeItem {
   coveredBy?: string;
   /** 允许自动开修复会话，但修完提交后必须等人类确认才部署（不走改动核对自动上线） */
   requireDeployConfirm?: boolean;
+  /** 只出提议、交人审核：不判收益、不分类、不自动开修复会话（经验升级提议走这条，Agent 不能自己改门禁） */
+  proposalOnly?: boolean;
 }
 
 export interface IntakeSink {
@@ -119,5 +122,27 @@ export function statsItem(fingerprint: string, a: Assessment, rule?: string): In
       `评估模型：${a.model ?? "deepseek-flash"}，当时 ${a.total} 次 / ${a.runtimes} 个 runtime`
     ],
     ...(a.coveredBy ? { coveredBy: a.coveredBy } : {})
+  };
+}
+
+/** 经验升级提议 → 自愈候选：只交人审核（proposalOnly），批准后开会话也要人确认部署。 */
+export function promoteItem(fingerprint: string, a: Assessment): IntakeItem {
+  const target = a.promoteTo ? PROMOTE_LABEL[a.promoteTo] : "硬约束";
+  const guard = "只新增或收紧：没有放宽、跳过、隔离、豁免或删除任何已有的门禁、测试、规则和基线";
+  const acceptance = a.acceptance.some((x) => /放宽|跳过|删除/.test(x)) ? a.acceptance : [...a.acceptance, guard];
+  return {
+    doctors: [{ stage: "analysis", name: "经验升级评审", runtime: "model-port", ...(a.model ? { model: a.model } : {}), status: "ok", startedAt: a.at }],
+    board: boardOfFingerprint(fingerprint), source: "stats", key: promoteKey(fingerprint),
+    title: `经验升级：${a.title}`.slice(0, 60), impact: { occurrences: a.total, runtimeCount: a.runtimes }, verdict: a.verdict, confidence: a.confidence, reason: a.reason,
+    plan: { title: a.title, rootCause: a.rootCause, impact: a.impact, proposal: a.proposal, benefit: a.benefit, cost: a.cost, risk: a.risk, acceptance },
+    analysis: [
+      `指纹：${fingerprint}（近 30 天出现在 ${a.days ?? 0} 个不同日期，${a.total} 次 / ${a.runtimes} 个 runtime）`,
+      `AI 评审：建议升级成${target}（把握 ${a.confidence}）— ${a.reason}`,
+      `反复出现的根因（假设）：${a.rootCause}`, `代价：${a.impact}`,
+      ...(a.proposal.length ? [`升级方案：${a.proposal.join("；")}`] : []),
+      ...(a.benefit ? [`收益：${a.benefit}`] : []), `成本：${a.cost}`, ...(a.risk ? [`误伤风险：${a.risk}`] : []),
+      "这是经验升级提议：只交你审核，不会自动修改；批准后开的修复会话也要你确认才部署"
+    ],
+    proposalOnly: true, requireDeployConfirm: true
   };
 }

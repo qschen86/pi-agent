@@ -12,16 +12,19 @@ import {LINK_READ_INSTRUCTIONS} from "./public-link-reader.js";
 import { webActivity, type WebActivityItem } from "./web-activity.js";
 import { PROCESS_CLEANUP_INSTRUCTIONS, runtimeRecordInstructions, platformChecks, platformInjections, type PlatformCheckItem, type PlatformInjectionItem } from "./platform-injection.js";
 import { snapshotWorkspace, changedFilesSince, type WorkspaceSnapshot } from "./workspace-evidence.js";
-import { DESIGN_POLISH_FIX, designPolishProblemLines, isPolishUiFile, type DesignPolishChecker } from "./design-polish.js";
+import { attributeBoundary, boundaryChanges, boundaryNotice, snapshotBoundary, type BoundarySnapshot } from "./boundary-watch.js";
+import { DESIGN_POLISH_FIX, POLISH_BACKGROUND_MINUTES, designPolishCard, designPolishProblemLines, designPolishReminderBlock, isPolishBudgetReason, isPolishUiFile, polishUnchecked, visualBaselineNote, type DesignPolishCard, type DesignPolishChecker, type DesignPolishResult } from "./design-polish.js";
 import { DESIGN_DRIFT_FIX, DESIGN_UI_INTENT, MAX_LEGACY_SHOWN, designContextBlock, designDriftProblemLines, designLegacyLine, designLegacyReminderBlock, designReminderBlock, hasDesignSystem, isDesignUiFile, type DesignDriftChecker, type DesignLegacyChecker, type DesignLegacyFinding } from "./design-drift.js";
 import { renderDesignAppSection, renderDesignRevisionChange, resolveDesignContext, type DesignContextResolution } from "./design-context.js";
-import { collectDesignChanges, type DesignChangeSet } from "./design-contract.js";
+import { collectDesignChanges, designModesFileOf, setDesignModeOverridesFile, type DesignChangeSet } from "./design-contract.js";
 import { designVisualLine, designVisualReminderBlock, type DesignVisualFinding, type DesignVisualReviewer } from "./design-review.js";
+import { designCandidateCard, designCandidateNotice, previewRunsOfTurn, type DesignCandidateChecker } from "./design-candidate.js";
 import { beforeAfterFact, readProbeStates, READER_PROBE_IDS, type ProbeReaders } from "./memory-probes.js";
 import { activeRulesOf, composeFeedback, probeIdsOf, ENFORCEMENT_PROMPT_MARK, enforcementRule, MAX_ENFORCEMENT_RETRIES, runModelRules, runRules, ruleTitleOf, turnEvidence, unfinishedChainStart, type ActiveRule, type ModelRuleJudge } from "./memory-enforcement.js";
 import { platformLookups, type PlatformLookupItem } from "./platform-memory-lookups.js";
 import { sessionImageIndex } from "./image-index.js";
 import { PLATFORM_SKILLS_ROOT, preparePlatformPrompt, prependPlatformPreamble, type PlatformSkillInfo } from "./platform-skills.js";
+import { PRESENTATION_POLICY, planPresentationPolicy } from "./presentation-policy.js";
 import { PlatformSkillSwitches } from "./platform-skill-switches.js";
 import { UI_REPORT_FIX, UI_SKILL_ID, uiReportProblems } from "./ui-report-check.js";
 import { confirmScopeRules, doneCard, inspectionText, inspectionTrigger, inspectionUpdates, outputPath, progressCard, recentLockRecords, recentRunFiles, scopeCardFromMenu, scopeCardWithRules, startedCard, submitScopeSelection, supersededCard } from "./ui-inspection-card.js";
@@ -62,6 +65,8 @@ import { nativeTurnUsageReceipt, type NativeTurnUsageReceipt } from "./execution
 import { SharedSlots } from "./shared-slots.js";
 import type { AdmissionClass, ProjectAdmissionPolicy } from "./shared-slots.js";
 import { RuntimeStore } from "./store.js";
+import { isRemediationInput, isUserAuthored, looksLikePlatformActor, originOf, producerOfLegacyActor, PRODUCERS, webUserOrigin, type MessageOrigin, type MessageSegment } from "./message-origin.js";
+
 import type {
   ApprovalRequest, ComparisonGroup, ComparisonLane, ComparisonRef, DirectoryEntry, IdentityScope, NoteSessionLink, OperationRecord, ProjectedEvent, QuickActionBadge, RateLimitSnapshot, StoredQuickReplies, StoredTurnSummary, RuntimeKind, RuntimeProfile,
   OutboxMessage, RuntimeSettings, SessionBinding, SessionPurpose, SessionStatus, TurnRecord, UsageRecord, UsageSummary
@@ -98,6 +103,30 @@ export function sessionDisplayWorkspace(b: Pick<SessionBinding, "workspace" | "w
 
 export class RuntimeError extends Error {
   constructor(message: string, readonly status: 400 | 401 | 403 | 404 | 409 | 410 | 503, readonly code: string, readonly details?: Record<string, unknown>) { super(message); }
+}
+
+/**
+ * 输入来源（V3.2）：内部调用方显式给出（originOf(登记的 producer)）；没给的一律按用户入口认定。
+ * 平台内部发送者没带登记的来源时直接拒绝，避免新的自动消息又被记成用户。
+ */
+function inputOrigin(given: MessageOrigin | undefined, actor: string): MessageOrigin {
+  if (given) {
+    if (given.channel === "legacy" || !Object.hasOwn(PRODUCERS, given.producer)) throw new RuntimeError(`未登记的消息来源 ${given.producer}`, 409, "RT_INTERNAL");
+    return given;
+  }
+  if (looksLikePlatformActor(actor)) throw new RuntimeError(`平台发送者 ${actor} 没有登记消息来源`, 409, "RT_INTERNAL");
+  return webUserOrigin(actor);
+}
+/** 同一个幂等键不能被不同来源复用（旧操作没有来源记录时不比较） */
+function sameOriginOrThrow(existing: OperationRecord, origin: MessageOrigin): void {
+  if (existing.origin && (existing.origin.producer !== origin.producer || existing.origin.kind !== origin.kind)) throw new RuntimeError("idempotencyKey 已被另一来源使用", 409, "RT_CONFLICT");
+}
+const originFields = (origin: MessageOrigin, segments?: MessageSegment[]) => ({ origin, ...(segments?.length ? { segments } : {}) });
+/** 检查补救条目仍以发送者字符串标识：按登记表换成来源，没登记的直接报错 */
+function enforcementOrigin(actor: string, causedBy: string): MessageOrigin {
+  const producer = producerOfLegacyActor(actor);
+  if (!producer) throw new RuntimeError(`检查补救发送者 ${actor} 没有登记消息来源`, 409, "RT_INTERNAL");
+  return originOf(producer, { causedBy });
 }
 
 export interface ManagerOptions {
@@ -198,6 +227,9 @@ export interface CreateInput {
   runtimeKind: RuntimeKind;
   workspace: string;
   prompt: string;
+  /** 内部：首条消息的来源（接口不接受，见 message-origin.ts） */
+  origin?: MessageOrigin;
+  segments?: MessageSegment[];
   model?: string;
   /** 推理强度：必须是所选模型（不选则 runtime 默认模型）报告支持的值 */
   effort?: string;
@@ -516,6 +548,8 @@ export class RuntimeSessionManager extends EventEmitter {
   private designDriftChecker: DesignDriftChecker | undefined;
   setDesignDriftChecker(fn: DesignDriftChecker | undefined): void { this.designDriftChecker = fn; }
   private designBaselines = new Map<string, Map<number, WorkspaceSnapshot>>();
+  /** 越界写入检查：回合开始时主检出目录和其他会话 worktree 的快照（只保留当前回合）。 */
+  private boundaryBaselines = new Map<string, { turnNo: number; snap: BoundarySnapshot }>();
   private designDriftEnforcement = new Map<string, { turnNo: number; attempt: number; since: number }>();
   private designUiTouched = new Set<string>();
   // 生效设计上下文（WP2）：宿主给 revision 表位置后，注入时按应用展开「哪一版合同在生效 + token 入口 + 组件索引」。
@@ -542,6 +576,19 @@ export class RuntimeSessionManager extends EventEmitter {
   private designReviewRunning = new Set<string>();
   /** 测试用：等后台评审跑完。 */
   readonly designReviewTasks = new Set<Promise<void>>();
+  // 设计质量闭环 P0-a（v4.30）：原型候选建档 + 规范检查，由宿主注入（apps/web/src/design-preview-checker.ts）。
+  // 观察期只在回合结束后后台记录：不续发、不拦、不拖慢回合。running = 正在检查的会话（同一会话不并发）。
+  private designCandidateChecker: DesignCandidateChecker | undefined;
+  setDesignCandidateChecker(fn: DesignCandidateChecker | undefined): void { this.designCandidateChecker = fn; }
+  private designCandidateRunning = new Set<string>();
+  /** 测试用：等后台候选检查跑完。 */
+  readonly designCandidateTasks = new Set<Promise<void>>();
+  /** 应用页后台补查（v4.30 P0-d）：全局同时只跑一个；每个会话只排最新一次。 */
+  private designPolishBgQueue = new Map<string, { turnNo: number; root: string; files: string[]; routes: number }>();
+  private designPolishBgRunning = false;
+  readonly designPolishBgTasks = new Set<Promise<void>>();
+  /** 后台补查发现的问题：下一轮人发消息时提醒一次。 */
+  private designPolishPending = new Map<string, string[]>();
   setCacheAlertHandler(fn: ((event: CacheAlertEvent) => void) | undefined): void { this.cacheMonitor.setAlertHandler(fn); }
   cacheHealthSummary(days = 7, now = new Date()): CacheHealthSummary {
     const sinceMs = now.getTime() - Math.max(1, Math.min(30, days)) * 86_400_000;
@@ -609,6 +656,8 @@ export class RuntimeSessionManager extends EventEmitter {
     this.setMaxListeners(200);
     this.store = new RuntimeStore(opts.dataDir);
     this.designRevisionsRoot = opts.designRevisionsRoot;
+    // 检查严格度覆盖（设置页可调）与合同存档同一父目录；回合内注入与检查读注册表时叠加它
+    if (opts.designRevisionsRoot) setDesignModeOverridesFile(designModesFileOf(opts.designRevisionsRoot));
     this.platformSha = opts.platformSha ?? process.env["PI_AGENT_WEB_SHA"] ?? "local";
     this.antigravityDataDir = opts.antigravityDataDir;
     this.codexHome = opts.codexHome;
@@ -713,6 +762,7 @@ export class RuntimeSessionManager extends EventEmitter {
       enabledModelsByRuntime: { ...cur.enabledModelsByRuntime, ...next.enabledModelsByRuntime },
       defaultSessionByRuntime: { ...cur.defaultSessionByRuntime, ...next.defaultSessionByRuntime },
       quotaLowPromptByRuntime: { ...cur.quotaLowPromptByRuntime, ...next.quotaLowPromptByRuntime },
+      presentationPolicyByRuntime: { ...cur.presentationPolicyByRuntime, ...next.presentationPolicyByRuntime },
       maxRunningPerProfile: capacity
     };
     const ch = merged.cacheHandoff;
@@ -1025,10 +1075,12 @@ export class RuntimeSessionManager extends EventEmitter {
     if (!/^[A-Za-z0-9_-]{8,80}$/.test(key)) throw new RuntimeError("缺少有效的 idempotencyKey", 400, "RT_INPUT");
     const attachments = this.attachments.resolve(input.attachmentIds, actor);
     const inputHash = this.imageInputHash(input, attachments);
+    const origin = inputOrigin(input.origin, actor), segments = input.segments;
     const existing = this.store.operationByKey(key);
     if (existing) {
       if (existing.inputHash && existing.inputHash !== inputHash) throw new RuntimeError("idempotencyKey 已用于另一条消息或配置", 409, "RT_CONFLICT");
       if (existing.kind !== "create") throw new RuntimeError("idempotencyKey 已用于别的操作", 409, "RT_CONFLICT");
+      sameOriginOrThrow(existing, origin);
       return { session: this.store.binding(existing.platformSessionId)!, operation: existing, replayed: true };
     }
     const scheduledFor = this.reservationTime(input.scheduledFor);
@@ -1071,7 +1123,7 @@ export class RuntimeSessionManager extends EventEmitter {
     }
     const operationId = `op-${randomUUID().replace(/-/g, "").slice(0, 16)}`;
     const clientMessageId = randomUUID();
-    const turn: TurnRecord = { completionManaged: true, turnNo: 1, status: "queued", operationId, promptPreview: bounded(prompt, LIMITS.preview).text, clientMessageId, ...(effort ? { effort } : {}) };
+    const turn: TurnRecord = { completionManaged: true, turnNo: 1, origin, status: "queued", operationId, promptPreview: bounded(prompt, LIMITS.preview).text, clientMessageId, ...(effort ? { effort } : {}) };
     const binding: SessionBinding = {
       platformSessionId, runtimeKind: input.runtimeKind, runtimeProfileId: profile.profileId, hostId: profile.hostId,
       identityScopeId: identity.identityScopeId, sourceMode: "platform-managed", executionMode: "runtime-native",
@@ -1104,12 +1156,12 @@ export class RuntimeSessionManager extends EventEmitter {
       createdAt: { at: now, source: "platform" }, lastActivityAt: { at: now, source: "platform" },
       bindingRevision: 1, creationOperationId: operationId, status: "creating", statusReason: "提交中",
       observation: "live", turns: deferFirstTurn ? [] : [turn], coverage: "complete",
-      ...(scheduledFor ? { scheduledCreate: true as const, outbox: [{ messageId: createHash("sha256").update(`first:${key}`).digest("hex").slice(0, 32), prompt, scheduledFor, actor, createdAt: now, ...(attachments.length ? { attachments } : {}), ...(effort ? { effort } : {}) }] } : {})
+      ...(scheduledFor ? { scheduledCreate: true as const, outbox: [{ messageId: createHash("sha256").update(`first:${key}`).digest("hex").slice(0, 32), prompt, scheduledFor, actor, ...originFields(origin, segments), createdAt: now, ...(attachments.length ? { attachments } : {}), ...(effort ? { effort } : {}) }] } : {})
     };
     // Claude / Pi：平台预先分配原生会话 ID，响应丢失或重启后可按 ID 核对，不会建第二份
     const presetSessionId = input.runtimeKind !== "codex" && input.runtimeKind !== "antigravity" && input.runtimeKind !== "qodercn" ? randomUUID() : undefined;
     const op: OperationRecord = {
-      operationId, idempotencyKey: key, inputHash, ...(attachments.length ? { imageInput: { prompt, attachmentIds: attachments.map(a => a.attachmentId), owner: actor, model, effort } } : {}), kind: "create", platformSessionId, state: "prepared", createdAt: now, updatedAt: now, turnNo: 1,
+      operationId, idempotencyKey: key, inputHash, ...(attachments.length ? { imageInput: { prompt, attachmentIds: attachments.map(a => a.attachmentId), owner: actor, model, effort } } : {}), kind: "create", platformSessionId, state: "prepared", createdAt: now, updatedAt: now, turnNo: 1, ...originFields(origin, segments),
       ...(presetSessionId ? { presetNativeId: presetSessionId } : {}),
       steps: [{ at: now, step: "prepared", detail: `${RUNTIME_LABEL[input.runtimeKind]} · ${workspace}${presetSessionId ? ` · 预分配会话 ID ${presetSessionId}` : ""}` }]
     };
@@ -1134,13 +1186,13 @@ export class RuntimeSessionManager extends EventEmitter {
     if (publication.replayed) return publication;
     this.attachments.attach(attachments.map(a => a.attachmentId), actor, platformSessionId);
     const userEvent = this.store.upsertEvent(platformSessionId, {
-      displayTurnNo: 1,
+      displayTurnNo: 1, ...originFields(origin, segments),
       key: `user:${clientMessageId}`, kind: "message", role: "user", text: bounded(prompt, LIMITS.message).text, ...(attachments.length ? { attachments } : {}),
       source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", recordedAt: now, occurredAt: now, turnNo: 1
     });
     // 用户消息也走实时流：页面发送后不重新拉取对话，不推送就要等刷新才看到自己发的这条
     if (userEvent) this.emit("event", { platformSessionId, event: userEvent });
-    this.store.audit({ type: "create", platformSessionId, runtimeKind: input.runtimeKind, workspace, ...(worktree ? { worktree: { branch: worktree.branch, baseRef: worktree.baseRef, baseCommit: worktree.baseCommit } } : {}), model: model ?? null, effort: effort ?? null, permissionMode, actor, operationId });
+    this.store.audit({ type: "create", platformSessionId, runtimeKind: input.runtimeKind, workspace, ...(worktree ? { worktree: { branch: worktree.branch, baseRef: worktree.baseRef, baseCommit: worktree.baseCommit } } : {}), model: model ?? null, effort: effort ?? null, permissionMode, actor, producer: origin.producer, channel: origin.channel, operationId });
     this.pendingPrompts.set(operationId, { prompt, ...(attachments.length ? { attachmentIds: attachments.map(a => a.attachmentId) } : {}), ...(presetSessionId ? { presetSessionId } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
     // 创建响应先离开进程，首轮再启动：同步阶段只登记共享队列的排队意图（跨 manager 的优先级要马上可见），
     // 真正的 dispatch（operations/bindings 整表 fsync、会话/目录广播、driver.startTurn）留到 setImmediate。
@@ -1561,19 +1613,21 @@ export class RuntimeSessionManager extends EventEmitter {
 
   /* ============================ 续聊 ============================ */
 
-  async sendTurn(platformSessionId: string, input: { idempotencyKey: string; prompt: string; attachmentIds?: string[]; expectedRevision: number; effort?: string; roomDelivery?: boolean; canDeliver?: () => boolean; outbox?: { messageId: string; digest: string }; quotaResumeStreak?: number }, actor: string): Promise<{ session: SessionBinding; operation: OperationRecord; replayed: boolean }> {
+  async sendTurn(platformSessionId: string, input: { idempotencyKey: string; prompt: string; attachmentIds?: string[]; expectedRevision: number; effort?: string; roomDelivery?: boolean; canDeliver?: () => boolean; outbox?: { messageId: string; digest: string }; quotaResumeStreak?: number; origin?: MessageOrigin; segments?: MessageSegment[] }, actor: string): Promise<{ session: SessionBinding; operation: OperationRecord; replayed: boolean }> {
     const key = String(input.idempotencyKey ?? "").trim();
     if (!/^[A-Za-z0-9_-]{8,80}$/.test(key)) throw new RuntimeError("缺少有效的 idempotencyKey", 400, "RT_INPUT");
     const attachments = this.attachments.resolve(input.attachmentIds, actor, platformSessionId);
     const inputHash = this.imageInputHash(input, attachments);
+    const origin = inputOrigin(input.origin, actor), segments = input.segments;
     const existing = this.store.operationByKey(key);
     if (existing) {
       if (existing.inputHash && existing.inputHash !== inputHash) throw new RuntimeError("idempotencyKey 已用于另一条消息或图片顺序", 409, "RT_CONFLICT");
       if (existing.kind !== "turn" || existing.platformSessionId !== platformSessionId) throw new RuntimeError("idempotencyKey 已用于别的操作", 409, "RT_CONFLICT");
+      sameOriginOrThrow(existing, origin);
       return { session: this.store.binding(platformSessionId)!, operation: existing, replayed: true };
     }
     const b = this.managed(platformSessionId);
-    const isRemediation = ["system:memory-enforcement", "system:ui-report-enforcement", "system:deliverable-enforcement", "system:design-drift-enforcement", "system:design-polish-enforcement", "system:combined-enforcement"].includes(actor);
+    const isRemediation = PRODUCERS[origin.producer].remediation;
     if (b.turns.at(-1)?.completionPending && !isRemediation) throw new RuntimeError("本轮还在检查并补齐交付；草稿已保留", 409, "RT_BUSY");
     if (this.draining && !(this.finishQueuedOnDrain && input.outbox)) throw new RuntimeError("服务即将重启（部署排空中），暂停新的续聊；草稿已保留", 503, "RT_DRAINING");
     if (b.roomRef && !input.roomDelivery) throw new RuntimeError("请通过群聊的人类消息投递给成员", 409, "ROOM_OWNED");
@@ -1633,7 +1687,7 @@ export class RuntimeSessionManager extends EventEmitter {
     const turnNo = Math.max(0, ...b.turns.map((t) => t.turnNo)) + 1;
     const clientMessageId = randomUUID();
     const scheduledFor = input.outbox ? b.outbox?.find(m => m.messageId === input.outbox!.messageId)?.scheduledFor : undefined;
-    const operation: OperationRecord = { operationId, idempotencyKey: key, inputHash, ...(attachments.length ? { imageInput: { prompt, attachmentIds: attachments.map(a => a.attachmentId), owner: actor, effort } } : {}), kind: "turn", platformSessionId, ...(!b.nativeSessionId && b.runtimeKind !== "codex" ? { presetNativeId: randomUUID() } : {}), state: "prepared", createdAt: now, updatedAt: now, turnNo, steps: [{ at: now, step: "prepared", detail: `续聊第 ${turnNo} 轮，沿原生 ID ${b.nativeSessionId}` }] };
+    const operation: OperationRecord = { operationId, idempotencyKey: key, inputHash, ...(attachments.length ? { imageInput: { prompt, attachmentIds: attachments.map(a => a.attachmentId), owner: actor, effort } } : {}), kind: "turn", platformSessionId, ...originFields(origin, segments), ...(!b.nativeSessionId && b.runtimeKind !== "codex" ? { presetNativeId: randomUUID() } : {}), state: "prepared", createdAt: now, updatedAt: now, turnNo, steps: [{ at: now, step: "prepared", detail: `续聊第 ${turnNo} 轮，沿原生 ID ${b.nativeSessionId}` }] };
     let retitle = false;
     const publication = this.store.appendSessionOperation(platformSessionId, Number(input.expectedRevision), (x) => {
       // 排队消息出队与新一轮在同一次写入：要么都发生，要么都不发生；期间被撤销或修改就不发
@@ -1647,7 +1701,7 @@ export class RuntimeSessionManager extends EventEmitter {
       const previousTurn = x.turns.at(-1);
       if (isRemediation && (previousTurn?.turnNo !== b.turns.at(-1)?.turnNo || !previousTurn?.completionPending)) throw new RuntimeError("本轮检查已停止或被更新，不再自动补齐", 409, "RT_STATE");
       const continuationOf = isRemediation && previousTurn ? previousTurn.continuationOf ?? previousTurn.turnNo : undefined;
-      x.turns.push({ completionManaged: true, ...(continuationOf !== undefined ? { continuationOf } : {}), turnNo, ...(scheduledFor ? { scheduledFor } : {}), status: "queued", operationId, promptPreview: bounded(prompt, LIMITS.preview).text, clientMessageId, ...(effort ? { effort } : {}) });
+      x.turns.push({ completionManaged: true, ...(continuationOf !== undefined ? { continuationOf } : {}), turnNo, origin, ...(scheduledFor ? { scheduledFor } : {}), status: "queued", operationId, promptPreview: bounded(prompt, LIMITS.preview).text, clientMessageId, ...(effort ? { effort } : {}) });
       // 预约首条到点才产生第 1 轮：创建时因为还没有输入而失败的标题任务，改用这条用户消息重试一次。
       if (input.outbox && turnNo === 1 && x.titleGeneration?.state === "failed" && x.titleGeneration.errorCode === "TITLE_EMPTY_INPUT") {
         x.titleGeneration = pendingSessionTitle(bounded(prompt, LIMITS.message).text);
@@ -1672,12 +1726,13 @@ export class RuntimeSessionManager extends EventEmitter {
     const userEvent = this.store.upsertEvent(platformSessionId, {
       displayTurnNo: visibleTurns(this.store.binding(platformSessionId)!.turns).at(-1)?.displayTurnNo,
       ...(isRemediation ? { remediation: { afterTurnNo: turnNo - 1, rootTurnNo: this.store.binding(platformSessionId)!.turns.at(-1)!.continuationOf! } } : {}),
+      ...originFields(origin, segments),
       key: `user:${clientMessageId}`, kind: "message", role: "user", text: bounded(prompt, LIMITS.message).text, ...(attachments.length ? { attachments } : {}),
       source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", recordedAt: now, occurredAt: now, turnNo
     });
     // 用户消息也走实时流：页面发送后不重新拉取对话，不推送就要等刷新才看到自己发的这条
     if (userEvent) this.emit("event", { platformSessionId, event: userEvent });
-    this.store.audit({ type: "turn", platformSessionId, turnNo, actor, operationId });
+    this.store.audit({ type: "turn", platformSessionId, turnNo, actor, producer: origin.producer, channel: origin.channel, ...(origin.causedBy ? { causedBy: origin.causedBy } : {}), operationId });
     this.pendingPrompts.set(operationId, { prompt, ...(attachments.length ? { attachmentIds: attachments.map(a => a.attachmentId) } : {}), ...(operation.presetNativeId ? { presetSessionId: operation.presetNativeId } : {}), ...(effort ? { effort } : {}) });
     this.schedule();
     this.emit("session", { platformSessionId });
@@ -1787,7 +1842,7 @@ export class RuntimeSessionManager extends EventEmitter {
   }
 
   /** 加入排队：同一个 messageId 重复提交不重复入队（网络重试） */
-  enqueueMessage(platformSessionId: string, input: { messageId: string; prompt: string; attachmentIds?: string[]; effort?: string; scheduledFor?: string }, actor: string, opts: { hold?: boolean; admittedReservation?: boolean } = {}): SessionBinding {
+  enqueueMessage(platformSessionId: string, input: { messageId: string; prompt: string; attachmentIds?: string[]; effort?: string; scheduledFor?: string; origin?: MessageOrigin; segments?: MessageSegment[] }, actor: string, opts: { hold?: boolean; admittedReservation?: boolean } = {}): SessionBinding {
     const messageId = String(input.messageId ?? "");
     if (!OUTBOX_ID.test(messageId)) throw new RuntimeError("缺少有效的 messageId", 400, "RT_INPUT");
     const b = this.outboxSession(platformSessionId);
@@ -1795,6 +1850,7 @@ export class RuntimeSessionManager extends EventEmitter {
     if ((b.outbox?.length ?? 0) >= OUTBOX_LIMITS.count) throw new RuntimeError(`最多排队 ${OUTBOX_LIMITS.count} 条消息`, 409, "RT_OUTBOX_FULL");
     const scheduledFor = this.reservationTime(input.scheduledFor, opts.admittedReservation);
     const { prompt, attachments } = this.outboxContent(b, input, actor);
+    const origin = inputOrigin(input.origin, actor);
     let effort: string | undefined;
     if (input.effort !== undefined && String(input.effort).trim()) {
       const profile = this.profile(b.runtimeKind);
@@ -1805,7 +1861,7 @@ export class RuntimeSessionManager extends EventEmitter {
     this.store.updateBinding(platformSessionId, (x) => {
       if (x.outbox?.some(m => m.messageId === messageId)) return;
       if ((x.outbox?.length ?? 0) >= OUTBOX_LIMITS.count) throw new RuntimeError(`最多排队 ${OUTBOX_LIMITS.count} 条消息`, 409, "RT_OUTBOX_FULL");
-      (x.outbox ??= []).push({ messageId, prompt, ...(scheduledFor ? { scheduledFor } : {}), ...(attachments.length ? { attachments } : {}), ...(effort ? { effort } : {}), actor, createdAt: now });
+      (x.outbox ??= []).push({ messageId, prompt, ...(scheduledFor ? { scheduledFor } : {}), ...(attachments.length ? { attachments } : {}), ...(effort ? { effort } : {}), actor, ...originFields(origin, input.segments), createdAt: now });
       // 部署排空中创建的会话：首条消息先压住，等新进程起来再发；否则会在这里启动一轮又被重启打断
       if (opts.hold) x.outboxPaused = { at: now, reason: "等待部署完成后发送", auto: true };
     }, undefined, { bump: false });
@@ -1829,6 +1885,8 @@ export class RuntimeSessionManager extends EventEmitter {
       const m = x.outbox?.find(y => y.messageId === messageId);
       if (!m) throw new RuntimeError("这条排队消息已发送或已撤销", 404, "RT_OUTBOX_GONE");
       m.prompt = prompt; m.updatedAt = now;
+      // 用户改写过的排队消息就是用户自己的话：不再沿用入队时的平台分段
+      m.origin = webUserOrigin(actor); delete m.segments;
       if (scheduledFor) m.scheduledFor = scheduledFor;
       if (attachments.length) m.attachments = attachments; else delete m.attachments;
     }, undefined, { bump: false });
@@ -1962,7 +2020,7 @@ export class RuntimeSessionManager extends EventEmitter {
         if (!b || !head || b.outboxPaused || b.archived || b.conflict || head.steering) return;
         if (this.running.has(pid) || b.turns.at(-1)?.completionPending || b.status !== "idle" || b.turns.some(t => ["queued", "running", "waiting-input"].includes(t.status))) return;
         try {
-          const r = await this.sendTurn(pid, { idempotencyKey: `q-${head.messageId}`, prompt: head.prompt, attachmentIds: (head.attachments ?? []).map(a => a.attachmentId), expectedRevision: b.bindingRevision, ...(head.effort ? { effort: head.effort } : {}), outbox: { messageId: head.messageId, digest: outboxDigest(head) } }, head.actor);
+          const r = await this.sendTurn(pid, { idempotencyKey: `q-${head.messageId}`, prompt: head.prompt, attachmentIds: (head.attachments ?? []).map(a => a.attachmentId), expectedRevision: b.bindingRevision, ...(head.effort ? { effort: head.effort } : {}), outbox: { messageId: head.messageId, digest: outboxDigest(head) }, ...(head.origin ? { origin: head.origin } : {}), ...(head.segments?.length ? { segments: head.segments } : {}) }, head.actor);
           this.store.audit({ type: "outbox-sent", platformSessionId: pid, messageId: head.messageId, turnNo: r.operation.turnNo ?? null });
           return;
         } catch (e) {
@@ -2103,6 +2161,7 @@ export class RuntimeSessionManager extends EventEmitter {
           if (latest?.nativeSessionId && this.driver(latest.runtimeKind).continuationState?.(latest.nativeSessionId)?.active) {
             this.continuationFinalizers.set(pid, { turnNo, stopRequested }); this.watchNativeContinuation(pid); return;
           }
+          this.startDesignCandidateCheck(pid, turnNo, stopRequested);
           this.publishTurnCompletion(pid, turnNo); await this.drainOutbox(pid);
         }
       } catch { this.publishTurnCompletion(pid, turnNo); await this.drainOutbox(pid); }
@@ -2348,8 +2407,10 @@ export class RuntimeSessionManager extends EventEmitter {
       const platformPromptOn = !b.evaluation && !b.projectRef && !b.role
         && !(b.roomRef && b.permissionMode === readOnlyPermissionMode(b.runtimeKind));
       const skillsOn = this.platformSkillsRoot !== undefined && platformPromptOn;
+      // 检查补救轮按登记的来源判断（V3.2），不再看正文前缀
+      const remediationTurn = isRemediationInput(b.turns.find((t) => t.turnNo === turnNo)?.origin, input.prompt);
       const skillPrep = skillsOn
-        ? preparePlatformPrompt(input.prompt, { firstTurn: turnNo === 1, root: this.platformSkillsRoot!, autoInvoke: !input.prompt.startsWith(ENFORCEMENT_PROMPT_MARK), ...(this.platformSkillSwitches?.disabledIds().length ? { disabled: this.platformSkillSwitches.disabledIds() } : {}), ...(b.platformSkillsExclude?.length ? { exclude: b.platformSkillsExclude } : {}) })
+        ? preparePlatformPrompt(input.prompt, { firstTurn: turnNo === 1, root: this.platformSkillsRoot!, autoInvoke: !remediationTurn, ...(this.platformSkillSwitches?.disabledIds().length ? { disabled: this.platformSkillSwitches.disabledIds() } : {}), ...(b.platformSkillsExclude?.length ? { exclude: b.platformSkillsExclude } : {}) })
         : { prompt: input.prompt, skills: [] as PlatformSkillInfo[], indexed: [] as PlatformSkillInfo[], injectedText: undefined as string | undefined };
       // 平台公共记忆：首轮按场景条件注入，同样不进自动化 / 评估会话；失败只是不注入，不影响派发。
       let dispatchPrompt = skillPrep.prompt;
@@ -2368,9 +2429,9 @@ export class RuntimeSessionManager extends EventEmitter {
       // 注入只依赖「工作区有生效的设计合同」，不依赖检查器是否装好：检查器缺失时照样给规范，并明确告出这轮没有自动检查（WP1）。
       const touchedDesign = this.designUiTouched.has(pid);
       const priorDesign = priorEvents.some((e) => e.kind === "notice" && e.key.startsWith("platform-design:"));
-      const enteredUiSceneLater = turnNo > 1 && !priorDesign && !input.prompt.startsWith(ENFORCEMENT_PROMPT_MARK) && (touchedDesign || DESIGN_UI_INTENT.test(input.prompt));
+      const enteredUiSceneLater = turnNo > 1 && !priorDesign && !remediationTurn && (touchedDesign || DESIGN_UI_INTENT.test(input.prompt));
       const designPromptOn = this.designScope(b);
-      if (designPromptOn && !input.prompt.startsWith(ENFORCEMENT_PROMPT_MARK) && hasDesignSystem(this.designRoot(b))) {
+      if (designPromptOn && !remediationTurn && hasDesignSystem(this.designRoot(b))) {
         const uiIntent = DESIGN_UI_INTENT.test(input.prompt);
         // 生效设计上下文（WP2）：按应用展开「哪一版合同在生效」+ token 入口 + 组件/模式索引。
         // revision 变了（重新签发或回退）也触发一次注入，避免模型沿用上一轮的变量名或取值。
@@ -2394,15 +2455,23 @@ export class RuntimeSessionManager extends EventEmitter {
       }
       // 现代网页写法（WP4）：上一轮回合末扫出比基线多的过时写法，这一轮派发时提醒一次（平台检查反馈轮不补，等人发的下一轮）。
       const legacyPending = this.designLegacyPending.get(pid);
-      if (designPromptOn && legacyPending?.length && !input.prompt.startsWith(ENFORCEMENT_PROMPT_MARK)) {
+      if (designPromptOn && legacyPending?.length && !remediationTurn) {
         this.designLegacyPending.delete(pid);
         const block = designLegacyReminderBlock(legacyPending);
         dispatchPrompt = prependPlatformPreamble(block, dispatchPrompt);
         this.ingest(pid, { key: `platform-design-mwg:${turnNo}`, kind: "notice", text: `已提醒模型上一轮多出的 ${legacyPending.length} 处过时写法（只提醒，不拦）`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", injection: { label: "现代网页写法提醒", text: block, count: legacyPending.length } }, turnNo);
       }
+      // 后台补查（v4.30 P0-d）：上一轮预算外的页面补查出的问题，这一轮人发消息时提醒一次。
+      const polishPending = this.designPolishPending.get(pid);
+      if (designPromptOn && polishPending?.length && !input.prompt.startsWith(ENFORCEMENT_PROMPT_MARK)) {
+        this.designPolishPending.delete(pid);
+        const block = designPolishReminderBlock(polishPending);
+        dispatchPrompt = prependPlatformPreamble(block, dispatchPrompt);
+        this.ingest(pid, { key: `platform-design-polish-bg:${turnNo}`, kind: "notice", text: `已提醒模型后台补查发现的 ${polishPending.length} 类界面问题`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", injection: { label: "界面补查提醒", text: block, count: polishPending.length } }, turnNo);
+      }
       // 视觉评审（WP9）：上一轮后台评审出的重要 / 一般问题，这一轮人发消息时提醒一次。
       const reviewPending = this.designReviewPending.get(pid);
-      if (designPromptOn && reviewPending?.length && !input.prompt.startsWith(ENFORCEMENT_PROMPT_MARK)) {
+      if (designPromptOn && reviewPending?.length && !remediationTurn) {
         this.designReviewPending.delete(pid);
         const block = designVisualReminderBlock(reviewPending);
         dispatchPrompt = prependPlatformPreamble(block, dispatchPrompt);
@@ -2432,12 +2501,21 @@ export class RuntimeSessionManager extends EventEmitter {
         run.closeBrowser=platformBrowser.dispose;
         if (roleInstructionsSupported) {
           roleInstructions=[roleInstructions,SCREENSHOT_INSTRUCTIONS,LINK_READ_INSTRUCTIONS,PROCESS_CLEANUP_INSTRUCTIONS].filter(Boolean).join("\n\n");
-        } else if (turnNo === 1 && !input.prompt.startsWith(ENFORCEMENT_PROMPT_MARK)) {
+        } else if (turnNo === 1 && !remediationTurn) {
           // 不支持系统提示追加的 runtime（如 QoderCN）：将运行红线降级拼入首轮前言，避免静默丢失却照常受回合结束强约束拦截
           const runtimeRules = ["【平台运行规范】本会话运行红线（不必复述）：", SCREENSHOT_INSTRUCTIONS, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS].join("\n");
           dispatchPrompt = prependPlatformPreamble(runtimeRules, dispatchPrompt);
         }
       }
+      // 平台表达规范（生成式消息 V1.1 WP1）：合适的场景主动画 Mermaid 图。首轮决定、打标记，老会话不追补；
+      // 支持系统提示追加的 runtime 每轮走 roleInstructions（压缩不丢），其余只在首轮前言里给一次。
+      const presentation = planPresentationPolicy({
+        platformPromptOn, turnNo, marked: !!recordBinding.presentationPolicy, roleInstructionsSupported,
+        off: !!this.store.settings().presentationPolicyByRuntime?.[b.runtimeKind]?.off
+      });
+      if (presentation.mark) this.store.updateBinding(pid, (x) => { x.presentationPolicy = true; }, undefined, { bump: false });
+      if (presentation.channel === "role-instructions") roleInstructions = [roleInstructions, PRESENTATION_POLICY].filter(Boolean).join("\n\n");
+      else if (presentation.channel === "preamble") dispatchPrompt = prependPlatformPreamble(PRESENTATION_POLICY, dispatchPrompt);
       if (b.capabilityGateway && this.capabilityGateway && !b.evaluation && !b.roomRef && b.permissionMode !== readOnlyPermissionMode(b.runtimeKind) && b.permissionMode !== 'plan') {
         const approve=async (req:{id:string;title:string;action:string;scope:string;params?:unknown},signal?:AbortSignal)=>{
           const result=await sink.approval({nativeRequestId:req.id,kind:'tool',title:req.title,action:req.action,scope:req.scope,source:'外部能力网关',params:req.params,requiresExplicitApproval:true},signal);return result.approve;
@@ -2480,6 +2558,7 @@ export class RuntimeSessionManager extends EventEmitter {
       }
       await this.markWorkspaceBaseline(b, turnNo);
       await this.markDesignBaseline(b, turnNo);
+      await this.markBoundaryBaseline(b, turnNo);
       const preparedPrivacy = await this.prepareTurnPrivacy(b, turnNo, selectedModel);
       if (preparedPrivacy) {
         privacyTurn = preparedPrivacy.running;
@@ -2987,18 +3066,56 @@ export class RuntimeSessionManager extends EventEmitter {
     } catch { /* 取证失败不影响派发 */ }
   }
 
+  /** worktree 会话（群聊只读成员除外）回合开始给主检出目录和其他会话的 worktree 拍快照，回合结束据此发现越界写入。 */
+  private async markBoundaryBaseline(b: SessionBinding, turnNo: number): Promise<void> {
+    try {
+      if (!b.worktree || (b.roomRef && b.permissionMode === readOnlyPermissionMode(b.runtimeKind))) return;
+      const snap = await snapshotBoundary(b.worktree.repoRoot, b.worktree.path);
+      if (snap) this.boundaryBaselines.set(b.platformSessionId, { turnNo, snap });
+      else this.boundaryBaselines.delete(b.platformSessionId);
+    } catch { /* 取证失败不影响派发 */ }
+  }
+
   /**
-   * 合并回合结束的 4 道快速 / 确定性检查（强约束记忆、设计漂移、界面打磨交付物、交付物可达性）：
+   * 越界写入的回合结束检查（只记录、不提醒，2026-12-09 用户要求）：本轮期间主检出目录 / 其他会话 worktree 的已跟踪文件变了，
+   * 记审计（错误统计从这里采集）和时间线通知；不给模型续发，不影响会话。
+   */
+  private async recordBoundary(pid: string, turnNo: number): Promise<void> {
+    try {
+      const base = this.boundaryBaselines.get(pid);
+      if (!base || base.turnNo !== turnNo) return;
+      this.boundaryBaselines.delete(pid);
+      const b = this.store.binding(pid);
+      if (!b?.worktree || b.turns.at(-1)?.turnNo !== turnNo) return;
+      const after = await snapshotBoundary(b.worktree.repoRoot, b.worktree.path);
+      if (!after) return;
+      const raw = boundaryChanges(base.snap, after);
+      if (!raw.length) return;
+      const sessions = [...this.store.allBindings()].map((x) => ({ platformSessionId: x.platformSessionId, workspace: x.workspace, ...(x.worktree ? { worktreePath: x.worktree.path } : {}), turns: x.turns }));
+      const a = attributeBoundary(raw, { pid, repoRoot: b.worktree.repoRoot, start: base.snap.at, end: after.at, sessions });
+      if (!a.changes.length) return;
+      this.store.audit({
+        type: "boundary-write", platformSessionId: pid, turnNo, confidence: a.confidence, concurrent: a.concurrent.length,
+        files: a.changes.reduce((n, c) => n + c.files.length, 0),
+        trees: a.changes.slice(0, 10).map((c) => ({ path: c.path, main: c.main, files: c.files.slice(0, 10) }))
+      });
+      this.ingest(pid, { key: `boundary-write:${turnNo}`, kind: "notice", text: boundaryNotice(a), source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+      this.emit("session", { platformSessionId: pid });
+    } catch { /* 取证失败不影响会话 */ }
+  }
+
+  /**
+   * 合并回合结束的 4 道快速 / 确定性检查（强约束记忆、设计漂移、界面打磨交付物、交付物可达性；越界写入只记录，同时跑）：
    * 并行采集全部问题；若多项同时不通过，合成一条综合整改反馈一次性续发，避免挤牙膏式分批打回；
    * 全部通过后再由调用方执行耗时的 Playwright 自动打磨（enforceDesignPolish）。
    */
   private async enforceFastChecks(pid: string, turnNo: number, stopRequested: boolean): Promise<boolean> {
-    const results = await Promise.all([
+    const [results] = await Promise.all([Promise.all([
       this.evaluateMemoryRules(pid, turnNo, stopRequested),
       this.evaluateDesignDrift(pid, turnNo, stopRequested),
       this.evaluateUiReport(pid, turnNo, stopRequested),
       this.evaluateDeliverables(pid, turnNo, stopRequested)
-    ]);
+    ]), this.recordBoundary(pid, turnNo)]);
     await this.recordDesignLegacy(pid, turnNo, stopRequested);
     const items = results.filter((x): x is NonNullable<typeof x> => !!x);
     if (!items.length) return false;
@@ -3015,7 +3132,7 @@ export class RuntimeSessionManager extends EventEmitter {
           "请一次性按上面的步骤全部补齐后重新汇报；不需要道歉或解释，也不要重复已经完成的内容。"
         ].join("\n\n");
     const actor = single ? single.actor : "system:combined-enforcement";
-    const r = await this.sendTurn(pid, { idempotencyKey: key, prompt, expectedRevision: latest.bindingRevision }, actor);
+    const r = await this.sendTurn(pid, { idempotencyKey: key, prompt, expectedRevision: latest.bindingRevision, origin: enforcementOrigin(actor, `${pid}#${turnNo}`) }, actor);
     for (const item of items) item.onSent(r.operation.turnNo);
     return true;
   }
@@ -3176,6 +3293,51 @@ export class RuntimeSessionManager extends EventEmitter {
   }
 
   /**
+   * 原型候选（v4.30 P0-a）：本轮（补救链）用「界面打磨」交付了原型，就交给宿主检查器建档、跑规范检查、记验收状态。
+   * 不 await——回合照常结束；结果在时间线记一行（指纹没变就不重复记）。任何失败只记审计，不影响会话。
+   */
+  private startDesignCandidateCheck(pid: string, turnNo: number, stopRequested: boolean): void {
+    const checker = this.designCandidateChecker;
+    const b = this.store.binding(pid);
+    if (!checker || !b || stopRequested || this.shuttingDown || this.draining || b.archived || b.conflict || !this.designScope(b) || this.designCandidateRunning.has(pid)) return;
+    if (this.platformSkillSwitches && !this.platformSkillSwitches.enabled(UI_SKILL_ID)) return;
+    let runIds: string[], userText = "";
+    const roots = [...new Set([this.designRoot(b), b.workspace])];
+    try {
+      const events = this.store.events(pid);
+      const since = unfinishedChainStart(b.turns, turnNo);
+      const startedAt = b.turns.find((t) => t.turnNo === since)?.startedAt;
+      const sinceMs = startedAt ? Date.parse(startedAt) : NaN;
+      const assistantText = b.turns.filter((t) => t.turnNo >= since && t.turnNo <= turnNo).map((t) => turnEvidence(events, t.turnNo).assistantText).join("\n");
+      userText = events.filter((e) => e.turnNo !== undefined && e.turnNo >= since && e.turnNo <= turnNo && e.kind === "message" && e.role === "user" && e.text && !e.text.startsWith(ENFORCEMENT_PROMPT_MARK)).map((e) => e.text!).join("\n").slice(0, 4000);
+      runIds = previewRunsOfTurn({ events, since, turnNo, assistantText, ...(this.platformSkillsRoot !== undefined ? { skillRoot: this.platformSkillsRoot } : {}), roots, ...(Number.isFinite(sinceMs) ? { sinceMs } : {}) });
+    } catch { return; }
+    if (!runIds.length) return;
+    this.designCandidateRunning.add(pid);
+    const task = (async () => {
+      try {
+        const results = await checker({ roots, runIds, ...(userText ? { userText } : {}), platformSessionId: pid, turnNo });
+        if (this.shuttingDown || !this.store.binding(pid)) return;
+        for (const r of results) {
+          if (r.status !== "ok") {
+            this.store.audit({ type: "design-candidate-invalid", platformSessionId: pid, turnNo, runId: r.runId, reason: r.reason });
+            continue;
+          }
+          const c = r.candidate;
+          this.store.audit({ type: "design-candidate-recorded", platformSessionId: pid, turnNo, runId: c.runId, appId: c.appId, scope: c.scope, mode: c.mode, state: c.state, unchanged: c.unchanged, l0: c.l0.length });
+          if (c.unchanged) continue;
+          this.ingest(pid, { key: `design-candidate:${turnNo}:${c.runId}`, kind: "notice", text: designCandidateNotice(c), designCandidate: designCandidateCard(c), source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+        }
+        this.emit("session", { platformSessionId: pid });
+      } catch (e) {
+        this.store.audit({ type: "design-candidate-failed", platformSessionId: pid, turnNo, reason: (e as Error)?.message?.slice(0, 200) ?? "unknown" });
+      } finally { this.designCandidateRunning.delete(pid); }
+    })();
+    this.designCandidateTasks.add(task);
+    void task.finally(() => this.designCandidateTasks.delete(task));
+  }
+
+  /**
    * 交付前自动打磨 L1：本轮（补救链）改过界面文件，就由平台起演示预览、用浏览器在手机 / PC × 浅 / 夜下检查改到的页面。
    * 通过：时间线留一行通知；有阻断问题：续发给同一会话，最多 MAX_ENFORCEMENT_RETRIES 次，用尽后留通知、不阻断（P2 起部署门禁会看记录）；
    * 没检查成（预览起不来、没有浏览器、超时）只记审计，不当作通过也不打扰会话。返回 true = 已经续发了一轮。任何失败都只是不检查。
@@ -3203,35 +3365,45 @@ export class RuntimeSessionManager extends EventEmitter {
       if (this.store.binding(pid)?.turns.at(-1)?.turnNo !== turnNo) return false;
       if (result.status === "skipped") {
         this.designPolishEnforcement.delete(pid);
-        this.ingest(pid, { key: `design-polish:${turnNo}`, kind: "notice", text: `界面自动检查没能运行（${result.reason ?? "未知原因"}），本轮界面未经自动检查`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+        // 只是页数预算不够：回合内不拖，转后台分批查完；预览起不来等别的原因照旧如实写「没能运行」。
+        const over = polishUnchecked(result, isPolishBudgetReason);
+        const other = (result.fileResults ?? []).filter((f) => f.status === "skipped" && !isPolishBudgetReason(f.reason));
+        const queued = over.files.length > 0 && this.queueDesignPolishBackground(pid, turnNo, this.designRoot(b), over.files, over.routes);
+        const text = queued
+          ? `未验收：还有 ${over.routes} 个页面超出本轮检查预算没查，正在后台补查（最多 ${POLISH_BACKGROUND_MINUTES} 分钟）${other.length ? `；另有 ${other.length} 个文件没能检查：${other.slice(0, 2).map((f) => `${f.path}：${f.reason ?? "未知原因"}`).join("；")}` : ""}`
+          : `界面自动检查没能运行（${result.reason ?? "未知原因"}），本轮界面未经自动检查`;
+        this.ingest(pid, { key: `design-polish:${turnNo}`, kind: "notice", text, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
         this.emit("session", { platformSessionId: pid });
-        this.store.audit({ type: "design-polish-skipped", platformSessionId: pid, turnNo, reason: result.reason });
+        this.store.audit({ type: "design-polish-skipped", platformSessionId: pid, turnNo, reason: result.reason, ...(queued ? { background: { files: over.files.length, routes: over.routes } } : {}) });
         return false;
       }
       if (result.status === "passed") {
         this.designPolishEnforcement.delete(pid);
-        this.ingest(pid, { key: `design-polish:${turnNo}`, kind: "notice", text: `界面检查通过（${result.routes.join("、")}；手机 / PC × 浅色 / 夜间）`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+        const ruled = result.ruled?.length ?? 0;
+        this.ingest(pid, { key: `design-polish:${turnNo}`, kind: "notice", text: `界面检查通过（${result.routes.join("、")}；手机 / PC × 浅色 / 夜间${ruled ? `；按先例放行 ${ruled} 处` : ""}${visualBaselineNote(result.visual)}）`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
         this.emit("session", { platformSessionId: pid });
         this.store.audit({ type: "design-polish-passed", platformSessionId: pid, turnNo, attempt, advisories: result.advisories.length });
         this.startDesignVisualReview(pid, turnNo, this.designRoot(b), result.shots, result.routes);
         return false;
       }
       const lines = designPolishProblemLines(result.problems);
+      // 逐条问题带结构化字段：会话里可对每一处判「不用修」，记成先例后同页同类同元素以后直接放行
+      const designPolish = designPolishCard(result);
       if (b.roomRef) {
         this.designPolishEnforcement.delete(pid);
-        this.ingest(pid, { key: `design-polish:${turnNo}`, kind: "notice", text: `界面检查发现 ${lines.length} 类问题（群聊成员不自动续轮，请在群聊里 @ 它改）：${lines.slice(0, 3).join("；")}`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+        this.ingest(pid, { key: `design-polish:${turnNo}`, kind: "notice", text: `界面检查发现 ${lines.length} 类问题（群聊成员不自动续轮，请在群聊里 @ 它改）：${lines.slice(0, 3).join("；")}`, designPolish, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
         this.emit("session", { platformSessionId: pid });
         this.store.audit({ type: "design-polish-room", platformSessionId: pid, turnNo, problems: result.problems.length });
         return false;
       }
       if (attempt >= MAX_ENFORCEMENT_RETRIES) {
         this.designPolishEnforcement.delete(pid);
-        this.ingest(pid, { key: `design-polish:${turnNo}`, kind: "notice", text: `界面检查仍有 ${lines.length} 类问题（已提醒 ${attempt} 次，不再自动提醒）：${lines.slice(0, 3).join("；")}`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+        this.ingest(pid, { key: `design-polish:${turnNo}`, kind: "notice", text: `界面检查仍有 ${lines.length} 类问题（已提醒 ${attempt} 次，不再自动提醒）：${lines.slice(0, 3).join("；")}`, designPolish, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
         this.emit("session", { platformSessionId: pid });
         this.store.audit({ type: "design-polish-exhausted", platformSessionId: pid, turnNo, problems: result.problems.length });
         return false;
       }
-      this.ingest(pid, { key: `design-polish:${turnNo}`, kind: "notice", text: `界面检查发现 ${lines.length} 类问题，已自动反馈给模型要求改掉（第 ${attempt + 1} 次）`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+      this.ingest(pid, { key: `design-polish:${turnNo}`, kind: "notice", text: `界面检查发现 ${lines.length} 类问题，已自动反馈给模型要求改掉（第 ${attempt + 1} 次）`, designPolish, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
       this.emit("session", { platformSessionId: pid });
       const key = `dp-${pid}-${turnNo}-${attempt}`.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
       const prompt = [
@@ -3240,11 +3412,54 @@ export class RuntimeSessionManager extends EventEmitter {
         "请按上面的步骤改完后重新汇报；不需要道歉或解释，也不要重复已经完成的内容。"
       ].join("\n\n");
       if (!this.store.binding(pid)?.turns.find(t => t.turnNo === turnNo)?.completionPending) return false;
-      const r = await this.sendTurn(pid, { idempotencyKey: key, prompt, expectedRevision: b.bindingRevision }, "system:design-polish-enforcement");
+      const r = await this.sendTurn(pid, { idempotencyKey: key, prompt, expectedRevision: b.bindingRevision, origin: originOf("harness.enforcement.design-polish", { causedBy: `${pid}#${turnNo}` }) }, "system:design-polish-enforcement");
       if (r.operation.turnNo !== undefined) this.designPolishEnforcement.set(pid, { turnNo: r.operation.turnNo, attempt: attempt + 1, since });
       this.store.audit({ type: "design-polish-sent", platformSessionId: pid, turnNo, attempt, problems: result.problems.length });
       return true;
     } catch { return false; }
+  }
+
+  /** 排进后台补查；检查器不在或正在关机时返回 false（调用方照旧写「没能运行」）。 */
+  private queueDesignPolishBackground(pid: string, turnNo: number, root: string, files: string[], routes: number): boolean {
+    if (!this.designPolishChecker || this.shuttingDown || this.draining) return false;
+    this.designPolishBgQueue.set(pid, { turnNo, root, files, routes });
+    this.pumpDesignPolishBackground();
+    return true;
+  }
+
+  private pumpDesignPolishBackground(): void {
+    if (this.designPolishBgRunning || this.shuttingDown) return;
+    const checker = this.designPolishChecker;
+    const next = this.designPolishBgQueue.entries().next();
+    if (!checker || next.done) return;
+    const [pid, job] = next.value;
+    this.designPolishBgQueue.delete(pid);
+    this.designPolishBgRunning = true;
+    const task = (async () => {
+      const key = `design-polish-bg:${job.turnNo}`;
+      const note = (text: string, designPolish?: DesignPolishCard) => { this.ingest(pid, { key, kind: "notice", text, ...(designPolish ? { designPolish } : {}), source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, job.turnNo); this.emit("session", { platformSessionId: pid }); };
+      let result: DesignPolishResult;
+      try { result = await checker(job.root, job.files, { platformSessionId: pid, turnNo: job.turnNo, background: true }); }
+      catch (e) { result = { status: "skipped", reason: String((e as Error)?.message ?? e), routes: [], problems: [], advisories: [], shots: [] }; }
+      const b = this.store.binding(pid);
+      if (!b || b.archived) return;
+      const left = polishUnchecked(result);
+      if (result.status === "failed") {
+        const lines = designPolishProblemLines(result.problems);
+        this.designPolishPending.set(pid, lines);
+        note(`后台补查发现 ${lines.length} 类界面问题，下一轮会提醒模型修：${lines.slice(0, 3).join("；")}${left.routes ? `；另有 ${left.routes} 个页面没查完` : ""}`, designPolishCard(result));
+      } else if (result.status === "passed") {
+        note(`后台补查完成：${result.routes.length} 个页面都通过（手机 / PC × 浅色 / 夜间）`);
+      } else {
+        note(`未验收：后台补查后还有 ${left.routes || job.routes} 个页面没查（${(result.reason ?? "未知原因").slice(0, 160)}）`);
+      }
+      this.store.audit({ type: `design-polish-background-${result.status}`, platformSessionId: pid, turnNo: job.turnNo, files: job.files.length, routes: result.routes.length, unchecked: left.routes, problems: result.problems.length, durationMs: result.durationMs });
+    })().catch(() => { /* 后台补查失败只影响这次记录 */ }).finally(() => {
+      this.designPolishBgRunning = false;
+      this.designPolishBgTasks.delete(task);
+      this.pumpDesignPolishBackground();
+    });
+    this.designPolishBgTasks.add(task);
   }
 
   /**
@@ -3588,8 +3803,15 @@ export class RuntimeSessionManager extends EventEmitter {
     const effort = input.relay ? (input.relay.effort || undefined) : (input.effort ?? old.requestedEffort);
     const permissionMode = input.relay ? input.relay.permissionMode : old.permissionMode;
     const at = new Date().toISOString();
+    // 首条消息 = 平台接续说明 + 正文：额度续聊 / 接力的正文是平台写的；手动新开时正文是用户刚输入的话
+    const handoffSegment: MessageSegment = { origin: originOf("harness.handoff", { causedBy: platformSessionId }), ref: { type: "handoff", id: platformSessionId } };
+    const handoffOrigin: { origin: MessageOrigin; segments?: MessageSegment[] } = input.reason === "quota-resume"
+      ? { origin: originOf("harness.quota-resume", { causedBy: platformSessionId }) }
+      : input.reason === "relay" || !input.prompt.trim()
+        ? { origin: originOf("harness.handoff", { causedBy: platformSessionId, authorizationRef: `user:${actor}` }) }
+        : { origin: webUserOrigin(actor), segments: [handoffSegment, { origin: webUserOrigin(actor), text: bounded(input.prompt, LIMITS.message).text }] };
     const created = await this.create({
-      idempotencyKey: input.idempotencyKey, runtimeKind: target, workspace: old.workspace,
+      idempotencyKey: input.idempotencyKey, runtimeKind: target, workspace: old.workspace, ...handoffOrigin,
       prompt: `${preamble}\n${input.prompt}`, title: handoffTitle(old),
       ...(model ? { model } : {}), ...(effort ? { effort } : {}),
       ...(permissionMode ? { permissionMode } : {}),
@@ -3730,7 +3952,7 @@ export class RuntimeSessionManager extends EventEmitter {
       const cur = this.store.binding(pid);
       if (!cur?.quotaResume || cur.quotaResume.turnNo !== q.turnNo) return; // 期间被人取消 / 人已经发了新消息
       try {
-        await this.sendTurn(pid, { idempotencyKey: key, prompt: QUOTA_RESUME_PROMPT, expectedRevision: cur.bindingRevision, quotaResumeStreak: streak }, "system:quota-resume");
+        await this.sendTurn(pid, { idempotencyKey: key, prompt: QUOTA_RESUME_PROMPT, expectedRevision: cur.bindingRevision, quotaResumeStreak: streak, origin: originOf("harness.quota-resume", { causedBy: `${pid}#${q.turnNo}` }) }, "system:quota-resume");
         this.store.audit({ type: "quota-resume-sent", platformSessionId: pid, turnNo: q.turnNo, streak });
         return;
       } catch (e) {
@@ -3832,6 +4054,7 @@ export class RuntimeSessionManager extends EventEmitter {
         // 平台这份带图片元数据；随后到的原生用户消息同 key 合并
         const now = new Date().toISOString();
         const userEvent = this.store.upsertEvent(pid, {
+          ...originFields(hit.m.origin ?? webUserOrigin(hit.m.actor), hit.m.segments),
           key: `user:${clientMessageId}`, kind: "message", role: "user", text: bounded(hit.m.prompt, LIMITS.message).text, ...(hit.m.attachments?.length ? { attachments: hit.m.attachments } : {}),
           source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", recordedAt: now, occurredAt: now, turnNo
         });
@@ -4735,6 +4958,8 @@ export class RuntimeSessionManager extends EventEmitter {
     const upserted = this.store.upsertEvent(platformSessionId, {
       key,
       kind: "notice",
+      // 纯通知（不触发执行）：来源按接口认定，不看正文（V3.2 §4.4）
+      origin: originOf("harness.system-notice", { actorId: actor }),
       source: "platform",
       parserVersion: PROJECTION_VERSION,
       availability: "recorded",
@@ -4779,7 +5004,7 @@ export class RuntimeSessionManager extends EventEmitter {
       items: all.filter(e => {
         if (e.subagent) return false;
         if (e.kind === "notice" && e.source === "platform") return /^\[pi-agent 自动部署通知\] /.test(e.text ?? "");
-        return e.kind === "message" && e.role === "user" && !(e.text ?? "").startsWith(ENFORCEMENT_PROMPT_MARK);
+        return e.kind === "message" && (isUserAuthored(e) || /^\[pi-agent 自动部署通知\] /.test(e.text ?? ""));
       }).map(e => {
         const deployment = (e.kind === "notice" || !e.attachments?.length) && /^\[pi-agent 自动部署通知\] ([^\n]+)(?:\n[\s\S]*)?$/.exec(e.text || "");
         const headline = deployment ? deployment[1]!.trim() : "";
@@ -5362,7 +5587,7 @@ export class RuntimeSessionManager extends EventEmitter {
             const turn = this.store.binding(op.platformSessionId)!.turns.find(t => t.operationId === op.operationId);
             if (!turn) throw new Error("图片消息轮次记录缺失");
             const attachments = this.attachments.resolve(i.attachmentIds, i.owner, op.platformSessionId);
-            this.store.upsertEvent(op.platformSessionId, { key: `user:${turn.clientMessageId}`, kind: "message", role: "user", text: bounded(i.prompt, LIMITS.message).text, attachments, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", recordedAt: op.createdAt, occurredAt: op.createdAt, turnNo: turn.turnNo });
+            this.store.upsertEvent(op.platformSessionId, { ...(op.origin ? originFields(op.origin, op.segments) : {}), key: `user:${turn.clientMessageId}`, kind: "message", role: "user", text: bounded(i.prompt, LIMITS.message).text, attachments, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", recordedAt: op.createdAt, occurredAt: op.createdAt, turnNo: turn.turnNo });
             this.pendingPrompts.set(op.operationId, { prompt: i.prompt, attachmentIds: i.attachmentIds, model: i.model, effort: i.effort, presetSessionId: op.presetNativeId });
             continue;
           } catch (e) { this.store.audit({ type: "image-recovery-failed", operationId: op.operationId, reason: String(e) }); }

@@ -115,7 +115,7 @@
     function paintGesture() {
       img.style.transform = `translate(${slideX}px, ${dismissY}px) scale(${Math.max(.75, 1 - dismissY / Math.max(1, stage.clientHeight) * .3)})`;
       placeNeighbors();
-      if (!options.artifactMode) overlay.style.backgroundColor = `rgba(0,0,0,${.88 * (1 - Math.min(.8, dismissY / Math.max(1, stage.clientHeight)))})`;
+      if (!options.artifactMode) overlay.style.backgroundColor = `color-mix(in srgb, var(--media-scrim) ${(100 * (1 - Math.min(.8, dismissY / Math.max(1, stage.clientHeight)))).toFixed(1)}%, transparent)`; // 下拉关闭时遮罩随距离变淡
     }
     /** 要走 fetch 取压缩图的条目，blob: 没好之前给 null——不让 <img> 再并行下一遍同一张 */
     const needsFetch = (item) => item.original && item.original !== item.src && !item.showingOriginal;

@@ -59,6 +59,8 @@ export interface Finding {
   /** 去重键：错误统计的指纹 / 链路 finding 的指纹（传输层报错是固定簇键 cluster:v1|transport|<类型>） */
   key: string;
   /** 用簇键合并时，这条结论背后的原始指纹（按路由 / 页面拆开的那些），定位信息靠它保留 */
+  /** 经验升级提议：只交人审核，夜检不判收益、不自动开会话（见 error-stats/promote.ts） */
+  proposalOnly?: boolean;
   members?: string[];
   /** 已并入另一条同类结论：只是子项，不再单独计入待处理，也不能单独决定 */
   parentId?: string;
@@ -177,8 +179,16 @@ export interface UiRuling {
   note?: string;
   findingId: string;
   createdAt: string;
-  /** 夜检评审时被这条裁定放行的次数 */
+  /** 被这条裁定放行的次数（夜检评审 / 界面检查） */
   hits?: number;
+  /**
+   * 来源：不写 = 夜检 AI 评审的「不修复」；polish = 部署前界面检查（L1）里人判的「不用修」。
+   * polish 的 principle 存问题类型（h-scroll / text-clipped …），element 存定位（选择器 + 文本片段，或报错原文），
+   * 只给界面检查用，不进夜检评审提示词。
+   */
+  source?: "polish";
+  /** polish 裁定所属应用（heji-web 或 apps/ 下的小应用）；同一路由在不同应用里不是同一页。 */
+  appId?: string;
 }
 export const UI_RULINGS_MAX = 200;
 export interface Settings { boards: Partial<Record<BoardId, BoardSettings>>; ignore: IgnoreRule[]; uiRulings?: UiRuling[] }
@@ -333,7 +343,7 @@ export class SelfHealStore {
       const list = (s.settings.uiRulings ??= []);
       const out: UiRuling[] = [];
       for (const e of entries) {
-        const same = list.find((r) => r.route === e.route && r.principle === e.principle && normalizeElement(r.element) === normalizeElement(e.element));
+        const same = list.find((r) => (r.source ?? "") === (e.source ?? "") && (r.appId ?? "") === (e.appId ?? "") && r.route === e.route && r.principle === e.principle && normalizeElement(r.element) === normalizeElement(e.element));
         if (same) { Object.assign(same, e, { createdAt: this.now().toISOString() }); out.push(same); continue; }
         const rule: UiRuling = { ...e, id: randomUUID().slice(0, 8), createdAt: this.now().toISOString() };
         list.push(rule); out.push(rule);

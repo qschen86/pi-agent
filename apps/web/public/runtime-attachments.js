@@ -14,12 +14,11 @@ async function rtImageDiagFlush() {
   if (rtImageDiagSending || !rtImageDiagQueue.length || navigator.onLine === false) return;
   rtImageDiagSending = true;
   const batch = rtImageDiagQueue.slice(0, 20);
-  const controller = new AbortController(), timeout = setTimeout(() => controller.abort(), 8000);
   try {
-    const r = await fetch("/api/runtime-attachment-diagnostics", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ events: batch }), signal: controller.signal });
+    const r = await fetch("/api/runtime-attachment-diagnostics", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ events: batch }), signal: AbortSignal.timeout(8000) });
     if (r.ok) { rtImageDiagQueue = rtImageDiagQueue.filter(e => !batch.includes(e)); rtImageDiagSave(); }
   } catch {} finally {
-    clearTimeout(timeout); rtImageDiagSending = false;
+    rtImageDiagSending = false;
     if (rtImageDiagQueue.length) { clearTimeout(rtImageDiagTimer); rtImageDiagTimer = setTimeout(() => void rtImageDiagFlush(), 10000); }
   }
 }
@@ -178,15 +177,14 @@ async function rtImageSourceHash(file) {
 /** 命中返回附件元数据（不传字节）；未命中、出错、超时一律返回 null，交给正常上传。 */
 async function rtImageReuse(key, sha256, uploadId) {
   if (!sha256) return null;
-  const controller = typeof AbortController === "function" ? new AbortController() : null, timer = setTimeout(() => controller?.abort(), 20000);
   try {
-    const r = await fetch("/api/runtime-attachments/reuse", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ sha256, draftId: rtImageDraft(key).draftId }), ...(controller ? { signal: controller.signal } : {}) });
+    const r = await fetch("/api/runtime-attachments/reuse", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json" }, body: JSON.stringify({ sha256, draftId: rtImageDraft(key).draftId }), signal: AbortSignal.timeout(20000) });
     if (!r.ok) return null;
     const meta = await r.json();
     if (meta?.reused !== true || !/^img-[a-f0-9]{32}$/.test(meta.attachmentId || "")) return null;
     rtImageDiag("reused", { uploadId, bytes: meta.byteSize });
     return meta;
-  } catch { return null; } finally { clearTimeout(timer); }
+  } catch { return null; }
 }
 let rtImageRefreshTimer;
 function rtRefreshImagesSoon() { if (rtImageRefreshTimer) return; rtImageRefreshTimer = setTimeout(() => { rtImageRefreshTimer = undefined; rtRefreshImages(); }, 120); }

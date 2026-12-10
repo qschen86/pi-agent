@@ -478,8 +478,7 @@ function pmReviewPanel(d) {
 const pmTopicsEntry = d => { const st = pmTopicState(d); return st.entry ? st.items.find(t => t.id === st.entry) || null : null; };
 function pmTopicDrawer(d, t) {
   const st = pmTopicState(d);
-  const dialog = h("dialog", {class:"resource-drawer pm-drawer", "aria-label":"记忆详情", onclose:() => { if (st.entry === t.id) { st.entry = null; renderPublicMemory(); } }});   // 只处理自己：上一个抽屉的 close 事件可能晚到，那时新的已经打开，不能把它一起关掉
-  dialog.addEventListener("click", e => { if (e.target === dialog) dialog.close(); });
+  const dialog = h("dialog", {class:"resource-drawer pm-drawer", "aria-label":"记忆详情", closedby:"any", onclose:() => { if (st.entry === t.id) { st.entry = null; renderPublicMemory(); } }});   // 只处理自己：上一个抽屉的 close 事件可能晚到，那时新的已经打开，不能把它一起关掉
   const sig = t.signals, parts = [];
   if (sig.explicit) parts.push(["你明确说过（常设性措辞）", `+3（${sig.explicit} 次）`]);
   if (sig.remembered) parts.push(["你明说了「记住」", "至少按需（下限 4 分）"]);

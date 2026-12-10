@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
-import { ENFORCEMENT_PROMPT_MARK } from "./memory-enforcement.js";
+import { extractUserContent } from "./message-origin.js";
 import { inspectionTrigger, readLockRecord } from "./ui-inspection-card.js";
 import type { ProjectedEvent } from "./types.js";
 
@@ -48,7 +48,7 @@ const hash = (raw: string | Buffer) => createHash("sha256").update(raw).digest("
  * 或在平台实例自己的技能根目录下（skillRoot）。开发这个技能本身（worktree 里的相对路径 / 绝对路径）不算。
  */
 const DEPLOYED_SLOT = new RegExp(`/slots/[^/\\s"']+/skills/platform/${UI_SKILL_ID}/`);
-const isDeployedSkillPath = (text: string, skillRoot?: string): boolean =>
+export const isDeployedSkillPath = (text: string, skillRoot?: string): boolean =>
   DEPLOYED_SLOT.test(text) || (!!skillRoot && !skillRoot.includes(".pi-worktrees/") && text.includes(`${skillRoot}/${UI_SKILL_ID}/`));
 
 export function usedUiSkill(events: readonly ProjectedEvent[], since: number, turnNo: number, skillRoot?: string): boolean {
@@ -151,7 +151,8 @@ export function uiReportProblems(input: UiReportCheckInput): string[] | undefine
   return problems;
 }
 
-function previewProblem(file: string): string | undefined {
+/** 原型交付物合法性（签名 + 同目录 preview.json 哈希）：undefined = 合法，否则是人话原因。候选建档前也用它核对。 */
+export function previewProblem(file: string): string | undefined {
   try {
     if (!existsSync(file)) return "文件不存在";
     if (statSync(file).size > MAX_ARTIFACT_BYTES) return "文件过大";
@@ -267,8 +268,9 @@ function citedArtifacts(text: string, kind: "preview" | "report"): string[] {
 /** 本轮（含自动接续的前一轮）用户说的话：用来判断用户是不是明确要了稿子。 */
 function userTextOf(events: readonly ProjectedEvent[], since: number, turnNo: number): string {
   return events
-    .filter((e) => e.turnNo !== undefined && e.turnNo >= since && e.turnNo <= turnNo && e.kind === "message" && e.role === "user" && e.text && !e.text.startsWith(ENFORCEMENT_PROMPT_MARK))
-    .map((e) => e.text!)
+    .filter((e) => e.turnNo !== undefined && e.turnNo >= since && e.turnNo <= turnNo && e.kind === "message" && !e.partial)
+    .map((e) => extractUserContent(e))
+    .filter(Boolean)
     .join("\n");
 }
 

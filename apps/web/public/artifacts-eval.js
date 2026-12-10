@@ -39,7 +39,6 @@
       // 列表页：评测区块在页面上就原地换掉；不在（当前停在别的分类）就什么都不用画
       const old = document.querySelector(".eval-section");
       if (old && S.category) old.replaceWith(renderSection(S.category, S.scope));
-      window.piArtifacts?.syncLibraryCount?.();
       window.piArtifacts?.syncRecent?.();
       return;
     }

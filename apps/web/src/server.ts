@@ -68,8 +68,12 @@ import { noteRefLookup } from "./note-ref-backfill.js";
 import { AuthSessions, type AuthFailureReason } from "./auth-sessions.js";
 import { createDesignDriftChecker, withDesignDriftStats } from "./design-drift-checker.js";
 import { createDesignMwgChecker, designMwgOverview, withDesignMwgStats } from "./design-mwg-checker.js";
+import { BaselineCaptures, compareWithBaselines, mountDesignBaselines, summarizeCompare } from "./design-baselines.js";
 import { ManualDesignReviews, createDesignVisualReviewer, mountDesignVisualReview } from "./design-visual-review.js";
 import { createDesignPolishChecker } from "./design-polish-checker.js";
+import { createDesignPreviewChecker, mountDesignCandidateShots } from "./design-preview-checker.js";
+import { PREVIEW_REVIEW_CONFIG_BASE, PREVIEW_REVIEW_RUNTIMES, createPreviewReviewer, requireImageSeat } from "./design-preview-review.js";
+import { resolveRuntimeSeat } from "./self-heal/risk-reviewers.js";
 import { RuntimeAuthFlowManager, allowlistedEnv, readDesignDriftEvents, revisionStoreRoot, summarizeDesignDrift, type RuntimeKind, type RuntimeSessionManager, type UsageRecord } from "@pi-agent/runtime-sessions";
 import { diagnosticsDir } from "./diagnostics/server-diagnostics.js";
 import { mountRuntimeRoutes, type RuntimeAuthCapability, type RuntimeAuthService } from "./runtime-routes.js";
@@ -91,7 +95,9 @@ import { resolveAndroidConfig } from "./android-config.js";
 import { loadProbeKey, mountLanNetworkRoute, probePort } from "./lan-probe.js";
 import { mountHostStatsRoute } from "./host-stats.js";
 import { DESIGN_ROOT, mountDesignHarness } from "./design-harness.js";
-import { loadRevisionsModule, mountDesignContracts } from "./design-contracts.js";
+import { designContracts, loadRevisionsModule, mountDesignContracts } from "./design-contracts.js";
+import { mountDesignOverview } from "./design-overview.js";
+import { aiJobViews, mountDesignAiJobs, reconcileAiJobs, watchAiJobs, type AiJobRevisions, type AiJobSession, type AiJobSessions } from "./design-ai-jobs.js";
 import { RevisionShots, mountRevisionShots } from "./design-revision-shots.js";
 import { mountSecurityHarness } from "./security-harness.js";
 import type { CodexResetService } from "./codex-reset/service.js";
@@ -144,6 +150,9 @@ import { mountSelfHealRoutes } from './self-heal/routes.js';
 import { mountUiPreviewProxy } from './ui-preview-proxy.js';
 import type { CacheAlertService } from './cache-alerts.js';
 import { RepairSessions, type RuntimeLike as RepairRuntime } from './diagnostics/repair.js';
+import { managedRepairRequiresWorktree } from './development-harness/managed-worktree.js';
+import { mountDevelopmentHarness } from './development-harness/routes.js';
+import { resolveRepoRoot } from './repo-root.js';
 
 const PUBLIC_DIR = join(dirname(fileURLToPath(import.meta.url)), "../public");
 
@@ -248,7 +257,7 @@ export function reconcileSessionNoteRefs(svc: ConsoleService, runtime: RuntimeSe
   } catch (e) { console.error("会话关联待办对账失败：", e); return 0; }
 }
 
-export function createWebApp(svc: ConsoleService, options: { port?: number; dataDir?: string; googleCalendar?: GoogleCalendarService; googleSync?: GoogleCalendarSync; publicHosts?: string[]; login?: LoginOptions; runtime?: RuntimeSessionManager; runtimeAuth?: RuntimeAuthService; rooms?: RoomService; revealFile?: (absPath: string) => Promise<void>; deployQueue?: DeployQueue; verifyService?: VerifyService; sessionSyncEnabled?:boolean;sessionSyncJournal?:SessionSyncJournal;shutdownSignal?:AbortSignal;submissionsServing?:()=>Promise<boolean>;proxyPort?:number;codexReset?:CodexResetService;runtimeUpdates?:RuntimeUpdatesService; webPush?: WebPushConfig; staticCompression?:boolean;staticEncodingDir?:string;staticReleaseDir?:string; shareFile?: string; evalDir?: string; gameCompanion?: GameCompanionService; plantUml?: PlantUmlRenderer;
+export function createWebApp(svc: ConsoleService, options: { port?: number; dataDir?: string; googleCalendar?: GoogleCalendarService; googleSync?: GoogleCalendarSync; publicHosts?: string[]; login?: LoginOptions; runtime?: RuntimeSessionManager; runtimeAuth?: RuntimeAuthService; rooms?: RoomService; revealFile?: (absPath: string) => Promise<void>; deployQueue?: DeployQueue; verifyService?: VerifyService; platformReports?: (body: Record<string, unknown>) => Promise<unknown>; sessionSyncEnabled?:boolean;sessionSyncJournal?:SessionSyncJournal;shutdownSignal?:AbortSignal;submissionsServing?:()=>Promise<boolean>;proxyPort?:number;codexReset?:CodexResetService;runtimeUpdates?:RuntimeUpdatesService; webPush?: WebPushConfig; staticCompression?:boolean;staticEncodingDir?:string;staticReleaseDir?:string; shareFile?: string; evalDir?: string; gameCompanion?: GameCompanionService; plantUml?: PlantUmlRenderer;
   /** 股票页左侧记账助手用的模型端口（默认 DeepSeek Flash + 高推理；不传则页面提示暂时不可用） */
   ledgerChatPort?: ModelInvocationPort;
   /** 心愿挑战岛打卡纪念卡小诗（默认 DeepSeek Flash，关闭推理）。 */
@@ -558,6 +567,9 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
   // 应用界面 AI 视觉评审（WP9）：回合末后台评审 + 页面手动评审，记录与截图副本在宿主诊断目录。
   const designReviewDir = ledgerDir ? join(diagnosticsDir(ledgerDir), "design-review") : null;
   mountDesignVisualReview(app, designControl, { dir: designReviewDir, available: !!options.designReviewPort, manual: designReviewDir ? new ManualDesignReviews({ port: options.designReviewPort, root: DESIGN_ROOT, dir: designReviewDir }) : null });
+  // 视觉基准库（设计 harness 2.0）：每页一张人确认过的首屏基准，回合末逐像素比，变了等人接受或保留。
+  const designBaselineDir = ledgerDir ? join(diagnosticsDir(ledgerDir), "design-baselines") : null;
+  mountDesignBaselines(app, designControl, { dir: designBaselineDir, root: DESIGN_ROOT, captures: designBaselineDir ? new BaselineCaptures({ root: DESIGN_ROOT, dir: designBaselineDir }) : null });
   // 设计合同（WP8）：revision 表与批准/回退；与 runtime 注入、发布门禁读的是同一份存储。
   const contractStore = ledgerDir ? revisionStoreRoot(ledgerDir) : "";
   const contractShots = ledgerDir ? new RevisionShots({ root: DESIGN_ROOT, storeRoot: contractStore, dir: join(diagnosticsDir(ledgerDir), "design-revision-shots") }) : null;
@@ -565,7 +577,21 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     const mod = await loadRevisionsModule(DESIGN_ROOT);
     return mod.listRevisions(contractStore, appId).revisions.map((r) => r.revision);
   });
+  // 原型质量验收卡片的截图（v4.30 P0-d）：宿主候选目录 shots/<runId>/。
+  mountDesignCandidateShots(app, designControl, ledgerDir ? join(diagnosticsDir(ledgerDir), "design-candidates") : null);
   mountDesignContracts(app, designControl, { root: DESIGN_ROOT, storeRoot: contractStore, onDraft: (appId, revision) => { void contractShots?.request(appId, revision, "draft"); } });
+  // 设计 harness 首页（v4.31）：7 天汇总、等你拍板、各应用风格与检查严格度、检查与上线记录。
+  // 交给 AI 的活（v4.31 第 2 批）：落地会话空闲后自动起草新版本；「让 AI 修」的会话登记，供首页显示进度。
+  const aiJobSessions: AiJobSessions | null = options.runtime ? { binding: (id) => options.runtime!.store.binding(id) as AiJobSession | undefined } : null;
+  const aiJobRevisions = () => loadRevisionsModule(DESIGN_ROOT).then((m) => m as unknown as AiJobRevisions).catch(() => null);
+  const onAiDraft = (appId: string, revision: string) => { void contractShots?.request(appId, revision, "draft"); };
+  mountDesignAiJobs(app, designControl, { root: DESIGN_ROOT, storeRoot: contractStore, sessions: aiJobSessions, revisions: aiJobRevisions });
+  if (options.runtime && aiJobSessions && contractStore) {
+    const stopAiJobs = watchAiJobs(options.runtime as unknown as Parameters<typeof watchAiJobs>[0], { storeRoot: contractStore, sessions: aiJobSessions, revisions: aiJobRevisions, onDraft: onAiDraft });
+    options.shutdownSignal?.addEventListener('abort', stopAiJobs, { once: true });
+  }
+  mountDesignOverview(app, designControl, { root: DESIGN_ROOT, storeRoot: contractStore, diagnosticsDir: ledgerDir ? diagnosticsDir(ledgerDir) : null, whenIdleDir: join(process.env["PI_AGENT_GUI_ROOT"] ?? join(homedir(), ".pi-agent-gui"), "when-idle"), contracts: () => designContracts(DESIGN_ROOT, contractStore),
+    aiJobs: { reconcile: async () => { if (aiJobSessions && contractStore) reconcileAiJobs({ storeRoot: contractStore, sessions: aiJobSessions, revisions: await aiJobRevisions(), onDraft: onAiDraft }); }, list: () => aiJobViews(contractStore, aiJobSessions) } });
   app.post('/api/auth/device-session/renew', c => {
     c.header('Cache-Control', 'private, no-store');
     const id = authId(c);
@@ -939,8 +965,31 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
       const ledgerFile = join(diagnosticsDir(ledgerDir), "design-polish", "ledger.jsonl");
       // 发布门禁证据（WP7）：同一轮检查按候选指纹再记一份 v2，部署守候进程读它判定放行
       const evidenceLedgerFile = join(diagnosticsDir(ledgerDir), "design-evidence", "ledger.jsonl");
-      void createDesignPolishChecker(undefined, undefined, ledgerFile, { evidenceLedgerFile, designRevisionsRoot: revisionStoreRoot(ledgerDir) })
+      // 界面裁定：会话里判过「不用修」的先例（自愈的界面裁定，source=polish），命中就按先例放行
+      const rulingStore = () => diagnostics?.selfHeal?.store;
+      void createDesignPolishChecker(undefined, undefined, ledgerFile, {
+        evidenceLedgerFile, designRevisionsRoot: revisionStoreRoot(ledgerDir),
+        rulings: () => (rulingStore()?.uiRulings() ?? []).filter((r) => r.source === "polish"),
+        onRulingHits: (ids) => rulingStore()?.hitUiRulings(ids),
+        baselines: async (o) => summarizeCompare(await compareWithBaselines({ dir: join(diagnosticsDir(ledgerDir), "design-baselines"), shots: o.shots, routes: o.routes, root: o.root, source: "turn-end", ...(o.session ? { session: o.session } : {}), ...(o.turnNo ? { turnNo: o.turnNo } : {}) })),
+      })
         .then((checker) => { if (checker) mgr.setDesignPolishChecker(checker); }).catch(() => {});
+    }
+    // 设计质量闭环 P0-a（v4.30）：原型候选建档 + 规范检查，观察期只记录；宿主棘轮脚本不可用时不启用
+    if (options.runtime && typeof options.runtime.setDesignCandidateChecker === 'function' && ledgerDir) {
+      const mgr = options.runtime;
+      // L2 看图评审（P0-c）：订阅制 runtime 按自愈风险评审 2 号位同一顺位（Claude → Antigravity → Codex），每次评审时现解析席位
+      // （登录、额度会变），额度耗尽就换下一个，默认模型看不了图的跳过；都不可用就记「没评成」
+      const reviewWork = join(appData(ledgerDir, 'deploy-ops').foreign('runtime-sessions', 'runtime'), 'design-preview-review');
+      const reviewer = createPreviewReviewer(async () => Promise.all(PREVIEW_REVIEW_RUNTIMES.map((kind) => resolveRuntimeSeat(kind, {
+        workspaceRoot: reviewWork,
+        settings: () => mgr.settings(),
+        profile: (k) => mgr.profile(k),
+        driver: (k) => mgr.drivers[k],
+        readRateLimit: async (k, scopeId) => { try { return await mgr.refreshRateLimit(k, { automatic: true }); } catch { return mgr.store.rateLimits()[scopeId]; } },
+      }, PREVIEW_REVIEW_CONFIG_BASE, '原型视觉评审').then((seat) => requireImageSeat(seat, mgr.profile(kind))))));
+      void createDesignPreviewChecker({ storeDir: join(diagnosticsDir(ledgerDir), "design-candidates"), designRevisionsRoot: revisionStoreRoot(ledgerDir), reviewer })
+        .then((checker) => { if (checker) mgr.setDesignCandidateChecker(checker); }).catch(() => {});
     }
     mountRuntimeRoutes(app, options.runtime, {
       serviceNotifications: svc.serviceNotifications,
@@ -950,6 +999,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
       publicMemoryEntry:prefix=>publicMemoryService?.entryByPrefix(prefix),
       iterations: svc.noteIterations,
       validateRecordSources: refs=>svc.noteRelations.verifySources(refs),
+      ...(diagnostics ? { requiresWorktree: (noteId: string, workspace: string) => managedRepairRequiresWorktree((id) => diagnostics.findings.noteIds().has(id), noteId, workspace) } : {}),
       rooms, isPublic, actor: (c) => authId(c) ?? (isPublic(c) ? "public" : "local"), authPartition: (c) => authId(c) ?? null,
       ...(ledgerDir ? { readStateFile: appData(ledgerDir, 'notifications').path('read-state.json') } : {}),
       stillAuthenticated,sync:{enabled,journal,sources:new RuntimeSyncSources(options.runtime)},
@@ -958,6 +1008,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
       ...(options.revealFile ? { revealFile: options.revealFile } : {}),
       ...(options.deployQueue ? { deployQueue: options.deployQueue } : {}),
       ...(verifyService ? { verifyService } : {}),
+      ...(options.platformReports ? { platformReports: options.platformReports } : {}),
       providerBalances: (providers) => svc.modelBalances(providers, { waitMs: 0 }),
       cachedBalances: (providers) => svc.modelBalancesCached(providers),
       // 页面级通知合并进 runtime 实时流：浏览器只保留一条 SSE（app=1）。
@@ -1091,6 +1142,13 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     engine: privacyEngine,
     allowed: canReadPrivacy,
     canEdit: canEditPrivacy
+  });
+  // 研发记录（docs/requirements/development-harness §P1a）：只读，和安全 Harness 同一个查看权限
+  mountDevelopmentHarness(app, {
+    ...(options.runtime ? { runtime: options.runtime } : {}),
+    repoRoot: resolveRepoRoot(fileURLToPath(new URL("../../../", import.meta.url))),
+    ...(diagnostics ? { diagnosticsFindings: () => diagnostics.findings.all(), selfHealFindings: () => diagnostics.selfHeal?.store.state.findings ?? [] } : {}),
+    allowed: canReadPrivacy
   });
 
   /**

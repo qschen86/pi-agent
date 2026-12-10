@@ -26,16 +26,16 @@ const FLOWS=[
 {w:'ai',t:'自由构建',s:'继承变量与组件，不限制业务创新；颜色、字号、圆角、层级只用变量。'},
 {w:'auto',t:'增量规范检查',s:'回合结束对照基线查 6 类硬编码；有新增违规就续发给会话改，最多 2 次，不打断编码。'},
 {w:'auto',t:'交付前自动打磨',s:'本轮改过界面文件时，起演示预览，查手机 / PC × 浅 / 夜；阻断问题自动续发修。',jump:[1,'没通过？看「打磨没过」'],edge:'通过'},
-{w:'auto',t:'AI 视觉评审',s:'打磨通过后，后台把截图交给看图模型对照规范评审；重要和一般问题下一轮提醒一次，只提醒、不拦发布。'},
+{w:'auto',t:'视觉基准与 AI 评审',s:'打磨通过后，首屏截图和你确认过的基准逐像素比，变了等你接受或保留；后台再交给看图模型评审。都只提醒、不拦发布。'},
 {w:'user',t:'确认发布',s:'发布需要你单独确认。'},
 {w:'gate',t:'部署门禁',s:'改过的每个界面文件，都要有「内容相同、检查通过」的记账，缺一就拦。',jump:[2,'被拦？看「门禁拦截」'],edge:'放行'},
 {w:'auto',t:'上线与持续观察',s:'后台 UI 评审按平台配置夜检；发现问题、规则过期都回到持续改进。',jump:[4,'发现问题？看「线上问题」'],end:true}
-],foot:['图里只画已经在跑的环节。','视觉评审在后台跑，只提醒不拦发布；夜检不是实时监控。']},
+],foot:['图里只画已经在跑的环节。','视觉基准和视觉评审只提醒不拦发布；夜检不是实时监控。']},
 {tab:'打磨没过',title:'分支：交付前自动打磨没通过',lead:'回合结束，平台检查本轮改过的界面；有阻断问题就把清单直接发回会话，让 AI 自己修。',nodes:[
 {w:'ai',t:'回合结束',s:'本轮改过界面文件才触发；只改后端或文档不触发。'},
-{w:'auto',t:'起演示预览并检查',s:'脱敏演示数据，不连线上。手机 390 / PC 1280 × 浅 / 夜，首屏和滚到底，截图最多 12 张。'},
-{w:'auto',t:'有阻断问题吗？',s:'页面报错、控制台 error、图片坏、手机横向滚动、文字裁切、文字重叠。',decide:true,outs:[['没有','记账「通过」，时间线一行「界面检查通过」。']],edge:'有'},
-{w:'auto',t:'续发给会话修',s:'列出文件、问题和截图。点击区域、小字号、重复返回只记录，不阻断。',loop:{to:0,label:'再查'},edge:'修满 2 次仍没过'},
+{w:'auto',t:'起演示预览并检查',s:'脱敏演示数据，不连线上。手机 390 / PC 1280 × 浅 / 夜，首屏和滚到底，再造加载中、空数据、接口出错三种状态各查一遍，截图最多 12 张。'},
+{w:'auto',t:'有阻断问题吗？',s:'页面报错、控制台 error、图片坏、手机横向滚动、文字裁切、文字重叠，以及加载中 / 空数据 / 出错时整页空白。',decide:true,outs:[['没有','记账「通过」，时间线一行「界面检查通过」。']],edge:'有'},
+{w:'auto',t:'续发给会话修',s:'列出文件、问题和截图。点击区域、小字号、重复返回、出错后仍在加载只记录，不阻断。',loop:{to:0,label:'再查'},edge:'修满 2 次仍没过'},
 {w:'auto',t:'不再拦会话',s:'时间线留一条通知；台账记「失败」，部署门禁会拦这些文件。',jump:[2,'后果见「门禁拦截」'],end:true}
 ],foot:['预览起不来、浏览器缺失或超过 90 秒，只记「未检查」，不阻断会话；但部署门禁不会把「未检查」当通过。']},
 {tab:'门禁拦截',title:'分支：部署门禁拦下候选',lead:'部署守候进程把请求、main 和线上合成候选，逐个核对改过的界面文件有没有通过记账。',nodes:[
@@ -128,27 +128,112 @@ let section='overview';
 let selectedAppId='heji-web',assetTheme='light',compFamily='all';
 let contracts=null,contractsLoading=false,contractsError='',contractApp='',contractNotice='';
 let reviews=null,reviewsLoading=false,reviewsError='',reviewForm={appId:'',route:''},reviewNotice='',reviewTimer=0;
+let baselines=null,baselinesLoading=false,baselinesError='',baselineForm={appId:'',routes:''},baselineNotice='',baselineTimer=0,baselineBusy=false;
 let contractEditor=null,contractLand=null,contractLandPanel=null;
 let contractDetail=null,contractDetailError='',contractDetailLoading=false,contractForm=null;
 let contractShots=null,contractShotsTimer=0,contractShotsBusy='';
 let contractRef=null,contractExport=null;
 const sectionScroll={},sectionDetails={};
-const ROOT='#/settings/designharness',TAB_STATE='piDesignHarnessTabs';
+const ROOT='#/settings/designharness',LEGACY=ROOT+'/rules',TAB_STATE='piDesignHarnessTabs';
 let activeRoute='',filePage=null,readerScroll=0,entrySection='overview',tabLayer=false,tabOwner='',dhPreviewHandle=null;
 const editors=new Map(),fileCache=new Map();
-function routeInfo(){const token=location.hash.startsWith(ROOT+'/')?location.hash.slice(ROOT.length+1):'';const m=/^(layer|file|quote)-(\d+)(?:-from-(\d+))?$/.exec(token);if(!m)return{kind:'root',key:'root'};let kind=m[1],id=Number(m[2]);const parent=m[3]===undefined?null:Number(m[3]);
+// 首页（ROOT）以「等你拍板」为中心；原来的分区视图挪到「规则与原理」（LEGACY），文件 / 分层 / 流程页都挂在它下面。
+function routeInfo(){const token=location.hash.startsWith(ROOT+'/')?location.hash.slice(ROOT.length+1):'';if(!token)return{kind:'home',key:'home'};if(token==='rules')return{kind:'root',key:'root'};if(token==='records')return{kind:'records',key:token};let p=/^app-([a-z][a-z0-9-]*)$/.exec(token);if(p)return{kind:'app',appId:p[1],key:token};p=/^approve-([a-z][a-z0-9-]*)-(r\d{4,})$/.exec(token);if(p)return{kind:'approve',appId:p[1],revision:p[2],key:token};const m=/^(layer|file|quote)-(\d+)(?:-from-(\d+))?$/.exec(token);if(!m)return{kind:'home',key:'home'};let kind=m[1],id=Number(m[2]);const parent=m[3]===undefined?null:Number(m[3]);
  // The settings route whitelist only admits layer / file / quote, so flow pages ride on file-<FILES.length + tab>.
  if(kind==='file'&&parent===null&&id>=FILES.length){kind='flow';id-=FILES.length;}
- if(!({layer:LAYERS,flow:FLOWS}[kind]||FILES)[id]||parent!==null&&!LAYERS[parent])return{kind:'root',key:'root'};return{kind,id,parent,key:token};}
+ if(!({layer:LAYERS,flow:FLOWS}[kind]||FILES)[id]||parent!==null&&!LAYERS[parent])return{kind:'home',key:'home'};return{kind,id,parent,key:token};}
 function pageRoute(kind,id,parent=layer){return `${ROOT}/${kind}-${id}${kind!=='layer'&&parent!==null?'-from-'+parent:''}`;}
 function navigate(hash){if(location.hash===hash){activeRoute='';syncRoute();return;}if(window.piRouter?.navigate)window.piRouter.navigate(hash);else location.hash=hash;}
-function navigation(){const r=routeInfo();return{internal:r.kind!=='root',title:r.kind==='flow'?'核心工作流':r.kind==='layer'?LAYERS[r.id].name:r.kind==='file'?FILES[r.id].name:r.kind==='quote'?'引用并修改':'设计 harness',backHref:r.kind==='quote'?pageRoute('file',r.id,r.parent):r.kind==='file'&&r.parent!==null?pageRoute('layer',r.parent):r.kind==='root'?'#/settings':ROOT,backLabel:r.kind==='quote'?'返回文档':r.kind==='file'&&r.parent!==null?'返回'+LAYERS[r.parent].name:r.kind==='root'?(tabLayer?'返回进入时的标签':'返回设置'):'返回设计 harness'};}
-function historyOwner(){const n=history.state?.piNav;return n?`${n.gen}:${n.idx}`:ROOT;}
-function syncTabLayer(){if(location.hash!==ROOT)return;if(window.piTabHistory){const owner=historyOwner();if(history.state?.[TAB_STATE]?.owner!==owner){window.piTabHistory.beginPage?.();history.replaceState({...history.state,[TAB_STATE]:{owner}},'',location.href);}tabOwner=owner;return;}const owner=historyOwner(),marker=history.state?.[TAB_STATE];if(marker?.owner===owner){tabOwner=owner;entrySection=marker.entry;section=marker.current;tabLayer=true;}else if(tabOwner!==owner){tabOwner=owner;entrySection=section;tabLayer=false;if(marker){const state={...history.state};delete state[TAB_STATE];history.replaceState(state,'',location.href);}}}
-function mainSection(){return section==='workflow'||section==='loop'||section==='review'?'workflow':section==='assets'||section==='components'||section==='contracts'?'assets':section==='log'?'log':'overview';}
-function subNavigation(){const group=mainSection();if(group==='workflow'){const items=[['workflow','设计流程'],['loop','持续改进'],['review','视觉评审']];return `<div class="inpage-tabs dh-subnav" data-tab-nav="design-harness-sub" role="tablist" aria-label="流程分区">${items.map(([id,label])=>`<button role="tab" aria-selected="${section===id}" data-action="goSection('${id}')">${label}</button>`).join('')}</div>`;}if(group==='assets'){const items=[['assets','变量画廊'],['components','组件活样本'],['contracts','设计合同']];return `<div class="inpage-tabs dh-subnav" data-tab-nav="design-harness-assets" role="tablist" aria-label="设计资产分区">${items.map(([id,label])=>`<button role="tab" aria-selected="${section===id}" data-action="goSection('${id}')">${label}</button>`).join('')}</div>`;}return '';}
+function navigation(){const r=routeInfo();if(r.kind==='home')return{internal:false,title:'设计 harness',backHref:'#/settings',backLabel:'返回设置'};if(r.kind==='root')return{internal:true,title:'规则与原理',backHref:ROOT,backLabel:tabLayer?'返回进入时的标签':'返回设计 harness'};if(r.kind==='records')return{internal:true,title:'检查与上线记录',backHref:ROOT,backLabel:'返回设计 harness'};if(r.kind==='app')return{internal:true,title:ovApp(r.appId)?.name||'应用',backHref:ROOT,backLabel:'返回设计 harness'};if(r.kind==='approve')return{internal:true,title:'批准风格变更',backHref:appRoute(r.appId),backLabel:'返回'+(ovApp(r.appId)?.name||'应用')};return{internal:true,title:r.kind==='flow'?'核心工作流':r.kind==='layer'?LAYERS[r.id].name:r.kind==='file'?FILES[r.id].name:'引用并修改',backHref:r.kind==='quote'?pageRoute('file',r.id,r.parent):r.kind==='file'&&r.parent!==null?pageRoute('layer',r.parent):LEGACY,backLabel:r.kind==='quote'?'返回文档':r.kind==='file'&&r.parent!==null?'返回'+LAYERS[r.parent].name:'返回规则与原理'};}
+function historyOwner(){const n=history.state?.piNav;return n?`${n.gen}:${n.idx}`:LEGACY;}
+function syncTabLayer(){if(location.hash!==LEGACY)return;if(window.piTabHistory){const owner=historyOwner();if(history.state?.[TAB_STATE]?.owner!==owner){window.piTabHistory.beginPage?.();history.replaceState({...history.state,[TAB_STATE]:{owner}},'',location.href);}tabOwner=owner;return;}const owner=historyOwner(),marker=history.state?.[TAB_STATE];if(marker?.owner===owner){tabOwner=owner;entrySection=marker.entry;section=marker.current;tabLayer=true;}else if(tabOwner!==owner){tabOwner=owner;entrySection=section;tabLayer=false;if(marker){const state={...history.state};delete state[TAB_STATE];history.replaceState(state,'',location.href);}}}
+function mainSection(){return section==='workflow'||section==='loop'||section==='review'||section==='baseline'?'workflow':section==='assets'||section==='vars'||section==='components'||section==='contracts'?'assets':section==='log'?'log':'overview';}
+function subNavigation(){const group=mainSection();if(group==='workflow'){const items=[['workflow','设计流程'],['loop','持续改进'],['review','视觉评审'],['baseline','视觉基准']];return `<div class="inpage-tabs dh-subnav" data-tab-nav="design-harness-sub" role="tablist" aria-label="流程分区">${items.map(([id,label])=>`<button role="tab" aria-selected="${section===id}" data-action="goSection('${id}')">${label}</button>`).join('')}</div>`;}if(group==='assets'){const items=[['assets','总览'],['vars','变量画廊'],['components','组件活样本'],['contracts','设计合同']];return `<div class="inpage-tabs dh-subnav" data-tab-nav="design-harness-assets" role="tablist" aria-label="设计资产分区">${items.map(([id,label])=>`<button role="tab" aria-selected="${section===id}" data-action="goSection('${id}')">${label}</button>`).join('')}</div>`;}return '';}
 function renderNavigation(){const n=shell.querySelector('#section-nav');n.hidden=routeInfo().kind!=='root';n.className='section-nav';n.innerHTML='<div class="inpage-tabs dh-primary-tabs" role="tablist" aria-label="内容分区" data-tab-nav="design-harness">'+SECTIONS.map(([id,name])=>`<button role="tab" id="nav-${id}" aria-controls="section-panel" aria-selected="${mainSection()===id}" tabindex="${mainSection()===id?0:-1}" data-action="goSection('${id}')">${name}</button>`).join('')+'</div>';}
 function sectionTitle(title,desc){return `<div class="section-heading"><h2>${esc(title)}</h2><p class="muted">${esc(desc)}</p></div>`;}
+
+// ---- 设计资产总览：应用 → 操作 → 能力 → 治理。只汇总已有能力，不编造入口。
+let hubCap='';
+const HUB_ICON={
+ globe:'<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 3 2.5 15 0 18M12 3c-2.5 3-2.5 15 0 18"/>',
+ code:'<path d="M8 6l-4 6 4 6M16 6l4 6-4 6M13 5l-2 14"/>',
+ upload:'<path d="M12 4v10M8 10l4 4 4-4M5 19h14"/>',
+ inherit:'<circle cx="7" cy="18" r="2.6"/><circle cx="7" cy="6" r="2.6"/><circle cx="17" cy="9" r="2.6"/><path d="M7 8.6v6.8M9.6 6H13a4 4 0 0 1 0 8H9.6"/>',
+ arrow:'<path d="M6 12h12M13 7l5 5-5 5"/>'
+};
+function hubIcon(kind){return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${HUB_ICON[kind]||''}</svg>`;}
+function hubType(app){if(app.appId==='heji-web')return '平台规范';return (app.counts?.custom||0)>0?'独立规范':'继承规范';}
+function hubTypeNote(app){const c=app.counts||{};return `${c.light||0} 个变量 · 继承 ${c.inherited||0} 项 · 覆盖平台 ${c.overridden||0} 项 · 自有 ${c.custom||0} 项`;}
+function hubContract(appId){const c=contracts?.apps?.find(a=>a.appId===appId);if(!c)return {text:'合同状态读取中',tone:'neutral'};return c.activeRevision?{text:`生效 ${c.activeRevision}`,tone:'ok'}:{text:'未签发',tone:'warn'};}
+const HUB_OPS=[['url','从网站提取','读公网页面颜色、字号、圆角'],['source','从源码提取','按当前工作区起草这一版'],['import','导入设计规范','编辑 DESIGN.md 后校验存草稿'],['inherit','继承应用规范','按另一个应用的 token 起草']];
+function hubOps(){return `<div class="dh-hub-tiles">${HUB_OPS.map(([kind,label,hint])=>`<button type="button" class="dh-hub-tile" data-action="assetOp('${kind}')" title="${esc(hint)}">${hubIcon(kind==='url'?'globe':kind==='source'?'code':kind==='import'?'upload':'inherit')}<span>${esc(label)}</span><small>${esc(hint)}</small></button>`).join('')}</div>`;}
+function hubApps(){const apps=catalog?.assets?.apps||[];if(!apps.length)return '<section class="panel"><p class="muted">当前工作区未读取到已登记的应用设计资产。</p></section>';
+ return `<div class="file-list dh-hub-apps">${apps.map(a=>{const c=hubContract(a.appId),main=a.appId==='heji-web';
+  return `<button type="button" class="file dh-hub-row" data-action="openAssetApp('${esc(a.appId)}')" title="${esc(hubTypeNote(a))}"><span class="dh-hub-appicon${main?' is-main':''}" aria-hidden="true">${esc([...a.name][0]||'')}</span><span class="dh-hub-row-main"><strong>${esc(a.name)}</strong><small>${esc(hubType(a))} · <span class="dh-hub-state is-${c.tone}">${esc(c.text)}</span></small></span><em aria-hidden="true">›</em></button>`;}).join('')}</div>`;}
+function hubCaps(){const st=mwg?.status||{},a=mwg?.activity||{};
+ const rows=[
+  ['design-md','DESIGN.md 标准','0.4.0 · 官方导出器（锁定）'],
+  ['mwg','Modern Web Guidance',mwg?.failed?'暂不可读':st.available?`${esc(st.version||'1.0.4')} · ${esc(String(st.guides||0))} 篇指南`:'当前不可用 · 宿主未安装'],
+  ['stitch','Stitch 设计提取','上游文字快照 · 不连云'],
+  ['google','Google 审美指南','上游文字快照 · 仅做反例自查'],
+  ['usability','对比度与可用性检查','14 项人工检查 + 自动对比度断言']
+ ];
+ const detail=hubCapDetail();
+ return `<div class="file-list dh-hub-caps">${rows.map(([id,name,meta])=>`<button type="button" class="file dh-hub-cap" data-action="hubCapability('${id}')" aria-expanded="${hubCap===id}"><span class="dh-hub-capmain"><strong>${esc(name)}</strong><small>${meta}</small></span><em>版本与调用记录</em></button>`).join('')}</div>`+detail;}
+function hubCapDetail(){
+ if(hubCap==='design-md')return `<section class="panel dh-hub-capdetail" aria-label="DESIGN.md 标准"><h3>DESIGN.md 标准</h3><p>官方 @google/design.md 0.4.0（宿主锁定）。DESIGN.md 是交换视图，CSS 仍是 token 源；也能导出 Tailwind v3 / v4 与 DTCG。</p><p class="muted">调用记录：设计合同页「导出给其他工具」「在这一版上编辑」；命令行 design-md.mjs export / lint / generate。宿主没装或版本不符时，导出会明确报不可用。</p>${fileRows([0,12])}</section>`;
+ if(hubCap==='mwg'){const st=mwg?.status||{},a=mwg?.activity||{};if(mwg?.failed)return `<section class="panel dh-hub-capdetail" aria-label="Modern Web Guidance"><h3>Modern Web Guidance</h3><p class="muted">暂时读不到外部规范状态。</p></section>`;const top=(a.topGuides||[]).slice(0,3).map(g=>`<li><span>${esc(g.id)}</span><b>${esc(g.count)} 次</b></li>`).join('');return `<section class="panel dh-hub-capdetail" aria-label="Modern Web Guidance"><h3>Modern Web Guidance</h3><p>锁定 ${esc(st.version||'1.0.4')}，离线可查、遥测已关闭；只管实现写法，视觉仍以本规范为准。</p><p class="muted">调用记录：近 ${esc(String(a.days||14))} 天扫到 ${esc(String(a.found||0))} 处过时写法、${esc(String(a.scans||0))} 次扫描；视觉评审页与回合末扫描共用同一份指南。</p>${top?`<ul class="dh-drift-list">${top}</ul>`:''}${st.available?'':'<p class="muted">当前不可用，读不到指南清单。</p>'}</section>`;}
+ if(hubCap==='stitch')return `<section class="panel dh-hub-capdetail" aria-label="Stitch 设计提取"><h3>Stitch 设计提取</h3><p>上游 Stitch 的提取与审美指南以锁定文字快照放在界面打磨技能 references/upstream/，不连 Stitch 云、不拉在线资源。</p><p class="muted">用在哪：新应用或用户明说重新设计时，用它定方向；已签发合同的应用只拿来做反例自查。</p></section>`;
+ if(hubCap==='google')return `<section class="panel dh-hub-capdetail" aria-label="Google 审美指南"><h3>Google 审美指南</h3><p>Google 前端审美与 Stitch 品味指南同样是锁定文字快照，只在审美分层 C 层（新应用 / 明说重新设计）用来定方向。</p><p class="muted">调用记录：界面打磨技能出稿前按需读取，不进回合末自动检查。</p></section>`;
+ if(hubCap==='usability')return `<section class="panel dh-hub-capdetail" aria-label="对比度与可用性检查"><h3>对比度与可用性检查</h3><p>PB-001 把基础可用性落到逐场景断言与真实截图：无重叠、裁切、遮挡、横滑，操作可达；文字色与底色跑对比度检查。</p><p class="muted">调用记录：改界面时回合末由棘轮与浏览器体检执行；需要完整验收报告时走深度体检。</p>${fileRows([2,22,30])}</section>`;
+ return '';
+}
+function hubGov(){const d=catalog?.drift,active=(contracts?.apps||[]).filter(a=>a.activeRevision).length,total=contracts?.apps?.length||0;
+ const cards=[
+  ['规范与版本','可追溯',contracts?`${total} 份合同 · ${active} 份生效`:'合同状态待读取'],
+  ['漂移检查','增量治理',d?`近 ${esc(String(d.days))} 天 ${esc(String(d.hits))} 次命中`:'回合内检查，对照基线'],
+  ['浏览器体检','多端检查','手机 / 电脑 × 浅 / 夜'],
+  ['交付门禁','证据校验','候选一致、覆盖齐全才放行']
+ ];
+ return `<div class="dh-hub-tiles">${cards.map(([k,v,n])=>`<div class="dh-hub-gov"><span class="dh-hub-gov-k">${esc(k)}</span><span class="dh-hub-gov-v">${esc(v)}</span><span class="dh-hub-gov-n">${esc(n)}</span></div>`).join('')}</div>`;}
+function hubMore(){const comps=(catalog?.assets?.components||[]).length;
+ const rows=[
+  ['components','组件活样本',comps?`${comps} 类组件`:'组件目录'],
+  ['contracts','设计合同',contracts?`${contracts.apps.length} 个应用`:'起草 / 批准 / 回退'],
+  ['review','视觉评审','最近 20 次'],
+  ['baseline','视觉基准','截图比对 · 待确认'],
+  ['overview','四层规范与核心文件',`${FILES.length} 份文件`]
+ ];
+ return `<div class="file-list">${rows.map(([id,name,tail])=>`<button type="button" class="file" data-action="goSection('${id}')"><span><strong>${esc(name)}</strong></span><em>${esc(tail)} ›</em></button>`).join('')}</div>`;}
+function hubView(){
+ const apps=catalog?.assets?.apps||[],active=(contracts?.apps||[]).filter(a=>a.activeRevision).length;
+ const version=catalog?.changelog?.version;
+ const hero=`<section class="dh-hub-hero"><div class="dh-hub-hero-body"><span class="dh-hub-eyebrow"><span class="dh-hub-dot" aria-hidden="true"></span>设计 harness${version?` · ${esc(version)}`:''}</span><h2>设计与规范，可查、可管、可追溯</h2><p class="muted">${apps.length?`${apps.length} 个应用 · ${active} 份合同生效 · ${Math.max(0,apps.length-active)} 个未签发`:'正在读取应用设计资产…'}</p></div><button type="button" class="dh-hub-orb" data-action="goSection('log')" aria-label="查看最近变更">${hubIcon('arrow')}</button></section>`;
+ const loading=!catalog&&loading?'<p class="muted" role="status">正在读取设计资产…</p>':'';
+ return hero+loading+`<div class="dh-hub-sec"><div class="section-head"><h2>应用设计资产</h2><button type="button" class="quiet dh-hub-plus" data-action="readFile(32)" aria-label="查看应用注册表">应用注册表 →</button></div>${hubApps()}</div>`+`<div class="dh-hub-cols"><div class="dh-hub-sec dh-hub-ops"><div class="section-head"><h2>设计资产操作</h2></div>${hubOps()}</div><div class="dh-hub-sec dh-hub-caps-sec"><div class="section-head"><h2>设计能力资产</h2></div>${hubCaps()}</div><div class="dh-hub-sec dh-hub-govsec"><div class="section-head"><h2>质量治理</h2></div>${hubGov()}</div><div class="dh-hub-sec dh-hub-more"><div class="section-head"><h2>更多入口</h2><small>原有分区不变</small></div>${hubMore()}</div></div>`;
+}
+// 应用行 → 该应用的变量画廊；四个操作 → 合同页对应的既有流程。
+function openAssetApp(id){selectedAppId=id;contractApp=id;goSection('vars');}
+async function assetOp(kind){
+ const id=selectedAppId||'heji-web';contractApp=id;
+ if(kind==='import'){await assetImport();return;}
+ contractForm=null;contractEditor=null;contractRef=null;contractDetail=null;contractNotice='';contractDetailError='';
+ if(kind==='source'){contractForm={appId:id,kind:'draft'};goSection('contracts');return;}
+ if(!contracts&&!contractsLoading)await loadContracts();
+ const app=contracts?.apps?.find(a=>a.appId===id);
+ if(!app?.activeRevision){contractDetailError=`${app?app.name:id} 还没有生效版本：先在「起草当前工作区这一版」起草并由人批准，再从生效版提取或继承。`;goSection('contracts');return;}
+ contractRef={appId:id,url:'',fromApp:'',busy:'',error:''};
+ goSection('contracts');
+}
+async function assetImport(){
+ const id=selectedAppId||'heji-web';contractApp=id;contractForm=null;contractRef=null;contractEditor=null;contractDetail=null;contractNotice='';contractDetailError='';
+ if(!contracts&&!contractsLoading)await loadContracts();
+ const app=contracts?.apps?.find(a=>a.appId===id);
+ if(!app||!app.activeRevision){contractDetailError=`${app?app.name:id} 还没有生效版本：先在「起草当前工作区这一版」起草并由人批准，再在这一版上导入 DESIGN.md。`;goSection('contracts');return;}
+ goSection('contracts');
+ await contractEdit(app.activeRevision);
+}
+function hubCapability(id){hubCap=hubCap===id?'':id;home();}
 function versionTag(v){return v?`<span class="tag neutral dh-version">${esc(v)}</span>`:'';}
 const RULE_LABEL={'color-literal':'写死色值','font-size-px':'写死字号','radius-px':'写死圆角','z-index-literal':'写死层级','inline-style-literal':'JS 里内联色值','base-token-redefine':'重定义基础 token','deprecated-token':'使用已弃用旧档'};
 function driftPanel(){const d=catalog?.drift;if(!d)return '';const head=`<div class="section-head"><h2>漂移统计</h2><small>近 ${esc(d.days)} 天 · 回合内检查</small></div>`;if(!d.hits&&!d.cleared)return `<section class="dh-drift">${head}<p class="muted">近 ${esc(d.days)} 天没有新增设计违规。改界面时，规则命中会记在这里。</p></section>`;const rows=(list,key)=>list.slice(0,3).map(x=>`<li><span>${esc(key==='rule'?(RULE_LABEL[x.rule]||x.rule):x[key])}</span><b>${esc(x.count)}</b></li>`).join('');return `<section class="dh-drift">${head}<dl class="dh-drift-nums"><div><dt>命中</dt><dd>${esc(d.hits)} 次</dd></div><div><dt>违规</dt><dd>${esc(d.violations)} 处</dd></div><div><dt>之后改好</dt><dd>${esc(d.cleared)} 次</dd></div></dl>`+(d.byRule&&d.byRule.length?`<details class="panel"><summary>最常踩的规则与文件</summary><h3>规则</h3><ul class="dh-drift-list">${rows(d.byRule,'rule')}</ul><h3>文件</h3><ul class="dh-drift-list">${rows(d.byFile,'file')}</ul></details>`:'')+`<p class="dh-drift-note muted">提醒用尽仍未改掉的会在会话时间线留通知，部署门禁是最后一道。</p></section>`;}
@@ -386,7 +471,7 @@ function landPrompt(app,d,pick){
  const how=app.tokenAuthority==='design-md'
   ?[`token 权威是 DESIGN.md：把目标稿写进 ${app.workspace}/.design/DESIGN.md（只带上面勾选的改动），再运行 node scripts/design-md.mjs generate --app ${app.appId} --write 重新生成，不要手改生成物。`]
   :[`token 权威是 CSS（legacy-source）：按 ${app.workspace}/.design/token-map.json 找到每个 token 对应的 CSS 变量，改 CSS 源（colors.dark.* 对应夜间主题）；不要手改 .design/DESIGN.md，它是导出视图。`,`改完运行 node scripts/design-md.mjs export --app ${app.appId} 确认导出结果里这些 token 已是目标值；用到这些变量的页面在手机浅色 / 夜间各看一眼。`];
- return [`请把设计合同里已确认的差异落地到「${app.name}」（${app.appId}，工作区 ${app.workspace}）。`,`生效版本 ${d.changes.from}，目标稿 ${d.revision.revision}（${SOURCE_LABEL[d.revision.source]||d.revision.source}）。目标稿全文：node scripts/design-revisions.mjs show --app ${app.appId} --revision ${d.revision.revision} --snapshot`,'','只落地这些改动（没列出的不要动）：',...items.map(line),...(pick.body?['- 正文：目标稿的说明文字有改动，同步到这个应用的设计规范文档（design-system.md 等）。']:[]),'',...how,'完成后不要批准生效：告诉我去 设置 → 设计 harness → 设计合同 起草当前工作区这一版，由人看差异后批准。'].join('\n');
+ return [`请把设计合同里已确认的差异落地到「${app.name}」（${app.appId}，工作区 ${app.workspace}）。`,`生效版本 ${d.changes.from}，目标稿 ${d.revision.revision}（${SOURCE_LABEL[d.revision.source]||d.revision.source}）。目标稿全文：node scripts/design-revisions.mjs show --app ${app.appId} --revision ${d.revision.revision} --snapshot`,'','只落地这些改动（没列出的不要动）：',...items.map(line),...(pick.body?['- 正文：目标稿的说明文字有改动，同步到这个应用的设计规范文档（design-system.md 等）。']:[]),'',...how,'完成后不用自己起草，也不要批准生效：这一轮结束、平台检查跑完后，会自动把当前工作区这一版起草成新版本，由人在「设置 → 设计 harness」看差异后批准。'].join('\n');
 }
 async function contractLandOpen(){
  const d=contractDetail;if(!d||!d.changes)return;
@@ -395,31 +480,7 @@ async function contractLandOpen(){
  contractLand={appId:d.appId,revision:d.revision.revision,prompt:landPrompt(app,d,pick),count:pick.accept.length+(pick.body?1:0)};contractLandPanel=null;home();
  document.getElementById('contract-land')?.scrollIntoView({block:'nearest'});
 }
-function mountContractLand(){
- const slot=app?.querySelector('#contract-land');if(!slot||!contractLand)return;
- if(contractLandPanel&&contractLandPanel._for===contractLand){slot.replaceWith(contractLandPanel);return;}
- const land=contractLand;const panel=h('section',{class:'dh-contract-form dh-contract-land','aria-label':'交给 AI 落地'});panel._for=land;contractLandPanel=panel;slot.replaceWith(panel);
- panel.append(h('p',{role:'status'},'正在准备会话…'));
- (async()=>{try{
-  await rtLoadProfiles();
-  const defaults={...rtForm()},profiles=(ui.rt.profiles||[]).filter(p=>p.state==='executable');
-  const runtime=h('select',{'aria-label':'落地会话运行时'},profiles.map(p=>h('option',{value:p.runtimeKind,selected:p.runtimeKind===defaults.runtimeKind},RT_KIND[p.runtimeKind]||p.runtimeKind)));
-  const workspace=h('input',{'aria-label':'落地会话工作目录',value:catalog?.workspace||defaults.workspace||''});
-  const prompt=h('textarea',{'aria-label':'交给会话的说明',rows:'8',spellcheck:'false'});prompt.value=land.prompt;
-  const status=h('p',{role:'status','aria-live':'polite'});
-  const send=h('button',{type:'submit',class:'btn small',disabled:!profiles.length},'新建会话去落地');
-  const cancel=h('button',{type:'button',class:'quiet',onclick:()=>{contractLand=null;contractLandPanel=null;home();}},'取消');
-  const config=()=>{const kind=runtime.value;return{runtimeKind:kind,model:rtDraftValue(kind,'model')||'',effort:rtDraftValue(kind,'effort')||'',permissionMode:rtDraftValue(kind,'permissionMode')||rtDefaultPermission(kind)};};
-  let job=null,timer=0;
-  const form=h('form',{},h('h4',{},`交给 AI 落地 · ${land.revision} 的 ${land.count} 项`),h('p',{class:'muted'},'新建一个独立工作区的会话，按下面的说明改源码；改完由你在这里起草、看差异、批准。'),h('label',{},'说明',prompt),h('div',{class:'dh-conversation-config'},h('label',{},'运行时',runtime),h('label',{},'工作目录',workspace)),status,h('div',{class:'dh-contract-form-actions'},cancel,send));
-  form.onsubmit=e=>{e.preventDefault();if(job?.running)return;if(!prompt.value.trim()){status.textContent='说明不能是空的';return;}if(!workspace.value.trim().startsWith('/')){status.textContent='请填写有效的绝对工作目录';workspace.focus();return;}
-   if(!job)job=rtBgSubmit({...config(),key:rtKey(),workspace:workspace.value.trim(),worktree:true,prompt:prompt.value.trim(),attachmentIds:[]},[],{hash:location.hash});else void rtBgRun(job);
-   runtime.disabled=workspace.disabled=prompt.disabled=send.disabled=true;status.textContent='正在创建会话…';
-   const tick=()=>{clearTimeout(timer);if(!panel.isConnected&&contractLandPanel!==panel)return;if(job.createdId){status.replaceChildren(h('span',{},'会话已创建 '),h('a',{href:'#/rt/'+job.createdId},'打开会话'));send.hidden=true;cancel.textContent='收起';return;}if(job.error&&!job.running){status.textContent=job.error;send.textContent='重试创建';send.disabled=false;return;}timer=setTimeout(tick,300);};tick();
-  };
-  panel.replaceChildren(form);if(!profiles.length)status.textContent='暂无可执行的运行时，请先在设置中检查连接';
- }catch(error){panel.replaceChildren(h('p',{role:'alert'},error?.message||'准备会话失败'));}})();
-}
+function mountContractLand(){const slot=app?.querySelector('#contract-land');if(!slot||!contractLand)return;mountLand(slot,contractLand,()=>{contractLand=null;contractLandPanel=null;home();});}
 function formHtml(){
  if(!contractForm)return '';
  const f=contractForm;
@@ -523,7 +584,7 @@ async function contractExportLoad(){
 function contractRefOpen(){contractRef={appId:contractApp,url:'',fromApp:'',busy:'',error:''};contractForm=null;contractEditor=null;contractNotice='';home();document.getElementById('contract-ref-url')?.focus({preventScroll:true});}
 function contractRefCancel(){contractRef=null;home();}
 function refHtml(app){
- const r=contractRef;if(!r||r.appId!==app.appId)return '';
+ const r=contractRef;if(!r||r.appId!==app.appId||!app.activeRevision)return '';
  const others=(contracts?.apps||[]).filter(a=>a.appId!==app.appId);
  const dis=r.busy?'disabled':'';
  const status=r.busy==='url'?'<p class="muted" role="status">正在打开网址读样式（浅色、夜间各一次，约 10～30 秒）…</p>':r.busy==='app'?'<p class="muted" role="status">正在读取参考应用的 token…</p>':'';
@@ -548,7 +609,7 @@ async function loadContracts(){
  contractsLoading=true;contractsError='';
  try{contracts=await api('/api/design-harness/contracts');if(!contractApp||!contracts.apps.some(a=>a.appId===contractApp))contractApp=selectedAppId&&contracts.apps.some(a=>a.appId===selectedAppId)?selectedAppId:(contracts.apps[0]?.appId||'');}
  catch(e){contractsError=e?.message||'请检查连接后重试。';}
- finally{contractsLoading=false;if(routeInfo().kind==='root'&&section==='contracts')home();}
+ finally{contractsLoading=false;if(routeInfo().kind==='root'&&(section==='contracts'||section==='assets'))home();else repaintPage(['app','approve']);}
 }
 function contractsRetry(){contracts=null;contractsError='';void loadContracts();}
 function chooseContractApp(id){contractApp=id;contractRef=null;contractExport=null;contractShots=null;clearTimeout(contractShotsTimer);contractShotsTimer=0;contractNotice='';contractDetail=null;contractDetailError='';contractForm=null;contractEditor=null;contractLand=null;contractLandPanel=null;home();scrollContent(0);}
@@ -638,6 +699,446 @@ async function reviewStart(){
  catch(e){reviewNotice='';reviewsError='';if(reviews)reviews.job={state:'failed',route:reviewForm.route,reason:e?.message||'请求没有送达'};}
  reviewSchedule();home();
 }
+// ---- 首页 / 记录 / 应用详情 / 批准页 / 改风格弹层：数据来自 /api/design-harness/overview（只读汇总）与设计合同接口 ----
+const MODE_ORDER=['enforced','advisory','off'];
+const MODE_TEXT={enforced:['严格','没通过检查就不能上线。平台维护的应用默认都是这一档。'],advisory:['只提醒','检查照做，查出问题只提醒、不拦上线；完全没检查过的改动仍会拦下。'],off:['不检查','不做界面检查，也不拦上线。只建议给临时试验的应用用。']};
+const EV_TONE={checked:'ok','check-failed':'warn',reworked:'warn',blocked:'bad',bypassed:'bad',approved:'accent',reviewed:'neutral',mode:'neutral'};
+const REC_FILTERS=[['all','全部'],['blocked','拦下的'],['bypassed','绕过的']];
+const SAFE_ICON_RE=/^\/(?:icons|games\/[a-z0-9-]+)\/[\w.-]+\.(?:svg|png)$/;
+const APPROVER_KEY='piDesignApprover';
+let ov=null,ovLoading=false,ovError='',showAllApps=false,recFilter='all',recApp='',modePick=null,approve=null,appShots={},landPanel=null,requestDlg=null,fixing={};
+function appRoute(id){return `${ROOT}/app-${id}`;}
+function ovApp(id){return ov?.apps?.find(a=>a.appId===id)||null;}
+function revNo(rev){const n=Number(String(rev||'').replace(/^r/,''));return n?`第 ${n} 版`:String(rev||'');}
+function appIcon(a,cls='dh-appicon'){return a?.icon&&SAFE_ICON_RE.test(a.icon)?`<img class="${cls}" src="${esc(a.icon)}" alt="" width="40" height="40" decoding="async">`:`<span class="${cls} is-letter" aria-hidden="true">${esc([...(a?.name||'?')][0])}</span>`;}
+function shDate(v,opt){const d=new Date(v);return Number.isNaN(d.getTime())?'':d.toLocaleString('sv-SE',{timeZone:'Asia/Shanghai',...opt});}
+function dayLabel(key){const today=shDate(Date.now(),{dateStyle:'short'}),yest=shDate(Date.now()-864e5,{dateStyle:'short'});const md=key.slice(5);return key===today?`今天 · ${md}`:key===yest?`昨天 · ${md}`:md;}
+function md(v){return shDate(v,{dateStyle:'short'}).slice(5);}
+function hhmm(v){return shDate(v,{hour:'2-digit',minute:'2-digit',hour12:false});}
+// 应用名要等汇总读到才知道：读到后就地补上设置顶栏的标题与返回（同 dev-harness 的做法）。
+function syncHeader(){const head=shell?.closest('.settings-app')?.querySelector('.settings-app-head');if(!head)return;const nav=navigation();const h1=head.querySelector('.settings-app-title h1');if(h1&&(window.matchMedia('(max-width: 760px)').matches||nav.internal))h1.textContent=nav.title;const back=head.querySelector('.settings-back');if(back){back.setAttribute('href',nav.backHref);back.setAttribute('aria-label',nav.backLabel);}}
+function paintPage(){syncHeader();const r=routeInfo();if(r.kind==='home')paintHome();else if(r.kind==='records')paintRecords();else if(r.kind==='app')paintApp(r.appId);else if(r.kind==='approve')paintApprove(r);else return;window.piSegSync?.();}
+function repaintPage(kinds){const k=routeInfo().kind;if(kinds.includes(k)&&shell?.isConnected)paintPage();}
+async function loadOverview(){
+ if(ovLoading)return;ovLoading=true;ovError='';
+ try{ov=await api('/api/design-harness/overview');}
+ catch(e){ovError=e?.message||'请检查连接后重试。';}
+ finally{ovLoading=false;repaintPage(['home','records','app','approve']);}
+}
+function ovRetry(){ov=null;ovError='';paintPage();void loadOverview();}
+function ovGate(){
+ if(ov)return '';
+ if(ovError)return `<section class="error-state dh-error" role="alert"><h3 class="error-state-title">暂时读不到检查记录</h3><p class="error-state-desc">${esc(ovError)}</p><div class="error-state-actions"><button type="button" class="btn small" data-action="ovRetry()">重新读取</button></div></section>`;
+ if(!ovLoading)void loadOverview();
+ return '<div class="dh-home-skel" role="status" aria-label="正在读取"><div class="skeleton dh-skel-card"></div><div class="skeleton dh-skel-line"></div><div class="skeleton dh-skel-line dh-skel-short"></div></div>';
+}
+const STATUS_ICON={ok:'<path d="M5 12l5 5L20 7"/>',warn:'<path d="M12 8v5M12 16.5v.5"/><circle cx="12" cy="12" r="9"/>',bad:'<path d="M12 3l9.5 17h-19z"/><path d="M12 10v4M12 17v.5"/>'};
+function statusIcon(tone){return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${STATUS_ICON[tone]||STATUS_ICON.ok}</svg>`;}
+function decisionCard(d,i,first){
+ const a=ovApp(d.appId),who=a?esc(a.name):'平台';
+ if(d.kind==='contract'){const no=revNo(d.revision);return `<article class="card dh-todo"><div class="dh-todo-head">${appIcon(a,'dh-appicon is-sm')}<span class="muted">${who} · 风格变更</span><span class="badge accent">待批准</span></div><h3>${esc(d.title)} · ${esc(no)}</h3><p class="muted">${esc(d.detail)}</p><div class="dh-todo-actions"><button type="button" class="btn${first?' primary':''}" data-action="openApprove('${esc(d.appId)}-${esc(d.revision)}')">看对比并批准</button>${d.aiJob&&!d.aiJob.gone?`<a class="btn ghost" href="#/rt/${esc(encodeURIComponent(d.aiJob.sessionId))}">打开会话</a>`:''}<button type="button" class="btn ghost" data-action="dismissDecision(${i})">先不改</button></div></article>`;}
+ if(d.kind==='review'){const shots=(d.shots||[]).map((s,k)=>`<button type="button" class="dh-todo-shot" data-action="decisionZoom(${i*10+k})" aria-label="放大看 ${s.viewport==='pc'?'电脑':'手机'}${s.theme==='dark'?'夜间':'浅色'}截图"><img src="${esc(reviewShotUrl(d.reviewId,s.name))}" alt="" loading="lazy" decoding="async"></button>`).join('');
+  const j=d.aiJob,starting=fixing[d.id],n=(d.findings||[]).length||1;
+  // 让 AI 修的进度：正在修 / 这轮停了还没有新评审 / 修过一次复查还有问题
+  const state=starting?{badge:'正在交给 AI',text:'正在新建会话…'}:!j||j.gone?null:j.busy?{badge:'AI 正在修',text:'AI 在独立工作区改这一页，改完平台会自动检查并重新评审。'}:Date.parse(j.createdAt)>Date.parse(d.at)?{badge:'等复查',text:'AI 这轮停下了，还没有新的评审结果。打开会话看它改了什么，或者再让它修一次。'}:{badge:'复查仍有问题',text:`AI 修过一次，重新评审还有 ${n} 个问题。`};
+  const fixBtn=starting||j?.busy?'':`<button type="button" class="btn${first?' primary':''}" data-action="fixReview(${i})">${j&&!j.gone?'再让 AI 修':'让 AI 修'}</button>`;
+  const open=j&&!j.gone?`<a class="btn${j.busy?(first?' primary':''):' ghost'}" href="#/rt/${esc(encodeURIComponent(j.sessionId))}">打开会话</a>`:'';
+  return `<article class="card dh-todo"><div class="dh-todo-head">${appIcon(a,'dh-appicon is-sm')}<span class="muted">${who} · ${esc(d.route||'')} · 视觉评审</span><span class="badge ${state?'accent':'warn'}">${esc(state?.badge||`${n} 个问题`)}</span></div><h3>${esc(d.title)}</h3>${state?`<p class="muted dh-todo-ai" role="status">${esc(state.text)}</p>`:''}${shots?`<div class="dh-todo-shots">${shots}</div>`:''}<div class="dh-todo-actions">${fixBtn}${open}<button type="button" class="btn ghost" data-action="dismissDecision(${i})">不算问题</button></div></article>`;}
+ if(d.kind==='baseline'){const shots=(d.baselineShots||[]).map((s,k)=>`<button type="button" class="dh-todo-shot" data-action="decisionZoom(${i*10+k})" aria-label="放大看 ${esc(s.route)} ${s.viewport==='pc'?'电脑':'手机'}${s.theme==='dark'?'夜间':'浅色'}"><img src="${esc(blUrl('compare',s.compareId,s.name))}" alt="" loading="lazy" decoding="async"></button>`).join('');
+  return `<article class="card dh-todo"><div class="dh-todo-head">${appIcon(a,'dh-appicon is-sm')}<span class="muted">${who} · 视觉基准</span><span class="badge warn">待确认</span></div><h3>${esc(d.title)}</h3><p class="muted">${esc(d.detail)}</p>${shots?`<div class="dh-todo-shots">${shots}</div>`:''}<div class="dh-todo-actions"><button type="button" class="btn${first?' primary':''}" data-action="openBaselines()">去确认</button></div></article>`;}
+ return `<article class="card dh-todo is-bad"><div class="dh-todo-head">${a?appIcon(a,'dh-appicon is-sm'):''}<span class="muted">${md(d.at)} ${esc(hhmm(d.at))} · 上线记录</span><span class="badge bad">紧急绕过</span></div><h3>${esc(d.title)}</h3><p class="muted">${esc(d.detail)}</p><div class="dh-todo-actions"><button type="button" class="btn${first?' primary':''}" data-action="dismissDecision(${i})">知道了</button><button type="button" class="btn ghost" data-action="openRecords('bypassed')">看上线记录</button></div></article>`;
+}
+function appRow(a){const draft=a.draftRevision?'<span class="badge accent">有草稿</span>':'',issue=a.issues?`<span class="badge warn">${esc(a.issues)} 个问题</span>`:'',mode=a.mode!=='enforced'?`<span class="badge">${esc(MODE_TEXT[a.mode]?.[0]||a.mode)}</span>`:'';
+ return `<button type="button" class="settings-row settings-row-link dh-app-row" data-action="openApp('${esc(a.appId)}')">${appIcon(a)}<span class="settings-row-text"><b>${esc(a.name)}</b><p>${a.activeRevision?`风格${esc(revNo(a.activeRevision))}`:'还没有生效的风格版本'}</p></span>${issue||draft||mode}<span class="settings-row-chev" aria-hidden="true">›</span></button>`;}
+function paintHome(){
+ const gate=ovGate();if(gate){app.innerHTML=gate;return;}
+ const s=ov.status,sum=ov.summary,ds=ov.decisions||[];
+ const status=`<section class="card dh-status is-${esc(s.tone)}" role="status"><span class="dh-status-mark">${statusIcon(s.tone)}</span><div><h2>${esc(s.title)}</h2><p class="muted">${esc(s.detail)}</p></div></section>`;
+ const unav=ov.unavailable?.length?`<p class="dh-unavail muted" role="note">这次没读到：${esc(ov.unavailable.join('、'))}。下面的数字不含这部分，不代表没有。</p>`:'';
+ const stats=`<div class="dh-stats" role="group" aria-label="最近 ${esc(ov.days)} 天"><button type="button" data-action="openRecords('all')"><b>${esc(sum.checks)}</b><span>次自动检查</span></button><button type="button" data-action="openRecords('all')"><b>${esc(sum.reworks)}</b><span>次自动返工</span></button><button type="button" data-action="openRecords('blocked')"><b>${esc(sum.blocks)}</b><span>次拦下上线</span></button></div><p class="dh-stats-note muted">最近 ${esc(ov.days)} 天</p>`;
+ const todo=`<div class="section-head dh-home-h"><h2>等你拍板${ds.length?` <small>${ds.length} 件</small>`:''}</h2></div>`+(ds.length?`<div class="dh-todo-list">${ds.map((d,i)=>decisionCard(d,i,i===0)).join('')}</div>`:'<div class="empty dh-empty"><strong>没有要你决定的事</strong><p class="muted">风格草稿、评审发现的问题、和基准不同的画面和紧急绕过，都会出现在这里。</p></div>');
+ const sorted=[...ov.apps].sort((x,y)=>(y.issues+(y.draftRevision?1:0))-(x.issues+(x.draftRevision?1:0)));
+ const shown=showAllApps?sorted:sorted.slice(0,4),rest=sorted.length-shown.length;
+ const apps=`<div class="section-head dh-home-h"><h2>我的应用 <small>${sorted.length} 个</small></h2></div><section class="card settings-rows dh-rows">${shown.map(appRow).join('')}${rest>0?`<button type="button" class="settings-row dh-more-row" data-action="toggleApps()">展开其余 ${rest} 个</button>`:''}</section><div class="dh-quick"><button type="button" class="btn" data-action="requestOpen()">改应用风格</button><button type="button" class="btn" data-action="requestOpen('new')">新建应用</button></div>`;
+ const more=`<div class="section-head dh-home-h"><h2>了解更多</h2></div><section class="card settings-rows dh-rows"><button type="button" class="settings-row settings-row-link" data-action="openRecords('all')"><span class="settings-row-text"><b>检查与上线记录</b><p>每次自动检查、返工、拦截的明细</p></span><span class="settings-row-chev" aria-hidden="true">›</span></button><button type="button" class="settings-row settings-row-link" data-action="openRules()"><span class="settings-row-text"><b>规则与原理</b><p>设计原则、规范原文、设计资产、变更日志</p></span><span class="settings-row-chev" aria-hidden="true">›</span></button></section>`;
+ app.innerHTML=`<div class="dh-home"><div class="dh-home-main">${status}${unav}${stats}${todo}</div><div class="dh-home-side">${apps}${more}</div></div>`;
+}
+function toggleApps(){showAllApps=true;paintHome();}
+function openApp(id){navigate(appRoute(id));}
+function openApprove(key){navigate(`${ROOT}/approve-${key}`);}
+function openRecords(f){recFilter=REC_FILTERS.some(([k])=>k===f)?f:'all';if(routeInfo().kind==='records')paintPage();else navigate(`${ROOT}/records`);}
+function openRules(){section='overview';navigate(LEGACY);}
+function openContracts(id){contractApp=id;selectedAppId=id;section='contracts';navigate(LEGACY);}
+function openAssetVars(id){selectedAppId=id;section='vars';navigate(LEGACY);}
+function openComponents(){section='components';navigate(LEGACY);}
+function openBaselines(){section='baseline';baselines=null;baselinesError='';navigate(LEGACY);}
+async function dismissDecision(i){
+ const d=ov?.decisions?.[i];if(!d)return;
+ try{await api('/api/design-harness/decisions/dismiss',{method:'POST',body:JSON.stringify({id:d.id})});ov.decisions=ov.decisions.filter(x=>x!==d);void loadOverview();if(routeInfo().kind==='approve')navigate(ROOT);else paintPage();}
+ catch(e){window.piNotice?.show({key:'dh-dismiss',tone:'error',text:e?.message||'没关掉，请稍后再试'});}
+}
+function decisionZoom(n){const d=ov?.decisions?.[Math.floor(n/10)];if(d?.kind==='baseline'){if(d.baselineShots?.length&&typeof window.openImageZoom==='function')window.openImageZoom(d.baselineShots.map(s=>({src:blUrl('compare',s.compareId,s.name),name:`${s.route} · ${s.viewport==='pc'?'电脑':'手机'} · ${s.theme==='dark'?'夜间':'浅色'}`})),n%10);return;}if(!d?.shots?.length||typeof window.openImageZoom!=='function')return;window.openImageZoom(d.shots.map(s=>({src:reviewShotUrl(d.reviewId,s.name),name:`${d.route} · ${s.viewport==='pc'?'电脑':'手机'} · ${s.theme==='dark'?'夜间':'浅色'}`})),n%10);}
+function paintRecords(){
+ const gate=ovGate();if(gate){app.innerHTML=gate;return;}
+ const apps=ov.apps||[];if(recApp&&!apps.some(a=>a.appId===recApp))recApp='';
+ const list=(ov.events||[]).filter(e=>(recFilter==='all'||e.kind===recFilter)&&(!recApp||e.appIds.includes(recApp)));
+ const chips=`<div class="dh-rec-bar"><div class="rt-chips" role="group" aria-label="按类型筛选">${REC_FILTERS.map(([k,l])=>`<button type="button" class="filter-chip" aria-pressed="${recFilter===k}" data-action="openRecords('${k}')">${l}</button>`).join('')}</div><label class="dh-rec-app"><span class="sr-only">按应用筛选</span><select id="dh-rec-app"><option value="">全部应用</option>${apps.map(a=>`<option value="${esc(a.appId)}" ${a.appId===recApp?'selected':''}>${esc(a.name)}</option>`).join('')}</select></label></div>`;
+ const groups=new Map();for(const e of list){const k=shDate(e.at,{dateStyle:'short'});if(!groups.has(k))groups.set(k,[]);groups.get(k).push(e);}
+ const body=list.length?[...groups].map(([k,es])=>`<h3 class="dh-day">${esc(dayLabel(k))}</h3><section class="card settings-rows dh-rows">${es.map(e=>`<div class="settings-row dh-ev"><span class="dh-ev-dot is-${EV_TONE[e.kind]||'neutral'}" aria-hidden="true"></span><span class="settings-row-text"><b>${esc(e.title)}</b>${e.detail?`<p>${esc(e.detail)}</p>`:''}</span><time class="muted" datetime="${esc(e.at)}">${esc(hhmm(e.at))}</time></div>`).join('')}</section>`).join(''):`<div class="empty dh-empty"><strong>${recFilter==='blocked'?'最近 30 天没有拦下的上线':recFilter==='bypassed'?'最近 30 天没有紧急绕过':'最近 30 天没有记录'}</strong><p class="muted">改过界面的回合、上线门禁和视觉评审都会记在这里。</p></div>`;
+ const unav=ov.unavailable?.length?`<p class="dh-unavail muted" role="note">这次没读到：${esc(ov.unavailable.join('、'))}。</p>`:'';
+ app.innerHTML=`<div class="dh-narrow">${chips}${unav}${body}<p class="muted dh-rec-foot">只显示最近 30 天、最多 150 条。想知道平台按什么规则检查，看 <button type="button" class="btn-link" data-action="openRules()">规则与原理</button>。</p></div>`;
+}
+function appSwatches(id){const asset=catalog?.assets?.apps?.find(a=>a.appId===id);if(!asset)return catalog?'':'<p class="muted" role="status">正在读取颜色…</p>';const tiers=splitTokenTiers(asset.tokens?.light||{},asset.tokenMeta,id==='heji-web');const colors=categorizeTokens(tiers.core).colors.slice(0,8);return colors.length?`<div class="dh-swatches">${colors.map(([k,v])=>`<span class="dh-sw"><i data-dh-prop="--dh-v" data-dh-val="${esc(v)}"></i><small>${esc(k.replace(/^--(?:color-)?/,''))}</small></span>`).join('')}</div>`:'';}
+async function loadAppShots(id){if(appShots[id])return;appShots[id]={loading:true,shots:{}};try{const r=await api('/api/design-harness/contract-shots/'+encodeURIComponent(id));appShots[id]={available:r.available!==false,shots:r.shots||{}};}catch{appShots[id]={available:false,shots:{}};}repaintPage(['app','approve']);}
+function shotImg(id,rev,name,label){const m=appShots[id]?.shots?.[rev];if(m?.state!=='done'||!m.shots?.includes(name+'.png'))return '';const [w,hh]=SHOT_SIZE[name.split('-')[0]];return `<figure class="dh-shot"><img src="/api/design-harness/contract-shots/${encodeURIComponent(id)}/${encodeURIComponent(rev)}/${name}.png?v=${encodeURIComponent(m.at)}" alt="${esc(label)}" width="${w}" height="${hh}" loading="lazy" decoding="async"><figcaption>${esc(label)}</figcaption></figure>`;}
+function paintApp(id){
+ const gate=ovGate();if(gate){app.innerHTML=gate;return;}
+ const a=ovApp(id);if(!a){app.innerHTML=`<div class="empty dh-empty"><strong>没找到这个应用</strong><p class="muted">应用注册表里没有「${esc(id)}」。</p><button type="button" class="btn" data-action="goHome()">回到设计 harness</button></div>`;return;}
+ if(!contracts&&!contractsLoading&&!contractsError)void loadContracts();
+ if(a.activeRevision)void loadAppShots(id);
+ const c=contracts?.apps?.find(x=>x.appId===id);
+ const hero=`<section class="dh-hero">${appIcon(a,'dh-appicon is-lg')}<div><h2>${esc(a.name)}</h2><div class="dh-hero-tags">${a.activeRevision?`<span class="badge ok">风格${esc(revNo(a.activeRevision))}生效中</span>`:'<span class="badge">还没有生效的风格版本</span>'}${a.draftRevision?`<span class="badge accent">有 1 个草稿</span>`:''}</div>${a.tagline?`<p class="muted">${esc(a.tagline)}</p>`:''}</div></section>`;
+ const shot=a.activeRevision?shotImg(id,a.activeRevision,'phone-light','现在的样子 · 手机浅色'):'';
+ const style=`<div class="section-head dh-home-h"><h2>现在的风格</h2></div><section class="card dh-style">${appSwatches(id)}${shot}<div class="dh-style-links"><button type="button" class="btn-link" data-action="openAssetVars('${esc(id)}')">全部颜色和字号 ›</button><button type="button" class="btn-link" data-action="openComponents()">常用组件 ›</button></div></section>`;
+ const evs=(ov.events||[]).filter(e=>e.appIds.includes(id)&&['checked','check-failed','reworked','blocked','bypassed'].includes(e.kind)).slice(0,5);
+ const checks=`<div class="section-head dh-home-h"><h2>最近检查${evs.length&&evs.every(e=>e.kind==='checked')?' <small>都通过了</small>':''}</h2></div>`+(evs.length?`<section class="card settings-rows dh-rows">${evs.map(e=>`<div class="settings-row dh-ev"><span class="dh-ev-dot is-${EV_TONE[e.kind]}" aria-hidden="true"></span><span class="settings-row-text"><b>${esc(md(e.at))} ${esc(e.title.replace(/ · .*$/,''))}</b>${e.detail?`<p>${esc(e.detail)}</p>`:''}</span></div>`).join('')}</section>`:'<p class="muted">最近 30 天没改过这个应用的界面。</p>');
+ const cta=`<section class="card dh-cta"><h3>想改它的风格？</h3><p class="muted">说一句想要的感觉，或给个网址做参考。AI 先出示意图，你选定了才动代码。</p><button type="button" class="btn primary" data-action="requestOpen('${esc(id)}')">改这个应用的风格</button></section>`;
+ const revs=c?[...c.revisions].sort((x,y)=>y.revision.localeCompare(x.revision)).slice(0,6):null;
+ const vers=`<div class="section-head dh-home-h"><h2>风格版本</h2></div>`+(!contracts?(contractsError?`<p class="muted">${esc(contractsError)}</p>`:'<p class="muted" role="status">正在读取版本…</p>'):!revs?.length?'<p class="muted">还没有任何版本。</p>':`<section class="card settings-rows dh-rows">${revs.map(r=>`<div class="settings-row dh-ver is-${esc(r.status)}"><span class="dh-ver-dot" aria-hidden="true"></span><span class="settings-row-text"><b>${esc(revNo(r.revision))} · ${esc(REV_STATUS[r.status]||r.status)}</b><p>${esc(SOURCE_LABEL[r.source]||r.source||'')} · ${esc(md(r.createdAt))}${r.approvedBy?` · ${esc(r.approvedBy)} 批准`:''}</p></span>${r.status==='draft'?`<button type="button" class="btn small" data-action="openApprove('${esc(id)}-${esc(r.revision)}')">去批准</button>`:''}</div>`).join('')}</section>`)+`<p class="muted dh-ver-note">退回某一版、在某一版上编辑，在 <button type="button" class="btn-link" data-action="openContracts('${esc(id)}')">设计合同</button> 里，要写一句原因。</p>`;
+ const pick=modePick&&modePick.appId===id?modePick.mode:a.mode;
+ const changing=pick!==a.mode;
+ const strict=`<div class="section-head dh-home-h"><h2>检查严格度</h2></div><section class="card dh-strict"><div class="rt-chips" role="group" aria-label="检查严格度">${MODE_ORDER.map(m=>`<button type="button" class="filter-chip" aria-pressed="${pick===m}" data-action="pickMode('${m}')">${esc(MODE_TEXT[m][0])}${m===a.registryMode?' · 默认':''}</button>`).join('')}</div><p class="muted${pick!=='enforced'?' dh-warn-text':''}">${esc(MODE_TEXT[pick][1])}</p>${changing?`<div class="dh-confirm" role="group" aria-label="确认修改"><span>改成「${esc(MODE_TEXT[pick][0])}」？${MODE_ORDER.indexOf(pick)>MODE_ORDER.indexOf(a.mode)?'放宽后会在记录里留一条。':'之后的改动按这一档检查。'}</span><div class="dh-todo-actions"><button type="button" class="btn ghost small" data-action="pickMode('${esc(a.mode)}')">取消</button><button type="button" class="btn small" data-action="saveMode()" ${modePick?.busy?'disabled':''}>${modePick?.busy?'正在保存…':'确认修改'}</button></div>${modePick?.error?`<p class="dh-form-error" role="alert">${esc(modePick.error)}</p>`:''}</div>`:''}</section>`;
+ const exp=`<section class="card settings-rows dh-rows"><button type="button" class="settings-row settings-row-link" data-action="openContracts('${esc(id)}')"><span class="settings-row-text"><b>导出给其他工具</b><p>Tailwind / 设计稿变量（在设计合同里）</p></span><span class="settings-row-chev" aria-hidden="true">›</span></button></section>`;
+ app.innerHTML=`<div class="dh-home"><div class="dh-home-main">${hero}${style}${checks}</div><div class="dh-home-side">${cta}${vers}${strict}${exp}</div></div>`;hydratePreviews();
+}
+function goHome(){navigate(ROOT);}
+function pickMode(m){const id=routeInfo().appId;if(!id||!MODE_TEXT[m])return;modePick={appId:id,mode:m};paintPage();}
+async function saveMode(){
+ const p=modePick;if(!p||p.busy)return;p.busy=true;p.error='';paintPage();
+ try{const r=await api('/api/design-harness/apps/'+encodeURIComponent(p.appId)+'/mode',{method:'PUT',body:JSON.stringify({mode:p.mode})});const a=ovApp(p.appId);if(a)a.mode=r.mode||p.mode;modePick=null;window.piNotice?.show({key:'dh-mode',tone:'success',text:`检查严格度已改为「${MODE_TEXT[p.mode][0]}」`});void loadOverview();}
+ catch(e){p.busy=false;p.error=e?.message||'没改成，请稍后再试';}
+ paintPage();
+}
+// 批准页：现有代码整理出的草稿可以直接生效；目标稿（CSS 才是 token 源）批准后交给 AI 按勾选项落地。
+async function loadApprove(r){
+ const key=r.key;approve={key,appId:r.appId,revision:r.revision,loading:true,skip:new Set()};
+ if(!contracts&&!contractsLoading)void loadContracts();void loadAppShots(r.appId);
+ try{const d=await api('/api/design-harness/contracts/'+encodeURIComponent(r.appId)+'/'+encodeURIComponent(r.revision));if(approve?.key!==key)return;approve.detail=d;approve.loading=false;}
+ catch(e){if(approve?.key!==key)return;approve.loading=false;approve.error=e?.message||'读不到这一版。';}
+ repaintPage(['approve']);
+}
+function approvePicked(){const d=approve.detail;return{accept:(d.changes?.items||[]).map(i=>i.path).filter(p=>!approve.skip.has(p)),body:!!d.changes?.bodyChanged&&!approve.skip.has('__body__')};}
+function paintApprove(r){
+ if(approve?.key!==r.key){void loadApprove(r);}
+ if(!ov&&!ovLoading&&!ovError)void loadOverview();
+ const a=ovApp(r.appId)||{appId:r.appId,name:r.appId};
+ if(!approve||approve.loading){app.innerHTML='<div class="dh-home-skel" role="status" aria-label="正在读取这一版"><div class="skeleton dh-skel-card"></div><div class="skeleton dh-skel-line"></div></div>';return;}
+ if(approve.error){app.innerHTML=`<section class="error-state dh-error" role="alert"><h3 class="error-state-title">读不到${esc(revNo(r.revision))}</h3><p class="error-state-desc">${esc(approve.error)}</p><div class="error-state-actions"><button type="button" class="btn small" data-action="openApp('${esc(r.appId)}')">回到${esc(a.name)}</button></div></section>`;return;}
+ const d=approve.detail,rev=d.revision,c=contracts?.apps?.find(x=>x.appId===r.appId),active=c?.activeRevision||null,target=targetOnly(rev);
+ const dec=ov?.decisions?.find(x=>x.kind==='contract'&&x.appId===r.appId&&x.revision===r.revision);
+ if(rev.status!=='draft'){app.innerHTML=`<div class="empty dh-empty"><strong>${esc(revNo(r.revision))}已经${esc(REV_STATUS[rev.status]||rev.status)}</strong><p class="muted">不需要再批准了。</p><button type="button" class="btn" data-action="openApp('${esc(r.appId)}')">回到${esc(a.name)}</button></div>`;return;}
+ const title=`<section class="dh-hero">${appIcon(a,'dh-appicon is-lg')}<div><h2>${esc(dec?.title||SOURCE_LABEL[rev.source]||'风格变更')}</h2><p class="muted">${esc(a.name)} · ${esc(md(rev.createdAt))} 起草 · ${active?`${esc(revNo(active))} → `:''}${esc(revNo(rev.revision))}</p></div></section>`;
+ const steps=target?['出示意图','你选方向','批准变更','AI 改代码','自动检查','上线']:['起草','批准生效','之后按这一版检查'];
+ const flow=`<ol class="dh-flow-steps" aria-label="流程">${steps.map((s,i)=>`<li${i===(target?2:1)?' aria-current="step"':''}>${esc(s)}</li>`).join('')}</ol>`;
+ const cells=['phone-light','phone-dark'].map(n=>[active?shotImg(r.appId,active,n,`现在 · ${SHOT_LABEL[n]}`):'',shotImg(r.appId,r.revision,n,`批准后 · ${SHOT_LABEL[n]}`)]);
+ // 两边都有就左右对照；只有一边（老版本没截过图）就把浅色、夜间并排放
+ const pairs=cells.some(([a,b])=>a&&b)?cells.map(([a,b])=>a||b?`<div class="dh-compare">${a}${b}</div>`:'').join(''):(x=>x?`<div class="dh-compare">${x}</div>`:'')(cells.flat().filter(Boolean).join(''));
+ const cmp=`<div class="section-head dh-home-h"><h2>改前改后</h2></div>`+(pairs||`<p class="muted">效果图还没截好（起草后后台会自动截）。可以先看下面的改动清单；想现在截，去 <button type="button" class="btn-link" data-action="openContracts('${esc(r.appId)}')">设计合同</button>。</p>`);
+ let list='',count=0;
+ if(d.changes&&(d.changes.items.length||d.changes.bodyChanged)){const skip=approve.skip;
+  const vals=i=>`${i.change!=='added'?`${tokenSwatch(i.from)}<s>${esc(tokenVal(i.from))}</s>`:''}${i.change==='changed'?'<span aria-hidden="true">→</span>':''}${i.change!=='removed'?`${tokenSwatch(i.value)}<span>${esc(tokenVal(i.value))}</span>`:''}`;
+  const items=approve.showAll?d.changes.items:d.changes.items.slice(0,8),rest=d.changes.items.length-items.length;
+  list=`<section class="card settings-rows dh-rows">${items.map(i=>{const text=`<span class="settings-row-text"><b>${esc(i.path)}</b><span class="dh-chg-vals"><em>${esc(CHANGE_LABEL[i.change]||i.change)}</em>${vals(i)}</span></span>`;
+   // 只有目标稿能挑着改；现有代码整理的草稿是整版生效，不给勾选框免得误以为能只批一部分
+   return target?`<label class="settings-row dh-chg"><input type="checkbox" data-approve-path="${esc(i.path)}" ${skip.has(i.path)?'':'checked'}>${text}</label>`:`<div class="settings-row dh-chg">${text}</div>`;}).join('')}${rest>0?`<button type="button" class="settings-row dh-more-row" data-action="approveShowAll()">展开其余 ${rest} 项</button>`:''}${d.changes.bodyChanged?`<label class="settings-row dh-chg">${target?`<input type="checkbox" data-approve-path="__body__" ${skip.has('__body__')?'':'checked'}>`:''}<span class="settings-row-text"><b>风格说明文字</b><p>非颜色、字号的说明部分有改动</p></span></label>`:''}</section>`;
+  const p=approvePicked();count=p.accept.length+(p.body?1:0);}
+ else list=d.diff?diffHtml(d.diff):'<p class="muted">和生效版没有差异。</p>';
+ const changes=`<div class="section-head dh-home-h"><h2>改了哪些${d.changes&&target?' <small>取消勾选的就不改</small>':''}</h2></div>${list}`;
+ const v=d.validation||{ok:true,findings:[]};
+ const checked=`<section class="card dh-checked"><h3>平台已经先查过</h3>${v.ok&&!v.findings?.length?'<p class="dh-ok-line">格式和取值校验都通过了</p>':findingsHtml(v.findings,6)}</section>`;
+ const after=target?['AI 在独立工作区按勾选项改代码','平台自动检查，没过就自动返工','改完平台自动起草成下一版，出现在「等你拍板」里','你看过对比再批准一次；之后随时能退回']:['这一版马上生效','之后改这个应用的界面，都按这一版检查','随时能退回上一版（要写一句原因）'];
+ const job=dec?.aiJob&&!dec.aiJob.gone?dec.aiJob:null,openJob=job?`<a href="#/rt/${esc(encodeURIComponent(job.sessionId))}">打开会话</a>`:'';
+ // 已经交给 AI 的目标稿 / AI 改完自动起草的版本：说清楚现在到哪一步
+ const jobNote=!job?'':job.draftRevision===r.revision?`<section class="card dh-ai-note" role="note"><p>这一版是 AI 按${esc(revNo(job.revision))}改完代码后平台自动起草的。批准后按这一版检查；代码还在那个会话的工作区里，要等它上线才会真正生效。${openJob}</p></section>`
+  :`<section class="card dh-ai-note" role="status"><p>${job.busy?'已经交给 AI，正在独立工作区改代码；改完平台会自动起草下一版。':job.error?`AI 这轮结束了，但自动起草没成功：${esc(job.error)}`:'AI 这轮结束了，工作区里的风格还没有变化，所以还没起草新版本。'}${openJob}</p></section>`;
+ const afterHtml=`<section class="card dh-after"><h3>批准之后</h3><ol>${after.map(t=>`<li>${esc(t)}</li>`).join('')}</ol></section>`;
+ const approver=approve.approver??(localStorage.getItem(APPROVER_KEY)||'');
+ const who=target?'':`<label class="field dh-approver"><span class="field-label">谁批准（写进审计记录）</span><input id="dh-approver" value="${esc(approver)}" autocomplete="name" placeholder="填你的名字"></label>`;
+ const land=approve.landing?'<div id="dh-land"></div>':'';
+ const err=approve.actionError?`<p class="dh-form-error" role="alert">${esc(approve.actionError)}</p>`:'';
+ const primary=target?`<button type="button" class="btn primary" data-action="approveGo()" ${count&&!approve.landing?'':'disabled'}>批准 ${count} 处改动</button>`:`<button type="button" class="btn primary" data-action="approveGo()" ${approve.busy?'disabled':''}>${approve.busy?'正在生效…':'批准生效'}</button>`;
+ app.innerHTML=`<div class="dh-narrow dh-approve">${title}${jobNote}${flow}${cmp}${changes}${checked}${afterHtml}${who}${land}${err}<div class="dh-approve-foot"><button type="button" class="btn ghost" data-action="approveSkip()">先不改</button>${primary}</div></div>`;
+ hydratePreviews();if(approve.landing)mountLand(app.querySelector('#dh-land'),approve.landing,()=>{approve.landing=null;paintPage();});
+}
+function approveShowAll(){if(approve){approve.showAll=true;paintPage();}}
+async function approveSkip(){const i=(ov?.decisions||[]).findIndex(x=>x.kind==='contract'&&x.appId===approve?.appId&&x.revision===approve?.revision);if(i>=0)await dismissDecision(i);else navigate(appRoute(approve?.appId||''));}
+async function approveGo(){
+ const st=approve;if(!st?.detail||st.busy)return;
+ const c=contracts?.apps?.find(x=>x.appId===st.appId);if(!c){st.actionError='设计合同还没读到，稍等再点。';paintPage();return;}
+ if(targetOnly(st.detail.revision)){const p=approvePicked();if(!p.accept.length&&!p.body)return;const d={...st.detail,skip:st.skip};st.landing={appId:st.appId,revision:st.revision,prompt:landPrompt(c,d,p),count:p.accept.length+(p.body?1:0)};paintPage();app.querySelector('#dh-land')?.scrollIntoView({block:'nearest'});return;}
+ const who=document.getElementById('dh-approver')?.value.trim()||'';st.approver=who;
+ if(!who){st.actionError='填一下谁批准的，会写进审计记录。';paintPage();document.getElementById('dh-approver')?.focus();return;}
+ st.busy=true;st.actionError='';paintPage();
+ try{await api('/api/design-harness/contracts/'+encodeURIComponent(st.appId)+'/activate',{method:'POST',body:JSON.stringify({revision:st.revision,expectedRevision:c.activeRevision,approvedBy:who})});
+  try{localStorage.setItem(APPROVER_KEY,who);}catch{/* 记不住名字不影响批准 */}
+  window.piNotice?.show({key:'dh-activate',tone:'success',text:`${revNo(st.revision)}已生效`});contracts=null;approve=null;appShots={};void loadOverview();navigate(appRoute(st.appId));}
+ catch(e){st.busy=false;st.actionError=e?.status?(e.message||'没生效，没有做任何修改。'):'请求没有送达或响应中断：先刷新确认当前版本，不要直接重试。';paintPage();}
+}
+
+// 交给 AI 落地：新建一个独立工作区的会话；设计合同页和批准页共用。
+function mountLand(slot,land,onCancel){
+ if(!slot||!land)return;
+ if(land._panel){slot.replaceWith(land._panel);return;}
+ const panel=h('section',{class:'dh-contract-form dh-contract-land','aria-label':'交给 AI 落地'});land._panel=panel;slot.replaceWith(panel);
+ panel.append(h('p',{role:'status'},'正在准备会话…'));
+ (async()=>{try{
+  await rtLoadProfiles();
+  const defaults={...rtForm()},profiles=(ui.rt.profiles||[]).filter(p=>p.state==='executable');
+  const runtime=h('select',{'aria-label':'落地会话运行时'},profiles.map(p=>h('option',{value:p.runtimeKind,selected:p.runtimeKind===defaults.runtimeKind},RT_KIND[p.runtimeKind]||p.runtimeKind)));
+  const workspace=h('input',{'aria-label':'落地会话工作目录',value:catalog?.workspace||defaults.workspace||''});
+  const prompt=h('textarea',{'aria-label':'交给会话的说明',rows:'8',spellcheck:'false'});prompt.value=land.prompt;
+  const status=h('p',{role:'status','aria-live':'polite'});
+  const send=h('button',{type:'submit',class:'btn small',disabled:!profiles.length},'新建会话去落地');
+  const cancel=h('button',{type:'button',class:'quiet',onclick:onCancel},'取消');
+  let job=null,timer=0;
+  const form=h('form',{},h('h4',{},`交给 AI 落地 · ${revNo(land.revision)}的 ${land.count} 项`),h('p',{class:'muted'},'新建一个独立工作区的会话，按下面的说明改源码；改完由你起草、看差异、批准。'),h('label',{},'说明',prompt),h('div',{class:'dh-conversation-config'},h('label',{},'运行时',runtime),h('label',{},'工作目录',workspace)),status,h('div',{class:'dh-contract-form-actions'},cancel,send));
+  form.onsubmit=e=>{e.preventDefault();if(job?.running)return;if(!prompt.value.trim()){status.textContent='说明不能是空的';return;}if(!workspace.value.trim().startsWith('/')){status.textContent='请填写有效的绝对工作目录';workspace.focus();return;}
+   if(!job)job=rtBgSubmit({...rtConfig(runtime.value),key:rtKey(),workspace:workspace.value.trim(),worktree:true,prompt:prompt.value.trim(),attachmentIds:[]},[],{hash:location.hash});else void rtBgRun(job);
+   runtime.disabled=workspace.disabled=prompt.disabled=send.disabled=true;status.textContent='正在创建会话…';
+   if(!land._reg)land._reg=aiJobRegister(job,{kind:'land',appId:land.appId,revision:land.revision});
+   const tick=()=>{clearTimeout(timer);if(!panel.isConnected&&land._panel!==panel)return;if(job.createdId){status.replaceChildren(h('span',{},'会话已创建 '),h('a',{href:'#/rt/'+job.createdId},'打开会话'));send.hidden=true;cancel.textContent='收起';land._reg.then(err=>{if(!panel.isConnected)return;status.append(h('span',{class:'muted'},err?`。自动起草没登记上（${err}），改完后去设计合同手动起草这一版。`:'。改完平台会自动起草下一版，出现在「等你拍板」里。'));});return;}if(job.error&&!job.running){status.textContent=job.error;send.textContent='重试创建';send.disabled=false;return;}timer=setTimeout(tick,300);};tick();
+  };
+  panel.replaceChildren(form);if(!profiles.length)status.textContent='暂无可执行的运行时，请先在设置中检查连接';
+ }catch(error){panel.replaceChildren(h('p',{role:'alert'},error?.message||'准备会话失败'));}})();
+}
+// 交给 AI 的会话建好后登记到平台（落地会话空闲后自动起草 / 首页显示「让 AI 修」进度）。
+// 不跟页面元素走：用户中途离开这一页也会登记；整页刷新前没建好的会丢，结果返回错误文字（空 = 登记上了）。
+function aiJobRegister(job,payload){
+ return new Promise(resolve=>{const until=Date.now()+10*60e3;
+  const step=async()=>{if(!job.createdId){if(Date.now()>until){resolve('会话没建好');return;}setTimeout(step,400);return;}
+   try{await api('/api/design-harness/ai-jobs',{method:'POST',body:JSON.stringify({...payload,sessionId:job.createdId})});resolve('');void loadOverview();}
+   catch(e){resolve(e?.message||'登记失败');}};
+  step();});
+}
+// 新开会话：默认运行时 + 新建会话页上次用的工作目录，独立工作区（与改风格抽屉同一套默认值）。
+async function aiSessionStart(prompt){
+ await rtLoadProfiles();
+ const defaults={...rtForm()},profiles=(ui.rt.profiles||[]).filter(p=>p.state==='executable');
+ if(!profiles.length)throw new Error('暂无可执行的运行时，请先在设置中检查连接');
+ const kind=profiles.some(p=>p.runtimeKind===defaults.runtimeKind)?defaults.runtimeKind:profiles[0].runtimeKind;
+ const workspace=String(catalog?.workspace||defaults.workspace||'');
+ if(!workspace.startsWith('/'))throw new Error('读不到工作目录，请先在新建会话里选一次工作目录');
+ return rtBgSubmit({...rtConfig(kind),key:rtKey(),workspace,worktree:true,prompt,attachmentIds:[]},[],{hash:location.hash});
+}
+const VIEW_LABEL=(f)=>[f.viewport==='pc'?'电脑':f.viewport==='phone'?'手机':'',f.theme==='dark'?'夜间':f.theme==='light'?'浅色':''].filter(Boolean).join(' · ');
+function fixPrompt(d,a){
+ const lines=(d.findings||[]).map(f=>`- ${VIEW_LABEL(f)?`[${VIEW_LABEL(f)}] `:''}${f.where?`位置：${f.where}；`:''}问题：${f.message}${f.fix?`；建议：${f.fix}`:''}`);
+ return [`请修「${a?.name||d.appId}」（${d.appId}${a?.workspace?`，工作区 ${a.workspace}`:''}）${d.route||''} 页面的视觉问题。下面是平台视觉评审（${md(d.at)} ${hhmm(d.at)}）看截图查出的重要问题：`,...lines,'','只改这一页相关的样式和结构，不改功能和文案含义；用这个应用现有的设计变量和组件，不写死颜色、字号、圆角。','改完平台会自动在手机 / 电脑 × 浅色 / 夜间检查，并重新做一次视觉评审，结果会回到「设置 → 设计 harness」。你觉得哪条不是问题，就说明理由，不要硬改。'].join('\n');
+}
+async function fixReview(i){
+ const d=ov?.decisions?.[i];if(!d||d.kind!=='review'||fixing[d.id])return;
+ fixing[d.id]=true;paintPage();
+ try{
+  const job=await aiSessionStart(fixPrompt(d,ovApp(d.appId)));
+  const err=await aiJobRegister(job,{kind:'fix',appId:d.appId,route:d.route,reviewId:d.reviewId});
+  if(job.createdId)window.piNotice?.show({key:'dh-fix',tone:err?'warn':'success',text:err?`会话已建好，但进度没登记上（${err}）：首页暂时看不到它在修`:'已交给 AI 修，改完平台会自动检查并重新评审'});
+ }catch(e){window.piNotice?.show({key:'dh-fix',tone:'error',text:e?.message||'没交给 AI，请稍后再试'});}
+ finally{delete fixing[d.id];if(!ovLoading)void loadOverview();else paintPage();}
+}
+function rtConfig(kind){return{runtimeKind:kind,model:rtDraftValue(kind,'model')||'',effort:rtDraftValue(kind,'effort')||'',permissionMode:rtDraftValue(kind,'permissionMode')||rtDefaultPermission(kind)};}
+// 截图 / 设计图做参考（第 3 批）：图作为附件交给新会话（AI 自己看风格）；颜色由页面在本地按像素量出来写进提示词，
+// 免得模型凭感觉猜色值。字号、圆角量不准（截图有缩放），交给 AI 看图估计、换算成应用现有档位。
+const IMG_REF_MAX=10*1024*1024;
+function hexOf(c){return '#'+c.map(v=>Math.round(v).toString(16).padStart(2,'0')).join('');}
+function lumOf(c){const f=v=>{v/=255;return v<=0.03928?v/12.92:((v+0.055)/1.055)**2.4;};return 0.2126*f(c[0])+0.7152*f(c[1])+0.0722*f(c[2]);}
+function contrastOf(a,b){const x=lumOf(a),y=lumOf(b);return (Math.max(x,y)+0.05)/(Math.min(x,y)+0.05);}
+function chromaOf(c){return Math.max(...c)-Math.min(...c);}
+// 像素 → 颜色角色：按 5 位量化分桶计面积，桶内取平均色；透明像素不算。
+// 底色看左右边缘（手机截图两侧通常是页面底，卡片面积再大也不会被当成底色）；
+// 正文色取面积够的中性色里对比度最高的（缩小后文字边缘会糊成浅灰，按面积挑会挑到它）。
+function imagePalette(data,width){
+ const buckets=new Map(),edge=new Map();let total=0,edgeTotal=0;
+ const w=width||Math.round(Math.sqrt(data.length/4)),band=Math.max(1,Math.round(w*0.03));
+ for(let i=0,px=0;i<data.length;i+=4,px++){if(data[i+3]<200)continue;const k=(data[i]>>3)<<10|(data[i+1]>>3)<<5|(data[i+2]>>3);let b=buckets.get(k);if(!b){b=[0,0,0,0];buckets.set(k,b);}b[0]+=data[i];b[1]+=data[i+1];b[2]+=data[i+2];b[3]++;total++;
+  const x=px%w;if(x<band||x>=w-band){edge.set(k,(edge.get(k)||0)+1);edgeTotal++;}}
+ if(!total)return null;
+ const colors=[...buckets.entries()].map(([k,b])=>({k,c:[b[0]/b[3],b[1]/b[3],b[2]/b[3]],n:b[3]})).sort((a,b)=>b.n-a.n);
+ const share=x=>x.n/total,pct=x=>Math.max(1,Math.round(share(x)*100));
+ const edgeKey=[...edge.entries()].sort((a,b)=>b[1]-a[1])[0];
+ const bg=(edgeKey&&edgeKey[1]/edgeTotal>=0.3&&colors.find(x=>x.k===edgeKey[0]))||colors[0];
+ const dark=lumOf(bg.c)<0.4,far=(x,y)=>Math.hypot(x.c[0]-y.c[0],x.c[1]-y.c[1],x.c[2]-y.c[2])>24;
+ const neutral=colors.filter(x=>chromaOf(x.c)<40);
+ const best=list=>list.reduce((a,x)=>!a||contrastOf(x.c,bg.c)>contrastOf(a.c,bg.c)?x:a,null);
+ const text=best(neutral.filter(x=>contrastOf(x.c,bg.c)>=4.5&&share(x)>=0.0005));
+ const muted=text&&neutral.find(x=>x!==text&&far(x,text)&&contrastOf(x.c,bg.c)>=2.5&&contrastOf(x.c,bg.c)<contrastOf(text.c,bg.c)-1&&share(x)>=0.002);
+ const surface=neutral.find(x=>x!==bg&&Math.hypot(x.c[0]-bg.c[0],x.c[1]-bg.c[1],x.c[2]-bg.c[2])>6&&Math.abs(lumOf(x.c)-lumOf(bg.c))<0.15&&share(x)>=0.03);
+ // 彩度和中性色同一条分界（40）：#5a6592 这类灰蓝主色彩度只有 56
+ const primary=colors.find(x=>chromaOf(x.c)>=40&&share(x)>=0.003);
+ const roles=[['底色',bg],['卡片 / 面板底色',surface],['正文字色',text],['次要文字色',muted],['主色（按钮 / 强调）',primary]].filter(([,x])=>x).map(([role,x])=>({role,hex:hexOf(x.c),pct:pct(x)}));
+ return{dark,roles,top:colors.filter(x=>share(x)>=0.01).slice(0,6).map(x=>({hex:hexOf(x.c),pct:pct(x)}))};
+}
+async function measureImage(file){
+ const bmp=await createImageBitmap(file);
+ try{const scale=Math.min(1,480/Math.max(bmp.width,bmp.height)),w=Math.max(1,Math.round(bmp.width*scale)),hh=Math.max(1,Math.round(bmp.height*scale));
+  const cv=document.createElement('canvas');cv.width=w;cv.height=hh;const ctx=cv.getContext('2d',{willReadFrequently:true});ctx.drawImage(bmp,0,0,w,hh);
+  return imagePalette(ctx.getImageData(0,0,w,hh).data,w);}
+ finally{bmp.close?.();}
+}
+// 和会话输入框同一个附件接口；非 PNG / JPEG / WebP（如 HEIC）先在本地转成 WebP。
+async function uploadRefImage(file){
+ let body=file,name=file.name||'参考图';
+ if(!['image/png','image/jpeg','image/webp'].includes(file.type)||file.size>IMG_REF_MAX){const re=typeof rtReencodeImage==='function'?await rtReencodeImage(file):null;if(!re)throw new Error('这张图读不了：换成 PNG、JPEG 或 WebP 再试');body=re.blob;name=re.name;}
+ const draft=[...crypto.getRandomValues(new Uint8Array(16))].map(b=>b.toString(16).padStart(2,'0')).join('');
+ const r=await fetch(`/api/runtime-attachments?draftId=${draft}&name=${encodeURIComponent(name)}`,{method:'POST',credentials:'same-origin',headers:{'content-type':body.type},body});
+ let meta={};try{meta=await r.json();}catch{/* 下面按状态报错 */}
+ if(!r.ok||!/^img-[a-f0-9]{32}$/.test(meta.attachmentId||''))throw new Error(meta.error||`图片没传上去（HTTP ${r.status}）`);
+ return meta;
+}
+function paletteLine(p){return p?.roles?.length?`平台按像素从图里量到的颜色（${p.dark?'这是夜间 / 深色风格的图':'这是浅色风格的图'}）：${p.roles.map(r=>`${r.role} ${r.hex}（约 ${r.pct}%）`).join('、')}。用这些具体色值，不要凭感觉另配。`:'';}
+// 改风格 / 新建应用：底部抽屉收一句话需求和参考，新开会话走界面打磨（先出示意图，选定前不改代码）。
+function requestPrompt({isNew,target,name,desc,ref,workspace}){
+ const refLine=ref?.url?`参考网址：${ref.url}（只取颜色、字号、圆角的感觉，不照抄布局和内容）`:ref?.app?`参考我的应用：「${ref.app.name}」（${ref.app.appId}）的风格`:ref?.image?[`参考截图 / 设计图：见附图「${ref.image.name}」（只取颜色、字号、圆角和整体气质，不照抄布局和内容）。`,paletteLine(ref.image.palette),'字号和圆角请看图估计，换算到这个应用现有的档位；图里看不出的就保持现状。'].filter(Boolean).join('\n'):'';
+ if(isNew)return [`请用「界面打磨」流程（skills/platform/ui-design-refinement）新建一个应用：${name}。`,`想要的感觉：${desc}`,refLine,'先出结构示意图，再给 2～3 种气质不同的风格方向让我选；我说「就按这个做」之前，不要写应用代码。','建好后在 skills/platform/ui-design-refinement/targets.json 登记，并起草它的第一版风格（node scripts/design-revisions.mjs draft --app <appId> --from-current），告诉我去「设置 → 设计 harness」看对比并批准。'].filter(Boolean).join('\n');
+ return [`请用「界面打磨」流程（skills/platform/ui-design-refinement）改「${target.name}」（${target.appId}，工作区 ${target.workspace}）的风格。`,`想要的感觉：${desc}`,refLine,'先出 2～3 个方向的示意图给我选；我说「就按这个做」之前，不要改任何代码。',`选定后在独立工作区改代码；改完运行 node scripts/design-revisions.mjs draft --app ${target.appId} --from-current 起草新一版风格，告诉我去「设置 → 设计 harness」看对比并批准。`].filter(Boolean).join('\n');
+}
+function requestOpen(arg){
+ requestDlg?.remove();
+ const isNew=arg==='new',apps=ov?.apps||[],fixed=!isNew&&arg?ovApp(arg):null;
+ const title=isNew?'新建应用':fixed?`改${fixed.name}的风格`:'改应用风格';
+ const field=(label,ctl,extra)=>h('label',{class:'field'},h('span',{class:'field-label'},label,extra||null),ctl);
+ const name=isNew?h('input',{id:'dh-req-name',autocomplete:'off',placeholder:'比如：给小明练口算的小游戏'}):null;
+ const pickApp=!isNew&&!fixed?h('select',{id:'dh-req-app'},apps.map(a=>h('option',{value:a.appId},a.name))):null;
+ const desc=h('textarea',{id:'dh-req-desc',rows:'3',placeholder:'比如：更活泼一点，适合三年级小朋友，但别太花'});
+ const url=h('input',{id:'dh-req-url',type:'url',inputmode:'url',autocomplete:'off',spellcheck:'false',placeholder:'https://example.com'});
+ const refApp=h('select',{id:'dh-req-ref','aria-label':'参考哪个应用',hidden:true},apps.filter(a=>a.appId!==fixed?.appId).map(a=>h('option',{value:a.appId},a.name)));
+ let refKind='url';
+ const chip=(kind,label)=>h('button',{type:'button',class:'filter-chip','aria-pressed':String(kind===refKind),'data-ref':kind,onclick:()=>{refKind=kind;chips.querySelectorAll('[data-ref]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.ref===kind)));url.hidden=kind!=='url';refApp.hidden=kind!=='app';imgBox.hidden=kind!=='img';window.piSegSync?.();}},label);
+ const chips=h('div',{class:'rt-chips',role:'group','aria-label':'参考来源'},chip('url','网址'),chip('img','截图 / 设计图'),apps.length>1?chip('app','我的应用'):null);
+ // 截图 / 设计图：选一张 → 本地量颜色 + 上传成附件；换图时丢掉上一张的结果
+ let img=null,imgSeq=0;
+ const file=h('input',{type:'file',accept:'image/*',class:'sr-only',id:'dh-req-img','aria-label':'选一张截图或设计图'});
+ const imgView=h('div',{class:'dh-img-ref','aria-live':'polite'});
+ const pickLabel=h('label',{class:'btn small',for:'dh-req-img'},'选一张图');
+ const imgBox=h('div',{class:'dh-img-box',hidden:true},file,imgView,pickLabel,h('p',{class:'muted dh-img-hint'},'手机截图、设计稿导出图都可以。颜色由平台按像素量出来；字号和圆角由 AI 看图估计。'));
+ const paintImg=()=>{pickLabel.textContent=img?'换一张':'选一张图';
+  if(!img){imgView.replaceChildren();return;}
+  const sw=(img.palette?.roles||[]).map(r=>h('span',{class:'dh-img-sw'},h('i',{'data-dh-prop':'--dh-v','data-dh-val':r.hex}),h('small',{},r.role.replace(/（.*$/,''))));
+  imgView.replaceChildren(h('img',{src:img.url,alt:'参考图预览',class:'dh-img-thumb'}),h('div',{class:'dh-img-meta'},h('b',{},img.name),h('p',{class:img.error?'dh-form-error':'muted'},img.error||(img.uploading?'正在上传…':img.palette?.roles?.length?`量到 ${img.palette.roles.length} 种颜色${img.palette.dark?' · 深色风格':''}`:'没量出明显的颜色，交给 AI 看图')),sw.length?h('div',{class:'dh-img-sws'},...sw):null));
+  for(const el of imgView.querySelectorAll('[data-dh-prop]')){const v=safeCssVal(el.dataset.dhVal);if(v)el.style.setProperty(el.dataset.dhProp,v);}
+ };
+ file.onchange=async()=>{const f=file.files?.[0];file.value='';if(!f)return;
+  if(!/^image\//.test(f.type)){img={name:f.name,url:'',error:'只能选图片'};paintImg();return;}
+  const seq=++imgSeq;if(img?.url)URL.revokeObjectURL(img.url);
+  img={name:f.name||'参考图',url:URL.createObjectURL(f),uploading:true};paintImg();
+  const [pal,up]=await Promise.allSettled([measureImage(f),uploadRefImage(f)]);
+  if(seq!==imgSeq)return;
+  img.uploading=false;img.palette=pal.status==='fulfilled'?pal.value:null;
+  if(up.status==='fulfilled')img.attachment=up.value;else img.error=up.reason?.message||'图片没传上去';
+  paintImg();};
+ const status=h('p',{class:'dh-req-status',role:'status','aria-live':'polite'});
+ const start=h('button',{type:'submit',class:'btn primary'},'开始');
+ const close=()=>{if(dlg.open)dlg.close();};
+ const cancel=h('button',{type:'button',class:'btn ghost',onclick:close},'取消');
+ const form=h('form',{class:'dh-req-form',method:'dialog'},
+  h('div',{class:'pi-sheet-handle','aria-hidden':'true'}),
+  h('div',{class:'pi-sheet-head'},h('strong',{},title),h('button',{type:'button',class:'btn small ghost',onclick:close},'关闭')),
+  h('div',{class:'pi-sheet-body'},name?field('应用叫什么、给谁用',name):null,pickApp?field('改哪个应用',pickApp):null,field('想要什么感觉',desc),h('div',{class:'field'},h('span',{class:'field-label'},'参考',h('small',{class:'muted'},'（可选）')),chips,url,imgBox,refApp),h('p',{class:'dh-promise muted'},'新开一个会话，先出示意图给你选；你选定之前不会改任何代码。'),status),
+  h('div',{class:'pi-sheet-foot'},cancel,start));
+ const dlg=h('dialog',{class:'pi-sheet dh-request','aria-label':title},form);
+ requestDlg=dlg;dlg.addEventListener('close',()=>{dlg.remove();if(img?.url)URL.revokeObjectURL(img.url);if(requestDlg===dlg)requestDlg=null;});
+ let job=null,timer=0;
+ form.onsubmit=async e=>{e.preventDefault();if(job?.running||job?.createdId)return;
+  const text=desc.value.trim(),target=fixed||(pickApp?ovApp(pickApp.value):null);
+  if(isNew&&!name.value.trim()){status.textContent='先写一下应用叫什么、给谁用';name.focus();return;}
+  if(!isNew&&!target){status.textContent='先选要改的应用';return;}
+  if(!text){status.textContent='说一句想要的感觉';desc.focus();return;}
+  if(refKind==='img'&&img?.uploading){status.textContent='图片还在上传，稍等一下';return;}
+  if(refKind==='img'&&img&&!img.attachment){status.textContent='参考图没传上去：换一张，或者改用网址';return;}
+  const ref=refKind==='url'&&url.value.trim()?{url:url.value.trim()}:refKind==='app'?{app:ovApp(refApp.value)}:refKind==='img'&&img?.attachment?{image:{name:img.name,palette:img.palette}}:null;
+  if(ref?.url&&!/^https?:\/\/\S+$/i.test(ref.url)){status.textContent='网址要以 http:// 或 https:// 开头';url.focus();return;}
+  start.disabled=true;status.textContent='正在准备会话…';
+  try{
+   await rtLoadProfiles();
+   const defaults={...rtForm()},profiles=(ui.rt.profiles||[]).filter(p=>p.state==='executable');
+   if(!profiles.length){status.textContent='暂无可执行的运行时，请先在设置中检查连接';start.disabled=false;return;}
+   const kind=profiles.some(p=>p.runtimeKind===defaults.runtimeKind)?defaults.runtimeKind:profiles[0].runtimeKind;
+   const workspace=String(catalog?.workspace||defaults.workspace||'');
+   if(!workspace.startsWith('/')){status.textContent='读不到工作目录，请先在新建会话里选一次工作目录';start.disabled=false;return;}
+   const prompt=requestPrompt({isNew,target,name:name?.value.trim(),desc:text,ref,workspace});
+   const att=ref?.image?[img.attachment]:[];
+   job=rtBgSubmit({...rtConfig(kind),key:rtKey(),workspace,worktree:true,prompt,attachmentIds:att.map(a=>a.attachmentId)},att,{hash:location.hash});
+   status.textContent='正在创建会话…';
+   const tick=()=>{clearTimeout(timer);if(!dlg.isConnected)return;if(job.createdId){status.replaceChildren(h('span',{},'会话已创建，AI 会先出示意图。'),h('a',{href:'#/rt/'+job.createdId,onclick:close},'打开会话'));start.hidden=true;cancel.textContent='关闭';return;}if(job.error&&!job.running){status.textContent=job.error;start.textContent='重试';start.disabled=false;job=null;return;}timer=setTimeout(tick,300);};tick();
+  }catch(err){status.textContent=err?.message||'准备会话失败';start.disabled=false;}
+ };
+ shell.append(dlg);dlg.showModal();(name||desc).focus({preventScroll:true});window.piSegSync?.();
+}
+// 视觉基准库：每页一张人确认过的首屏基准；回合末检查通过后逐像素比，变了 / 新页面等人接受或保留。
+const BL_SRC={'turn-end':'回合末自动',capture:'手动采集'};
+function blUrl(kind,a,b){return kind==='base'?'/api/design-harness/baselines/base/'+encodeURIComponent(a):'/api/design-harness/baselines/compare/'+encodeURIComponent(a)+'/'+encodeURIComponent(b);}
+function blPct(r){const v=(Number(r)||0)*100;return v>=10?`${Math.round(v)}%`:v>=0.1?`${v.toFixed(1)}%`:`${v.toFixed(2)}%`;}
+function blImages(p){const out=[];if(p.base)out.push({src:blUrl('base',p.base),name:'基准'});out.push({src:blUrl('compare',p.compareId,p.shot),name:'现在'});if(p.diff)out.push({src:blUrl('compare',p.compareId,p.diff),name:'差异（红色是变了的地方）'});return out;}
+function baselinePendingItem(p,i){
+ const title=`${p.appId==='heji-web'?'':p.appId+' '}${p.route} · ${p.label}`;
+ const tag=p.status==='new'?'<span class="tag neutral">新页面</span>':p.sizeChanged?'<span class="tag warn">尺寸变了</span>':`<span class="tag warn">变了 ${esc(blPct(p.ratio))}</span>`;
+ const meta=`${esc(BL_SRC[p.source]||p.source)} · ${esc(when(p.at))}${p.session?` · 会话 ${esc(String(p.session).slice(0,8))}`:''}`;
+ const imgs=blImages(p).map((m,j)=>`<figure><button type="button" class="dh-review-shot" aria-label="放大看${esc(m.name)}" data-action="baselineZoom('p-${i}-${j}')"><img loading="lazy" alt="${esc(title)} ${esc(m.name)}" src="${esc(m.src)}"></button><figcaption>${esc(m.name)}</figcaption></figure>`).join('');
+ const hint=p.status==='new'?'还没有基准。确认这张画面是对的，就接受为第一张基准。':'和基准相比有变化。是想要的改动就接受为新基准；不是就保留原基准，回会话把画面改回来。';
+ return `<section class="panel dh-baseline"><div class="dh-baseline-head"><h3>${esc(title)}</h3>${tag}</div><p class="muted dh-review-meta">${meta}</p><p class="dh-rev-hint muted">${hint}</p><div class="dh-review-shots dh-baseline-shots">${imgs}</div><div class="dh-baseline-actions"><button type="button" class="btn small" data-action="baselineAccept(${i})" ${baselineBusy?'disabled':''}>接受为新基准</button>${p.status==='new'?'':`<button type="button" class="btn small quiet" data-action="baselineKeep(${i})" ${baselineBusy?'disabled':''}>保留原基准</button>`}</div></section>`;
+}
+function baselineView(){
+ const head=sectionTitle('视觉基准','每个页面存一张你确认过的首屏截图（手机 / 电脑 × 浅色 / 夜间）。改过界面的回合检查通过后逐像素比，变化超过 0.05% 就在这里等你接受或保留；只提醒，不拦发布。');
+ if(baselinesLoading&&!baselines)return head+'<div class="dh-loading" role="status">正在读取视觉基准…</div>';
+ if(baselinesError)return head+`<section class="error-state dh-error" role="alert"><h3 class="error-state-title">暂时无法读取视觉基准</h3><p class="error-state-desc">${esc(baselinesError)}</p><div class="error-state-actions"><button type="button" class="btn small" data-action="baselinesRetry()">重新读取</button></div></section>`;
+ if(!baselines)return head+'<p class="muted">正在读取…</p>';
+ if(!baselines.available)return head+`<section class="panel"><h3>视觉基准不可用</h3><p class="muted">${esc(baselines.reason||'宿主没有诊断目录。')}</p></section>`;
+ const job=baselines.job,running=job&&job.state==='running',apps=baselines.apps||[];
+ if(!baselineForm.appId||!apps.includes(baselineForm.appId))baselineForm.appId=apps.includes(selectedAppId)?selectedAppId:(apps[0]||'');
+ const notice=baselineNotice?`<p class="dh-contract-notice" role="status">${esc(baselineNotice)}</p>`:'';
+ const jobLine=job&&!running?(job.state==='failed'?`<p class="dh-form-error" role="alert">上次采集没成功：${esc(job.reason||'原因未知')}</p>`:(job.failed||[]).length?`<p class="dh-form-error" role="alert">上次采集有 ${job.failed.length} 个页面没截到：${job.failed.map(f=>`${esc(f.route)}（${esc(f.reason)}）`).join('；')}</p>`:''):'';
+ const pending=baselines.pending||[];
+ const pendingHead=`<div class="section-head"><h2>待确认</h2>${pending.length>1?`<button type="button" class="btn small" data-action="baselineAcceptAll()" ${baselineBusy?'disabled':''}>全部接受（${pending.length} 张）</button>`:`<small>${pending.length?'1 张':'没有'}</small>`}</div>`;
+ const pendingList=pending.length?`<div class="dh-review-list">${pending.map(baselinePendingItem).join('')}</div>`:'<p class="muted">没有待确认的画面。改过界面的回合检查通过后会自动比一次；也可以在下面手动采集。</p>';
+ const form=`<section class="dh-contract-form dh-review-form"><h4>采集页面</h4><p class="muted">在一次性演示环境里截首屏（手机 / 电脑 × 浅色 / 夜间），和基准比；还没有基准的记成新页面，等你确认。每页大约 1 分钟，一次最多 12 页。</p><label>应用<select id="baseline-app" ${running?'disabled':''}>${apps.map(a=>`<option value="${esc(a)}" ${a===baselineForm.appId?'selected':''}>${esc(a)}</option>`).join('')}</select></label><label>页面路径（空格或逗号分隔）<input id="baseline-routes" type="text" inputmode="url" autocomplete="off" placeholder="/rt /notes /settings" value="${esc(baselineForm.routes)}" ${running?'disabled':''}></label><div class="dh-contract-form-actions">${running?`<span class="muted" role="status">正在采集 ${esc(job.done||0)} / ${esc(job.routes.length)} 页…</span>`:''}<button type="button" class="btn small" data-action="baselineCapture()" ${running||!apps.length?'disabled':''}>开始采集</button></div></section>`;
+ const list=baselines.baselines||[];
+ const groups=[];for(const b of list){const k=`${b.appId} ${b.route}`;let g=groups.find(x=>x.k===k);if(!g)groups.push(g={k,appId:b.appId,route:b.route,items:[]});g.items.push(b);}
+ let n=0;
+ const gallery=groups.length?`<div class="dh-review-list">${groups.map(g=>`<details class="panel dh-review"><summary><span class="dh-review-title">${esc(g.appId==='heji-web'?g.route:`${g.appId} ${g.route}`)}</span><span class="tag">${g.items.length} 张</span></summary><p class="muted dh-review-meta">最近确认：${esc(when(g.items.map(x=>x.acceptedAt).sort().at(-1)))}</p><div class="dh-review-shots">${g.items.map(b=>{const idx=n++;return `<figure><button type="button" class="dh-review-shot" aria-label="放大看 ${esc(b.label)}" data-action="baselineZoom('b-${idx}')"><img loading="lazy" alt="${esc(b.route)} ${esc(b.label)}" src="${esc(blUrl('base',b.file))}"></button><figcaption>${esc(b.label)}</figcaption></figure>`;}).join('')}</div></details>`).join('')}</div>`:'<p class="muted">还没有基准。先在上面采集几个常用页面，确认后就成为基准。</p>';
+ return head+notice+jobLine+pendingHead+pendingList+form+`<div class="section-head"><h2>已有基准</h2><small>${groups.length} 个页面 · ${list.length} 张</small></div>${gallery}`;
+}
+async function loadBaselines(){
+ if(baselinesLoading)return;
+ baselinesLoading=true;baselinesError='';
+ const prev=baselines?.job;
+ try{baselines=await api('/api/design-harness/baselines');
+  if(prev&&prev.state==='running'&&baselines.job&&baselines.job.id===prev.id&&baselines.job.state!=='running')baselineNotice=baselines.job.state==='done'?'采集完成，新截图在「待确认」里。':'';
+ }catch(e){baselinesError=e?.message||'请检查连接后重试。';}
+ finally{baselinesLoading=false;baselineSchedule();if(routeInfo().kind==='root'&&section==='baseline')home();}
+}
+function baselineSchedule(){clearTimeout(baselineTimer);baselineTimer=0;if(baselines?.job?.state==='running')baselineTimer=setTimeout(()=>{baselineTimer=0;if(routeInfo().kind==='root'&&section==='baseline')void loadBaselines();},4000);}
+function baselinesRetry(){baselines=null;baselinesError='';void loadBaselines();}
+function baselineZoom(key){if(typeof window.openImageZoom!=='function'||!baselines)return;let m=/^p-(\d+)-(\d+)$/.exec(String(key));if(m){const p=baselines.pending?.[Number(m[1])];if(p)window.openImageZoom(blImages(p).map(x=>({...x,name:`${p.route} · ${p.label} · ${x.name}`})),Number(m[2]));return;}m=/^b-(\d+)$/.exec(String(key));if(m){const list=baselines.baselines||[];window.openImageZoom(list.map(b=>({src:blUrl('base',b.file),name:`${b.route} · ${b.label}`})),Number(m[1]));}}
+async function baselineDecide(items,decision){
+ if(baselineBusy||!items.length)return;
+ baselineBusy=true;baselineNotice='';home();
+ const byCompare=new Map();for(const p of items)byCompare.set(p.compareId,[...(byCompare.get(p.compareId)||[]),p.key]);
+ let done=0,failed='';
+ for(const [compareId,keys] of byCompare){try{const r=await api('/api/design-harness/baselines/decide',{method:'POST',body:JSON.stringify({compareId,keys,decision})});done+=r.done||0;}catch(e){failed=e?.message||'请求没有送达';}}
+ baselineBusy=false;
+ baselineNotice=failed?`${done?`已处理 ${done} 张；`:''}有的没处理成：${failed}`:decision==='accept'?`已接受 ${done} 张为新基准。`:`已保留原基准（${done} 张）。`;
+ baselines=null;void loadBaselines();
+}
+function baselineAccept(i){const p=baselines?.pending?.[i];if(p)void baselineDecide([p],'accept');}
+function baselineKeep(i){const p=baselines?.pending?.[i];if(p)void baselineDecide([p],'keep');}
+function baselineAcceptAll(){void baselineDecide(baselines?.pending||[],'accept');}
+async function baselineCapture(){
+ const a=document.getElementById('baseline-app'),r=document.getElementById('baseline-routes');if(a)baselineForm.appId=a.value;if(r)baselineForm.routes=r.value;
+ baselineNotice='';
+ const routes=baselineForm.routes.split(/[\s,，、]+/).filter(Boolean);
+ try{const res=await api('/api/design-harness/baselines/capture',{method:'POST',body:JSON.stringify({appId:baselineForm.appId,routes:routes.length?routes:['/']})});if(baselines)baselines.job=res.job;}
+ catch(e){if(baselines)baselines.job={state:'failed',routes,reason:e?.message||'请求没有送达'};}
+ baselineSchedule();home();
+}
 function hydratePreviews(){
  if(!app)return;
  for(const el of app.querySelectorAll('[data-dh-prop]')){
@@ -645,9 +1146,9 @@ function hydratePreviews(){
   if(val)el.style.setProperty(el.dataset.dhProp,val);
  }
 }
-function home(){currentFile=null;layer=null;renderNavigation();const back=shell.closest('.settings-app')?.querySelector('.settings-back');if(back)back.setAttribute('aria-label',navigation().backLabel);const views={overview,assets:assetsView,components:componentsView,contracts:contractsView,workflow,loop:loopView,review:reviewView,log:logView};app.innerHTML=subNavigation()+`<section id="section-panel" role="tabpanel" aria-labelledby="nav-${mainSection()}">${views[section]()}</section>`;hydratePreviews();shell.querySelectorAll('.loop-tabs').forEach(n=>{n.classList.add('rt-chips');n.querySelectorAll('button').forEach(b=>b.classList.add('filter-chip'));});app.querySelectorAll('details').forEach((d,i)=>d.open=!!sectionDetails[section]?.[i]);window.piSegSync?.();if(section==='contracts')mountContractLand();if(section==='contracts'&&!contracts&&!contractsLoading&&!contractsError)void loadContracts();if(section==='review'&&!reviewsLoading&&!reviewsError){if(!reviews)void loadReviews();else if(reviews.job?.state==='running'&&!reviewTimer)void loadReviews();}}
+function home(){currentFile=null;layer=null;renderNavigation();const back=shell.closest('.settings-app')?.querySelector('.settings-back');if(back)back.setAttribute('aria-label',navigation().backLabel);const views={overview,assets:hubView,vars:assetsView,components:componentsView,contracts:contractsView,workflow,loop:loopView,review:reviewView,baseline:baselineView,log:logView};app.innerHTML=subNavigation()+`<section id="section-panel" role="tabpanel" aria-labelledby="nav-${mainSection()}">${views[section]()}</section>`;hydratePreviews();shell.querySelectorAll('.loop-tabs').forEach(n=>{n.classList.add('rt-chips');n.querySelectorAll('button').forEach(b=>b.classList.add('filter-chip'));});app.querySelectorAll('details').forEach((d,i)=>d.open=!!sectionDetails[section]?.[i]);window.piSegSync?.();if(section==='contracts')mountContractLand();if((section==='assets'||section==='contracts')&&!contracts&&!contractsLoading&&!contractsError)void loadContracts();if(section==='review'&&!reviewsLoading&&!reviewsError){if(!reviews)void loadReviews();else if(reviews.job?.state==='running'&&!reviewTimer)void loadReviews();}if(section==='baseline'&&!baselinesLoading&&!baselinesError){if(!baselines)void loadBaselines();else if(baselines.job?.state==='running'&&!baselineTimer)void loadBaselines();}}
 function setTabState(id){if(id===section)return;const previous=section;sectionScroll[previous]=scrollPosition();sectionDetails[previous]=[...app.querySelectorAll('details')].map(d=>d.open);section=id;if(window.piTabHistory){home();window.piTabHistory.sync();scrollContent(sectionScroll[id]||0);return;}try{if(!tabLayer&&id!==entrySection){tabOwner=historyOwner();history.pushState({...history.state,[TAB_STATE]:{owner:tabOwner,entry:entrySection,current:id}},'',location.href);tabLayer=true;}else if(tabLayer&&id===entrySection){history.back();tabLayer=false;}else if(tabLayer){history.replaceState({...history.state,[TAB_STATE]:{owner:tabOwner,entry:entrySection,current:id}},'',location.href);}}catch{/* View switching remains usable if history is unavailable. */}home();scrollContent(sectionScroll[id]||0);}
-function goSection(id){if(routeInfo().kind!=='root'){section=id;navigate(ROOT);return;}setTabState(id);}
+function goSection(id){if(routeInfo().kind!=='root'){section=id;navigate(LEGACY);return;}setTabState(id);}
 function openLayer(i){sectionScroll[section]=scrollPosition();navigate(pageRoute('layer',i));}
 function paintLayer(i){layer=i;currentFile=null;renderNavigation();const l=LAYERS[i];app.innerHTML=`<div class="detail-title"><p class="intro">${l.desc}</p></div><div class="file-list">${fileRows(l.files)}</div><details class="panel"><summary>如何工作与当前边界</summary><dl class="pairs"><dt>谁负责</dt><dd>${l.owner}</dd><dt>如何更新</dt><dd>${l.update}</dd><dt>谁来使用</dt><dd>${l.consume}</dd></dl><p class="muted">${l.status}</p></details>`;scrollContent(0);}
 let currentFile=null;
@@ -774,7 +1275,7 @@ function openDesignMarkdownPreview(r){
    dhPreviewHandle=null;
    if(reason==='route'||reason==='replace'||reason==='quote')return;
    if(routeInfo().kind==='file'&&routeInfo().id===r.id){
-    navigate(r.parent!==null?pageRoute('layer',r.parent):ROOT);
+    navigate(r.parent!==null?pageRoute('layer',r.parent):LEGACY);
    }
   },
   load:async()=>{
@@ -786,10 +1287,10 @@ function openDesignMarkdownPreview(r){
  });
  void previewPromise.then(hdl=>{if(hdl&&currentFile===r.id&&generation===fileGeneration)dhPreviewHandle=hdl;});
 }
-function syncRoute(){if(!shell)return;const r=routeInfo();if(activeRoute===r.key)return;activeRoute=r.key;if(r.kind==='root'){closeDesignPreview('route');filePage=null;home();scrollContent(sectionScroll[section]||0);}else if(r.kind==='layer'){closeDesignPreview('route');filePage=null;paintLayer(r.id);}else if(r.kind==='flow'){closeDesignPreview('route');filePage=null;flowIndex=r.id;paintFlow();}else if(r.kind==='quote'&&isMarkdownFile(FILES[r.id])&&typeof openMarkdownPreview==='function'){renderQuotePage(r);}else if(r.kind==='file'&&isMarkdownFile(FILES[r.id])&&typeof openMarkdownPreview==='function'){filePage=null;openDesignMarkdownPreview(r);}else if(filePage?.id===r.id&&filePage.parent===r.parent&&filePage.host.isConnected){closeDesignPreview('route');layer=r.parent;currentFile=r.id;renderNavigation();if(r.kind==='quote')showEditor(r);else restoreReader();}else{closeDesignPreview('route');void paintFile(r);}}
+function syncRoute(){if(!shell)return;const r=routeInfo();if(activeRoute===r.key)return;activeRoute=r.key;shell.querySelector('.dh-desktop-title').hidden=r.kind!=='home';if(r.kind==='home'||r.kind==='records'||r.kind==='app'||r.kind==='approve'){closeDesignPreview('route');filePage=null;layer=null;currentFile=null;renderNavigation();paintPage();scrollContent(0);}else if(r.kind==='root'){closeDesignPreview('route');filePage=null;home();scrollContent(sectionScroll[section]||0);}else if(r.kind==='layer'){closeDesignPreview('route');filePage=null;paintLayer(r.id);}else if(r.kind==='flow'){closeDesignPreview('route');filePage=null;flowIndex=r.id;paintFlow();}else if(r.kind==='quote'&&isMarkdownFile(FILES[r.id])&&typeof openMarkdownPreview==='function'){renderQuotePage(r);}else if(r.kind==='file'&&isMarkdownFile(FILES[r.id])&&typeof openMarkdownPreview==='function'){filePage=null;openDesignMarkdownPreview(r);}else if(filePage?.id===r.id&&filePage.parent===r.parent&&filePage.host.isConnected){closeDesignPreview('route');layer=r.parent;currentFile=r.id;renderNavigation();if(r.kind==='quote')showEditor(r);else restoreReader();}else{closeDesignPreview('route');void paintFile(r);}}
 window.addEventListener('hashchange',()=>{if(!location.hash.startsWith(ROOT)){closeDesignPreview('route');return;}if(shell?.isConnected)syncRoute();});
-window.addEventListener('popstate',()=>{if(window.piTabHistory||location.hash!==ROOT)return;const marker=history.state?.[TAB_STATE];if(marker?.owner===historyOwner()){syncTabLayer();activeRoute='';syncRoute();}else if(tabLayer){tabLayer=false;section=entrySection;activeRoute='';syncRoute();}});
-document.addEventListener('click',e=>{if(window.piTabHistory||location.hash!==ROOT||!tabLayer||!e.target.closest?.('.settings-back'))return;e.preventDefault();e.stopImmediatePropagation();history.back();},true);
+window.addEventListener('popstate',()=>{if(window.piTabHistory||location.hash!==LEGACY)return;const marker=history.state?.[TAB_STATE];if(marker?.owner===historyOwner()){syncTabLayer();activeRoute='';syncRoute();}else if(tabLayer){tabLayer=false;section=entrySection;activeRoute='';syncRoute();}});
+document.addEventListener('click',e=>{if(window.piTabHistory||location.hash!==LEGACY||!tabLayer||!e.target.closest?.('.settings-back'))return;e.preventDefault();e.stopImmediatePropagation();history.back();},true);
 // All source is rendered as text/DOM, never interpreted as HTML or executed.
 function highlightCode(text,lang){
  const code=h('code',{'data-language':lang});
@@ -874,9 +1375,9 @@ async function openConversation(panel,file,f,selection){
   panel.replaceChildren(form);showSettings();if(!profiles.length)status.textContent='暂无可执行的运行时，请先在设置中检查连接';request.focus({preventScroll:true});panel.scrollIntoView({block:'nearest'});
  }catch(error){panel.replaceChildren(h('p',{role:'alert'},error.message||'准备会话失败'),h('button',{type:'button',class:'btn',onclick:()=>openConversation(panel,file,f,selection)},'重试'));}
 }
-async function refreshCatalog(){if(loading)return;loading=true;loadError='';paintNotice();try{const mwgLoad=api('/api/design-harness/mwg').then(v=>v,()=>({failed:true}));catalog=await api('/api/design-harness');mwg=await mwgLoad;catalog.files.forEach((f,i)=>{if(FILES[i])Object.assign(FILES[i],f);else FILES[i]={...f};});}catch{loadError='暂时无法更新设计规范，请检查连接后重试。';}finally{loading=false;if(routeInfo().kind==='root')home();paintNotice();}}
+async function refreshCatalog(){if(loading)return;loading=true;loadError='';paintNotice();try{const mwgLoad=api('/api/design-harness/mwg').then(v=>v,()=>({failed:true}));catalog=await api('/api/design-harness');mwg=await mwgLoad;catalog.files.forEach((f,i)=>{if(FILES[i])Object.assign(FILES[i],f);else FILES[i]={...f};});}catch{loadError='暂时无法更新设计规范，请检查连接后重试。';}finally{loading=false;if(routeInfo().kind==='root')home();else repaintPage(['app']);paintNotice();}}
 function paintNotice(){if(!shell)return;const n=shell.querySelector('.dh-notice');n.replaceChildren();if(loadError)n.append(h('section',{class:'error-state dh-error',role:'alert'},h('h3',{class:'error-state-title'},'暂时无法更新设计规范'),h('p',{class:'error-state-desc'},loadError),h('div',{class:'error-state-actions'},h('button',{type:'button',class:'btn small',onclick:refreshCatalog},'重新读取'))));if(routeInfo().kind==='root'&&loading&&!catalog)n.append(h('div',{class:'dh-loading',role:'status'},'正在读取规范与检查结果…'));}
-function render(){syncTabLayer();if(!shell){shell=h('section',{class:'dh-app','aria-label':'设计 harness'},h('div',{class:'dh-desktop-title'},'设计 harness'),h('nav',{id:'section-nav','aria-label':'设计 harness 分区'}),h('div',{class:'dh-notice'}),h('div',{class:'dh-content'}));app=shell.querySelector('.dh-content');shell.addEventListener('click',e=>{const demo=e.target.closest('[data-dh-demo]');if(demo&&shell.contains(demo)){const kind=demo.dataset.dhDemo;if(kind==='clear-search'){const inp=demo.closest('.search-bar')?.querySelector('.search-bar-input');if(inp){inp.value='';inp.focus();}return;}if(kind==='open-sheet'||kind==='open-dialog'){const target=kind==='open-sheet'?'sheet':'dialog';const dlg=demo.closest('.dh-stage')?.querySelector(`dialog[data-dh-modal="${target}"]`);if(dlg&&typeof dlg.showModal==='function'){if(!dlg.open)dlg.showModal();}return;}if(kind==='close-modal'){const dlg=demo.closest('dialog');if(dlg&&dlg.open)dlg.close();return;}if(kind==='menu-item'){const st=demo.closest('.dh-stage')?.querySelector('[data-dh-menu-status]');if(st)st.textContent='已触发：'+demo.textContent.trim();return;}if(kind==='retry'){const st=demo.closest('.error-state')?.querySelector('[data-dh-retry-status]');if(st)st.textContent='已发起重试（示例）';return;}const grp=demo.parentElement;if(grp){if(kind==='tab'){grp.querySelectorAll('[data-dh-demo="tab"]').forEach(b=>b.setAttribute('aria-selected',String(b===demo)));}else{grp.querySelectorAll(`[data-dh-demo="${kind}"]`).forEach(b=>b.setAttribute('aria-pressed',String(b===demo)));}window.piSegSync?.();}return;}const el=e.target.closest('[data-action]');if(!el||!shell.contains(el))return;const m=/^(\w+)\((?:(\d+)|'([a-z0-9-]+)')?\)/.exec(el.dataset.action);if(!m||!ACTIONS[m[1]])return;e.preventDefault();ACTIONS[m[1]](m[2]!==undefined?Number(m[2]):m[3]);});shell.addEventListener('input',e=>{if(e.target.id==='contract-designmd'&&contractEditor)contractEditor.text=e.target.value;else if(e.target.id==='review-route')reviewForm.route=e.target.value.trim();});shell.addEventListener('change',e=>{const p=e.target.dataset?.acceptPath;if(p&&contractDetail?.changes){const skip=contractDetail.skip||(contractDetail.skip=new Set());if(e.target.checked)skip.delete(p);else skip.add(p);home();[...app.querySelectorAll('[data-accept-path]')].find(n=>n.dataset.acceptPath===p)?.focus({preventScroll:true});}});shell.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches?.('g[data-action]')){e.preventDefault();e.target.dispatchEvent(new MouseEvent('click',{bubbles:true}));return;}const group=e.target.closest('[role="tablist"],.rt-chips');if(!group||!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const bs=[...group.querySelectorAll('button')],from=bs.indexOf(e.target);const to=e.key==='Home'?0:e.key==='End'?bs.length-1:Math.max(0,Math.min(bs.length-1,from+(e.key==='ArrowRight'?1:-1)));bs[to]?.click();const key=bs[to]?.dataset.action;[...shell.querySelectorAll('button')].find(b=>b.dataset.action===key)?.focus();});}syncRoute();shell.querySelector('.dh-desktop-title').hidden=routeInfo().kind!=='root';if(!catalog&&!loading&&!loadError)void refreshCatalog();return shell;}
-const ACTIONS={goSection,goLoop,chooseLoopArea,chooseAssetApp,chooseAssetTheme,chooseCompFamily,chooseContractApp,contractDraft,contractActivate,contractRollback,contractCancel,contractSubmit,contractDetail:contractDetailOpen,contractCloseDetail,contractsRetry,contractEdit,contractEditCancel,contractEditSave,contractAccept,contractLandOpen,contractShotsRequest,contractRefOpen,contractRefCancel,contractRefSubmit,contractExportLoad,reviewStart,reviewsRetry,reviewZoom,openLayer,openFlow,chooseFlow,readFile,chooseLoop,chooseInheritance,refreshCatalog,retryFile};
+function render(){syncTabLayer();if(!shell){shell=h('section',{class:'dh-app','aria-label':'设计 harness'},h('div',{class:'dh-desktop-title'},'设计 harness'),h('nav',{id:'section-nav','aria-label':'设计 harness 分区'}),h('div',{class:'dh-notice'}),h('div',{class:'dh-content'}));app=shell.querySelector('.dh-content');shell.addEventListener('click',e=>{const demo=e.target.closest('[data-dh-demo]');if(demo&&shell.contains(demo)){const kind=demo.dataset.dhDemo;if(kind==='clear-search'){const inp=demo.closest('.search-bar')?.querySelector('.search-bar-input');if(inp){inp.value='';inp.focus();}return;}if(kind==='open-sheet'||kind==='open-dialog'){const target=kind==='open-sheet'?'sheet':'dialog';const dlg=demo.closest('.dh-stage')?.querySelector(`dialog[data-dh-modal="${target}"]`);if(dlg&&typeof dlg.showModal==='function'){if(!dlg.open)dlg.showModal();}return;}if(kind==='close-modal'){const dlg=demo.closest('dialog');if(dlg&&dlg.open)dlg.close();return;}if(kind==='menu-item'){const st=demo.closest('.dh-stage')?.querySelector('[data-dh-menu-status]');if(st)st.textContent='已触发：'+demo.textContent.trim();return;}if(kind==='retry'){const st=demo.closest('.error-state')?.querySelector('[data-dh-retry-status]');if(st)st.textContent='已发起重试（示例）';return;}const grp=demo.parentElement;if(grp){if(kind==='tab'){grp.querySelectorAll('[data-dh-demo="tab"]').forEach(b=>b.setAttribute('aria-selected',String(b===demo)));}else{grp.querySelectorAll(`[data-dh-demo="${kind}"]`).forEach(b=>b.setAttribute('aria-pressed',String(b===demo)));}window.piSegSync?.();}return;}const el=e.target.closest('[data-action]');if(!el||!shell.contains(el))return;const m=/^(\w+)\((?:(\d+)|'([a-z0-9-]+)')?\)/.exec(el.dataset.action);if(!m||!ACTIONS[m[1]])return;e.preventDefault();ACTIONS[m[1]](m[2]!==undefined?Number(m[2]):m[3]);});shell.addEventListener('input',e=>{if(e.target.id==='contract-designmd'&&contractEditor)contractEditor.text=e.target.value;else if(e.target.id==='review-route')reviewForm.route=e.target.value.trim();else if(e.target.id==='baseline-routes')baselineForm.routes=e.target.value;});shell.addEventListener('change',e=>{if(e.target.id==='dh-rec-app'){recApp=e.target.value;paintPage();document.getElementById('dh-rec-app')?.focus({preventScroll:true});return;}const ap=e.target.dataset?.approvePath;if(ap&&approve){if(e.target.checked)approve.skip.delete(ap);else approve.skip.add(ap);const y=scrollPosition();paintPage();scrollContent(y);[...app.querySelectorAll('[data-approve-path]')].find(n=>n.dataset.approvePath===ap)?.focus({preventScroll:true});return;}const p=e.target.dataset?.acceptPath;if(p&&contractDetail?.changes){const skip=contractDetail.skip||(contractDetail.skip=new Set());if(e.target.checked)skip.delete(p);else skip.add(p);home();[...app.querySelectorAll('[data-accept-path]')].find(n=>n.dataset.acceptPath===p)?.focus({preventScroll:true});}});shell.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches?.('g[data-action]')){e.preventDefault();e.target.dispatchEvent(new MouseEvent('click',{bubbles:true}));return;}const group=e.target.closest('[role="tablist"],.rt-chips');if(!group||!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const bs=[...group.querySelectorAll('button')],from=bs.indexOf(e.target);const to=e.key==='Home'?0:e.key==='End'?bs.length-1:Math.max(0,Math.min(bs.length-1,from+(e.key==='ArrowRight'?1:-1)));bs[to]?.click();const key=bs[to]?.dataset.action;[...shell.querySelectorAll('button')].find(b=>b.dataset.action===key)?.focus();});}syncRoute();if(!catalog&&!loading&&!loadError)void refreshCatalog();return shell;}
+const ACTIONS={ovRetry,openBaselines,toggleApps,fixReview,openApp,openApprove,openRecords,openRules,openContracts,openAssetVars,openComponents,dismissDecision,decisionZoom,goHome,pickMode,saveMode,approveSkip,approveShowAll,approveGo,requestOpen,goSection,goLoop,chooseLoopArea,chooseAssetApp,openAssetApp,assetOp,hubCapability,chooseAssetTheme,chooseCompFamily,chooseContractApp,contractDraft,contractActivate,contractRollback,contractCancel,contractSubmit,contractDetail:contractDetailOpen,contractCloseDetail,contractsRetry,contractEdit,contractEditCancel,contractEditSave,contractAccept,contractLandOpen,contractShotsRequest,contractRefOpen,contractRefCancel,contractRefSubmit,contractExportLoad,reviewStart,reviewsRetry,reviewZoom,baselinesRetry,baselineZoom,baselineAccept,baselineKeep,baselineAcceptAll,baselineCapture,openLayer,openFlow,chooseFlow,readFile,chooseLoop,chooseInheritance,refreshCatalog,retryFile};
 window.piDesignHarness={render,navigation};window.piRouteModules?.register('design-harness',{render});
 })();

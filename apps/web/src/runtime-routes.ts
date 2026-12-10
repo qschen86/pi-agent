@@ -24,8 +24,8 @@ import { DirectoryFeed } from "./directory-feed.js";
 import { ReadState } from "./read-state.js";
 import type { Context, Hono } from "hono";
 import { streamSSE } from "hono/streaming";
-import { AttachmentError, DEFAULT_RUNTIME_PRIORITY, IMAGE_LIMITS, PlatformSkillSwitchError, RELAY_PROMPT, RuntimeError, RUNTIME_KINDS, defaultPermissionMode, listPlatformSkills, permissionOption } from "@pi-agent/runtime-sessions";
-import type { AuthFlowMode, DirectoryEntry, PermissionMode, RuntimeAuthFlowSnapshot, RuntimeAuthSubmitInput, RuntimeKind, RuntimeSessionManager, RuntimeSettings } from "@pi-agent/runtime-sessions";
+import { AttachmentError, DEFAULT_RUNTIME_PRIORITY, IMAGE_LIMITS, originOf, reservedOriginField, webUserOrigin, PlatformSkillSwitchError, RELAY_PROMPT, RuntimeError, RUNTIME_KINDS, defaultPermissionMode, listPlatformSkills, permissionOption } from "@pi-agent/runtime-sessions";
+import type { AuthFlowMode, DirectoryEntry, MessageOrigin, MessageSegment, PermissionMode, RuntimeAuthFlowSnapshot, RuntimeAuthSubmitInput, RuntimeKind, RuntimeSessionManager, RuntimeSettings } from "@pi-agent/runtime-sessions";
 import {factAuditQuery} from './memory/facts.js';
 import { readFileSync } from "node:fs";
 import { revealInFileManager } from "./reveal.js";
@@ -69,6 +69,11 @@ export interface RuntimeRouteContext {
   /** 本机可视化运行时安装与官方登录服务（仅 127.0.0.1 可用） */
   runtimeAuth?: RuntimeAuthService;
   validateRecordSources?: (refs: import("../../../packages/runtime-sessions/src/types.js").EntryRef[])=>Promise<import("../../../packages/runtime-sessions/src/types.js").EntryRef[]>;
+  /**
+   * 受管修复会话必须用独立 worktree（docs/requirements/development-harness §P0-3）：
+   * 从这条待办发起、工作目录又在这个仓库里时返回 true，平台不管页面勾没勾都给它建 worktree。
+   */
+  requiresWorktree?: (noteId: string, workspace: string) => boolean;
   iterations?: NoteIterations;
   authPartition?: (c: Context) => string | null;
   /** 已读轮次的保存位置（手机与电脑共用）；不给就只在进程内保存 */
@@ -89,6 +94,8 @@ export interface RuntimeRouteContext {
   deployQueue?: DeployQueue;
   /** 本地验证引擎状态聚合与取消能力：供会话列表徽章、会话详情状态行展示 */
   verifyService?: VerifyService;
+  /** 平台脚本事实上报（维护者版由 main.ts 注入 platform-reports.ts；公开版没有部署守候/验证 worker，不挂） */
+  platformReports?: (body: Record<string, unknown>) => Promise<unknown>;
   /** Codex reset 卡小结（张数 + 最近过期时刻）：和额度一起下发，页面不用再单独请求 */
   codexReset?: { refreshBadge?(): Promise<void>; badge(): { availableCount: number; soonestExpiry: string | null } };
   /** Pi 所用模型服务（DeepSeek、OpenRouter…）的账户余额；没有接入时不显示 */
@@ -458,6 +465,17 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     if (body.off !== undefined) { if (body.off) next.off = true; else delete next.off; }
     if (body.snoozeUntil !== undefined) { if (body.snoozeUntil) next.snoozeUntil = new Date(Date.parse(body.snoozeUntil as string)).toISOString(); else delete next.snoozeUntil; }
     return mgr.updateSettings({ quotaLowPromptByRuntime: { ...all, [kind]: Object.keys(next).length ? next : undefined } }, ctx.actor(c));
+  }));
+  /**
+   * 回复里主动画图（平台表达规范）：off = 该运行时的新会话不注入规范，已启用的会话下一轮起也不再带。
+   * 改变的是给模型的指引（影响会话行为），所以和默认会话配置一样跟着控制权限走。
+   */
+  app.put("/api/runtime-profiles/:kind/presentation-policy", guard("control"), (c) => run(c, async () => {
+    const kind = kindOf(param(c, "kind"));
+    const body = await c.req.json<{ off?: unknown }>().catch(() => ({} as { off?: unknown }));
+    if (typeof body.off !== "boolean") throw new RuntimeError("off 必须是布尔值", 400, "RT_INPUT");
+    const all = mgr.settings().presentationPolicyByRuntime ?? {};
+    return mgr.updateSettings({ presentationPolicyByRuntime: { ...all, [kind]: body.off ? { off: true } : undefined } }, ctx.actor(c));
   }));
   // 平台级技能目录：输入框 `/` 菜单读取。只给展示用字段，不含服务器上的目录路径与说明正文。
   // 被用户禁用的技能不出现在菜单里（与不存在一样）。
@@ -1105,7 +1123,7 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
       ...(typeof b["browserProfileId"] === "string" ? { browserProfileId: b["browserProfileId"] } : {}),
       ...(typeof b["title"] === "string" ? { title: b["title"] } : {}),
       ...(typeof b["noteId"] === "string" && b["noteId"].trim() ? { noteRef: { noteId: String(b["noteId"]).trim().slice(0, 200) } } : {}),
-      ...(b["worktree"] === true ? { worktree: true } : {}),
+      ...(b["worktree"] === true || (typeof b["noteId"] === "string" && ctx.requiresWorktree?.(String(b["noteId"]).trim(), String(b["workspace"] ?? ""))) ? { worktree: true } : {}),
       // 评测基线：首轮技能目录里不列这些技能（只能少列，不能多给权限）
       ...(Array.isArray(b["platformSkillsExclude"]) ? { platformSkillsExclude: (b["platformSkillsExclude"] as unknown[]).filter((x): x is string => typeof x === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(x)).slice(0, 8) } : {}),
       confirmedProfileVersion: String(b["confirmedProfileVersion"] ?? "")
@@ -1113,12 +1131,12 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     if(ctx.validateRecordSources){if(input.recordSourceRefs)input.recordSourceRefs=await ctx.validateRecordSources(input.recordSourceRefs);}
     // 部署排空时也先把会话建出来：首条消息放进排队，等新进程起来再发，不让“创建”等整个部署。
     const firstMessageId = createHash("sha256").update(`first:${input.idempotencyKey}`).digest("hex").slice(0, 32);
-    const queueFirstMessage = (session: { platformSessionId: string }, prompt: string) => {
+    const queueFirstMessage = (session: { platformSessionId: string }, prompt: string, from: { origin?: MessageOrigin; segments?: MessageSegment[] } = {}) => {
       const current = mgr.store.binding(session.platformSessionId);
       // 正常创建（首轮已作为 turn 提交）或重放已有首轮：不重复排队
       if (input.scheduledFor !== undefined || !current || current.turns.length || current.outbox?.some(m => m.messageId === firstMessageId)) return;
       mgr.enqueueMessage(session.platformSessionId, {
-        messageId: firstMessageId, prompt,
+        messageId: firstMessageId, prompt, ...from,
         ...(input.attachmentIds?.length ? { attachmentIds: input.attachmentIds } : {}),
         ...(input.effort ? { effort: input.effort } : {})
       }, actor, { hold: mgr.isDraining() });
@@ -1129,8 +1147,15 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
       const create = async (ref: import("@pi-agent/runtime-sessions").RecommendationRef, prompt: string) => {
         const additional = input.prompt.replace(prompt, "").trim();
         const finalPrompt = additional ? `${prompt}\n\n人类补充要求：\n${additional}` : prompt;
-        const r = await mgr.create({ ...input, noteRef: undefined, recommendationRef: ref, prompt: finalPrompt, deferWhenDraining: true }, actor);
-        queueFirstMessage(r.session, finalPrompt);
+        // 来源（V3.2）：任务说明由服务端按推荐任务拼接，是平台段；「人类补充要求」才是用户的话
+        const taskRef = { type: "recommendation" as const, id: `${ref.taskId}@${ref.revision}` };
+        const task = originOf("harness.recommendation", { causedBy: taskRef.id, authorizationRef: `user:${actor}` });
+        const from = additional
+          ? { origin: webUserOrigin(actor), segments: [{ origin: task, ref: taskRef }, { origin: webUserOrigin(actor), text: additional }] }
+          : { origin: task };
+        const managed = ref.sources?.some((x) => ctx.requiresWorktree?.(x.noteId, input.workspace));
+        const r = await mgr.create({ ...input, ...(managed ? { worktree: true } : {}), noteRef: undefined, recommendationRef: ref, prompt: finalPrompt, deferWhenDraining: true, ...from }, actor);
+        queueFirstMessage(r.session, finalPrompt, from);
         return r;
       };
       const existing = mgr.store.operationByKey(input.idempotencyKey.trim());
@@ -1168,6 +1193,9 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
   const inbox = new DeploymentInbox(join(mgr.store.dir, 'deployment-inbox'), entry => executeSubmission(entry, true), () => !inboxReady || mgr.isDraining() || !!ctx.shutdown?.aborted, ctx.submissionsServing, entry => mgr.attachments.retainDrafts(entry.body['attachmentIds'], entry.actor, entry.sessionId));
   const submit = async (c: Context, action: DeploymentSubmission['action'], sessionId?: string) => {
     const entry = { action, sessionId, body: await c.req.json<Record<string, unknown>>(), actor: ctx.actor(c), public: ctx.isPublic(c) };
+    // 来源只能由服务端认定（V3.2 §4.2）：请求体带保留字段直接拒绝，不静默忽略
+    const reserved = reservedOriginField(entry.body);
+    if (reserved) throw new RuntimeError(`请求里不能包含保留字段 ${reserved}`, 400, "RT_INPUT");
     // 统计应用的「发起端」：这条消息从手机还是 PC 发来，按消息的操作键记下来（部署等待箱、排队转发后仍能对上）。
     if (action === 'create' || action === 'turn' || action === 'outbox') {
       turnOriginsAt(join(mgr.store.dir, 'turn-origins.jsonl')).record(originKeys(action, entry.body), deviceOfRequest(name => c.req.header(name)));
@@ -1256,6 +1284,16 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
       idempotencyKey: String(b["idempotencyKey"] ?? ""),
       text: String(b["text"] ?? "")
     }, ctx.actor(c));
+  }, 201));
+  /*
+   * 平台脚本的事实上报（会话流 V3.2 §4.4）：部署守候进程、验证 worker 只报记录 id，
+   * 服务端读记录、核对后用原模板生成消息并以平台来源发出。只接受本机。
+   */
+  app.post("/api/platform/reports", guard("control"), (c) => run(c, async () => {
+    if (ctx.isPublic(c)) throw new RuntimeError("平台上报只接受本机请求", 403, "RT_FORBIDDEN");
+    if (!ctx.platformReports) throw new RuntimeError("本机没有启用平台上报", 404, "RT_NOT_FOUND");
+    const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+    return ctx.platformReports(b);
   }, 201));
   /* 排队消息：本轮运行中先排队，正常结束后按顺序逐条发出；发出前可调整顺序、修改、撤销 */
   app.post("/api/runtime-sessions/:id/outbox", guard("control"), c => run(c, () => submit(c, 'outbox', param(c, 'id')), 201));

@@ -5,6 +5,7 @@ import { randomUUID } from "node:crypto";
 import { addWorktree, applyPatch, bounded, COMPARE_DIR, COMPARE_WORKTREE_PERMISSION_MODES, gitWorkspaceInfo, insideRepo, laneDiff, readOnlyPermissionMode, removeWorktree, RuntimeError, RUNTIME_KINDS, underRoots } from "@pi-agent/runtime-sessions";
 import type { LaneDiff } from "@pi-agent/runtime-sessions";
 import type { CreateInput, RuntimeSessionManager, TurnRecord } from "@pi-agent/runtime-sessions";
+import { originOf } from "@pi-agent/runtime-sessions";
 import type { Room, RoomCreateInput, RoomDelivery, RoomMember, RoomMemberInput, RoomMessage, RoomPostInput, RoomRound, RoomSettings } from "./room-types.js";
 import { renderRoomDelivery, roomHash, roomInstructions } from "./room-prompts.js";
 import { checkSnapshotPath, deleteRoomSnapshot, ROUND_DONE, writeRoomSnapshot } from "./room-snapshot.js";
@@ -182,11 +183,16 @@ export class RoomService {
       const pid = member.platformSessionId;
       if (member.removedAt || this.pumping.has(pid)) continue;
       const b = this.mgr.store.binding(pid); if (!b || b.turns.some((t) => activeTurn(t)) || b.status === "unknown") continue;
-      const d = room.messages.flatMap((m) => m.deliveries).find((d) => d.memberId === member.memberId && d.status === "queued"); if (!d) continue;
+      const m = room.messages.find((x) => x.deliveries.some((d) => d.memberId === member.memberId && d.status === "queued")); if (!m) continue;
+      const d = m.deliveries.find((d) => d.memberId === member.memberId && d.status === "queued")!;
+      // 来源（V3.2）：人类指令段是这个人说的话；群聊包装和引用段是平台拼的
+      const ref = { type: "room-message" as const, id: `${room.roomId}#${m.seq}` };
+      const human = originOf("user.room", { actorId: m.author, causedBy: ref.id });
       // 不绕过同一成员的未核对操作。
       if (room.messages.some((m) => m.deliveries.some((x) => x.memberId === member.memberId && ["dispatching", "running", "unknown"].includes(x.status)))) continue;
       this.pumping.add(pid); d.status = "dispatching"; this.save();
-      void this.mgr.sendTurn(pid, { idempotencyKey: d.key, prompt: d.prompt, expectedRevision: b.bindingRevision, roomDelivery: true, canDeliver: () => !member.removedAt && !room.archived && !this.closed }, room.createdBy).then(async (r) => {
+      void this.mgr.sendTurn(pid, { idempotencyKey: d.key, prompt: d.prompt, expectedRevision: b.bindingRevision, roomDelivery: true,
+        origin: human, segments: [{ origin: originOf("harness.room-delivery", { causedBy: ref.id }), ref }, { origin: human, ref, text: m.text }], canDeliver: () => !member.removedAt && !room.archived && !this.closed }, room.createdBy).then(async (r) => {
         d.operationId = r.operation.operationId; d.turnNo = r.operation.turnNo; d.status = "running"; delete d.error; this.save();
         if (member.removedAt && r.session.turns.some((t) => t.turnNo === d.turnNo && t.status === "queued")) await this.mgr.interrupt(pid, room.createdBy);
       }).catch((e) => { d.status = member.removedAt || (e as RuntimeError).code === "ROOM_CANCELLED" ? "cancelled" : "failed"; d.error = bounded((e as Error).message, 500).text; this.save(); }).finally(() => {

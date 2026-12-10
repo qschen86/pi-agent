@@ -154,6 +154,41 @@ describe("preview.mjs: standalone HTML/CSS multi-viewport prototype bundler", ()
     expect(git("status", "--porcelain")).toBe("");      // 改动标记与屏快照不污染 git 工作区
   });
 
+  it("draft.mjs defaults to a sketch draft labelled 低保真; hifi drafts are labelled 高保真 too", () => {
+    const proto = join(runs, "proto-fidelity");
+    mkdirSync(proto, { recursive: true });
+    writeFileSync(join(proto, "a.html"), "<!doctype html><html><body><h1>结构示意</h1></body></html>");
+    const base = { appId: "family-recipe", appName: "家庭食谱本", title: "首页结构", requirement: "先定结构", viewports: ["mobile"], themes: ["light"],
+      directions: [{ id: "A", name: "单列", screens: [{ id: "home", label: "首页", file: "a.html" }] }] };
+    const run = (manifest: Record<string, unknown>, runId: string) => {
+      writeFileSync(join(proto, "manifest.json"), JSON.stringify(manifest));
+      return spawnSync("node", [script("draft.mjs"), "--manifest", join(proto, "manifest.json"), "--run", runId, "--no-serve", "--baseline", "none", "--runs-dir", runs], { cwd: repo, encoding: "utf8" });
+    };
+
+    const sketch = run(base, "ui-20261209-1200-sk01");
+    expect(sketch.status, sketch.stderr).toBe(0);
+    expect(JSON.parse(sketch.stdout).fidelity).toBe("sketch");
+    const sketchHtml = readFileSync(join(repo, ".ui-refinement-runs", "ui-20261209-1200-sk01", "preview.html"), "utf8");
+    expect(sketchHtml).toContain("<title>【低保真】首页结构");
+    expect(sketchHtml).toContain('<span class="fidelity-tag" data-fidelity="sketch">低保真 · 示意图</span>'); // 侧栏标记
+    expect(sketchHtml).toContain('<div class="fidelity-strip sketch-strip" role="note" data-fidelity="sketch">低保真 · 示意图</div>'); // 设备框顶部常驻条，关不掉
+    expect(sketchHtml).not.toContain("高保真 · 视觉稿");
+    expect(JSON.parse(readFileSync(join(repo, ".ui-refinement-runs", "ui-20261209-1200-sk01", "preview.json"), "utf8")).fidelity).toBe("sketch");
+
+    const hifi = run({ ...base, fidelity: "hifi" }, "ui-20261209-1201-hf01");
+    expect(hifi.status, hifi.stderr).toBe(0);
+    const hifiHtml = readFileSync(join(repo, ".ui-refinement-runs", "ui-20261209-1201-hf01", "preview.html"), "utf8");
+    expect(hifiHtml).toContain("<title>【高保真】首页结构");
+    expect(hifiHtml).toContain('<span class="fidelity-tag" data-fidelity="hifi">高保真 · 视觉稿</span>');
+    expect(hifiHtml).toContain('<div class="fidelity-strip hifi-strip" role="note" data-fidelity="hifi">高保真 · 视觉稿</div>');
+    expect(hifiHtml).not.toContain("低保真");
+    expect(JSON.parse(readFileSync(join(repo, ".ui-refinement-runs", "ui-20261209-1201-hf01", "preview.json"), "utf8")).fidelity).toBe("hifi");
+
+    const bad = run({ ...base, fidelity: "lofi" }, "ui-20261209-1202-bd01");
+    expect(bad.status).not.toBe(0);
+    expect(bad.stderr).toContain("fidelity 只能是 sketch");
+  });
+
   it("rejects external http(s) assets that break inside the offline preview sandbox", () => {    const proto = join(runs, "proto-ext");
     mkdirSync(proto, { recursive: true });
     writeFileSync(join(proto, "bad.html"), '<!doctype html><html><body><img src="https://example.com/a.png"></body></html>');
