@@ -27,6 +27,7 @@ const ROLE_CHANNELS: Record<string, DeepSeekChannel> = {
   memoryCandidate: { app: "记忆", feature: "公共记忆候选" },
   sessionTitle: { app: "会话", feature: "自动标题" },
   quickReply: { app: "会话", feature: "快捷回复" },
+  turnDigest: { app: "会话", feature: "摘要回复" },
   noteCategory: { app: "待办", feature: "智能分类" },
   noteKind: { app: "待办", feature: "大类判断" },
   noteDevelopment: { app: "待办", feature: "开发判定" },
@@ -984,12 +985,12 @@ export function readLegacyDeepSeekUsage(dataDir: string): DeepSeekUsageEntry[] {
       let entry: Record<string, unknown>;
       try { entry = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
       const type = entry["type"];
-      if (type !== "session-title-generation" && type !== "quick-reply-generation") continue;
+      if (type !== "session-title-generation" && type !== "quick-reply-generation" && type !== "turn-digest-generation") continue;
       const model = typeof entry["model"] === "string" ? entry["model"] : "deepseek-flash";
       if (!isDeepSeekModel(model)) continue;
       const usage = usageFrom(entry["usage"]);
       if (!usage.reported) continue;
-      const channel = type === "session-title-generation" ? ROLE_CHANNELS.sessionTitle! : ROLE_CHANNELS.quickReply!;
+      const channel = type === "session-title-generation" ? ROLE_CHANNELS.sessionTitle! : type === "turn-digest-generation" ? ROLE_CHANNELS.turnDigest! : ROLE_CHANNELS.quickReply!;
       const attempts = Array.isArray(entry["attempts"]) ? entry["attempts"].length : 1;
       out.push({
         at: typeof entry["at"] === "string" ? entry["at"] : mtimeOf(runtimeAudit),

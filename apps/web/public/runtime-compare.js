@@ -58,7 +58,7 @@ function rtcListItem(g, a) {
           h("time", { class: "rt-item-time", datetime: orderAt || "" }, rtAgo(orderAt).replace(" 分钟前", " 分钟").replace(" 小时前", " 小时"))),
         h("span", { class: "rt-item-sub" },
           h("span", { class: "rt-item-model" }, `对比 · ${g.lanes.length} 条通道`),
-          att && g.status !== "waiting-input" ? badge(att[0], att[1]) : null,
+          att ? rtBaseStateBadge({ status: g.status }) : rtGroupStateBadge(g.lanes),
           g.deploy ? rtDeployBadge(g.deploy) : null)));
   const act = a && a.control && !busy ? h("button", {
     type: "button", class: `rt-item-act ${g.archived ? "restore" : "archive"}`, title: g.archived ? "恢复到列表" : "归档整组", "aria-label": `${g.archived ? "恢复" : "归档"}对比：${g.title}`,

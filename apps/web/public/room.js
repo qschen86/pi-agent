@@ -122,7 +122,7 @@ function roomListItem(e, a = ui.rt.access) {
       h("span", { class: "rt-item-main" },
         h("span", { class: "rt-item-top" }, h("span", { class: "rt-item-title" }, unread ? h("span", { class: "sr-only" }, "未读：") : null, e.title),
           orderAt ? h("time", { class: "rt-item-time", datetime: orderAt }, rtAgo(orderAt).replace(" 分钟前", " 分钟").replace(" 小时前", " 小时")) : null),
-        h("span", { class: "rt-item-sub" }, h("span", { class: "rt-item-model" }, `群聊 · ${e.members.length} 名成员`), e.members.some((m) => ["creating", "running", "stopping"].includes(m.status)) ? badge("回复中", "") : null, e.deploy ? rtDeployBadge(e.deploy) : null)));
+        h("span", { class: "rt-item-sub" }, h("span", { class: "rt-item-model" }, `群聊 · ${e.members.length} 名成员`), rtGroupStateBadge(e.members, { room: true }), e.deploy ? rtDeployBadge(e.deploy) : null)));
   const act = a && a.control && !busy ? h("button", {
     type: "button", class: `rt-item-act ${e.archived ? "restore" : "archive"}`, title: e.archived ? "恢复到列表" : "归档群聊", "aria-label": `${e.archived ? "恢复" : "归档"}群聊：${e.title}`,
     // 点左滑露出的入口直接归档

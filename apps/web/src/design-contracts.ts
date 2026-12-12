@@ -120,6 +120,23 @@ export function loadReferenceModule(root: string): Promise<ReferenceModule> {
 }
 
 /** 只在控制目录里导入 revision 表；缺文件时明确不可用，不降级成假数据。 */
+/**
+ * 生效版本切换后，仓库里这个应用的两份基线（棘轮存量、已弃用 token）还绑不绑得上新合同。
+ * 内容摘要相同只换版本号的算绑得上；绑不上（needed=true）时页面自动开一个会话去重新绑定并登记部署。
+ * 读不到基线脚本或状态时返回 needed=false 并带 reason，不影响批准本身。
+ */
+export interface BaselineRebind { needed: boolean; kinds: string[]; reason?: string }
+export async function baselineRebindOf(root: string, storeRoot: string | undefined, appId: string): Promise<BaselineRebind> {
+  const file = join(root, 'scripts/lib/design-baseline.mjs');
+  if (!existsSync(file)) return { needed: false, kinds: [], reason: '当前源码树没有基线脚本' };
+  try {
+    const lib = await import(pathToFileURL(file).href) as { appOf(root: string, appId: string): unknown; appBaselineStatus(root: string, app: unknown, opts: { storeRoot?: string; kind: string }): { exists?: boolean; blocking?: boolean } };
+    const app = lib.appOf(root, appId);
+    const kinds = ['ratchet', 'deprecated'].filter((kind) => { const st = lib.appBaselineStatus(root, app, { ...(storeRoot ? { storeRoot } : {}), kind }); return !!st.exists && !!st.blocking; });
+    return { needed: kinds.length > 0, kinds };
+  } catch (e) { return { needed: false, kinds: [], reason: (e as Error).message.slice(0, 160) }; }
+}
+
 export function loadRevisionsModule(root: string): Promise<RevisionsModule> {
   const file = join(root, LIB);
   if (!existsSync(file)) return Promise.reject(new Error(`找不到 ${LIB}（当前源码树没有设计治理脚本）`));
@@ -159,7 +176,7 @@ export async function designContracts(root: string, storeRoot: string, now = new
   for (const t of targets) {
     const app: DesignContractApp = {
       appId: t.appId, name: t.name ?? t.appId, workspace: t.workspace,
-      mode: t.mode ?? 'advisory', adapterId: t.adapterId ?? 'generic-web', tokenAuthority: t.tokenAuthority ?? 'legacy-source',
+      mode: 'enforced', adapterId: t.adapterId ?? 'generic-web', tokenAuthority: t.tokenAuthority ?? 'legacy-source',
       activeRevision: null, revisions: [], health: 'unversioned', validation: null, audit: [],
     };
     try {
@@ -324,7 +341,8 @@ export function mountDesignContracts(
       const result = action === 'activate'
         ? mod.activateRevisionChecked({ repoRoot: options.root, storeRoot: options.storeRoot, appId, revision: text(data.revision), expectedRevision: want, approvedBy, reason })
         : mod.rollbackRevisionChecked({ repoRoot: options.root, storeRoot: options.storeRoot, appId, targetRevision: text(data.targetRevision), expectedRevision: want, approvedBy, reason });
-      return c.json({ ok: true, ...result });
+      // 生效版本变了：顺带告诉页面仓库里的基线还绑不绑得上（绑不上页面会自动开会话去重新绑定）
+      return c.json({ ok: true, ...result, baselineRebind: await baselineRebindOf(options.root, options.storeRoot, String(appId)) });
     } catch (e) {
       const err = e as Error & { code?: string };
       return c.json({ error: err.message, code: err.code ?? 'contract-error' }, errorStatus(err.code) as 400);

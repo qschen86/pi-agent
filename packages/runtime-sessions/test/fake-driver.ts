@@ -26,6 +26,8 @@ export class FakeDriver implements RuntimeDriver {
   fingerprints = new Map<string, string>();
   delivered = new Map<string, boolean | undefined>();
   probeState: ProbeOutcome["state"] = "executable";
+  /** 模拟 CLI 版本号（升级自检按版本号变化触发） */
+  binaryVersion = "fake-1";
   stableAccountId: string | undefined = "acct-1";
   identityFingerprint = "chatgpt|a@b.c|plus";
   failNext?: { stage: "spawn" | "create" | "dispatch"; message: string; nativeId?: string; notExecuted?: boolean; processEnded?: string } | { stage: "unknown"; message: string };
@@ -48,7 +50,7 @@ export class FakeDriver implements RuntimeDriver {
   async probe(): Promise<ProbeOutcome> {
     const caps = Object.fromEntries((["create", "read", "stream", "resume", "interrupt", "approval", "usage", "rateLimits", "roleInstructions"] as CapabilityName[]).map((k) => [k, cap("supported", "fake")])) as ProbeOutcome["capabilities"];
     return {
-      state: this.probeState, stateReason: "fake", binaryVersion: "fake-1", capabilities: caps,
+      state: this.probeState, stateReason: "fake", binaryVersion: this.binaryVersion, capabilities: caps,
       models: [{ id: "m-1", label: "Model 1", isDefault: true, efforts: ["low", "medium", "high"], defaultEffort: "low" }, { id: "m-2", label: "Model 2" }],
       identity: { ...(this.stableAccountId ? { stableAccountId: this.stableAccountId } : {}), authMode: "chatgpt", summary: "fake", source: "fake", fingerprint: this.identityFingerprint },
       configSummary: ["fake config"], permissions: { label: "fake-perm", detail: "fake" },

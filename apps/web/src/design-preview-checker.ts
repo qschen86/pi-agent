@@ -94,8 +94,9 @@ export interface StoredCandidate {
   history: Array<{ fingerprint: string; state: DesignCandidateState; at: string }>;
 }
 
-interface PreviewMeta { runId: string; appId: string; viewports?: unknown; themes?: unknown; baseline?: { runId?: string } | null; directions: Array<{ id: string; screens: Array<{ id: string }> }> }
-interface ScreensSnapshot { runId: string; appId: string; directions: Array<{ id: string; screens: Array<{ id: string; html: string }> }> }
+export interface PreviewContractChange { path: string; change: "set" | "removed"; value?: string | number; note?: string }
+export interface PreviewMeta { runId: string; appId: string; fidelity?: unknown; realScreens?: unknown; noCurrentPage?: unknown; viewports?: unknown; themes?: unknown; baseline?: { runId?: string } | null; directions: Array<{ id: string; name?: string; screens: Array<{ id: string }>; contractChanges?: PreviewContractChange[] }> }
+export interface ScreensSnapshot { runId: string; appId: string; directions: Array<{ id: string; screens: Array<{ id: string; html: string }> }> }
 
 const sha = (...parts: string[]) => { const h = createHash("sha256"); for (const p of parts) h.update(p).update("\0"); return h.digest("hex"); };
 const readSmall = (file: string): string => { const raw = readFileSync(file); if (raw.byteLength > MAX_JSON_BYTES) throw new Error(`${file} 过大`); return raw.toString("utf8"); };
@@ -182,33 +183,57 @@ export async function createDesignPreviewChecker(opts: PreviewCheckerOptions): P
   };
 }
 
-async function checkOne(runId: string, input: Parameters<DesignCandidateChecker>[0], ratchet: Ratchet, runner: PreviewRunner | undefined, opts: PreviewCheckerOptions): Promise<DesignCandidateCheckResult> {
-  if (!RUN_ID.test(runId)) return { status: "invalid", runId, reason: "运行编号不合法" };
-  const root = input.roots.find((r) => existsSync(join(r, RUNS_DIRNAME, runId, "preview.json")));
-  if (!root) return { status: "invalid", runId, reason: "工作区里找不到这份原型的 preview.json" };
+/** 一份原型现在的内容与身份：校验交付物、读清单与各屏、绑定应用合同、算平台指纹。检查和「确认这版」共用同一口径。 */
+export interface CandidateSource {
+  root: string; dir: string; meta: PreviewMeta; metaRaw: string; screens: ScreensSnapshot; screensRaw: string;
+  reg: ReturnType<typeof registeredAppOf>; contract: string; tokensRaw: string; fingerprint: string;
+}
+const registeredAppOf = (root: string, appId: string) => readDesignRegistry(root)?.apps.find((a) => a.appId === appId && a.mode !== "off");
+export function readCandidateSource(root: string, runId: string, designRevisionsRoot?: string): CandidateSource | { invalid: string } {
+  if (!RUN_ID.test(runId)) return { invalid: "运行编号不合法" };
   const dir = join(root, RUNS_DIRNAME, runId);
   const bad = previewProblem(join(dir, "preview.html"));
-  if (bad) return { status: "invalid", runId, reason: `原型交付物不合法：${bad}` };
+  if (bad) return { invalid: `原型交付物不合法：${bad}` };
   const metaRaw = readSmall(join(dir, "preview.json"));
   const meta = JSON.parse(metaRaw) as PreviewMeta;
-  if (!existsSync(join(dir, "screens.json"))) return { status: "invalid", runId, reason: "缺少 screens.json（每屏的打包内容），无法检查" };
+  if (!existsSync(join(dir, "screens.json"))) return { invalid: "缺少 screens.json（每屏的打包内容），无法检查" };
   const screensRaw = readSmall(join(dir, "screens.json"));
   const screens = JSON.parse(screensRaw) as ScreensSnapshot;
-  if (screens.runId !== runId || meta.runId !== runId || screens.appId !== meta.appId) return { status: "invalid", runId, reason: "screens.json 与 preview.json 的运行编号或应用对不上" };
+  if (screens.runId !== runId || meta.runId !== runId || screens.appId !== meta.appId) return { invalid: "screens.json 与 preview.json 的运行编号或应用对不上" };
 
   // 身份与合同
-  const reg = readDesignRegistry(root)?.apps.find((a) => a.appId === meta.appId && a.mode !== "off");
-  const registered = !!reg;
+  const reg = registeredAppOf(root, meta.appId);
   let contract = "临时范围", contractFp = "provisional";
   let tokensRaw = "";
   if (reg) {
     let ctx;
-    try { ctx = resolveDesignContext(root, opts.designRevisionsRoot ? { storeRoot: opts.designRevisionsRoot } : {}).contexts.find((c) => c.appId === reg.appId); } catch { ctx = undefined; }
+    // 只解析这一个应用：不给 appIds 时只展开注册表前几个（提示词预算），排在后面的应用会被当成「未签发」
+    try { ctx = resolveDesignContext(root, { appIds: [reg.appId], ...(designRevisionsRoot ? { storeRoot: designRevisionsRoot } : {}) }).contexts.find((c) => c.appId === reg.appId); } catch { ctx = undefined; }
     contract = ctx?.revision ? ctx.revision.revision : "未签发";
     contractFp = ctx?.revision ? `${ctx.revision.revision}:${ctx.revision.digest}` : `unsigned:${ctx?.state ?? "unknown"}`;
     try { tokensRaw = readFileSync(join(root, reg.workspace, ".design/design-tokens.css"), "utf8"); } catch { tokensRaw = ""; }
   }
   const fingerprint = sha(`candidate@${CANDIDATE_SCHEMA}`, metaRaw, screensRaw, tokensRaw, contractFp);
+  return { root, dir, meta, metaRaw, screens, screensRaw, reg, contract, tokensRaw, fingerprint };
+}
+
+/** 卡片上「确认这版」要用的：稿件类型与方案（含每个方案带来几处合同改动）。 */
+export function candidateConfirmInfo(meta: PreviewMeta): { fidelity: "sketch" | "hifi"; directions: Array<{ id: string; name: string; contractChanges: number }> } {
+  return {
+    fidelity: meta.fidelity === "hifi" ? "hifi" : "sketch",
+    directions: (meta.directions ?? []).map((d) => ({ id: String(d.id), name: String(d.name ?? d.id), contractChanges: Array.isArray(d.contractChanges) ? d.contractChanges.length : 0 })),
+  };
+}
+
+async function checkOne(runId: string, input: Parameters<DesignCandidateChecker>[0], ratchet: Ratchet, runner: PreviewRunner | undefined, opts: PreviewCheckerOptions): Promise<DesignCandidateCheckResult> {
+  if (!RUN_ID.test(runId)) return { status: "invalid", runId, reason: "运行编号不合法" };
+  const root = input.roots.find((r) => existsSync(join(r, RUNS_DIRNAME, runId, "preview.json")));
+  if (!root) return { status: "invalid", runId, reason: "工作区里找不到这份原型的 preview.json" };
+  const src = readCandidateSource(root, runId, opts.designRevisionsRoot);
+  if ("invalid" in src) return { status: "invalid", runId, reason: src.invalid };
+  const { dir, meta, screens, reg, contract, fingerprint } = src;
+  const registered = !!reg;
+  const confirm = candidateConfirmInfo(meta);
 
   // 目标：方案 × 屏 × 设备 × 主题（L1 每个目标都看首屏 + 滚到底）
   const viewports = asList(meta.viewports, ["phone"]).map(normViewport);
@@ -224,7 +249,7 @@ async function checkOne(runId: string, input: Parameters<DesignCandidateChecker>
   // 内容没变就沿用证据；但上次评审没跑成（额度、登录、超时）而现在配了评审器时要重试，不能永远卡在「没跑成」
   const retryReview = !!opts.reviewer && prev?.layers?.find((l) => l.layer === "L2")?.status === "skipped";
   if (prev && !retryReview && prev.sourceFingerprint === fingerprint && prev.policy?.version === policy.version && prev.policy?.mode === policy.preview.mode) {
-    return { status: "ok", candidate: summaryOf(prev, true) };
+    return { status: "ok", candidate: { ...summaryOf(prev, true), ...confirm } };
   }
 
   const appCss = reg ? [reg.primaryCss, `${reg.workspace}/.design/design-tokens.css`].filter((x): x is string => !!x) : [];
@@ -241,6 +266,7 @@ async function checkOne(runId: string, input: Parameters<DesignCandidateChecker>
     l2 = await opts.reviewer({
       runId, appId: meta.appId, scope: registered ? "registered" : "provisional", contract, requirement: String((meta as { requirement?: unknown }).requirement ?? ""),
       fidelity: (meta as { fidelity?: unknown }).fidelity === "sketch" ? "sketch" : "hifi",
+      ...realScreensOf(meta),
       ...(input.userText ? { userText: input.userText } : {}),
       ...(reg ? { designSystem: designSystemExcerpt(root, reg.workspace) } : {}),
       shots: l1.shots.map(abs), baselineShots: baselineShots(opts.storeDir, meta.baseline?.runId).map(abs),
@@ -267,7 +293,7 @@ async function checkOne(runId: string, input: Parameters<DesignCandidateChecker>
     appendFileSync(join(opts.storeDir, "events.jsonl"), `${JSON.stringify({ at, runId, appId: record.appId, scope: record.scope, mode: record.policy.mode, state, fingerprint, session: record.session, turnNo: record.turnNo, screens: l0.screens, targets: targets.length, l0: { status: l0Layer.status, findings: l0.findings.length, rules: countRules(l0.findings) }, l1: { status: l1.layer.status, ...(l1.layer.reason ? { reason: l1.layer.reason } : {}), findings: l1.findings.length, kinds: countKinds(l1.findings), advisories: countKinds(l1.advisories), shots: l1.shots.length, uncovered: l1.uncovered.length, durationMs: l1.durationMs }, l2: l2Stats(l2, layers[2]!) })}\n`);
   } catch { /* 统计记不下来不影响结论 */ }
   pruneShots(opts.storeDir);
-  return { status: "ok", candidate: summaryOf(record, false, l0.findings) };
+  return { status: "ok", candidate: { ...summaryOf(record, false, l0.findings), ...confirm } };
 }
 
 /** 上一版候选在宿主目录里的截图（被清理了就没有，不影响这次评审）。 */
@@ -292,7 +318,15 @@ function l2Summary(r: PreviewReviewResult | undefined): DesignL2Summary | undefi
   return {
     reviewer: r.reviewer, verdict: r.verdict, ...(r.weightedScore !== undefined ? { weightedScore: r.weightedScore } : {}),
     findings: must.map((f) => ({ severity: f.severity, target: f.target, location: f.location, evidence: f.evidence, fix: f.fix, confidence: f.confidence })), others: r.findings.length - must.length,
+    ...(r.fidelityCheck ? { fidelity: { verdict: r.fidelityCheck.verdict, evidence: r.fidelityCheck.evidence, gaps: r.fidelityCheck.gaps.slice(0, 3) } } : {}),
   };
+}
+
+/** preview.json 里高保真稿的真实页面屏与「没有现状页」说明（打包脚本写的；格式不对就当没有）。 */
+export function realScreensOf(meta: Pick<PreviewMeta, "realScreens" | "noCurrentPage">): { realScreens?: string[]; noCurrentPage?: string } {
+  const real = Array.isArray(meta.realScreens) ? meta.realScreens.filter((x): x is string => typeof x === "string" && /^[^/]{1,60}\/[^/]{1,60}$/.test(x)).slice(0, 20) : [];
+  const none = typeof meta.noCurrentPage === "string" ? meta.noCurrentPage.trim().slice(0, 200) : "";
+  return { ...(real.length ? { realScreens: real } : {}), ...(none ? { noCurrentPage: none } : {}) };
 }
 
 const readShell = (dir: string): string | undefined => { try { return readSmall(join(dir, "preview.html")); } catch { return undefined; } };

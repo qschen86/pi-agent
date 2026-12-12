@@ -115,7 +115,17 @@ export interface TurnRecord {
   effort?: string;
 }
 
+/** 用户手动触发的部署：在时间线上单独成一轮，占一个显示轮次号（不是执行轮次，不进审批、计费）。 */
+export interface DeployRound {
+  requestId: string;
+  sha: string;
+  at: string;
+  /** 展示投影字段：按时间插进对话轮次后的显示轮次号 */
+  displayTurnNo?: number;
+}
 export interface SessionBinding {
+  /** 用户手动触发的部署轮（按登记时间排列） */
+  deployRounds?: DeployRound[];
   capabilityGateway?: boolean;
   /** 平台内部会话（自愈的修复会话、部署复盘等）：不进会话列表，只能从发起它的地方（结论里的会话链接）进入；归档 / 删除照常 */
   internal?: true;
@@ -213,6 +223,8 @@ export interface SessionBinding {
    * 供「回合收束卡片」在回看历史轮次时直接展示，不随新一轮清掉，避免重开会话重复计费。只做展示，不改 bindingRevision。
    */
   turnSummaries?: Record<string, StoredTurnSummary>;
+  /** 摘要回复：用户轮次号 → 本轮回复的结构化摘要（deepseek-flash 生成，见 turn-digest.ts） */
+  turnDigests?: Record<string, import("./turn-digest.js").StoredTurnDigest>;
   /** 本会话已自动触发「重新部署」的次数：服务端累计，最多 AUTO_REDEPLOY_LIMIT 次；手动点击不计入。 */
   autoRedeployCount?: number;
   observation: ObservationStatus;
@@ -494,6 +506,12 @@ export interface ProjectedEvent {
   contextStats?: TurnContextStats;
   /** 本轮隐私脱敏与还原汇总：仅本轮发生保护或检测到代理旁路时挂载在 turn-status 结束行上 */
   privacyStats?: import("@pi-agent/privacy-guard").TurnPrivacyStats;
+  /** 回合结束门禁结果（挂在 turn-status 结束行上）：结束卡第二行「开发 / 设计」通过 / 没通过计数，见 turn-gates.ts */
+  gates?: import("./turn-gates.js").TurnGate[];
+  /** 平台核验与全部门禁（含后台视觉评审等）跑完的时刻：结束卡以它为「本轮完成」时间；没有就是还在检查 */
+  gatesSettledAt?: string;
+  /** 本轮（含自动补救链）开始时刻，结束卡算用时 */
+  turnStartedAt?: string;
   /** 本轮隐私护航状态（即使 0 命中也记录，供回合展开态确认本轮确已受保护及代理请求数） */
   privacyGuard?: {
     active: boolean;
@@ -833,6 +851,8 @@ export interface DirectoryEntry {
    * 用「自动续聊 5h23m」替代「被中断」标签。window 是依据的额度窗口，known=false 表示到点只是再试一次。
    */
   quotaResumeNext?: { scheduledFor: string; window: string; known: boolean; mismatch?: { reportedResetAt: string; rechecked: boolean } };
+  /** 观察不是实时的受管会话（补读中 / 待核对 / 观察中断 / 部分）：状态可能不是最新，列表与详情都在状态标签这一档显示；实时（live）不带 */
+  observation?: string;
   archived?: boolean;
 }
 

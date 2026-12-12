@@ -319,6 +319,12 @@ export class CodexDriver implements RuntimeDriver {
     return { state, stateReason, binaryPath: bin, binaryVersion: version, capabilities, models, ...(identity ? { identity } : {}), configSummary, permissions, permissionOptions: permissionOptions("codex").filter((p) => p.id !== "auto-review" || this.supportsAutoReview), ...(rateLimit ? { rateLimit } : {}) };
   }
 
+  /** 升级自检的临时 thread：归档，免得堆在 Codex 桌面版的会话列表里 */
+  async discardNativeSession(nativeSessionId: string): Promise<void> {
+    const client = await this.ensureClient();
+    await client.request("thread/archive", { threadId: nativeSessionId }, 10_000);
+  }
+
   /** 用该版本自己生成的 JSON Schema 核对方法是否存在 */
   private supportsAutoReview = false;
 

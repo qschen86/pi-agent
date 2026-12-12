@@ -159,12 +159,13 @@ function sessionDesignCandidateFields(c) {
 function sessionDisplayProjection(resource, value) {
   const rt = resource.kind === 'rt';
   const items = (Array.isArray(value.items) ? value.items : []).slice(-(rt ? 100 : 50)).map(item => {
-    const out = sessionDisplayFields(item, rt ? 'key seq kind role text partial status turnNo displayTurnNo completionPending subagent occurredAt recordedAt source parserVersion availability redactions' : 'seq kind author text createdAt memberId replyTo');
+    const out = sessionDisplayFields(item, rt ? 'key seq kind role text partial status turnNo displayTurnNo completionPending subagent occurredAt recordedAt source parserVersion availability redactions gatesSettledAt turnStartedAt' : 'seq kind author text createdAt memberId replyTo');
     if (rt) {
       if (item.remediation) out.remediation = sessionDisplayFields(item.remediation, 'afterTurnNo rootTurnNo');
       if (item.truncated) out.truncated = sessionDisplayFields(item.truncated, 'originalChars');
       if (item.tool) out.tool = sessionDisplayFields(item.tool, 'name input output status exitCode');
       if (item.enforcement) out.enforcement = { ...sessionDisplayFields(item.enforcement, 'phase attempt'), rules: (Array.isArray(item.enforcement.rules) ? item.enforcement.rules : []).map(rule => sessionDisplayFields(rule, 'topicId ruleId topic statement title note problem fix')) };
+      if (Array.isArray(item.gates)) out.gates = item.gates.slice(0, 12).map(g => sessionDisplayFields(g, 'id group label state passed failed attempts summary at'));
       if (item.inspection) out.inspection = sessionInspectionFields(item.inspection);
       if (item.designCandidate) out.designCandidate = sessionDesignCandidateFields(item.designCandidate);
       if (item.designPolish) out.designPolish = { ...sessionDisplayFields(item.designPolish, 'more ruled'), problems: (Array.isArray(item.designPolish.problems) ? item.designPolish.problems : []).slice(0, 8).map(x => ({ ...sessionDisplayFields(x, 'appId route kind kindLabel element detail'), combos: (Array.isArray(x.combos) ? x.combos : []).filter(c => typeof c === 'string').slice(0, 8) })) };
@@ -484,7 +485,7 @@ function sessionDiskPanel(resource, display) {
   // 同一次部署结果可能同时有平台系统事件与唤醒模型的用户消息两条：和实时视图同一套去重
   const hidden = resource.kind === 'rt' && typeof rtDeploymentNoticeDuplicates === 'function' ? rtDeploymentNoticeDuplicates(display.items) : null;
   const items = hidden ? display.items.filter(item => !hidden.has(item.key)) : display.items;
-  const box = h('div',{class:'rt-transcript'+(resource.kind === 'room'?' room-timeline':''),role:'log',tabindex:'0',onscroll:ev=>{state.atBottom=ev.target.scrollHeight-ev.target.scrollTop-ev.target.clientHeight<40;state.reading=sessionReadingCapture(ev.target,state.atBottom);sessionPersistenceReading(resource,state.reading,display.expanded);}},items.map(item=>resource.kind==='rt' ? rtEventRow(item,resource.id) : sessionDiskRoomRow(item,display)));
+  const box = h('div',{class:'rt-transcript'+(resource.kind === 'room'?' room-timeline':''),role:'log',tabindex:'0',onscroll:ev=>{state.atBottom=ev.target.scrollHeight-ev.target.scrollTop-ev.target.clientHeight<40;state.reading=sessionReadingCapture(ev.target,state.atBottom);sessionPersistenceReading(resource,state.reading,display.expanded);}},items.map(item=>resource.kind==='rt' ? rtEventRow(typeof rtDeploymentWithMerged==='function'?rtDeploymentWithMerged(item,hidden):item,resource.id) : sessionDiskRoomRow(item,display)));
   const missing = display.reading?.seq != null && !display.items.some(x=>x.seq === display.reading.seq);
   const summary = display.summary ? {title:display.summary.title,runtimeKind:display.summary.runtimeKind} : null;
   // The body is already on screen, so this is a real header with a real title and a「本机」chip —

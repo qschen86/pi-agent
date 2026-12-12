@@ -191,6 +191,8 @@ export interface RuntimeDriver {
   probe(): Promise<ProbeOutcome>;
   /** 当前可执行文件的指纹（每次现查，不走缓存）；管理器据此发现 CLI 升级并自动重新检测。没有独立二进制的 runtime 不实现 */
   binaryStamp?(): { path: string; mtimeMs: number } | undefined;
+  /** 升级自检用完的原生会话清理（Codex：归档 thread）；尽力而为，失败不影响结论 */
+  discardNativeSession?(nativeSessionId: string): Promise<void>;
   /** Runtime owns grants and persistence. Frontends pass native identity plus opaque grant IDs only. */
   permissionGrants?(nativeSessionId:string,options:{workspace:string;revoke?:{id?:string}}):Promise<import('../../pi-runtime/src/permission-control.js').PermissionGrantList>;
   /** 返回时原生会话已创建/恢复且本轮输入已送出；任何一步失败抛 DriverStageError */

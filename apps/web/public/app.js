@@ -75,6 +75,12 @@ function h(tag, attrs, ...children) {
   return el;
 }
 
+/** 统一对勾 / 叉号（样式见 styles.css .pi-check / .pi-cross）：全平台不用对勾 / 叉号字符。带 text 时返回「图形 + 文字」两个节点。 */
+function piMark(kind = "check", text) {
+  const icon = h("span", { class: kind === "cross" ? "pi-cross" : "pi-check", "aria-hidden": "true" });
+  return text == null ? icon : [icon, h("span", { class: "pi-mark-text" }, text)];
+}
+
 async function api(path, options = {}) {
   if ((!options.method || options.method === "GET") && typeof shareRead === "function") return shareRead(path, () => requestJson(path, options));
   let result = await requestJson(path, options);
@@ -879,7 +885,7 @@ function route() {
     if (managementAlias && !extra) { location.replace(`#/settings/${managementAlias}`); return; }
     if (raw === "version" && extra === "installs") { location.replace("#/settings/appversion/installs"); return; }
     // 平台设置（三组）与应用设置（每个应用一页）；extra 只对运行时详情、安装历史、部署历史和具体应用放行。
-    const extraOk = !extra || (raw === "memory" && extra === "pipeline") || (raw === "enhancement" && (extra === "skills" || /^account-[A-Za-z0-9_-]+$/.test(extra) || /^connect-[a-z0-9-]+$/.test(extra))) || (raw === "upgrades" && ["runtime", "app", "frontend"].includes(extra)) || (raw === "version" && extra === "all") || (raw === "appversion" && extra === "installs") || (raw === "runtimeupdates" && ["pi", "claude-code", "codex", "antigravity", "qodercn"].includes(extra)) || raw === "selfheal" || (raw === "designharness" && (/^(layer|file|quote)-\d+(-from-\d+)?$/.test(extra) || /^(rules|records|app-[a-z][a-z0-9-]*|approve-[a-z][a-z0-9-]*-r\d{4,})$/.test(extra))) || (raw === "securityharness" && /^file-\d+$/.test(extra)) || (raw === "devharness" && /^c-[A-Za-z0-9_-]{1,80}$/.test(extra)) || (raw === "application" && /^[a-z][a-z0-9-]*$/.test(extra));
+    const extraOk = !extra || (raw === "memory" && extra === "pipeline") || (raw === "enhancement" && (extra === "skills" || /^account-[A-Za-z0-9_-]+$/.test(extra) || /^connect-[a-z0-9-]+$/.test(extra))) || (raw === "upgrades" && ["runtime", "app", "frontend"].includes(extra)) || (raw === "version" && extra === "all") || (raw === "appversion" && extra === "installs") || (raw === "runtimeupdates" && ["pi", "claude-code", "codex", "antigravity", "qodercn"].includes(extra)) || raw === "selfheal" || (raw === "designharness" && (/^(layer|file|quote)-\d+(-from-\d+)?$/.test(extra) || /^(rules|records|todos|app-[a-z][a-z0-9-]*|approve-[a-z][a-z0-9-]*-r\d{4,})$/.test(extra))) || (raw === "securityharness" && /^file-\d+$/.test(extra)) || (raw === "devharness" && /^c-[A-Za-z0-9_-]{1,80}$/.test(extra)) || (raw === "application" && /^[a-z][a-z0-9-]*$/.test(extra));
     // 旧的「MCP 服务」子页已经并入服务连接；跳到旧地址时回到服务连接页，而不是空白路由。
     if (raw === "enhancement" && extra === "mcp") { location.replace("#/settings/enhancement"); return; }
     if (!["home", "enhancement", "upgrades", "reply", "notifications", "permissions", "login", "connectionaudit", "memory", "collections", "apps", "runtimes", "skills", "resources", "remote", "theme", "stats", "selfheal", "designharness", "securityharness", "devharness", "scheduled", "runtimeupdates", "version", "appversion", "application", "pages"].includes(raw) || !extraOk) { location.replace("#/settings"); return; }

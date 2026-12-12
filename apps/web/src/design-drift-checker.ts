@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
@@ -19,6 +20,14 @@ interface Ratchet {
   RULES: Record<string, string>;
 }
 
+/** 注册表里各应用的工作区（appId → workspace）；读不到返回空表。 */
+function workspacesOf(root: string): Map<string, string> {
+  try {
+    const raw = JSON.parse(readFileSync(join(root, "skills/platform/ui-design-refinement/targets.json"), "utf8")) as { targets?: Array<{ appId?: unknown; workspace?: unknown }> };
+    return new Map((raw.targets ?? []).filter((t) => typeof t?.appId === "string" && typeof t?.workspace === "string").map((t) => [t.appId as string, String(t.workspace).replace(/\/+$/, "")]));
+  } catch { return new Map(); }
+}
+
 /**
  * 设计漂移检查器：用宿主自己的 scripts/design-ratchet.mjs（不执行工作区里的脚本）扫工作区，对照基线，
  * 只返回本轮改过的文件里新增 / 恶化的违规。棘轮脚本或它的依赖（postcss）不在时返回 undefined，整套守护自动不启用。
@@ -31,7 +40,7 @@ interface Ratchet {
 export async function createDesignDriftChecker(hostRoot = HOST_ROOT): Promise<DesignDriftChecker | undefined> {
   let ratchet: Ratchet;
   try { ratchet = await import(pathToFileURL(join(hostRoot, "scripts/design-ratchet.mjs")).href) as Ratchet; } catch { return undefined; }
-  return async (root, changed) => {
+  return async (root, changed, meta) => {
     const touched = new Set(changed);
     // 本轮改过的基线文件以提交里的版本为准，避免「自己改基线给自己放行」
     const overrides: Record<string, unknown> = {};
@@ -43,11 +52,15 @@ export async function createDesignDriftChecker(hostRoot = HOST_ROOT): Promise<De
     const violations = ratchet.compare(ratchet.scanRepo(root), baseline).violations
       .filter((v) => touched.has(v.file))
       .map((v): DesignDriftProblem => ({ file: v.file, rule: v.rule, key: v.key, lines: v.lines, hint: ratchet.RULES[v.rule] ?? "改用设计 token" }));
-    const blocking = (baseline?.problems ?? []).filter((p) => p.severity === "error");
+    // 基线不可用只算到本轮改过界面文件的应用头上：改家庭保单的会话不该因为主应用的基线被打回
+    const workspaces = workspacesOf(root);
+    const touchedApps = new Set(meta?.apps?.map((a) => a.appId) ?? []);
+    for (const [appId, ws] of workspaces) if (changed.some((f) => f.startsWith(`${ws}/`))) touchedApps.add(appId);
+    const blocking = (baseline?.problems ?? []).filter((p) => p.severity === "error" && (!p.appId || touchedApps.has(p.appId)));
     if (blocking.length) {
       const first = blocking[0]!;
       violations.unshift({
-        file: `apps/${first.appId ?? "web"}/.design/ratchet-baseline.json`,
+        file: `${(first.appId && workspaces.get(first.appId)) || `apps/${first.appId ?? "web"}`}/.design/ratchet-baseline.json`,
         rule: "baseline-unavailable",
         key: first.rule,
         lines: [],

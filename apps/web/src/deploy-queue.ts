@@ -119,6 +119,8 @@ export interface DeployQueue {
   branchDeployOf(platformSessionId: string): DeployRequestView | undefined;
   /** 每个请求方会话当前排队 / 部署中的请求（会话列表据此标「待部署 / 部署中」）；同一会话有多条时优先正在部署的那条，否则取最早排队的 */
   byNotifySession(activity?: DeployActivity): Promise<Map<string, DeployRequestView>>;
+  /** 队列里原样的请求文件（界面改动授权的部署核对用：要 repo / ffFrom / liveAtRequest）。 */
+  rawRequests?(): WhenIdleRequest[];
 }
 
 const ACTIVE = ["creating", "running", "waiting-input", "stopping"];
@@ -374,6 +376,7 @@ export function createDeployQueue(opts: { repo?: string; root?: string; branch?:
       // 变基后 main 就是 head 的祖先；记下登记时的 main，守候进程部署成功后从它快进
       return { request: enqueueFor(head, s, { ref: wt.branch, ffFrom: i.main.sha }), ...(committed ? { committed } : {}), ...(rebased ? { rebased } : {}), ...(autoResolvedAssets ? { autoResolvedAssets } : {}) };
     }),
+    rawRequests: () => readRequests(root),
     autoResolveState: (id) => readAutoResolve(id, root),
     signature() {
       const reqs = readRequests(root).map((q) => `${q.id}:${q.notifySession ?? ""}:${q.startedAt ?? ""}:${deploymentProgress(q, root)?.phase ?? ""}`);

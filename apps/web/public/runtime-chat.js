@@ -37,6 +37,18 @@ function rtDeploymentNotice(event) {
     requestSha: /^请求提交：([a-f0-9]{7,40})$/mi.exec(body)?.[1],
     detail: (log ? body.slice(0, log.index) : body).trim(), log: log?.[1].trim() || "" };
 }
+/** 用户手动触发部署的时间线记录（服务端在登记部署时写入）：画成部署段的第一行「用户触发部署 · 几分钟前」。 */
+const RT_DEPLOY_START_MARK = "[pi-agent 部署开始]";
+function rtDeploymentStart(event) {
+  if (event?.kind !== "notice" || event.source !== "platform" || !String(event.text || "").startsWith(RT_DEPLOY_START_MARK)) return null;
+  const text = String(event.text);
+  return { sha: /用户触发部署：([a-f0-9]{7,40})/i.exec(text)?.[1]?.slice(0, 7) || "", requestId: /^部署请求：([^\n]+)$/m.exec(text)?.[1] || "" };
+}
+/** 这条部署结果属于用户手动触发的部署段（时间线里有对应的「用户触发部署」记录）。 */
+function rtDeploymentHasStart(notice, merged, events = ui.rt.events) {
+  const ids = new Set([notice?.requestId, ...(merged?.requestIds || [])].filter(Boolean));
+  return !!ids.size && (events || []).some((e) => { const s = rtDeploymentStart(e); return s && ids.has(s.requestId); });
+}
 /**
  * 同一次部署结果只画一行：需要唤醒模型时平台还会把同一段通知作为这一轮的用户消息发出去（带红上线、失败等），
  * 历史记录里已经存在「平台系统事件 + 用户消息」成对的两条。按部署请求 id（没有就按摘要）分组，保留平台系统事件那一行，
@@ -52,12 +64,36 @@ function rtDeploymentNoticeDuplicates(events) {
     if (list) list.push(e); else groups.set(id, [e]);
   }
   const hidden = new Set();
+  const kept = [];
   for (const list of groups.values()) {
-    if (list.length < 2) continue;
     const keep = list.find((e) => e.kind === "notice") || list[0];
+    kept.push(keep);
     for (const e of list) if (e.key !== keep.key) hidden.add(e.key);
   }
+  // 部署守候会把排队中的多个请求合成一次上线，再给每个请求各发一条「已上线：同一版本」：
+  // 同一上线版本只留最后一条，并在 hidden.merged 里记下这一行包含了哪些请求的提交。
+  hidden.merged = new Map();
+  const live = new Map();
+  for (const e of kept) {
+    const notice = rtDeploymentNotice(e);
+    const sha = /^已上线：([a-f0-9]{7,40})(?![a-f0-9])/i.exec(notice.summary)?.[1]?.slice(0, 7).toLowerCase();
+    if (!sha) continue;
+    const list = live.get(sha);
+    if (list) list.push({ e, notice }); else live.set(sha, [{ e, notice }]);
+  }
+  for (const list of live.values()) {
+    if (list.length < 2) continue;
+    const keep = list[list.length - 1];
+    for (const item of list) if (item !== keep) hidden.add(item.e.key);
+    const shas = list.map(({ notice }) => (notice.requestSha || /本请求的提交 ([a-f0-9]{7,40}) 已包含在内/i.exec(notice.summary)?.[1] || "").slice(0, 7)).filter(Boolean);
+    hidden.merged.set(keep.e.key, { count: list.length, shas: [...new Set(shas)], requestIds: list.map(({ notice }) => notice.requestId).filter(Boolean) });
+  }
   return hidden;
+}
+/** 带上合并信息的事件副本（不改原事件）：给 rtSystemNotice 画「含 N 个部署请求」。 */
+function rtDeploymentWithMerged(e, hidden) {
+  const merged = hidden?.merged?.get(e.key);
+  return merged ? { ...e, deployMerged: merged } : e;
 }
 /**
  * 强约束检查的自动反馈（平台以 system:memory-enforcement 发给会话的那条消息，正文以固定前缀开头）：
@@ -68,16 +104,27 @@ const RT_ENFORCEMENT_MARK = "\u3010\u5e73\u53f0\u5f3a\u7ea6\u675f\u68c0\u67e5\u6
 function rtEnforcementFeedback(event) {
   return event?.kind === "message" && event.role === "user" && !event.attachments?.length && String(event.text || "").startsWith(RT_ENFORCEMENT_MARK);
 }
+/** 同一规则补齐前后只计最终状态，展开原文仍保留全部过程。 */
+function rtEnforcementCounts(groups) {
+  const rules = new Map();
+  for (const e of groups) {
+    for (const r of e.enforcement?.rules || []) {
+      const key = r.ruleId || JSON.stringify([r.topic, r.title, r.statement]);
+      rules.set(key, e.enforcement.phase === "exhausted" ? "failed" : e.enforcement.phase);
+    }
+  }
+  const counts = { skipped: 0, passed: 0, failed: 0 };
+  for (const phase of rules.values()) if (Object.hasOwn(counts, phase)) counts[phase]++;
+  return counts;
+}
 function rtEnforcementNotice(event) {
   if (event.kind === "notice" && event.enforcement) {
     const groups = event.enforcementGroups || [event];
-    const counts = { skipped: 0, passed: 0, failed: 0 };
+    const counts = rtEnforcementCounts(groups);
     const labels = { skipped: "跳过", passed: "通过", failed: "未通过", exhausted: "未通过（已停止自动提醒）" };
     const details = groups.map(e => {
       if (rtEnforcementFeedback(e)) return `自动补救指令：\n${e.text}`;
       const check = e.enforcement;
-      const phase = check.phase === "exhausted" ? "failed" : check.phase;
-      if (Object.hasOwn(counts, phase)) counts[phase] += check.rules.length;
       return [e.text, ...check.rules.map(r => [
         `${labels[check.phase] || check.phase} · ${r.title}`,
         `记忆「${r.topic}」：${r.statement}`,
@@ -122,7 +169,7 @@ function rtHarnessCard(producer, text) {
   text = String(text || "").trim();
   // 摘要只取第一行，去掉「[pi-agent 自动部署]」「【平台接续】」这类机器前缀；全文在详情里
   const first = (text.split("\n").find(line => line.trim()) || "").replace(/^\s*(?:\[[^\]\n]{1,30}\]|【[^】\n]{1,20}】)\s*/, "").trim();
-  return { title: RT_HARNESS_TITLES[producer] || "平台自动消息", tone: "", summary: first || "平台自动发送", detail: text, harness: true };
+  return { title: RT_HARNESS_TITLES[producer] || "平台自动消息", tone: "", summary: first || "平台自动发送", detail: text, harness: true, producer };
 }
 /**
  * 群聊投递（格式见 apps/web/src/room-prompts.ts renderRoomDelivery）：写明真实作者——指令是你在群里发的，
@@ -142,7 +189,7 @@ function rtRoomDeliveryCard(text) {
     ...quotes.map(q => `引用 ${q.from} 的发言（#${q.seq}，仅供参考）：\n${q.text}`),
     more ? `需要更多上下文时查阅：\n${more}` : ""
   ].filter(Boolean).join("\n\n");
-  return { title: RT_HARNESS_TITLES["harness.room-delivery"], tone: "", harness: true, detail,
+  return { title: RT_HARNESS_TITLES["harness.room-delivery"], tone: "", harness: true, producer: "harness.room-delivery", detail,
     summary: `你在「${title}」里 @${alias}${authors.length ? ` · 引用 ${authors.join("、")}${quotes.length === 1 ? ` #${quotes[0].seq}` : ` 共 ${quotes.length} 条`}` : ""}` };
 }
 /**
@@ -174,6 +221,17 @@ function rtHarnessNotice(event) {
 /** 平台发来的消息（部署通知 / 强约束反馈 / 其他平台自动消息）：都不是用户的发言，不算用户轮次的边界。 */
 function rtPlatformMessage(event) {
   return rtDeploymentNotice(event) || rtEnforcementNotice(event) || rtHarnessNotice(event);
+}
+/**
+ * 人触发的平台事件：虽然不是人亲手写的消息，但每一条都是人点出来的，不能和自动消息一起聚合进过程 / 工作行，要单独列出。
+ * 包括用户手动触发的部署（「用户触发部署」记录）、人在问询 / 审批里提交的回复（已回答 / 已跳过 / 已批准 / 已拒绝）。
+ * 过期、失效、本会话授权后的自动批准不算（没有人动手）；还在等人处理的请求也不算。
+ */
+function rtHumanTriggered(event) {
+  if (!event) return false;
+  if (typeof rtDeploymentStart === "function" && rtDeploymentStart(event)) return true;
+  if (event.kind !== "approval") return false;
+  return (event.status === "approved" || event.status === "denied") && !/自动批准/.test(event.text || "");
 }
 /*
  * 多运行时 chat 的展示部件：模型系列图标 + 运行时角标、按工作目录分组、助手回复的 Markdown 排版。
@@ -278,7 +336,8 @@ function rtNewPromptMaxHeight(el, cssLimit) {
   const dockPad = (parseFloat(dockStyle.paddingTop) || 0) + (parseFloat(dockStyle.paddingBottom) || 0);
   let siblings = 0;
   for (const child of dock.children) {
-    if (child === composer || !(child instanceof HTMLElement)) continue;
+    // 聚焦态的「发送后创建会话」只是撑满空白的占位，输入框长高时它让位；过渡动画的替身不占布局
+    if (child === composer || !(child instanceof HTMLElement) || child.matches(".rt-new-focus-hint, .rt-new-ghost")) continue;
     const cs = getComputedStyle(child);
     if (cs.display === "none" || child.offsetHeight === 0) continue;
     siblings += child.offsetHeight + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0);
@@ -297,7 +356,7 @@ function rtNewPromptMaxHeight(el, cssLimit) {
     const host = el.closest(".rt-new-center, .rt-home-center") || page;
     containerHeight = host.clientHeight || page.clientHeight;
     for (const child of page.children) {
-      if (child === dock || !(child instanceof HTMLElement)) continue;
+      if (child === dock || !(child instanceof HTMLElement) || child.classList.contains("rt-new-ghost")) continue;
       const cs = getComputedStyle(child);
       if (cs.display === "none" || child.offsetHeight === 0) continue;
       outerUsed += child.offsetHeight + (parseFloat(cs.marginTop) || 0) + (parseFloat(cs.marginBottom) || 0);
@@ -1141,7 +1200,7 @@ async function rtWriteClipboard(text) {
 }
 
 /**
- * 复制按钮：点击后按钮本身显示结果（✓ 已复制 / 复制失败）1.5 秒，再恢复原文字；同时读屏播报。
+ * 复制按钮：点击后按钮本身显示结果（对勾 + 已复制 / 复制失败）1.5 秒，再恢复原文字；同时读屏播报。
  * opts.class 追加样式类，opts.announce 是播报文案。
  */
 function rtCopyButton(getText, label = "复制", opts = {}) {
@@ -1153,7 +1212,7 @@ function rtCopyButton(getText, label = "复制", opts = {}) {
       let ok = true;
       try { await rtWriteClipboard(String(typeof getText === "function" ? getText() : getText ?? "")); } catch { ok = false; }
       clearTimeout(timer);
-      b.textContent = ok ? "✓ 已复制" : "复制失败";
+      b.replaceChildren(...(ok ? piMark("check", "已复制") : ["复制失败"]));
       b.classList.toggle("copied", ok); b.classList.toggle("copy-failed", !ok);
       if (typeof announce === "function") announce(ok ? opts.announce || "已复制" : "复制失败：浏览器不允许访问剪贴板");
       timer = setTimeout(() => { b.textContent = label; b.classList.remove("copied", "copy-failed"); }, 1500);
@@ -1172,7 +1231,9 @@ const RT_CODE_FOLD_CHARS = 900;
 function rtCodeBlock(code, lang, context, block) {
   const text = String(code ?? "");
   const diagram = typeof diagramKindForLang === "function" && !(context && context.diagrams === false) ? diagramKindForLang(lang, text) : null;
-  if (diagram) return diagramBlock(diagram, text, lang, { streaming: !!(context && context.streaming), fallback: (source) => rtPlainCodeBlock(source, lang, context) });
+  // 写完结尾围栏的图表块立刻出图，不等整条消息结束；没写结尾的（还在生成 / 被截断）显示源码（生成式消息 V1.1 WP3）
+  const unfinished = block ? !block.closed : !!(context && context.streaming);
+  if (diagram) return diagramBlock(diagram, text, lang, { streaming: unfinished, fallback: (source) => rtPlainCodeBlock(source, lang, context) });
   return rtPlainCodeBlock(text, lang, context);
 }
 
@@ -1319,7 +1380,8 @@ function rtMarkdownBlocks(lines, context) {
       const body = [];
       i++;
       while (i < lines.length && !rtFenceCloses(lines[i], fence)) body.push(rtFenceDedent(lines[i++], fence.indent));
-      const closed = i < lines.length;
+      // 生成中的消息：最后一行还没换行，可能只是半行（下一段增量会接上），不能当成结尾围栏
+      const closed = i < lines.length && !(context?.streaming && i === lines.length - 1);
       i++;
       out.push(rtCodeBlock(body.join("\n"), fence.lang, context, { closed }));
       continue;

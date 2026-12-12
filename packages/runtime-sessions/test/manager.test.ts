@@ -18,8 +18,9 @@ let codex: FakeDriver;
 let claude: FakeDriver;
 let mgr: RuntimeSessionManager;
 
-function make(opts: { approvalTtlMs?: number; authAutoVerifyDelayMs?: number; authAutoVerifyRetryMs?: number; binaryWatchMs?: number; skipRecovery?: boolean } = {}): RuntimeSessionManager {
-  return new RuntimeSessionManager({ dataDir: join(dir, "data"), drivers: { codex, "claude-code": claude }, skipRecovery: true, ...opts });
+function make(opts: { approvalTtlMs?: number; authAutoVerifyDelayMs?: number; authAutoVerifyRetryMs?: number; binaryWatchMs?: number; skipRecovery?: boolean; upgradeCheck?: ConstructorParameters<typeof RuntimeSessionManager>[0]["upgradeCheck"] } = {}): RuntimeSessionManager {
+  // 升级自检默认关：本文件里大量用例会改版本号，不该顺带真跑冒烟（自检另有 upgrade-check.test.ts）
+  return new RuntimeSessionManager({ dataDir: join(dir, "data"), drivers: { codex, "claude-code": claude }, skipRecovery: true, upgradeCheck: { kinds: [] }, ...opts });
 }
 
 beforeEach(async () => {

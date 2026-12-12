@@ -52,6 +52,8 @@ export interface DesignL2Summary {
   findings: Array<{ severity: string; target: string; location: string; evidence: string; fix: string; confidence: string }>;
   /** 不要求修的意见条数（低可信 major / minor / suggestion）。 */
   others: number;
+  /** 高保真稿的保真度核对：not-final = 评审判定不是最终稿，卡片不出「确认这版」、确认接口拒绝。 */
+  fidelity?: { verdict: "final" | "not-final" | "uncertain"; evidence: string; gaps: string[] };
 }
 
 export interface DesignCandidateSummary {
@@ -78,7 +80,12 @@ export interface DesignCandidateSummary {
   shotList?: Array<{ name: string; label: string; baseline?: boolean }>;
   /** 未验收的原因（人话）。 */
   reasons: string[];
+  /** 稿件类型：只有高保真稿能在会话里确认成「界面改动授权」。 */
+  fidelity?: "sketch" | "hifi";
+  /** 方案列表（确认时选哪个方案）；contractChanges = 这个方案带来几处合同改动。 */
+  directions?: DesignCandidateDirection[];
 }
+export interface DesignCandidateDirection { id: string; name: string; contractChanges: number }
 
 export type DesignCandidateCheckResult =
   | { status: "ok"; candidate: DesignCandidateSummary }
@@ -211,6 +218,8 @@ export interface PlatformDesignCandidate {
   /** 视觉评审要修的问题总数（卡片只放前 MAX_CARD_LINES 条）。 */
   l2Total: number;
   shots: Array<{ name: string; label: string; baseline?: boolean }>;
+  fidelity?: "sketch" | "hifi";
+  directions?: DesignCandidateDirection[];
 }
 export const MAX_CARD_LINES = 5;
 export const MAX_CARD_SHOTS = 8;
@@ -224,5 +233,7 @@ export function designCandidateCard(c: DesignCandidateSummary): PlatformDesignCa
     l1: l1.slice(0, MAX_CARD_LINES).map(designL1Line), l1Total: l1.length,
     ...(c.l2 ? { l2: { ...c.l2, findings: c.l2.findings.slice(0, MAX_CARD_LINES) } } : {}), l2Total: c.l2?.findings.length ?? 0,
     shots: (c.shotList ?? []).slice(0, MAX_CARD_SHOTS),
+    ...(c.fidelity ? { fidelity: c.fidelity } : {}),
+    ...(c.directions?.length ? { directions: c.directions.map((d) => ({ ...d })) } : {}),
   };
 }

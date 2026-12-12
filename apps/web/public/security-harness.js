@@ -67,18 +67,18 @@
   const COMPARE_ROWS = [
     {
       label: "消息与记忆",
-      proxy: { cls: "ok", text: "✓ 拦截脱敏" },
-      appio: { cls: "ok", text: "✓ 拦截脱敏" }
+      proxy: { cls: "ok", mark: "check", text: "拦截脱敏" },
+      appio: { cls: "ok", mark: "check", text: "拦截脱敏" }
     },
     {
       label: "工具读文件/输出",
-      proxy: { cls: "ok", text: "✓ 代理拦截" },
-      appio: { cls: "warn", text: "✕ 不拦截" }
+      proxy: { cls: "ok", mark: "check", text: "代理拦截" },
+      appio: { cls: "warn", mark: "cross", text: "不拦截" }
     },
     {
       label: "真实密钥隔离",
-      proxy: { cls: "ok", text: "✓ 宿主机代持" },
-      appio: { cls: "warn", text: "✕ CLI 自持" }
+      proxy: { cls: "ok", mark: "check", text: "宿主机代持" },
+      appio: { cls: "warn", mark: "cross", text: "CLI 自持" }
     },
     {
       label: "代理异常时",
@@ -114,9 +114,9 @@
       tab: "全链路代理（Pi / Claude Code）",
       title: "本地 LLM Proxy 全链路保护",
       tags: [
-        { cls: "ok", text: "✓ 消息与记忆" },
-        { cls: "ok", text: "✓ 工具读文件/输出" },
-        { cls: "ok", text: "✓ 真实密钥隔离" },
+        { cls: "ok", mark: "check", text: "消息与记忆" },
+        { cls: "ok", mark: "check", text: "工具读文件/输出" },
+        { cls: "ok", mark: "check", text: "真实密钥隔离" },
         { cls: "muted", text: "↻ 异常自动降级" }
       ],
       nodes: [
@@ -131,9 +131,9 @@
       tab: "编排层兜底（Codex / Antigravity / QoderCN）",
       title: "运行时编排层脱敏与还原",
       tags: [
-        { cls: "ok", text: "✓ 消息与记忆" },
-        { cls: "warn", text: "✕ 工具读取不拦截" },
-        { cls: "warn", text: "✕ 不隔离登录凭据" }
+        { cls: "ok", mark: "check", text: "消息与记忆" },
+        { cls: "warn", mark: "cross", text: "工具读取不拦截" },
+        { cls: "warn", mark: "cross", text: "不隔离登录凭据" }
       ],
       nodes: [
         { role: "user", tag: "输入", title: "用户消息与平台记忆注入", sub: "发送给原生运行时之前进入隐私编排门面" },
@@ -147,10 +147,10 @@
       tab: "开源发布门禁（Git 导出 / 载荷）",
       title: "开源发布双层隐私拦截",
       tags: [
-        { cls: "ok", text: "✓ 私有产物空桩隔离" },
-        { cls: "ok", text: "✓ 共享词库硬阻断" },
-        { cls: "ok", text: "✓ 高熵与图片登记" },
-        { cls: "ok", text: "✓ 增量语义隐私审计" }
+        { cls: "ok", mark: "check", text: "私有产物空桩隔离" },
+        { cls: "ok", mark: "check", text: "共享词库硬阻断" },
+        { cls: "ok", mark: "check", text: "高熵与图片登记" },
+        { cls: "ok", mark: "check", text: "增量语义隐私审计" }
       ],
       nodes: [
         { role: "user", tag: "维护仓", title: "应用代码、产物目录与静态资源", sub: "仅选公开白名单文件，私有业务数据目录绝不进入导出清单" },
@@ -242,6 +242,9 @@
     svg.setAttribute("viewBox", "0 0 " + W + " " + (y - GAP + 8));
     return svg;
   }
+
+  // 能力标签：对勾 / 叉号用平台统一线条图形（piMark），不写对勾 / 叉号字符
+  function capChipText(t) { return t.mark ? piMark(t.mark, t.text) : t.text; }
 
   function highlightCode(text) {
     const code = h("code", { class: "sh-code" });
@@ -787,9 +790,9 @@
               h("div", { class: "sh-cmp-cell", role: "rowheader" },
                 h("span", { class: "sh-cmp-label" }, row.label)),
               h("div", { class: "sh-cmp-cell sh-cmp-val", role: "cell" },
-                h("span", { class: `sh-cap-chip ${row.proxy.cls}` }, row.proxy.text)),
+                h("span", { class: `sh-cap-chip ${row.proxy.cls}` }, capChipText(row.proxy))),
               h("div", { class: "sh-cmp-cell sh-cmp-val", role: "cell" },
-                h("span", { class: `sh-cap-chip ${row.appio.cls}` }, row.appio.text))))),
+                h("span", { class: `sh-cap-chip ${row.appio.cls}` }, capChipText(row.appio)))))),
         h("details", {
           class: "sh-fold",
           open: compareNotesOpen,
@@ -818,7 +821,7 @@
       h("section", { class: "sh-card" },
         h("h3", {}, flow.title),
         h("div", { class: "sh-cap-strip" },
-          flow.tags.map((t) => h("span", { class: `sh-cap-chip ${t.cls}` }, t.text))),
+          flow.tags.map((t) => h("span", { class: `sh-cap-chip ${t.cls}` }, capChipText(t)))),
         svgBox),
 
       h("div", { class: "sh-section-head" },

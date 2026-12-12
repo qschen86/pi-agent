@@ -507,11 +507,20 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
       const providers = pi.models.map((m) => piProviderOf(m.id)).filter((p): p is string => !!p);
       try { const balances = await ctx.providerBalances(providers); if (balances.length) pi.balances = balances; } catch { /* 余额读不到不影响运行时列表 */ }
     }
-    return c.json({ profiles, host: mgr.store.host, ...(ctx.codexReset ? { codexReset: ctx.codexReset.badge() } : {}) });
+    return c.json({ profiles, host: mgr.store.host, upgradeChecks: mgr.upgradeChecks(), ...(ctx.codexReset ? { codexReset: ctx.codexReset.badge() } : {}) });
   });
   app.post("/api/runtime-profiles/:kind/probe", guard("control"), (c) => run(c, async () => {
     const b = await c.req.json<{ reloggedIn?: unknown }>().catch(() => ({} as { reloggedIn?: unknown }));
     return mgr.probe(kindOf(param(c, "kind")), { reloggedIn: b.reloggedIn === true });
+  }));
+
+  // 升级自检：立即重新探测并冒烟（后台跑，结果经 profiles 事件与 /api/runtime-profiles 的 upgradeChecks 回到页面）
+  app.post("/api/runtime-profiles/:kind/upgrade-check", guard("control"), (c) => run(c, async () => {
+    const kind = kindOf(param(c, "kind"));
+    if (!mgr.supportsUpgradeCheck(kind)) throw new RuntimeError(`${kind} 暂不支持升级自检`, 400, "RT_INPUT");
+    void mgr.runUpgradeCheck(kind).catch(() => {});
+    await new Promise((r) => setTimeout(r, 50));
+    return { started: true, check: mgr.upgradeChecks()[kind] ?? null };
   }));
 
   /* ------------------------------ 可视化运行时安装与官方登录（仅本机 127.0.0.1） ------------------------------ */
@@ -1343,6 +1352,13 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     return { result: withReplyFallback(result, { completed: turnStatus === "completed", ...(turnStatus ? { turnStatus } : {}), deploy }), cacheable };
   });
   app.post("/api/runtime-sessions/:id/quick-replies", guard("control"), (c) => run(c, () => mgr.finalQuickReplies(param(c, "id"))));
+  // 摘要回复：补生成某一轮的摘要（新一轮结束时平台已自动生成；这里给还没有摘要的历史轮次按需补）
+  app.post("/api/runtime-sessions/:id/turn-digests/:turnNo", guard("control"), (c) => run(c, async () => {
+    const turnNo = Number(param(c, "turnNo"));
+    if (!Number.isInteger(turnNo) || turnNo < 0) return { state: "none" };
+    const d = await mgr.ensureTurnDigest(param(c, "id"), turnNo);
+    return d ? { state: d.state, digest: d } : { state: "none" };
+  }));
   // 体检范围卡片：用户提交勾选 / 确认规范适用性（平台写下用户的选择，脚本只认这份）
   app.post("/api/runtime-sessions/:id/inspection-scope", guard("control"), (c) => run(c, async () => {
     const b = await c.req.json<Record<string, unknown>>();

@@ -60,6 +60,52 @@ describe("manager：回合末视觉评审只记录、下一轮提醒，不续发
     await mgr.sendTurn(pid, { idempotencyKey: key, prompt, expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
   };
 
+  const backgroundCheck = (result: DesignPolishResult) => {
+    let first = true;
+    mgr.setDesignPolishChecker(async () => {
+      if (!first) return result;
+      first = false;
+      return { status: "skipped", reason: "本轮页面预算不足", routes: [], problems: [], advisories: [], shots: [],
+        fileResults: [{ path: "apps/web/public/notes.js", status: "skipped", reason: "需要检查 7 个页面，超过本次 5 页预算，未获得完整覆盖", targets: [{ appId: "heji-web", route: "/notes" }] }] };
+    });
+  };
+
+  it("后台补查通过后评审同一工作区截图并回写原轮次门禁，评审期间不提前结算", async () => {
+    backgroundCheck(polish);
+    let release!: (value: DesignVisualReviewResult) => void;
+    mgr.setDesignVisualReviewer(async (input) => {
+      inputs.push(input);
+      return new Promise((resolve) => { release = resolve; });
+    });
+    const pid = await start();
+    put("apps/web/public/notes.js", "// background fix\n");
+    finish(0);
+    await until(() => mgr.store.events(pid).some((e) => e.key === "design-polish-bg:1"), 15000);
+    await Promise.all([...mgr.designPolishBgTasks]);
+    expect(inputs).toEqual([expect.objectContaining({ root: ws, shots: polish.shots, routes: polish.routes, platformSessionId: pid, turnNo: 1, source: "turn-end" })]);
+    const end = () => mgr.store.events(pid).find((e) => e.kind === "turn-status" && e.turnNo === 1)!;
+    expect(end().gates?.find((g) => g.id === "design-review")?.state).toBe("running");
+    expect(end().gatesSettledAt).toBeUndefined();
+    release({ status: "ok", reviewId: "background-r1", findings: [], shots: 1 });
+    await Promise.all([...mgr.designReviewTasks]);
+    await until(() => !!end().gatesSettledAt, 15000);
+    expect(end().gates?.find((g) => g.id === "design-review")?.state).toBe("passed");
+    expect(mgr.store.events(pid).filter((e) => e.key === "design-review:1")).toHaveLength(1);
+    expect(driver.turns).toHaveLength(1);
+  }, 60000);
+
+  it.each(["failed", "skipped", "no-shots"] as const)("后台补查 %s 不触发视觉评审", async (state) => {
+    backgroundCheck({ ...polish, ...(state === "no-shots" ? { shots: [] } : { status: state }) });
+    const pid = await start();
+    put("apps/web/public/notes.js", "// background result\n");
+    finish(0);
+    await until(() => mgr.store.events(pid).some((e) => e.key === "design-polish-bg:1"), 15000);
+    await Promise.all([...mgr.designPolishBgTasks]);
+    expect(inputs).toHaveLength(0);
+    expect(mgr.store.events(pid).some((e) => e.key === "design-review:1")).toBe(false);
+    expect(driver.turns).toHaveLength(1);
+  }, 60000);
+
   it("截图检查通过后用同一批截图评审；重要 / 一般问题记一条、不续发，下一轮人发消息时提醒一次", async () => {
     next = { status: "ok", reviewId: "r1", shots: 1, findings: [f(), f({ severity: "minor", category: "spacing", where: "列表", message: "行距太挤" }), f({ severity: "suggestion", where: "底部", message: "可以更轻" })] };
     const pid = await start();

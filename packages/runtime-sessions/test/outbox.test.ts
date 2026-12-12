@@ -49,6 +49,20 @@ describe("outbox (排队消息)", () => {
     expect(prompts()).toEqual(['创建中到点']);
   });
 
+  it("does not lose a reservation when the deadline passes between the due check and rearming", async () => {
+    const now = Date.now(), due = now + 60000;
+    const { session } = await mgr.create({ idempotencyKey: `c-${randomUUID()}`, runtimeKind: "codex", workspace: ws, prompt: "边界预约", scheduledFor: new Date(due).toISOString(), confirmedProfileVersion: mgr.profile("codex")!.checkedAt }, "local");
+    const id = session.platformSessionId;
+    // 模拟唤醒时读到「还差 1ms」，读完持久化状态准备重新挂定时器时已经到点。
+    const clock = vi.spyOn(Date, "now").mockReturnValueOnce(due - 1).mockReturnValue(due);
+    try {
+      await (mgr as unknown as { drainOutbox(id: string): Promise<void> }).drainOutbox(id);
+      await vi.waitFor(() => expect(prompts()).toEqual(["边界预约"]), { timeout: 3000 });
+      expect(binding(id).outbox).toBeUndefined();
+      expect(binding(id).turns).toHaveLength(1);
+    } finally { clock.mockRestore(); }
+  });
+
   it("accepts an overdue reservation only from a previously admitted deployment submission", async () => {
     const id = await runningSession();
     const input = { messageId: mid(), prompt: '部署期间到点', scheduledFor: new Date(Date.now() - 60000).toISOString() };

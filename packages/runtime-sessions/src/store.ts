@@ -348,6 +348,13 @@ export class RuntimeStore {
     all[p.profileId] = p;
     writeJson(join(this.dir, "profiles.json"), all);
   }
+  /** runtime 升级自检记录（最近 20 条，新的在后） */
+  upgradeChecks(): import("./upgrade-check.js").UpgradeCheckRecord[] { const v = readJson<unknown>(join(this.dir, "upgrade-checks.json"), []); return Array.isArray(v) ? v : []; }
+  saveUpgradeCheck(r: import("./upgrade-check.js").UpgradeCheckRecord): void {
+    const all = this.upgradeChecks().filter((x) => x.id !== r.id);
+    all.push(r);
+    writeJson(join(this.dir, "upgrade-checks.json"), all.slice(-20));
+  }
   /** Opaque identity comes from non-secret fingerprints, never credential bytes. */
   identityPartitions(): Record<string, {fingerprint:string;partitionId:string;createdAt:string}> {
     const all=readAuthority<{fingerprint:string;partitionId:string;createdAt:string}>(join(this.dir,"identity-partitions.json"));

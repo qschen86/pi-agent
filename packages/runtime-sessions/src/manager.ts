@@ -1,6 +1,6 @@
 import { resolvePiProviderUpstream } from "@pi-agent/adapter-pi";
 import { LocalPrivacyProxy, PrivacyGuardEngine, type PrivacyProfile, type RegisteredProxyRoute, type TurnPrivacyStats } from "@pi-agent/privacy-guard";
-import { visibleBinding, visibleTurns } from "./turn-presentation.js";
+import { presentRounds, visibleBinding, visibleTurns } from "./turn-presentation.js";
 import {startCapabilityAccess} from './capability-access.js';
 import type {CapabilityHttpAccess} from './capability-access.js';
 import {capabilityPointerPath} from './mcp-access.js';
@@ -16,6 +16,7 @@ import { attributeBoundary, boundaryChanges, boundaryNotice, snapshotBoundary, t
 import { DESIGN_POLISH_FIX, POLISH_BACKGROUND_MINUTES, designPolishCard, designPolishProblemLines, designPolishReminderBlock, isPolishBudgetReason, isPolishUiFile, polishUnchecked, visualBaselineNote, type DesignPolishCard, type DesignPolishChecker, type DesignPolishResult } from "./design-polish.js";
 import { DESIGN_DRIFT_FIX, DESIGN_UI_INTENT, MAX_LEGACY_SHOWN, designContextBlock, designDriftProblemLines, designLegacyLine, designLegacyReminderBlock, designReminderBlock, hasDesignSystem, isDesignUiFile, type DesignDriftChecker, type DesignLegacyChecker, type DesignLegacyFinding } from "./design-drift.js";
 import { renderDesignAppSection, renderDesignRevisionChange, resolveDesignContext, type DesignContextResolution } from "./design-context.js";
+import { designGrantAuditNotice, designGrantPromptBlock, type DesignGrantAuditor, type SessionDesignGrant } from "./design-grants.js";
 import { collectDesignChanges, designModesFileOf, setDesignModeOverridesFile, type DesignChangeSet } from "./design-contract.js";
 import { designVisualLine, designVisualReminderBlock, type DesignVisualFinding, type DesignVisualReviewer } from "./design-review.js";
 import { designCandidateCard, designCandidateNotice, previewRunsOfTurn, type DesignCandidateChecker } from "./design-candidate.js";
@@ -46,6 +47,7 @@ import type { PermissionMode } from "./permissions.js";
  * 不做的事：不实现 RuntimeAdapter.start、不写 TaskSession、不宣称合约门禁（runtime-native）。
  */
 import { createHash, randomUUID } from "node:crypto";
+import { runSmoke, type SmokeOptions, type SmokeOutcome, type UpgradeCheckRecord } from "./upgrade-check.js";
 import { EventEmitter } from "node:events";
 import { dirname, join } from "node:path";
 import { existsSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
@@ -79,12 +81,22 @@ import { AttachmentStore } from "./attachments.js";
 import type { ImageAttachment } from "./attachments.js";
 import type { ModelInvocationPort } from "@pi-agent/model-port";
 import { pendingSessionTitle, SessionTitleWorker } from "./session-title.js";
-import { QUOTA_RESUME_MARGIN_MS, QUOTA_RESUME_MAX_STREAK, QUOTA_RESUME_PROMPT, planQuotaResume, stillExhaustedUntil } from "./quota-resume.js";
+import { QUOTA_RESUME_MARGIN_MS, QUOTA_RESUME_MAX_STREAK, QUOTA_RESUME_PROMPT, filterQuotaWindowsForModel, planQuotaResume, stillExhaustedUntil } from "./quota-resume.js";
 import { AUTO_REDEPLOY_LIMIT, RETRY_REPLY, canonicalizeQuickActions, lastAssistantMessage, lastDeploymentOutcome, lastTurnEnd, quotaInterruptedReplies, QuickReplyService, withDeploymentPriority } from "./quick-replies.js";
 import type { QuickReplyResult } from "./quick-replies.js";
+import { DIGEST_KEEP, TURN_DIGEST_POLICY_VERSION, TurnDigestService, digestInputHash, digestRootTurn, digestTurnNos, turnDigestInput, turnDigestSource } from "./turn-digest.js";
+import type { StoredTurnDigest } from "./turn-digest.js";
+import { settleTurnGates, withTurnGate, type TurnGateInput } from "./turn-gates.js";
 
 export const PROJECTION_VERSION = "rt-projection@1";
+/** 用户手动触发部署的时间线记录前缀（前端据此把同一部署请求的检测、结果收成一段）。 */
+export const DEPLOY_START_MARK = "[pi-agent 部署开始]";
 const FOLDER_LIST_MAX = 500;
+
+/** 设计轮次日志的一行（宿主写到 <诊断目录>/design-turns/<日期>.jsonl）。context = 轮前载入设计规范；gate = 回合结束的一道设计检查。 */
+export type DesignJournalRow =
+  | { at: string; session: string; turnNo: number; kind: "context"; mode: "full" | "reminder"; apps: Array<{ appId: string; revision: string | null }> }
+  | { at: string; session: string; turnNo: number; kind: "gate"; id: string; state: string; summary?: string; attempts?: number };
 
 export interface FolderListing {
   /** null：列出的是允许的根本身 */
@@ -159,6 +171,8 @@ export interface ManagerOptions {
   authAutoVerifyRetryMs?: number;
   /** 检查 runtime 二进制是否升级的间隔（测试用毫秒注入；不传就是 60 秒） */
   binaryWatchMs?: number;
+  /** 测试：自检的重试间隔、冒烟执行器与要自检的 runtime */
+  upgradeCheck?: { retryMs?: number; kinds?: RuntimeKind[]; smoke?: (driver: RuntimeDriver, opts: SmokeOptions) => Promise<SmokeOutcome>; smokeOptions?: SmokeOptions };
   /** 当前部署代码版本（用于缓存监控区分同版本飘移与跨版本发版变更） */
   platformSha?: string;
   /** Antigravity 数据目录覆盖（测试用） */
@@ -282,6 +296,8 @@ export interface SessionView {
   largeContext?: LargeContextHint;
   notes: string[];
   executionNotice: string;
+  /** 本会话的界面改动授权（确认高保真稿时绑定的设计合同）；没有就不给。 */
+  designGrants?: SessionDesignGrant[];
 }
 
 export interface ComparisonInput {
@@ -477,6 +493,10 @@ const RATE_AUTO_RETRY_MS = 30_000;
 const AUTH_AUTO_VERIFY_DELAY_MS = 5_000;
 const AUTH_AUTO_VERIFY_RETRY_MS = 120_000;
 const BINARY_WATCH_MS = 60_000;
+/** 版本变了就自动冒烟自检的 runtime（目前只有跟随桌面 App 悄悄升级的 Codex） */
+const UPGRADE_CHECK_KINDS: readonly RuntimeKind[] = ["codex"];
+/** 自检没通过或没能完成时，隔多久自动再试一次 */
+const UPGRADE_CHECK_RETRY_MS = 5 * 60_000;
 
 type SampledRateLimit = Omit<RateLimitSnapshot, "identityScopeId" | "runtimeKind">;
 
@@ -552,6 +572,8 @@ export class RuntimeSessionManager extends EventEmitter {
   private boundaryBaselines = new Map<string, { turnNo: number; snap: BoundarySnapshot }>();
   private designDriftEnforcement = new Map<string, { turnNo: number; attempt: number; since: number }>();
   private designUiTouched = new Set<string>();
+  /** 已提示过「设计基线等人重新绑定」的会话（每个会话只提示一次）。 */
+  private designBaselineNoticed = new Set<string>();
   // 生效设计上下文（WP2）：宿主给 revision 表位置后，注入时按应用展开「哪一版合同在生效 + token 入口 + 组件索引」。
   // designContexts 记录每个会话上次注入的解析结果，用来判断 revision 是否变了（重新签发 / 回退都要提醒一次）。
   private readonly designRevisionsRoot?: string;
@@ -566,6 +588,11 @@ export class RuntimeSessionManager extends EventEmitter {
   // legacyPending = 等下一轮派发时提醒模型的发现；legacyReported = 本会话已经提醒过的「文件|规则|条数」，同一处不反复提醒。
   private designLegacyChecker: DesignLegacyChecker | undefined;
   setDesignLegacyChecker(fn: DesignLegacyChecker | undefined): void { this.designLegacyChecker = fn; }
+  // 设计轮次日志（v4.32 检查与上线记录按会话）：轮前载入了哪版设计合同、回合结束每道设计检查的结论，各记一行给设置页汇总。
+  // 由 web 层注入写盘函数；写失败不影响会话。
+  private designJournal: ((row: DesignJournalRow) => void) | undefined;
+  setDesignJournal(fn: ((row: DesignJournalRow) => void) | undefined): void { this.designJournal = fn; }
+  private journalDesign(row: DesignJournalRow): void { try { this.designJournal?.(row); } catch { /* 记账失败不影响会话 */ } }
   private designLegacyPending = new Map<string, DesignLegacyFinding[]>();
   private designLegacyReported = new Map<string, Set<string>>();
   private designLegacyUnavailableNoticed = new Set<string>();
@@ -585,6 +612,13 @@ export class RuntimeSessionManager extends EventEmitter {
   readonly designCandidateTasks = new Set<Promise<void>>();
   /** 应用页后台补查（v4.30 P0-d）：全局同时只跑一个；每个会话只排最新一次。 */
   private designPolishBgQueue = new Map<string, { turnNo: number; root: string; files: string[]; routes: number }>();
+  // 界面改动授权核对（docs/requirements/design-grant 第二批）：补救链结束后后台核对「改界面有没有授权」，观察期只记录，不续发、不拦。
+  // grantChain = 设计漂移算出的整条链改动（起点轮、起点 HEAD、起点时已存在的改动文件），核对完就删。
+  private designGrantAuditor: DesignGrantAuditor | undefined;
+  setDesignGrantAuditor(fn: DesignGrantAuditor | undefined): void { this.designGrantAuditor = fn; }
+  private designGrantChain = new Map<string, { turnNo: number; since: number; files: string[]; baseHead: string; existed: string[] }>();
+  /** 测试用：等后台授权核对跑完。 */
+  readonly designGrantAuditTasks = new Set<Promise<void>>();
   private designPolishBgRunning = false;
   readonly designPolishBgTasks = new Set<Promise<void>>();
   /** 后台补查发现的问题：下一轮人发消息时提醒一次。 */
@@ -621,6 +655,10 @@ export class RuntimeSessionManager extends EventEmitter {
   /** 驱动能力升级自检：同一 (runtime, capabilitySignature) 只自动重检一次 */
   private capabilityProbed = new Map<RuntimeKind, string>();
   private binaryWatchTimer?: NodeJS.Timeout;
+  /** 升级自检：同一 runtime 同时只跑一轮；等重试的计时器 */
+  private readonly upgradeOpts: ManagerOptions["upgradeCheck"];
+  private upgradeRunning = new Map<RuntimeKind, Promise<UpgradeCheckRecord>>();
+  private upgradeRetryTimers = new Map<RuntimeKind, NodeJS.Timeout>();
   /** 正在等 runtime 应答的插话：`${pid}|${messageId}` */
   private steeringInFlight = new Set<string>();
   /** 卡住看门狗：会话 → 工具 key → 在跑的工具；只有非终态工具在表里，本轮结束就清。并行工具各自计时。 */
@@ -629,6 +667,7 @@ export class RuntimeSessionManager extends EventEmitter {
   private readonly stallGuard: { shellMs: number[]; browserMs: number[]; abortMs: number; tickMs: number };
   private readonly titleWorker?: SessionTitleWorker;
   private readonly quickReplyService?: QuickReplyService;
+  private readonly turnDigestService?: TurnDigestService;
   private readonly approvalTtlMs: number;
   private readonly questionTtlMs: number;
   private readonly historyCacheMs: number;
@@ -653,6 +692,7 @@ export class RuntimeSessionManager extends EventEmitter {
 
   constructor(opts: ManagerOptions) {
     super();
+    this.upgradeOpts = opts.upgradeCheck;
     this.setMaxListeners(200);
     this.store = new RuntimeStore(opts.dataDir);
     this.designRevisionsRoot = opts.designRevisionsRoot;
@@ -696,6 +736,7 @@ export class RuntimeSessionManager extends EventEmitter {
       this.emit("directory", {});
     }, () => this.draining || this.shuttingDown);
     if (opts.titlePort) this.quickReplyService = new QuickReplyService(opts.titlePort, entry => this.store.audit(entry));
+    if (opts.titlePort) this.turnDigestService = new TurnDigestService(opts.titlePort, entry => this.store.audit(entry));
     // Retry persisted terminal facts and cross-manager queue admission without expiring leases.
     for (const op of this.store.allOperations()) {
       const fact = op.steps.find(x => x.step === "shared-slot-terminal");
@@ -918,7 +959,110 @@ export class RuntimeSessionManager extends EventEmitter {
     if (profile.state !== "needs-login" || !profile.lastAuthFailure) this.cancelAuthVerify(kind);
     if (authenticated && identity && out.rateLimit) this.saveRateLimit({ ...out.rateLimit, identityScopeId: identity.identityScopeId, runtimeKind: kind });
     this.emit("profiles", {});
+    this.maybeStartUpgradeCheck(kind, prev?.binaryVersion, profile);
     return profile;
+  }
+
+  /* ---------------- runtime 升级自检（docs/requirements/runtime-version-updates） ---------------- */
+
+  private upgradeKinds(): readonly RuntimeKind[] { return this.upgradeOpts?.kinds ?? UPGRADE_CHECK_KINDS; }
+  supportsUpgradeCheck(kind: RuntimeKind): boolean { return this.upgradeKinds().includes(kind); }
+
+  /** 每个 runtime 最近一次自检记录 */
+  upgradeChecks(): Partial<Record<RuntimeKind, UpgradeCheckRecord>> {
+    const out: Partial<Record<RuntimeKind, UpgradeCheckRecord>> = {};
+    for (const r of this.store.upgradeChecks()) out[r.runtimeKind] = r;
+    return out;
+  }
+
+  /** 探测发现 CLI 版本号变了（桌面 App 悄悄升级）：后台自检，不阻塞探测。只在版本号变化时触发，文件时间变了版本没变不跑。 */
+  private maybeStartUpgradeCheck(kind: RuntimeKind, from: string | undefined, profile: RuntimeProfile): void {
+    if (this.shuttingDown || !this.upgradeKinds().includes(kind)) return;
+    if (!from || !profile.binaryVersion || from === profile.binaryVersion) return;
+    if (profile.state === "not-installed") return;
+    void this.beginUpgradeCheck(kind, { from, to: profile.binaryVersion, manual: false }, profile).catch((e) => {
+      this.store.audit({ type: "runtime-upgrade-check-failed", runtimeKind: kind, reason: bounded(String(e), 200).text });
+    });
+  }
+
+  /** 设置页「立即自检」：先重新探测，再冒烟；已有一轮在跑就返回那一轮 */
+  async runUpgradeCheck(kind: RuntimeKind): Promise<UpgradeCheckRecord> {
+    if (!this.upgradeKinds().includes(kind)) throw new RuntimeError(`${RUNTIME_LABEL[kind]} 暂不支持升级自检`, 400, "RT_INPUT");
+    const running = this.upgradeRunning.get(kind);
+    if (running) return running;
+    const prev = this.profile(kind)?.binaryVersion;
+    const profile = await this.probe(kind);
+    return this.upgradeRunning.get(kind) ?? this.beginUpgradeCheck(kind, { from: prev, to: profile.binaryVersion, manual: true }, profile);
+  }
+
+  private beginUpgradeCheck(kind: RuntimeKind, info: { from?: string; to?: string; manual: boolean }, probed: RuntimeProfile): Promise<UpgradeCheckRecord> {
+    const running = this.upgradeRunning.get(kind);
+    if (running) return running;
+    const clearTimer = () => { const t = this.upgradeRetryTimers.get(kind); if (t) { clearTimeout(t); this.upgradeRetryTimers.delete(kind); } };
+    clearTimer();
+    const rec: UpgradeCheckRecord = { id: randomUUID(), runtimeKind: kind, ...(info.from ? { from: info.from } : {}), ...(info.to ? { to: info.to } : {}), manual: info.manual, state: "checking", attempt: 1, startedAt: new Date().toISOString(), steps: [] };
+    this.publishUpgradeCheck(rec, false);
+    const run = this.attemptUpgradeCheck(rec, probed).finally(() => { this.upgradeRunning.delete(kind); });
+    this.upgradeRunning.set(kind, run);
+    return run;
+  }
+
+  private publishUpgradeCheck(rec: UpgradeCheckRecord, final: boolean): void {
+    this.store.saveUpgradeCheck(rec);
+    if (final) this.store.audit({ type: "runtime-upgrade-check", runtimeKind: rec.runtimeKind, from: rec.from ?? null, to: rec.to ?? null, manual: rec.manual, attempt: rec.attempt, verdict: rec.verdict, reason: rec.reason ? bounded(rec.reason, 300).text : undefined, steps: rec.steps.map((s) => `${s.id}:${s.status}`) });
+    this.emit("upgrade-check", { record: rec, final, notify: final && rec.verdict === "incompatible" });
+    this.emit("profiles", {});
+  }
+
+  private async attemptUpgradeCheck(rec: UpgradeCheckRecord, probed?: RuntimeProfile): Promise<UpgradeCheckRecord> {
+    const kind = rec.runtimeKind;
+    let outcome: SmokeOutcome;
+    let deterministic = false;
+    try {
+      const profile = probed ?? await this.probe(kind);
+      rec.probeState = profile.state;
+      if (profile.state === "incompatible") {
+        outcome = { verdict: "incompatible", steps: [], reason: profile.stateReason };
+        deterministic = true;
+      } else if (profile.state !== "executable") {
+        const hard = profile.state === "error";
+        outcome = { verdict: hard ? "incompatible" : "inconclusive", steps: [], reason: `${RUNTIME_LABEL[kind]} 当前不可用：${profile.stateReason}` };
+      } else {
+        const driver = this.driver(kind);
+        const model = profile.models.find((m) => m.isDefault) ?? profile.models[0];
+        const smoke = this.upgradeOpts?.smoke ?? runSmoke;
+        outcome = await smoke(driver, {
+          ...(model ? { model: model.id } : {}), ...(model?.efforts?.includes("low") ? { effort: "low" } : {}),
+          ...(driver.discardNativeSession ? { discard: (id: string) => driver.discardNativeSession!(id) } : {}),
+          ...this.upgradeOpts?.smokeOptions
+        });
+      }
+    } catch (e) {
+      outcome = { verdict: "inconclusive", steps: [], reason: `自检本身出错：${bounded(String((e as Error).message ?? e), 200).text}` };
+    }
+    rec.steps = outcome.steps;
+    rec.reason = outcome.reason;
+    rec.verdict = outcome.verdict;
+    const retryMs = this.upgradeOpts?.retryMs ?? UPGRADE_CHECK_RETRY_MS;
+    if (outcome.verdict !== "passed" && !deterministic && rec.attempt < 2 && !this.shuttingDown) {
+      rec.state = "waiting-retry";
+      rec.nextRetryAt = new Date(Date.now() + retryMs).toISOString();
+      this.publishUpgradeCheck(rec, false);
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(() => { this.upgradeRetryTimers.delete(kind); resolve(); }, retryMs);
+        t.unref?.();
+        this.upgradeRetryTimers.set(kind, t);
+      });
+      if (this.shuttingDown) return rec;
+      rec.attempt += 1; rec.state = "checking"; delete rec.nextRetryAt; delete rec.verdict;
+      this.publishUpgradeCheck(rec, false);
+      return this.attemptUpgradeCheck(rec);
+    }
+    rec.state = "done";
+    delete rec.nextRetryAt;
+    rec.finishedAt = new Date().toISOString();
+    this.publishUpgradeCheck(rec, true);
+    return rec;
   }
 
   /**
@@ -976,6 +1120,39 @@ export class RuntimeSessionManager extends EventEmitter {
     const previous = this.store.rateLimits()[current.identityScopeId];
     this.store.saveRateLimit(current);
     this.emit("rate-limit", { previous, current });
+    this.wakeRecoveredQuotaSessions(previous, current);
+  }
+
+  /** 额度提前恢复时撤掉旧等待时间；发送前仍走 fireQuotaResume 的原生复核和去重。 */
+  private wakeRecoveredQuotaSessions(previous: RateLimitSnapshot | undefined, current: RateLimitSnapshot): void {
+    const now = Date.now(), sampled = Date.parse(current.sampledAt);
+    if (this.shuttingDown || !previous?.available || !current.available
+      || previous.identityScopeId !== current.identityScopeId || previous.runtimeKind !== current.runtimeKind
+      || !Number.isFinite(sampled) || sampled <= Date.parse(previous.sampledAt)
+      || sampled > now || now - sampled > 5 * 60_000) return;
+    for (const b of this.store.allBindings()) {
+      const q = b.quotaResume;
+      if (!q || b.status !== "interrupted" || !this.quotaResumeEligible(b)
+        || b.identityScopeId !== current.identityScopeId || b.runtimeKind !== current.runtimeKind
+        || b.turns.at(-1)?.turnNo !== q.turnNo || sampled <= Date.parse(q.createdAt)
+        || Date.parse(q.scheduledFor) <= now + 1000) continue;
+      const filter = this.quotaModelFilter(b);
+      const before = filterQuotaWindowsForModel(previous, filter);
+      const after = filterQuotaWindowsForModel(current, filter);
+      // 所有当前窗口都明确可用才唤醒；未知读数、仍耗尽的周窗口和无关模型组不能放行。
+      if (!after.length || !after.every(w => typeof w.usedPercent === "number" && Number.isFinite(w.usedPercent) && w.usedPercent >= 0 && w.usedPercent < 99)) continue;
+      const recovered = before.some(old => {
+        const next = after.find(w => w.label === old.label && w.group === old.group);
+        return next && old.usedPercent != null && next.usedPercent != null
+          && (old.usedPercent >= 99 || (Date.parse(old.resetsAt ?? "") <= sampled
+            && Date.parse(next.resetsAt ?? "") > Date.parse(old.resetsAt ?? "") && next.usedPercent < old.usedPercent));
+      });
+      if (!recovered) continue;
+      this.store.updateBinding(b.platformSessionId, x => { if (x.quotaResume) x.quotaResume.scheduledFor = new Date(now).toISOString(); }, undefined, { bump: false });
+      this.setQuotaTimer(b.platformSessionId, now);
+      this.store.audit({ type: "quota-resume-woken", platformSessionId: b.platformSessionId, turnNo: q.turnNo, sampledAt: current.sampledAt });
+      this.emit("session", { platformSessionId: b.platformSessionId });
+    }
   }
 
   /** 单飞的原生额度查询；成功 / 失败都会更新快照与失败标记，并通知页面刷新。 */
@@ -1278,6 +1455,12 @@ export class RuntimeSessionManager extends EventEmitter {
   private publicMemoryProvider: ((ctx: { runtimeKind: RuntimeKind; workspace: string; repoRoot?: string; prompt?: string; onlyScenes?: readonly ("ui" | "family" | "deploy")[] }) => { text: string; count: number; onDemand?: number; rules?: import("./memory-enforcement.js").ActiveRule[]; sceneSupplement?: boolean } | null | undefined) | undefined;
   /** 平台公共记忆：新会话首轮把已确认的条目补进提示词（和技能目录同一条路径）。提供者必须同步、不抛错；返回空表示不注入。 */
   setPublicMemoryProvider(fn: RuntimeSessionManager["publicMemoryProvider"]): void { this.publicMemoryProvider = fn; }
+  /** 界面改动授权的读取方（宿主 apps/web/src/design-grants.ts）：按会话给出已确认的高保真稿与绑定的合同。读失败当没有。 */
+  private designGrantsProvider: ((platformSessionId: string) => SessionDesignGrant[]) | undefined;
+  setDesignGrantsProvider(fn: RuntimeSessionManager["designGrantsProvider"]): void { this.designGrantsProvider = fn; }
+  private designGrantsFor(platformSessionId: string): SessionDesignGrant[] {
+    try { return this.designGrantsProvider?.(platformSessionId) ?? []; } catch { return []; }
+  }
   /** 公共记忆观察（只读）：首轮注入发生 / 会话里出现一次工具调用 / 一轮结束（即时提炼用）。出错只丢统计，不影响会话。 */
   private publicMemoryObserver: { injected?: (ctx: { platformSessionId: string; runtimeKind: RuntimeKind }) => void; turnEnded?: (ctx: { platformSessionId: string; runtimeKind: RuntimeKind; turnNo: number; status: string }) => void; tool?: (ctx: { platformSessionId: string; runtimeKind: RuntimeKind; key: string; name?: string; input?: string }) => void; enforced?: (ctx: { platformSessionId: string; runtimeKind: RuntimeKind; topicId: string; ruleId: string; pass: boolean }) => void } | undefined;
   setPublicMemoryObserver(o: RuntimeSessionManager["publicMemoryObserver"]): void { this.publicMemoryObserver = o; }
@@ -1724,7 +1907,7 @@ export class RuntimeSessionManager extends EventEmitter {
     if (publication.replayed) return publication;
     this.attachments.attach(attachments.map(a => a.attachmentId), actor, platformSessionId);
     const userEvent = this.store.upsertEvent(platformSessionId, {
-      displayTurnNo: visibleTurns(this.store.binding(platformSessionId)!.turns).at(-1)?.displayTurnNo,
+      displayTurnNo: visibleTurns(this.store.binding(platformSessionId)!.turns, this.store.binding(platformSessionId)!.deployRounds).at(-1)?.displayTurnNo,
       ...(isRemediation ? { remediation: { afterTurnNo: turnNo - 1, rootTurnNo: this.store.binding(platformSessionId)!.turns.at(-1)!.continuationOf! } } : {}),
       ...originFields(origin, segments),
       key: `user:${clientMessageId}`, kind: "message", role: "user", text: bounded(prompt, LIMITS.message).text, ...(attachments.length ? { attachments } : {}),
@@ -1755,17 +1938,24 @@ export class RuntimeSessionManager extends EventEmitter {
     this.reservationTimers.delete(pid);
   }
 
-  /** 只为未来预约挂一个最近的唤醒；已到点但正在运行的消息由本轮结束流程继续发送。 */
+  /** 挂最近预约的唤醒；空闲会话在重挂期间刚到点也必须唤醒，运行中到点则等本轮结束。 */
   private armReservation(pid: string): void {
     this.clearReservationTimer(pid);
     const b = this.store.binding(pid);
     if (this.shuttingDown || !b || b.archived) return;
-    const future = (b.outbox ?? []).map(m => Date.parse(m.scheduledFor ?? "")).filter(t => Number.isFinite(t) && t > Date.now());
-    if (!future.length) return;
+    const now = Date.now();
+    const head = b.outbox?.find(m => !m.scheduledFor || Date.parse(m.scheduledFor) <= now);
+    // drainOutbox 的到点判断和这里的重挂之间可能跨过截止时间，不能把已到点的消息丢掉。
+    // 忙碌、暂停、冲突及等待指纹核对时由原有恢复流程续发，避免为不可发送的消息反复空转。
+    const wakeDue = !!head?.scheduledFor && !head.steering && !b.outboxPaused && !b.conflict && b.status === "idle"
+      && !this.running.has(pid) && !this.fingerprintPending.has(pid) && !this.outboxSending.has(pid)
+      && !b.turns.at(-1)?.completionPending && !b.turns.some(t => ["queued", "running", "waiting-input"].includes(t.status));
+    const times = (b.outbox ?? []).map(m => Date.parse(m.scheduledFor ?? "")).filter(t => Number.isFinite(t) && (t > now || wakeDue));
+    if (!times.length) return;
     const timer = setTimeout(() => {
       this.reservationTimers.delete(pid);
       void this.recovered.then(() => this.drainOutbox(pid));
-    }, Math.max(1, Math.min(Math.min(...future) - Date.now(), 2_147_000_000)));
+    }, Math.max(1, Math.min(Math.min(...times) - Date.now(), 2_147_000_000)));
     timer.unref(); this.reservationTimers.set(pid, timer);
   }
 
@@ -2162,6 +2352,7 @@ export class RuntimeSessionManager extends EventEmitter {
             this.continuationFinalizers.set(pid, { turnNo, stopRequested }); this.watchNativeContinuation(pid); return;
           }
           this.startDesignCandidateCheck(pid, turnNo, stopRequested);
+          this.startDesignGrantAudit(pid, turnNo);
           this.publishTurnCompletion(pid, turnNo); await this.drainOutbox(pid);
         }
       } catch { this.publishTurnCompletion(pid, turnNo); await this.drainOutbox(pid); }
@@ -2425,6 +2616,16 @@ export class RuntimeSessionManager extends EventEmitter {
           }
         } catch { /* 公共记忆读不了就不注入 */ }
       }
+      // 界面改动授权：用户刚在会话里确认了高保真稿，下一轮派发时告诉模型一次（按哪版稿、哪个方案、哪版合同改）。
+      if (this.designScope(b) && !remediationTurn) {
+        const announced = new Set(priorEvents.filter((e) => e.kind === "notice" && e.key.startsWith("platform-design-grant:")).flatMap((e) => (e.key.split(":")[1] ?? "").split(",")));
+        const fresh = this.designGrantsFor(pid).filter((g) => g.valid && !announced.has(g.id));
+        if (fresh.length) {
+          const block = designGrantPromptBlock(fresh);
+          dispatchPrompt = prependPlatformPreamble(block, dispatchPrompt);
+          this.ingest(pid, { key: `platform-design-grant:${fresh.map((g) => g.id).join(",")}:${turnNo}`, kind: "notice", text: `已告知模型界面改动授权：${fresh.map((g) => `${g.appId} 方案「${g.directionName}」`).join("、")}`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", injection: { label: "界面改动授权", text: block, count: fresh.length } }, turnNo);
+        }
+      }
       // 设计规范入口：按需注入——首次命中界面/样式意图或触碰过界面文件时注入完整入口；已注入后再改界面只发 1 行精简提醒；平台检查反馈不补。
       // 注入只依赖「工作区有生效的设计合同」，不依赖检查器是否装好：检查器缺失时照样给规范，并明确告出这轮没有自动检查（WP1）。
       const touchedDesign = this.designUiTouched.has(pid);
@@ -2447,6 +2648,7 @@ export class RuntimeSessionManager extends EventEmitter {
             reminder ? designReminderBlock() : designContextBlock(!!this.designDriftChecker, appsSection, { mwg: !!this.designLegacyChecker }),
             ...(changeNote ? [changeNote] : [])
           ].join("\n");
+          this.journalDesign({ at: new Date().toISOString(), session: pid, turnNo, kind: "context", mode: reminder ? "reminder" : "full", apps: resolution.contexts.map((c) => ({ appId: c.appId, revision: c.revision?.revision ?? null })) });
           const unchecked = !reminder && !this.designDriftChecker;
           const signed = resolution.contexts.map((c) => `${c.appId}${c.revision ? ` ${c.revision.revision}` : c.state === "stale" ? " 存档异常" : " 未签发"}`);
           dispatchPrompt = prependPlatformPreamble(block, dispatchPrompt);
@@ -2782,6 +2984,19 @@ export class RuntimeSessionManager extends EventEmitter {
   }
 
   /** 只有交付检查结束且未续发内部执行时，才发布一次用户完成态。 */
+  /** 回合门禁结果记到这一轮的执行结束事件上（结束卡「开发 / 设计」计数的数据源）；记录失败不影响门禁本身。 */
+  private recordGate(pid: string, turnNo: number, input: TurnGateInput): void {
+    if (input.id.startsWith("design-") && input.state !== "running") {
+      this.journalDesign({ at: new Date().toISOString(), session: pid, turnNo, kind: "gate", id: input.id, state: input.state, ...(input.summary ? { summary: input.summary.slice(0, 240) } : {}), ...(input.attempts ? { attempts: input.attempts } : {}) });
+    }
+    try {
+      const end = [...this.store.events(pid)].reverse().find((e) => e.kind === "turn-status" && e.turnNo === turnNo);
+      if (!end) return;
+      const event = this.store.upsertEvent(pid, withTurnGate(end, input, new Date().toISOString()));
+      if (event) this.emit("event", { platformSessionId: pid, event });
+    } catch { /* 同上 */ }
+  }
+
   private publishTurnCompletion(pid: string, turnNo: number): void {
     const b = this.store.binding(pid), turn = b?.turns.at(-1);
     if (!b || turn?.turnNo !== turnNo || !turn.completionPending || turn.continuedBy || this.running.has(pid)) return;
@@ -2789,7 +3004,7 @@ export class RuntimeSessionManager extends EventEmitter {
     this.store.updateBinding(pid, x => { const t = x.turns.at(-1)!; delete t.completionPending; t.endedAt = endedAt; x.status = "idle"; x.statusReason = "本轮完成"; }, undefined, { bump: false });
     const end = this.store.events(pid).find(e => e.kind === "turn-status" && e.turnNo === turnNo && e.completionPending);
     if (end) {
-      const event = this.store.upsertEvent(pid, { ...end, completionPending: false, occurredAt: endedAt });
+      const event = this.store.upsertEvent(pid, settleTurnGates({ ...end, completionPending: false, occurredAt: endedAt }, endedAt));
       if (event) this.emit("event", { platformSessionId: pid, event });
     }
     this.emit("session", { platformSessionId: pid }); this.emit("directory", {});
@@ -2991,17 +3206,20 @@ export class RuntimeSessionManager extends EventEmitter {
           ...(proxyRequests !== undefined ? { proxyRequests } : {})
         }
       : undefined;
-    this.store.upsertEvent(pid, {
+    const execTurn = b.turns.find((t) => t.turnNo === turnNo);
+    const turnStartedAt = b.turns.find((t) => t.turnNo === (execTurn?.continuationOf ?? turnNo))?.startedAt ?? execTurn?.startedAt;
+    this.store.upsertEvent(pid, settleTurnGates({
       // 与原生历史里的 turn 结束记录同 key：回补时合并，不重复显示
       key: nt ? `turn:${nt}` : `platform:turn-end:${turnNo}`, kind: "turn-status", status, text: status === "completed" ? "本轮完成" : b.statusReason ?? "", turnNo,
       source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", recordedAt: now, occurredAt: now,
       completionPending: b.turns.find(t => t.turnNo === turnNo)?.completionPending === true,
-      displayTurnNo: visibleTurns(b.turns).find(t => t.executionTurnNos?.includes(turnNo))?.displayTurnNo,
+      displayTurnNo: visibleTurns(b.turns, b.deployRounds).find(t => t.executionTurnNos?.includes(turnNo))?.displayTurnNo,
       ...(cacheStats ? { cacheStats } : {}),
       ...(contextStats ? { contextStats } : {}),
       ...(privacyStats ? { privacyStats } : {}),
-      ...(privacyGuard ? { privacyGuard } : {})
-    });
+      ...(privacyGuard ? { privacyGuard } : {}),
+      ...(turnStartedAt ? { turnStartedAt } : {})
+    }, now));
     this.emitEvent(pid);
     this.emit("session", { platformSessionId: pid });
     this.emit("directory", {});
@@ -3015,6 +3233,8 @@ export class RuntimeSessionManager extends EventEmitter {
     }
     // 快捷回复：本轮正常结束就预先生成，打开会话时按钮已就绪（结果只在内存缓存）
     if (status === "completed" && !b.turns.at(-1)?.completionPending) setTimeout(() => { void this.finalQuickReplies(pid).catch(() => {}); }, 300).unref();
+    // 摘要回复：失败 / 中断的轮次也总结已经写给用户的回复（正常结束的由快捷回复入口一并触发）
+    if (status !== "completed" && !b.turns.find(t => t.turnNo === turnNo)?.completionPending) setTimeout(() => { void this.ensureTurnDigest(pid, turnNo).catch(() => {}); }, 300).unref();
     // 记录原生指纹：之后的外部写入据此判断（结束记录可能稍后落盘，延迟一点再取）
     // 指纹刷新后再发排队消息：否则自己这轮的写入会被当成外部写入
     if (b.nativeSessionId) {
@@ -3090,10 +3310,11 @@ export class RuntimeSessionManager extends EventEmitter {
       const after = await snapshotBoundary(b.worktree.repoRoot, b.worktree.path);
       if (!after) return;
       const raw = boundaryChanges(base.snap, after);
-      if (!raw.length) return;
+      if (!raw.length) { this.recordGate(pid, turnNo, { id: "boundary", state: "passed" }); return; }
       const sessions = [...this.store.allBindings()].map((x) => ({ platformSessionId: x.platformSessionId, workspace: x.workspace, ...(x.worktree ? { worktreePath: x.worktree.path } : {}), turns: x.turns }));
       const a = attributeBoundary(raw, { pid, repoRoot: b.worktree.repoRoot, start: base.snap.at, end: after.at, sessions });
-      if (!a.changes.length) return;
+      if (!a.changes.length) { this.recordGate(pid, turnNo, { id: "boundary", state: "passed" }); return; }
+      this.recordGate(pid, turnNo, { id: "boundary", state: "advisory", summary: "本轮期间主检出目录或其他会话的 worktree 有改动（只记录）" });
       this.store.audit({
         type: "boundary-write", platformSessionId: pid, turnNo, confidence: a.confidence, concurrent: a.concurrent.length,
         files: a.changes.reduce((n, c) => n + c.files.length, 0),
@@ -3157,6 +3378,7 @@ export class RuntimeSessionManager extends EventEmitter {
       const changedAll = await changedFilesSince(base, this.workspaceRef(b));
       const changes = collectDesignChanges(base.root, changedAll, "drift", { legacy: isDesignUiFile });
       this.designChanged.set(pid, { turnNo, files: changedAll, apps: changes.apps, ambiguous: changes.ambiguous });
+      if (this.designGrantAuditor) this.designGrantChain.set(pid, { turnNo, since: first, files: changedAll, baseHead: base.head, existed: changedAll.filter((p) => { const sig = base.files.get(p); return sig !== undefined && sig !== "gone"; }) });
       // 没登记却动到了界面文件：不静默当作「非 UI」，明确告知模型本轮不会被自动检查、交付前需要登记。
       if (changes.ambiguous.length) {
         const shown = changes.ambiguous.slice(0, 3).join("、");
@@ -3166,18 +3388,32 @@ export class RuntimeSessionManager extends EventEmitter {
       const changed = changes.uiFiles;
       if (!changed.length) { done(); return null; }
       this.designUiTouched.add(pid);
-      const problems = await checker(base.root, changed, {
+      const found = await checker(base.root, changed, {
         platformSessionId: pid, turnNo, attempt,
         apps: changes.apps.map((a) => ({ appId: a.appId, files: a.files })),
         ...(changes.ambiguous.length ? { ambiguous: changes.ambiguous } : {}),
       });
-      if (!problems.length) { done(); return null; }
+      // 基线不可用（合同换了、基线等人重新绑定）不是模型改得了的样式问题：不发回模型返工，每个会话只在时间线提示一次
+      const unavailable = found.filter((p) => p.rule === "baseline-unavailable");
+      if (unavailable.length && !this.designBaselineNoticed.has(pid)) {
+        this.designBaselineNoticed.add(pid);
+        this.ingest(pid, { key: `design-baseline-unavailable:${turnNo}`, kind: "notice", text: `设计基线等人重新绑定（${unavailable.map((p) => p.key).join("、")}）：这不是本轮的样式问题，不会让模型改；样式新增违规本轮没法按基线判，部署前门禁仍会检查。`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+        this.emit("session", { platformSessionId: pid });
+        this.store.audit({ type: "design-baseline-unavailable", platformSessionId: pid, turnNo, problems: unavailable.length });
+      }
+      const problems = found.filter((p) => p.rule !== "baseline-unavailable");
+      if (!problems.length) {
+        done();
+        this.recordGate(pid, turnNo, unavailable.length ? { id: "design-drift", state: "skipped", summary: "设计基线等人重新绑定，没能按基线判" } : { id: "design-drift", state: "passed", attempts: attempt });
+        return null;
+      }
       const lines = designDriftProblemLines(problems);
       // 群聊成员只能由人在群里 @ 投递（ROOM_OWNED），平台不能自己续一轮：如实记下违规，留给人决定，部署门禁仍会拦。
       if (b.roomRef) {
         done();
         this.ingest(pid, { key: `design-drift:${turnNo}`, kind: "notice", text: `设计规范检查发现本轮新增 ${problems.length} 处违规（群聊成员不自动续轮，请在群聊里 @ 它改；部署前仍会被门禁拦下）：${lines.slice(0, 3).join("；")}`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
         this.emit("session", { platformSessionId: pid });
+        this.recordGate(pid, turnNo, { id: "design-drift", state: "failed", summary: `新增 ${problems.length} 处违规` });
         this.store.audit({ type: "design-drift-room", platformSessionId: pid, turnNo, problems: problems.length });
         return null;
       }
@@ -3185,6 +3421,7 @@ export class RuntimeSessionManager extends EventEmitter {
         done();
         this.ingest(pid, { key: `design-drift:${turnNo}`, kind: "notice", text: `设计规范检查仍有 ${problems.length} 处新增违规（已提醒 ${attempt} 次，不再自动提醒；部署前仍会被门禁拦下）：${lines.slice(0, 3).join("；")}`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
         this.emit("session", { platformSessionId: pid });
+        this.recordGate(pid, turnNo, { id: "design-drift", state: "failed", attempts: attempt, summary: `仍有 ${problems.length} 处新增违规` });
         this.store.audit({ type: "design-drift-exhausted", platformSessionId: pid, turnNo, problems: problems.length });
         return null;
       }
@@ -3233,6 +3470,7 @@ export class RuntimeSessionManager extends EventEmitter {
       const result = await checker(this.designRoot(b), changes.uiFiles, { platformSessionId: pid, turnNo, apps: changes.apps.map((a) => ({ appId: a.appId, files: a.files })) });
       if (!result.ok) {
         this.store.audit({ type: "design-mwg-unavailable", platformSessionId: pid, turnNo, reason: result.reason });
+        this.recordGate(pid, turnNo, { id: "design-mwg", state: "skipped", summary: "没能运行" });
         if (this.designLegacyUnavailableNoticed.has(pid)) return;
         this.designLegacyUnavailableNoticed.add(pid);
         this.ingest(pid, { key: `design-mwg:${turnNo}`, kind: "notice", text: `现代网页写法检查没能运行（${result.reason}），本轮没有扫描过时写法`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
@@ -3243,7 +3481,8 @@ export class RuntimeSessionManager extends EventEmitter {
       const counts = new Map<string, number>();
       for (const f of result.findings) counts.set(`${f.file}|${f.ruleId}`, (counts.get(`${f.file}|${f.ruleId}`) ?? 0) + 1);
       const fresh = result.findings.filter((f) => !reported.has(`${f.file}|${f.ruleId}|${counts.get(`${f.file}|${f.ruleId}`)}`));
-      if (!fresh.length) return;
+      if (!fresh.length) { this.recordGate(pid, turnNo, { id: "design-mwg", state: "passed" }); return; }
+      this.recordGate(pid, turnNo, { id: "design-mwg", state: "advisory", summary: `多出 ${fresh.length} 处过时写法（只记录）` });
       for (const f of fresh) reported.add(`${f.file}|${f.ruleId}|${counts.get(`${f.file}|${f.ruleId}`)}`);
       this.designLegacyReported.set(pid, reported);
       const pending = [...(this.designLegacyPending.get(pid) ?? []), ...fresh];
@@ -3263,12 +3502,15 @@ export class RuntimeSessionManager extends EventEmitter {
     const reviewer = this.designVisualReviewer;
     if (!reviewer || !shots.length || this.designReviewRunning.has(pid)) return;
     this.designReviewRunning.add(pid);
+    this.recordGate(pid, turnNo, { id: "design-review", state: "running" });
     const task = (async () => {
+      let settled = false;
       try {
         const r = await reviewer({ root, shots: [...shots], routes: [...routes], platformSessionId: pid, turnNo, source: "turn-end" });
         if (this.shuttingDown || !this.store.binding(pid)) return;
         if (r.status !== "ok") {
           this.store.audit({ type: "design-review-skipped", platformSessionId: pid, turnNo, reason: r.reason });
+          this.recordGate(pid, turnNo, { id: "design-review", state: "skipped", summary: r.status === "failed" ? "没能完成" : "未评审" }); settled = true;
           if (r.status === "failed") this.ingest(pid, { key: `design-review:${turnNo}`, kind: "notice", text: `视觉评审没能完成（${r.reason}），这轮界面没有 AI 评审意见`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
           this.emit("session", { platformSessionId: pid });
           return;
@@ -3284,9 +3526,13 @@ export class RuntimeSessionManager extends EventEmitter {
           ? `视觉评审：上一轮改到的页面有 ${actionable.length} 条问题（重要 ${major} / 一般 ${actionable.length - major}${suggestions ? ` / 另有建议 ${suggestions}` : ""}；只提醒，不拦，下一轮提醒模型）：${actionable.slice(0, 2).map(designVisualLine).join("；")}`
           : `视觉评审：上一轮改到的页面没有发现明显问题${suggestions ? `（${suggestions} 条建议见设计 harness）` : ""}`;
         this.ingest(pid, { key: `design-review:${turnNo}`, kind: "notice", text, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+        this.recordGate(pid, turnNo, actionable.length ? { id: "design-review", state: "advisory", summary: `${actionable.length} 条问题（重要 ${major}，只提醒）` } : { id: "design-review", state: "passed" }); settled = true;
         this.emit("session", { platformSessionId: pid });
         this.store.audit({ type: "design-review-recorded", platformSessionId: pid, turnNo, reviewId: r.reviewId, findings: r.findings.length, actionable: actionable.length });
-      } catch { /* 评审失败不影响会话 */ } finally { this.designReviewRunning.delete(pid); }
+      } catch { /* 评审失败不影响会话 */ } finally {
+        this.designReviewRunning.delete(pid);
+        if (!settled) this.recordGate(pid, turnNo, { id: "design-review", state: "skipped", summary: "没能完成" });
+      }
     })();
     this.designReviewTasks.add(task);
     void task.finally(() => this.designReviewTasks.delete(task));
@@ -3314,7 +3560,9 @@ export class RuntimeSessionManager extends EventEmitter {
     } catch { return; }
     if (!runIds.length) return;
     this.designCandidateRunning.add(pid);
+    this.recordGate(pid, turnNo, { id: "design-candidate", state: "running" });
     const task = (async () => {
+      let passed = 0, failed = 0, advisory = 0;
       try {
         const results = await checker({ roots, runIds, ...(userText ? { userText } : {}), platformSessionId: pid, turnNo });
         if (this.shuttingDown || !this.store.binding(pid)) return;
@@ -3324,6 +3572,8 @@ export class RuntimeSessionManager extends EventEmitter {
             continue;
           }
           const c = r.candidate;
+          if (c.state === "accepted") passed++;
+          else if (c.state === "needs-review" || c.state === "revising") { if (c.mode === "shadow") advisory++; else failed++; }
           this.store.audit({ type: "design-candidate-recorded", platformSessionId: pid, turnNo, runId: c.runId, appId: c.appId, scope: c.scope, mode: c.mode, state: c.state, unchanged: c.unchanged, l0: c.l0.length });
           if (c.unchanged) continue;
           this.ingest(pid, { key: `design-candidate:${turnNo}:${c.runId}`, kind: "notice", text: designCandidateNotice(c), designCandidate: designCandidateCard(c), source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
@@ -3331,10 +3581,45 @@ export class RuntimeSessionManager extends EventEmitter {
         this.emit("session", { platformSessionId: pid });
       } catch (e) {
         this.store.audit({ type: "design-candidate-failed", platformSessionId: pid, turnNo, reason: (e as Error)?.message?.slice(0, 200) ?? "unknown" });
-      } finally { this.designCandidateRunning.delete(pid); }
+      } finally {
+        this.designCandidateRunning.delete(pid);
+        this.recordGate(pid, turnNo, { id: "design-candidate", state: failed ? "failed" : advisory ? "advisory" : passed ? "passed" : "skipped", passed, failed, ...(advisory ? { summary: `${advisory} 份原型待复核（观察期，只记录）` } : {}) });
+      }
     })();
     this.designCandidateTasks.add(task);
     void task.finally(() => this.designCandidateTasks.delete(task));
+  }
+
+  /**
+   * 界面改动授权核对（第二批，观察期）：补救链结束、不再续发时，把整条链改过的登记应用界面文件交给宿主核对
+   * 「有授权 / 按修复绑定当前合同 / 缺授权 / 授权失效」。宿主写台账；这里只在时间线留一句（全部有授权不提示）。
+   * 不续发、不拦、不发给模型；任何失败只记审计。
+   */
+  private startDesignGrantAudit(pid: string, turnNo: number): void {
+    const auditor = this.designGrantAuditor;
+    const rec = this.designGrantChain.get(pid);
+    this.designGrantChain.delete(pid);
+    const b = this.store.binding(pid);
+    if (!auditor || !rec || rec.turnNo !== turnNo || !b || this.shuttingDown || this.draining || b.archived || !this.designScope(b)) return;
+    const root = this.designRoot(b);
+    let apps: Array<{ appId: string; files: string[] }>;
+    try { apps = collectDesignChanges(root, rec.files, "polish", { legacy: isPolishUiFile }).apps.map((a) => ({ appId: a.appId, files: a.files })); } catch { return; }
+    if (!apps.length) return;
+    const task = (async () => {
+      try {
+        const results = await auditor({ root, platformSessionId: pid, turnNo, since: rec.since, apps, baseHead: rec.baseHead, existedAtBase: rec.existed });
+        if (this.shuttingDown || !this.store.binding(pid)) return;
+        this.store.audit({ type: "design-grant-audit", platformSessionId: pid, turnNo, results: results.map((r) => ({ appId: r.appId, verdict: r.verdict, revision: r.revision, signals: r.signals.length })) });
+        const text = designGrantAuditNotice(results);
+        if (!text) return;
+        this.ingest(pid, { key: `design-grant-audit:${turnNo}`, kind: "notice", text, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+        this.emit("session", { platformSessionId: pid });
+      } catch (e) {
+        this.store.audit({ type: "design-grant-audit-failed", platformSessionId: pid, turnNo, reason: (e as Error)?.message?.slice(0, 200) ?? "unknown" });
+      }
+    })();
+    this.designGrantAuditTasks.add(task);
+    void task.finally(() => this.designGrantAuditTasks.delete(task));
   }
 
   /**
@@ -3373,6 +3658,7 @@ export class RuntimeSessionManager extends EventEmitter {
           ? `未验收：还有 ${over.routes} 个页面超出本轮检查预算没查，正在后台补查（最多 ${POLISH_BACKGROUND_MINUTES} 分钟）${other.length ? `；另有 ${other.length} 个文件没能检查：${other.slice(0, 2).map((f) => `${f.path}：${f.reason ?? "未知原因"}`).join("；")}` : ""}`
           : `界面自动检查没能运行（${result.reason ?? "未知原因"}），本轮界面未经自动检查`;
         this.ingest(pid, { key: `design-polish:${turnNo}`, kind: "notice", text, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
+        this.recordGate(pid, turnNo, queued ? { id: "design-polish", state: "running", summary: `${over.routes} 个页面后台补查中` } : { id: "design-polish", state: "skipped", summary: "没能运行" });
         this.emit("session", { platformSessionId: pid });
         this.store.audit({ type: "design-polish-skipped", platformSessionId: pid, turnNo, reason: result.reason, ...(queued ? { background: { files: over.files.length, routes: over.routes } } : {}) });
         return false;
@@ -3382,6 +3668,7 @@ export class RuntimeSessionManager extends EventEmitter {
         const ruled = result.ruled?.length ?? 0;
         this.ingest(pid, { key: `design-polish:${turnNo}`, kind: "notice", text: `界面检查通过（${result.routes.join("、")}；手机 / PC × 浅色 / 夜间${ruled ? `；按先例放行 ${ruled} 处` : ""}${visualBaselineNote(result.visual)}）`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
         this.emit("session", { platformSessionId: pid });
+        this.recordGate(pid, turnNo, { id: "design-polish", state: "passed", attempts: attempt, summary: `${result.routes.length} 个页面` });
         this.store.audit({ type: "design-polish-passed", platformSessionId: pid, turnNo, attempt, advisories: result.advisories.length });
         this.startDesignVisualReview(pid, turnNo, this.designRoot(b), result.shots, result.routes);
         return false;
@@ -3393,6 +3680,7 @@ export class RuntimeSessionManager extends EventEmitter {
         this.designPolishEnforcement.delete(pid);
         this.ingest(pid, { key: `design-polish:${turnNo}`, kind: "notice", text: `界面检查发现 ${lines.length} 类问题（群聊成员不自动续轮，请在群聊里 @ 它改）：${lines.slice(0, 3).join("；")}`, designPolish, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
         this.emit("session", { platformSessionId: pid });
+        this.recordGate(pid, turnNo, { id: "design-polish", state: "failed", summary: `${lines.length} 类问题` });
         this.store.audit({ type: "design-polish-room", platformSessionId: pid, turnNo, problems: result.problems.length });
         return false;
       }
@@ -3400,6 +3688,7 @@ export class RuntimeSessionManager extends EventEmitter {
         this.designPolishEnforcement.delete(pid);
         this.ingest(pid, { key: `design-polish:${turnNo}`, kind: "notice", text: `界面检查仍有 ${lines.length} 类问题（已提醒 ${attempt} 次，不再自动提醒）：${lines.slice(0, 3).join("；")}`, designPolish, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
         this.emit("session", { platformSessionId: pid });
+        this.recordGate(pid, turnNo, { id: "design-polish", state: "failed", attempts: attempt, summary: `仍有 ${lines.length} 类问题` });
         this.store.audit({ type: "design-polish-exhausted", platformSessionId: pid, turnNo, problems: result.problems.length });
         return false;
       }
@@ -3447,10 +3736,15 @@ export class RuntimeSessionManager extends EventEmitter {
       if (result.status === "failed") {
         const lines = designPolishProblemLines(result.problems);
         this.designPolishPending.set(pid, lines);
+        this.recordGate(pid, job.turnNo, { id: "design-polish", state: "failed", summary: `后台补查发现 ${lines.length} 类问题` });
         note(`后台补查发现 ${lines.length} 类界面问题，下一轮会提醒模型修：${lines.slice(0, 3).join("；")}${left.routes ? `；另有 ${left.routes} 个页面没查完` : ""}`, designPolishCard(result));
       } else if (result.status === "passed") {
+        // 先登记视觉评审 running，再结算补查，避免两道后台检查之间短暂显示完成。
+        this.startDesignVisualReview(pid, job.turnNo, job.root, result.shots, result.routes);
+        this.recordGate(pid, job.turnNo, { id: "design-polish", state: "passed", summary: `后台补查 ${result.routes.length} 个页面` });
         note(`后台补查完成：${result.routes.length} 个页面都通过（手机 / PC × 浅色 / 夜间）`);
       } else {
+        this.recordGate(pid, job.turnNo, { id: "design-polish", state: "skipped", summary: "后台补查没查完" });
         note(`未验收：后台补查后还有 ${left.routes || job.routes} 个页面没查（${(result.reason ?? "未知原因").slice(0, 160)}）`);
       }
       this.store.audit({ type: `design-polish-background-${result.status}`, platformSessionId: pid, turnNo: job.turnNo, files: job.files.length, routes: result.routes.length, unchecked: left.routes, problems: result.problems.length, durationMs: result.durationMs });
@@ -3478,11 +3772,12 @@ export class RuntimeSessionManager extends EventEmitter {
       const prev = this.uiReportEnforcement.get(pid), inChain = prev !== undefined && prev.turnNo >= start && prev.turnNo <= turnNo;
       const attempt = inChain ? prev.attempt : 0, since = inChain ? Math.min(prev.since, start) : start;
       const problems = uiReportProblems({ events, since, turnNo, assistantText: turnEvidence(events, turnNo).assistantText, workspace: b.workspace, skillRoot: this.platformSkillsRoot });
-      if (!problems?.length) { this.uiReportEnforcement.delete(pid); return null; }
+      if (!problems?.length) { this.uiReportEnforcement.delete(pid); if (problems) this.recordGate(pid, turnNo, { id: "ui-report", state: "passed", attempts: attempt }); return null; }
       if (attempt >= MAX_ENFORCEMENT_RETRIES) {
         this.uiReportEnforcement.delete(pid);
         this.ingest(pid, { key: `ui-report-enforce:${turnNo}`, kind: "notice", text: `「界面打磨」的交付物仍未交付（已提醒 ${attempt} 次，不再自动提醒）：${problems.join(" ")}`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
         this.emit("session", { platformSessionId: pid });
+        this.recordGate(pid, turnNo, { id: "ui-report", state: "failed", attempts: attempt, summary: "交付物仍未交付" });
         this.store.audit({ type: "ui-report-enforcement-exhausted", platformSessionId: pid, turnNo });
         return null;
       }
@@ -3528,9 +3823,10 @@ export class RuntimeSessionManager extends EventEmitter {
       const prev = this.deliverableEnforcement.get(pid), inChain = prev !== undefined && prev.turnNo >= start && prev.turnNo <= turnNo;
       const attempt = inChain ? prev.attempt : 0, since = inChain ? Math.min(prev.since, start) : start;
       const problems = await deliverableProblems({ pid, workspace: b.workspace, runtimeKind: b.runtimeKind, assistantText: turnEvidence(events, turnNo).assistantText, checkFiles: this.deliverableChecker });
-      if (!problems.length) { this.deliverableEnforcement.delete(pid); return null; }
+      if (!problems.length) { this.deliverableEnforcement.delete(pid); this.recordGate(pid, turnNo, { id: "deliverables", state: "passed", attempts: attempt }); return null; }
       if (attempt >= MAX_ENFORCEMENT_RETRIES) {
         this.deliverableEnforcement.delete(pid);
+        this.recordGate(pid, turnNo, { id: "deliverables", state: "failed", attempts: attempt, summary: `${problems.length} 处文件或链接点不开` });
         this.store.audit({ type: "deliverable-enforcement-exhausted", platformSessionId: pid, turnNo, problems: problems.length });
         return null;
       }
@@ -3594,6 +3890,7 @@ export class RuntimeSessionManager extends EventEmitter {
       if (!failed.length) {
         this.workspaceBaselines.delete(pid); this.probeBaselines.delete(pid);
         this.enforcement.delete(pid);
+        this.recordGate(pid, turnNo, passed.length ? { id: "memory", state: "passed", passed: passed.length, attempts: attempt, ...(skipped.length ? { summary: `${skipped.length} 条未检查` } : {}) } : { id: "memory", state: "skipped", summary: `${skipped.length} 条未检查` });
         return null;
       }
       const failedRules = failed.map((f) => ({ ...ruleInfo(f.rule), problem: f.problem, fix: f.fix }));
@@ -3602,6 +3899,7 @@ export class RuntimeSessionManager extends EventEmitter {
       if (attempt >= MAX_ENFORCEMENT_RETRIES) {
         this.enforcement.delete(pid); this.workspaceBaselines.delete(pid); this.probeBaselines.delete(pid);
         record("exhausted", `强约束检查仍未通过：${names}（已提醒 ${attempt} 次，不再自动提醒）。${failed.map((f) => f.problem).join(" ")}`, failedRules);
+        this.recordGate(pid, turnNo, { id: "memory", state: "failed", passed: passed.length, failed: failed.length, attempts: attempt, summary: `${names} 未通过` });
         this.store.audit({ type: "memory-enforcement-exhausted", platformSessionId: pid, turnNo, rules: failed.map((f) => f.rule.ruleId) });
         return null;
       }
@@ -4107,7 +4405,7 @@ export class RuntimeSessionManager extends EventEmitter {
     const tn = turnNo ?? (e.nativeTurnId ? b?.turns.find((t) => t.nativeTurnId === e.nativeTurnId || t.clientMessageId === e.nativeTurnId)?.turnNo : undefined);
     const execution = b?.turns.find(t => t.turnNo === tn);
     const pendingEnd = e.kind === "turn-status" && e.status === "completed" && execution?.completionManaged && (execution.completionPending || execution.continuedBy || !execution.endedAt);
-    const out = this.store.upsertEvent(pid, { ...e, ...(pendingEnd ? { completionPending: true } : {}), recordedAt: new Date().toISOString(), ...(tn !== undefined ? { turnNo: tn, displayTurnNo: b ? visibleTurns(b.turns).find(t => t.executionTurnNos?.includes(tn))?.displayTurnNo : undefined } : {}) }, seqHint);
+    const out = this.store.upsertEvent(pid, { ...e, ...(pendingEnd ? { completionPending: true } : {}), recordedAt: new Date().toISOString(), ...(tn !== undefined ? { turnNo: tn, displayTurnNo: b ? visibleTurns(b.turns, b.deployRounds).find(t => t.executionTurnNos?.includes(tn))?.displayTurnNo : undefined } : {}) }, seqHint);
     if (!out) return;
     if (out.kind === "tool" && out.tool?.input && this.publicMemoryObserver?.tool && b) {
       try { this.publicMemoryObserver.tool({ platformSessionId: pid, runtimeKind: b.runtimeKind, key: out.key, ...(out.tool.name ? { name: out.tool.name } : {}), input: out.tool.input }); } catch { /* 同上 */ }
@@ -4669,6 +4967,53 @@ export class RuntimeSessionManager extends EventEmitter {
     return this.quickKeyCurrent(b.platformSessionId, b.quickAction.eventKey);
   }
 
+  /**
+   * 摘要回复：给一个用户轮次（默认最近一轮）生成结构化摘要并存到会话记录 turnDigests。
+   * 只覆盖普通单聊；轮次还在跑、平台还在核验时不生成；没有助手回复的轮次不生成。
+   * 同一输入已有结果直接返回；失败的结果 60 秒内不重试。
+   */
+  async ensureTurnDigest(platformSessionId: string, turnNo?: number): Promise<StoredTurnDigest | undefined> {
+    const b = this.store.binding(platformSessionId);
+    if (!b || b.roomRef || b.comparisonRef || b.projectRef || b.evaluation) return undefined;
+    const target = turnNo ?? b.turns.at(-1)?.turnNo;
+    if (target === undefined) return undefined;
+    const root = digestRootTurn(b.turns, target);
+    if (!root) return undefined;
+    const nos = digestTurnNos(b.turns, root);
+    const records = b.turns.filter(t => nos.includes(t.turnNo));
+    if (records.some(t => t.completionPending || t.status === "queued" || t.status === "running" || t.status === "waiting-input")) return undefined;
+    if (b.turns.at(-1)?.turnNo !== undefined && nos.includes(b.turns.at(-1)!.turnNo) && this.running.has(platformSessionId)) return undefined;
+    const src = turnDigestSource(this.store.events(platformSessionId), nos, root.promptPreview);
+    if (!src) return undefined;
+    const inputHash = digestInputHash(turnDigestInput(src));
+    const cur = b.turnDigests?.[String(root.turnNo)];
+    if (cur && cur.inputHash === inputHash && cur.policyVersion === TURN_DIGEST_POLICY_VERSION
+      && (cur.state === "ready" || Date.now() - Date.parse(cur.at) < 60_000)) return cur;
+    if (!this.turnDigestService) return undefined;
+    const outcome = await this.turnDigestService.generate(platformSessionId, root.turnNo, src);
+    const entry: StoredTurnDigest = {
+      turnNo: root.turnNo,
+      ...(nos.length > 1 ? { executionTurnNos: nos } : {}),
+      lastEventKey: src.lastEventKey,
+      inputHash,
+      state: outcome.ok ? "ready" : "failed",
+      ...(outcome.ok ? { digest: outcome.digest } : { reason: outcome.reason.slice(0, 200) }),
+      policyVersion: TURN_DIGEST_POLICY_VERSION,
+      at: new Date().toISOString()
+    };
+    // 失败时不覆盖同一轮已有的好结果（例如接续后重算失败，旧摘要仍比没有强）
+    const prev = this.store.binding(platformSessionId)?.turnDigests?.[String(root.turnNo)];
+    if (!outcome.ok && prev?.state === "ready") return prev;
+    this.store.updateBinding(platformSessionId, (x) => {
+      const next: Record<string, StoredTurnDigest> = { ...(x.turnDigests ?? {}), [String(root.turnNo)]: entry };
+      const keys = Object.keys(next).sort((a, c) => Number(a) - Number(c));
+      for (const old of keys.slice(0, Math.max(0, keys.length - DIGEST_KEEP))) delete next[old];
+      x.turnDigests = next;
+    }, undefined, { bump: false });
+    this.emit("session", { platformSessionId });
+    return entry;
+  }
+
   private persistTurnSummary(platformSessionId: string, result: QuickReplyResult): void {
     if (result.state !== "ready" || !result.eventKey || !result.headline) return;
     const b = this.store.binding(platformSessionId);
@@ -4727,6 +5072,8 @@ export class RuntimeSessionManager extends EventEmitter {
    * 随会话详情和实时同步到手机；打开会话时已经存在的结果直接返回，不再重新调模型和读部署状态。
    */
   async finalQuickReplies(platformSessionId: string): Promise<QuickReplyResult> {
+    // 摘要回复与快捷回复同时机生成（已有同输入的结果时不再调用模型）
+    void this.ensureTurnDigest(platformSessionId).catch(() => {});
     const stored = this.store.binding(platformSessionId)?.quickReplies;
     if (stored && this.quickKeyCurrent(platformSessionId, stored.eventKey)) {
       return this.noteQuickAction(platformSessionId, {
@@ -4856,6 +5203,7 @@ export class RuntimeSessionManager extends EventEmitter {
         ...(rl ? { rateLimit: rl } : {}),
         ...(profile ? { profile: { profileId: profile.profileId, state: profile.state, ...(profile.binaryVersion ? { binaryVersion: profile.binaryVersion } : {}), ...(profile.sdkVersion ? { sdkVersion: profile.sdkVersion } : {}), permissions: profile.permissions, hostLabel: profile.hostLabel } } : {}),
         ...(qp ? { queuePosition: qp } : {}), ...(largeContext ? { largeContext } : {}), notes,
+        ...(() => { const grants = this.designGrantsFor(id); return grants.length ? { designGrants: grants } : {}; })(),
         executionNotice: `使用 ${RUNTIME_LABEL[b.runtimeKind]} 原生权限（${b.permissionLabel}），尚未启用完整 pi-agent 合约门禁`
       };
     }
@@ -4944,7 +5292,7 @@ export class RuntimeSessionManager extends EventEmitter {
    * 往会话时间线写入一条平台系统通知事件（不唤醒底层模型、不消耗缓存/额度）：
    * 主要用于「部署已上线（无带红）」这类纯状态告知；按 idempotencyKey 幂等，写入后刷新快捷回复（如推荐「归档会话」）。
    */
-  recordSystemNotice(platformSessionId: string, input: { idempotencyKey: string; text: string }, actor: string): { session: SessionBinding; event: ProjectedEvent; replayed: boolean } {
+  recordSystemNotice(platformSessionId: string, input: { idempotencyKey: string; text: string }, actor: string, displayTurnNo?: number): { session: SessionBinding; event: ProjectedEvent; replayed: boolean } {
     const rawKey = String(input.idempotencyKey ?? "").trim();
     if (!/^[A-Za-z0-9_-]{8,80}$/.test(rawKey)) throw new RuntimeError("idempotencyKey 须为 8~80 位字母数字或 -_", 400, "RT_INPUT");
     const text = String(input.text ?? "").trim();
@@ -4965,6 +5313,7 @@ export class RuntimeSessionManager extends EventEmitter {
       availability: "recorded",
       text: bounded(text, LIMITS.message).text,
       ...(lastTurnNo !== undefined ? { turnNo: lastTurnNo } : {}),
+      ...(displayTurnNo !== undefined ? { displayTurnNo } : {}),
       recordedAt: now,
       occurredAt: now
     });
@@ -5202,6 +5551,7 @@ export class RuntimeSessionManager extends EventEmitter {
         ...(b.quickAction && this.quickActionCurrent(b) ? { quickAction: b.quickAction } : {}),
         ...(scheduledNext ? { scheduledNext } : {}),
         ...(quotaResumeNext ? { quotaResumeNext } : {}),
+        ...(b.observation && b.observation !== "live" && !b.archived ? { observation: b.observation } : {}),
         href: `#/rt/${b.platformSessionId}`, ...(b.conflict ? { conflict: true } : {}),
         ...(b.noteRef ? { noteRef: b.noteRef } : {}),
         ...(b.recommendationRef ? { recommendationRef: { taskId: b.recommendationRef.taskId, revision: b.recommendationRef.revision, title: b.recommendationRef.title, sourceCount: b.recommendationRef.sources.length } } : {}),
@@ -5420,6 +5770,21 @@ export class RuntimeSessionManager extends EventEmitter {
   /** 会话页「提交并在空闲时部署」：记审计；会话 worktree 的提交与 main 的快进由 Web 服务的部署队列完成 */
   noteDeployRequest(platformSessionId: string, actor: string, r: { request: { id: string; sha: string }; committed?: string; rebased?: boolean }, auto = false): void {
     this.store.audit({ type: "deploy-request", platformSessionId, actor, requestId: r.request.id, sha: r.request.sha, ...(auto ? { auto: true } : {}), ...(r.committed ? { committed: r.committed } : {}), ...(r.rebased ? { rebased: true } : {}) });
+    // 用户手动点的部署在时间线上单独成段：先记一条「用户触发部署」，检测与结果通知按同一个部署请求接在它后面（自动重试不记）。
+    if (!auto) {
+      try {
+        // 先记部署轮（占显示轮次号），再写开始记录，记录上带同一个显示轮次号
+        const at = new Date().toISOString();
+        const updated = this.store.updateBinding(platformSessionId, (x) => {
+          if (!(x.deployRounds ??= []).some(d => d.requestId === r.request.id)) x.deployRounds.push({ requestId: r.request.id, sha: r.request.sha, at });
+        }, undefined, { bump: false });
+        const displayTurnNo = presentRounds(updated.turns, updated.deployRounds).deployRounds.find(d => d.requestId === r.request.id)?.displayTurnNo;
+        this.recordSystemNotice(platformSessionId, {
+          idempotencyKey: `deploy-start-${r.request.id.replace(/[^A-Za-z0-9_-]/g, "-")}`.slice(0, 80),
+          text: `${DEPLOY_START_MARK} 用户触发部署：${r.request.sha.slice(0, 7)}\n部署请求：${r.request.id}\n请求提交：${r.request.sha}`
+        }, actor, displayTurnNo);
+      } catch { /* 只是少一条时间线记录，不影响部署本身 */ }
+    }
     // 部署已登记：排队 / 等待 / 部署中期间列表的下一步是看部署结果，旧的推荐操作标签不再展示。
     // 部署结束会发回结果通知并重新生成快捷回复，到时的推荐操作再写入。
     if (this.store.binding(platformSessionId)?.quickAction) {
@@ -5751,6 +6116,8 @@ export class RuntimeSessionManager extends EventEmitter {
     try { this.schedule(); } catch (error) { console.error("Runtime shutdown scheduling held:", error); }
     if (this.slotTimer) clearInterval(this.slotTimer);
     if (this.binaryWatchTimer) { clearInterval(this.binaryWatchTimer); this.binaryWatchTimer = undefined; }
+    for (const t of this.upgradeRetryTimers.values()) clearTimeout(t);
+    this.upgradeRetryTimers.clear();
     if (this.stallTimer) { clearInterval(this.stallTimer); this.stallTimer = undefined; }
     this.stalls.clear();
     for (const timer of this.continuationTimers.values()) clearTimeout(timer);

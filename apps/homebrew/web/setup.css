@@ -132,3 +132,4 @@ a { color: var(--accent); }
   .actions span { max-width: 135px; }
   .foot { padding-bottom: 20px; }
 }
+.pi-check { width: 1em; height: 1em; vertical-align: -.14em; flex: none; }

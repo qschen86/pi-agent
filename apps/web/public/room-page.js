@@ -355,7 +355,7 @@ function roomNewPage() {
   const members = f.members, roots = rtWorkspaceRoots(members[0].runtimeKind);
   const ready = members.every((m) => !roomMemberProblem(m)) && !!rf.workspace.trim();
   return h("div", { class: "rt-new-page" },
-    h("div", { class: "rt-new-nav" }, roomListToggle(), rtNewBackLink(), h("a", { href: "#/runtimes" }, "运行时配置")),
+    h("div", { class: "rt-new-nav" }, roomListToggle(), rtNewBackLink(), rtRuntimeConfigLink()),
     h("div", { class: "rt-new-scroll", "data-keep-scroll": "room-new-scroll" },
       h("div", { class: "rt-new-intro" }, h("span", { class: "rt-new-eyebrow" }, "新建群聊"), h("h1", {}, "拉几个 Agent 一起讨论"),
         h("p", { class: "muted" }, "像群聊一样：@ 谁谁回复，引用别人的发言，被 @ 的成员就能看到。适合方案互审、多角度评估。")),
@@ -481,15 +481,19 @@ function renderRoom() {
   const handle = v ? rtSideHandle({ collapsed: !roomMembersExpanded(), label: "群聊成员", controls: "room-members", className: "room-side-handle", onclick: roomToggleMembers }) : null;
   return h("div", { class: "rt-page" }, rtAccessNote(), h("div", { class: `rt-layout room-layout${ui.rt.listOpen ? " list-open" : ""}${r.membersOpen ? " members-open" : ""}${r.membersHidden ? " members-hidden" : ""}` }, rtList(), center, side, handle, v ? h("button", { type: "button", class: "room-members-backdrop", tabindex: "-1", "aria-label": "关闭群聊成员浮层", onclick: roomToggleMembers }) : null));
 }
-/** 头部状态标签行：归档 + 成员运行/审批状态；手机与桌面共用同一份，保证两处一致（对齐单聊的状态标签） */
+/** 头部状态标签行：归档 + 成员状态（与群聊列表行同一个函数 rtGroupStateBadge）+ 部署进度；手机与桌面共用同一份 */
 function roomTitleTags(v) {
   const members = (v.members || []).filter((m) => !m.removedAt);
-  const busy = members.some((m) => ["creating", "running", "waiting-input", "stopping"].includes(m.session?.status));
-  const waiting = members.reduce((n, m) => n + (m.approvals?.length || 0), 0);
+  // 详情里成员的会话带 turns / approvals，折成列表条目同款字段，让同一个函数算出同样的标签
+  const asEntries = members.map((m) => {
+    const turns = Array.isArray(m.session?.turns) ? m.session.turns : [];
+    return { status: m.session?.status, pendingApprovals: m.approvals?.length || 0, latestTurn: turns.length ? { status: turns[turns.length - 1].status } : undefined };
+  });
+  const deploy = members.map((m) => (typeof rtDirEntry === "function" ? rtDirEntry(m.platformSessionId)?.deploy : null)).find(Boolean);
   return h("div", { class: "rt-title-tags" },
     v.room.archived ? badge("已归档", "") : null,
-    busy ? badge("回复中", "accent") : null,
-    waiting ? badge(`等待审批 ${waiting}`, "warn") : null);
+    rtGroupStateBadge(asEntries, { room: true }),
+    deploy ? rtDeployBadge(deploy) : null);
 }
 /**
  * 手机头部（与单聊一致）：返回 / 标题 / ⋮ 一行，第二行状态标签；
@@ -546,7 +550,7 @@ function roomMoreSheet(v, control) {
   return h("div", { class: "rt-more-sheet", id: "room-more-sheet", role: "menu", "aria-label": "群聊菜单" },
     h("p", { class: "rt-more-title" }, "查看"),
     h("button", { type: "button", role: "menuitem", class: "rt-more-item", onclick: () => { rtToggleMore(false); roomToggleMembers(); } },
-      h("span", { class: "rt-more-check", "aria-hidden": "true" }, roomMembersExpanded() ? "✓" : ""), h("span", { class: "rt-more-label" }, "群聊成员")),
+      h("span", { class: "rt-more-check", "aria-hidden": "true" }, roomMembersExpanded() ? piMark("check") : ""), h("span", { class: "rt-more-label" }, "群聊成员")),
     h("div", { class: "rt-more-sep", role: "separator" }),
     h("p", { class: "rt-more-title" }, "群聊设置"),
     h("div", { class: "rt-more-deploy" }, roomTitleEditor(room, control),

@@ -49,7 +49,15 @@ export async function startPlatformBrowser(options:{sessionId:string;turnId:stri
   if(!page){theme='light';opening??=(async()=>{browser=await(options.launch?.()??chromium.launch({headless:true}));if(closed){await browser.close();throw new Error('Browser service closed');}const context=await browser.newContext({viewport:{width:390,height:844},colorScheme:'light',serviceWorkers:'block'});context.setDefaultTimeout(DEFAULT_WAIT_MS);return context.newPage();})();page=await opening;}
   return page;
  }
- function assertUrl(raw:string){const u=new URL(raw);if(!['http:','https:'].includes(u.protocol)||u.username||u.password||!['127.0.0.1','localhost','[::1]','console.example.com'].includes(u.hostname))throw new Error('验收地址仅允许本机页面及 console.example.com');}
+ function assertUrl(raw:string){
+  // Only this exact empty document is allowed; other about:/data: documents stay blocked.
+  if(raw==='about:blank')return;
+  const allowed='open 允许 http://127.0.0.1:<port>、http://localhost:<port>、http://[::1]:<port>（均也支持 https）及 http(s)://console.example.com，以及 about:blank；不允许 URL 用户名/密码。';
+  const recovery='预览请在 worktree 内运行：python3 -m http.server 8765 --bind 127.0.0.1 --directory .ui-refinement-runs；再 open http://127.0.0.1:8765/<run>/preview.html（把 <run> 换成产物目录名）。';
+  let u:URL;try{u=new URL(raw);}catch{throw new Error('URL_REJECTED：地址格式无效。'+allowed+recovery);}
+  if(u.protocol==='file:')throw new Error('FILE_SCHEME_REJECTED：不开放本地文件读取，请改用 HTTP 预览。'+allowed+recovery);
+  if(!['http:','https:'].includes(u.protocol)||u.username||u.password||!['127.0.0.1','localhost','[::1]','console.example.com'].includes(u.hostname))throw new Error('URL_REJECTED：'+allowed+recovery);
+ }
  async function execute(raw:Record<string,unknown>,signal:AbortSignal){
   if(typeof raw.action!=='string')throw new Error('action required');
   const p:Record<string,unknown>&{action:string}={...raw,action:BROWSER_ACTION_ALIASES[raw.action]??raw.action};

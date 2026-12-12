@@ -271,6 +271,16 @@ describe("manager quick replies", () => {
     // 登记部署后进入排队 / 等待：下一步是看部署结果，旧的推荐操作标签不再展示
     mgr.noteDeployRequest(id, "test", { request: { id: "deploy-1", sha: "a".repeat(40) } });
     expect(mgr.store.binding(id)!.quickAction).toBeUndefined();
+    // 手动部署在时间线上记一条「用户触发部署」（不唤醒模型）；自动重试不记
+    expect(mgr.store.events(id).find(e => e.key === "platform:notice:deploy-start-deploy-1")).toMatchObject({ kind: "notice", source: "platform",
+      text: `[pi-agent 部署开始] 用户触发部署：aaaaaaa\n部署请求：deploy-1\n请求提交：${"a".repeat(40)}` });
+    // 部署占下一个显示轮次号，记录上带着它；会话视图里列出部署轮
+    expect(mgr.store.events(id).find(e => e.key === "platform:notice:deploy-start-deploy-1")?.displayTurnNo).toBe(2);
+    expect((await mgr.view(id)).session.deployRounds).toMatchObject([{ requestId: "deploy-1", displayTurnNo: 2 }]);
+    mgr.noteDeployRequest(id, "test", { request: { id: "deploy-2", sha: "b".repeat(40) } }, true);
+    expect(mgr.store.events(id).some(e => e.key === "platform:notice:deploy-start-deploy-2")).toBe(false);
+    expect(mgr.store.binding(id)!.deployRounds).toHaveLength(1);
+    expect(driver.turns).toHaveLength(1);
     expect((await mgr.directory({ source: "chat", includeHistory: false })).entries.find(e => e.id === id)?.quickAction).toBeUndefined();
     await mgr.sendTurn(id, { idempotencyKey: randomUUID(), prompt: "继续验证", expectedRevision: revision }, "test");
     expect(mgr.store.binding(id)!.quickAction).toBeUndefined();

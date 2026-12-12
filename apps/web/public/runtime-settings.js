@@ -293,7 +293,7 @@ function rtAuthModal() {
     const netLabels = { region: "支持地区", connectivity: "官方连通性", networkType: "IP 类型" };
     steps.push(h("section", { class: `rt-auth-step${networkPassed ? " is-done" : " is-active"}` },
       h("div", { class: "rt-auth-step-head" },
-        h("span", { class: "rt-auth-num" }, networkPassed ? "✓" : String(stepNo)),
+        h("span", { class: "rt-auth-num" }, networkPassed ? piMark("check") : String(stepNo)),
         h("h3", {}, "网络与地区检查"),
         badge(networkPassed ? "已通过" : "必检项", networkPassed ? "ok" : "warn")),
       h("div", { class: "rt-auth-row" },
@@ -317,7 +317,7 @@ function rtAuthModal() {
   if (cap.managedInstall) {
     steps.push(h("section", { class: `rt-auth-step${installed ? " is-done" : networkPassed ? " is-active" : " is-locked"}` },
       h("div", { class: "rt-auth-step-head" },
-        h("span", { class: "rt-auth-num" }, installed ? "✓" : String(stepNo)),
+        h("span", { class: "rt-auth-num" }, installed ? piMark("check") : String(stepNo)),
         h("h3", {}, `安装 ${RT_SHORT[kind]} 组件`),
         badge(installed ? "已安装" : "待安装", installed ? "ok" : "warn")),
       installed
@@ -336,12 +336,12 @@ function rtAuthModal() {
   const needsCode = flow && (flow.mode === "code-paste" || flow.mode === "hybrid");
   steps.push(h("section", { class: `rt-auth-step${succeeded ? " is-done" : loginReady ? " is-active" : " is-locked"}` },
     h("div", { class: "rt-auth-step-head" },
-      h("span", { class: "rt-auth-num" }, succeeded ? "✓" : String(stepNo)),
+      h("span", { class: "rt-auth-num" }, succeeded ? piMark("check") : String(stepNo)),
       h("h3", {}, kind === "pi" ? "配置 API Key" : cap.loginMode === "terminal" ? "终端登录（状态检测）" : "网页官方登录"),
       badge(succeeded ? "已连接" : flowRunning ? "进行中" : "待完成", succeeded ? "ok" : flowRunning ? "accent" : "warn")),
     succeeded
       ? h("div", { class: "rt-auth-success" },
-          h("strong", {}, `✓ ${RT_KIND[kind]} 已连接就绪`),
+          h("strong", {}, piMark("check", `${RT_KIND[kind]} 已连接就绪`)),
           h("p", { class: "small" }, [flow.identitySummary, flow.modelCount ? `检测到 ${flow.modelCount} 个可用模型` : ""].filter(Boolean).join(" · ") || "账号验证已通过，可以立即新建会话。"))
       : kind === "pi"
         ? h("form", { class: "rt-auth-form", onsubmit: submitPiKey },
@@ -386,7 +386,7 @@ function rtAuthModal() {
               h("p", { class: "muted small" }, flow.message),
               flow.authUrl ? h("div", { class: "rt-auth-actions" },
                 h("a", { class: "btn primary", href: flow.authUrl, target: "_blank", rel: "noopener noreferrer" }, "打开官方登录页 ↗"),
-                h("button", { type: "button", class: "btn", onclick: copyAuthUrl }, m.copied ? "✓ 已复制链接" : "复制登录链接"),
+                h("button", { type: "button", class: "btn", onclick: copyAuthUrl }, m.copied ? piMark("check", "已复制链接") : "复制登录链接"),
                 h("button", { type: "button", class: "btn", disabled: !!m.busy, onclick: cancelFlow }, "取消")) : null,
               needsCode ? h("form", { class: "rt-auth-code-form", onsubmit: submitCode },
                 h("label", { class: "small muted", for: "rt-auth-code-input" }, flow.mode === "code-paste" ? "授权完成后，粘贴授权码或回调网址：" : "若页面给出授权码请粘贴到这里（自动完成时无需填写）："),
@@ -1055,6 +1055,9 @@ function rtRuntimeDetailBody(kind, p, a) {
     rtQuotaContent(kind, p.rateLimit),
     kind !== "pi" ? rtQuotaLowSetting(kind, a) : null) : null;
 
+  // 2b. 升级自检（Codex 跟随桌面版悄悄升级，升级后平台自动冒烟；这里留痕并可手动重跑）
+  const upgradeCard = p && kind === "codex" ? rtUpgradeCheckCard(kind, a) : null;
+
   // 3. 新建会话默认配置
   const defaultsSection = p ? h("section", { class: "rt-detail-sec" },
     h("div", { class: "settings-group-label rt-sheet-group-label" }, "默认会话配置"),
@@ -1125,7 +1128,74 @@ function rtRuntimeDetailBody(kind, p, a) {
           h("td", { class: "rt-cap-reason small muted" }, c2.reason))))),
       p.configSummary?.length ? h("ul", { class: "small rt-diag-list" }, p.configSummary.map((l) => h("li", {}, l))) : null)) : null;
 
-  return [accountCard, quotaCard, defaultsSection, authFold, diagFold];
+  return [accountCard, quotaCard, upgradeCard, defaultsSection, authFold, diagFold];
+}
+
+const RT_UPGRADE_STEP = { pass: ["通过", "ok"], fail: ["未通过", "bad"], inconclusive: ["没能完成", "warn"], skipped: ["未执行", ""] };
+let rtUpgradePolling = false;
+
+/** 轮询自检进度：服务端有 profiles 事件，这里再兜一层，最多等 4 分钟（含一次 5 分钟后的自动重试之前的部分） */
+async function rtPollUpgradeCheck(kind) {
+  if (rtUpgradePolling) return;
+  rtUpgradePolling = true;
+  try {
+    for (let i = 0; i < 80; i++) {
+      await new Promise((r) => setTimeout(r, 3000));
+      await rtLoadProfiles();
+      renderMain();
+      if (ui.rt.upgradeChecks?.[kind]?.state !== "checking") break;
+    }
+  } finally { rtUpgradePolling = false; }
+}
+
+function rtUpgradeCheckCard(kind, a) {
+  const rec = ui.rt.upgradeChecks?.[kind] || null;
+  const running = rec?.state === "checking";
+  const busy = ui.rt.busy === `upgrade-check-${kind}`;
+  const start = async () => {
+    ui.rt.busy = `upgrade-check-${kind}`;
+    ui.rt.error = "";
+    renderMain();
+    try {
+      const r = await api(`/api/runtime-profiles/${kind}/upgrade-check`, { method: "POST", body: "{}" });
+      ui.rt.upgradeChecks = { ...(ui.rt.upgradeChecks || {}), ...(r.check ? { [kind]: r.check } : {}) };
+      void rtPollUpgradeCheck(kind);
+    } catch (e) {
+      ui.rt.error = `${RT_KIND[kind]} 升级自检：${e.message}`;
+    }
+    ui.rt.busy = "";
+    renderMain();
+  };
+  const [vText, vKind] = !rec ? ["尚未自检", ""]
+    : rec.state === "checking" ? [rec.attempt > 1 ? "重试自检中" : "自检中", ""]
+    : rec.state === "waiting-retry" ? ["稍后自动重试", "warn"]
+    : rec.verdict === "passed" ? ["自检通过", "ok"]
+    : rec.verdict === "incompatible" ? ["自检未通过", "bad"]
+    : ["没能完成自检", "warn"];
+  const versionText = rec?.from && rec?.to && rec.from !== rec.to ? `${rec.from} → ${rec.to}` : (rec?.to || "");
+  return h("section", { class: "rt-detail-box", "data-key": `rt-upgrade-check-${kind}` },
+    h("div", { class: "rt-sec-head" },
+      h("h3", {}, "升级自检"),
+      badge(vText, vKind)),
+    !rec ? h("p", { class: "small muted rt-detail-note" }, "Codex 跟随桌面版升级；版本变化后平台会自动跑一遍最小链路（流式、工具与审批、中断、续接）。也可以现在手动跑一次。") : [
+      h("p", { class: "small muted rt-detail-note" },
+        `${versionText ? `${versionText} · ` : ""}${rec.finishedAt ? `${rtAgo(rec.finishedAt)}完成` : `${rtAgo(rec.startedAt)}开始`}${rec.manual ? " · 手动" : ""}`),
+      rec.reason && rec.state !== "checking" ? h("p", { class: `small rt-detail-note${rec.verdict === "incompatible" ? " warn-text" : " muted"}` }, rec.reason) : null,
+      rec.state === "waiting-retry" && rec.nextRetryAt ? h("p", { class: "small muted rt-detail-note" }, `将在 ${rtTime(rec.nextRetryAt)} 自动再试一次`) : null,
+      (rec.steps || []).length ? h("table", { class: "rt-table rt-cap-table" },
+        h("tbody", {}, rec.steps.map((st) => {
+          const [text, kindName] = RT_UPGRADE_STEP[st.status] || [st.status, ""];
+          return h("tr", {},
+            h("td", { class: "rt-cap-name" }, st.label),
+            h("td", { class: "rt-cap-status" }, badge(text, kindName)),
+            h("td", { class: "rt-cap-reason small muted" }, st.detail));
+        }))) : null],
+    a && a.control ? h("div", { class: "rt-detail-actions" },
+      h("button", {
+        type: "button", class: "btn small", "data-key": `rt-upgrade-check-run-${kind}`,
+        disabled: busy || running || !!ui.rt.busy,
+        onclick: start,
+      }, busy || running ? "自检中…" : "立即自检")) : null);
 }
 
 function rtPerRuntimeAuthFold(kind, a) {

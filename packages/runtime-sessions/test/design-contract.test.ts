@@ -37,14 +37,14 @@ describe("design contract: 应用注册表与 adapter", () => {
     expect(registry.warnings).toEqual([]);
     const main = registry.apps.find((a) => a.appId === "heji-web")!;
     expect(main).toMatchObject({ workspace: "apps/web", adapterId: "heji-web", mode: "enforced", policyVersion: "v1", tier: "core" });
-    expect(registry.apps.find((a) => a.appId === "family-recipe")!.mode).toBe("advisory");
+    expect(registry.apps.find((a) => a.appId === "family-recipe")!.mode).toBe("enforced");
   });
 
-  it("读 v2 注册表（没有治理字段）也能用：缺省 advisory + generic-web，不报错", () => {
+  it("读 v2 注册表（没有治理字段）也能用：缺省 enforced + generic-web，不报错", () => {
     put(DESIGN_REGISTRY_FILE, JSON.stringify({ schemaVersion: 2, targets: [{ appId: "ring-toss", workspace: "apps/ring-toss", primaryCss: "apps/ring-toss/styles.css", themes: ["light"] }] }));
     const registry = readDesignRegistry(root)!;
     expect(registry.schemaVersion).toBe(2);
-    expect(registry.apps[0]).toMatchObject({ appId: "ring-toss", adapterId: "generic-web", mode: "advisory" });
+    expect(registry.apps[0]).toMatchObject({ appId: "ring-toss", adapterId: "generic-web", mode: "enforced" });
   });
 
   it("跳过不合法登记并说明原因，而不是静默吞掉", () => {
@@ -62,7 +62,7 @@ describe("design contract: 应用注册表与 adapter", () => {
     ] }));
     const registry = readDesignRegistry(root)!;
     expect(registry.apps.map((a) => a.appId)).toEqual(["ok", "dupe", "bad-mode", "unknown-adapter"]);
-    expect(registry.apps.find((a) => a.appId === "bad-mode")!.mode).toBe("advisory");
+    expect(registry.apps.find((a) => a.appId === "bad-mode")!.mode).toBe("enforced");
     expect(registry.apps.find((a) => a.appId === "unknown-adapter")!.adapterId).toBe("stitch-cloud");
     const text = registry.warnings.join("\n");
     for (const need of ["缺 appId", "no-workspace", "absolute", "escape", "backslash", "dupe", "bad-mode", "unknown-adapter"]) expect(text).toContain(need);
@@ -130,6 +130,14 @@ describe("design contract: 应用注册表与 adapter", () => {
     expect(set.ambiguous).toEqual([]);
   });
 
+  it("登记为生成物的文件（脚本每天刷新的数据 js）不算界面文件；不安全的路径不收", () => {
+    registryOf({ schemaVersion: 3, targets: [{ appId: "position-guard", workspace: "apps/position-guard", adapterId: "static-site", mode: "enforced", generated: ["js/data.js", "../x.js", "/abs.js", 3] }] } as never);
+    expect(readDesignRegistry(root)!.apps[0]!.generated).toEqual(["js/data.js"]);
+    const set = collectDesignChanges(root, ["apps/position-guard/js/data.js", "apps/position-guard/js/app.js"], "polish");
+    expect(set.uiFiles).toEqual(["apps/position-guard/js/app.js"]);
+    expect(collectDesignChanges(root, ["apps/position-guard/js/data.js"], "polish").apps).toEqual([]);
+  });
+
   it("A03：不在原 apps/ 路径、也没有旧目录形态的界面文件，按登记 + adapter 进入治理", () => {
     registryOf();
     const set = collectDesignChanges(root, ["projects/family-recipe/src/App.tsx", "projects/family-recipe/src/app.css"], "polish");
@@ -145,38 +153,19 @@ describe("design contract: 应用注册表与 adapter", () => {
     expect(set.ambiguous).toEqual(["projects/unknown-app/src/App.tsx"]);
   });
 
-  it("设置页调过的严格度覆盖注册表登记值：只提醒照样检查，不检查就退出治理；坏条目回到登记值", () => {
+  it("固定严格：旧覆盖和注册表 off / advisory 都不能跳过检查", () => {
     registryOf();
-    const store = join(root, "data", "ui-refinement", "design-revisions");
-    const modes = designModesFileOf(store);
-    expect(modes).toBe(join(root, "data", "ui-refinement", "design-modes.json"));
+    const modes = designModesFileOf(join(root, "data/ui-refinement/design-revisions"));
     mkdirSync(dirname(modes), { recursive: true });
-    writeFileSync(modes, JSON.stringify({ schemaVersion: 1, apps: { "policy-book": { mode: "off" }, "heji-web": { mode: "advisory" }, "family-recipe": { mode: "strict" } } }));
+    writeFileSync(modes, JSON.stringify({ apps: { "policy-book": { mode: "off" }, "heji-web": { mode: "advisory" } } }));
     try {
       setDesignModeOverridesFile(modes);
-      expect([...readDesignModeOverrides()]).toEqual([["policy-book", "off"], ["heji-web", "advisory"]]);
-      const registry = readDesignRegistry(root)!;
-      expect(registry.apps.find((a) => a.appId === "heji-web")).toMatchObject({ mode: "advisory", registryMode: "enforced" });
-      expect(registry.apps.find((a) => a.appId === "policy-book")).toMatchObject({ mode: "off", registryMode: "enforced" });
-      // 不合法的值不覆盖：回到登记的 advisory，也不出现 registryMode
-      expect(registry.apps.find((a) => a.appId === "family-recipe")).toEqual(expect.objectContaining({ mode: "advisory" }));
-      expect(registry.apps.find((a) => a.appId === "family-recipe")!.registryMode).toBeUndefined();
-      // 关掉的应用不再进需要治理的分组
-      const set = collectDesignChanges(root, ["apps/policy-book/styles.css", "apps/web/public/styles.css"]);
-      expect(set.apps.map((g) => g.appId)).toEqual(["heji-web"]);
-      expect(set.off.map((g) => g.appId)).toEqual(["policy-book"]);
-      // 覆盖文件坏掉：当没有覆盖，治理照旧，不会因此关掉
-      writeFileSync(modes, "{坏");
-      expect(readDesignRegistry(root)!.apps.find((a) => a.appId === "policy-book")!.mode).toBe("enforced");
+      expect([...readDesignModeOverrides()]).toEqual([]);
+      expect(readDesignRegistry(root)!.apps.every((a) => a.mode === "enforced")).toBe(true);
+      const set = collectDesignChanges(root, ["labs/experiment/src/main.css", "apps/policy-book/styles.css", "apps/web/public/styles.css"]);
+      expect(set.apps.map((g) => g.appId).sort()).toEqual(["experiment", "heji-web", "policy-book"]);
+      expect(set.off).toEqual([]);
     } finally { setDesignModeOverridesFile(undefined); }
-    expect(readDesignRegistry(root)!.apps.find((a) => a.appId === "heji-web")!.mode).toBe("enforced");
-  });
-
-  it("mode=off 的应用单独列出，不并入需要治理的界面文件", () => {
-    registryOf();
-    const set = collectDesignChanges(root, ["labs/experiment/src/main.css", "apps/web/public/styles.css"]);
-    expect(set.off.map((a) => a.appId)).toEqual(["experiment"]);
-    expect(set.uiFiles).toEqual(["apps/web/public/styles.css"]);
   });
 
   it("没有注册表的旧工作区：退回兼容判据，registered=false", () => {
@@ -187,10 +176,10 @@ describe("design contract: 应用注册表与 adapter", () => {
     expect(collectDesignChanges(root, ["apps/policy-book/js/game.js"], "polish", { legacy: isPolishUiFile }).uiFiles).toEqual(["apps/policy-book/js/game.js"]);
   });
 
-  it("治理开关：全部 off 或没有注册表时不算启用", () => {
+  it("治理开关：旧 off 登记也启用检查；无注册表保持兼容", () => {
     put(DESIGN_REGISTRY_FILE, JSON.stringify({ schemaVersion: 3, targets: [{ appId: "a", workspace: "apps/a", mode: "off" }] }));
-    expect(registryGovernsDesign(root)).toBe(false);
-    expect(registryDesignEnabled(root)).toBe(false);
+    expect(registryGovernsDesign(root)).toBe(true);
+    expect(registryDesignEnabled(root)).toBe(true);
     registryOf();
     expect(registryGovernsDesign(root)).toBe(true);
     expect(registryDesignEnabled(root)).toBe(true);
@@ -211,7 +200,7 @@ describe("design context: 注入与检查器解耦", () => {
     expect(hasDesignSystem(root)).toBe(true);
   });
 
-  it("注册表里所有应用都 off 就是明确关掉，不再退回旧判据", () => {
+  it("注册表里的旧 off 不再关闭治理", () => {
     mkdirSync(join(root, "apps/web/.design"), { recursive: true });
     writeFileSync(join(root, "apps/web/.design/ratchet-baseline.json"), "{}");
     mkdirSync(join(root, "docs/design"), { recursive: true });
@@ -219,7 +208,7 @@ describe("design context: 注入与检查器解耦", () => {
     expect(hasDesignSystem(root)).toBe(true);
     mkdirSync(join(root, dirname(DESIGN_REGISTRY_FILE)), { recursive: true });
     writeFileSync(join(root, DESIGN_REGISTRY_FILE), JSON.stringify({ schemaVersion: 3, targets: [{ appId: "heji-web", workspace: "apps/web", mode: "off" }] }));
-    expect(hasDesignSystem(root)).toBe(false);
+    expect(hasDesignSystem(root)).toBe(true);
   });
 
   it("没有注册表时退回旧判据（棘轮基线 + 原则文档），其他项目不注入", () => {

@@ -14,7 +14,7 @@ import { DESIGN_VISUAL_CATEGORIES, type DesignVisualCategory, type DesignVisualF
  */
 
 const HOST_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-export const DESIGN_REVIEW_PROMPT_VERSION = "ui-visual-review@1";
+export const DESIGN_REVIEW_PROMPT_VERSION = "ui-visual-review@2";   // @2：带上人判过「不是问题」的结论
 export const DESIGN_REVIEW_CONFIG: RoleModelConfig = { role: "visualReviewer", provider: "deepseek", model: "deepseek-flash", thinking: "high", promptVersion: DESIGN_REVIEW_PROMPT_VERSION, schemaVersion: "ui-visual-review@1", timeoutMs: 300_000, maxAttempts: 2 };
 export const MAX_REVIEW_IMAGES = 8;
 export const MAX_REVIEW_FINDINGS = 12;
@@ -101,8 +101,13 @@ export const REVIEW_SYSTEM = `你是合己平台的界面视觉评审。你会�
 - 全部用简体中文。
 只输出 JSON：{"findings":[{"shot":截图编号(从1开始),"severity":"major|minor|suggestion","category":"${DESIGN_VISUAL_CATEGORIES.join("|")}","where":"…","message":"…","fix":"…","rule":"PB-0xx / 原则n / token 名，可省略"}],"summary":"一句话总体评价"}`;
 
-/** 组装提示词：截图清单 + 各应用规范摘要 + 原则 + 人工检查项标题。 */
-export function buildReviewPrompt(root: string, shots: readonly ReviewShot[]): string {
+/** 人在设置页判过「不是问题」的评审结论（按应用 + 页面）。 */
+export interface AcceptedReviewNote { appId: string; route: string; message: string }
+/** 按截图涉及的页面取「不是问题」的结论；没有就返回空数组。 */
+export type AcceptedNotesOf = (pages: ReadonlyArray<{ appId: string; route: string }>) => AcceptedReviewNote[];
+
+/** 组装提示词：截图清单 + 各应用规范摘要 + 原则 + 人工检查项标题 + 人判过「不是问题」的结论。 */
+export function buildReviewPrompt(root: string, shots: readonly ReviewShot[], accepted: readonly AcceptedReviewNote[] = []): string {
   const regs = registry(root);
   const docsRoot = existsSync(join(root, "docs/design/ui-principles.md")) ? root : HOST_ROOT;
   const principles = headings(join(docsRoot, "docs/design/ui-principles.md"), /^## \d/);
@@ -125,6 +130,11 @@ export function buildReviewPrompt(root: string, shots: readonly ReviewShot[]): s
     "",
     "## 人工检查项",
     ...checks.map((c) => `- ${c}`),
+    ...(accepted.length ? [
+      "",
+      "## 人已确认不算问题（同一页面看到同样的情况不要再报）",
+      ...accepted.map((a) => `- ${a.appId} ${a.route}：${a.message}`),
+    ] : []),
   ].join("\n");
 }
 
@@ -167,7 +177,7 @@ function pruneShots(dir: string): void {
 /**
  * 评审一批截图。shots 是绝对路径。先把挑中的截图拷进宿主目录（L1 下次会覆盖工作区里的截图），再调用模型。
  */
-export async function reviewDesignShots(opts: { port: ModelInvocationPort; root: string; shots: readonly string[]; routes: readonly string[]; dir: string; source: "turn-end" | "manual"; session?: string; turnNo?: number; now?: () => Date }): Promise<DesignReviewRecord> {
+export async function reviewDesignShots(opts: { port: ModelInvocationPort; root: string; shots: readonly string[]; routes: readonly string[]; dir: string; source: "turn-end" | "manual"; session?: string; turnNo?: number; now?: () => Date; accepted?: AcceptedNotesOf }): Promise<DesignReviewRecord> {
   const t0 = Date.now();
   const at = (opts.now ?? (() => new Date()))();
   const id = `${at.toISOString().replace(/[-:TZ.]/g, "").slice(0, 14)}-${randomBytes(3).toString("hex")}`;
@@ -186,17 +196,24 @@ export async function reviewDesignShots(opts: { port: ModelInvocationPort; root:
     for (const s of picked) copyFileSync(s.file, join(shotsDir(opts.dir, id), s.name));
   } catch { /* 拷不了截图仍然评审，只是页面上看不到图 */ }
   const images = picked.map((s) => ({ mediaType: "image/png" as const, bytes: new Uint8Array(readFileSync(s.file)) }));
-  const result = await invokeStructured<unknown>(opts.port, DESIGN_REVIEW_CONFIG, { system: REVIEW_SYSTEM, prompt: buildReviewPrompt(opts.root, picked), images, imageLimits: REVIEW_IMAGE_LIMITS }, (v) => (v && typeof v === "object" && Array.isArray((v as { findings?: unknown }).findings) ? [] : ["缺少 findings 数组"]));
+  const result = await invokeStructured<unknown>(opts.port, DESIGN_REVIEW_CONFIG, { system: REVIEW_SYSTEM, prompt: buildReviewPrompt(opts.root, picked, acceptedFor(opts.accepted, picked)), images, imageLimits: REVIEW_IMAGE_LIMITS }, (v) => (v && typeof v === "object" && Array.isArray((v as { findings?: unknown }).findings) ? [] : ["缺少 findings 数组"]));
   if (!result.ok) return finish({ ...base, status: "failed", reason: clip(result.error ?? "模型调用失败", 200), findings: [], durationMs: Date.now() - t0 });
   const { findings, summary } = normalizeFindings(result.value, picked);
   return finish({ ...base, status: "ok", findings, ...(summary ? { summary } : {}), durationMs: Date.now() - t0 });
 }
 
+/** 截图涉及的页面上人判过「不是问题」的结论；读不到就当没有（不影响评审本身）。 */
+function acceptedFor(of: AcceptedNotesOf | undefined, shots: readonly ReviewShot[]): AcceptedReviewNote[] {
+  if (!of) return [];
+  const pages = [...new Map(shots.map((s) => [`${s.appId}\0${s.route}`, { appId: s.appId, route: s.route }])).values()];
+  try { return of(pages); } catch { return []; }
+}
+
 /** 回合末用的评审器：截图路径相对 root。没有模型端口时不启用（返回 undefined）。 */
-export function createDesignVisualReviewer(port: ModelInvocationPort | undefined, dir: string): DesignVisualReviewer | undefined {
+export function createDesignVisualReviewer(port: ModelInvocationPort | undefined, dir: string, accepted?: AcceptedNotesOf): DesignVisualReviewer | undefined {
   if (!port) return undefined;
   return async (input: DesignVisualReviewInput): Promise<DesignVisualReviewResult> => {
-    const rec = await reviewDesignShots({ port, root: input.root, shots: input.shots.map((s) => resolve(input.root, s)), routes: input.routes, dir, source: input.source, ...(input.platformSessionId ? { session: input.platformSessionId } : {}), ...(input.turnNo ? { turnNo: input.turnNo } : {}) });
+    const rec = await reviewDesignShots({ port, root: input.root, shots: input.shots.map((s) => resolve(input.root, s)), routes: input.routes, dir, source: input.source, ...(accepted ? { accepted } : {}), ...(input.platformSessionId ? { session: input.platformSessionId } : {}), ...(input.turnNo ? { turnNo: input.turnNo } : {}) });
     return rec.status === "ok" ? { status: "ok", reviewId: rec.id, findings: rec.findings, shots: rec.shots.length } : { status: rec.reason === "没有可评审的截图" ? "skipped" : "failed", reason: rec.reason ?? "未知原因" };
   };
 }
@@ -228,7 +245,7 @@ export interface ManualReviewJob { id: string; appId: string; route: string; sta
  */
 export class ManualDesignReviews {
   private job: ManualReviewJob | undefined;
-  constructor(private readonly opts: { port: ModelInvocationPort | undefined; root: string; dir: string; hostRoot?: string; runner?: () => Promise<PolishRunnerModule> }) {}
+  constructor(private readonly opts: { port: ModelInvocationPort | undefined; root: string; dir: string; hostRoot?: string; runner?: () => Promise<PolishRunnerModule>; accepted?: AcceptedNotesOf }) {}
   current(): ManualReviewJob | undefined { return this.job; }
   start(appId: string, route: string): { ok: true; job: ManualReviewJob } | { ok: false; status: 400 | 409 | 503; error: string } {
     if (!this.opts.port) return { ok: false, status: 503, error: "宿主没有配置看图模型，视觉评审不可用" };
@@ -253,7 +270,7 @@ export class ManualDesignReviews {
       const routeKey = reg.appId === "heji-web" ? job.route : `${reg.appId}:${job.route}`;
       const run = await runner.runPolish({ root: this.opts.root, routes: [routeKey], targets: [{ appId: reg.appId, route: job.route, ...(reg.themes ? { themes: reg.themes } : {}), requiredAssets: [] }], out, timeoutMs: 180_000, hostRoot });
       if (run.status !== "ok" || !run.shots.length) { job.state = "failed"; job.reason = run.reason ?? run.coverage?.find((c) => c.reason)?.reason ?? "没截到图（页面打不开或预览没起来）"; return; }
-      const rec = await reviewDesignShots({ port: this.opts.port!, root: this.opts.root, shots: run.shots, routes: [routeKey], dir: this.opts.dir, source: "manual" });
+      const rec = await reviewDesignShots({ port: this.opts.port!, root: this.opts.root, shots: run.shots, routes: [routeKey], dir: this.opts.dir, source: "manual", ...(this.opts.accepted ? { accepted: this.opts.accepted } : {}) });
       job.reviewId = rec.id;
       job.state = rec.status === "ok" ? "done" : "failed";
       if (rec.reason) job.reason = rec.reason;

@@ -2390,14 +2390,18 @@ function noteListTitle() {
     ? (current === "event" ? noteCalendarListEvents().length : noteCalendarVisibleEvents(calendar, noteCalendarEventsOf(calendar.data)).length)
     : undefined };
   return h("div", { id: "notes-list-title", class: "notes-list-head" },
-    h("div", { class: "notes-kind-tabs", role: "radiogroup", "aria-label": "类型筛选", onkeydown: noteKindTabKeys },
+    h("div", { class: "notes-kind-tabs notes-quick-tabs", role: "radiogroup", "aria-label": "类型筛选", onkeydown: noteKindTabKeys },
       NOTE_KIND_FILTERS.map(({ key, label }) => h("button", {
-        type: "button", role: "radio", class: `notes-kind-tab${current === key ? " active" : ""}`,
+        type: "button", role: "radio", class: `notes-kind-tab rt-quick-tab${current === key ? " active" : ""}`,
         "aria-checked": current === key ? "true" : "false", "data-kind-filter": key,
         title: counts && typeof counts[key] === "number" ? `${label}：${counts[key]} 条` : null,
         "aria-label": label,
         onclick: () => noteSetKindFilter(key)
-      }, label, counts && typeof counts[key] === "number"
+      }, (() => {
+        const icon = h("span", { class: "rt-quick-icon", "aria-hidden": "true" });
+        icon.innerHTML = window.piNavMode?.quickItems?.().find((item) => item.kind === key)?.icon || "";
+        return icon;
+      })(), h("span", { class: "rt-quick-label" }, label), counts && typeof counts[key] === "number"
         ? h("span", { class: "notes-kind-count", "data-kind-count": key, "aria-hidden": "true" }, String(counts[key]))
         : null))));
 }
@@ -3155,10 +3159,11 @@ const NOTE_LINK_FILTERS = [
 // 大类（v3.17）：笔记 = 想法记录，待办 = 要做的事，日程 = 有时间的待办。
 // 默认「待办」；日程在上方「最近日程」单独一行，这里也能切到「日程」以列表查看。
 // 大类只有这三类，没有混排的「全部」：每条记录只属于一个大类，从别处打开某条记录时切到它自己的大类。
+// 与首页快捷入口保持同一空间顺序，默认筛选仍为待办。
 const NOTE_KIND_FILTERS = [
-  { key: "note", label: "笔记" },
+  { key: "event", label: "日程" },
   { key: "todo", label: "待办" },
-  { key: "event", label: "日程" }
+  { key: "note", label: "笔记" }
 ];
 // 每个大类各自有哪些筛选项；没列出的就是没有（笔记没有完成状态，所以不显示、也不按它筛）。
 const NOTE_KIND_DIMENSIONS = {
@@ -4105,9 +4110,9 @@ function noteKindSlide(direction) {
 }
 
 /* --------------------------- 左右滑动：大类 tab / 手机日历 --------------------------- */
-// 手机上在记录区左右滑动切换类型 tab（顺序同分段按钮：笔记 → 待办 → 日程）。卡片自身不再有左滑操作，删除走卡片「更多」菜单。
+// 手机上在记录区左右滑动切换类型 tab（顺序同分段按钮及首页：日程 → 待办 → 笔记）。卡片自身不再有左滑操作，删除走卡片「更多」菜单。
 // 列表页没有左滑拉出日历的手势；日历从「今天」卡片的日历图标进入，日历视图里仍可从左边缘右滑返回。
-const NOTE_KIND_SWIPE_ORDER = ["note", "todo", "event"];
+const NOTE_KIND_SWIPE_ORDER = NOTE_KIND_FILTERS.map(({ key }) => key);
 const NOTE_KIND_SWIPE_MIN = 56;
 
 /**
@@ -6659,16 +6664,16 @@ function renderNotes() {
   const pageComposer = noteComposerPhone() && ui.notesSheetOpen ? null : noteComposer();
   const records = h("div", { class: "notes-column" },
     h("header", { class: "notes-head" },
-      h("div", {}, h("h1", {}, "笔记 · 待办 · 日程"))),
+      h("div", {}, h("h1", {}, "笔记 · 待办 · 日程")), noteSearchBox()),
     h("div", { id: "notes-error", class: "error", role: "alert", hidden: !ui.notesError }, ui.notesError || ""),
     h("div", { id: "notes-read-notice", class: "muted small notes-read-notice", role: "status", hidden: !ui.noteReadError }, ...noteReadNoticeChildren()),
     h("section", { id: "notes-records-panel", class: "notes-records-panel", "aria-label": "记录" },
-      // 大类 tab 占左边；搜索收成图标靠右，「新建」主按钮紧跟在它右边（手机换成右下角圆形按钮）。
+      // 大类复用会话列表快捷入口的图标与分隔样式；搜索在页头，新建保留原入口。
       // 标题行 + 筛选行放进同一个固顶容器：列表往下滚时它们停在页面顶部。
       // 输入区在头部上面：新建不属于某个大类，展开时向上撑开、把「今天」卡片顶上去，标签行和新建按钮留在原处。
       pageComposer,
       h("div", { id: "notes-sticky-head", class: "notes-sticky-head" },
-        h("div", { id: "notes-list-bar", class: "notes-list-bar" }, noteListTitle(), noteSearchBox(), ...noteNewEntry()),
+        h("div", { id: "notes-list-bar", class: "notes-list-bar" }, noteListTitle(), ...noteNewEntry()),
         noteFilterBar(),
         // 日历跟标题、筛选一起固顶：下面的日程列表在它底下滚动，今天定位后日历仍在眼前。
         h("div", { id: "notes-calendar-view", class: "notes-calendar-inline", hidden: !noteCalendarInlineOpen() },
@@ -8512,7 +8517,7 @@ function noteCategoryQuick(note, busy, editCategory) {
     list.replaceChildren(...(matched.length ? matched.map(c => h('button', {
       type: 'button', role: 'option', class: `notes-category-link category-option${currentIds.has(c.id) ? ' selected' : ''}`,
       'aria-selected': String(currentIds.has(c.id)), 'aria-label': `改为 ${c.path}`, disabled: busy, onclick: () => apply(c.id)
-    }, h('span', {}, c.path), currentIds.has(c.id) ? h('span', { class: 'category-check', 'aria-hidden': 'true' }, '✓') : null))
+    }, h('span', {}, c.path), currentIds.has(c.id) ? h('span', { class: 'category-check', 'aria-hidden': 'true' }, piMark('check')) : null))
       : [h('p', { class: 'muted small category-empty' }, '没有匹配的分类，可在编辑里新建')]));
   };
   render();
@@ -8685,7 +8690,7 @@ function noteCategoryPicker(picker, { busy, byId, primaries, childrenOf, rerende
       h('button', {
         type: 'button', class: 'category-browser-name', 'aria-pressed': String(on), 'aria-label': `${selected.name} / ${c.name}`, disabled: busy,
         'data-category-focus': `pick-${c.id}`, onclick: () => toggle(c)
-      }, h('span', { class: 'category-browser-label' }, c.name), on ? h('span', { class: 'category-check', 'aria-hidden': 'true' }, '✓') : null));
+      }, h('span', { class: 'category-browser-label' }, c.name), on ? h('span', { class: 'category-check', 'aria-hidden': 'true' }, piMark('check')) : null));
   };
   const createButton = (parentId, label) => h('button', { type: 'button', class: 'notes-category-link category-create-open', disabled: busy, onclick: () => openCreate(parentId) }, label);
   const newPath = picker.newCategory ? `${picker.newCategory.primary} / ${picker.newCategory.secondary}` : '';

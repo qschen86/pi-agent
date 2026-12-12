@@ -46,6 +46,168 @@ document.addEventListener("focusin", (ev) => {
   if (ev.target instanceof Element && ev.target.matches(".rt-new-center .rt-new-prompt")) rtNewPinComposer();
 });
 
+/* 手机新建页「聚焦即详情」：点输入框后收起问候、单聊/群聊和运行时卡片，顶部换成和会话详情同构的标题栏，
+   输入区落到底部贴住键盘；选中的运行时卡片缩成标题下的胶囊（FLIP，约 280ms，只动位移 / 缩放 / 透明度）。
+   没写内容就收起键盘 → 反向回到未聚焦页；写了内容停在详情结构。状态记在 ui.rt.newFocused，整页重绘时保留。 */
+const RT_NEW_FOCUS_MS = 280;
+const RT_NEW_FOCUS_EASE = "cubic-bezier(.2,.7,.3,1)";
+let rtNewKbSeenOpen = false;
+let rtNewLastPointer = null;
+function rtNewPage() { return document.querySelector(".rt-new-session:not(.rt-home-page)"); }
+function rtNewFocusEligible() { return rtPhone.matches && ui.view === "rt-new" && !ui.rt.launch && !ui.rt.confirm && !!rtNewPage(); }
+function rtNewKeyboardOpen() {
+  return document.documentElement.classList.contains("kb-open") || !!rtNewPage()?.classList.contains("rt-new-kb-compact");
+}
+/** 输入框里还有东西（正文、引用的待办 / 会话、图片）就不算空 */
+function rtNewDraftEmpty() {
+  const prompt = rtNewPage()?.querySelector(".rt-new-prompt");
+  if (prompt && prompt.value.trim()) return false;
+  if ((rtForm().prompt || "").trim()) return false;
+  if (prompt?.closest(".rt-mention-input")?.querySelector(".rt-session-chips")?.childElementCount) return false;
+  return !rtImageDraft("new").images.length;
+}
+function rtNewCanCollapse() {
+  if (!ui.rt.newFocused) return false;
+  if (ui.rt.newOptionsOpen || ui.rt.newRtMenuOpen || ui.rt.moreOpen || ui.rt.wsOpen || ui.rt.busy) return false;
+  return rtNewDraftEmpty();
+}
+/** fromKeyboard：安卓收键盘不失焦，只能从键盘高度变化判断 */
+function rtNewMaybeCollapse(fromKeyboard = false) {
+  const prompt = rtNewPage()?.querySelector(".rt-new-prompt");
+  if (!prompt) return;
+  // 整页重绘会先摘掉再还原输入框焦点：焦点已经回来就不是收起键盘
+  if (!fromKeyboard && document.activeElement === prompt) return;
+  // 点的是输入区 / 标题栏里的控件（加图片、目录、胶囊、更多）：是在操作，不是收起键盘
+  const p = rtNewLastPointer;
+  if (!fromKeyboard && p && Date.now() - p.at < 800 && p.target instanceof Element && p.target.isConnected && p.target.closest(".rt-new-composer, .rt-new-head, .rt-new-rt-menu, .rt-new-options")) return;
+  if (!rtNewCanCollapse()) return;
+  rtNewSetFocused(false);
+  if (document.activeElement === prompt) prompt.blur();
+}
+/** 动画用的替身：放在原元素的同一个父节点里（样式选择器照样命中），固定在原位置，不占布局、不可交互 */
+function rtNewGhost(el, r, parent = el.parentNode) {
+  const g = el.cloneNode(true);
+  g.querySelectorAll("input, select, textarea").forEach((x) => x.remove());
+  for (const x of [g, ...g.querySelectorAll("[id], [data-key], [data-keep-scroll], [data-keep-scroll-x]")]) {
+    for (const a of ["id", "data-key", "data-keep-scroll", "data-keep-scroll-x"]) x.removeAttribute(a);
+  }
+  g.classList.add("rt-new-ghost");
+  g.setAttribute("aria-hidden", "true");
+  g.inert = true;
+  Object.assign(g.style, { position: "fixed", left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`, margin: "0", pointerEvents: "none", zIndex: "calc(var(--z-content) + 3)" });
+  parent.appendChild(g);
+  // 祖先带 transform 时 fixed 不以视口为准：按实际落点校正一次
+  const gr = g.getBoundingClientRect();
+  if (Math.abs(gr.left - r.left) > .5 || Math.abs(gr.top - r.top) > .5) { g.style.left = `${r.left * 2 - gr.left}px`; g.style.top = `${r.top * 2 - gr.top}px`; }
+  return g;
+}
+/** 选中的运行时卡片替身：包一层同名容器（卡片样式靠「.rt-new-dock > .rt-runtime-choices > .rt-runtime-choice」命中），容器不裁切 */
+function rtNewCardGhost(card, r) {
+  const choices = card.parentNode;
+  const wrap = h("div", { class: "rt-runtime-choices rt-new-ghost", "aria-hidden": "true" });
+  const clone = card.cloneNode(true);
+  clone.querySelectorAll("input").forEach((x) => x.remove());
+  Object.assign(clone.style, { width: "100%", height: "100%", boxSizing: "border-box" });
+  wrap.append(clone);
+  wrap.inert = true;
+  Object.assign(wrap.style, { position: "fixed", display: "block", left: `${r.left}px`, top: `${r.top}px`, width: `${r.width}px`, height: `${r.height}px`, margin: "0", padding: "0", overflow: "visible", pointerEvents: "none", zIndex: "calc(var(--z-content) + 4)", transformOrigin: "0 0" });
+  choices.parentNode.appendChild(wrap);
+  const gr = wrap.getBoundingClientRect();
+  if (Math.abs(gr.left - r.left) > .5 || Math.abs(gr.top - r.top) > .5) { wrap.style.left = `${r.left * 2 - gr.left}px`; wrap.style.top = `${r.top * 2 - gr.top}px`; }
+  return wrap;
+}
+const rtNewIdleParts = (page) => [...page.querySelectorAll(":scope > .rt-new-nav, :scope > .rt-new-scroll, .rt-new-dock > .rtc-modes, .rt-new-dock > .rt-runtime-choices, .rt-new-dock > .rt-quota-notice")].filter((el) => !el.classList.contains("rt-new-ghost"));
+function rtNewSetFocused(on) {
+  on = !!on;
+  if (!!ui.rt.newFocused === on) return;
+  ui.rt.newFocused = on;
+  if (!on) { ui.rt.newRtMenuOpen = false; rtNewKbSeenOpen = false; }
+  const page = rtNewPage();
+  if (!page) return;
+  const animate = typeof page.animate === "function" && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const composer = page.querySelector(".rt-new-composer");
+  const head = page.querySelector(".rt-new-head:not(.rt-new-ghost)");
+  const card = page.querySelector(".rt-new-dock > .rt-runtime-choices > .rt-runtime-choice.selected");
+  const before = composer?.getBoundingClientRect();
+  const ghosts = [];
+  if (animate && on) {
+    for (const el of rtNewIdleParts(page)) {
+      const r = el.getBoundingClientRect();
+      if (!r.width || !r.height) continue;
+      const g = rtNewGhost(el, r);
+      if (el.classList.contains("rt-runtime-choices")) { g.scrollLeft = el.scrollLeft; g.querySelector(".rt-runtime-choice.selected")?.style.setProperty("visibility", "hidden"); }
+      ghosts.push(g);
+    }
+  }
+  const cardBefore = card?.getBoundingClientRect();
+  const cardGhost = animate && on && card && cardBefore?.width ? rtNewCardGhost(card, cardBefore) : null;
+  const headGhost = animate && !on && head ? rtNewGhost(head, head.getBoundingClientRect()) : null;
+  const chipBefore = !on ? page.querySelector(".rt-new-rt-chip")?.getBoundingClientRect() : null;
+  page.classList.toggle("rt-new-focused", on);
+  page.querySelector(".rt-new-rt-chip")?.setAttribute("aria-expanded", "false");
+  if (!on) page.querySelector(".rt-new-rt-menu")?.setAttribute("hidden", "");
+  if (!animate) return;
+  const opts = { duration: RT_NEW_FOCUS_MS, easing: RT_NEW_FOCUS_EASE };
+  const done = (a, el) => { a.onfinish = a.oncancel = () => el.remove(); };
+  if (composer && before) {
+    const dy = before.top - composer.getBoundingClientRect().top;
+    if (Math.abs(dy) > .5) composer.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], opts);
+  }
+  if (on) {
+    for (const g of ghosts) done(g.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(-16px)" }], { duration: 180, easing: RT_NEW_FOCUS_EASE, fill: "forwards" }), g);
+    const chip = page.querySelector(".rt-new-rt-chip");
+    const c = chip?.getBoundingClientRect();
+    if (cardGhost && c?.width) {
+      const move = `translate(${c.left - cardBefore.left}px, ${c.top - cardBefore.top}px) scale(${c.width / cardBefore.width}, ${c.height / cardBefore.height})`;
+      done(cardGhost.animate([{ transform: "none", opacity: 1 }, { opacity: 1, offset: .55 }, { transform: move, opacity: 0 }], { ...opts, fill: "forwards" }), cardGhost);
+      chip.animate([{ opacity: 0 }, { opacity: 0, offset: .5 }, { opacity: 1 }], opts);
+    } else cardGhost?.remove();
+    head?.querySelector(".rt-head-logo")?.animate([{ opacity: 0, transform: "scale(.6)" }, { opacity: 1, transform: "none" }], { ...opts, delay: 60, fill: "backwards" });
+    head?.querySelector(".rt-title-line")?.animate([{ opacity: 0, transform: "translateY(6px)" }, { opacity: 1, transform: "none" }], { duration: 220, delay: 80, easing: RT_NEW_FOCUS_EASE, fill: "backwards" });
+    head?.querySelectorAll(".rt-new-head-back, .rt-more-btn").forEach((b) => b.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, delay: 40, fill: "backwards" }));
+    for (const el of page.querySelectorAll(".rt-new-focus-hint, .rt-new-dock .rt-new-account")) el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, delay: 120, fill: "backwards" });
+  } else {
+    if (headGhost) done(headGhost.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(-8px)" }], { duration: 160, easing: RT_NEW_FOCUS_EASE, fill: "forwards" }), headGhost);
+    for (const el of rtNewIdleParts(page)) el.animate([{ opacity: 0, transform: "translateY(-12px)" }, { opacity: 1, transform: "none" }], { ...opts, delay: 60, fill: "backwards" });
+    const real = page.querySelector(".rt-new-dock > .rt-runtime-choices > .rt-runtime-choice.selected");
+    const a = real?.getBoundingClientRect();
+    if (real && a?.width && chipBefore?.width) {
+      const g = rtNewCardGhost(real, a);
+      real.style.visibility = "hidden";
+      const from = `translate(${chipBefore.left - a.left}px, ${chipBefore.top - a.top}px) scale(${chipBefore.width / a.width}, ${chipBefore.height / a.height})`;
+      const anim = g.animate([{ transform: from, opacity: 0 }, { opacity: 1, offset: .45 }, { transform: "none", opacity: 1 }], opts);
+      anim.onfinish = anim.oncancel = () => { g.remove(); real.style.visibility = ""; };
+    }
+  }
+}
+/** 标题胶囊的换运行时菜单：按下不抢输入框焦点，键盘保持弹起；开关只改这一块，不整页重绘 */
+function rtNewSetRtMenu(open) {
+  ui.rt.newRtMenuOpen = !!open;
+  const page = rtNewPage();
+  page?.querySelector(".rt-new-rt-chip")?.setAttribute("aria-expanded", String(!!open));
+  const menu = page?.querySelector(".rt-new-rt-menu");
+  if (menu) menu.hidden = !open;
+  page?.querySelector(".rt-new-rt-scrim")?.toggleAttribute("hidden", !open);
+}
+document.addEventListener("pointerdown", (ev) => { rtNewLastPointer = { target: ev.target, at: Date.now() }; }, true);
+document.addEventListener("focusin", (ev) => {
+  if (!(ev.target instanceof Element) || !ev.target.matches(".rt-new-session:not(.rt-home-page) .rt-new-prompt")) return;
+  if (rtNewFocusEligible()) rtNewSetFocused(true);
+});
+document.addEventListener("focusout", (ev) => {
+  if (!(ev.target instanceof Element) || !ev.target.matches(".rt-new-session:not(.rt-home-page) .rt-new-prompt")) return;
+  setTimeout(() => rtNewMaybeCollapse(false), 0);
+});
+function rtNewWatchKeyboard() {
+  if (!ui.rt.newFocused || !rtNewFocusEligible()) return;
+  if (rtNewKeyboardOpen()) { rtNewKbSeenOpen = true; return; }
+  if (!rtNewKbSeenOpen) return;
+  rtNewKbSeenOpen = false;
+  rtNewMaybeCollapse(true);
+}
+document.addEventListener("pi-keyboard", () => rtNewWatchKeyboard());
+window.addEventListener("resize", () => rtNewWatchKeyboard());
+
 /** 手机底栏紧凑模型名：默认态写「默认」，长模型名去掉冗余品牌前缀或括号，避免生硬截断 */
 function rtCompactModelLabel(kind, label, isDefault) {
   if (isDefault) return "默认";
@@ -263,9 +425,51 @@ async function rtCheckAntigravityConnection() {
   }
 }
 
+/** 聚焦态标题栏：和会话详情 / 创建中页（rtLaunchHead）同一套结构；标题下的胶囊显示当前运行时与模型，点开换运行时 */
+function rtNewFocusHead({ f, p, profiles, orderedKinds, mo, compactModel, compactEffort, permShortLabel, openOptionsSheet }) {
+  const keep = { onpointerdown: (ev) => ev.preventDefault() };
+  const menuOpen = !!ui.rt.newRtMenuOpen;
+  const pick = (kind) => { rtNewSetRtMenu(false); if (kind !== f.runtimeKind) rtSelectRuntime(kind); };
+  return h("header", { class: "rt-head rt-head-phone rt-new-head" },
+    h("div", { class: "rt-head-nav" },
+      // 返回和未聚焦页左上角的返回是同一个入口（同地址、同读屏名），聚焦前后返回行为不变
+      h("a", { href: "#/rt", class: "rt-new-head-back", "aria-label": "返回会话", title: "返回会话" }, "‹"),
+      h("span", { class: "rt-head-logo" }, rtAvatar(f.runtimeKind, f.model || mo?.id || "", "lg")),
+      h("div", { class: "rt-title-line" }, h("h1", { class: "rt-title" }, h("span", { class: "rt-title-text" }, "新会话"))),
+      h("div", { class: `rt-more${ui.rt.moreOpen ? " open" : ""}` },
+        h("button", { type: "button", class: "btn small rt-more-btn", "aria-label": "更多", "aria-expanded": String(!!ui.rt.moreOpen), "aria-controls": "rt-more-sheet", onclick: () => rtToggleMore(!ui.rt.moreOpen) }, "⋮"),
+        h("button", { type: "button", class: "rt-more-backdrop", tabindex: "-1", "aria-label": "关闭菜单", onclick: () => rtToggleMore(false) }),
+        h("div", { class: "rt-more-sheet rt-more-acts", id: "rt-more-sheet", role: "menu", "aria-label": "新建会话菜单" },
+          h("a", { href: "#/runtimes", role: "menuitem", class: "rt-more-item", onclick: () => rtToggleMore(false) }, "运行时配置"))),
+      h("div", { class: "rt-title-tags" },
+        h("button", { type: "button", class: "rt-new-rt-chip", ...keep, "aria-haspopup": "menu", "aria-expanded": String(menuOpen), "aria-controls": "rt-new-rt-menu", "aria-label": `运行时：${RT_KIND[f.runtimeKind]} · ${compactModel}，点按切换`, onclick: () => rtNewSetRtMenu(!ui.rt.newRtMenuOpen) },
+          rtAvatar(f.runtimeKind, f.model || mo?.id || "", "xxs"),
+          h("span", { class: "rt-new-rt-chip-txt" }, `${RT_SHORT[f.runtimeKind] || RT_KIND[f.runtimeKind]} · ${compactModel}`),
+          rtMiniIcon(RT_MINI_PATHS.chevron, { className: "rt-new-rt-chip-caret", size: 12 })))),
+    h("button", { type: "button", class: "rt-new-rt-scrim", tabindex: "-1", "aria-label": "关闭运行时菜单", hidden: !menuOpen, ...keep, onclick: () => rtNewSetRtMenu(false) }),
+    h("div", { class: "rt-new-rt-menu", id: "rt-new-rt-menu", role: "menu", "aria-label": "换运行时", hidden: !menuOpen, ...keep },
+      h("p", { class: "rt-new-rt-menu-label" }, "按余量优先排序"),
+      orderedKinds.map((kind) => {
+        const profile = profiles.find((x) => x.runtimeKind === kind);
+        const exhausted = profile?.state === "executable" && typeof rtRuntimeQuotaExhausted === "function" && rtRuntimeQuotaExhausted(kind, profile);
+        const usable = profile?.state === "executable";
+        const status = !profile ? (ui.rt.profiles === null ? "读取中" : "未检查") : exhausted ? "无额度" : usable ? "" : (RT_PROFILE_STATE[profile.state] || [profile.state])[0];
+        return h("button", { type: "button", role: "menuitemradio", class: `rt-new-rt-row${kind === f.runtimeKind ? " on" : ""}${exhausted || !usable ? " dim" : ""}`, "data-runtime": kind, "aria-checked": String(kind === f.runtimeKind), onclick: () => pick(kind) },
+          h("span", { class: "rt-new-rt-row-name" }, rtAvatar(kind, "", "xxs"), h("span", {}, RT_SHORT[kind] || RT_KIND[kind])),
+          status ? h("span", { class: `rt-new-rt-row-status${exhausted ? " bad" : ""}` }, status) : (rtQuotaStrip(profile?.rateLimit, "short", "", "", kind, undefined, true) || rtBalanceStrip(profile?.balances)));
+      }),
+      h("button", { type: "button", class: "rt-new-rt-foot", onclick: () => { rtNewSetRtMenu(false); document.querySelector(".rt-new-session .rt-new-prompt")?.blur(); openOptionsSheet("chip"); } },
+        h("strong", {}, "模型与审批"),
+        h("span", { class: "rt-new-rt-foot-val" }, [compactModel, compactEffort, permShortLabel].filter(Boolean).join(" · ")),
+        rtMiniIcon(RT_MINI_PATHS.chevron, { className: "rt-new-rt-foot-caret", size: 12 }))));
+}
+
 function renderRtNew(opts = {}) {
   const home = !!opts.home;
   if (ui.rt.launch) return rtLaunchView(ui.rt.launch);
+  // 聚焦态只在手机独立新建页、且这页正挂着时延续；从别的页面进来一律从未聚焦开始
+  if (home || !rtPhone.matches || !document.querySelector(".rt-new-session:not(.rt-home-page)")) { ui.rt.newFocused = false; ui.rt.newRtMenuOpen = false; }
+  const focusMode = !home && rtPhone.matches;
   const f = rtForm();
   const a = ui.rt.access;
   const profiles = ui.rt.profiles || [];
@@ -309,8 +513,9 @@ function renderRtNew(opts = {}) {
     ui.rt.newOptionsOpener = ctx;
     rtSetNewOptionsOpen(true);
   };
-  return h("div", { class: `rt-new-page rt-new-session${home ? " rt-home-page" : ""}` },
-    home ? null : h("div", { class: "rt-new-nav" }, rtNewBackLink(), h("a", { href: "#/runtimes" }, "运行时配置")),
+  return h("div", { class: `rt-new-page rt-new-session${home ? " rt-home-page" : ""}${focusMode && ui.rt.newFocused ? " rt-new-focused" : ""}` },
+    home ? null : h("div", { class: "rt-new-nav" }, rtNewBackLink(), rtRuntimeConfigLink()),
+    focusMode ? rtNewFocusHead({ f, p, profiles, orderedKinds, mo, compactModel, compactEffort, permShortLabel, openOptionsSheet }) : null,
     // 统一合己品牌 Hero（桌面首页与独立新建页同构，保留 .rt-new-intro 供布局定位与测试使用）
     h("div", { class: "rt-new-scroll", "data-keep-scroll": "rt-new-scroll" },
       h("div", { class: "rt-heji-hero rt-new-intro" },
@@ -345,9 +550,10 @@ function renderRtNew(opts = {}) {
                 h("span", { class: "rt-name-short", "aria-hidden": "true" }, RT_SHORT[kind]),
                 loadingLabel ? h("span", { class: "rt-runtime-loading", role: "status", title: loadingLabel }, h("span", { class: "rt-note-launch-spinner", "aria-hidden": "true" }), h("span", { class: "sr-only" }, loadingLabel)) : null),
               statusBadge,
-              h("span", { class: "rt-runtime-check-mark", "aria-hidden": "true" }, "✓")),
+              h("span", { class: "rt-runtime-check-mark", "aria-hidden": "true" }, piMark("check"))),
             rtQuotaStrip(profile?.rateLimit, "short", "", "", kind, undefined, true) || rtBalanceStrip(profile?.balances)));
       })),
+      focusMode ? h("button", { type: "button", class: "rt-new-focus-hint", tabindex: "-1", "aria-hidden": "true", onclick: () => { if (rtNewCanCollapse()) rtNewSetFocused(false); } }, "发送后创建会话") : null,
       h("div", { class: "rt-new-composer" },
         att.node,
         rtSessionMentionInput({ onpaste: ev => rtImagePaste("new", ev), ondragover: ev => ev.preventDefault(), ondrop: ev => rtImageDrop("new", ev), onNoteRemove: rtClearNoteReference, class: "rt-new-prompt", rows: "3", "aria-label": "首条消息", "data-key": "rt-prompt", value: f.prompt, oninput: set("prompt"), placeholder: "描述任务，输入 @ 引用未归档会话，/ 调用技能…", onkeydown: (ev) => { if (!rtIsSendKey(ev)) return; ev.preventDefault(); if (!ui.rt.busy) rtPrepareConfirm(); } }),
@@ -368,6 +574,8 @@ function renderRtNew(opts = {}) {
               h("span", { class: "rt-new-ctx-txt rt-new-options-model-name rt-ctx-model-short" }, compactModel),
               h("span", { class: "rt-new-ctx-txt rt-ctx-model-full" }, modelLabel),
               compactEffort ? h("span", { class: "rt-new-ctx-effort" }, compactEffort) : null)),
+          // 聚焦态（手机）：当前运行时额度挪到输入区，和会话详情输入区同一位置；点它打开换运行时菜单
+          focusMode && p ? rtComposeAccount({ session: { runtimeKind: f.runtimeKind, identityScopeId: p.rateLimit?.identityScopeId }, rateLimit: p.rateLimit, balances: p.balances }, () => rtNewSetRtMenu(!ui.rt.newRtMenuOpen)) : null,
           rtNewOptions(
             "全部选项",
             rtWorkspacePicker(f, roots, a),

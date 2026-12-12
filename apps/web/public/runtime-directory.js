@@ -116,24 +116,6 @@ function renderRtWorkbench() {
   return h("div", { class: "rt-page" }, rtAccessNote(), layout);
 }
 
-/** 今日卡片与会话条目共用滚动区域，长列表后仍可滚动到达。 */
-function rtTodayCard() {
-  if (typeof noteTodaySection !== "function") return null;
-  const card = noteTodaySection();
-  noteInstallTodaySwipe(card.querySelector("#notes-today-body"));
-  requestAnimationFrame(() => {
-    if (!document.getElementById("notes-today")) return;
-    noteStartCountdownTicker();
-    if (noteTodayWho() === "agent") void noteLoadAgentToday({ force: false });
-    else {
-      if (!noteUpcomingState().loaded && !noteUpcomingState().loading) void noteLoadUpcoming();
-      noteLoadTodayRecsLater();
-      void noteLoadTodayOverview({ force: false });
-    }
-  });
-  return card;
-}
-
 /* ------------------------------ 列表底部：三个 runtime 的额度 / 余额 ------------------------------ */
 // 会话列表滚到底就结束了：用几行弱化文字交代「现在还能不能跑、还剩多少」。
 // 数据搭会话目录这一次读带回来（服务端只读缓存，不额外请求服务商）；目录还没带上时退回 runtime 配置
@@ -231,7 +213,8 @@ function rtSummaryStart(kind) {
 }
 /**
  * 会话列表底部：新建会话页输入框上方那套 runtime 卡片的弱化版（同样的名称、状态角标、5h / 周 · 已用% · ↻倒计时、Pi 余额），
- * 整张卡可点，直接用这个 runtime 新建会话。比新建页降一级：无填充、无阴影、细淡描边，文字走弱化色，只有快不够用 / 用完的数字带一点色。
+ * 整格可点，直接用这个 runtime 新建会话。和下面的「最近」组成列表尾（方案 A：上沿一条细线、无底色，左列小标题「额度」「最近」）：格子无描边、之间一条竖线，平分一行不横滑，
+ * 只有快不够用 / 用完的数字带色。
  * 额度数值与新建页同源（rtQuotaStrip / rtBalanceStrip），进度条在这里不画。
  */
 function rtRuntimesCards(data) {
@@ -253,7 +236,8 @@ function rtRuntimesCards(data) {
       body || (unavailable ? null : h("span", { class: "rt-quota-strip rt-sum-card-empty" }, "—")));
   });
   return h("div", { class: "rt-runtimes-summary rt-sum-cards", role: "group", "aria-label": "用哪个 runtime 新建会话（附账户额度与余额）" },
-    h("div", { class: "rt-rt-sum-grid", "data-keep-scroll-x": "rt-runtimes-summary" }, cards));
+    h("span", { class: "rt-tail-label", "aria-hidden": "true" }, "额度"),
+    h("div", { class: "rt-rt-sum-grid" }, cards));
 }
 /**
  * PC「用量栏置顶」模式的方框：一行三个，两行高（一行一个窗口 / 一个服务商余额）。
@@ -337,34 +321,6 @@ function rtSummaryWatch(node) {
   rtSummaryObserver.observe(node);
 }
 
-const RT_TODAY_COLLAPSED_KEY = "pi.rt.todayCollapsed";
-let rtTodayCollapsed = false;
-/**
- * 设置 → 会话列表里的「今天的日程与推荐」开关（本机，和折叠状态一样只记住这台设备）。
- * 关掉后列表到底直接结束：连「会话到这里」那一行分隔线一起不渲染。内容本身还在待办应用里。
- */
-const RT_TODAY_HIDDEN_KEY = "pi.rt.todayHidden";
-let rtTodayHidden = false;
-function rtTodayReadHidden() {
-  try { rtTodayHidden = localStorage.getItem(RT_TODAY_HIDDEN_KEY) === "true"; } catch { rtTodayHidden = false; }
-  return rtTodayHidden;
-}
-// 设置页用的读写口（设置 → 会话列表）：这个模块按路由懒加载，设置页可能先打开，所以那边也直接读写同一个本机键，
-// 两边的配合只靠这个键与 pi-rt-today-change 事件，不靠先后顺序。
-if (!window.piRtToday) {
-  window.piRtToday = {
-    hidden: rtTodayReadHidden,
-    setHidden(hidden) {
-      rtTodayHidden = !!hidden;
-      try { if (rtTodayHidden) localStorage.setItem(RT_TODAY_HIDDEN_KEY, "true"); else localStorage.removeItem(RT_TODAY_HIDDEN_KEY); } catch { /* 存不下就只对本次生效 */ }
-      window.dispatchEvent(new CustomEvent("pi-rt-today-change", { detail: { hidden: rtTodayHidden } }));
-      return rtTodayHidden;
-    },
-  };
-  const refresh = () => { if (typeof rtDirectoryVisible === "function" && rtDirectoryVisible()) rtDirectoryRenderListOnly(); };
-  window.addEventListener("pi-rt-today-change", refresh);
-  window.addEventListener("storage", (ev) => { if (ev.key === RT_TODAY_HIDDEN_KEY) refresh(); });
-}
 /**
  * 会话列表最底下弱化的一行「最近 待办 · 股票 · 笔记」：按最近访问时间倒序取未隐藏的应用 / 小游戏（不过滤置顶），最多 3 个。
  * 设置 → 会话列表里可关（本机键 pi.rt.recentHidden，默认显示）；一行放不下的靠样式藏到第二行之外，不换行也不横滑。
@@ -451,32 +407,12 @@ function rtRecentAppsSegment() {
   if (rtRecentHidden()) return null;
   const visits = window.piNav?.recentVisits?.(3) || [];
   if (!visits.length) return null;
+  // 外层管位置（手机上固底、铺通栏实底），里层放内容（单独出现时画上沿细线）
   return h("nav", { class: "rt-recent-apps", "aria-label": "最近访问的应用", "data-key": "rt-recent-apps" },
-    h("span", { class: "rt-recent-label" }, "最近"),
-    visits.map((v) => h("button", { type: "button", class: "rt-recent-chip", "data-recent-id": v.id, title: v.name, "aria-label": v.name, onclick: () => v.open() }, h("span", { class: "rt-recent-chip-label" }, v.name))));
+    h("div", { class: "rt-recent-inner" },
+      h("span", { class: "rt-recent-label" }, "最近"),
+      visits.map((v) => h("button", { type: "button", class: "rt-recent-chip", "data-recent-id": v.id, title: v.name, "aria-label": v.name, onclick: () => v.open() }, h("span", { class: "rt-recent-chip-label" }, v.name)))));
 }
-/** 当前设备记住整个今日区域的展开状态；存储不可用时仍能在本页切换。 */
-function rtTodaySegment() {
-  if (typeof noteTodaySection !== "function") return null;
-  if (rtTodayReadHidden()) return null;
-  try { rtTodayCollapsed = localStorage.getItem(RT_TODAY_COLLAPSED_KEY) === "true"; } catch { /* in-memory preference */ }
-  const toggle = h("button", {
-    type: "button", class: "rt-today-divider", "data-key": "rt-today-toggle",
-    "aria-expanded": String(!rtTodayCollapsed), "aria-controls": "notes-today",
-    onclick: () => {
-      rtTodayCollapsed = !rtTodayCollapsed;
-      try { localStorage.setItem(RT_TODAY_COLLAPSED_KEY, String(rtTodayCollapsed)); } catch { /* in-memory preference */ }
-      toggle.setAttribute("aria-expanded", String(!rtTodayCollapsed));
-      arrow.textContent = rtTodayCollapsed ? "▸" : "▾";
-      if (rtTodayCollapsed) { if (toggle.nextElementSibling?.matches("#notes-today")) toggle.nextElementSibling.remove(); }
-      else { const card = rtTodayCard(); if (card) toggle.after(card); }
-    }
-  }, h("span", {}, "会话到这里 · 下面是今天的日程与推荐"));
-  const arrow = h("span", { class: "rt-today-arrow", "aria-hidden": "true" }, rtTodayCollapsed ? "▸" : "▾");
-  toggle.append(arrow);
-  return [toggle, rtTodayCollapsed ? null : rtTodayCard()];
-}
-
 /** 列表宽度的上限：不超过 480，也要给对话区（和右侧信息栏）留够位置。 */
 function rtListWidthMax() {
   const layout = document.querySelector(".rt-layout");
@@ -726,9 +662,8 @@ function rtListBase() {
         : !shown.length ? h("p", { class: "muted small rt-pad" }, f.q || f.runtime ? "没有符合条件的会话" : showArchived ? "没有已归档的会话。" : "还没有会话。新建一个，和 Codex、Claude Code、Pi 或 Antigravity 对话。")
           : renderEntries(shown),
       !showArchived && d && d.total > entries.length ? h("p", { class: "muted small rt-pad" }, `共 ${d.total} 项，已显示最近 ${entries.length} 项；用搜索缩小范围`) : null,
-      // 会话列表到底之后先交代三个 runtime 的额度 / 余额，再看下面的今日日程与推荐
+      // 会话列表到底之后先交代三个 runtime 的额度 / 余额，最后是最近访问的应用
       !showArchived && !usageTop ? (() => { const summary = rtRuntimesSummary(); if (summary) rtSummaryWatch(summary.querySelector(".rt-rt-sum-grid") || summary); return summary; })() : null,
-      rtTodaySegment(),
       rtRecentAppsSegment()));
 }
 
@@ -753,7 +688,7 @@ function rtListViewSwitch(live, archived) {
   };
   const item = (v, label, list) => h("button", {
     type: "button", role: "menuitemradio", class: "rt-view-item", "aria-checked": String(showArchived === v), onclick: () => pick(v)
-  }, h("span", { class: "rt-view-check", "aria-hidden": "true" }, showArchived === v ? "✓" : ""), h("span", { class: "rt-view-label" }, label),
+  }, h("span", { class: "rt-view-check", "aria-hidden": "true" }, showArchived === v ? piMark("check") : ""), h("span", { class: "rt-view-label" }, label),
     list.some(rtUnread) ? h("span", { class: "rt-unread-dot", title: "有未读", "aria-label": "有未读" }) : null,
     h("span", { class: "rt-group-count" }, v ? (rtArchiveCache?.pages.length ? String(rtArchiveCache.total) : "") : String(list.length)));
   const onkeydown = (ev) => {
@@ -949,7 +884,11 @@ function rtSyncDraftBadge(id) {
   if (!sub) return;
   const existing = sub.querySelector("[data-rt-draft-badge]");
   if (!rtSessionHasDraft(id)) { existing?.remove(); return; }
-  if (!existing) sub.querySelector(".rt-item-model")?.after(rtDraftBadge(id));
+  if (!existing) {
+    const anchor = sub.querySelector(".rt-item-note, .rt-item-model");
+    if (anchor) anchor.after(rtDraftBadge(id));
+    else sub.prepend(rtDraftBadge(id));
+  }
 }
 /** 从待办 / 推荐任务发起的会话：列表行里单独一个关联图标，不占会话提示的统计数字。
  *  推荐任务本身是待办聚合，沿用同一套图标位置，只把图形换成叠层；两者都是灰色线性图标，
@@ -968,32 +907,56 @@ function rtSessionLinkIcon(e) {
     "data-rt-recommendation-icon": aggregate ? "" : null
   }, rtMiniIcon(RT_MINI_PATHS[aggregate ? "recommendation" : "note"], { size: 12 }));
 }
+/** 观察不是实时的会话（补读中 / 待核对 / 观察中断 / 部分）：状态可能不是最新，要在主标签这一档就看到 */
+function rtObservationBadge(e) {
+  if (!e.observation || e.observation === "live") return null;
+  const node = badge(RT_OBS[e.observation] || e.observation, "warn");
+  node.setAttribute("data-rt-state", "observation");
+  node.title = `状态观察：${RT_OBS[e.observation] || e.observation}，下面的状态可能不是最新`;
+  return node;
+}
 /**
- * 会话行上只放一个状态标签：部署需要人 / 正在解决冲突 > 额度打断后的自动续聊 > 会话自身状态（运行中、被中断、失败…）> 部署进度 > 本地验证 > 推荐操作 > 预约发送。
- * 草稿、外部写入不是状态，仍可并排显示。
+ * 会话状态的主标签与它的来源。列表行与详情头部共用这一个函数，文案 / 颜色 / 计时规则只在这里定义；每个会话必有主标签。
+ * 优先级：部署需要人 / 正在解决冲突 > 额度打断后的自动续聊 > 会话进行中 / 异常（创建中、运行中、排队中、等待你处理、停止中、被中断、失败）
+ *   > 观察非实时 > 部署进度 > 本地验证 > 推荐操作 > 预约发送 > 兜底（按最后一轮结果：本轮完成 / 本轮失败 / 已停止 / 已结束 / 空闲 / 状态未知）。
+ * overlay=true 表示主标签盖掉了会话自身状态（部署、验证、推荐操作、预约、观察），详情头部在它后面补一个会话自身状态标签；
+ * 额度自动续聊本身就是「被中断」的细化，不另补。
  */
-function rtSessionStatusBadge(e, att) {
+function rtSessionPrimaryState(e) {
   const deployHuman = e.deploy && (e.deploy.state === "needs-human" || e.deploy.state === "resolving");
-  if (deployHuman) return rtDeployBadge(e.deploy);
+  if (deployHuman) return { node: rtDeployBadge(e.deploy), overlay: true };
   // 额度打断已经排好自动续聊：标签要说「还差多久自己继续」，比单纯「被中断」有用
   const quotaResume = rtQuotaResumeBadge(e);
-  if (quotaResume) return quotaResume;
-  const attention = rtListAttention(e, att);
-  if (attention) return attention;
+  if (quotaResume) return { node: quotaResume, overlay: false };
+  const attention = RT_ATTENTION[e.status] ? rtListAttention(e, RT_ATTENTION[e.status]) : null;
+  if (attention) return { node: attention, overlay: false };
+  const observation = rtObservationBadge(e);
+  if (observation) return { node: observation, overlay: true };
   const quick = rtQuickActionBadge(e);
   // 部署正在通过新 CI 验证引擎跑门禁：列表显示「验证排队 / 验证中」，并保留雷达进度小动图
   const deployPhase = e.deploy?.progress?.phase;
   const deployRunningGate = e.deploy && !e.deploy.ended && e.deploy.state === "started"
     && (!deployPhase || deployPhase === "preparing")
     && e.verify && e.verify.active && e.verify.profile === "deploy-gate";
-  if (deployRunningGate) return rtVerifyBadge(e.verify, e.deploy);
+  if (deployRunningGate) return { node: rtVerifyBadge(e.verify, e.deploy), overlay: true };
   // 部署成功后下一步是推荐操作（归档会话）：它出现时不再并排放一个「部署成功」
-  if (e.deploy && !(quick && e.deploy.progress?.phase === "ready")) return rtDeployBadge(e.deploy);
-  if (e.verify && !(e.verify.profile === "deploy-gate" && !e.verify.active)) return rtVerifyBadge(e.verify);
-  return quick || rtScheduledBadge(e);
+  if (e.deploy && !(quick && e.deploy.progress?.phase === "ready")) return { node: rtDeployBadge(e.deploy), overlay: true };
+  if (e.verify && !(e.verify.profile === "deploy-gate" && !e.verify.active)) return { node: rtVerifyBadge(e.verify), overlay: true };
+  const overlay = quick || rtScheduledBadge(e);
+  if (overlay) return { node: overlay, overlay: true };
+  return { node: rtBaseStateBadge(e), overlay: false };
+}
+/** 会话行上只放一个状态标签（第二个参数保留给旧调用，不再使用）；草稿、外部写入不是状态，仍可并排显示。 */
+function rtSessionStatusBadge(e) {
+  return rtSessionPrimaryState(e).node;
+}
+/** 详情头部的状态标签：第一个与列表完全一致；主标签盖掉了会话自身状态时，再补一个会话自身状态。 */
+function rtSessionStatusBadges(e) {
+  const { node, overlay } = rtSessionPrimaryState(e);
+  return overlay ? [node, rtBaseStateBadge(e)] : [node];
 }
 function rtSessionListContent(e) {
-  const unread = rtUnread(e), att = RT_ATTENTION[e.status], orderAt = rtTurnOrderAt(e), knownTime = !!orderAt;
+  const unread = rtUnread(e), orderAt = rtTurnOrderAt(e), knownTime = !!orderAt;
   return [
       rtAvatarUnread(e.serviceNotifications ? h("span", { class: "rt-avatar", "aria-hidden": "true" }, "🔔") : rtAvatar(e.runtimeKind, e.model), rtUnreadCount(e), e.pendingApprovals || 0, e.status === "waiting-input"),
       h("span", { class: "rt-item-main" },
@@ -1001,11 +964,11 @@ function rtSessionListContent(e) {
           h("span", { class: "rt-item-title" }, unread ? h("span", { class: "sr-only" }, "未读：") : null, e.title),
           h("time", { class: "rt-item-time", datetime: knownTime ? orderAt : null, title: knownTime ? `最近轮次开始或结束：${rtTime(orderAt)}` : "暂无轮次时间" }, knownTime ? rtAgo(orderAt).replace(" 分钟前", " 分钟").replace(" 小时前", " 小时") : "—")),
         h("span", { class: "rt-item-sub" },
-          h("span", { class: "rt-item-model", title: e.serviceNotifications ? null : rtModelName(e.runtimeKind, e.model) || null }, e.serviceNotifications ? e.preview : rtModelName(e.runtimeKind, e.model) || RT_KIND[e.runtimeKind] || e.runtimeKind),
+          e.serviceNotifications ? h("span", { class: "rt-item-model" }, e.preview) : null,
           rtSessionLinkIcon(e),
           rtDraftBadge(e.id),
           // 等待审批 / 待审批数改由头像上的黄点表示，这里不再重复
-          rtSessionStatusBadge(e, att),
+          rtSessionStatusBadge(e),
           e.conflict ? badge("外部写入", "warn") : null))];
 }
 
@@ -1429,7 +1392,9 @@ function rtListItem(e, a) {
   const canArchive = !e.serviceNotifications && a && a.control && !busy;
   const canSwipe = e.serviceNotifications || a && a.control;
   const note = e.serviceNotifications ? "通知服务会话不能归档" : canSwipe && busy ? rtArchiveBlockedNote(e) || "会话正在运行，停止后才能归档" : "";
-  const item = h("a", { class: `rt-item${current ? " active" : ""}${unread ? " unread" : ""}`, href: e.href, draggable: e.archived || e.serviceNotifications ? "false" : "true",
+  // AI 正在干活（创建中 / 运行中）：头像外圈转一圈光谱细环（样式见 styles.css「Apple Intelligence · 液态玻璃」）
+  const working = e.status === "creating" || e.status === "running";
+  const item = h("a", { class: `rt-item${current ? " active" : ""}${unread ? " unread" : ""}${working ? " is-working" : ""}`, href: e.href, draggable: e.archived || e.serviceNotifications ? "false" : "true",
     ondragstart: ev => {
       if (e.archived || e.serviceNotifications || !ev.dataTransfer) { ev.preventDefault(); return; }
       rtDraggedSession = e; ev.dataTransfer.effectAllowed = "copy";

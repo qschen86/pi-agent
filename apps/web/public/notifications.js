@@ -243,15 +243,19 @@ window.sessionNotifications = (() => {
     })().finally(() => { restoring = null; lastRestoreAt = Date.now(); });
     return restoring;
   }
-  async function change(key, value) {
+  // 一个开关可以对应多个偏好（「这一轮完成或失败」= completed + failed），一次保存、失败一起回滚。
+  async function change(keys, value) {
     if (busy) return; busy = true;
+    const list = Array.isArray(keys) ? keys : [keys];
     const revision = intentRevision;
-    const previous = settings.preferences[key]; settings.preferences[key] = value; renderPanel();
+    const previous = Object.fromEntries(list.map(key => [key, settings.preferences[key]]));
+    for (const key of list) settings.preferences[key] = value;
+    renderPanel();
     try {
       save();
       if (enabled()) await subscribe(await registration(), revision);
       else if (supported()) await workerSettings(await registration());
-    } catch (error) { settings.preferences[key] = previous; save(); status = `设置未保存：${error.message}`; }
+    } catch (error) { Object.assign(settings.preferences, previous); save(); status = `设置未保存：${error.message}`; }
     finally { busy = false; renderPanel(); }
   }
   async function test() {
@@ -270,27 +274,64 @@ window.sessionNotifications = (() => {
     if (dialog?.open) drawPanel(dialog, true);
     if (embeddedPanel?.isConnected) drawPanel(embeddedPanel, false);
   }
+  // 推送场景：常用的直接露出，低频细项收进「更多选项」。「这一轮完成或失败」一个开关管 completed + failed 两个偏好。
+  const PUSH_SCENES = [
+    { keys: ["reply"], label: "回复写完了" },
+    { keys: ["completed", "failed"], label: "这一轮完成或失败" },
+    { keys: ["approval"], label: "需要我审批或处理" },
+    { keys: ["reminder"], label: "日程提醒", desc: "按日程设定的提前量" },
+  ];
+  const PUSH_MORE = [
+    { keys: ["currentSession"], label: "正在看的会话也提醒", desc: "默认只提醒你没在看的会话" },
+    { keys: ["preview"], label: "通知里显示消息摘要", desc: "关闭时只显示会话标题" },
+  ];
+  let moreOpen = false;
+  const sceneOn = scene => scene.keys.every(key => settings.preferences[key] !== false);
+  /** 系统通知权限的可读状态（原来在授权页单独一行，现在并进推送总开关那一行）。 */
+  function permissionInfo() {
+    if (!supported()) return { id: "unsupported", text: "当前浏览器不支持推送；iPhone 请从主屏幕应用打开" };
+    // Android 开启时会自己弹系统授权，所以不拦开关，只说明状态。
+    if (native) return nativeState.permission === true ? { id: "granted", text: "系统通知已允许" } : { id: "prompt", text: "开启时会请求系统通知权限" };
+    const permission = typeof Notification === "undefined" ? "default" : Notification.permission;
+    if (permission === "granted") return { id: "granted", text: "系统通知已允许" };
+    if (permission === "denied") return { id: "denied", text: "系统通知已拒绝，需要先在系统设置里允许", blocked: true };
+    return { id: "prompt", text: "还没有允许系统通知，开启时会询问" };
+  }
   function notificationHeading(container, closable) {
     if (closable) return h("div", { class: "notification-heading" }, h("strong", {}, "本设备会话通知"), h("button", { type: "button", class: "btn small", onclick: () => dialog.close(), "aria-label": "关闭通知设置" }, "关闭"));
-    const embedded = !closable;
-    const heading = container.querySelector('.settings-switch-row') || h('div', { class: `notification-heading settings-switch-row${embedded ? ' settings-row' : ''}` },
-      h(embedded ? 'span' : 'strong', { class: embedded ? 'settings-row-text' : '' },
-        h('strong', {}, '本设备会话通知'),
-        embedded ? h('p', {}, '会话完成、失败或需要你确认时提醒，不发送聊天正文。') : null),
-      h('input', { type: 'checkbox', role: 'switch', class: 'settings-switch', 'aria-label': '本设备会话通知', onchange: () => enabled() ? void disable() : void enable() }));
-    const control = heading.querySelector('input'); control.checked = !!enabled(); control.disabled = busy || !supported();
-    return heading;
+    const info = permissionInfo();
+    // 浏览器里系统权限已被拒绝且推送没开：开关拨了也开不了，给「去开启」（点了会说明要去系统 / 浏览器设置里允许）。
+    const control = info.blocked && !enabled()
+      ? h("button", { type: "button", class: "btn small", "data-notification-open-settings": "", disabled: busy, onclick: () => void enable() }, "去开启")
+      : h("input", { type: "checkbox", role: "switch", class: "settings-switch", "aria-label": "接收推送", checked: !!enabled(), disabled: busy || !supported(),
+          onchange: () => enabled() ? void disable() : void enable() });
+    return h("div", { class: "notification-heading settings-switch-row settings-row", "data-notification-permission": info.id },
+      h("span", { class: "settings-row-text" },
+        h("b", {}, "接收推送"),
+        h("p", { class: info.blocked ? "notification-permission is-blocked" : "notification-permission" }, info.text)),
+      control);
   }
   function updatePanel(container, heading, ...children) {
-    if (heading.parentNode === container) {
-      while (container.children.length > 1) container.lastElementChild.remove();
-      container.append(...children.filter(Boolean));
-    } else container.replaceChildren(heading, ...children.filter(Boolean));
+    // 重画时保住焦点：总开关 / 场景开关 / 折叠行被点过后焦点还在原位。
+    const active = document.activeElement;
+    const key = container.contains(active) ? (active.getAttribute("data-notification-setting") || (active.matches?.('[role="switch"][aria-label="接收推送"]') ? "master" : active.hasAttribute?.("data-notification-more") ? "more" : "")) : "";
+    container.replaceChildren(heading, ...children.flat(Infinity).filter(Boolean));
+    if (key === "master") container.querySelector('[role="switch"][aria-label="接收推送"]')?.focus();
+    else if (key === "more") container.querySelector("[data-notification-more]")?.focus();
+    else if (key) container.querySelector(`[data-notification-setting="${key}"]`)?.focus();
   }
   function notificationStatus(closable) {
-    const routine = new Set(['通知未开启', '通知已关闭', 'Android 通知未开启', 'Android 后台通知已开启', '后台通知已开启', '后台通知已开启，可在锁屏和关闭窗口后接收']);
+    // 「权限未允许」已经写在总开关那一行，设置页里不再重复一条状态。
+    const routine = new Set(['通知未开启', '通知已关闭', 'Android 通知未开启', 'Android 后台通知已开启', '后台通知已开启', '后台通知已开启，可在锁屏和关闭窗口后接收', '通知权限未允许，请重新开启']);
     const message = busy ? '正在处理…' : !supported() ? '当前浏览器不支持推送；iPhone 请从主屏幕应用打开' : status;
     return h('p', { role: 'status', class: 'notification-status', hidden: !closable && routine.has(message) }, message);
+  }
+  function sceneSwitch(scene, embedded) {
+    const id = scene.keys.join(",");
+    const input = h("input", { type: "checkbox", role: "switch", class: embedded ? "settings-switch" : "settings-switch sm", "aria-label": scene.label, checked: sceneOn(scene), disabled: busy, "data-notification-setting": id, onchange: e => void change(scene.keys, e.target.checked) });
+    if (!embedded) return h("label", { class: "notification-setting" }, h("span", {}, scene.label), input);
+    return h("div", { class: "settings-row notification-scene" },
+      h("span", { class: "settings-row-text" }, h("b", {}, scene.label), scene.desc ? h("p", {}, scene.desc) : null), input);
   }
   function drawPanel(container, closable) {
     if (native) {
@@ -298,22 +339,42 @@ window.sessionNotifications = (() => {
         notificationStatus(closable),
         closable ? h("button", { type: "button", class: "btn primary", disabled: busy, onclick: () => enabled() ? disable() : enable() }, enabled() ? "关闭本设备通知" : "开启本设备通知") : null,
         h("button", { type: "button", class: "btn", disabled: busy, onclick: () => void nativeOperation("notifications.settings") }, "打开系统通知设置"),
-        h("p", { class: "muted" }, "通过 Android 接收任务完成、失败和待审批提醒，不发送聊天正文。声音与震动后续测试；退出登录后停止推送。"));
+        closable ? h("p", { class: "muted" }, "通过 Android 接收任务完成、失败和待审批提醒，不发送聊天正文。审批与失败会震动，日程提醒有提示音；想调整可在「系统通知设置」里改。退出登录后停止推送。")
+          : enabled() ? null : offHint());
       return;
     }
-    const focused = document.activeElement?.getAttribute("data-notification-setting");
+    if (closable) {
+      updatePanel(container, notificationHeading(container, closable),
+        notificationStatus(closable),
+        h("button", { type: "button", class: "btn primary", disabled: busy, onclick: () => enabled() ? disable() : enable() }, enabled() ? "关闭本设备通知" : "开启本设备通知"),
+        ...[...PUSH_SCENES, ...PUSH_MORE].map(scene => sceneSwitch(scene, false)),
+        h("p", { class: "muted" }, "默认只显示会话标题，最后一条消息与紧接着的本轮完成会合并提醒。退出登录后停止推送。"),
+        recoveryNeeded ? h("button", { type: "button", class: "btn", disabled: busy, onclick: () => void restore() }, "重试恢复通知") : null,
+        h("button", { type: "button", class: "btn", disabled: busy || !enabled() || recoveryNeeded, onclick: () => void test() }, "发送测试通知"),
+        h("p", { class: "muted" }, "收不到测试通知时，请检查系统通知权限及网络。系统强制停止应用后可能无法接收。"),
+        ...diagnostics());
+      return;
+    }
+    // 设置页「通知」里的推送卡：推送没开时下面的场景收起，不再显示成「开着」。
+    const on = enabled() || recoveryNeeded;
     updatePanel(container, notificationHeading(container, closable),
       notificationStatus(closable),
-      closable ? h("button", { type: "button", class: "btn primary", disabled: busy, onclick: () => enabled() ? disable() : enable() }, enabled() ? "关闭本设备通知" : "开启本设备通知") : null,
-      ...Object.entries({ reply: "助手消息生成完成", completed: "本轮完成", failed: "本轮失败", approval: "需要审批或人工处理", reminder: "日程提醒（提前多久见日程）", currentSession: "正在阅读的会话也提醒", preview: "在系统通知中显示消息摘要" }).map(([key, label]) =>
-        h("label", { class: "notification-setting" }, h("span", {}, label), h("input", { type: "checkbox", class: "settings-switch sm", checked: settings.preferences[key], disabled: busy, "data-notification-setting": key, onchange: e => void change(key, e.target.checked) }))),
-      h("p", { class: "muted" }, "助手消息生成完成指一条面向你的消息生成结束；本轮完成或失败指一次执行结束。默认只显示会话标题，最后一条消息与紧接着的本轮完成会合并提醒。退出登录后停止推送。"),
-      recoveryNeeded ? h("button", { type: "button", class: "btn", disabled: busy, onclick: () => void restore() }, "重试恢复通知") : null,
-      h("button", { type: "button", class: "btn", disabled: busy || !enabled() || recoveryNeeded, onclick: () => void test() }, "发送测试通知"),
-      h("p", { class: "muted" }, "收不到测试通知时，请检查系统通知权限及网络。系统强制停止应用后可能无法接收。"),
-      ...diagnostics()
-    );
-    if (focused) container.querySelector(`[data-notification-setting="${focused}"]`)?.focus();
+      // 关着时诊断记录直接露出（为什么关掉的）；开着时收在「更多选项」里。
+      on ? PUSH_SCENES.map(scene => sceneSwitch(scene, true)) : [...diagnostics(), offHint()],
+      on ? h("button", { type: "button", class: "settings-row settings-fold-row", "data-notification-more": "", "aria-expanded": String(moreOpen), "aria-controls": "notification-more",
+        onclick: event => { moreOpen = !moreOpen; event.currentTarget.setAttribute("aria-expanded", String(moreOpen)); const body = container.querySelector("#notification-more"); if (body) body.hidden = !moreOpen; } },
+        h("span", { class: "settings-row-text" }, h("b", {}, "更多选项"), h("p", {}, "正在看的会话也提醒、通知里显示摘要、测试通知")),
+        h("span", { class: "settings-nav-arrow", "aria-hidden": "true" }, "›")) : null,
+      on ? h("div", { class: "settings-fold-body", id: "notification-more", hidden: !moreOpen },
+        ...PUSH_MORE.map(scene => sceneSwitch(scene, true)),
+        recoveryNeeded ? h("div", { class: "settings-row" }, h("span", { class: "settings-row-text" }, h("b", {}, "通知待恢复"), h("p", {}, "浏览器的推送订阅需要重新登记")),
+          h("button", { type: "button", class: "btn small", disabled: busy, onclick: () => void restore() }, "重试恢复通知")) : null,
+        h("div", { class: "settings-row" }, h("span", { class: "settings-row-text" }, h("b", {}, "收不到通知？"), h("p", {}, "先发一条试试，还不行就检查系统通知设置")),
+          h("button", { type: "button", class: "btn small", disabled: busy || !enabled() || recoveryNeeded, onclick: () => void test() }, "发送测试通知")),
+        ...diagnostics()) : null);
+  }
+  function offHint() {
+    return h("p", { class: "notification-off-hint", "data-notification-off": "" }, "推送没开，回复、本轮结果、审批和日程提醒都不会推到这台设备；开启后再选要推送哪些。");
   }
   function diagnostics() {
     const d = readDiag(), when = at => new Date(at).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });

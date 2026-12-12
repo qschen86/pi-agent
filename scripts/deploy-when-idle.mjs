@@ -472,7 +472,7 @@ function gateWithRecheck({ repo, root, sha, gate, recheck, worktree }) {
   const seen = tree ? readRecheckMemo(root)[tree] : undefined;
   if (seen && !seen.ok) return { ...first, detail: `${failureSentence(first.detail)}（这份候选已自动补检过：${seen.detail}）` };
   // 写进这台宿主（root）的守候日志：测试用临时 root 时不会写到真实日志里
-  const say = (msg) => { try { const file = whenIdleDirs(root).log; mkdirSync(dirname(file), { recursive: true }); appendFileSync(file, `[${new Date().toISOString().replace("T", " ").slice(0, 19)}] ${msg}\n`); } catch { /* 日志写不进去不影响判定 */ } };
+  const say = (msg) => { try { const file = whenIdleDirs(root).log; mkdirSync(dirname(file), { recursive: true }); appendFileSync(file, `[${new Date().toLocaleString("sv-SE")}] ${msg}\n`); /* 与守候日志其它行同一口径（本机时间），设置页按本机时间解析 */ } catch { /* 日志写不进去不影响判定 */ } };
   let wt;
   try { wt = worktree(); } catch (e) { return { ...first, detail: `${failureSentence(first.detail)}（没法自动补检：${String(e?.message ?? e).slice(0, 120)}）` }; }
   let result;

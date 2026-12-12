@@ -263,7 +263,7 @@
     const single = picked.length === 1;
     const title = (r) => runtimeLabel(r.runtime) + " · " + r.versionLabel + " · #" + r.rep;
 
-    const phoneBtn = h("button", { class: "btn small", type: "button", "aria-pressed": String(S.phone), onclick: () => { S.phone = !S.phone; renderMain(); } }, S.phone ? "手机宽度 390 ✓" : "手机宽度 390");
+    const phoneBtn = h("button", { class: "btn small", type: "button", "aria-pressed": String(S.phone), onclick: () => { S.phone = !S.phone; renderMain(); } }, S.phone ? ["手机宽度 390 ", piMark("check")] : "手机宽度 390");
     const head = h("div", { class: "eval-head" }, back,
       h("h1", { class: "eval-head__title" }, single ? title(picked[0]) : "对比 " + picked.length + " 个结果"),
       h("span", { class: "muted small" }, suite.name + " / " + testCase.title),

@@ -206,7 +206,7 @@
   /**
    * 预览右下角的产物控件：
    * - 未加入：一个「＋ 加入产物」按钮；点击后交给 DeepSeek 打标并直接入库，不再弹半屏。
-   * - 已加入：按钮变成「✓ 已加入」，上面是一排标签；点 ✓ 移出（可撤销），点标签打开和待办同款的两列目录改标签。
+   * - 已加入：按钮变成「对勾 已加入」，上面是一排标签；点对勾移出（可撤销），点标签打开和待办同款的两列目录改标签。
    * 控件由调用方放进图片放大器 / 文件预览，样式固定右下角。
    */
   function control(options = {}) {
@@ -303,7 +303,7 @@
       main.setAttribute("aria-label", item ? "已加入产物，点击移出" : busy ? "正在打标" : errorText ? "打标失败，点击重试" : "加入产物");
       main.title = item ? "已加入产物 · 点击移出" : errorText || "按内容自动打标，加入产物";
       if (busy) main.replaceChildren(hh("span", { class: "artifact-collect-spinner", "aria-hidden": "true" }), "打标中…");
-      else if (item) main.replaceChildren(hh("span", { class: "artifact-collect-check", "aria-hidden": "true" }, "✓"), "已加入");
+      else if (item) main.replaceChildren(hh("span", { class: "artifact-collect-check", "aria-hidden": "true" }, piMark("check")), "已加入");
       else if (errorText) main.replaceChildren("打标失败 · 重试");
       else main.replaceChildren("＋ 加入产物");
       if (options.compact || (compact && removed)) {
@@ -532,7 +532,7 @@
               return hh("button", {
                 type: "button", class: "artifact-tag-row" + (on ? " active" : ""), "aria-pressed": String(on), disabled: state.busy,
                 onclick: () => toggle(category),
-              }, hh("span", { class: "artifact-tag-check", "aria-hidden": "true" }, on ? "✓" : ""), category.name);
+              }, hh("span", { class: "artifact-tag-check", "aria-hidden": "true" }, on ? piMark("check") : ""), category.name);
             })
             : hh("p", { class: "muted small" }, primary ? "还没有二级标签，在下面新建一个" : "先选一个一级分类"),
           primary ? hh("div", { class: "artifact-tag-create" },
@@ -639,7 +639,7 @@
             else ctx.selected.add(category.id);
             draw();
           },
-        }, on ? "✓ " : "", category.name);
+        }, on ? piMark("check", category.name) : category.name);
       };
       const groups = primaries().map((primary) => {
         const kids = childrenOf(primary.id);

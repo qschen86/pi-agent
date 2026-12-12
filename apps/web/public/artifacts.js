@@ -623,7 +623,7 @@
         document.body.append(ta); ta.select();
         try { if (!document.execCommand("copy")) throw new Error("copy failed"); } finally { ta.remove(); }
       }
-      btn.textContent = "✓ 已复制";
+      btn.replaceChildren(...piMark("check", "已复制"));
     } catch { btn.textContent = "复制失败"; }
     setTimeout(() => { btn.textContent = old; }, 1500);
   }

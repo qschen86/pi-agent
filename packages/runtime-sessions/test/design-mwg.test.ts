@@ -87,6 +87,21 @@ describe("manager：现代网页写法只记录、下一轮提醒，不续发", 
     await mgr.sendTurn(pid, { idempotencyKey: key, prompt, expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
   };
 
+  it("设计轮次日志（v4.32）：轮前载入规范记版本，回合结束每道设计检查各记一行结论（不记进行中）", async () => {
+    const rows: Array<Record<string, unknown>> = [];
+    mgr.setDesignJournal((r) => rows.push(r as never));
+    const pid = await start();
+    put("apps/web/public/notes.js", "input.onkeydown = e => { if (e.key === 'Enter') save(); };\n");
+    next = { ok: true, findings: [finding("apps/web/public/notes.js")], scanned: 1 };
+    finish(0);
+    await until(() => rows.some((r) => r.kind === "gate" && r.id === "design-mwg"), 15000);
+    expect(rows.find((r) => r.kind === "context")).toMatchObject({ session: pid, turnNo: 1, mode: "full", apps: expect.any(Array) });
+    const gates = rows.filter((r) => r.kind === "gate").map((r) => [r.id, r.state]);
+    expect(gates).toEqual(expect.arrayContaining([["design-drift", "passed"], ["design-mwg", "advisory"]]));
+    expect(gates.some(([, st]) => st === "running")).toBe(false);
+    expect(rows.every((r) => r.session === pid && r.turnNo === 1)).toBe(true);
+  }, 60000);
+
   it("首轮规范入口带上 MWG 一行", async () => {
     await start();
     expect(driver.turns[0]!.args.prompt).toContain(DESIGN_MWG_LINE);

@@ -8,7 +8,7 @@ import {
   extractUserContent, isRemediationInput, isUserAuthored, originOf, PRODUCERS, producerOfLegacyActor,
   reservedOriginField, resolveMessageOrigin, webUserOrigin, type MessageSegment
 } from "../src/message-origin.js";
-import { visibleTurns } from "../src/turn-presentation.js";
+import { presentRounds, visibleTurns } from "../src/turn-presentation.js";
 import type { TurnRecord } from "../src/types.js";
 import { FakeDriver, tick, until } from "./fake-driver.js";
 
@@ -95,6 +95,23 @@ describe("用户轮次（V3.2 §6.1）", () => {
     const v = visibleTurns(turns);
     expect(v.map((x) => [x.displayTurnNo, x.executionTurnNos])).toEqual([[1, [1, 2, 3]], [2, [4, 5]], [3, [6]]]);
     expect(v[0]!.promptPreview).toBe("p1");
+  });
+  it("用户手动触发的部署占一个显示轮次号：按登记时间插进对话轮次之间，后面的轮次顺延；执行轮次号不变", () => {
+    const at = (min: number) => new Date(Date.UTC(2026, 11, 11, 2, min)).toISOString();
+    const turns = [
+      t(1, { origin: webUserOrigin("local"), startedAt: at(0) }),
+      t(2, { origin: originOf("harness.quota-resume"), startedAt: at(5) }),
+      t(3, { origin: webUserOrigin("local"), startedAt: at(30) }),
+      t(4, { origin: webUserOrigin("local") })
+    ];
+    const rounds = [{ requestId: "r2", sha: "b".repeat(40), at: at(40) }, { requestId: "r1", sha: "a".repeat(40), at: at(10) }];
+    const v = presentRounds(turns, rounds);
+    // 1 轮（含额度续聊）→ 部署 r1 → 3 → 4（没有开始时间，部署不插到它前面）→ 部署 r2
+    expect(v.turns.map((x) => [x.displayTurnNo, x.executionTurnNos])).toEqual([[1, [1, 2]], [3, [3]], [4, [4]]]);
+    expect(v.deployRounds.map((r) => [r.requestId, r.displayTurnNo])).toEqual([["r1", 2], ["r2", 5]]);
+    expect(visibleTurns(turns, rounds).map((x) => x.displayTurnNo)).toEqual([1, 3, 4]);
+    // 没有部署轮时编号不变
+    expect(visibleTurns(turns).map((x) => x.displayTurnNo)).toEqual([1, 2, 3]);
   });
   it("首轮就是平台任务（自愈 / 升级会话）时自成第 1 轮", () => {
     expect(visibleTurns([t(1, { origin: originOf("harness.self-heal") }), t(2, { origin: webUserOrigin("local") })]).map((x) => x.displayTurnNo)).toEqual([1, 2]);

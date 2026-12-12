@@ -138,13 +138,13 @@ const ROOT='#/settings/designharness',LEGACY=ROOT+'/rules',TAB_STATE='piDesignHa
 let activeRoute='',filePage=null,readerScroll=0,entrySection='overview',tabLayer=false,tabOwner='',dhPreviewHandle=null;
 const editors=new Map(),fileCache=new Map();
 // 首页（ROOT）以「等你拍板」为中心；原来的分区视图挪到「规则与原理」（LEGACY），文件 / 分层 / 流程页都挂在它下面。
-function routeInfo(){const token=location.hash.startsWith(ROOT+'/')?location.hash.slice(ROOT.length+1):'';if(!token)return{kind:'home',key:'home'};if(token==='rules')return{kind:'root',key:'root'};if(token==='records')return{kind:'records',key:token};let p=/^app-([a-z][a-z0-9-]*)$/.exec(token);if(p)return{kind:'app',appId:p[1],key:token};p=/^approve-([a-z][a-z0-9-]*)-(r\d{4,})$/.exec(token);if(p)return{kind:'approve',appId:p[1],revision:p[2],key:token};const m=/^(layer|file|quote)-(\d+)(?:-from-(\d+))?$/.exec(token);if(!m)return{kind:'home',key:'home'};let kind=m[1],id=Number(m[2]);const parent=m[3]===undefined?null:Number(m[3]);
+function routeInfo(){const token=location.hash.startsWith(ROOT+'/')?location.hash.slice(ROOT.length+1):'';if(!token)return{kind:'home',key:'home'};if(token==='rules')return{kind:'root',key:'root'};if(token==='records')return{kind:'records',key:token};if(token==='todos')return{kind:'todos',key:token};let p=/^app-([a-z][a-z0-9-]*)$/.exec(token);if(p)return{kind:'app',appId:p[1],key:token};p=/^approve-([a-z][a-z0-9-]*)-(r\d{4,})$/.exec(token);if(p)return{kind:'approve',appId:p[1],revision:p[2],key:token};const m=/^(layer|file|quote)-(\d+)(?:-from-(\d+))?$/.exec(token);if(!m)return{kind:'home',key:'home'};let kind=m[1],id=Number(m[2]);const parent=m[3]===undefined?null:Number(m[3]);
  // The settings route whitelist only admits layer / file / quote, so flow pages ride on file-<FILES.length + tab>.
  if(kind==='file'&&parent===null&&id>=FILES.length){kind='flow';id-=FILES.length;}
  if(!({layer:LAYERS,flow:FLOWS}[kind]||FILES)[id]||parent!==null&&!LAYERS[parent])return{kind:'home',key:'home'};return{kind,id,parent,key:token};}
 function pageRoute(kind,id,parent=layer){return `${ROOT}/${kind}-${id}${kind!=='layer'&&parent!==null?'-from-'+parent:''}`;}
 function navigate(hash){if(location.hash===hash){activeRoute='';syncRoute();return;}if(window.piRouter?.navigate)window.piRouter.navigate(hash);else location.hash=hash;}
-function navigation(){const r=routeInfo();if(r.kind==='home')return{internal:false,title:'设计 harness',backHref:'#/settings',backLabel:'返回设置'};if(r.kind==='root')return{internal:true,title:'规则与原理',backHref:ROOT,backLabel:tabLayer?'返回进入时的标签':'返回设计 harness'};if(r.kind==='records')return{internal:true,title:'检查与上线记录',backHref:ROOT,backLabel:'返回设计 harness'};if(r.kind==='app')return{internal:true,title:ovApp(r.appId)?.name||'应用',backHref:ROOT,backLabel:'返回设计 harness'};if(r.kind==='approve')return{internal:true,title:'批准风格变更',backHref:appRoute(r.appId),backLabel:'返回'+(ovApp(r.appId)?.name||'应用')};return{internal:true,title:r.kind==='flow'?'核心工作流':r.kind==='layer'?LAYERS[r.id].name:r.kind==='file'?FILES[r.id].name:'引用并修改',backHref:r.kind==='quote'?pageRoute('file',r.id,r.parent):r.kind==='file'&&r.parent!==null?pageRoute('layer',r.parent):LEGACY,backLabel:r.kind==='quote'?'返回文档':r.kind==='file'&&r.parent!==null?'返回'+LAYERS[r.parent].name:'返回规则与原理'};}
+function navigation(){const r=routeInfo();if(r.kind==='home')return{internal:false,title:'设计 harness',backHref:'#/settings',backLabel:'返回设置'};if(r.kind==='root')return{internal:true,title:'规则与原理',backHref:ROOT,backLabel:tabLayer?'返回进入时的标签':'返回设计 harness'};if(r.kind==='records')return{internal:true,title:'检查与上线记录',backHref:ROOT,backLabel:'返回设计 harness'};if(r.kind==='todos')return{internal:true,title:'等你拍板',backHref:ROOT,backLabel:'返回设计 harness'};if(r.kind==='app')return{internal:true,title:ovApp(r.appId)?.name||'应用',backHref:ROOT,backLabel:'返回设计 harness'};if(r.kind==='approve')return{internal:true,title:'批准风格变更',backHref:appRoute(r.appId),backLabel:'返回'+(ovApp(r.appId)?.name||'应用')};return{internal:true,title:r.kind==='flow'?'核心工作流':r.kind==='layer'?LAYERS[r.id].name:r.kind==='file'?FILES[r.id].name:'引用并修改',backHref:r.kind==='quote'?pageRoute('file',r.id,r.parent):r.kind==='file'&&r.parent!==null?pageRoute('layer',r.parent):LEGACY,backLabel:r.kind==='quote'?'返回文档':r.kind==='file'&&r.parent!==null?'返回'+LAYERS[r.parent].name:'返回规则与原理'};}
 function historyOwner(){const n=history.state?.piNav;return n?`${n.gen}:${n.idx}`:LEGACY;}
 function syncTabLayer(){if(location.hash!==LEGACY)return;if(window.piTabHistory){const owner=historyOwner();if(history.state?.[TAB_STATE]?.owner!==owner){window.piTabHistory.beginPage?.();history.replaceState({...history.state,[TAB_STATE]:{owner}},'',location.href);}tabOwner=owner;return;}const owner=historyOwner(),marker=history.state?.[TAB_STATE];if(marker?.owner===owner){tabOwner=owner;entrySection=marker.entry;section=marker.current;tabLayer=true;}else if(tabOwner!==owner){tabOwner=owner;entrySection=section;tabLayer=false;if(marker){const state={...history.state};delete state[TAB_STATE];history.replaceState(state,'',location.href);}}}
 function mainSection(){return section==='workflow'||section==='loop'||section==='review'||section==='baseline'?'workflow':section==='assets'||section==='vars'||section==='components'||section==='contracts'?'assets':section==='log'?'log':'overview';}
@@ -507,7 +507,7 @@ function contractsView(){
  contractApp=app.appId;
  const chips=`<div class="dh-asset-bar rt-chips" role="group" aria-label="选择应用">${contracts.apps.map(a=>`<button type="button" class="filter-chip" aria-pressed="${a.appId===app.appId}" data-action="chooseContractApp('${esc(a.appId)}')">${esc(a.name)}${a.activeRevision?` · ${esc(a.activeRevision)}`:''}</button>`).join('')}</div>`;
  const active=app.revisions.find(r=>r.revision===app.activeRevision);
- const meta=`<section class="dh-asset-meta"><div class="dh-asset-meta-head"><h3>${esc(app.name)}</h3>${contractTag(app)}</div><div class="dh-asset-stats"><span>模式 ${esc(app.mode)}</span><span>适配器 ${esc(app.adapterId)}</span><span>token 权威 ${esc(app.tokenAuthority)}</span><span>${app.revisions.length} 个版本</span></div>${active?`<div class="dh-asset-links"><span class="muted">生效 ${esc(active.revision)} · ${esc(active.digest.slice(0,12))}</span></div>`:''}</section>`;
+ const meta=`<section class="dh-asset-meta"><div class="dh-asset-meta-head"><h3>${esc(app.name)}</h3>${contractTag(app)}</div><div class="dh-asset-stats"><span>适配器 ${esc(app.adapterId)}</span><span>token 权威 ${esc(app.tokenAuthority)}</span><span>${app.revisions.length} 个版本</span></div>${active?`<div class="dh-asset-links"><span class="muted">生效 ${esc(active.revision)} · ${esc(active.digest.slice(0,12))}</span></div>`:''}</section>`;
  const notice=contractNotice?`<p class="dh-contract-notice" role="status">${esc(contractNotice)}</p>`:'';
  const health=app.validation?`<section class="dh-contract-health"><div class="section-head"><h3>生效版本校验</h3><small>${app.validation.ok?'通过':'有错误'}</small></div>${findingsHtml(app.validation.findings)}</section>`:'';
  const form=contractForm&&contractForm.appId===app.appId?formHtml():'';
@@ -643,6 +643,7 @@ async function contractSubmit(){
   else if(f.kind==='activate')result=await api('/api/design-harness/contracts/'+encodeURIComponent(f.appId)+'/activate',{method:'POST',body:JSON.stringify({revision:f.revision,expectedRevision:expected,approvedBy:f.approver,reason:f.reason||undefined})});
   else result=await api('/api/design-harness/contracts/'+encodeURIComponent(f.appId)+'/rollback',{method:'POST',body:JSON.stringify({targetRevision:f.revision,expectedRevision:expected,approvedBy:f.approver,reason:f.reason})});
   contractForm=null;contractDetail=null;
+  if(f.kind!=='draft')void rebindStart(f.appId,result);
   await loadContracts();
   contractNotice=f.kind==='draft'?`已起草 ${result.revision}：还没生效，校验通过后由人批准。`:f.kind==='activate'?`已生效 ${result.activeRevision}（原 ${result.prevActive||'无'}）。`:`已回退到 ${result.activeRevision}（原 ${result.prevActive}）。`;
   home();
@@ -700,13 +701,17 @@ async function reviewStart(){
  reviewSchedule();home();
 }
 // ---- 首页 / 记录 / 应用详情 / 批准页 / 改风格弹层：数据来自 /api/design-harness/overview（只读汇总）与设计合同接口 ----
-const MODE_ORDER=['enforced','advisory','off'];
-const MODE_TEXT={enforced:['严格','没通过检查就不能上线。平台维护的应用默认都是这一档。'],advisory:['只提醒','检查照做，查出问题只提醒、不拦上线；完全没检查过的改动仍会拦下。'],off:['不检查','不做界面检查，也不拦上线。只建议给临时试验的应用用。']};
-const EV_TONE={checked:'ok','check-failed':'warn',reworked:'warn',blocked:'bad',bypassed:'bad',approved:'accent',reviewed:'neutral',mode:'neutral'};
-const REC_FILTERS=[['all','全部'],['blocked','拦下的'],['bypassed','绕过的']];
+const EV_TONE={checked:'ok','check-failed':'warn',reworked:'warn',blocked:'bad',rechecked:'ok',bypassed:'bad',approved:'accent',reviewed:'neutral',mode:'neutral'};
+const REC_FILTERS=[['all','全部'],['issue','有问题'],['blocked','拦下'],['bypassed','绕过']];
+// 检查与上线记录（v4.32）：按会话 / 按应用两种粒度；数据来自 /api/design-harness/sessions（单独接口，首页不背这份数据）
+const REC_VIEWS=[['session','按会话'],['app','按应用']];
+const CK_LABEL={token:'Token',component:'组件',page:'页面',mwg:'现代写法',review:'AI 评审',prototype:'原型验收'};
+const CK_SHORT={token:'Token',component:'组件',page:'页面',mwg:'写法',review:'评审',prototype:'原型'};
+const RESULT={passed:['ok','通过'],reworked:['warn','返工后通过'],blocked:['bad','拦下'],bypassed:['bad','紧急绕过'],failed:['bad','检查没过'],pending:['','未上线']};
+const MODE_NAME={enforced:'严格',advisory:'只提醒',off:'不检查'};
 const SAFE_ICON_RE=/^\/(?:icons|games\/[a-z0-9-]+)\/[\w.-]+\.(?:svg|png)$/;
 const APPROVER_KEY='piDesignApprover';
-let ov=null,ovLoading=false,ovError='',showAllApps=false,recFilter='all',recApp='',modePick=null,approve=null,appShots={},landPanel=null,requestDlg=null,fixing={};
+let ov=null,ovLoading=false,ovError='',showAllApps=false,recFilter='all',recApp='',recView='session',recOpen=new Set(),recData=null,recLoading=false,recError='',approve=null,appShots={},landPanel=null,requestDlg=null,fixing={};
 function appRoute(id){return `${ROOT}/app-${id}`;}
 function ovApp(id){return ov?.apps?.find(a=>a.appId===id)||null;}
 function revNo(rev){const n=Number(String(rev||'').replace(/^r/,''));return n?`第 ${n} 版`:String(rev||'');}
@@ -717,13 +722,13 @@ function md(v){return shDate(v,{dateStyle:'short'}).slice(5);}
 function hhmm(v){return shDate(v,{hour:'2-digit',minute:'2-digit',hour12:false});}
 // 应用名要等汇总读到才知道：读到后就地补上设置顶栏的标题与返回（同 dev-harness 的做法）。
 function syncHeader(){const head=shell?.closest('.settings-app')?.querySelector('.settings-app-head');if(!head)return;const nav=navigation();const h1=head.querySelector('.settings-app-title h1');if(h1&&(window.matchMedia('(max-width: 760px)').matches||nav.internal))h1.textContent=nav.title;const back=head.querySelector('.settings-back');if(back){back.setAttribute('href',nav.backHref);back.setAttribute('aria-label',nav.backLabel);}}
-function paintPage(){syncHeader();const r=routeInfo();if(r.kind==='home')paintHome();else if(r.kind==='records')paintRecords();else if(r.kind==='app')paintApp(r.appId);else if(r.kind==='approve')paintApprove(r);else return;window.piSegSync?.();}
+function paintPage(){syncHeader();const r=routeInfo();if(r.kind==='home')paintHome();else if(r.kind==='records')paintRecords();else if(r.kind==='todos')paintTodos();else if(r.kind==='app')paintApp(r.appId);else if(r.kind==='approve')paintApprove(r);else return;window.piSegSync?.();}
 function repaintPage(kinds){const k=routeInfo().kind;if(kinds.includes(k)&&shell?.isConnected)paintPage();}
 async function loadOverview(){
  if(ovLoading)return;ovLoading=true;ovError='';
  try{ov=await api('/api/design-harness/overview');}
  catch(e){ovError=e?.message||'请检查连接后重试。';}
- finally{ovLoading=false;repaintPage(['home','records','app','approve']);}
+ finally{ovLoading=false;repaintPage(['home','todos','records','app','approve']);}
 }
 function ovRetry(){ov=null;ovError='';paintPage();void loadOverview();}
 function ovGate(){
@@ -743,50 +748,132 @@ function decisionCard(d,i,first){
   const state=starting?{badge:'正在交给 AI',text:'正在新建会话…'}:!j||j.gone?null:j.busy?{badge:'AI 正在修',text:'AI 在独立工作区改这一页，改完平台会自动检查并重新评审。'}:Date.parse(j.createdAt)>Date.parse(d.at)?{badge:'等复查',text:'AI 这轮停下了，还没有新的评审结果。打开会话看它改了什么，或者再让它修一次。'}:{badge:'复查仍有问题',text:`AI 修过一次，重新评审还有 ${n} 个问题。`};
   const fixBtn=starting||j?.busy?'':`<button type="button" class="btn${first?' primary':''}" data-action="fixReview(${i})">${j&&!j.gone?'再让 AI 修':'让 AI 修'}</button>`;
   const open=j&&!j.gone?`<a class="btn${j.busy?(first?' primary':''):' ghost'}" href="#/rt/${esc(encodeURIComponent(j.sessionId))}">打开会话</a>`:'';
-  return `<article class="card dh-todo"><div class="dh-todo-head">${appIcon(a,'dh-appicon is-sm')}<span class="muted">${who} · ${esc(d.route||'')} · 视觉评审</span><span class="badge ${state?'accent':'warn'}">${esc(state?.badge||`${n} 个问题`)}</span></div><h3>${esc(d.title)}</h3>${state?`<p class="muted dh-todo-ai" role="status">${esc(state.text)}</p>`:''}${shots?`<div class="dh-todo-shots">${shots}</div>`:''}<div class="dh-todo-actions">${fixBtn}${open}<button type="button" class="btn ghost" data-action="dismissDecision(${i})">不算问题</button></div></article>`;}
+  return `<article class="card dh-todo"><div class="dh-todo-head">${appIcon(a,'dh-appicon is-sm')}<span class="muted">${who} · ${esc(d.route||'')} · 视觉评审</span><span class="badge ${state?'accent':'warn'}">${esc(state?.badge||(d.occurrences>1?`已出现 ${d.occurrences} 次`:`${n} 个问题`))}</span></div><h3>${esc(d.title)}</h3>${state?`<p class="muted dh-todo-ai" role="status">${esc(state.text)}</p>`:''}${shots?`<div class="dh-todo-shots">${shots}</div>`:''}<div class="dh-todo-actions">${fixBtn}${open}<button type="button" class="btn ghost" data-action="dismissDecision(${i})" aria-label="稍后再说：下次评审再报这一页时重新提醒">稍后再说</button><button type="button" class="btn ghost" data-action="dismissNotIssue(${i})" aria-label="不是问题：之后评审不再报同一个问题">不是问题</button></div></article>`;}
  if(d.kind==='baseline'){const shots=(d.baselineShots||[]).map((s,k)=>`<button type="button" class="dh-todo-shot" data-action="decisionZoom(${i*10+k})" aria-label="放大看 ${esc(s.route)} ${s.viewport==='pc'?'电脑':'手机'}${s.theme==='dark'?'夜间':'浅色'}"><img src="${esc(blUrl('compare',s.compareId,s.name))}" alt="" loading="lazy" decoding="async"></button>`).join('');
   return `<article class="card dh-todo"><div class="dh-todo-head">${appIcon(a,'dh-appicon is-sm')}<span class="muted">${who} · 视觉基准</span><span class="badge warn">待确认</span></div><h3>${esc(d.title)}</h3><p class="muted">${esc(d.detail)}</p>${shots?`<div class="dh-todo-shots">${shots}</div>`:''}<div class="dh-todo-actions"><button type="button" class="btn${first?' primary':''}" data-action="openBaselines()">去确认</button></div></article>`;}
  return `<article class="card dh-todo is-bad"><div class="dh-todo-head">${a?appIcon(a,'dh-appicon is-sm'):''}<span class="muted">${md(d.at)} ${esc(hhmm(d.at))} · 上线记录</span><span class="badge bad">紧急绕过</span></div><h3>${esc(d.title)}</h3><p class="muted">${esc(d.detail)}</p><div class="dh-todo-actions"><button type="button" class="btn${first?' primary':''}" data-action="dismissDecision(${i})">知道了</button><button type="button" class="btn ghost" data-action="openRecords('bypassed')">看上线记录</button></div></article>`;
 }
-function appRow(a){const draft=a.draftRevision?'<span class="badge accent">有草稿</span>':'',issue=a.issues?`<span class="badge warn">${esc(a.issues)} 个问题</span>`:'',mode=a.mode!=='enforced'?`<span class="badge">${esc(MODE_TEXT[a.mode]?.[0]||a.mode)}</span>`:'';
- return `<button type="button" class="settings-row settings-row-link dh-app-row" data-action="openApp('${esc(a.appId)}')">${appIcon(a)}<span class="settings-row-text"><b>${esc(a.name)}</b><p>${a.activeRevision?`风格${esc(revNo(a.activeRevision))}`:'还没有生效的风格版本'}</p></span>${issue||draft||mode}<span class="settings-row-chev" aria-hidden="true">›</span></button>`;}
+function appRow(a){const draft=a.draftRevision?'<span class="badge accent">有草稿</span>':'',issue=a.issues?`<span class="badge warn">${esc(a.issues)} 个问题</span>`:'';
+ return `<button type="button" class="settings-row settings-row-link dh-app-row" data-action="openApp('${esc(a.appId)}')">${appIcon(a)}<span class="settings-row-text"><b>${esc(a.name)}</b><p>${a.activeRevision?`风格${esc(revNo(a.activeRevision))}`:'还没有生效的风格版本'}</p></span>${issue||draft}<span class="settings-row-chev" aria-hidden="true">›</span></button>`;}
 function paintHome(){
  const gate=ovGate();if(gate){app.innerHTML=gate;return;}
  const s=ov.status,sum=ov.summary,ds=ov.decisions||[];
- const status=`<section class="card dh-status is-${esc(s.tone)}" role="status"><span class="dh-status-mark">${statusIcon(s.tone)}</span><div><h2>${esc(s.title)}</h2><p class="muted">${esc(s.detail)}</p></div></section>`;
+ const mark=`<span class="dh-status-mark">${statusIcon(s.tone)}</span>`;
+ // 有待办时状态卡就是「等你拍板」的入口：按类型报数，点进二级页逐件处理；首页不再平铺卡片。
+ const status=ds.length?`<a class="card dh-status dh-status-link is-${esc(s.tone)}" href="${ROOT}/todos" data-action="openTodos()">${mark}<span class="dh-status-text"><h2>${esc(s.title)}</h2><p class="muted">${esc(s.detail)}</p><span class="dh-kinds">${decisionKinds(ds).map(([k,label,n])=>`<span class="dh-kind is-${k}">${label} <b>${n}</b></span>`).join('')}</span><span class="dh-status-go">去处理（${ds.length} 件）<span class="settings-row-chev" aria-hidden="true">›</span></span></span></a>`:`<section class="card dh-status is-${esc(s.tone)}" role="status">${mark}<div><h2>${esc(s.title)}</h2><p class="muted">${esc(s.detail)}</p></div></section>`;
  const unav=ov.unavailable?.length?`<p class="dh-unavail muted" role="note">这次没读到：${esc(ov.unavailable.join('、'))}。下面的数字不含这部分，不代表没有。</p>`:'';
- const stats=`<div class="dh-stats" role="group" aria-label="最近 ${esc(ov.days)} 天"><button type="button" data-action="openRecords('all')"><b>${esc(sum.checks)}</b><span>次自动检查</span></button><button type="button" data-action="openRecords('all')"><b>${esc(sum.reworks)}</b><span>次自动返工</span></button><button type="button" data-action="openRecords('blocked')"><b>${esc(sum.blocks)}</b><span>次拦下上线</span></button></div><p class="dh-stats-note muted">最近 ${esc(ov.days)} 天</p>`;
- const todo=`<div class="section-head dh-home-h"><h2>等你拍板${ds.length?` <small>${ds.length} 件</small>`:''}</h2></div>`+(ds.length?`<div class="dh-todo-list">${ds.map((d,i)=>decisionCard(d,i,i===0)).join('')}</div>`:'<div class="empty dh-empty"><strong>没有要你决定的事</strong><p class="muted">风格草稿、评审发现的问题、和基准不同的画面和紧急绕过，都会出现在这里。</p></div>');
+ const stats=`<div class="dh-stats" role="group" aria-label="最近 ${esc(ov.days)} 天"><button type="button" data-action="openRecords('all')"><b>${esc(sum.checks)}</b><span>次自动检查</span></button><button type="button" data-action="openRecords('all')"><b>${esc(sum.reworks)}</b><span>次自动返工</span></button><button type="button" data-action="openRecords('blocked')"><b>${esc(sum.blocks)}</b><span>次拦下上线</span></button></div><p class="dh-stats-note muted">最近 ${esc(ov.days)} 天${sum.rechecks?`，另有 ${esc(sum.rechecks)} 次门禁没过但合并后自动补检通过`:''}</p>`;
  const sorted=[...ov.apps].sort((x,y)=>(y.issues+(y.draftRevision?1:0))-(x.issues+(x.draftRevision?1:0)));
  const shown=showAllApps?sorted:sorted.slice(0,4),rest=sorted.length-shown.length;
  const apps=`<div class="section-head dh-home-h"><h2>我的应用 <small>${sorted.length} 个</small></h2></div><section class="card settings-rows dh-rows">${shown.map(appRow).join('')}${rest>0?`<button type="button" class="settings-row dh-more-row" data-action="toggleApps()">展开其余 ${rest} 个</button>`:''}</section><div class="dh-quick"><button type="button" class="btn" data-action="requestOpen()">改应用风格</button><button type="button" class="btn" data-action="requestOpen('new')">新建应用</button></div>`;
  const more=`<div class="section-head dh-home-h"><h2>了解更多</h2></div><section class="card settings-rows dh-rows"><button type="button" class="settings-row settings-row-link" data-action="openRecords('all')"><span class="settings-row-text"><b>检查与上线记录</b><p>每次自动检查、返工、拦截的明细</p></span><span class="settings-row-chev" aria-hidden="true">›</span></button><button type="button" class="settings-row settings-row-link" data-action="openRules()"><span class="settings-row-text"><b>规则与原理</b><p>设计原则、规范原文、设计资产、变更日志</p></span><span class="settings-row-chev" aria-hidden="true">›</span></button></section>`;
- app.innerHTML=`<div class="dh-home"><div class="dh-home-main">${status}${unav}${stats}${todo}</div><div class="dh-home-side">${apps}${more}</div></div>`;
+ app.innerHTML=`<div class="dh-home"><div class="dh-home-main">${status}${unav}${stats}</div><div class="dh-home-side">${apps}${more}</div></div>`;
 }
 function toggleApps(){showAllApps=true;paintHome();}
+const DECISION_KINDS=[['bypass','紧急绕过'],['contract','风格变更'],['review','视觉评审'],['baseline','视觉基准']];
+function decisionKinds(ds){return DECISION_KINDS.map(([k,label])=>[k,label,ds.filter(d=>d.kind===k).length]).filter(x=>x[2]);}
+function paintTodos(){
+ const gate=ovGate();if(gate){app.innerHTML=gate;return;}
+ const ds=ov.decisions||[];
+ app.innerHTML=`<div class="dh-narrow">${ds.length?`<p class="muted dh-todo-lead">${ds.length} 件 · 紧急绕过排最前，其次是风格变更、评审问题和视觉基准</p><div class="dh-todo-list">${ds.map((d,i)=>decisionCard(d,i,i===0)).join('')}</div>`:'<div class="empty dh-empty"><strong>都处理完了</strong><p class="muted">风格草稿、评审发现的问题、和基准不同的画面和紧急绕过，有新的会再出现在这里。</p><button type="button" class="btn" data-action="goHome()">回到设计 harness</button></div>'}</div>`;
+}
+function openTodos(){navigate(`${ROOT}/todos`);}
 function openApp(id){navigate(appRoute(id));}
 function openApprove(key){navigate(`${ROOT}/approve-${key}`);}
 function openRecords(f){recFilter=REC_FILTERS.some(([k])=>k===f)?f:'all';if(routeInfo().kind==='records')paintPage();else navigate(`${ROOT}/records`);}
+function recViewSet(v){recView=v==='app'?'app':'session';paintPage();}
+function recToggle(id){if(recOpen.has(id))recOpen.delete(id);else recOpen.add(id);paintPage();}
+function recAppSessions(id){recView='session';recApp=ovApp(id)?id:'';paintPage();scrollContent(0);}
+function recShow(id){recView='session';recApp='';recFilter='all';recOpen.add(id);paintPage();requestAnimationFrame(()=>shell?.querySelector(`[data-sess="${CSS.escape(id)}"]`)?.scrollIntoView({block:'start'}));}
+async function loadRecords(){
+ if(recLoading)return;recLoading=true;recError='';
+ try{recData=await api('/api/design-harness/sessions');}
+ catch(e){recError=e?.message||'请检查连接后重试。';}
+ finally{recLoading=false;repaintPage(['records']);}
+}
+function recRetry(){recData=null;recError='';paintPage();void loadRecords();}
 function openRules(){section='overview';navigate(LEGACY);}
 function openContracts(id){contractApp=id;selectedAppId=id;section='contracts';navigate(LEGACY);}
 function openAssetVars(id){selectedAppId=id;section='vars';navigate(LEGACY);}
 function openComponents(){section='components';navigate(LEGACY);}
 function openBaselines(){section='baseline';baselines=null;baselinesError='';navigate(LEGACY);}
-async function dismissDecision(i){
+// 收起待办。视觉评审有两种：稍后再说（下次评审再报这一页就重新提醒）/ 不是问题（结论记下来，之后评审不再报同一个问题）。
+function dismissNotIssue(i){const d=ov?.decisions?.[i];if(d)void dismissDecision(i,'not-issue');}
+async function dismissDecision(i,as){
  const d=ov?.decisions?.[i];if(!d)return;
- try{await api('/api/design-harness/decisions/dismiss',{method:'POST',body:JSON.stringify({id:d.id})});ov.decisions=ov.decisions.filter(x=>x!==d);void loadOverview();if(routeInfo().kind==='approve')navigate(ROOT);else paintPage();}
+ const payload=as==='not-issue'?{id:d.id,as,messages:(d.findings||[]).map(f=>f.message)}:{id:d.id};
+ try{await api('/api/design-harness/decisions/dismiss',{method:'POST',body:JSON.stringify(payload)});
+  if(d.kind==='review')window.piNotice?.show({key:'dh-dismiss',tone:'info',text:as==='not-issue'?'记下了：之后的评审不再报这个问题':'先放着：下次评审再报这一页时会重新提醒'});ov.decisions=ov.decisions.filter(x=>x!==d);void loadOverview();if(routeInfo().kind==='approve')navigate(ROOT);else paintPage();}
  catch(e){window.piNotice?.show({key:'dh-dismiss',tone:'error',text:e?.message||'没关掉，请稍后再试'});}
 }
 function decisionZoom(n){const d=ov?.decisions?.[Math.floor(n/10)];if(d?.kind==='baseline'){if(d.baselineShots?.length&&typeof window.openImageZoom==='function')window.openImageZoom(d.baselineShots.map(s=>({src:blUrl('compare',s.compareId,s.name),name:`${s.route} · ${s.viewport==='pc'?'电脑':'手机'} · ${s.theme==='dark'?'夜间':'浅色'}`})),n%10);return;}if(!d?.shots?.length||typeof window.openImageZoom!=='function')return;window.openImageZoom(d.shots.map(s=>({src:reviewShotUrl(d.reviewId,s.name),name:`${d.route} · ${s.viewport==='pc'?'电脑':'手机'} · ${s.theme==='dark'?'夜间':'浅色'}`})),n%10);}
+function recRev(rev){return rev?`<span class="dh-revno">${esc(rev)}</span>`:'未签发';}
+function recChip(c){const st=c.state==='ok'?'is-ok':c.state==='bad'?'is-bad':c.state==='warn'?'is-warn':c.state==='na'?'is-na':'';let more='';
+ if(c.key==='component')more='未覆盖';else if(c.key==='token'&&c.state==='bad')more=`${c.count||''} 处`;else if(c.key==='token'&&c.state==='ok'&&/^返工/.test(c.text))more=c.text;else if(c.key==='mwg'&&c.count)more=String(c.count);else if(c.key==='review'&&c.count)more=`${c.count} 个问题`;else if(c.key==='prototype'&&c.score!=null)more=`${c.score} 分`;else if(c.state==='skip')more='没跑';
+ return `<span class="dh-ck ${st}">${esc(CK_SHORT[c.key]||c.key)}${more?` <small>${esc(more.trim())}</small>`:''}</span>`;}
+function recDeployChip(s){const d=s.deploy;if(s.bypassed)return '<span class="dh-ck is-bad">上线 <small>绕过</small></span>';if(d.state==='live')return '<span class="dh-ck is-ok">上线</span>';if(d.state==='blocked')return '<span class="dh-ck is-bad">上线 <small>拦下</small></span>';if(d.state==='queued')return '<span class="dh-ck">上线 <small>排队中</small></span>';if(d.state==='failed')return '<span class="dh-ck is-warn">上线 <small>没成功</small></span>';return '';}
+function recItem(label,state,text,policy){const cls=state==='ok'?'is-ok':state==='bad'?'is-bad':state==='warn'?'is-warn':'is-na';return `<div class="dh-it"><span>${esc(label)}</span><em><span class="${cls}">${esc(text)}</span>${policy?`<span class="dh-pol">${esc(policy)}</span>`:''}</em></div>`;}
+function recBody(s){
+ const name=id=>ovApp(id)?.name||id;
+ const turns=s.turns.map(t=>{
+  const before=t.before?`<div class="dh-ph"><span class="dh-ph-l">轮前</span><div>${recItem(t.before.mode==='reminder'?'精简提醒':'载入设计规范','',t.before.apps.length?t.before.apps.map(a=>`${t.before.apps.length>1?name(a.appId)+' ':''}${a.revision||'未签发'}`).join('、'):'没有生效的合约')}</div></div>`:'';
+  const after=t.checks.length?`<div class="dh-ph"><span class="dh-ph-l">轮后</span><div>${t.checks.map(c=>recItem(CK_LABEL[c.key]||c.key,c.state,c.text,c.policy)).join('')}</div></div>`:'';
+  return `<section class="dh-turn"><h4>${t.turnNo?`第 ${esc(t.turnNo)} 轮`:'回合结束'}${t.rework?' <span class="badge">自动返工</span>':''}</h4>${before}${after}</section>`;
+ }).join('');
+ const d=s.deploy;
+ const gates=d.gates.length?`<div class="dh-ph"><span class="dh-ph-l">门禁</span><div>${d.gates.map(g=>recItem(g.label,g.state,g.text)).join('')}</div></div>`:'';
+ const note=d.state==='live'?`${md(d.at)} ${hhmm(d.at)} 上线${d.commit?` · 提交 <span class="dh-revno">${esc(d.commit)}</span>`:''}`:d.state==='none'?'还没请求上线':esc(d.text||'');
+ return `<div class="dh-sess-body" id="dh-sess-${esc(s.sessionId)}">${turns}<section class="dh-turn"><h4>上线</h4>${gates}<p class="muted dh-sess-note">${note}</p></section></div>`;
+}
+function recCard(s){
+ const [tone,label]=RESULT[s.result]||RESULT.pending;const open=recOpen.has(s.sessionId);
+ const first=ovApp(s.appIds[0]);
+ const appsText=s.appIds.map(id=>`${esc(ovApp(id)?.name||id)} ${recRev(s.revisions[id])}`).join('、')||'未识别应用';
+ const modes=[...new Set(s.appIds.map(id=>MODE_NAME[ovApp(id)?.mode]||'严格'))].join(' / ')||'严格';
+ const rounds=s.turns.filter(t=>t.turnNo).length;
+ const chips=s.summary.map(recChip).join('')+recDeployChip(s);
+ return `<article class="card dh-sess" data-sess="${esc(s.sessionId)}"><button type="button" class="dh-sess-head" aria-expanded="${open}" aria-controls="dh-sess-${esc(s.sessionId)}" data-action="recToggle('${esc(s.sessionId)}')"><span class="dh-sess-title"><b>${esc(s.title)}</b><span class="badge${tone?' '+tone:''}">${label}</span></span><span class="dh-sess-meta">${first?appIcon(first,'dh-appicon is-xs'):''}<span>${appsText}</span><span>${modes}</span>${rounds?`<span>${rounds} 轮</span>`:''}<time datetime="${esc(s.at)}">${esc(hhmm(s.at))}</time></span>${chips?`<span class="dh-cks">${chips}</span>`:''}</button>${open?recBody(s):''}</article>`;
+}
+function recAppCard(a,list){
+ const turns=list.flatMap(s=>s.turns.flatMap(t=>t.checks));
+ const n=(k,st)=>turns.filter(c=>c.key===k&&c.state===st).length;
+ const sum=k=>turns.filter(c=>c.key===k).reduce((x,c)=>x+(c.count||0),0);
+ const reviews=turns.filter(c=>c.key==='review'&&c.state!=='skip').length;
+ const live=list.filter(s=>s.deploy.state==='live').length,blocked=list.filter(s=>s.result==='blocked').length,byp=list.filter(s=>s.bypassed).length;
+ const cell=(l,v,sub,na)=>`<div class="dh-mx-c${na?' is-na':''}"><b>${l}</b><strong>${v}${sub?` <small>${sub}</small>`:''}</strong></div>`;
+ const badge=byp?`<span class="badge bad">绕过 ${byp} 次</span>`:blocked?`<span class="badge bad">拦下 ${blocked} 次</span>`:list.some(s=>s.result==='failed')?'<span class="badge bad">有检查没过</span>':'<span class="badge ok">都通过</span>';
+ const rev=list.map(s=>s.revisions[a.appId]).find(Boolean)||a.activeRevision;
+ const rows=list.slice(0,3).map(s=>{const [tone,label]=RESULT[s.result]||RESULT.pending;return `<button type="button" class="dh-app-row" data-action="recShow('${esc(s.sessionId)}')"><span>${esc(s.title)}</span><time datetime="${esc(s.at)}">${esc(md(s.at))} ${esc(hhmm(s.at))}</time><span class="badge${tone?' '+tone:''}">${label}</span></button>`;}).join('');
+ return `<article class="card dh-appcard"><div class="dh-appcard-head">${appIcon(a,'dh-appicon')}<span class="dh-appcard-t"><b>${esc(a.name)}</b><small>合约 ${recRev(rev)} · ${esc(MODE_NAME[a.mode]||'严格')}</small></span>${badge}</div><div class="dh-mx">${cell('Token',n('token','ok'),n('token','bad')?`返工 ${n('token','bad')}`:'')}${cell('组件','未覆盖','',true)}${cell('页面',n('page','ok'),n('page','bad')?`没过 ${n('page','bad')}`:'')}${cell('现代写法',sum('mwg'),'处提醒')}${cell('AI 评审',reviews,sum('review')?`问题 ${sum('review')}`:'次')}${cell('上线门禁',live,blocked?`拦下 ${blocked}`:'次上线')}</div><div class="dh-app-rows">${rows}</div>${list.length>3?`<button type="button" class="dh-app-more" data-action="recAppSessions('${esc(a.appId)}')">看全部 ${list.length} 个会话 ›</button>`:''}</article>`;
+}
 function paintRecords(){
  const gate=ovGate();if(gate){app.innerHTML=gate;return;}
+ if(!recData&&!recError&&!recLoading)void loadRecords();
  const apps=ov.apps||[];if(recApp&&!apps.some(a=>a.appId===recApp))recApp='';
- const list=(ov.events||[]).filter(e=>(recFilter==='all'||e.kind===recFilter)&&(!recApp||e.appIds.includes(recApp)));
- const chips=`<div class="dh-rec-bar"><div class="rt-chips" role="group" aria-label="按类型筛选">${REC_FILTERS.map(([k,l])=>`<button type="button" class="filter-chip" aria-pressed="${recFilter===k}" data-action="openRecords('${k}')">${l}</button>`).join('')}</div><label class="dh-rec-app"><span class="sr-only">按应用筛选</span><select id="dh-rec-app"><option value="">全部应用</option>${apps.map(a=>`<option value="${esc(a.appId)}" ${a.appId===recApp?'selected':''}>${esc(a.name)}</option>`).join('')}</select></label></div>`;
- const groups=new Map();for(const e of list){const k=shDate(e.at,{dateStyle:'short'});if(!groups.has(k))groups.set(k,[]);groups.get(k).push(e);}
- const body=list.length?[...groups].map(([k,es])=>`<h3 class="dh-day">${esc(dayLabel(k))}</h3><section class="card settings-rows dh-rows">${es.map(e=>`<div class="settings-row dh-ev"><span class="dh-ev-dot is-${EV_TONE[e.kind]||'neutral'}" aria-hidden="true"></span><span class="settings-row-text"><b>${esc(e.title)}</b>${e.detail?`<p>${esc(e.detail)}</p>`:''}</span><time class="muted" datetime="${esc(e.at)}">${esc(hhmm(e.at))}</time></div>`).join('')}</section>`).join(''):`<div class="empty dh-empty"><strong>${recFilter==='blocked'?'最近 30 天没有拦下的上线':recFilter==='bypassed'?'最近 30 天没有紧急绕过':'最近 30 天没有记录'}</strong><p class="muted">改过界面的回合、上线门禁和视觉评审都会记在这里。</p></div>`;
- const unav=ov.unavailable?.length?`<p class="dh-unavail muted" role="note">这次没读到：${esc(ov.unavailable.join('、'))}。</p>`:'';
- app.innerHTML=`<div class="dh-narrow">${chips}${unav}${body}<p class="muted dh-rec-foot">只显示最近 30 天、最多 150 条。想知道平台按什么规则检查，看 <button type="button" class="btn-link" data-action="openRules()">规则与原理</button>。</p></div>`;
+ const bar=`<div class="dh-rec-bar"><div class="rt-chips" role="group" aria-label="查看粒度">${REC_VIEWS.map(([k,l])=>`<button type="button" class="filter-chip" aria-pressed="${recView===k}" data-action="recViewSet('${k}')">${l}</button>`).join('')}</div><label class="dh-rec-app"><span class="sr-only">按应用筛选</span><select id="dh-rec-app"><option value="">全部应用</option>${apps.map(a=>`<option value="${esc(a.appId)}" ${a.appId===recApp?'selected':''}>${esc(a.name)}</option>`).join('')}</select></label></div><div class="rt-chips dh-rec-filter" role="group" aria-label="按结果筛选">${REC_FILTERS.map(([k,l])=>`<button type="button" class="filter-chip" aria-pressed="${recFilter===k}" data-action="openRecords('${k}')">${l}</button>`).join('')}</div>`;
+ if(!recData){
+  app.innerHTML=`<div class="dh-narrow">${bar}${recError?`<section class="error-state dh-error" role="alert"><h3 class="error-state-title">暂时读不到按会话的记录</h3><p class="error-state-desc">${esc(recError)}</p><div class="error-state-actions"><button type="button" class="btn small" data-action="recRetry()">重新读取</button></div></section>`:`<p class="muted dh-rec-sum" role="status">正在汇总…</p>${'<div class="card dh-sess skeleton" aria-hidden="true"></div>'.repeat(3)}`}</div>`;
+  return;
+ }
+ const inApp=(recData.sessions||[]).filter(s=>!recApp||s.appIds.includes(recApp));
+ const pick=s=>recFilter==='all'||(recFilter==='issue'?['reworked','blocked','bypassed','failed'].includes(s.result):recFilter==='blocked'?s.result==='blocked':s.bypassed);
+ const list=inApp.filter(pick);
+ const blockedN=inApp.filter(s=>s.result==='blocked').length,bypN=inApp.filter(s=>s.bypassed).length;
+ const sum=`<p class="muted dh-rec-sum">最近 ${esc(recData.days||30)} 天 · <b>${inApp.length}</b> 个会话改过界面${blockedN?` · <b class="is-bad">${blockedN}</b> 个被拦下`:''}${bypN?` · <b class="is-bad">${bypN}</b> 次紧急绕过`:''}</p>`;
+ const unav=[...(ov.unavailable||[]),...(recData.unavailable||[])];const unavText=unav.length?`<p class="dh-unavail muted" role="note">这次没读到：${esc([...new Set(unav)].join('、'))}。</p>`:'';
+ const emptyText=recFilter==='blocked'?'最近 30 天没有被拦下的会话':recFilter==='bypassed'?'最近 30 天没有紧急绕过':recFilter==='issue'?'最近 30 天的会话都一次通过':'最近 30 天没有改过界面的会话';
+ const empty=`<div class="empty dh-empty"><strong>${emptyText}</strong><p class="muted">改过界面的会话、每一轮的检查和上线结果都会记在这里。</p></div>`;
+ let body;
+ if(recView==='app'){
+  const cards=apps.filter(a=>!recApp||a.appId===recApp).map(a=>[a,list.filter(s=>s.appIds.includes(a.appId))]).filter(([,l])=>l.length).map(([a,l])=>recAppCard(a,l)).join('');
+  body=cards||empty;
+ }else{
+  const groups=new Map();for(const s of list){const k=shDate(s.at,{dateStyle:'short'});if(!groups.has(k))groups.set(k,[]);groups.get(k).push(s);}
+  body=list.length?[...groups].map(([k,ss])=>`<h3 class="dh-day">${esc(dayLabel(k))}</h3>${ss.map(recCard).join('')}`).join(''):empty;
+  const approvals=recFilter==='all'?(ov.events||[]).filter(e=>e.kind==='approved'&&(!recApp||e.appIds.includes(recApp))):[];
+  if(approvals.length)body+=`<h3 class="dh-day">风格版本变更</h3><section class="card settings-rows dh-rows">${approvals.map(e=>`<div class="settings-row dh-ev"><span class="dh-ev-dot is-accent" aria-hidden="true"></span><span class="settings-row-text"><b>${esc(e.title)}</b>${e.detail?`<p>${esc(e.detail)}</p>`:''}</span><time class="muted" datetime="${esc(e.at)}">${esc(md(e.at))}</time></div>`).join('')}</section>`;
+ }
+ app.innerHTML=`<div class="dh-narrow dh-recs">${bar}${sum}${unavText}${body}<p class="muted dh-rec-foot">${recView==='app'?'数字是检查通过的次数，小字是没过或提醒的次数；30 天内没改过的应用不显示。':'只显示最近 30 天、最多 120 个会话。「组件」还没有自动检查，先显示为未覆盖。'}想知道平台按什么规则检查，看 <button type="button" class="btn-link" data-action="openRules()">规则与原理</button>。</p></div>`;
 }
 function appSwatches(id){const asset=catalog?.assets?.apps?.find(a=>a.appId===id);if(!asset)return catalog?'':'<p class="muted" role="status">正在读取颜色…</p>';const tiers=splitTokenTiers(asset.tokens?.light||{},asset.tokenMeta,id==='heji-web');const colors=categorizeTokens(tiers.core).colors.slice(0,8);return colors.length?`<div class="dh-swatches">${colors.map(([k,v])=>`<span class="dh-sw"><i data-dh-prop="--dh-v" data-dh-val="${esc(v)}"></i><small>${esc(k.replace(/^--(?:color-)?/,''))}</small></span>`).join('')}</div>`:'';}
 async function loadAppShots(id){if(appShots[id])return;appShots[id]={loading:true,shots:{}};try{const r=await api('/api/design-harness/contract-shots/'+encodeURIComponent(id));appShots[id]={available:r.available!==false,shots:r.shots||{}};}catch{appShots[id]={available:false,shots:{}};}repaintPage(['app','approve']);}
@@ -805,20 +892,10 @@ function paintApp(id){
  const cta=`<section class="card dh-cta"><h3>想改它的风格？</h3><p class="muted">说一句想要的感觉，或给个网址做参考。AI 先出示意图，你选定了才动代码。</p><button type="button" class="btn primary" data-action="requestOpen('${esc(id)}')">改这个应用的风格</button></section>`;
  const revs=c?[...c.revisions].sort((x,y)=>y.revision.localeCompare(x.revision)).slice(0,6):null;
  const vers=`<div class="section-head dh-home-h"><h2>风格版本</h2></div>`+(!contracts?(contractsError?`<p class="muted">${esc(contractsError)}</p>`:'<p class="muted" role="status">正在读取版本…</p>'):!revs?.length?'<p class="muted">还没有任何版本。</p>':`<section class="card settings-rows dh-rows">${revs.map(r=>`<div class="settings-row dh-ver is-${esc(r.status)}"><span class="dh-ver-dot" aria-hidden="true"></span><span class="settings-row-text"><b>${esc(revNo(r.revision))} · ${esc(REV_STATUS[r.status]||r.status)}</b><p>${esc(SOURCE_LABEL[r.source]||r.source||'')} · ${esc(md(r.createdAt))}${r.approvedBy?` · ${esc(r.approvedBy)} 批准`:''}</p></span>${r.status==='draft'?`<button type="button" class="btn small" data-action="openApprove('${esc(id)}-${esc(r.revision)}')">去批准</button>`:''}</div>`).join('')}</section>`)+`<p class="muted dh-ver-note">退回某一版、在某一版上编辑，在 <button type="button" class="btn-link" data-action="openContracts('${esc(id)}')">设计合同</button> 里，要写一句原因。</p>`;
- const pick=modePick&&modePick.appId===id?modePick.mode:a.mode;
- const changing=pick!==a.mode;
- const strict=`<div class="section-head dh-home-h"><h2>检查严格度</h2></div><section class="card dh-strict"><div class="rt-chips" role="group" aria-label="检查严格度">${MODE_ORDER.map(m=>`<button type="button" class="filter-chip" aria-pressed="${pick===m}" data-action="pickMode('${m}')">${esc(MODE_TEXT[m][0])}${m===a.registryMode?' · 默认':''}</button>`).join('')}</div><p class="muted${pick!=='enforced'?' dh-warn-text':''}">${esc(MODE_TEXT[pick][1])}</p>${changing?`<div class="dh-confirm" role="group" aria-label="确认修改"><span>改成「${esc(MODE_TEXT[pick][0])}」？${MODE_ORDER.indexOf(pick)>MODE_ORDER.indexOf(a.mode)?'放宽后会在记录里留一条。':'之后的改动按这一档检查。'}</span><div class="dh-todo-actions"><button type="button" class="btn ghost small" data-action="pickMode('${esc(a.mode)}')">取消</button><button type="button" class="btn small" data-action="saveMode()" ${modePick?.busy?'disabled':''}>${modePick?.busy?'正在保存…':'确认修改'}</button></div>${modePick?.error?`<p class="dh-form-error" role="alert">${esc(modePick.error)}</p>`:''}</div>`:''}</section>`;
  const exp=`<section class="card settings-rows dh-rows"><button type="button" class="settings-row settings-row-link" data-action="openContracts('${esc(id)}')"><span class="settings-row-text"><b>导出给其他工具</b><p>Tailwind / 设计稿变量（在设计合同里）</p></span><span class="settings-row-chev" aria-hidden="true">›</span></button></section>`;
- app.innerHTML=`<div class="dh-home"><div class="dh-home-main">${hero}${style}${checks}</div><div class="dh-home-side">${cta}${vers}${strict}${exp}</div></div>`;hydratePreviews();
+ app.innerHTML=`<div class="dh-home"><div class="dh-home-main">${hero}${style}${checks}</div><div class="dh-home-side">${cta}${vers}${exp}</div></div>`;hydratePreviews();
 }
 function goHome(){navigate(ROOT);}
-function pickMode(m){const id=routeInfo().appId;if(!id||!MODE_TEXT[m])return;modePick={appId:id,mode:m};paintPage();}
-async function saveMode(){
- const p=modePick;if(!p||p.busy)return;p.busy=true;p.error='';paintPage();
- try{const r=await api('/api/design-harness/apps/'+encodeURIComponent(p.appId)+'/mode',{method:'PUT',body:JSON.stringify({mode:p.mode})});const a=ovApp(p.appId);if(a)a.mode=r.mode||p.mode;modePick=null;window.piNotice?.show({key:'dh-mode',tone:'success',text:`检查严格度已改为「${MODE_TEXT[p.mode][0]}」`});void loadOverview();}
- catch(e){p.busy=false;p.error=e?.message||'没改成，请稍后再试';}
- paintPage();
-}
 // 批准页：现有代码整理出的草稿可以直接生效；目标稿（CSS 才是 token 源）批准后交给 AI 按勾选项落地。
 async function loadApprove(r){
  const key=r.key;approve={key,appId:r.appId,revision:r.revision,loading:true,skip:new Set()};
@@ -879,7 +956,8 @@ async function approveGo(){
  const who=document.getElementById('dh-approver')?.value.trim()||'';st.approver=who;
  if(!who){st.actionError='填一下谁批准的，会写进审计记录。';paintPage();document.getElementById('dh-approver')?.focus();return;}
  st.busy=true;st.actionError='';paintPage();
- try{await api('/api/design-harness/contracts/'+encodeURIComponent(st.appId)+'/activate',{method:'POST',body:JSON.stringify({revision:st.revision,expectedRevision:c.activeRevision,approvedBy:who})});
+ try{const result=await api('/api/design-harness/contracts/'+encodeURIComponent(st.appId)+'/activate',{method:'POST',body:JSON.stringify({revision:st.revision,expectedRevision:c.activeRevision,approvedBy:who})});
+  void rebindStart(st.appId,result);
   try{localStorage.setItem(APPROVER_KEY,who);}catch{/* 记不住名字不影响批准 */}
   window.piNotice?.show({key:'dh-activate',tone:'success',text:`${revNo(st.revision)}已生效`});contracts=null;approve=null;appShots={};void loadOverview();navigate(appRoute(st.appId));}
  catch(e){st.busy=false;st.actionError=e?.status?(e.message||'没生效，没有做任何修改。'):'请求没有送达或响应中断：先刷新确认当前版本，不要直接重试。';paintPage();}
@@ -929,6 +1007,24 @@ async function aiSessionStart(prompt){
  const workspace=String(catalog?.workspace||defaults.workspace||'');
  if(!workspace.startsWith('/'))throw new Error('读不到工作目录，请先在新建会话里选一次工作目录');
  return rtBgSubmit({...rtConfig(kind),key:rtKey(),workspace,worktree:true,prompt,attachmentIds:[]},[],{hash:location.hash});
+}
+// 生效版本换了而仓库基线绑不上：自动开会话重新绑定并登记部署。不等人手动处理——
+// 否则改这个应用界面的会话回合末都没法按基线判新增违规。会话只动基线文件，不切生效版本。
+function rebindPrompt(appId,rev,kinds){
+ const a=ovApp(appId),name=a?.name||appId;
+ const binds=kinds.map(k=>`node scripts/design-baseline.mjs bind --app ${appId}${k==='deprecated'?' --kind deprecated':''}`);
+ return [`「${name}」（${appId}）的设计合同刚由人批准切换到 ${rev}，仓库里的基线还绑在旧版本上。请在独立工作区里做完下面几步：`,
+  '1. 先合并最新 main，再运行 node scripts/design-baseline.mjs status 确认哪份基线没绑上；',
+  ...binds.map((c,i)=>`${i+2}. 运行 ${c}；`),
+  `${binds.length+2}. 运行 node scripts/design-ratchet.mjs，确认不再报「基线不可用」；如果报出新增违规，不要放宽基线，把清单如实汇报给人；`,
+  `${binds.length+3}. 只提交这几份基线文件，然后运行 scripts/deploy-gui.sh --when-idle 登记部署。`,
+  '','不要改其他文件，不要切换生效版本。这是平台在人批准设计合同后自动发起的收尾任务。'].join('\n');
+}
+async function rebindStart(appId,result){
+ const rb=result?.baselineRebind;if(!rb?.needed)return;
+ try{const job=await aiSessionStart(rebindPrompt(appId,result.activeRevision||'',rb.kinds||['ratchet']));
+  window.piNotice?.show({key:'dh-rebind',tone:'info',text:'仓库里的设计基线还绑在旧版本上，已自动开会话重新绑定并登记部署',action:{label:'看会话',run:()=>{if(job?.createdId)location.hash='#/rt/'+encodeURIComponent(job.createdId);}}});}
+ catch(e){window.piNotice?.show({key:'dh-rebind',tone:'warn',text:`仓库里的设计基线需要重新绑定，但没能自动开会话：${e?.message||'未知原因'}`});}
 }
 const VIEW_LABEL=(f)=>[f.viewport==='pc'?'电脑':f.viewport==='phone'?'手机':'',f.theme==='dark'?'夜间':f.theme==='light'?'浅色':''].filter(Boolean).join(' · ');
 function fixPrompt(d,a){
@@ -1287,7 +1383,7 @@ function openDesignMarkdownPreview(r){
  });
  void previewPromise.then(hdl=>{if(hdl&&currentFile===r.id&&generation===fileGeneration)dhPreviewHandle=hdl;});
 }
-function syncRoute(){if(!shell)return;const r=routeInfo();if(activeRoute===r.key)return;activeRoute=r.key;shell.querySelector('.dh-desktop-title').hidden=r.kind!=='home';if(r.kind==='home'||r.kind==='records'||r.kind==='app'||r.kind==='approve'){closeDesignPreview('route');filePage=null;layer=null;currentFile=null;renderNavigation();paintPage();scrollContent(0);}else if(r.kind==='root'){closeDesignPreview('route');filePage=null;home();scrollContent(sectionScroll[section]||0);}else if(r.kind==='layer'){closeDesignPreview('route');filePage=null;paintLayer(r.id);}else if(r.kind==='flow'){closeDesignPreview('route');filePage=null;flowIndex=r.id;paintFlow();}else if(r.kind==='quote'&&isMarkdownFile(FILES[r.id])&&typeof openMarkdownPreview==='function'){renderQuotePage(r);}else if(r.kind==='file'&&isMarkdownFile(FILES[r.id])&&typeof openMarkdownPreview==='function'){filePage=null;openDesignMarkdownPreview(r);}else if(filePage?.id===r.id&&filePage.parent===r.parent&&filePage.host.isConnected){closeDesignPreview('route');layer=r.parent;currentFile=r.id;renderNavigation();if(r.kind==='quote')showEditor(r);else restoreReader();}else{closeDesignPreview('route');void paintFile(r);}}
+function syncRoute(){if(!shell)return;const r=routeInfo();if(activeRoute===r.key)return;activeRoute=r.key;shell.querySelector('.dh-desktop-title').hidden=r.kind!=='home';if(r.kind==='records'&&recData)void loadRecords();if(r.kind==='home'||r.kind==='todos'||r.kind==='records'||r.kind==='app'||r.kind==='approve'){closeDesignPreview('route');filePage=null;layer=null;currentFile=null;renderNavigation();paintPage();scrollContent(0);}else if(r.kind==='root'){closeDesignPreview('route');filePage=null;home();scrollContent(sectionScroll[section]||0);}else if(r.kind==='layer'){closeDesignPreview('route');filePage=null;paintLayer(r.id);}else if(r.kind==='flow'){closeDesignPreview('route');filePage=null;flowIndex=r.id;paintFlow();}else if(r.kind==='quote'&&isMarkdownFile(FILES[r.id])&&typeof openMarkdownPreview==='function'){renderQuotePage(r);}else if(r.kind==='file'&&isMarkdownFile(FILES[r.id])&&typeof openMarkdownPreview==='function'){filePage=null;openDesignMarkdownPreview(r);}else if(filePage?.id===r.id&&filePage.parent===r.parent&&filePage.host.isConnected){closeDesignPreview('route');layer=r.parent;currentFile=r.id;renderNavigation();if(r.kind==='quote')showEditor(r);else restoreReader();}else{closeDesignPreview('route');void paintFile(r);}}
 window.addEventListener('hashchange',()=>{if(!location.hash.startsWith(ROOT)){closeDesignPreview('route');return;}if(shell?.isConnected)syncRoute();});
 window.addEventListener('popstate',()=>{if(window.piTabHistory||location.hash!==LEGACY)return;const marker=history.state?.[TAB_STATE];if(marker?.owner===historyOwner()){syncTabLayer();activeRoute='';syncRoute();}else if(tabLayer){tabLayer=false;section=entrySection;activeRoute='';syncRoute();}});
 document.addEventListener('click',e=>{if(window.piTabHistory||location.hash!==LEGACY||!tabLayer||!e.target.closest?.('.settings-back'))return;e.preventDefault();e.stopImmediatePropagation();history.back();},true);
@@ -1378,6 +1474,6 @@ async function openConversation(panel,file,f,selection){
 async function refreshCatalog(){if(loading)return;loading=true;loadError='';paintNotice();try{const mwgLoad=api('/api/design-harness/mwg').then(v=>v,()=>({failed:true}));catalog=await api('/api/design-harness');mwg=await mwgLoad;catalog.files.forEach((f,i)=>{if(FILES[i])Object.assign(FILES[i],f);else FILES[i]={...f};});}catch{loadError='暂时无法更新设计规范，请检查连接后重试。';}finally{loading=false;if(routeInfo().kind==='root')home();else repaintPage(['app']);paintNotice();}}
 function paintNotice(){if(!shell)return;const n=shell.querySelector('.dh-notice');n.replaceChildren();if(loadError)n.append(h('section',{class:'error-state dh-error',role:'alert'},h('h3',{class:'error-state-title'},'暂时无法更新设计规范'),h('p',{class:'error-state-desc'},loadError),h('div',{class:'error-state-actions'},h('button',{type:'button',class:'btn small',onclick:refreshCatalog},'重新读取'))));if(routeInfo().kind==='root'&&loading&&!catalog)n.append(h('div',{class:'dh-loading',role:'status'},'正在读取规范与检查结果…'));}
 function render(){syncTabLayer();if(!shell){shell=h('section',{class:'dh-app','aria-label':'设计 harness'},h('div',{class:'dh-desktop-title'},'设计 harness'),h('nav',{id:'section-nav','aria-label':'设计 harness 分区'}),h('div',{class:'dh-notice'}),h('div',{class:'dh-content'}));app=shell.querySelector('.dh-content');shell.addEventListener('click',e=>{const demo=e.target.closest('[data-dh-demo]');if(demo&&shell.contains(demo)){const kind=demo.dataset.dhDemo;if(kind==='clear-search'){const inp=demo.closest('.search-bar')?.querySelector('.search-bar-input');if(inp){inp.value='';inp.focus();}return;}if(kind==='open-sheet'||kind==='open-dialog'){const target=kind==='open-sheet'?'sheet':'dialog';const dlg=demo.closest('.dh-stage')?.querySelector(`dialog[data-dh-modal="${target}"]`);if(dlg&&typeof dlg.showModal==='function'){if(!dlg.open)dlg.showModal();}return;}if(kind==='close-modal'){const dlg=demo.closest('dialog');if(dlg&&dlg.open)dlg.close();return;}if(kind==='menu-item'){const st=demo.closest('.dh-stage')?.querySelector('[data-dh-menu-status]');if(st)st.textContent='已触发：'+demo.textContent.trim();return;}if(kind==='retry'){const st=demo.closest('.error-state')?.querySelector('[data-dh-retry-status]');if(st)st.textContent='已发起重试（示例）';return;}const grp=demo.parentElement;if(grp){if(kind==='tab'){grp.querySelectorAll('[data-dh-demo="tab"]').forEach(b=>b.setAttribute('aria-selected',String(b===demo)));}else{grp.querySelectorAll(`[data-dh-demo="${kind}"]`).forEach(b=>b.setAttribute('aria-pressed',String(b===demo)));}window.piSegSync?.();}return;}const el=e.target.closest('[data-action]');if(!el||!shell.contains(el))return;const m=/^(\w+)\((?:(\d+)|'([a-z0-9-]+)')?\)/.exec(el.dataset.action);if(!m||!ACTIONS[m[1]])return;e.preventDefault();ACTIONS[m[1]](m[2]!==undefined?Number(m[2]):m[3]);});shell.addEventListener('input',e=>{if(e.target.id==='contract-designmd'&&contractEditor)contractEditor.text=e.target.value;else if(e.target.id==='review-route')reviewForm.route=e.target.value.trim();else if(e.target.id==='baseline-routes')baselineForm.routes=e.target.value;});shell.addEventListener('change',e=>{if(e.target.id==='dh-rec-app'){recApp=e.target.value;paintPage();document.getElementById('dh-rec-app')?.focus({preventScroll:true});return;}const ap=e.target.dataset?.approvePath;if(ap&&approve){if(e.target.checked)approve.skip.delete(ap);else approve.skip.add(ap);const y=scrollPosition();paintPage();scrollContent(y);[...app.querySelectorAll('[data-approve-path]')].find(n=>n.dataset.approvePath===ap)?.focus({preventScroll:true});return;}const p=e.target.dataset?.acceptPath;if(p&&contractDetail?.changes){const skip=contractDetail.skip||(contractDetail.skip=new Set());if(e.target.checked)skip.delete(p);else skip.add(p);home();[...app.querySelectorAll('[data-accept-path]')].find(n=>n.dataset.acceptPath===p)?.focus({preventScroll:true});}});shell.addEventListener('keydown',e=>{if((e.key==='Enter'||e.key===' ')&&e.target.matches?.('g[data-action]')){e.preventDefault();e.target.dispatchEvent(new MouseEvent('click',{bubbles:true}));return;}const group=e.target.closest('[role="tablist"],.rt-chips');if(!group||!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;e.preventDefault();const bs=[...group.querySelectorAll('button')],from=bs.indexOf(e.target);const to=e.key==='Home'?0:e.key==='End'?bs.length-1:Math.max(0,Math.min(bs.length-1,from+(e.key==='ArrowRight'?1:-1)));bs[to]?.click();const key=bs[to]?.dataset.action;[...shell.querySelectorAll('button')].find(b=>b.dataset.action===key)?.focus();});}syncRoute();if(!catalog&&!loading&&!loadError)void refreshCatalog();return shell;}
-const ACTIONS={ovRetry,openBaselines,toggleApps,fixReview,openApp,openApprove,openRecords,openRules,openContracts,openAssetVars,openComponents,dismissDecision,decisionZoom,goHome,pickMode,saveMode,approveSkip,approveShowAll,approveGo,requestOpen,goSection,goLoop,chooseLoopArea,chooseAssetApp,openAssetApp,assetOp,hubCapability,chooseAssetTheme,chooseCompFamily,chooseContractApp,contractDraft,contractActivate,contractRollback,contractCancel,contractSubmit,contractDetail:contractDetailOpen,contractCloseDetail,contractsRetry,contractEdit,contractEditCancel,contractEditSave,contractAccept,contractLandOpen,contractShotsRequest,contractRefOpen,contractRefCancel,contractRefSubmit,contractExportLoad,reviewStart,reviewsRetry,reviewZoom,baselinesRetry,baselineZoom,baselineAccept,baselineKeep,baselineAcceptAll,baselineCapture,openLayer,openFlow,chooseFlow,readFile,chooseLoop,chooseInheritance,refreshCatalog,retryFile};
+const ACTIONS={ovRetry,recViewSet,recToggle,recAppSessions,recShow,recRetry,openTodos,openBaselines,toggleApps,fixReview,openApp,openApprove,openRecords,openRules,openContracts,openAssetVars,openComponents,dismissDecision,dismissNotIssue,decisionZoom,goHome,approveSkip,approveShowAll,approveGo,requestOpen,goSection,goLoop,chooseLoopArea,chooseAssetApp,openAssetApp,assetOp,hubCapability,chooseAssetTheme,chooseCompFamily,chooseContractApp,contractDraft,contractActivate,contractRollback,contractCancel,contractSubmit,contractDetail:contractDetailOpen,contractCloseDetail,contractsRetry,contractEdit,contractEditCancel,contractEditSave,contractAccept,contractLandOpen,contractShotsRequest,contractRefOpen,contractRefCancel,contractRefSubmit,contractExportLoad,reviewStart,reviewsRetry,reviewZoom,baselinesRetry,baselineZoom,baselineAccept,baselineKeep,baselineAcceptAll,baselineCapture,openLayer,openFlow,chooseFlow,readFile,chooseLoop,chooseInheritance,refreshCatalog,retryFile};
 window.piDesignHarness={render,navigation};window.piRouteModules?.register('design-harness',{render});
 })();

@@ -132,6 +132,55 @@ function dueNow(id: string) {
 }
 
 describe("额度用尽后自动续聊", () => {
+  it("额度提前恢复的最新采样立即唤醒旧预约，复核后只续聊一次", async () => {
+    const id = await startSession();
+    limit(1);
+    await until(() => !!binding(id).quotaResume);
+    const old = binding(id).quotaResume!.scheduledFor;
+    await tick(10);
+    let reads = 0;
+    driver.rateLimits = async () => { reads++; return { windows, source: "fake", sampledAt: new Date().toISOString(), available: true }; };
+    windows = [{ label: "5 小时窗口", usedPercent: 3, resetsAt: new Date(Date.now() + 5 * H).toISOString() }];
+    await mgr.refreshRateLimit("codex");
+    expect(Date.parse(binding(id).quotaResume!.scheduledFor)).toBeLessThan(Date.parse(old));
+    await mgr.refreshRateLimit("codex");
+    await until(() => driver.turns.length === 2, 4000);
+    expect(reads).toBeGreaterThanOrEqual(3); // 恢复采样之外，发送前再次原生核验
+    expect(driver.turns[1]!.args.prompt).toBe(QUOTA_RESUME_PROMPT);
+    expect(binding(id).quotaResume).toBeUndefined();
+    await tick(1100);
+    expect(driver.turns).toHaveLength(2);
+  });
+
+  it("提前唤醒后若原生复核仍耗尽，就重新等待而不发送", async () => {
+    const id = await startSession(); limit(1);
+    await until(() => !!binding(id).quotaResume);
+    await tick(10);
+    windows = [{ label: "5 小时窗口", usedPercent: 3, resetsAt: new Date(Date.now() + 5 * H).toISOString() }];
+    await mgr.refreshRateLimit("codex");
+    expect(Date.parse(binding(id).quotaResume!.scheduledFor)).toBeLessThan(Date.now() + 1000);
+    windows = [{ label: "5 小时窗口", usedPercent: 100, resetsAt: new Date(Date.now() + 3 * H).toISOString() }];
+    await until(() => Date.parse(binding(id).quotaResume?.scheduledFor ?? "") > Date.now() + 2.9 * H, 4000);
+    expect(driver.turns).toHaveLength(1);
+  });
+
+  it.each(["weekly", "unknown", "unavailable", "stale", "other-account", "cancelled"])("恢复采样不唤醒不可用或不匹配的等待：%s", async scenario => {
+    const id = await startSession(); limit(1);
+    await until(() => !!binding(id).quotaResume);
+    const old = binding(id).quotaResume!.scheduledFor;
+    await tick(10);
+    const snapshot = { identityScopeId: binding(id).identityScopeId, runtimeKind: "codex" as const,
+      available: scenario !== "unavailable", source: "fake", sampledAt: new Date().toISOString(),
+      windows: [{ label: "5 小时窗口", usedPercent: scenario === "unknown" ? null : 3, resetsAt: new Date(Date.now() + 5 * H).toISOString() }] };
+    if (scenario === "weekly") snapshot.windows.push({ label: "周窗口", usedPercent: 100, resetsAt: new Date(Date.now() + 100 * H).toISOString() });
+    if (scenario === "stale") snapshot.sampledAt = new Date(Date.now() - H).toISOString();
+    if (scenario === "other-account") snapshot.identityScopeId = "other-account";
+    if (scenario === "cancelled") mgr.cancelQuotaResume(id, "local");
+    (mgr as unknown as { saveRateLimit(s: typeof snapshot): void }).saveRateLimit(snapshot);
+    expect(binding(id).quotaResume?.scheduledFor).toBe(scenario === "cancelled" ? undefined : old);
+    expect(driver.turns).toHaveLength(1);
+  });
+
   it("schedules after the window reset, then continues on its own once the quota is back", async () => {
     const id = await startSession();
     limit(1);
@@ -174,6 +223,16 @@ describe("额度用尽后自动续聊", () => {
     // 人取消后标签随之消失，列表回到普通的「被中断」
     mgr.cancelQuotaResume(id, "local");
     expect((await mgr.directory()).entries.find(e => e.id === id)?.quotaResumeNext).toBeUndefined();
+  });
+
+  it("目录条目带上非实时的观察状态，会话列表据此在状态标签这一档提示「状态可能不是最新」", async () => {
+    const id = await startSession();
+    const find = async () => (await mgr.directory()).entries.find(e => e.id === id)!;
+    expect((await find()).observation).toBeUndefined();
+    mgr.store.updateBinding(id, x => { x.observation = "stale"; }, undefined, { bump: false });
+    expect((await find()).observation).toBe("stale");
+    mgr.store.updateBinding(id, x => { x.observation = "live"; }, undefined, { bump: false });
+    expect((await find()).observation).toBeUndefined();
   });
 
   it("re-arms after being limited again and stops after the streak cap", async () => {
@@ -313,10 +372,11 @@ describe("额度用尽后自动续聊", () => {
       // 按 Gemini Models 5 小时窗口（约 2h 后）排定，而非 Argon 160h 周限
       expect(q).toMatchObject({ window: "5 小时窗口", known: true, turnNo: 1 });
       expect(Date.parse(q.scheduledFor)).toBeLessThan(Date.now() + 3 * H);
-      // 到点复核：Gemini Models 已恢复，Argon 仍 100% → 必须放行续聊
+      // 提前恢复：Gemini Models 已恢复，Argon 仍 100% → 必须提前唤醒并复核续聊
       antiWindows = antiWindows.map((w) => w.group === "Gemini Models" && w.label === "5 小时窗口" ? { ...w, usedPercent: 8 } : w);
-      antiMgr.store.updateBinding(id, x => { x.quotaResume!.scheduledFor = new Date(Date.now() - 1000).toISOString(); }, undefined, { bump: false });
-      (antiMgr as unknown as { setQuotaTimer(pid: string, at: number): void }).setQuotaTimer(id, Date.now());
+      await tick(10);
+      await antiMgr.refreshRateLimit("antigravity");
+      expect(Date.parse(antiMgr.store.binding(id)!.quotaResume!.scheduledFor)).toBeLessThan(Date.now() + 1000);
       await until(() => anti.turns.length === 2, 4000);
       expect(anti.turns[1]!.args.prompt).toBe(QUOTA_RESUME_PROMPT);
     } finally { antiMgr.shutdown(); }
@@ -360,6 +420,10 @@ describe("额度用尽后自动续聊", () => {
       const second = antiMgr.store.binding(id)!.quotaResume!;
       expect(second).toMatchObject({ known: true, mismatch: { rechecked: true } });
       expect(Date.parse(second.scheduledFor)).toBeGreaterThan(Date.now() + 52 * H - 5 * 60_000);
+      await tick(10);
+      await antiMgr.refreshRateLimit("antigravity");
+      expect(antiMgr.store.binding(id)!.quotaResume!.scheduledFor).toBe(second.scheduledFor);
+      expect(anti.turns).toHaveLength(2); // 持续低读数不能反复绕过服务端报错后的等待
     } finally { antiMgr.shutdown(); }
   });
 });

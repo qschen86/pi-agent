@@ -9,6 +9,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { Script } from "node:vm";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -109,8 +110,41 @@ describe("preview.mjs: standalone HTML/CSS multi-viewport prototype bundler", ()
     expect(html).toContain("--accent:#c85a2b");       // 本地 CSS 已内联
     expect(html).toContain("手机 390×844");
     expect(html).toContain("桌面 1280×800");
-    expect(html).not.toContain("#534ab7");            // 无旧骨架紫蓝默认偏置
+    expect(html).not.toMatch(/--accent\s*:\s*#534ab7/); // 不使用旧骨架主色；其他宿主 token 可合法包含此色
     expect(git("status", "--porcelain")).toBe("");    // 预览产物不污染 git 工作区
+  });
+
+  it("keeps the demo canvas fullscreen and all preview tools in a closed, dismissible floating panel", () => {
+    const proto = join(runs, "proto-floating");
+    mkdirSync(proto, { recursive: true });
+    writeFileSync(join(proto, "a.html"), "<!doctype html><html><body><h1>稿件正文</h1></body></html>");
+    writeFileSync(join(proto, "manifest.json"), JSON.stringify({
+      appId: "heji-web", title: "全屏看稿", requirement: "移除固定栏，按需展开工具", fidelity: "hifi",
+      directions: [{ id: "A", name: "聚焦", screens: [{ id: "home", label: "首页", file: "a.html" }] }]
+    }));
+    const result = runPreview(["build", "--run", RUN, "--manifest", join(proto, "manifest.json")]);
+    expect(result.status, result.stderr).toBe(0);
+    const html = readFileSync(JSON.parse(result.stdout).previewHtml, "utf8");
+    const body = html.slice(html.indexOf("<body>"), html.indexOf("<script>", html.indexOf("<body>")));
+    expect(body).not.toMatch(/<(header|footer|aside)\b/);
+    expect(body).not.toContain("fidelity-strip");
+    expect(body).toContain('id="float-trigger"');
+    expect(body).toContain('popovertarget="preview-panel"');
+    expect(body).toContain('id="preview-panel" class="float-panel" popover');
+    expect(body).not.toContain('popover="manual"'); // Esc / 外部点击原生收起
+    expect(body).toContain('popovertargetaction="hide"');
+    expect(body).toContain('id="info-bar" class="info-bar" hidden');
+    expect(body).toContain('aria-expanded="false" aria-controls="info-bar"');
+    expect(body.indexOf('id="frame"')).toBeLessThan(body.indexOf('id="preview-panel"'));
+    for (const id of ["dir-seg", "screen-seg", "vp-seg", "theme-btn", "marks-btn", "cmp-btn"]) {
+      expect(body.indexOf(`id="${id}"`)).toBeGreaterThan(body.indexOf('id="preview-panel"'));
+    }
+    expect(() => new Script(html.slice(html.indexOf("<script>") + 8, html.lastIndexOf("</script>")))).not.toThrow();
+    expect(html).toContain("closeTools()");
+    expect(html).toContain('frame.contentDocument?.addEventListener("pointerdown"');
+    expect(html).toContain("document.activeElement === frame");
+    expect(html).toContain("height:100dvh");
+    expect(html).toContain("env(safe-area-inset-bottom)");
   });
 
   it("draft.mjs marks this round's changes and wires hold-to-compare against the previous draft", () => {
@@ -170,23 +204,71 @@ describe("preview.mjs: standalone HTML/CSS multi-viewport prototype bundler", ()
     expect(JSON.parse(sketch.stdout).fidelity).toBe("sketch");
     const sketchHtml = readFileSync(join(repo, ".ui-refinement-runs", "ui-20261209-1200-sk01", "preview.html"), "utf8");
     expect(sketchHtml).toContain("<title>【低保真】首页结构");
-    expect(sketchHtml).toContain('<span class="fidelity-tag" data-fidelity="sketch">低保真 · 示意图</span>'); // 侧栏标记
-    expect(sketchHtml).toContain('<div class="fidelity-strip sketch-strip" role="note" data-fidelity="sketch">低保真 · 示意图</div>'); // 设备框顶部常驻条，关不掉
-    expect(sketchHtml).not.toContain("高保真 · 视觉稿");
+    expect(sketchHtml).toContain('<span class="fidelity-tag" data-fidelity="sketch">低保</span>'); // 浮层按钮常驻标记
+    expect(sketchHtml).not.toContain('class="fidelity-strip'); // 不为标记占用画布高度
+    expect(sketchHtml).not.toContain("高保真 · 最终稿");
     expect(JSON.parse(readFileSync(join(repo, ".ui-refinement-runs", "ui-20261209-1200-sk01", "preview.json"), "utf8")).fidelity).toBe("sketch");
 
     const hifi = run({ ...base, fidelity: "hifi" }, "ui-20261209-1201-hf01");
     expect(hifi.status, hifi.stderr).toBe(0);
     const hifiHtml = readFileSync(join(repo, ".ui-refinement-runs", "ui-20261209-1201-hf01", "preview.html"), "utf8");
     expect(hifiHtml).toContain("<title>【高保真】首页结构");
-    expect(hifiHtml).toContain('<span class="fidelity-tag" data-fidelity="hifi">高保真 · 视觉稿</span>');
-    expect(hifiHtml).toContain('<div class="fidelity-strip hifi-strip" role="note" data-fidelity="hifi">高保真 · 视觉稿</div>');
+    expect(hifiHtml).toContain('<span class="fidelity-tag" data-fidelity="hifi">高保</span>');
+    expect(hifiHtml).not.toContain('class="fidelity-strip');
     expect(hifiHtml).not.toContain("低保真");
     expect(JSON.parse(readFileSync(join(repo, ".ui-refinement-runs", "ui-20261209-1201-hf01", "preview.json"), "utf8")).fidelity).toBe("hifi");
 
     const bad = run({ ...base, fidelity: "lofi" }, "ui-20261209-1202-bd01");
     expect(bad.status).not.toBe(0);
     expect(bad.stderr).toContain("fidelity 只能是 sketch");
+  });
+
+  it("高保真 = 最终稿：已有应用的高保真稿只引 token 自己重画、拿字符当图标、没有导出的真实页面，一律不让出稿", async () => {
+    // 已登记应用 heji-web 的真实文件：主样式表（站点根路径引用图标）、图标、源码里用过的符号
+    mkdirSync(join(repo, "apps/web/public/icons"), { recursive: true });
+    mkdirSync(join(repo, "apps/web/.design"), { recursive: true });
+    writeFileSync(join(repo, "apps/web/public/styles.css"), '.av{background:url("/icons/robot.svg")}\n');
+    writeFileSync(join(repo, "apps/web/public/icons/robot.svg"), '<svg xmlns="http://www.w3.org/2000/svg"/>');
+    writeFileSync(join(repo, "apps/web/public/app.js"), 'const mark = "✳";\n');
+    writeFileSync(join(repo, "apps/web/.design/design-tokens.css"), ":root{--text:#111}\n");
+    const proto = join(repo, ".ui-refinement-runs", "proto-hifi");
+    mkdirSync(proto, { recursive: true });
+    const run = (manifest: Record<string, unknown>, runId: string) => {
+      writeFileSync(join(proto, "manifest.json"), JSON.stringify({ appId: "heji-web", appName: "Heji", title: "列表尾", requirement: "额度和最近合成列表尾", fidelity: "hifi", viewports: ["mobile"], themes: ["light"], ...manifest }));
+      return spawnSync("node", [script("draft.mjs"), "--manifest", join(proto, "manifest.json"), "--run", runId, "--no-serve", "--baseline", "none"], { cwd: repo, encoding: "utf8" });
+    };
+
+    // 反例（2026-12-11 会话「页面信息层级」）：只引 token + 自写 base.css 重画页面，顶栏图标用 ⚙ ▢ 字符
+    writeFileSync(join(proto, "base.css"), ".top{display:flex}\n");
+    writeFileSync(join(proto, "fake.html"), '<!doctype html><html><head><link rel="stylesheet" href="../../apps/web/.design/design-tokens.css"><link rel="stylesheet" href="base.css"></head><body><div class="top">会话 ⌄ <span>⚙</span> <span>▢ 日程</span></div></body></html>');
+    const fake = run({ directions: [{ id: "A", name: "细线分隔", screens: [{ id: "list", label: "改后", file: "fake.html" }] }] }, "ui-20261211-2300-fk01");
+    expect(fake.status).not.toBe(0);
+    expect(fake.stderr).toContain("没有引用应用真实样式表 apps/web/public/styles.css");
+    expect(fake.stderr).toMatch(/符号字符 .*▢/);
+    expect(fake.stderr).toContain("缺少从真实页面导出、未改动的「现状」屏");
+    expect(existsSync(join(repo, ".ui-refinement-runs", "ui-20261211-2300-fk01", "preview.html"))).toBe(false);
+
+    // 正例：capture-page 导出的真实页面原样当「现状」，复制一份改成改后稿
+    const { markRealPage, readRealPageMark } = await import(pathToFileURL(script("lib/fidelity.mjs")).href);
+    const realHtml = markRealPage('<!doctype html><html data-theme="light"><head><link rel="stylesheet" href="../../apps/web/public/styles.css"></head><body><i class="av">🛰</i><b>会话</b></body></html>', { appId: "heji-web", route: "#/" });
+    writeFileSync(join(proto, "real.html"), realHtml);
+    expect(readRealPageMark(realHtml)).toMatchObject({ appId: "heji-web", route: "#/", intact: true });
+    const after = realHtml.replace("<b>会话</b>", '<b>会话</b><footer data-changed="额度和最近合成列表尾">✳ 额度</footer>');
+    expect(readRealPageMark(after)!.intact).toBe(false); // 改过的屏不再算真实页面
+    writeFileSync(join(proto, "after.html"), after);
+    const ok = run({ directions: [{ id: "A", name: "细线分隔", screens: [{ id: "before", label: "现状（对照）", file: "real.html" }, { id: "list", label: "改后", file: "after.html" }] }] }, "ui-20261211-2301-ok01");
+    expect(ok.status, ok.stderr).toBe(0);
+    const meta = JSON.parse(readFileSync(join(repo, ".ui-refinement-runs", "ui-20261211-2301-ok01", "preview.json"), "utf8"));
+    expect(meta.realScreens).toEqual(["A/before"]);
+    const html = readFileSync(join(repo, ".ui-refinement-runs", "ui-20261211-2301-ok01", "preview.html"), "utf8");
+    expect(html).toContain("data:image/svg+xml;base64,"); // 主样式表里站点根路径的图标也内联了
+    expect(html).toContain("最终稿：基于真实页面绘制"); // 方案说明写明高保真就是最终稿
+
+    // 应用里还没有这一页：写明原因才免「现状」屏，其余两道照查
+    writeFileSync(join(proto, "new.html"), '<!doctype html><html><head><link rel="stylesheet" href="../../apps/web/public/styles.css"></head><body><b>新页面</b></body></html>');
+    const fresh = run({ noCurrentPage: "全新的额度详情页，应用里还没有", directions: [{ id: "A", name: "详情", screens: [{ id: "detail", label: "详情", file: "new.html" }] }] }, "ui-20261211-2302-nw01");
+    expect(fresh.status, fresh.stderr).toBe(0);
+    expect(JSON.parse(readFileSync(join(repo, ".ui-refinement-runs", "ui-20261211-2302-nw01", "preview.json"), "utf8")).noCurrentPage).toBe("全新的额度详情页，应用里还没有");
   });
 
   it("rejects external http(s) assets that break inside the offline preview sandbox", () => {    const proto = join(runs, "proto-ext");

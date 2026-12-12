@@ -1,7 +1,7 @@
 // 设置 → 设计 harness 首页（v4.31 设计 harness 首页改版 · 第 1 批）
 //
 // 干什么：把散在各处的设计治理记录汇成「人要看的三件事」——现在好不好（7 天汇总）、什么等你拍板、
-//        每个应用的风格版本与检查严格度——再给一条按时间倒序的检查与上线记录。
+//        每个应用的风格版本——再给一条按时间倒序的检查与上线记录。
 // 数据从哪来（只读，读不到的那一类就当没有，不让整页失败）：
 //   - 检查：发布门禁证据台账 design-evidence/ledger.jsonl（回合结束自动检查写的 v2 证据，按「应用 + 候选指纹」算一次检查）
 //   - 返工：design-drift/<日期>.jsonl 的 hit（回合内查出违规、已发回会话修）
@@ -10,20 +10,18 @@
 //   - 视觉评审：design-review/reviews.jsonl
 //   - 视觉基准：design-baselines/（和基准不同、还没人判的画面，按应用合成一件待办；判在「视觉基准」页做）
 // 写什么（都在宿主数据目录 ui-refinement/ 下，不改仓库）：
-//   - design-modes.json：检查严格度覆盖（回合内检查与两道部署门禁读同一个文件，见 design-contract.ts / lib/design-evidence.mjs）
-//   - design-modes.log.jsonl：严格度改动记录（放宽也要留痕）
 //   - design-decisions.json：「不算问题」「知道了」这类人已经看过的待办
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync, openSync, readSync, closeSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync, openSync, readSync, closeSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Context, Hono } from 'hono';
 import { pendingItems } from './design-baselines.js';
 import type { DesignAiJobView } from './design-ai-jobs.js';
+import { designSessions, type DesignSessionRecord } from './design-sessions.js';
 
 export type DesignMode = 'off' | 'advisory' | 'enforced';
-const MODES: readonly DesignMode[] = ['off', 'advisory', 'enforced'];
 export const MODE_LABEL: Record<DesignMode, string> = { enforced: '严格', advisory: '只提醒', off: '不检查' };
 
-export type DesignEventKind = 'checked' | 'check-failed' | 'reworked' | 'blocked' | 'bypassed' | 'approved' | 'reviewed' | 'mode';
+export type DesignEventKind = 'checked' | 'check-failed' | 'reworked' | 'blocked' | 'rechecked' | 'bypassed' | 'approved' | 'reviewed' | 'mode';
 export interface DesignEvent { id: string; at: string; kind: DesignEventKind; appIds: string[]; title: string; detail?: string }
 export interface DesignDecision {
   id: string;
@@ -40,6 +38,8 @@ export interface DesignDecision {
   route?: string;
   shots?: Array<{ name: string; viewport: string; theme: string }>;
   findings?: Array<{ severity: string; message: string; where?: string; fix?: string; viewport?: string; theme?: string }>;
+  /** 视觉评审：最近 7 天这一页有几次评审报了重要问题（评审结果有噪声，同一问题时有时无，按页面累计）。 */
+  occurrences?: number;
   /** 交给 AI 的活（第 2 批）：落地会话 / 「让 AI 修」的会话现在怎样。 */
   aiJob?: { kind: 'land' | 'fix'; sessionId: string; createdAt: string; busy: boolean; gone: boolean; revision?: string; draftRevision?: string; error?: string };
   /** 视觉基准待确认的截图（compareId + 文件名，走 /api/design-harness/baselines/compare/…）。 */
@@ -63,7 +63,8 @@ export interface DesignOverview {
   generatedAt: string;
   days: number;
   status: { tone: 'ok' | 'warn' | 'bad'; title: string; detail: string };
-  summary: { checks: number; reworks: number; blocks: number; bypasses: number };
+  /** blocks 只算补检后仍没过的拦截（同一批文件反复重试算一次）；rechecks 是门禁第一次没过、合并后自动补检通过放行的次数。 */
+  summary: { checks: number; reworks: number; blocks: number; rechecks: number; bypasses: number };
   decisions: DesignDecision[];
   apps: DesignOverviewApp[];
   events: DesignEvent[];
@@ -71,7 +72,7 @@ export interface DesignOverview {
   unavailable: string[];
 }
 
-interface ContractApp {
+export interface ContractApp {
   appId: string; name: string; tokenAuthority: string; activeRevision: string | null;
   revisions: Array<{ revision: string; status: string; createdAt: string; source: string; authority: string; approvedAt?: string }>;
   audit: Array<Record<string, unknown>>;
@@ -89,6 +90,8 @@ export interface DesignOverviewOptions {
   contracts: () => Promise<{ available: boolean; apps: ContractApp[] }>;
   /** 交给 AI 的活（design-ai-jobs.ts）；读汇总前先跑一次 reconcile（把空闲下来的落地会话自动起草）。 */
   aiJobs?: { reconcile?: () => Promise<void> | void; list: () => DesignAiJobView[] };
+  /** 会话标题（运行时的会话登记）；读不到就用上线请求的提交说明或会话号。 */
+  sessionTitle?: (sessionId: string) => string | undefined;
   now?: () => Date;
 }
 
@@ -102,7 +105,7 @@ const SOURCE_TITLE: Record<string, string> = { edited: '在设置页编辑的风
 /* ------------------------------ 读文件（带缓存） ------------------------------ */
 
 const fileCache = new Map<string, { stamp: string; value: unknown }>();
-function cached<T>(file: string, parse: (text: string) => T, fallback: T): T {
+export function cached<T>(file: string, parse: (text: string) => T, fallback: T): T {
   let stamp: string;
   try { const st = statSync(file); stamp = `${st.mtimeMs}:${st.size}`; } catch { return fallback; }
   const hit = fileCache.get(file);
@@ -113,7 +116,7 @@ function cached<T>(file: string, parse: (text: string) => T, fallback: T): T {
   return value;
 }
 /** 大日志只读尾部，避免每次打开首页都把几 MB 的部署日志整个读进来。 */
-function tail(file: string, bytes = 1_500_000): string | null {
+export function tail(file: string, bytes = 1_500_000): string | null {
   let fd: number | undefined;
   try {
     const size = statSync(file).size;
@@ -125,23 +128,23 @@ function tail(file: string, bytes = 1_500_000): string | null {
     return start ? text.slice(text.indexOf('\n') + 1) : text;
   } catch { return null; } finally { if (fd !== undefined) closeSync(fd); }
 }
-const jsonLines = (text: string): Array<Record<string, unknown>> => {
+export const jsonLines = (text: string): Array<Record<string, unknown>> => {
   const out: Array<Record<string, unknown>> = [];
   for (const line of text.split('\n')) { if (!line.trim()) continue; try { const v = JSON.parse(line); if (v && typeof v === 'object') out.push(v as Record<string, unknown>); } catch { /* 坏行跳过 */ } }
   return out;
 };
-const str = (v: unknown): string => (typeof v === 'string' ? v : '');
-const atMs = (v: string): number => { const t = Date.parse(v); return Number.isFinite(t) ? t : 0; };
+export const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+export const atMs = (v: string): number => { const t = Date.parse(v); return Number.isFinite(t) ? t : 0; };
 
 /* ------------------------------ 注册表与图标 ------------------------------ */
 
-interface RegistryApp { appId: string; name: string; workspace: string; mode: DesignMode; tokenAuthority: string }
+export interface RegistryApp { appId: string; name: string; workspace: string; mode: DesignMode; tokenAuthority: string }
 export function readRegistryApps(root: string): RegistryApp[] {
   return cached(join(root, 'skills/platform/ui-design-refinement/targets.json'), (text) => {
     const raw = JSON.parse(text) as { targets?: Array<Record<string, unknown>> };
     return (raw.targets ?? []).filter((t) => typeof t?.appId === 'string' && typeof t.workspace === 'string').map((t) => ({
       appId: String(t.appId), name: str(t.name) || String(t.appId), workspace: String(t.workspace).replace(/\/+$/, ''),
-      mode: MODES.includes(t.mode as DesignMode) ? (t.mode as DesignMode) : 'advisory', tokenAuthority: str(t.tokenAuthority) || 'legacy-source',
+      mode: 'enforced', tokenAuthority: str(t.tokenAuthority) || 'legacy-source',
     }));
   }, [] as RegistryApp[]);
 }
@@ -156,12 +159,12 @@ function taglineOf(root: string, workspace: string): string {
   return cached(join(root, workspace, '.design', 'design-system.md'), (md) => /^-\s+\*\*一句话气质\*\*[：:]\s*(.+)$/m.exec(md)?.[1]?.trim() ?? '', '');
 }
 /** 路径属于哪个应用：最长 workspace 前缀命中。 */
-function appOfPath(apps: readonly RegistryApp[], path: string): string | null {
+export function appOfPath(apps: readonly RegistryApp[], path: string): string | null {
   let best: RegistryApp | undefined;
   for (const a of apps) if ((path === a.workspace || path.startsWith(`${a.workspace}/`)) && (!best || a.workspace.length > best.workspace.length)) best = a;
   return best?.appId ?? null;
 }
-function appsInText(apps: readonly RegistryApp[], text: string): string[] {
+export function appsInText(apps: readonly RegistryApp[], text: string): string[] {
   const found = new Set<string>();
   for (const a of apps) if (text.includes(`${a.appId}（`) || text.includes(`${a.appId}:`) || text.includes(`${a.appId} `)) found.add(a.appId);
   for (const m of text.matchAll(/apps\/[A-Za-z0-9._/-]+/g)) { const id = appOfPath(apps, m[0]); if (id) found.add(id); }
@@ -171,54 +174,54 @@ function appsInText(apps: readonly RegistryApp[], text: string): string[] {
 /* ------------------------------ 宿主侧小文件：严格度、已读待办 ------------------------------ */
 
 export const modesFileOf = (storeRoot: string) => join(dirname(storeRoot), 'design-modes.json');
-const modesLogOf = (storeRoot: string) => join(dirname(storeRoot), 'design-modes.log.jsonl');
 const decisionsFileOf = (storeRoot: string) => join(dirname(storeRoot), 'design-decisions.json');
 
-export function readModeOverrides(storeRoot: string): Map<string, DesignMode> {
-  const out = new Map<string, DesignMode>();
-  if (!storeRoot) return out;
-  try {
-    const raw = JSON.parse(readFileSync(modesFileOf(storeRoot), 'utf8')) as { apps?: Record<string, { mode?: unknown }> };
-    for (const [id, v] of Object.entries(raw.apps ?? {})) if (MODES.includes(v?.mode as DesignMode)) out.set(id, v.mode as DesignMode);
-  } catch { /* 没有或坏了：不覆盖 */ }
-  return out;
-}
+/** 历史严格度覆盖不再生效。 */
+export function readModeOverrides(_storeRoot: string): Map<string, DesignMode> { return new Map(); }
 export function writeJsonAtomic(file: string, value: unknown) {
   mkdirSync(dirname(file), { recursive: true });
   const tmp = `${file}.${process.pid}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`);
   renameSync(tmp, file);
 }
-/** 改严格度：等于注册表登记值时删掉覆盖（回到默认）；每次改动都记一行日志。 */
-export function setAppMode(opts: { root: string; storeRoot: string; appId: string; mode: DesignMode; now?: Date }): { mode: DesignMode; registryMode: DesignMode; from: DesignMode } {
-  const app = readRegistryApps(opts.root).find((a) => a.appId === opts.appId);
-  if (!app) throw Object.assign(new Error(`应用注册表里没有 ${opts.appId}`), { code: 'input' });
-  if (!MODES.includes(opts.mode)) throw Object.assign(new Error(`严格度只能是 ${MODES.join(' / ')}`), { code: 'input' });
-  const file = modesFileOf(opts.storeRoot);
-  let raw: { schemaVersion: number; apps: Record<string, { mode: DesignMode; at: string; by: string }> } = { schemaVersion: 1, apps: {} };
-  try { const parsed = JSON.parse(readFileSync(file, 'utf8')); if (parsed && typeof parsed === 'object' && parsed.apps && typeof parsed.apps === 'object') raw = { schemaVersion: 1, apps: parsed.apps }; } catch { /* 新文件 */ }
-  const from = MODES.includes(raw.apps[opts.appId]?.mode as DesignMode) ? raw.apps[opts.appId]!.mode : app.mode;
-  const at = (opts.now ?? new Date()).toISOString();
-  if (opts.mode === app.mode) delete raw.apps[opts.appId];
-  else raw.apps[opts.appId] = { mode: opts.mode, at, by: '设置页' };
-  writeJsonAtomic(file, raw);
-  if (from !== opts.mode) {
-    mkdirSync(dirname(file), { recursive: true });
-    appendFileSync(modesLogOf(opts.storeRoot), `${JSON.stringify({ at, appId: opts.appId, from, to: opts.mode, registryMode: app.mode })}\n`);
-  }
-  return { mode: opts.mode, registryMode: app.mode, from };
+/** 兼容旧调用方，禁止重新写入严格度覆盖。 */
+export function setAppMode(_opts: { root: string; storeRoot: string; appId: string; mode: DesignMode; now?: Date }): never {
+  throw Object.assign(new Error('检查模式已固定为严格，不再支持调整'), { code: 'fixed_mode' });
 }
-function readDismissed(storeRoot: string): Record<string, string> {
-  if (!storeRoot) return {};
-  try { const raw = JSON.parse(readFileSync(decisionsFileOf(storeRoot), 'utf8')); return raw && typeof raw.dismissed === 'object' ? raw.dismissed : {}; } catch { return {}; }
+/** 人判「不是问题」的评审结论：之后同一页面的视觉评审把它们当已知、不再报。 */
+export interface AcceptedFinding { appId: string; route: string; message: string; at: string }
+interface DecisionsFile { dismissed: Record<string, string>; accepted: AcceptedFinding[] }
+function readDecisionsFile(storeRoot: string): DecisionsFile {
+  if (!storeRoot) return { dismissed: {}, accepted: [] };
+  try {
+    const raw = JSON.parse(readFileSync(decisionsFileOf(storeRoot), 'utf8'));
+    const dismissed = raw && typeof raw.dismissed === 'object' && raw.dismissed ? raw.dismissed as Record<string, string> : {};
+    const accepted = Array.isArray(raw?.accepted) ? (raw.accepted as AcceptedFinding[]).filter((a) => a && typeof a.appId === 'string' && typeof a.route === 'string' && typeof a.message === 'string') : [];
+    return { dismissed, accepted };
+  } catch { return { dismissed: {}, accepted: [] }; }
 }
-export function dismissDecision(storeRoot: string, id: string, now = new Date()): void {
+function readDismissed(storeRoot: string): Record<string, string> { return readDecisionsFile(storeRoot).dismissed; }
+/** 某个应用某些页面上人判过「不是问题」的结论（给视觉评审提示词用，每页最多 8 条）。 */
+export function readAcceptedFindings(storeRoot: string, pages?: ReadonlyArray<{ appId: string; route: string }>): AcceptedFinding[] {
+  const all = readDecisionsFile(storeRoot).accepted;
+  const hit = pages ? all.filter((a) => pages.some((p) => p.appId === a.appId && p.route === a.route)) : all;
+  const per = new Map<string, number>();
+  return hit.filter((a) => { const k = `${a.appId}\0${a.route}`; const n = per.get(k) ?? 0; per.set(k, n + 1); return n < 8; });
+}
+/** 收起方式：later = 稍后再说（下次评审再报这一页就重新提醒）；not-issue = 不是问题（记下结论，之后评审不再报同一问题）。 */
+export type DismissAs = 'later' | 'not-issue';
+export function dismissDecision(storeRoot: string, id: string, now = new Date(), as: DismissAs = 'later', messages: readonly string[] = []): void {
   if (!/^(review|bypass|contract):[\w:./@一-龥-]{1,200}$/.test(id)) throw Object.assign(new Error('这条待办不能在这里关掉'), { code: 'input' });
-  const dismissed = readDismissed(storeRoot);
+  const { dismissed, accepted } = readDecisionsFile(storeRoot);
   dismissed[id] = now.toISOString();
-  // 只留最近 500 条，避免文件一直长
+  if (as === 'not-issue') {
+    const page = /^review:([\w.@-]+):(\/.*)$/.exec(id);
+    if (!page) throw Object.assign(new Error('只有视觉评审的问题能标成「不是问题」'), { code: 'input' });
+    for (const m of messages.map((x) => String(x).replace(/\s+/g, ' ').trim().slice(0, 200)).filter(Boolean).slice(0, 5)) accepted.unshift({ appId: page[1]!, route: page[2]!, message: m, at: now.toISOString() });
+  }
+  // 只留最近 500 条收起记录、200 条「不是问题」，避免文件一直长
   const kept = Object.fromEntries(Object.entries(dismissed).sort((a, b) => b[1].localeCompare(a[1])).slice(0, 500));
-  writeJsonAtomic(decisionsFileOf(storeRoot), { schemaVersion: 1, dismissed: kept });
+  writeJsonAtomic(decisionsFileOf(storeRoot), { schemaVersion: 2, dismissed: kept, accepted: accepted.slice(0, 200) });
 }
 
 /* ------------------------------ 各类记录 ------------------------------ */
@@ -276,9 +279,10 @@ function reworkEvents(diag: string, apps: readonly RegistryApp[], since: number,
 const WATCH_LINE = /^\[(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)\] (?:([0-9a-f]{7,40}) 叠加失败（)?(界面检查门禁|发布门禁证据不足)[：:]?(.*)$/;
 /**
  * 部署守候日志里两道界面门禁的拦截。日志时间是本机时间。
- * 守候进程会反复重试同一个请求：同一道门禁、同一批应用、同样原因，一小时内的连续拦截算一次（记最后一次的时间和重试次数）。
+ * 守候进程会反复重试同一个请求（每次线上换版都会再叠加一次）：同一道门禁、同样的文件与原因，
+ * 12 小时内的连续拦截算一次（记最后一次的时间和重试次数）。覆盖数（x/y）随合并变化，不算不同原因。
  */
-const RETRY_WINDOW = 3_600_000;
+const RETRY_WINDOW = 12 * 3_600_000;
 function blockEvents(whenIdle: string, apps: readonly RegistryApp[], since: number): DesignEvent[] {
   const text = tail(join(whenIdle, 'watcher.log'));
   if (text === null) return [];
@@ -298,7 +302,9 @@ function blockEvents(whenIdle: string, apps: readonly RegistryApp[], since: numb
     const names = appIds.map((id) => apps.find((a) => a.appId === id)?.name ?? id).join('、');
     const files = /(\d+) 个界面文件/.exec(rest)?.[1];
     const detail = gate === '界面检查门禁' ? `${files ?? '有'} 个界面文件改了却没通过检查` : '改动没有完整的检查记录';
-    const group = `${gate}\0${appIds.join(',')}\0${detail}`;
+    // 「<提交> 叠加失败（…）」是同一条原因套了一层：去掉外壳再比
+    const reason = (m[7] ? rest.replace(/）(?:，先跳过.*)?$/, '') : rest).replace(/覆盖 \d+\/\d+/g, '覆盖 x/y').replace(/（同一次上线[^）]*）/g, '').split('。怎么办')[0]!.split('。让会话')[0]!.trim();
+    const group = `${gate}\0${appIds.join(',')}\0${reason}`;
     const prev = open.get(group);
     if (prev && at.getTime() - prev.last <= RETRY_WINDOW) {
       prev.last = at.getTime(); prev.times++;
@@ -309,6 +315,18 @@ function blockEvents(whenIdle: string, apps: readonly RegistryApp[], since: numb
     const event: DesignEvent = { id: `block:${at.getTime()}:${gate === '界面检查门禁' ? 'polish' : 'evidence'}`, at: at.toISOString(), kind: 'blocked', appIds, title: `拦下上线${names ? ` · ${names}` : ''}`, detail };
     open.set(group, { event, last: at.getTime(), times: 1 });
     out.push(event);
+  }
+  return out;
+}
+
+/** 门禁第一次没过、守候进程合并后自动补检通过放行（design-recheck.json，按候选内容只记一次）。没过的会在守候日志里记成拦截。 */
+function recheckEvents(whenIdle: string, since: number): DesignEvent[] {
+  const memo = cached(join(whenIdle, 'design-recheck.json'), (t) => { const v = JSON.parse(t); return v && typeof v === 'object' ? v as Record<string, { at?: unknown; ok?: unknown; detail?: unknown }> : {}; }, {} as Record<string, { at?: unknown; ok?: unknown; detail?: unknown }>);
+  const out: DesignEvent[] = [];
+  for (const [tree, r] of Object.entries(memo)) {
+    const at = str(r?.at);
+    if (r?.ok !== true || atMs(at) < since) continue;
+    out.push({ id: `recheck:${tree.slice(0, 12)}`, at, kind: 'rechecked', appIds: [], title: '补检后放行', detail: `门禁第一次没过（多半是检查记录不全），合并后自动补检通过：${str(r.detail).replace(/^自动补检通过/, '').replace(/^[（(]|[）)]$/g, '') || '已补齐'}` });
   }
   return out;
 }
@@ -355,14 +373,6 @@ function reviewEvents(reviews: readonly ReviewRow[], apps: readonly RegistryApp[
   });
 }
 
-function modeEvents(storeRoot: string, apps: readonly RegistryApp[], since: number): DesignEvent[] {
-  if (!storeRoot) return [];
-  return cached(modesLogOf(storeRoot), jsonLines, [] as Array<Record<string, unknown>>).filter((r) => atMs(str(r.at)) >= since).map((r) => {
-    const name = apps.find((a) => a.appId === str(r.appId))?.name ?? str(r.appId);
-    return { id: `mode:${str(r.appId)}:${str(r.at)}`, at: str(r.at), kind: 'mode' as const, appIds: [str(r.appId)], title: `检查严格度改为「${MODE_LABEL[r.to as DesignMode] ?? str(r.to)}」· ${name}`, detail: `原来是「${MODE_LABEL[r.from as DesignMode] ?? str(r.from)}」` };
-  });
-}
-
 /* ------------------------------ 等你拍板 ------------------------------ */
 
 const jobBrief = (j: DesignAiJobView): NonNullable<DesignDecision['aiJob']> => ({
@@ -396,31 +406,57 @@ function contractDecisions(contracts: readonly ContractApp[], dismissed: Record<
   return out;
 }
 
+/** 评审记录 id 的形状（如 20261210090857-dee240）：用来认出旧版按「某一次评审」收起的记录。 */
+const REVIEW_ID = /^\d{14}-[0-9a-f]{6}$/;
+/**
+ * 视觉评审 → 等你拍板。按「应用 + 页面」合成一张卡：
+ * - 看图模型的结论有噪声，同一个问题时有时无，不能因为最新一次没报就当修好：这一页最后一次报重要问题之后，
+ *   又连续评审了两次都没报，才算好了；
+ * - 卡片带「已出现 N 次」= 最近 7 天这一页有几次评审报了重要问题；
+ * - 收起（稍后再说 / 不是问题）都记收起时间：之后又有评审报这一页的重要问题，卡片重新出现。
+ *   旧版按某一次评审收起的记录（review:<评审 id>:<应用>:<页面>）同样当「稍后再说」处理。
+ */
 function reviewDecisions(reviews: readonly ReviewRow[], dismissed: Record<string, string>, since: number, jobs: readonly DesignAiJobView[] = []): DesignDecision[] {
-  // 同一应用同一页面只看最新一次：最新一次没重要问题就说明已经好了
-  const latest = new Map<string, ReviewRow>();
-  for (const r of [...reviews].sort((a, b) => atMs(b.at) - atMs(a.at))) {
+  const pages = new Map<string, Array<{ r: ReviewRow; major: NonNullable<ReviewRow['findings']> }>>();
+  for (const r of [...reviews].sort((a, b) => atMs(a.at) - atMs(b.at))) {
     if (r.status !== 'ok' || atMs(r.at) < since) continue;
-    for (const appId of r.apps ?? []) for (const route of r.routes ?? []) { const key = `${appId}\0${route}`; if (!latest.has(key)) latest.set(key, r); }
+    for (const appId of r.apps ?? []) for (const route of r.routes ?? []) {
+      const key = `${appId}\0${route}`;
+      const major = (r.findings ?? []).filter((f) => f.severity === 'major' && (!f.appId || f.appId === appId) && (!f.route || f.route === route));
+      pages.set(key, [...(pages.get(key) ?? []), { r, major }]);
+    }
+  }
+  // 每页最近一次收起时间：新 id（review:<应用>:<页面>）与旧 id（review:<评审 id>:<应用>:<页面>）都算
+  const laterOf = new Map<string, number>();
+  for (const [id, at] of Object.entries(dismissed)) {
+    const m = /^review:(.+)$/.exec(id); if (!m) continue;
+    const parts = m[1]!.split(':');
+    const [appId, ...route] = REVIEW_ID.test(parts[0]!) ? parts.slice(1) : parts;
+    if (!appId || !route.length) continue;
+    const key = `${appId}\0${route.join(':')}`;
+    laterOf.set(key, Math.max(laterOf.get(key) ?? 0, atMs(at)));
   }
   const out: DesignDecision[] = [];
-  for (const [key, r] of latest) {
+  for (const [key, rows] of pages) {
     const [appId, route] = key.split('\0') as [string, string];
-    const major = (r.findings ?? []).filter((f) => f.severity === 'major' && (!f.appId || f.appId === appId) && (!f.route || f.route === route));
-    const id = `review:${r.id}:${appId}:${route}`;
-    if (!major.length || dismissed[id]) continue;
-    // 同一应用同一页面最近一次「让 AI 修」（jobs 按登记时间倒序）
+    const hits = rows.filter((x) => x.major.length);
+    const last = hits.at(-1);
+    if (!last) continue;
+    if (rows.slice(rows.indexOf(last) + 1).length >= 2) continue; // 之后连续两次评审都没再报：算好了
+    if (atMs(last.r.at) <= (laterOf.get(key) ?? 0)) continue; // 收起之后没有新的报告
+    const r = last.r, major = last.major;
     const fix = jobs.find((j) => j.kind === 'fix' && j.appId === appId && j.route === route);
     out.push({
-      id, kind: 'review', appId, at: r.at, reviewId: r.id, route,
+      id: `review:${appId}:${route}`, kind: 'review', appId, at: r.at, reviewId: r.id, route,
       title: major.map((f) => str(f.message).split(/[。；]/)[0]).filter(Boolean).slice(0, 2).join('；') || `${major.length} 个重要问题`,
-      detail: `${route} · 视觉评审发现 ${major.length} 个重要问题`,
+      detail: `${route} · 视觉评审发现 ${major.length} 个重要问题${hits.length > 1 ? `（最近 ${SUMMARY_DAYS} 天已出现 ${hits.length} 次）` : ''}`,
+      occurrences: hits.length,
       shots: (r.shots ?? []).filter((s) => s.appId === appId && s.route === route).slice(0, 4).map((s) => ({ name: s.name, viewport: s.viewport, theme: s.theme })),
       findings: major.slice(0, 5).map((f) => ({ severity: f.severity, message: str(f.message), ...(str(f.where) ? { where: str(f.where) } : {}), ...(str(f.fix) ? { fix: str(f.fix) } : {}), ...(str(f.viewport) ? { viewport: str(f.viewport) } : {}), ...(str(f.theme) ? { theme: str(f.theme) } : {}) })),
       ...(fix ? { aiJob: jobBrief(fix) } : {}),
     });
   }
-  return out;
+  return out.sort((a, b) => atMs(b.at) - atMs(a.at));
 }
 
 function baselineDecisions(diag: string): DesignDecision[] {
@@ -448,7 +484,6 @@ export async function designOverview(opts: DesignOverviewOptions): Promise<Desig
   const nowMs = now.getTime();
   const sinceEvents = nowMs - EVENT_DAYS * DAY, sinceSummary = nowMs - SUMMARY_DAYS * DAY;
   const registry = readRegistryApps(opts.root);
-  const overrides = readModeOverrides(opts.storeRoot);
   const dismissed = readDismissed(opts.storeRoot);
   const unavailable: string[] = [];
   // 先把空闲下来的落地会话自动起草（起草出的新版本这次就能出现在等你拍板里）
@@ -465,10 +500,10 @@ export async function designOverview(opts: DesignOverviewOptions): Promise<Desig
     ...(diag ? checkEvents(diag, registry, sinceEvents) : []),
     ...(diag ? reworkEvents(diag, registry, sinceEvents, nowMs) : []),
     ...(idle ? blockEvents(idle, registry, sinceEvents) : []),
+    ...(idle ? recheckEvents(idle, sinceEvents) : []),
     ...(idle ? bypassEvents(idle, registry, sinceEvents) : []),
     ...approvalEvents(contracts, sinceEvents),
     ...reviewEvents(reviews, registry, sinceEvents),
-    ...modeEvents(opts.storeRoot, registry, sinceEvents),
   ].filter((e) => e.at).sort((a, b) => atMs(b.at) - atMs(a.at));
 
   const recent = events.filter((e) => atMs(e.at) >= sinceSummary);
@@ -476,6 +511,7 @@ export async function designOverview(opts: DesignOverviewOptions): Promise<Desig
     checks: recent.filter((e) => e.kind === 'checked' || e.kind === 'check-failed').length,
     reworks: recent.filter((e) => e.kind === 'reworked').length,
     blocks: recent.filter((e) => e.kind === 'blocked').length,
+    rechecks: recent.filter((e) => e.kind === 'rechecked').length,
     bypasses: recent.filter((e) => e.kind === 'bypassed').length,
   };
   const bypassDecisions: DesignDecision[] = recent.filter((e) => e.kind === 'bypassed' && !dismissed[e.id]).map((e) => ({ id: e.id, kind: 'bypass', appId: e.appIds[0] ?? null, at: e.at, title: e.title, detail: e.detail ?? '' }));
@@ -486,7 +522,7 @@ export async function designOverview(opts: DesignOverviewOptions): Promise<Desig
     const last = events.find((e) => (e.kind === 'checked' || e.kind === 'check-failed') && e.appIds.includes(a.appId));
     return {
       appId: a.appId, name: a.name, workspace: a.workspace, icon: appIconOf(opts.root, a), tagline: taglineOf(opts.root, a.workspace),
-      mode: overrides.get(a.appId) ?? a.mode, registryMode: a.mode, tokenAuthority: c?.tokenAuthority ?? a.tokenAuthority,
+      mode: 'enforced', registryMode: 'enforced', tokenAuthority: c?.tokenAuthority ?? a.tokenAuthority,
       activeRevision: c?.activeRevision ?? null,
       draftRevision: decisions.find((d) => d.kind === 'contract' && d.appId === a.appId)?.revision ?? null,
       issues: decisions.filter((d) => d.kind === 'review' && d.appId === a.appId).length,
@@ -504,6 +540,18 @@ export async function designOverview(opts: DesignOverviewOptions): Promise<Desig
   return { generatedAt: now.toISOString(), days: SUMMARY_DAYS, status, summary, decisions, apps, events: events.slice(0, MAX_EVENTS), unavailable };
 }
 
+/** 检查与上线记录 · 按会话（v4.32）：最近 30 天改过界面的会话，按轮次列出轮前 / 轮后检查和上线结果。单独一个接口，首页不背这份数据。 */
+export async function designSessionsOverview(opts: DesignOverviewOptions): Promise<{ generatedAt: string; days: number; sessions: DesignSessionRecord[]; unavailable: string[] }> {
+  const now = (opts.now ?? (() => new Date()))();
+  const unavailable: string[] = [];
+  let contracts: ContractApp[] = [];
+  try { const c = await opts.contracts(); if (c.available) contracts = c.apps; else unavailable.push('设计合同'); } catch { unavailable.push('设计合同'); }
+  if (!opts.diagnosticsDir) unavailable.push('检查记录');
+  if (!opts.whenIdleDir) unavailable.push('上线记录');
+  const sessions = designSessions({ diag: opts.diagnosticsDir, idle: opts.whenIdleDir, registry: readRegistryApps(opts.root), contracts, since: now.getTime() - EVENT_DAYS * DAY, now: now.getTime(), ...(opts.sessionTitle ? { title: opts.sessionTitle } : {}) });
+  return { generatedAt: now.toISOString(), days: EVENT_DAYS, sessions, unavailable };
+}
+
 /* ------------------------------ 路由 ------------------------------ */
 
 async function body(c: Context): Promise<Record<string, unknown>> {
@@ -518,18 +566,23 @@ export function mountDesignOverview(app: Hono, allowed: (c: Context) => boolean,
     const denied = guard(c); if (denied) return denied;
     return c.json(await designOverview(opts));
   });
+  app.get('/api/design-harness/sessions', async (c) => {
+    const denied = guard(c); if (denied) return denied;
+    try { return c.json(await designSessionsOverview(opts)); }
+    catch { return c.json({ error: '暂时汇总不了按会话的记录', code: 'unavailable' }, 503); }
+  });
   app.post('/api/design-harness/decisions/dismiss', async (c) => {
     const denied = guard(c); if (denied) return denied;
     if (!opts.storeRoot) return c.json({ error: '当前服务没有平台数据目录', code: 'unavailable' }, 503);
-    const id = str((await body(c)).id);
-    try { dismissDecision(opts.storeRoot, id); return c.json({ ok: true }); }
+    const data = await body(c);
+    const id = str(data.id);
+    const as: DismissAs = data.as === 'not-issue' ? 'not-issue' : 'later';
+    const messages = Array.isArray(data.messages) ? data.messages.map(str) : [];
+    try { dismissDecision(opts.storeRoot, id, new Date(), as, messages); return c.json({ ok: true }); }
     catch (e) { return c.json({ error: (e as Error).message, code: 'input' }, 400); }
   });
   app.put('/api/design-harness/apps/:appId/mode', async (c) => {
     const denied = guard(c); if (denied) return denied;
-    if (!opts.storeRoot) return c.json({ error: '当前服务没有平台数据目录，改不了严格度', code: 'unavailable' }, 503);
-    const mode = str((await body(c)).mode) as DesignMode;
-    try { return c.json({ ok: true, ...setAppMode({ root: opts.root, storeRoot: opts.storeRoot, appId: c.req.param('appId'), mode }) }); }
-    catch (e) { const err = e as Error & { code?: string }; return c.json({ error: err.message, code: err.code ?? 'error' }, err.code === 'input' ? 400 : 500); }
+    return c.json({ error: '检查模式已固定为严格，不再支持调整', code: 'fixed_mode' }, 410);
   });
 }

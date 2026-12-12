@@ -138,6 +138,29 @@ describe("manager: 设计漂移守护", () => {
     expect(driver.turns).toHaveLength(3);
   }, 60000);
 
+  it("基线不可用不发回模型返工：只在时间线提示一次，同一会话后面的回合不再重复提示", async () => {
+    mgr.setDesignDriftChecker((root, changed, meta) => {
+      calls.push({ root, changed: [...changed], ...(meta ? { meta } : {}) });
+      return [{ file: "apps/web/.design/ratchet-baseline.json", rule: "baseline-unavailable", key: "binding-mismatch", lines: [], hint: "等人重新基线" }];
+    });
+    const pid = await start();
+    put("apps/web/public/styles.css", "a{color:var(--text)}\nb{margin:0}\n");
+    finish(0);
+    await until(() => mgr.store.events(pid).some((e) => e.text?.startsWith("设计基线等人重新绑定")), 15000);
+    await until(() => mgr.store.binding(pid)!.status === "idle", 15000);
+    await tick(100);
+    expect(driver.turns).toHaveLength(1);
+    await mgr.sendTurn(pid, { idempotencyKey: "dd-send-2", prompt: "再改一下", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+    await until(() => driver.turns.length === 2, 15000);
+    put("apps/web/public/styles.css", "a{color:var(--text)}\nb{margin:1px}\n");
+    finish(1);
+    await until(() => calls.length === 2, 15000);
+    await until(() => mgr.store.binding(pid)!.status === "idle", 15000);
+    await tick(100);
+    expect(driver.turns).toHaveLength(2);
+    expect(mgr.store.events(pid).filter((e) => e.text?.startsWith("设计基线等人重新绑定"))).toHaveLength(1);
+  }, 60000);
+
   it("a turn that touches no UI file never runs the checker", async () => {
     const pid = await start("写个说明");
     put("README.md", "hi");

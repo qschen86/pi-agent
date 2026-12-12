@@ -99,6 +99,11 @@ export const STATIC: Record<string, string> = {
   "/icons/icon-192.png": "icons/icon-192.png",
   "/icons/icon-512.png": "icons/icon-512.png",
   "/icons/icon-maskable-512.png": "icons/icon-maskable-512.png",
+  // 对话里 agent / 工具 / 思考中的小机器人（CSS 遮罩，颜色由样式填）
+  "/icons/rt-robot.svg": "icons/rt-robot.svg",
+  // 全平台统一对勾 / 叉号（.pi-check / .pi-cross 的 CSS 遮罩）
+  "/icons/pi-check.svg": "icons/pi-check.svg",
+  "/icons/pi-cross.svg": "icons/pi-cross.svg",
   // 模型系列与运行时图标（logos/NOTICE.md）
   ...Object.fromEntries(["openai", "claude", "deepseek", "zhipu", "qwen", "kimi", "gemini", "doubao", "codex", "codexmark", "claudecode", "qoder", "qoderapp"].map((n) => [`/logos/${n}.svg`, `logos/${n}.svg`]))
 };

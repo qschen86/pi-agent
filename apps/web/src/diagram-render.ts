@@ -121,18 +121,130 @@ export class LocalPlantUml implements PlantUmlRenderer {
 /** 隔离渲染页的 CSP：不能联网、不同源（sandbox 没有 allow-same-origin）；脚本只有页面自带的内联脚本 */
 export const MERMAID_FRAME_CSP = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts";
 
+/**
+ * 主题（生成式消息 V1.1 WP4）：主页面把当前深浅色的设计 token 解析成实际颜色（Mermaid 不认 CSS 变量）随渲染请求送进来，
+ * 这里只接受白名单里的键、且值必须是 #rrggbb；用 theme:'base' + themeVariables 出图，语义色类（ok / warn / bad）的样式也由这里生成。
+ * secure 列表把主题、样式、各图种配置都锁住：图里的 %%{init}%% 与 frontmatter config 改不了平台主题和安全设置。
+ * 没送主题（旧页面 / 取色失败）时按 dark 选 Mermaid 自带的 default / dark。
+ *
+ * 观感（V1.2，对齐 ChatGPT 的消息内图）：节点圆角细描边，标签第一行加粗、后面几行灰色小字；流程图连线走直角（stepAfter）；
+ * 时序图不重复底部参与者、生命线虚线、备注做成胶囊。语义色只落在描边和连线上（框底只带一点色调，文字保持中性）。
+ * 语义色类 ok / warn / bad / info 可以挂在节点上，也可以挂在有名字的连线上
+ * （A e1@-->|否| B 加 class e1 warn）——Mermaid 不会把 class 写到连线上，这里按源码里的 class 语句补上，
+ * 并给连线的箭头、连线文字上同一种颜色。
+ */
+export const MERMAID_THEME_KEYS = [
+  "background", "primaryColor", "primaryTextColor", "primaryBorderColor", "lineColor", "secondaryColor", "tertiaryColor",
+  "clusterBkg", "clusterBorder", "edgeLabelBackground", "noteBkgColor", "noteTextColor", "noteBorderColor",
+  "actorBkg", "actorBorder", "actorTextColor", "signalColor", "signalTextColor", "labelBoxBkgColor", "labelBoxBorderColor",
+  "activationBkgColor", "activationBorderColor", "titleColor", "attributeBackgroundColorOdd", "attributeBackgroundColorEven",
+  "actorLineColor", "ok", "okSoft", "warn", "warnSoft", "bad", "badSoft", "info", "infoSoft", "muted"
+] as const;
+
 const FRAME_GLUE = `
 (function(){
  var font='-apple-system,BlinkMacSystemFont,"PingFang SC","Hiragino Sans GB","Microsoft YaHei","Segoe UI",Roboto,sans-serif';
+ var KEYS=${JSON.stringify(MERMAID_THEME_KEYS)};
+ var SEMANTIC=['ok','okSoft','warn','warnSoft','bad','badSoft','info','infoSoft','muted'];
+ var KINDS=['ok','warn','bad','info'];
+ var SECURE=['secure','securityLevel','startOnLoad','maxTextSize','suppressErrorRendering','maxEdges','theme','themeVariables','themeCSS','darkMode',
+  'fontFamily','fontSize','look','handDrawnSeed','htmlLabels','markdownAutoWrap','dompurifyConfig','arrowMarkerAbsolute','deterministicIds','deterministicIDSeed',
+  'layout','elk','flowchart','sequence','class','state','er','gantt','journey','pie','requirement','mindmap','gitGraph','c4','sankey','xyChart','block','packet',
+  'architecture','quadrantChart','timeline','kanban','radar','treemap'];
  // htmlLabels:false：文字用纯 SVG，之后只当图片显示，Safari 里 <img> 中的 foreignObject 不可靠
- mermaid.initialize({startOnLoad:false,securityLevel:'strict',theme:'default',htmlLabels:false,fontFamily:font,
-  flowchart:{htmlLabels:false},class:{htmlLabels:false},state:{htmlLabels:false},er:{useMaxWidth:false},sequence:{useMaxWidth:false}});
+ // 间距、字号按手机宽度收紧；时序图参与者只画在顶部
+ function base(){return {startOnLoad:false,securityLevel:'strict',htmlLabels:false,fontFamily:font,secure:SECURE,
+  flowchart:{htmlLabels:false,nodeSpacing:28,rankSpacing:34,padding:14,diagramPadding:6,curve:'stepAfter'},class:{htmlLabels:false},state:{htmlLabels:false},er:{useMaxWidth:false},
+  sequence:{useMaxWidth:false,mirrorActors:false,actorMargin:22,width:96,height:50,boxMargin:8,messageMargin:34,noteMargin:10,diagramMarginX:4,diagramMarginY:4,
+   actorFontSize:14,messageFontSize:13,noteFontSize:12,wrap:true}};}
+ function clean(t){
+  if(!t||typeof t!=='object')return null;
+  var vars={},n=0,v=t.vars||{};
+  for(var i=0;i<KEYS.length;i++){var k=KEYS[i];if(typeof v[k]==='string'&&/^#[0-9a-fA-F]{6}$/.test(v[k])){vars[k]=v[k];n++;}}
+  return n?{dark:t.dark===true,vars:vars}:{dark:t.dark===true,vars:null};
+ }
+ // 语义色叠在底色上的淡色：颜色只落在描边上，框底只带一点色调（深色下多一点，不然看不出）
+ function tint(hex,base,pct){
+  var a=parseInt(hex.slice(1),16),b=parseInt(base.slice(1),16),out='#';
+  for(var s=16;s>=0;s-=8){var x=Math.round((((a>>s)&255)*pct+((b>>s)&255)*(100-pct))/100);out+=(x<16?'0':'')+x.toString(16);}
+  return out;
+ }
+ function themeCss(v,dark){
+  var muted=v.muted||v.primaryTextColor||'',css='.node rect,.node polygon,.node circle,.node path{stroke-width:1px !important;}.flowchart-link{stroke-width:1.3px !important;}'+
+   '.node text>tspan.row:first-child>tspan{font-weight:600 !important;}.actor-line{stroke-dasharray:3 4;}.messageText{font-size:13px !important;}'+
+   '.note{stroke:none !important;}text.actor>tspan{font-size:14px !important;}g[data-et=participant] text.actor:first-of-type>tspan{font-weight:600;}';
+  if(muted)css+='.node text>tspan.row+tspan.row>tspan{fill:'+muted+' !important;font-size:12px;}.edgeLabel text,.edgeLabel tspan{fill:'+muted+';font-size:12px;}'+
+   '.noteText,.noteText>tspan{fill:'+muted+' !important;font-size:12px !important;}g[data-et=participant] text.actor+text.actor>tspan{fill:'+muted+' !important;font-size:12px !important;}';
+  KINDS.forEach(function(k){
+   if(!v[k])return;
+   var fill=v.background?tint(v[k],v.background,dark?14:5):(v[k+'Soft']||v[k]);
+   css+='.node.'+k+' rect,.node.'+k+' polygon,.node.'+k+' circle,.node.'+k+' path{fill:'+fill+' !important;stroke:'+v[k]+' !important;stroke-width:1.5px !important;}'+
+    'path.'+k+'{stroke:'+v[k]+' !important;stroke-width:1.5px !important;}';
+  });
+  return css;
+ }
+ // 源码里的 class a,b warn：连线名 → 语义色（节点 Mermaid 自己会处理）
+ function edgeKinds(src){
+  var map={},lines=String(src).split(String.fromCharCode(10));
+  for(var i=0;i<lines.length;i++){
+   var m=/^[ \t]*class[ \t]+([A-Za-z0-9_, \t-]+?)[ \t]+([a-z]+)[ \t]*;?[ \t]*$/.exec(lines[i].trim());
+   if(m&&KINDS.indexOf(m[2])>=0)m[1].split(',').forEach(function(id){id=id.trim();if(id)map[id]=m[2];});
+  }
+  return map;
+ }
+ function polish(svg,src,v){
+  try{
+   var doc=new DOMParser().parseFromString(svg,'image/svg+xml'),root=doc.documentElement;
+   if(!root||root.localName!=='svg'||doc.getElementsByTagName('parsererror').length)return svg;
+   var all=function(sel){return Array.prototype.slice.call(root.querySelectorAll(sel));};
+   all('g.node > rect').forEach(function(r){if(!(+r.getAttribute('rx'))){r.setAttribute('rx','10');r.setAttribute('ry','10');}});
+   all('rect.actor').forEach(function(r){r.setAttribute('rx','10');r.setAttribute('ry','10');});
+   all('rect.note').forEach(function(r){var h=Math.min(14,(+r.getAttribute('height')||28)/2);r.setAttribute('rx',String(h));r.setAttribute('ry',String(h));});
+   var kinds=edgeKinds(src),defs=null;
+   all('path[data-edge][data-id]').forEach(function(path){
+    var id=path.getAttribute('data-id'),k=kinds[id];
+    if(!k||!v[k])return;
+    path.setAttribute('class',(path.getAttribute('class')||'')+' '+k);
+    var end=path.getAttribute('marker-end')||'',a=end.indexOf('#'),b=end.lastIndexOf(')'),mid=a>=0&&b>a?end.slice(a+1,b).replace(/["']/g,''):'';
+    if(mid){
+     var nid=mid+'-'+k;
+     if(!root.querySelector('[id="'+nid+'"]')){
+      var marker=root.querySelector('[id="'+mid+'"]');
+      if(marker){
+       var copy=marker.cloneNode(true);copy.setAttribute('id',nid);
+       Array.prototype.forEach.call(copy.querySelectorAll('path,polygon,circle'),function(s){s.setAttribute('style','fill:'+v[k]+';stroke:'+v[k]+';stroke-width:1;');});
+       (marker.parentNode||root).appendChild(copy);
+      }
+     }
+     if(root.querySelector('[id="'+nid+'"]'))path.setAttribute('marker-end','url(#'+nid+')');
+    }
+    all('.edgeLabel [data-id="'+id+'"] text, .edgeLabel [data-id="'+id+'"] tspan').forEach(function(t){t.setAttribute('style','fill:'+v[k]+' !important;');});
+   });
+   return new XMLSerializer().serializeToString(root);
+  }catch(e){return svg;}
+ }
+ var current='',vars=null;
+ function configure(t){
+  var c=clean(t),key=JSON.stringify(c);
+  vars=c&&c.vars;
+  if(key===current)return;
+  current=key;
+  var cfg=base();
+  if(c&&c.vars){
+   var tv={darkMode:c.dark,fontFamily:font};
+   for(var k in c.vars)if(SEMANTIC.indexOf(k)<0)tv[k]=c.vars[k];
+   tv.fontSize='14px';cfg.theme='base';cfg.themeVariables=tv;cfg.darkMode=c.dark;cfg.themeCSS=themeCss(c.vars,c.dark);
+  }else cfg.theme=c&&c.dark?'dark':'default';
+  mermaid.initialize(cfg);
+ }
+ configure(null);
  var chain=Promise.resolve();
  addEventListener('message',function(ev){
   var d=ev.data;if(ev.source!==parent||!d||d.type!=='render'||typeof d.source!=='string')return;
   chain=chain.then(function(){
+   configure(d.theme);
    var id='dm'+String(d.id).replace(/[^a-zA-Z0-9_-]/g,'');
-   return mermaid.render(id,d.source).then(function(r){parent.postMessage({type:'result',id:d.id,svg:r.svg},'*');},
+   return mermaid.render(id,d.source).then(function(r){parent.postMessage({type:'result',id:d.id,svg:vars?polish(r.svg,d.source,vars):r.svg},'*');},
     function(e){parent.postMessage({type:'result',id:d.id,error:String(e&&e.message||e).slice(0,500)},'*');})
     .then(function(){var left=document.getElementById(id)||document.getElementById('d'+id);if(left)left.remove();});
   });

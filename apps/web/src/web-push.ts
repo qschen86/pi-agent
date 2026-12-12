@@ -240,9 +240,12 @@ export class WebPushService {
    * 进持久队列，和设备上的任务通知同一套重试与去重；到点前由 NoteReminders 调用。
    */
   remind(input: { id: string; title: string; body: string; url: string; at: number; expires: number }): void {
-    if (!/^note-reminder:/.test(input.id) || input.id.length > 500) throw new Error("提醒标识无效");
+    // 日程提醒（note-reminder:）与 runtime 升级自检失败（runtime-upgrade:）共用这条非会话推送通道
+    if (!/^(?:note-reminder|runtime-upgrade):/.test(input.id) || input.id.length > 500) throw new Error("提醒标识无效");
     if (!input.title.trim() || !input.body.trim()) throw new Error("提醒内容为空");
-    if (!/^\/#\/notes(?:\/widget\/\d{4}-\d{2}-\d{2}(?:\/[A-Za-z0-9_-]+)?)?$/.test(input.url)) throw new Error("提醒链接无效");
+    const urlOk = input.id.startsWith("runtime-upgrade:") ? input.url === "/#/runtimes"
+      : /^\/#\/notes(?:\/widget\/\d{4}-\d{2}-\d{2}(?:\/[A-Za-z0-9_-]+)?)?$/.test(input.url);
+    if (!urlOk) throw new Error("提醒链接无效");
     if (!Number.isFinite(input.at) || !Number.isFinite(input.expires) || input.expires <= this.now()) return;
     this.enqueue({ id: input.id, sessionId: "", kind: "reminder", title: input.title, text: input.body, at: input.at, expires: input.expires,
       reminder: { title: input.title.slice(0, 120), body: input.body.slice(0, 300), url: input.url } });

@@ -4,10 +4,13 @@ import { open, readdir, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, resolve, sep } from 'node:path';
 import { homedir, tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { brotliCompress, gzip, constants as zlibConstants } from 'node:zlib';
 import type { Context } from 'hono';
 import { RuntimeError } from '@pi-agent/runtime-sessions';
 import { compressImage, compressedImageHeaders, imageSizeParam } from './image-compress.js';
 import { makeVideoPreview, videoPreviewParam } from './video-preview.js';
+import { selectEncoding } from './static-encodings.js';
 export const PREVIEW_TEXT_MAX = 1024 * 1024;
 export const PREVIEW_FILE_MAX = 25 * 1024 * 1024;
 export interface FileScope { workspace:string; roots:string[]; referencedFiles?:string[] }
@@ -179,6 +182,22 @@ async function serveMedia(c:Context,media:MediaServe){
  return c.body(new Uint8Array(bytes),status,{...headers,'Content-Length':String(bytes.length),...(status===206?{'Content-Range':`bytes ${start}-${end}/${media.size}`}:{})});
 }
 const HTML_FILE=/\.html?$/i;
+const brotliAsync=promisify(brotliCompress),gzipAsync=promisify(gzip);
+/** 小于这个大小的文本不压缩（省掉压缩开销，收益也小） */
+export const PREVIEW_COMPRESS_MIN=1024;
+/**
+ * 预览正文（文件信息 JSON、HTML 网页）按 Accept-Encoding 压缩后再传：公网通道上原样传几 MB 的
+ * HTML 原型要几十秒，压缩后约为 1/10。压缩放线程池里做，不卡事件循环。
+ */
+export async function encodePreviewText(accept:string|undefined,bytes:Uint8Array):Promise<{body:Uint8Array<ArrayBuffer>;encoding?:'br'|'gzip'}>{
+ const body=new Uint8Array(bytes);
+ if(body.byteLength<PREVIEW_COMPRESS_MIN)return {body};
+ const offered={body:new Uint8Array(0),digest:''};
+ const coding=selectEncoding(accept,{identity:{body,digest:''},br:offered,gzip:offered});
+ if(coding==='br')return {body:new Uint8Array(await brotliAsync(body,{params:{[zlibConstants.BROTLI_PARAM_QUALITY]:5,[zlibConstants.BROTLI_PARAM_SIZE_HINT]:body.byteLength}})),encoding:'br'};
+ if(coding==='gzip')return {body:new Uint8Array(await gzipAsync(body,{level:6})),encoding:'gzip'};
+ return {body};
+}
 /** HTML 预览：sandbox 不给 allow-same-origin，页面拿不到控制台的 cookie 和接口；connect/img/font 只认内联数据，不向外发请求 */
 export const HTML_PREVIEW_CSP="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; sandbox allow-scripts";
 export async function serveFilePreview(c:Context,scope:FileScope,content=false){
@@ -186,11 +205,19 @@ export async function serveFilePreview(c:Context,scope:FileScope,content=false){
  try{
   file=await readPreviewFile(scope,c.req.query('path')||'',c.req.queries('hint')??[]);
   const headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'};
-  if(!content)return c.json(file.meta,200,headers);
+  const accept=c.req.header('accept-encoding');
+  if(!content){
+   const out=await encodePreviewText(accept,Buffer.from(JSON.stringify(file.meta)));
+   return c.body(out.body,200,{...headers,'Content-Type':'application/json; charset=UTF-8',Vary:'Accept-Encoding',...(out.encoding?{'Content-Encoding':out.encoding}:{}),'Content-Length':String(out.body.byteLength)});
+  }
   // HTML 文件按网页显示：放进沙箱（不同源、不能联网、不能弹窗或跳走），只允许页面自带的内联脚本和样式
   if(file.meta.mode==='text'&&HTML_FILE.test(file.meta.path)){
-   const bytes=await file.content(0,file.meta.size-1);
-   return c.body(new Uint8Array(bytes),200,{...headers,'Content-Type':'text/html; charset=utf-8','Content-Security-Policy':HTML_PREVIEW_CSP,'Referrer-Policy':'no-referrer','Content-Length':String(bytes.length)});
+   // 缩略图和全屏预览读同一个地址：按大小 + 修改时间重新验证，文件没变就不再传一遍
+   const etag=`W/"h-${file.meta.size.toString(16)}-${Math.floor(Date.parse(file.meta.modifiedAt)).toString(16)}"`;
+   const htmlHeaders={'Cache-Control':'private, no-cache','X-Content-Type-Options':'nosniff',ETag:etag,Vary:'Accept-Encoding','Content-Type':'text/html; charset=utf-8','Content-Security-Policy':HTML_PREVIEW_CSP,'Referrer-Policy':'no-referrer'};
+   if(c.req.header('if-none-match')===etag)return c.body(null,304,htmlHeaders);
+   const out=await encodePreviewText(accept,await file.content(0,file.meta.size-1));
+   return c.body(out.body,200,{...htmlHeaders,...(out.encoding?{'Content-Encoding':out.encoding}:{}),'Content-Length':String(out.body.byteLength)});
   }
   if(!['image','pdf','audio','video'].includes(file.meta.mode))return c.json({error:'该格式不提供原始内容预览',code:'FILE_UNSUPPORTED'},415,headers);
   // ?size=thumb|view：图片压缩成 WebP 再传（公网访问时原图太慢）；不带 size 仍是原图

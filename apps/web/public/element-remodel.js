@@ -7,6 +7,8 @@
  * · 已有自己的长按手势的地方保持原样（会话行、待办卡片、输入区加号拍照、图片气泡）；
  * · 截图只截元素所在的可视区域，不做整页拼接；
  * · 正文选字优先：一旦起了选区，这次长按就是「选字复制」，不弹改造菜单。
+ * · 宿主动作：元素在 [data-pi-menu-host] 里、且宿主挂了 piMenuActions() 时，菜单先列宿主给的动作
+ *   （{ key, label, disabled, run }），再列「改造」，改造对象是整个宿主（如通知卡片的「置顶 / 改造」）。
  */
 (() => {
   const LONG_PRESS_MS = 500, MOVE_PX = 10;
@@ -77,6 +79,15 @@
     return rect.width && rect.height ? el : null;
   }
 
+  /** 宿主卡片：按住卡片里任何地方都算按住整张卡，菜单带上宿主自己的动作。 */
+  function piRemodelHost(el) {
+    const host = el instanceof Element ? el.closest("[data-pi-menu-host]") : null;
+    return host && typeof host.piMenuActions === "function" ? host : null;
+  }
+  function piRemodelHostActions(host) {
+    try { return (host?.piMenuActions() || []).filter(a => a && a.label && typeof a.run === "function"); } catch { return []; }
+  }
+
   /* ------------------------------ 长按 / 右键 ------------------------------ */
 
   let press = null, firedAt = 0, firedEl = null;
@@ -145,7 +156,7 @@
     if (!(target instanceof Element) || target.closest(SKIP)) return;
     if (ev.pointerType !== "pen" && window.piOtherTouchDown?.(ev)) return; // 三指截图等系统手势
     if (document.querySelector("dialog[open]")) return;
-    const el = piRemodelPickElement(target);
+    const el = piRemodelHost(target) || piRemodelPickElement(target);
     if (!el) return;
     clearPress();
     const blank = !textAtPoint(ev.clientX, ev.clientY) && !selectionActive();
@@ -179,7 +190,7 @@
     // 正文选字 / 输入框里右键仍是系统的选择与复制菜单
     if (isEditable(target) || selectionActive()) return;
     if (document.querySelector("dialog[open]")) return;
-    const el = piRemodelPickElement(target);
+    const el = piRemodelHost(target) || piRemodelPickElement(target);
     if (!el) return;
     ev.preventDefault();
     piRemodelMenuOpen(el, { x: ev.clientX, y: ev.clientY });
@@ -195,9 +206,14 @@
       type: "button", class: "pi-remodel-menu-item", role: at ? "menuitem" : null, "data-key": "pi-remodel-start",
       onclick: () => { close(); void piRemodelStart(el); }
     }, "改造");
+    const extra = piRemodelHostActions(piRemodelHost(el)).map((action) => h("button", {
+      type: "button", class: "pi-remodel-menu-item", role: at ? "menuitem" : null, "data-key": action.key || null,
+      disabled: !!action.disabled, onclick: () => { close(); action.run(); }
+    }, action.label));
     const dialog = h("dialog", { class: `pi-remodel-menu${at ? " at-point" : ""}`, "aria-label": `元素操作：${label}`, closedby: "any" },
       // 弹层里只留动作本身：标题和说明会盖住元素、也拖慢一眼决策（元素名放在 aria-label 里）。
       h("div", { class: "pi-remodel-menu-body", role: at ? "menu" : null },
+        ...extra,
         start,
         at ? null : h("button", { type: "button", class: "pi-remodel-menu-item cancel", onclick: close }, "取消")));
     // 点遮罩关闭交给 closedby="any"，与 Esc 一样先发 cancel。长按 / 右键弹出后那次松手不算点外面，
@@ -211,7 +227,7 @@
       dialog.style.left = `${Math.max(gap, Math.min(at.x, window.innerWidth - box.width - gap))}px`;
       dialog.style.top = `${Math.max(gap, Math.min(at.y, window.innerHeight - box.height - gap))}px`;
     }
-    start.focus();
+    (extra.find((b) => !b.disabled) || start).focus();
   }
 
   /* ------------------------------- 截图 ------------------------------- */

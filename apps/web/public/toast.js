@@ -13,12 +13,12 @@
   const MAX = 3;
   // 场景清单即设置页的开关行；新增场景在这里登记，调用处传同一个 id。
   const SCENES = [
-    { id: 'connection', name: '连接中断与恢复', hint: '连接恢复后需要你处理的事、局域网直连切换' },
-    { id: 'update', name: '版本更新', hint: '新版本已准备好、页面已刷新' },
-    { id: 'deploy', name: '部署与发送排队', hint: '离开会话后的部署结果' },
+    { id: 'connection', name: '连接断开与恢复', hint: '连接恢复后需要你处理的事、局域网直连切换' },
+    { id: 'update', name: '页面已更新', hint: '新版本已准备好、页面已刷新' },
+    { id: 'deploy', name: '部署结果', hint: '离开会话后的部署结果' },
     { id: 'image', name: '上传与拍照', hint: '图片导入失败，但页面上没有位置显示时' },
     { id: 'archive', name: '归档与恢复', hint: '会话、群聊、产物分组的归档确认条' },
-    { id: 'action', name: '操作结果', hint: '方向锁定、产物更新、收藏失败等没有就地位置的结果' },
+    { id: 'action', name: '其他操作结果', hint: '方向锁定、产物更新、收藏失败等没有就地位置的结果' },
   ];
   const KEY = 'pi-agent.toast-scenes.v1';
   const sceneIds = SCENES.map((scene) => scene.id);

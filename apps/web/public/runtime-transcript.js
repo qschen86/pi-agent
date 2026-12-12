@@ -105,10 +105,23 @@ function rtRecoveryCountdown(scheduledFor) {
 function rtRecoveryCanSend(s) {
   return ui.rt.access?.control && !ui.rt.access?.draining && ui.rt.statusConfirmed !== false && !ui.rt.busy && !rtImageDraft(s.platformSessionId).pending && !s.archived && !s.conflict && !s.worktree?.removedAt && !!s.nativeSessionId;
 }
-/** 本设备是否开启「回合汇总模式」（默认关闭；关闭时保持原有完整消息流与恢复区样式）。 */
+/** 本设备的消息展示模式：minimal 极简（默认）/ compact 压缩（回合汇总卡片）/ full 全文。runtime.js 没加载时直接读同一份键。 */
+function rtMessageMode() {
+  if (typeof window !== "undefined" && typeof window.piMessageMode?.mode === "function") return window.piMessageMode.mode();
+  try {
+    const v = localStorage.getItem("pi-agent:message-mode:v1");
+    if (v === "minimal" || v === "compact" || v === "full") return v;
+    return localStorage.getItem("pi-agent:turn-summary-mode:v1") === "1" ? "compact" : "minimal";
+  } catch { return "minimal"; }
+}
+/** 本设备的回复视图：digest 摘要回复 / original 原始回复（默认）。原始回复下再按 rtMessageMode 分极简 / 压缩 / 全文。 */
+function rtReplyView() {
+  if (typeof window !== "undefined" && typeof window.piReplyView?.mode === "function") return window.piReplyView.mode();
+  try { return localStorage.getItem("pi-agent:reply-view:v1") === "digest" ? "digest" : "original"; } catch { return "original"; }
+}
+/** 压缩模式 = 原「回合汇总模式」：长回复在轮末出结论卡片。极简、全文都不出卡片。 */
 function rtTurnSummaryModeEnabled() {
-  if (typeof window !== "undefined" && typeof window.piTurnSummaryMode?.enabled === "function") return !!window.piTurnSummaryMode.enabled();
-  try { return localStorage.getItem("pi-agent:turn-summary-mode:v1") === "1"; } catch { return false; }
+  return rtMessageMode() === "compact";
 }
 
 /** 额度读数显示还有额度、服务端报错却要等很久：把两边的说法和平台接下来怎么做写清楚（q = session.quotaResume，带 mismatch） */
@@ -347,6 +360,7 @@ function rtTurnCardData(e, sid, events = ui.rt.events) {
 /** 输入区渲染快捷回复前检查：如果最新一轮已由回合收束卡片承接按钮，则不在输入区重复渲染。 */
 function rtTurnCardOwnsQuickReplies(id, key, events = ui.rt.events) {
   if (!id || !key || !Array.isArray(events)) return false;
+  if (typeof rtDigestOwnsQuickReplies === "function" && rtDigestOwnsQuickReplies(id, key, events)) return true;
   const target = events.find(e => e.key === key && e.kind === "message" && e.role === "assistant");
   return !!target && !!rtTurnCardData(target, id, events);
 }
@@ -361,8 +375,10 @@ const RT_INSPECTION_STATES = { initial: "首屏", scrolled: "滚动", keyboard: 
 /** 矩阵表头用的两字简称（完整名放在格子的 aria-label / title 里） */
 const RT_INSPECTION_STATE_SHORT = { initial: "首屏", scrolled: "滚动", keyboard: "键盘", "overlay-open": "浮开", "overlay-closed": "浮关", "component-hidden": "隐藏", "navigation-return": "返回", loading: "加载", empty: "空态", error: "错误" };
 // 报告有没有交付，和应用本身过没过，是两件事：报告一出来就是「已交付」，后半句才是应用的结论（失败的体检报告照样是一份有效报告）
-const RT_INSPECTION_VERDICT = { passed: ["ok", "✓", "报告已交付 · 应用通过"], failed: ["bad", "✕", "报告已交付 · 应用未通过"], partial: ["warn", "!", "报告已交付 · 仍有未验证范围"] };
-const RT_INSPECTION_CELL = { todo: ["○", "未查"], shot: ["●", "已拍"], passed: ["✓", "通过"], failed: ["✕", "未通过"], na: ["–", "不适用"] };
+// 对勾 / 叉号写成 "check" / "cross"，渲染时经 rtGlyph 换成平台统一线条图形（piMark），不用对勾 / 叉号字符
+const rtGlyph = (g) => g === "check" || g === "cross" ? piMark(g) : g;
+const RT_INSPECTION_VERDICT = { passed: ["ok", "check", "报告已交付 · 应用通过"], failed: ["bad", "cross", "报告已交付 · 应用未通过"], partial: ["warn", "!", "报告已交付 · 仍有未验证范围"] };
+const RT_INSPECTION_CELL = { todo: ["○", "未查"], shot: ["●", "已拍"], passed: ["check", "通过"], failed: ["cross", "未通过"], na: ["–", "不适用"] };
 const RT_INSPECTION_RULE_GROUPS = [["原则", id => /^PR-/.test(id)], ["检查项", id => /^PB-/.test(id)], ["模式", id => /^PT-/.test(id)], ["token / 风格", id => id === "TOKENS" || id === "APP-STYLE"]];
 const rtInspectionTheme = t => t === "dark" ? "夜" : "浅";
 const rtInspectionRouteLabel = (route, routes) => {
@@ -391,7 +407,7 @@ const rtInspectionCellLabel = (x, route) => `${route} · ${x.viewport.split("x")
 function rtInspectionLegend(c) {
   const n = rtInspectionCounts(c);
   return h("div", { class: "rt-insp-legend", "aria-label": "格子含义" },
-    ...["todo", "shot", "passed", "failed", "na"].filter(k => k !== "na" || n.na).map(k => h("span", { class: `rt-insp-lg is-${k}` }, h("i", { "aria-hidden": "true" }, RT_INSPECTION_CELL[k][0]), `${RT_INSPECTION_CELL[k][1]} ${n[k]}`)));
+    ...["todo", "shot", "passed", "failed", "na"].filter(k => k !== "na" || n.na).map(k => h("span", { class: `rt-insp-lg is-${k}` }, h("i", { "aria-hidden": "true" }, rtGlyph(RT_INSPECTION_CELL[k][0])), `${RT_INSPECTION_CELL[k][1]} ${n[k]}`)));
 }
 /** 流内的紧凑检查矩阵：行 = 尺寸 × 主题，列 = 状态；整块可点，打开完整面板 */
 function rtInspectionStrip(c, route, open) {
@@ -401,7 +417,7 @@ function rtInspectionStrip(c, route, open) {
     h("span", { class: "rt-insp-rowlabel", role: "rowheader" }, `${k.viewport.split("x")[0]} ${rtInspectionTheme(k.theme)}`),
     ...states.map(st => {
       const x = cell(k.viewport, k.theme, st) || { s: "na", viewport: k.viewport, theme: k.theme, state: st };
-      return h("span", { class: `rt-insp-cell is-${x.s}`, role: "cell", title: rtInspectionCellLabel(x, route), "aria-label": rtInspectionCellLabel(x, route) }, RT_INSPECTION_CELL[x.s][0]);
+      return h("span", { class: `rt-insp-cell is-${x.s}`, role: "cell", title: rtInspectionCellLabel(x, route), "aria-label": rtInspectionCellLabel(x, route) }, rtGlyph(RT_INSPECTION_CELL[x.s][0]));
     })));
   return h("div", { class: "rt-insp-strip", role: "table", "aria-label": `${route} 检查矩阵`, onclick: open }, head, ...rows);
 }
@@ -495,7 +511,7 @@ function rtInspectionScopeCard(e, sid, ctx) {
     h("div", { class: "rt-insp-opts" }, ...items.map(id => {
       const on = set.has(id), must = locked(id);
       return h("button", { type: "button", class: "rt-insp-opt", "aria-pressed": String(on), disabled: must || st.busy, title: label(id).title,
-        onclick: () => { if (on) set.delete(id); else set.add(id); paint(); } }, on ? h("span", { "aria-hidden": "true" }, "✓") : null, label(id).text, must ? h("small", {}, "必选") : null);
+        onclick: () => { if (on) set.delete(id); else set.add(id); paint(); } }, on ? piMark("check") : null, label(id).text, must ? h("small", {}, "必选") : null);
     })));
   const paint = () => {
     const step = (e.inspection.scope || sc).step;
@@ -536,7 +552,7 @@ function rtInspectionScopeCard(e, sid, ctx) {
   const title = step === "select" ? "请勾选体检范围" : step === "rules" ? "请确认规范适用性" : "体检范围已确认";
   const section = h("section", { class: "rt-turn-card rt-insp-card rt-insp-scope-card", "aria-label": "体检范围", "data-insp-phase": "scoping", "data-insp-key": e.key },
     h("div", { class: "rt-tc-status" },
-      h("span", { class: "rt-tc-dot run", "aria-hidden": "true" }, step === "select" || step === "rules" ? "☑" : "…"),
+      h("span", { class: "rt-tc-dot run", "aria-hidden": "true" }, step === "select" || step === "rules" ? piMark("check") : "…"),
       h("b", { class: "rt-tc-state run" }, title),
       h("span", { class: "rt-tc-meta" }, `· ${c.routes.length} 个页面`),
       h("span", { class: "rt-tc-badge", title: "你在卡片上的选择由平台记录，模型不能替你勾选" }, "平台记录")),
@@ -564,7 +580,7 @@ function rtInspectionCard(e, sid, ctx) {
     () => h("ul", {}, ...c.excluded.map(x => h("li", {}, h("code", {}, x.route), h("span", {}, x.reason || "未写原因")))), null, `${sid}:${e.key}:excluded`) : null;
   const section = h("section", { class: "rt-turn-card rt-insp-card", "aria-label": "界面体检", "data-insp-phase": c.phase, "data-insp-key": e.key },
     h("div", { class: "rt-tc-status" },
-      h("span", { class: `rt-tc-dot ${tone}`, "aria-hidden": "true" }, glyph),
+      h("span", { class: `rt-tc-dot ${tone}`, "aria-hidden": "true" }, rtGlyph(glyph)),
       h("b", { class: `rt-tc-state ${tone}` }, title),
       h("span", { class: "rt-tc-meta" }, done ? `· ${c.routes.length} 个页面` : `· 按勾选范围 · ${c.routes.length} 个页面`), // 出结果后标题多了「报告已交付」，范围写在下面的「检查内容」里，这一行留给结论
       h("span", { class: "rt-tc-badge", title: "由平台读取检查记录生成，不是模型转述" }, "平台核对")),
@@ -598,7 +614,9 @@ function rtTurnCardRow(e, sid, card, time, meta, flags, copy) {
     }
     return h("span", { class: `rt-tc-chip${a.ok ? " is-ok" : ""}` }, h("i", {}, a.tag), h("b", {}, a.label));
   })) : null;
-  const actionGroup = card.isLatest && typeof rtTurnCardQuickReplies === "function" ? rtTurnCardQuickReplies(sid, e.key) : null;
+  // 摘要回复下，推荐操作已经并进摘要卡：展开的原始回复里不再重复一组
+  const digestOwns = typeof rtDigestOwnsQuickReplies === "function" && rtDigestOwnsQuickReplies(sid, e.key);
+  const actionGroup = card.isLatest && !digestOwns && typeof rtTurnCardQuickReplies === "function" ? rtTurnCardQuickReplies(sid, e.key) : null;
   const askBox = actionGroup ? h("div", { class: `rt-tc-ask${card.decision ? " has-decision" : " is-next"}` },
     h("div", { class: "rt-tc-ask-k" }, card.decision ? "⚑ 要你决定" : "下一步"),
     card.decision ? h("p", { class: "rt-tc-ask-q" }, card.decision) : null,
@@ -628,7 +646,7 @@ function rtTurnCardRow(e, sid, card, time, meta, flags, copy) {
   return h("div", { ...attrs, class: "rt-row assistant has-turn-card" },
     h("section", { class: "rt-turn-card", "aria-label": "本轮结果摘要" },
       h("div", { class: "rt-tc-status" },
-        h("span", { class: "rt-tc-dot ok", "aria-hidden": "true" }, "✓"),
+        h("span", { class: "rt-tc-dot ok", "aria-hidden": "true" }, piMark("check")),
         h("b", { class: "rt-tc-state ok" }, "已完成"),
         statusParts.length ? h("span", { class: "rt-tc-meta" }, `· ${statusParts.join(" · ")}`) : null,
         h("span", { class: "rt-tc-badge", title: "由轻量模型根据本轮回复提炼，下方可一键查看完整原文" }, "摘要")),
@@ -649,7 +667,38 @@ function rtRecoveryDuplicate(e, state) {
 /** group：把过程折叠成块（工具调用在对话里就地分组）；对比页的通道列表也按对话视图 */
 function rtDisplayTurnNo(turnNo) {
   const turn = ui.rt.view?.session?.turns?.find(t => t.turnNo === turnNo || t.executionTurnNos?.includes(turnNo));
-  return turn?.displayTurnNo ?? ui.rt.events?.find(e => e.turnNo === turnNo && e.displayTurnNo)?.displayTurnNo ?? turnNo;
+  // 部署开始记录挂在上一轮的执行号上、带的是部署轮自己的显示号：不能拿来推算对话轮次
+  return turn?.displayTurnNo ?? ui.rt.events?.find(e => e.turnNo === turnNo && e.displayTurnNo && !(typeof rtDeploymentStart === "function" && rtDeploymentStart(e)))?.displayTurnNo ?? turnNo;
+}
+/** 部署轮的显示轮次号：以会话视图里的部署轮为准，其次是开始记录上落盘的号。 */
+function rtDeployRoundNo(e, start) {
+  return ui.rt.view?.session?.deployRounds?.find(d => d.requestId === start.requestId)?.displayTurnNo ?? e.displayTurnNo ?? null;
+}
+/**
+ * 标出每一轮的第一块（b.roundStart = 显示轮次号）：对话轮次是这一轮第一条用户亲手发的消息（平台自动消息不算新一轮），
+ * 用户手动触发的部署是「用户触发部署」那条通知。轮首不画分隔线（每轮结尾已有「第 N 轮结束」横线），
+ * 只给极简模式当切段边界：部署轮的通知自成一行「工作」，不并进上一轮。
+ */
+function rtMarkRoundStarts(blocks) {
+  // 顺带给执行记录记下「后面那条内容的时间」，作为这组步骤的结束时间（算运行时长）
+  for (let i = 0; i < blocks.length; i++) {
+    if (!blocks[i].steps) continue;
+    const next = blocks.slice(i + 1).find(x => x.event || x.steps);
+    blocks[i].stepsEnd = next ? (next.event || next.steps[0]).occurredAt || null : null;
+  }
+  const seen = new Set();
+  for (const b of blocks) {
+    const e = b.event;
+    const start = e && typeof rtDeploymentStart === "function" ? rtDeploymentStart(e) : null;
+    let no;
+    if (start) no = rtDeployRoundNo(e, start);
+    else if (e?.kind === "message" && e.role === "user" && e.turnNo !== undefined && !(typeof rtPlatformMessage === "function" && rtPlatformMessage(e))) {
+      no = rtDisplayTurnNo(e.turnNo);
+      if (seen.has(no)) no = undefined; else seen.add(no);
+    }
+    if (no !== undefined) b.roundStart = no;
+  }
+  return blocks;
 }
 function rtIsContextInjection(e) {
   if (!e || e.kind !== "notice" || e.source !== "platform") return false;
@@ -692,12 +741,12 @@ function rtContextItemTitle(item) {
 function rtContextInjectionRow(e, sid, { time, flags }) {
   const items = e.contextGroups || [e];
   const parts = items.map(rtContextItemSummary);
-  const label = `本轮上下文 · ${parts.join(" · ")}`;
+  const label = `上下文注入 · ${parts.join(" · ")}`;
   const totalChars = items.reduce((sum, item) => sum + (item.injection?.text ? Array.from(item.injection.text).length : 0), 0);
-  return h("section", { "data-ev-key": e.key, "data-ev-seq": String(e.seq), class: "rt-row rt-system-message rt-context-notice", "aria-label": "本轮载入上下文" },
+  return h("section", { "data-ev-key": e.key, "data-ev-seq": String(e.seq), class: "rt-row rt-system-message rt-context-notice", "aria-label": "上下文注入" },
     rtLazyFold({ class: "rt-context-fold" },
       h("summary", { class: "rt-context-pill", "aria-label": `${label}，展开或收起明细` },
-        h("span", { class: "rt-context-dot", "aria-hidden": "true" }),
+        rtHarnessIcon("platform"),
         h("span", { class: "rt-context-text" }, label),
         h("span", { class: "rt-system-caret", "aria-hidden": "true" }, "›")),
       () => h("div", { class: "rt-context-panel" },
@@ -724,13 +773,24 @@ function rtContextInjectionRow(e, sid, { time, flags }) {
 function rtBlocks(events, group = true) {
   const out = [];
   const checks = new Map();
+  const roots = rtCheckTurnRoots(events);
   const background = new Map();
   const contexts = new Map();
   const recovery = rtRecoveryState();
   // 同一次部署结果可能同时有时间线与平台系统事件两条：只画一行
   const hidden = rtDeploymentNoticeDuplicates(events);
+  for (const key of rtStallSuperseded(events)) hidden.add(key);
   const remediationParents = new Set(events.filter(e => e.remediation).map(e => e.remediation.afterTurnNo));
-  for (const e of rtTurnEndRows(rtThinkingFirst(events))) {
+  for (const raw of rtTurnEndRows(rtThinkingFirst(events))) {
+    let e = rtDeploymentWithMerged(raw, hidden);
+    if (e.kind === "turn-status" && !e.completionPending && roots.has(e.turnNo)) {
+      // 后台检查可能在补齐前完成；最终结束行保留整条链的结果，同 id 以后一次为准。
+      const gates = new Map();
+      for (const row of events) if (row.kind === "turn-status" && (roots.get(row.turnNo) ?? row.turnNo) === roots.get(e.turnNo)) {
+        for (const gate of row.gates || []) gates.set(gate.id, gate);
+      }
+      if (gates.size) e = { ...e, gates: [...gates.values()] };
+    }
     if (e.kind === "turn-status" && e.completionPending) continue;
     if (e.kind === "notice" && e.key === `ui-report-enforce:${e.turnNo}` && remediationParents.has(e.turnNo)) continue;
     if (hidden.has(e.key)) continue;
@@ -757,7 +817,7 @@ function rtBlocks(events, group = true) {
     }
     // 同一轮的跳过、通过、未通过可能分成几条事件；只在展示时合成统计，原始记录保留。
     if (e.kind === "notice" && e.enforcement && e.turnNo !== undefined) {
-      const key = e.turnNo;
+      const key = roots.get(e.turnNo) ?? e.turnNo;
       const existing = checks.get(key);
       if (existing) { existing.enforcementGroups.push(e); continue; }
       const combined = { ...e, enforcementGroups: [e] };
@@ -766,7 +826,8 @@ function rtBlocks(events, group = true) {
       continue;
     }
     const last = out[out.length - 1];
-    if (group && RT_STEP_KINDS.has(e.kind)) {
+    // 人触发的事件（问询回复、审批决定）不并进过程分组，单独成块
+    if (group && RT_STEP_KINDS.has(e.kind) && !rtHumanTriggered(e)) {
       if (last && last.steps && last.turnNo === e.turnNo) last.steps.push(e);
       else out.push({ steps: [e], turnNo: e.turnNo });
     } else out.push({ event: e });
@@ -775,21 +836,23 @@ function rtBlocks(events, group = true) {
   for (let i = out.length - 1; i >= 0; i--) {
     const feedback = out[i].event;
     if (!rtEnforcementFeedback(feedback) || feedback.turnNo === undefined) continue;
-    const check = checks.get(feedback.turnNo - 1);
+    const check = checks.get(roots.get(feedback.remediation?.afterTurnNo ?? feedback.turnNo - 1) ?? feedback.turnNo - 1);
     if (!check?.enforcementGroups.some(x => x.enforcement.phase === "failed")) continue;
     check.enforcementGroups.push(feedback);
     out.splice(i, 1);
   }
   // 校验通常晚于结束事件到达；先归组再关联，也兼容历史记录的相反顺序。
-  const ends = new Map(out.filter(b => b.event?.kind === "turn-status" && b.event.turnNo !== undefined).map(b => [b.event.turnNo, b]));
+  const ends = rtCheckEnds(out, roots);
   const merged = out.filter(b => {
-    const e = b.event, end = e?.kind === "notice" && e.enforcementGroups && ends.get(e.turnNo);
+    const e = b.event, end = e?.kind === "notice" && e.enforcementGroups && ends.get(roots.get(e.turnNo) ?? e.turnNo);
     if (!end) return true;
-    end.event = { ...end.event, enforcementGroups: e.enforcementGroups };
+    end.event = { ...end.event, enforcementGroups: [...(end.event.enforcementGroups || []), ...e.enforcementGroups] };
     return false;
   });
+  rtFoldGateNotices(merged, roots);
+  rtFoldCostNotices(merged, recovery);
   // 已由「回合收束卡片」展示完成态的正常轮次，去掉紧跟其后的纯文字「本轮完成」分割线（含强约束校验的保留）。
-  if (!rtTurnSummaryModeEnabled()) return merged;
+  if (!rtTurnSummaryModeEnabled()) return rtMarkRoundStarts(rtMergeTurnEnds(rtMarkTurnLast(merged), recovery));
   const sid = typeof rtId === "function" ? rtId() : "";
   const cardTurns = new Set();
   for (const b of merged) {
@@ -797,27 +860,155 @@ function rtBlocks(events, group = true) {
       if (b.event.turnNo !== undefined) cardTurns.add(b.event.turnNo);
     }
   }
-  return merged.filter((b, idx) => {
+  return rtMarkRoundStarts(rtMarkTurnLast(merged.filter((b, idx) => {
     const e = b.event;
-    if (!e || e.kind !== "turn-status" || e.status !== "completed" || e.enforcementGroups?.length || e.cacheStats || e.contextStats) return true;
+    if (!e || e.kind !== "turn-status" || e.status !== "completed" || e.enforcementGroups?.length || e.gates?.length || e.cacheStats || e.contextStats || e.costNotice) return true;
     if (e.turnNo !== undefined && cardTurns.has(e.turnNo)) return false;
     const prev = idx > 0 ? merged[idx - 1]?.event : null;
     if (prev?.kind === "message" && prev.role === "assistant" && rtTurnCardData(prev, sid, events)) return false;
     return true;
-  });
+  })));
+}
+/**
+ * 本轮结束行并进本轮最后一条 agent 消息的小字区（见 rtTurnFoot）。中间隔着执行记录或别的消息时不并（结束信息不能挪到过程前面）；
+ * 等待恢复的失败轮次保留独立的恢复行。
+ */
+function rtMergeTurnEnds(blocks, recovery = null) {
+  for (let i = 0; i < blocks.length; i++) {
+    const e = blocks[i].event;
+    if (e?.kind !== "turn-status" || e.turnNo === undefined || recovery?.end?.key === e.key) continue;
+    let j = i - 1;
+    while (j >= 0 && !blocks[j].steps && blocks[j].event?.kind !== "message" && blocks[j].event?.kind !== "turn-status") j--;
+    const host = blocks[j];
+    if (!host?.turnLast || host.event.turnNo !== e.turnNo || host.event.partial) continue;
+    host.turnEnd = e;
+    blocks.splice(i--, 1);
+  }
+  // 费用先于「本轮结束」到达（平台轮末检查还在跑）：先并进本轮最后一条回复的小字，只显示金额；结束后随轮末信息走
+  for (let i = 0; i < blocks.length; i++) {
+    const e = blocks[i].event;
+    if (e?.kind !== "notice" || !RT_COST_NOTICE.test(e.key || "") || !rtCostAmount(e.text)) continue;
+    const host = blocks.slice(0, i).reverse().find((b) => b.turnLast && b.event.turnNo === e.turnNo);
+    if (!host || host.turnEnd) continue;
+    host.pendingCost = e;
+    blocks.splice(i--, 1);
+  }
+  return blocks;
+}
+/**
+ * 每轮只有最后一条 agent 消息带「复制 · 时间」小字；轮次和费用统一写在本轮结束行。
+ * 会话还在跑的最新一轮没有结束记录：眼下的「最后一条」随时会被后面的回复顶掉，先不带小字（turnOpen），等本轮结束再出。
+ */
+function rtMarkTurnLast(blocks) {
+  const last = new Map();
+  const ended = new Set();
+  let latest = -Infinity;
+  for (const b of blocks) {
+    const e = b.event;
+    if (e?.turnNo !== undefined && e.turnNo > latest) latest = e.turnNo;
+    if (e?.kind === "turn-status" && e.turnNo !== undefined && !e.subagent) ended.add(e.turnNo);
+    if (e?.kind === "message" && e.role === "assistant" && e.turnNo !== undefined) { b.turnLast = false; last.set(e.turnNo, b); }
+  }
+  const live = ["running", "waiting-input", "stopping"].includes(ui.rt.view?.session?.status);
+  for (const [turnNo, b] of last) {
+    b.turnLast = true;
+    if (live && turnNo === latest && !ended.has(turnNo)) b.turnOpen = true;
+  }
+  return blocks;
+}
+/** runtime 自报的本轮费用（Claude 的 result 事件）：收进同轮结束行，只显示金额，点开看原话。 */
+const RT_COST_NOTICE = /^claude:result:/;
+function rtFoldCostNotices(blocks, recovery = null) {
+  const ends = new Map();
+  for (const b of blocks) if (b.event?.kind === "turn-status" && b.event.turnNo !== undefined && recovery?.end?.key !== b.event.key) ends.set(b.event.turnNo, b);
+  for (let i = 0; i < blocks.length; i++) {
+    const e = blocks[i].event;
+    if (e?.kind !== "notice" || !RT_COST_NOTICE.test(e.key || "") || !rtCostAmount(e.text)) continue;
+    const end = ends.get(e.turnNo);
+    if (!end) continue;
+    end.event = { ...end.event, costNotice: e };
+    blocks.splice(i--, 1);
+  }
+  return blocks;
+}
+function rtCostAmount(text) {
+  const m = /\$\s?(\d+(?:\.\d+)?)/.exec(String(text || ""));
+  if (!m) return "";
+  const n = Number(m[1]);
+  return Number.isFinite(n) ? `$${n >= 0.01 || n === 0 ? n.toFixed(2) : n.toFixed(4)}` : "";
+}
+/** 补齐链只按平台登记的 remediation 关联；不同人发起的轮次不因显示轮号相同而合并。 */
+function rtCheckTurnRoots(events) {
+  const roots = new Map();
+  for (const e of events) {
+    if (!e.remediation || e.turnNo === undefined) continue;
+    const { rootTurnNo, afterTurnNo } = e.remediation;
+    if (!Number.isInteger(rootTurnNo) || !Number.isInteger(afterTurnNo) || rootTurnNo > afterTurnNo || afterTurnNo >= e.turnNo) continue;
+    roots.set(e.turnNo, rootTurnNo);
+    roots.set(afterTurnNo, rootTurnNo);
+  }
+  return roots;
+}
+function rtCheckEnds(blocks, roots) {
+  const ends = new Map();
+  for (const b of blocks) {
+    const e = b.event;
+    if (e?.kind === "turn-status" && !e.completionPending && !e.subagent && e.turnNo !== undefined) ends.set(roots.get(e.turnNo) ?? e.turnNo, b);
+  }
+  return ends;
+}
+/** 回合门禁的时间线消息（服务端 manager.ts 按「前缀:执行轮次」写 key）：收进同轮结束卡，不再单独占行。 */
+// 截图来源校验、回合末授权核对也是轮末检查：和门禁消息一起收进同轮结束卡的「平台检查记录」
+const RT_GATE_NOTICE = /^(?:design-drift|design-polish|design-polish-bg|design-review|design-mwg|design-candidate|ui-report-enforce|boundary-write|design-unregistered|design-baseline-unavailable|browser-provenance|design-grant-audit|deliverable-enforce):(\d+)(?::|$)/;
+/**
+ * 「本轮完成」以平台门禁跑完为准：带门禁结果（gates）的结束卡收下同一执行轮次的门禁消息，
+ * 并挪到这一轮最后一条门禁消息的位置；中间隔着别的轮次（例如后台评审回来时下一轮已开始）就只收不挪。
+ */
+function rtFoldGateNotices(blocks, roots = new Map()) {
+  const ends = rtCheckEnds(blocks, roots);
+  if (!ends.size) return blocks;
+  for (let i = 0; i < blocks.length; i++) {
+    const e = blocks[i].event, m = e?.kind === "notice" ? RT_GATE_NOTICE.exec(e.key || "") : null;
+    const feedback = rtEnforcementFeedback(e);
+    const end = (m && Number(m[1]) === e.turnNo || feedback) ? ends.get(roots.get(e.turnNo) ?? e.turnNo) : null;
+    if (!end) continue;
+    // 旧设计记录没有门禁数据时仍留在正文；不要收进一个无法展示明细的空统计区。
+    if (!feedback && !/^browser-provenance:/.test(e.key || "") && !end.event.gates?.length) continue;
+    end.event = { ...end.event, gateNotices: [...(end.event.gateNotices || []), e] };
+    blocks.splice(i, 1);
+    const at = blocks.indexOf(end);
+    if (at >= 0 && at < i && blocks.slice(at + 1, i).every((x) => (x.event || x.steps?.[0])?.turnNo === e.turnNo && !(x.event?.kind === "message"))) {
+      blocks.splice(at, 1);
+      blocks.splice(i - 1, 0, end);
+    }
+    i--;
+  }
+  return blocks;
 }
 /** 用源事件定位合并块，确保增量更新可以替换已有结束行。 */
-function rtBlockEvents(b) { return b.steps || b.event?.backgroundGroups || (b.event?.enforcementGroups ? [b.event, ...b.event.enforcementGroups] : [b.event]); }
+function rtBlockEvents(b) {
+  if (b.digestNote) return [];
+  if (b.digest) return b.digest.open ? [] : b.digest.hidden.flatMap(rtDigestBlockEvents);
+  if (b.minimal) return b.minimal.open ? [] : b.minimal.hidden.flatMap(rtBlockEvents);
+  if (b.steps || b.event?.backgroundGroups) return b.steps || b.event.backgroundGroups;
+  const own = (ev) => ev ? [ev, ...(ev.enforcementGroups || []), ...(ev.gateNotices || []), ...(ev.costNotice ? [ev.costNotice] : [])] : [];
+  return [...own(b.event), ...own(b.turnEnd), ...(b.pendingCost ? [b.pendingCost] : [])];
+}
 /** 块级复用键与内容签名：窗口滑移重投影时复用未变化的 DOM 节点，避免整段清空导致滚动区高度归零与滚动条闪动。 */
 function rtBlockKey(b) {
-  if (b.steps && b.steps.length > 1) return `steps:${b.steps[0].key}`;
-  const e = b.event || b.steps?.[0];
-  return e ? `ev:${e.key}` : "";
+  if (b.digestNote) return `digest-note:${b.digestNote.turnNo}`;
+  if (b.digest) return `digest:${b.digest.turnNo}`;
+  if (b.minimal) return `minimal:${b.minimal.key}`;
+  if (b.steps) return `steps:${b.steps[0].key}`;
+  return b.event ? `ev:${b.event.key}` : "";
 }
 function rtBlockSignature(b, sid = rtId(), box = null) {
   const key = rtBlockKey(b);
-  if (b.steps && b.steps.length > 1) return JSON.stringify([key, sid, b.steps]);
-  const e = b.event || b.steps?.[0];
+  if (b.minimal) { const m = b.minimal; return JSON.stringify([key, sid, m.open, m.running, m.ms, !!m.heji, m.seq]); }
+  if (b.digestNote) return JSON.stringify([key, sid, b.digestNote.failed]);
+  if (b.digest) { const d = b.digest; return JSON.stringify([key, sid, d.open, d.seq, d.stored?.at || "", d.stored?.inputHash || "", d.isLatest, d.isTail, d.stats || "", d.isLatest || d.isTail ? rtDigestQuickSig(sid) : null, rtMessageMode()]); }
+  if (b.steps) return JSON.stringify([key, sid, b.steps, b.stepsEnd || null]);
+  const e = b.event;
   if (!e) return key;
   let extra = null;
   if (sid === (typeof rtId === "function" ? rtId() : "")) {
@@ -840,32 +1031,102 @@ function rtBlockSignature(b, sid = rtId(), box = null) {
       }
     }
   }
-  return JSON.stringify([key, sid, e, extra]);
+  const costOpen = (ev) => ev?.costNotice ? !!(ui.rt.folds || {})[`${sid}:${ev.key}:cost`] : null;
+  return JSON.stringify([key, sid, e, extra, b.turnLast ?? null, !!b.turnOpen, costOpen(e), b.turnEnd || null, costOpen(b.turnEnd), b.pendingCost || null, b.pendingCost ? costOpen({ key: e.key, costNotice: b.pendingCost }) : null]);
 }
 /** sid：消息所属的会话（文件预览按它读取）；默认是当前打开的会话 */
 function rtBlockNode(b, sid = rtId(), box = null) {
-  const node = b.event ? rtEventRow(b.event, sid) : b.steps.length === 1 ? rtEventRow(b.steps[0], sid) : rtStepsGroup(b.steps, sid);
+  // 工具与思考不论几步都收成一条「执行记录」，不再一步时直接露出工具原始参数。
+  if (b.digestNote) {
+    const note = rtDigestNote(b.digestNote);
+    note.rtBlockKey = rtBlockKey(b);
+    note.rtBlockSig = rtBlockSignature(b, sid, box);
+    return note;
+  }
+  if (b.digest) {
+    const card = rtDigestCard(b.digest, sid);
+    card.rtBlockKey = rtBlockKey(b);
+    card.rtBlockSig = rtBlockSignature(b, sid, box);
+    return card;
+  }
+  if (b.minimal) {
+    const pill = rtMinimalPill(b.minimal, sid);
+    pill.rtBlockKey = rtBlockKey(b);
+    pill.rtBlockSig = rtBlockSignature(b, sid, box);
+    return pill;
+  }
+  const node = b.event ? rtEventRow(b.event, sid, { turnLast: b.turnLast, turnOpen: b.turnOpen, turnEnd: b.turnEnd, pendingCost: b.pendingCost }) : rtStepsGroup(b.steps, sid, b.stepsEnd);
   if (node) {
     node.rtBlockKey = rtBlockKey(b);
     node.rtBlockSig = rtBlockSignature(b, sid, box);
+    // 每一轮的第一块带上轮次号：顶部「轮次固顶条」据此定位与跳转
+    if (b.roundStart !== undefined) node.dataset.round = String(b.roundStart);
   }
   return node;
 }
-/** 一块过程：默认收起，摘要写明工具调用与思考的次数；展开状态按块记住 */
-function rtStepsGroup(steps, sid = rtId()) {
-  const key = steps[0].key;
+/** 工具名按用户能懂的动作归类（不区分 runtime 的大小写与命名习惯）；对不上的保留原名。 */
+const RT_TOOL_ACTIONS = [
+  [/^(bash|shell|exec|exec_command|命令|command_execution|local_shell|run_shell_command|terminal)$/, "运行命令"],
+  [/^(read|read_file|view|notebookread|read_many_files)$/, "读文件"],
+  [/^(edit|multiedit|apply_patch|str_replace|str_replace_editor|replace|notebookedit|file_change)$/, "改文件"],
+  [/^(write|write_file|create_file)$/, "写文件"],
+  [/^(grep|glob|find|search|ls|list_directory|search_file_content|codebase_search)$/, "查找文件"],
+  [/^(websearch|web_search|google_web_search)$/, "搜网页"],
+  [/^(webfetch|web_fetch|fetch)$/, "读网页"],
+  [/^(task|agent|spawn_agent)$/, "子任务"],
+  [/^(todowrite|todo_write|update_plan)$/, "更新计划"],
+  // 平台浏览器（各 runtime 的叫法不同）：开页面、点击、截图都算「操作浏览器」；截图存证单列
+  [/^(platform_browser|platform_browser\.browser|mcp__platform_browser__browser|mcp_platform_browser(_[0-9a-f]+)?_browser)$/, "操作浏览器"],
+  [/^(platform_browser\.receipt)$/, "截图存证"],
+  [/^(view_image|viewimage)$/, "看图片"]
+];
+function rtToolAction(name) {
+  const n = String(name || "").trim();
+  const k = n.toLowerCase();
+  for (const [re, label] of RT_TOOL_ACTIONS) if (re.test(k)) return label;
+  return n || "工具";
+}
+/** 工具参数的要点：命令、文件路径或搜索词；不是 JSON 时原样返回。 */
+function rtToolBrief(input) {
+  const raw = String(input || "");
+  let v = null;
+  try { v = JSON.parse(raw); } catch { return raw; }
+  if (!v || typeof v !== "object") return raw;
+  const pick = v.command ?? v.cmd ?? v.file_path ?? v.path ?? v.pattern ?? v.query ?? v.url ?? v.description;
+  return Array.isArray(pick) ? pick.join(" ") : typeof pick === "string" ? pick : raw;
+}
+function rtToolFailed(t) { return t.status === "failed" || t.status === "declined" || (typeof t.exitCode === "number" && t.exitCode !== 0); }
+function rtToolDone(t) { return t.status === "completed" || t.status === "failed" || t.status === "declined" || typeof t.exitCode === "number"; }
+/** 执行记录的收起摘要：「运行命令 6 次、读文件 2 次 · 思考 4 段」；成功不打勾，只有运行中和失败给状态。 */
+function rtStepsSummary(steps) {
   const tools = steps.filter((x) => x.kind === "tool");
   const thinking = steps.filter((x) => x.kind === "reasoning").length;
-  const running = tools.some((x) => { const t = x.tool || {}; return !(t.status === "completed" || t.status === "failed" || t.status === "declined" || typeof t.exitCode === "number"); });
-  const failed = tools.filter((x) => { const t = x.tool || {}; return t.status === "failed" || t.status === "declined" || (typeof t.exitCode === "number" && t.exitCode !== 0); }).length;
-  const names = new Map();
-  for (const x of tools) { const n = (x.tool && x.tool.name) || "工具"; names.set(n, (names.get(n) || 0) + 1); }
-  // 折叠摘要里的工具种类清单全量列出（含各自次数），由 CSS 换行展示，不再截成前三种。
-  const nameText = [...names].map(([n, c]) => c > 1 ? `${n} ×${c}` : n).join("、");
-  const parts = [tools.length ? `${tools.length} 次工具调用` : null, thinking ? `${thinking} 段思考` : null].filter(Boolean);
-  const open = !!(ui.rt.openSteps || {})[key];
+  const actions = new Map();
+  for (const x of tools) { const n = rtToolAction(x.tool?.name); actions.set(n, (actions.get(n) || 0) + 1); }
+  const text = [[...actions].map(([n, c]) => `${n} ${c} 次`).join("、"), thinking ? `思考 ${thinking} 段` : ""].filter(Boolean).join(" · ");
+  return { text, running: tools.some((x) => !rtToolDone(x.tool || {})), failed: tools.filter((x) => rtToolFailed(x.tool || {})).length };
+}
+/** 一块过程：默认收起，摘要写明各类动作与思考的次数；展开状态按块记住 */
+/**
+ * 执行记录的运行时长：第一步开始 → 紧跟其后那条内容出现（工具事件只记开始时间）；
+ * 还在跑就从第一步开始按秒刷新「已运行」；后面还没有内容、也没在跑时取最后一步的时间。
+ */
+function rtStepsDuration(steps, running, endAt) {
   const last = steps[steps.length - 1];
-  const time = last.occurredAt ? h("time", { class: "rt-time", datetime: last.occurredAt, title: rtTime(last.occurredAt) }, new Date(last.occurredAt).toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" })) : null;
+  const first = steps.find(x => Number.isFinite(Date.parse(x.occurredAt || x.recordedAt || ""))) || steps[0];
+  const start = first.occurredAt || first.recordedAt;
+  if (!Number.isFinite(Date.parse(start || ""))) return null;
+  const title = `开始于 ${rtTime(start)}`;
+  if (running && !endAt) return h("span", { class: "rt-time rt-steps-took", "data-rt-steps-start": start, title }, `已运行 ${rtFmtTurnDuration(Date.now() - Date.parse(start)) || "0秒"}`);
+  const end = Date.parse(endAt || last.occurredAt || last.recordedAt || "");
+  const took = Number.isFinite(end) ? rtFmtTurnDuration(end - Date.parse(start)) : "";
+  return h("span", { class: "rt-time rt-steps-took", title }, `用时 ${took || "0秒"}`);
+}
+function rtStepsGroup(steps, sid = rtId(), endAt = null) {
+  const key = steps[0].key;
+  const { text, running, failed } = rtStepsSummary(steps);
+  const open = !!(ui.rt.openSteps || {})[key];
+  const time = rtStepsDuration(steps, running, endAt);
   const body = h("div", { class: "rt-steps-body" });
   let loaded = false;
   const load = () => { if (!loaded) { loaded = true; body.append(...steps.map(x => rtEventRow(x, sid))); } };
@@ -875,16 +1136,385 @@ function rtStepsGroup(steps, sid = rtId()) {
     ontoggle: (ev) => { (ui.rt.openSteps ||= {})[key] = ev.currentTarget.open; if (ev.currentTarget.open) load(); }
   },
   h("summary", {},
-    running ? null : h("span", { class: `rt-tool-dot ${failed ? "bad" : "ok"}`, "aria-hidden": "true" }, failed ? "!" : "✓"),
+    rtRobotIcon(running),
     h("span", { class: "rt-fold-title" }, "执行记录"),
-    h("span", { class: "rt-steps-count" }, parts.join(" · ")),
-    nameText ? h("span", { class: "rt-steps-names" }, nameText) : null,
+    text ? h("span", { class: "rt-steps-count" }, text) : null,
     failed ? h("span", { class: "rt-tool-state bad" }, `${failed} 次失败`) : null,
-    h("span", { class: "rt-fold-caret", "aria-hidden": "true" }, "›"),
-    time),
+    time,
+    h("span", { class: "rt-fold-caret", "aria-hidden": "true" }, "›")),
   body);
   group.rtStepKeys = new Set(steps.map(e => e.key));
   return group;
+}
+
+/* ------------------------------ 极简模式：回复之间的过程收成一行「工作」 ------------------------------ */
+
+/** 只在当前打开的单聊会话里折叠；群聊、对比、项目会话与服务通知会话保持原样。 */
+function rtMinimalActive(sid = rtId()) {
+  if (rtMessageMode() !== "minimal" || !sid || sid === "service-notifications") return false;
+  const s = ui.rt?.view?.session;
+  return !!s && s.platformSessionId === sid && !s.roomRef && !s.comparisonRef && !s.projectRef;
+}
+/** 人发的消息（平台代发的部署通知、强约束反馈、接续说明等不算）。 */
+function rtMinimalHumanMessage(e) {
+  if (e?.kind !== "message" || e.role !== "user") return false;
+  return !(typeof rtPlatformMessage === "function" && rtPlatformMessage(e));
+}
+/** 极简模式下仍然露出的块：人的消息、agent 写给人的回复与生成的图片、报错、需要人处理的恢复行与失败结束行。 */
+function rtMinimalKeeps(b, recovery) {
+  if (b.steps) return false;
+  const e = b.event;
+  if (!e) return true;
+  if (e.kind === "message") {
+    if (e.role === "user") return rtMinimalHumanMessage(e);
+    return !e.subagent && !(typeof rtPlatformMessage === "function" && rtPlatformMessage(e));
+  }
+  if (e.kind === "image") return !e.subagent;
+  if (e.kind === "error") return true;
+  if (rtHumanTriggered(e)) return true;
+  if (e.kind === "turn-status") return recovery?.end?.key === e.key || e.status === "failed" || e.status === "interrupted";
+  return false;
+}
+/** 事件的发生时间（毫秒）；没有可用时间返回 NaN。 */
+function rtMinimalAt(e) {
+  return Date.parse(e?.occurredAt || e?.recordedAt || "");
+}
+/** 一段过程的工作时长：从这段第一条有时间的事件，到紧跟其后露出的那条（通常是 agent 的回复）；后面没有就到这段最后一条。 */
+function rtMinimalWorkMs(hidden, next) {
+  const events = hidden.flatMap(rtBlockEvents);
+  const start = events.map(rtMinimalAt).find(Number.isFinite);
+  if (!Number.isFinite(start)) return null;
+  const after = next?.event ? rtMinimalAt(next.event) : NaN;
+  const end = Number.isFinite(after) ? after : [...events].reverse().map(rtMinimalAt).find(Number.isFinite);
+  return Number.isFinite(end) ? Math.max(0, end - start) : null;
+}
+/** 进行中那段工作的计时起点（ISO 时间）：先找这段里第一条有时间的事件，没有就往前找最近一条露出的块；都没有返回 null。 */
+function rtMinimalSince(gap, out) {
+  const first = gap.flatMap(rtBlockEvents).find(e => Number.isFinite(rtMinimalAt(e)));
+  if (first) return new Date(rtMinimalAt(first)).toISOString();
+  for (let i = out.length - 1; i >= 0; i--) {
+    if (out[i].minimal) continue;
+    const e = [...rtBlockEvents(out[i])].reverse().find(x => Number.isFinite(rtMinimalAt(x)));
+    if (e) return new Date(rtMinimalAt(e)).toISOString();
+  }
+  return null;
+}
+/** 进行中工作行的计时文字：和结束后「工作 N 分」同一套时长格式。 */
+function rtMinimalElapsed(since, now = Date.now()) {
+  return rtFmtTurnDuration(Math.max(0, now - Date.parse(since))) || "0秒";
+}
+/** 合己（平台）自己的事件：平台代发的消息、部署通知、门禁 / 强约束反馈、上下文载入等；agent 自己的工具和思考不算。 */
+function rtMinimalHejiEvent(e) {
+  if (!e || e.kind === "turn-status") return false;
+  if (e.source === "platform" || e.enforcement || e.origin?.kind === "harness") return true;
+  return !!(typeof rtPlatformMessage === "function" && rtPlatformMessage(e));
+}
+/**
+ * 极简模式：agent 写给人的回复、人的消息、报错等照常露出；它们之间连续的过程（执行记录、思考、后台任务、平台消息……
+ * 不管几条）收成一行「小机器人（有合己自己的事件时再加合己 H）工作 N 分」。会话进行中，最后一段写「工作中」带动效（末尾还没有过程时也挂一行）。
+ * 点开就地展开这一段的压缩模式内容（执行记录分组等），再点收起。展开状态按「会话:段键」记在 ui.rt.minimalOpen，
+ * 段键取这段第一块的块键，过程继续追加时不变。不是极简模式或不是单聊时原样返回。
+ */
+function rtMinimalFold(blocks, sid = rtId(), recovery = typeof rtRecoveryState === "function" ? rtRecoveryState() : null) {
+  if (!rtMinimalActive(sid)) return blocks;
+  const s = ui.rt.view.session;
+  const live = s.status === "running" && !ui.rt.trimmedTail;
+  const out = [];
+  let gap = [];
+  const flush = (next, running) => {
+    // 只有一条「已完成」结束记录（结束信息并不进回复时）不值得单独占一行工作
+    const work = gap.filter(b => b.event?.kind !== "turn-status");
+    if (!work.length && !running) { gap = []; return; }
+    const first = gap[0];
+    const key = first ? rtBlockKey(first) : `live:${out.length ? rtBlockKey(out[out.length - 1]) : ""}`;
+    const open = !!first && !!(ui.rt.minimalOpen || {})[`${sid}:${key}`];
+    const seq = Number(first ? (first.steps ? first.steps[0] : first.event)?.seq : 0) || 0;
+    const ms = running ? null : rtMinimalWorkMs(work, next);
+    // 进行中的计时起点：这一段第一条有时间的事件；这一段还没有过程时取紧挨着的上一条露出的消息（通常是人刚发的那条）
+    const since = running ? rtMinimalSince(gap, out) : null;
+    // 这一段里有合己自己的事件才在小机器人后面加合己 H，否则只放 agent 的小头像
+    const heji = work.some(b => rtBlockEvents(b).some(rtMinimalHejiEvent));
+    out.push({ minimal: { key, open, running, ms, since, heji, seq, hidden: gap } });
+    if (open) out.push(...gap);
+    gap = [];
+  };
+  for (const b of blocks) {
+    if (rtMinimalKeeps(b, recovery)) { if (gap.length) flush(b, false); out.push(b); }
+    else {
+      // 新一轮从过程块开始（用户触发的部署）：先把上一轮的过程收成一行，部署轮另起自己的工作行
+      if (b.roundStart !== undefined && gap.length) flush(b, false);
+      gap.push(b);
+    }
+  }
+  flush(null, live);
+  return out;
+}
+/** 对话主视图的块：在 rtBlocks 的基础上按消息展示模式折叠（对比页的通道列表不走这里）。 */
+function rtTranscriptBlocks(events) {
+  return rtDigestFold(rtMinimalFold(rtBlocks(events)));
+}
+/** 极简模式的工作行：小机器人（这一段有合己自己的事件时再加合己 H）；进行中「工作中」带动效、后面跟着走秒计时，结束后写「工作 N 分」，点开 / 收起这一段过程。 */
+function rtMinimalPill(m, sid = rtId()) {
+  const took = m.running ? "" : Number.isFinite(m.ms) ? rtFmtTurnDuration(m.ms) || "0秒" : "";
+  const title = m.running ? "工作中" : took ? `工作 ${took}` : "工作过程";
+  const live = m.running && Number.isFinite(Date.parse(m.since || ""));
+  const btn = h("button", {
+    type: "button", class: "rt-minimal-pill", "aria-expanded": String(!!m.open),
+    "aria-label": `${title}，${m.open ? "点按收起过程" : "点按展开过程"}`,
+    onclick: (ev) => rtMinimalToggle(sid, m.key, ev.currentTarget)
+  },
+  rtRobotIcon(m.running),
+  m.heji ? rtHarnessIcon("platform") : null,
+  h("span", { class: "rt-minimal-title" }, title),
+  live ? h("span", { class: "rt-minimal-elapsed", "data-rt-minimal-start": m.since }, rtMinimalElapsed(m.since)) : null,
+  h("span", { class: "rt-fold-caret", "aria-hidden": "true" }, "›"));
+  return h("div", { class: `rt-row rt-minimal${m.running ? " is-live" : ""}${m.open ? " is-open" : ""}`, "data-ev-seq": String(m.seq), "data-minimal-key": m.key }, btn);
+}
+/** 展开 / 收起一段过程：工作行在屏幕上的位置不动（内容在它下面展开），焦点留在工作行上。 */
+function rtMinimalToggle(sid, key, btn) {
+  const id = `${sid}:${key}`;
+  const open = ui.rt.minimalOpen ||= {};
+  open[id] = !open[id];
+  const box = btn?.closest?.(".rt-transcript") || document.querySelector(".rt-transcript");
+  if (!box || typeof rtRerenderTranscript !== "function") return;
+  const before = btn?.isConnected ? btn.getBoundingClientRect().top : null;
+  ui.rt.atBottom = false;
+  rtRerenderTranscript(box);
+  const next = box.querySelector(`[data-minimal-key="${CSS.escape(key)}"] .rt-minimal-pill`);
+  if (!next) return;
+  if (before !== null) box.scrollTop += next.getBoundingClientRect().top - before;
+  next.focus({ preventScroll: true });
+}
+
+/* ------------------------------ 摘要回复：每轮的原始回复收成一张摘要卡 ------------------------------ */
+
+/** 只在当前打开的单聊会话里生效；群聊、对比、项目会话与服务通知会话保持原样。 */
+function rtDigestActive(sid = rtId()) {
+  if (rtReplyView() !== "digest" || !sid || sid === "service-notifications") return false;
+  const s = ui.rt?.view?.session;
+  return !!s && s.platformSessionId === sid && !s.roomRef && !s.comparisonRef && !s.projectRef;
+}
+/** 块里的源事件（极简工作行展开与否都取它收着的过程），用来判断块属于哪一轮。 */
+function rtDigestBlockEvents(b) {
+  if (b.minimal) return b.minimal.hidden.flatMap(rtDigestBlockEvents);
+  if (b.digest) return b.digest.hidden.flatMap(rtDigestBlockEvents);
+  return rtBlockEvents(b);
+}
+/** 执行轮次号 → 用户轮次号（自动接续的执行并在第一轮下面）。 */
+function rtDigestRoot(turnNo, s = ui.rt.view?.session) {
+  if (turnNo === undefined || turnNo === null) return undefined;
+  const t = (s?.turns || []).find(x => x.turnNo === turnNo || x.executionTurnNos?.includes(turnNo));
+  if (t) return t.turnNo;
+  const d = Object.values(s?.turnDigests || {}).find(x => x?.executionTurnNos?.includes(turnNo));
+  return d ? d.turnNo : turnNo;
+}
+/** 这一轮已经结束（含平台核验、自动接续都跑完），摘要才算这一轮的定稿。 */
+function rtDigestTurnDone(root, s = ui.rt.view?.session) {
+  const turns = s?.turns || [];
+  const rec = turns.find(t => t.turnNo === root);
+  if (!rec) return false;
+  const nos = rec.executionTurnNos?.length ? rec.executionTurnNos : [root];
+  const busy = turns.some(t => nos.includes(t.turnNo) && (t.completionPending || ["queued", "running", "waiting-input"].includes(t.status)));
+  if (busy) return false;
+  const last = turns[turns.length - 1];
+  if (last && nos.includes(last.turnNo) && ["creating", "running", "waiting-input", "stopping"].includes(s.status)) return false;
+  return true;
+}
+/** 还没有摘要的历史轮次：最近几轮按需补生成（一次一个，失败不反复请求）。 */
+const RT_DIGEST_BACKFILL = 10;
+function rtDigestRequest(sid, root) {
+  const st = ui.rt.digestReq ||= {};
+  const id = `${sid}:${root}`;
+  if (st[id]) return;
+  st[id] = "queued";
+  (ui.rt.digestQueue ||= []).push({ sid, root });
+  rtDigestPump();
+}
+function rtDigestPump() {
+  if (ui.rt.digestPumping) return;
+  const next = (ui.rt.digestQueue || []).shift();
+  if (!next) return;
+  ui.rt.digestPumping = true;
+  const id = `${next.sid}:${next.root}`;
+  ui.rt.digestReq[id] = "pending";
+  api(`/api/runtime-sessions/${encodeURIComponent(next.sid)}/turn-digests/${next.root}`, { method: "POST", body: "{}" }).then((r) => {
+    ui.rt.digestReq[id] = r?.state === "ready" ? "done" : r?.state === "failed" ? "failed" : "none";
+    // 服务端认为这一轮还没定稿（例如平台还在核验）：过一会儿允许再要一次
+    if (ui.rt.digestReq[id] === "none") setTimeout(() => { if (ui.rt.digestReq?.[id] === "none") delete ui.rt.digestReq[id]; }, 10_000);
+    const s = ui.rt.view?.session;
+    if (r?.digest && s?.platformSessionId === next.sid) {
+      s.turnDigests = { ...(s.turnDigests || {}), [String(next.root)]: r.digest };
+      const box = document.querySelector(".rt-transcript");
+      if (box && typeof rtRerenderTranscript === "function") rtRerenderTranscript(box);
+    }
+  }).catch(() => { ui.rt.digestReq[id] = "failed"; }).finally(() => {
+    ui.rt.digestPumping = false;
+    rtDigestPump();
+  });
+}
+/**
+ * 摘要回复：每个用户轮次里，人的消息照常露出；这一轮其余的一切（agent 的回复、极简工作行、执行记录、平台消息……）
+ * 收成一张摘要卡。点卡片底部「查看原始回复」就地按原始回复的样式（极简 / 压缩 / 全文）展开，再点收起。
+ * 还没结束、摘要还没生成或生成失败的轮次照原样显示（不编内容），并在末尾挂一行小字说明。等待人处理的恢复行始终露出。
+ */
+function rtDigestFold(blocks, sid = rtId(), recovery = typeof rtRecoveryState === "function" ? rtRecoveryState() : null) {
+  if (!rtDigestActive(sid)) return blocks;
+  const s = ui.rt.view.session;
+  const digests = s.turnDigests || {};
+  const segs = [];
+  let cur = null;
+  for (const b of blocks) {
+    const ev = rtDigestBlockEvents(b).find(x => x && x.turnNo !== undefined && x.turnNo !== null);
+    const root = ev ? rtDigestRoot(ev.turnNo, s) : undefined;
+    if (!cur || (root !== undefined && cur.root !== undefined && root !== cur.root)) { cur = { root, blocks: [] }; segs.push(cur); }
+    else if (cur.root === undefined && root !== undefined) cur.root = root;
+    cur.blocks.push(b);
+  }
+  const roots = segs.filter(g => g.root !== undefined).map(g => g.root);
+  const backfill = new Set(roots.slice(-RT_DIGEST_BACKFILL));
+  const lastKey = typeof rtLastAssistantKey === "function" ? rtLastAssistantKey() : "";
+  const tailKey = typeof rtTailAssistantKey === "function" ? rtTailAssistantKey() : "";
+  const out = [];
+  for (const g of segs) {
+    const hasReply = g.blocks.some(b => rtDigestBlockEvents(b).some(e => e?.kind === "message" && e.role === "assistant" && !e.subagent && !e.partial && String(e.text || "").trim()));
+    const done = g.root !== undefined && rtDigestTurnDone(g.root, s);
+    const stored = g.root !== undefined ? digests[String(g.root)] : null;
+    if (!hasReply || !done || !stored || stored.state !== "ready" || !stored.digest) {
+      out.push(...g.blocks);
+      if (hasReply && done) {
+        const req = (ui.rt.digestReq || {})[`${sid}:${g.root}`];
+        if (!stored && backfill.has(g.root) && !req) queueMicrotask(() => rtDigestRequest(sid, g.root));
+        const failed = stored?.state === "failed" || req === "failed";
+        const waiting = !failed && (backfill.has(g.root) || req);
+        const lastEv = g.blocks.flatMap(rtDigestBlockEvents).filter(Boolean).pop();
+        if (failed || waiting) out.push({ digestNote: { turnNo: g.root, failed, seq: Number(lastEv?.seq) || 0 } });
+      }
+      continue;
+    }
+    const keep = (b) => (b.event && (rtMinimalHumanMessage(b.event) || rtHumanTriggered(b.event))) || (b.event?.kind === "turn-status" && recovery?.end?.key === b.event.key);
+    const hidden = g.blocks.filter(b => !keep(b));
+    const first = hidden[0];
+    const seq = Number(first ? rtDigestBlockEvents(first)[0]?.seq : 0) || 0;
+    const open = !!(ui.rt.digestOpen || {})[`${sid}:${g.root}`];
+    const isLatest = !!lastKey && stored.lastEventKey === lastKey;
+    // 用户已经发出新消息（最新一条助手回复仍是这张卡的）：推荐选项留在卡里，只读
+    const isTail = !isLatest && !!tailKey && stored.lastEventKey === tailKey;
+    const stats = rtDigestStats(g.root, g.blocks.flatMap(rtDigestBlockEvents).filter(Boolean), s);
+    const card = { digest: { turnNo: g.root, stored, data: stored.digest, open, seq, hidden, isLatest, isTail, stats } };
+    // 人的消息在卡片前；恢复行（要人处理）在卡片后
+    for (const b of g.blocks) if (keep(b) && b.event?.kind !== "turn-status") out.push(b);
+    out.push(card);
+    if (open) out.push(...hidden);
+    for (const b of g.blocks) if (keep(b) && b.event?.kind === "turn-status") out.push(b);
+  }
+  return out;
+}
+/** 一轮的统计（摘要卡最底部）：用时（含自动接续的执行）、改了几个文件、调用几次工具。没有的项不写。 */
+function rtDigestStats(root, events, s = ui.rt.view?.session) {
+  const turn = (s?.turns || []).find(t => t.turnNo === root);
+  const nos = turn?.executionTurnNos?.length ? turn.executionTurnNos : [root];
+  const recs = (s?.turns || []).filter(t => nos.includes(t.turnNo));
+  const starts = recs.map(t => Date.parse(t.startedAt || "")).filter(Number.isFinite);
+  const ends = recs.map(t => Date.parse(t.endedAt || "")).filter(Number.isFinite);
+  const span = starts.length && ends.length ? { startedAt: new Date(Math.min(...starts)).toISOString(), endedAt: new Date(Math.max(...ends)).toISOString() } : null;
+  const work = events.filter(e => !e.subagent);
+  const duration = rtTurnDurationText(span, work);
+  const edited = rtTurnEditedFiles(work);
+  const tools = work.filter(e => e.kind === "tool").length;
+  const parts = [duration ? `用时 ${duration}` : null, edited > 0 ? `改了 ${edited} 个文件` : null, tools > 0 ? `调用工具 ${tools} 次` : null].filter(Boolean);
+  return parts.join(" · ");
+}
+/** 最新一轮摘要卡里的推荐操作签名：快捷回复到达、按钮忙态变化时重画卡片。 */
+function rtDigestQuickSig(sid) {
+  const s = ui.rt.view?.session;
+  const lastKey = (typeof rtLastAssistantKey === "function" ? rtLastAssistantKey() : "") || (typeof rtTailAssistantKey === "function" ? rtTailAssistantKey() : "");
+  const qr = ui.rt.quickReplies?.[sid];
+  const busy = ui.rt.quickBusy && ui.rt.quickBusy.id === sid ? [ui.rt.quickBusy.key, ui.rt.quickBusy.text] : null;
+  const canShow = typeof rtQuickReplyCanShow === "function" ? rtQuickReplyCanShow() : false;
+  return [lastKey, qr?.key === lastKey ? [qr.state, qr.replies] : null, s?.quickReplies?.eventKey === lastKey ? s.quickReplies.replies : null, busy, canShow, !!ui.rt.busy, s?.bindingRevision ?? null];
+}
+/** 最新一轮的摘要卡已经带上推荐操作时，输入框上方不再重复显示。 */
+function rtDigestOwnsQuickReplies(id, key, events = ui.rt.events) {
+  if (!id || !key || !rtDigestActive(id)) return false;
+  const s = ui.rt.view?.session;
+  const target = (events || []).find(e => e.key === key);
+  if (!target || target.kind !== "message" || target.role !== "assistant") return false;
+  const root = rtDigestRoot(target.turnNo, s);
+  const stored = root !== undefined ? s?.turnDigests?.[String(root)] : null;
+  return !!stored && stored.state === "ready" && stored.lastEventKey === key && rtDigestTurnDone(root, s);
+}
+/** 产出物：网页链接在新窗口打开，文件路径用平台的文件预览打开。 */
+function rtDigestArtifact(a, sid) {
+  if (/^https?:\/\//i.test(a.ref)) {
+    return h("a", { class: "rt-tc-chip is-link", href: a.ref, target: "_blank", rel: "noopener noreferrer", title: a.ref }, h("i", {}, "链接"), h("b", {}, a.label));
+  }
+  const ref = typeof fileReference === "function" ? fileReference(a.ref, false, false) : null;
+  const path = ref?.path || a.ref;
+  if (typeof openFilePreview !== "function") return h("span", { class: "rt-tc-chip", title: path }, h("i", {}, "文件"), h("b", {}, a.label));
+  return h("button", { type: "button", class: "rt-tc-chip is-link", title: `预览 ${path}`, onclick: (ev) => void openFilePreview({ path, hints: ref?.hints }, { sessionId: sid }, ev.currentTarget) },
+    h("i", {}, "文件"), h("b", {}, a.label));
+}
+const RT_DIGEST_MODE_LABEL = { minimal: "极简", compact: "压缩", full: "全文" };
+/** 摘要卡：一句话结论 / 做了什么 / 产出物 / 需要你决定（最新一轮带推荐操作）/ 未完成或风险；底部「查看原始回复」。 */
+function rtDigestCard(d, sid = rtId()) {
+  const data = d.data || {};
+  const turnLabel = typeof rtDisplayTurnNo === "function" ? rtDisplayTurnNo(d.turnNo) : d.turnNo;
+  const actions = (d.isLatest || d.isTail) && typeof rtTurnCardQuickReplies === "function" ? rtTurnCardQuickReplies(sid, d.stored.lastEventKey) : null;
+  const ask = data.decision || actions ? h("div", { class: `rt-tc-ask${data.decision ? " has-decision" : " is-next"}` },
+    h("div", { class: "rt-tc-ask-k" }, data.decision ? "⚑ 需要你决定" : "下一步"),
+    data.decision ? h("p", { class: "rt-tc-ask-q" }, data.decision) : null,
+    actions) : null;
+  const modeLabel = RT_DIGEST_MODE_LABEL[rtMessageMode()] || "极简";
+  return h("div", { class: `rt-row assistant rt-digest${d.open ? " is-open" : ""}`, "data-ev-seq": String(d.seq), "data-digest-turn": String(d.turnNo), "data-digest-round": String(turnLabel) },
+    h("section", { class: "rt-turn-card rt-digest-card", "aria-label": `第 ${turnLabel} 轮回复摘要` },
+      h("div", { class: "rt-tc-status" },
+        h("span", { class: "rt-tc-meta" }, `第 ${turnLabel} 轮`),
+        h("span", { class: "rt-tc-badge", title: "由轻量模型根据本轮写给你的回复二次总结，点底部可看原始回复" }, "摘要")),
+      h("p", { class: "rt-tc-headline" }, data.conclusion || ""),
+      data.points?.length ? h("ul", { class: "rt-digest-points" }, data.points.map(p => h("li", {}, p))) : null,
+      data.artifacts?.length ? h("div", { class: "rt-tc-arts", "aria-label": "产出物" }, data.artifacts.map(a => rtDigestArtifact(a, sid))) : null,
+      ask,
+      data.risks?.length ? h("div", { class: "rt-digest-risks" },
+        h("div", { class: "rt-digest-k" }, "未完成 / 风险"),
+        h("ul", {}, data.risks.map(r => h("li", {}, r)))) : null,
+      h("button", {
+        type: "button", class: "rt-tc-toggle rt-digest-toggle", "aria-expanded": String(!!d.open),
+        onclick: (ev) => rtDigestToggle(sid, d.turnNo, ev.currentTarget)
+      }, h("span", {}, d.open ? "收起原始回复" : `查看原始回复 · ${modeLabel}`), h("span", { class: "rt-tc-caret", "aria-hidden": "true" }, "›")),
+      d.stats ? h("p", { class: "rt-digest-stats" }, d.stats) : null));
+}
+/** 摘要还没有 / 生成失败时挂在这一轮末尾的一行小字（原始回复照常显示在上面）。 */
+function rtDigestNote(n) {
+  return h("p", { class: `rt-digest-note${n.failed ? " is-failed" : ""}`, role: "status", "data-ev-seq": String(n.seq), "data-digest-note": String(n.turnNo) },
+    n.failed ? "摘要暂不可用，上面是原始回复" : "摘要生成中…");
+}
+/** 展开 / 收起一轮的原始回复：卡片在屏幕上的位置不动，焦点留在按钮上。 */
+function rtDigestToggle(sid, turnNo, btn) {
+  const id = `${sid}:${turnNo}`;
+  const open = ui.rt.digestOpen ||= {};
+  open[id] = !open[id];
+  const box = btn?.closest?.(".rt-transcript") || document.querySelector(".rt-transcript");
+  if (!box || typeof rtRerenderTranscript !== "function") return;
+  const before = btn?.isConnected ? btn.getBoundingClientRect().top : null;
+  ui.rt.atBottom = false;
+  rtRerenderTranscript(box);
+  const next = box.querySelector(`[data-digest-turn="${CSS.escape(String(turnNo))}"] .rt-digest-toggle`);
+  if (!next) return;
+  if (before !== null) box.scrollTop += next.getBoundingClientRect().top - before;
+  next.focus({ preventScroll: true });
+}
+
+/** 从顶部固顶条收起一轮的原始回复：回到这一轮的摘要卡，卡片顶边贴着消息区顶部（展开后内容很长，位置不动会丢在半空）。 */
+function rtDigestCollapse(sid, turnNo, box = document.querySelector(".rt-transcript")) {
+  const open = ui.rt.digestOpen ||= {};
+  open[`${sid}:${turnNo}`] = false;
+  if (!box || typeof rtRerenderTranscript !== "function") return;
+  ui.rt.atBottom = false;
+  rtRerenderTranscript(box);
+  const card = box.querySelector(`[data-digest-turn="${CSS.escape(String(turnNo))}"]`);
+  if (!card) return;
+  box.scrollTop += card.getBoundingClientRect().top - box.getBoundingClientRect().top - 8;
+  card.querySelector(".rt-digest-toggle")?.focus({ preventScroll: true });
 }
 
 /** 文本里的 ``` 代码块按代码显示，其余按纯文本（不解释 HTML / Markdown）。
@@ -907,7 +1537,8 @@ function rtText(text, sid = rtId()) {
 const RT_REMEMBER_CUE = /\u8bb0\u4f4f|\u8bb0\u5f97|\u8bb0\u4e00\u4e0b|\u7262\u8bb0|\u522b\u5fd8|\u4ee5\u540e/;
 const rtRememberKeys = new Map();   // 会话 id → {keys:Set, loaded:bool}：服务端记着哪些消息已手动加入
 function rtRememberLabel(b, state) {
-  b.textContent = { idle: "\u52a0\u5165\u8bb0\u5fc6", busy: "\u52a0\u5165\u4e2d\u2026", done: "\u2713 \u5df2\u52a0\u5165\u8bb0\u5fc6", queued: "\u2713 \u5df2\u63d0\u4ea4", fail: "\u52a0\u5165\u5931\u8d25" }[state];
+  const text = { idle: "\u52a0\u5165\u8bb0\u5fc6", busy: "\u52a0\u5165\u4e2d\u2026", done: "\u5df2\u52a0\u5165\u8bb0\u5fc6", queued: "\u5df2\u63d0\u4ea4", fail: "\u52a0\u5165\u5931\u8d25" }[state];
+  b.replaceChildren(...(state === "done" || state === "queued" ? piMark("check", text) : [text]));
   b.disabled = state === "busy" || state === "done" || state === "queued";
   b.classList.toggle("copied", state === "done" || state === "queued"); b.classList.toggle("copy-failed", state === "fail");
 }
@@ -969,7 +1600,7 @@ function rtBackgroundRow(e, sid) {
   const end = Math.max(...tasks.map(t => Date.parse(t.endedAt)).filter(Number.isFinite), Date.parse(ended?.occurredAt || ended?.endedAt) || 0);
   const duration = start ? h("span", { class: "rt-background-duration", ...(running ? { "data-rt-background-start": start } : {}) }, `${running ? "已运行" : "耗时"} ${rtBackgroundDuration(start, running ? Date.now() : end || Date.parse(start))}`) : null;
   const fold = rtLazyFold({ class: "rt-background-fold" },
-    h("summary", {}, h("span", { class: "rt-background-label" }, label), duration, h("span", { class: "rt-fold-caret", "aria-hidden": "true" }, "›")),
+    h("summary", {}, rtRobotIcon(running > 0), h("span", { class: "rt-background-label" }, label), duration, h("span", { class: "rt-fold-caret", "aria-hidden": "true" }, "›")),
     () => h("div", { class: "rt-background-details" }, rows.map((row, i) => h("div", {},
       h("div", {}, tasks[i].description || row.text || tasks[i].id),
       h("span", { class: "muted" }, ({ running: ended ? "已结束" : "进行中", completed: "已完成", failed: "失败", stopped: "已停止" }[tasks[i].status] || tasks[i].status)),
@@ -980,25 +1611,85 @@ function rtBackgroundRow(e, sid) {
     canStop ? h("button", { type: "button", class: "rt-background-stop", title: "停止本轮及后台任务", disabled: !!ui.rt.busy || session.status === "stopping", onclick: () => rtInterruptSession(sid) }, ui.rt.busy === "stop" || session.status === "stopping" ? "停止中…" : "终止") : null);
 }
 
+/** 部署段第一行：用户手动点了部署（新起的一段，和上一轮隔开）；相对时间每分钟随计时器刷新，悬停看具体时刻。 */
+function rtDeployStartRow(e, start) {
+  const ms = Date.parse(e.occurredAt || "");
+  return h("section", { class: "rt-row rt-system-message rt-system-compact rt-deploy-start", "data-ev-key": e.key, "data-ev-seq": String(e.seq), "aria-label": "用户触发部署" },
+    h("span", { class: "rt-system-head" },
+      rtHarnessIcon("platform"),
+      h("span", { class: "rt-system-result" }, "用户触发部署"),
+      start.sha ? h("span", { class: "rt-system-commit" }, `· ${start.sha}`) : null,
+      Number.isFinite(ms) ? h("time", { class: "rt-system-elapsed", datetime: e.occurredAt, "data-rt-ago": e.occurredAt, title: new Date(ms).toLocaleString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false }) }, rtAgo(e.occurredAt)) : null));
+}
+/**
+ * 人提交的问询回复 / 审批决定单独成行：小机器人 + 「标题 · 结果」，时间在行尾；有回答内容时点开看（只有摘要，secret 题只写已提交）。
+ * 文本形如「标题：已回答：题目：答案；…」，第一段是标题，第二段是结果，其余是回答内容。
+ */
+function rtHumanApprovalRow(e, attrs, time) {
+  const parts = String(e.text || "").split("：");
+  const title = parts[0] || "审批", result = parts[1] || "", detail = parts.slice(2).join("：").trim();
+  const open = !!detail && !!(ui.rt.humanOpen || {})[e.key];
+  const head = [rtRobotIcon(false), h("span", { class: "rt-human-title" }, result ? `${title} · ${result}` : title), time];
+  if (!detail) return h("div", { ...attrs, class: "rt-row note rt-human-triggered" }, h("div", { class: "rt-human-head" }, ...head));
+  const row = h("div", { ...attrs, class: `rt-row note rt-human-triggered${open ? " is-open" : ""}` });
+  const btn = h("button", { type: "button", class: "rt-human-head", "aria-expanded": String(open), onclick: () => {
+    const next = !row.classList.contains("is-open");
+    row.classList.toggle("is-open", next);
+    btn.setAttribute("aria-expanded", String(next));
+    (ui.rt.humanOpen ||= {})[e.key] = next;
+  } }, ...head, h("span", { class: "rt-fold-caret", "aria-hidden": "true" }, "›"));
+  row.append(btn, h("div", { class: "rt-human-detail" }, detail));
+  return row;
+}
+/** 部署段第二行：预发检测（类型检查 + 测试）用时，取流程存档的检测开始 → 检测完成；读不到存档就不显示。 */
+function rtDeployCheckRow(commit) {
+  const time = h("span", { class: "rt-system-elapsed", title: "部署检测：预发环境里的类型检查与测试，不含排队等待" });
+  const row = h("section", { class: "rt-row rt-system-message rt-system-compact rt-deploy-check", hidden: true, "aria-label": "部署检测" },
+    h("span", { class: "rt-system-head" }, rtHarnessIcon("dev"), h("span", { class: "rt-system-result ok" }, "部署检测通过"), time));
+  if (commit && typeof rtDeployRun === "function") rtDeployRun(commit).then((run) => {
+    const ms = Date.parse(run?.staging?.stagedAt || "") - Date.parse(run?.staging?.startedAt || "");
+    if (!Number.isFinite(ms) || ms < 0) return;
+    time.textContent = `耗时${rtDeployDuration(ms)}`;
+    row.hidden = false;
+  });
+  return row;
+}
+/** 轮中只露出 Heji 与功能说明；原始问题和指令仍保留在展开区。 */
+function rtCheckActivation(e, notice) {
+  const producer = notice.producer || e.origin?.producer || "";
+  if (!e.enforcement && !rtEnforcementFeedback(e) && !/^harness\.enforcement\./.test(producer) && !RT_GATE_NOTICE.test(e.key || "")) return null;
+  const source = `${producer} ${e.key || ""}`;
+  const text = e.text || "";
+  const fixing = !!e.remediation || rtEnforcementFeedback(e) || !!e.enforcementGroups?.some(rtEnforcementFeedback);
+  if (/deliverable/.test(source) || /检查项：回复里给用户的文件路径和链接/.test(text)) return fixing ? "正在自动补齐交付文件" : "交付链接检查已启用";
+  if (/browser-provenance/.test(source)) return /未通过/.test(text) ? "截图来源校验未通过" : "截图来源校验已完成";
+  if (/design|ui-report/.test(source)) return fixing ? "正在自动补齐界面检查" : "界面检查已启用";
+  return fixing ? "正在自动补齐检查项" : "记忆约束检查已启用";
+}
+
 /** Deployment results expose only their outcome and version; details stay folded. */
 function rtSystemNotice(e, notice, { sid, time, flags, deployment, inline }) {
+  const activation = !deployment && !e.checkArchived ? rtCheckActivation(e, notice) : null;
   const compact = deployment ? rtDeploymentCompact(notice) : { summary: notice.summary };
   const summary = () => h("span", { class: "rt-system-summary", title: compact.summary }, compact.summary);
   // inline：混合消息里的平台段，放在用户行内、气泡上方，不单独占一行事件（定位键留给外层用户行）
   const where = inline ? { class: "rt-system-message rt-system-compact rt-system-inline" } : { "data-ev-key": e.key, "data-ev-seq": String(e.seq), class: `rt-row rt-system-message rt-system-compact${deployment ? " rt-deployment-notice" : ""}` };
   return h("section", { ...where, "aria-label": deployment ? "自动部署通知" : notice.harness ? `平台自动消息：${notice.title}` : "强约束检查反馈" },
-    rtLazyFold({ class: "rt-system-details" }, h("summary", { "aria-label": `${notice.title}，展开或收起详情` },
+    rtLazyFold({ class: "rt-system-details" }, h("summary", { "aria-label": `${activation || notice.title}，展开或收起详情` },
       h("span", { class: "rt-system-head" },
-        h("span", { class: `rt-system-result ${notice.tone}` }, notice.title),
+        rtHarnessIcon(activation ? "platform" : deployment ? "dev" : notice.harness ? rtHarnessKind(notice.producer) : "security"),
+        h("span", { class: `rt-system-result ${activation ? "" : notice.tone}` }, activation || notice.title),
         // 部署成功的结果行也带总耗时（流程存档里读一次），和状态行、结果弹窗同一口径
         deployment && notice.tone === "ok" && compact.commit ? rtDeployNoticeTotal(compact.commit) : null,
         compact.commit ? h("span", { class: "rt-system-commit" }, `· ${compact.commit}`) : null,
+        deployment && e.deployMerged ? h("span", { class: "rt-system-commit", title: "这几个部署请求排队时被合成一次上线" }, `· 含 ${e.deployMerged.count} 个请求`) : null,
         h("span", { class: "rt-system-caret", "aria-hidden": "true" }, "›")),
-      deployment ? null : summary()),
+      deployment || activation ? null : summary()),
       () => h("div", {},
         h("div", { class: "rt-system-actions" }, time,
           rtCopyButton(e.enforcement ? notice.detail : e.text || "", "复制", { announce: "已复制消息" }),
           deployment ? rtDeployResultClickable(h("span", {}, "查看部署过程"), notice, { sid, time: e.occurredAt }) : null),
+        deployment && e.deployMerged ? h("p", { class: "small rt-system-merged" }, `这次一起上线了 ${e.deployMerged.count} 个部署请求${e.deployMerged.shas.length ? `（提交 ${e.deployMerged.shas.join("、")}）` : ""}，所以只显示一条结果。`) : null,
         deployment ? rtText(notice.summary, sid) : null,
         notice.detail ? rtText(notice.detail, sid) : null,
         notice.log ? h("div", { class: "rt-system-log" }, h("span", {}, "部署日志"), rtText(notice.log, sid)) : null,
@@ -1019,6 +1710,94 @@ function rtSvg(tag, attrs, ...children) {
   return el;
 }
 
+/** 小机器人：agent 与工具的执行记录、思考中。live 时用 AI 光谱彩色流动并轻微跳动（只在进行中，尊重减少动态效果）。 */
+function rtRobotIcon(live = false) {
+  return h("span", live ? { class: "rt-robot is-live", role: "img", "aria-label": "进行中" } : { class: "rt-robot", "aria-hidden": "true" });
+}
+/** 平台消息按来源用三个 harness 图标（与设置页设计 / 安全 / 研发 harness 同一图形）。 */
+const RT_HARNESS_GLYPHS = {
+  design: () => [rtSvg("rect", { x: "4", y: "4", width: "6", height: "6", rx: "2" }), rtSvg("rect", { x: "14", y: "4", width: "6", height: "6", rx: "2" }), rtSvg("rect", { x: "4", y: "14", width: "6", height: "6", rx: "2" }), rtSvg("path", { d: "M14 17h6m-3-3v6" })],
+  security: () => [rtSvg("path", { d: "M12 3.4 19 6.2v5.4c0 4.5-3 7.6-7 9-4-1.4-7-4.5-7-9V6.2l7-2.8z" }), rtSvg("path", { d: "M9.2 12.1 11.1 14l3.8-4" })],
+  dev: () => [rtSvg("circle", { cx: "6.5", cy: "5.8", r: "2.2" }), rtSvg("circle", { cx: "6.5", cy: "18.2", r: "2.2" }), rtSvg("circle", { cx: "17.5", cy: "8.6", r: "2.2" }), rtSvg("path", { d: "M6.5 8v8M17.5 10.8c0 3.6-4.4 4.6-8.8 5.6" })],
+  // 记忆：线条大脑（左右两半 + 中间褶皱），和其他几枚同粗细
+  memory: () => [rtSvg("path", { d: "M12 5a3 3 0 1 0-5.997.125 4 4 0 0 0-2.526 5.77 4 4 0 0 0 .556 6.588A4 4 0 1 0 12 18Z" }), rtSvg("path", { d: "M12 5a3 3 0 1 1 5.997.125 4 4 0 0 1 2.526 5.77 4 4 0 0 1-.556 6.588A4 4 0 1 1 12 18Z" }), rtSvg("path", { d: "M12 5v13M15 13a4.5 4.5 0 0 1-3-4 4.5 4.5 0 0 1-3 4" })],
+  // 平台本身（上下文注入等）：合己 logo 的「H」——两根竖笔 + 斜向连笔，线条画法与上面几枚一致
+  platform: () => [rtSvg("path", { d: "M7 4.5v15M17 4.5v15" }), rtSvg("path", { d: "M7 15c0-4 10-2 10-6" })]
+};
+const RT_HARNESS_LABEL = { design: "设计 harness", security: "安全 harness", dev: "研发 harness", memory: "记忆 harness", platform: "合己平台" };
+// 平台图标的线条用合己 logo 同系的品牌渐变（颜色在样式表里按深浅色调淡），一眼能认出是平台、又不抢正文
+let rtHarnessGradientSeq = 0;
+function rtHarnessIcon(kind) {
+  const k = RT_HARNESS_GLYPHS[kind] ? kind : "dev";
+  const id = `rt-harness-grad-${++rtHarnessGradientSeq}`;
+  return h("span", { class: "rt-harness-ico", "data-harness": k, title: RT_HARNESS_LABEL[k], "aria-hidden": "true" },
+    rtSvg("svg", { viewBox: "0 0 24 24", fill: "none", stroke: `url(#${id})`, "stroke-width": "1.9", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true", focusable: "false" },
+      rtSvg("defs", {}, rtSvg("linearGradient", { id, x1: "0", y1: "0", x2: "24", y2: "24", gradientUnits: "userSpaceOnUse" },
+        rtSvg("stop", { offset: "0", class: "rt-harness-stop-a" }), rtSvg("stop", { offset: "1", class: "rt-harness-stop-b" }))),
+      RT_HARNESS_GLYPHS[k]()));
+}
+/**
+ * 平台写进时间线的检查 / 核对提示（门禁消息、界面改动授权的告知与核对）：统一成平台消息卡——harness 图标 + 标题，
+ * 下一行摘要，展开看原文与时间。原文形如「标题（补充）：内容」，括号里的补充挪到摘要末尾。
+ */
+// 平台经 system-notices 接口写入的提示键带「platform:notice:」前缀（如部署授权核对），同样收成平台消息卡
+const RT_PLATFORM_NOTE = /^(?:platform:notice:)?(?:design-grant-audit:|design-grant-deploy-|platform-design-grant:)/;
+function rtPlatformNoteCard(e) {
+  const stall = rtStallNoteCard(e);
+  if (stall) return stall;
+  if (e?.kind !== "notice" || !(RT_GATE_NOTICE.test(e.key || "") || RT_PLATFORM_NOTE.test(e.key || ""))) return null;
+  const text = String(e.text || "").trim();
+  const first = text.split("\n")[0];
+  const cut = first.indexOf("：");
+  // 没有「标题：内容」结构的旧提示：标题按来源取固定名称，整句进摘要
+  if (!(cut > 0 && cut <= 40)) {
+    const label = Object.entries(RT_PLATFORM_NOTE_LABEL).find(([k]) => String(e.key || "").replace(/^platform:notice:/, "").startsWith(k))?.[1] || "平台消息";
+    return { title: label, tone: rtPlatformNoteTone(first), summary: first, detail: text, harness: true, producer: e.key };
+  }
+  let head = first.slice(0, cut);
+  let rest = first.slice(cut + 1).trim();
+  const paren = /（([^（）]{1,24})）$/.exec(head);
+  if (paren) { head = head.slice(0, paren.index); rest = [rest, paren[1]].filter(Boolean).join(" · "); }
+  return { title: head || "平台消息", tone: rtPlatformNoteTone(first), summary: rest || head, detail: text, harness: true, producer: e.key };
+}
+/**
+ * 工具运行太久的提醒（stall:<工具>:<档位>）与自动中止（stall:<工具>:abort）：收成一行简述——
+ * 「运行较久 / 已自动中止」+「运行命令 · 已运行 2 分钟」，命令原文和处理建议进详情。
+ */
+function rtStallNoteCard(e) {
+  if (e?.kind !== "notice" || !String(e.key || "").startsWith("stall:")) return null;
+  const text = String(e.text || "").trim();
+  const abort = /^已自动中止：(\S+) (连续(?:运行 [\d.]+ 分钟没有结束| [\d.]+ 分钟没有新输出))/.exec(text);
+  if (abort) return { title: "已自动中止", tone: "bad", summary: `${rtToolAction(abort[1])} · ${abort[2]}`, detail: text, harness: true, producer: e.key };
+  const m = /^(\S+) (已运行 [\d.]+ 分钟|已 [\d.]+ 分钟没有新输出|已超出命令里写明的等待时间 [\d.]+ 分钟仍未结束)/.exec(text);
+  return { title: "运行较久", tone: "warn", summary: m ? `${rtToolAction(m[1])} · ${m[2]}` : text.split("\n")[0], detail: text, harness: true, producer: e.key };
+}
+/** 同一个工具到了几档时长各发一条提醒：只留最新的一条（自动中止单独保留）。 */
+function rtStallSuperseded(events) {
+  const latest = new Map();
+  const tool = (key) => { const m = /^stall:(.+):(\d+)$/.exec(key || ""); return m ? m[1] : null; };
+  for (const e of events || []) { const t = e?.kind === "notice" ? tool(e.key) : null; if (t) latest.set(t, e.key); }
+  const hidden = new Set();
+  for (const e of events || []) { const t = e?.kind === "notice" ? tool(e.key) : null; if (t && latest.get(t) !== e.key) hidden.add(e.key); }
+  return hidden;
+}
+const RT_PLATFORM_NOTE_LABEL = {
+  "design-drift": "设计规范检查", "design-polish": "界面检查", "design-review": "视觉评审", "design-mwg": "网页写法检查",
+  "design-candidate": "原型质量验收", "design-unregistered": "应用未登记", "design-baseline-unavailable": "视觉基准",
+  "ui-report-enforce": "界面报告检查", "boundary-write": "越界写入检查", "browser-provenance": "截图来源校验",
+  "design-grant-audit": "界面改动授权核对", "design-grant-deploy": "部署授权核对", "platform-design-grant": "界面改动授权"
+};
+function rtPlatformNoteTone(text) {
+  return /缺授权|绑错|失效|没通过|未通过|违规|失败|发现 \d+ 类问题/.test(text) ? "warn" : /通过|已告知/.test(text) ? "ok" : "";
+}
+/** 平台消息来源 → harness：界面 / 设计归设计，强约束 / 交付 / 越界写入归安全，部署、验证、接续等流程归研发。 */
+function rtHarnessKind(source) {
+  const s = String(source || "");
+  if (/design|ui-report|inspection/.test(s)) return "design";
+  if (/enforcement|deliverable|boundary-write|privacy|provenance/.test(s)) return "security";
+  return "dev";
+}
+
 function rtTurnIconShield(mark) {
   const inner = mark === "ok"
     ? rtSvg("path", { d: "M6.8 10.6 9.1 13l4.2-4.6", "stroke-linecap": "round" })
@@ -1029,6 +1808,11 @@ function rtTurnIconShield(mark) {
     rtSvg("path", { d: "M10 1.8 18 5.2v5.8c0 5-3.4 7.7-8 9.2-4.6-1.5-8-4.2-8-9.2V5.2z" }), inner);
 }
 
+/** 本轮用时：小秒表（代替「用时」两个字） */
+function rtTurnIconTimer() {
+  return rtSvg("svg", { viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", "stroke-width": "1.65", "stroke-linejoin": "round", "stroke-linecap": "round", "aria-hidden": "true" },
+    rtSvg("circle", { cx: "10", cy: "11", r: "6.2" }), rtSvg("path", { d: "M10 11V7.8M8 2.8h4M15 5.6l1.1-1.1" }));
+}
 function rtTurnIconBolt() {
   return rtSvg("svg", { viewBox: "0 0 20 20", fill: "none", stroke: "currentColor", "stroke-width": "1.65", "stroke-linejoin": "round", "stroke-linecap": "round", "aria-hidden": "true" },
     rtSvg("path", { d: "M11.2 2.5 4.8 11h4.6l-.6 6.5 6.4-8.5h-4.6z" }));
@@ -1132,15 +1916,196 @@ function rtTurnCacheRateText(cs) {
   return cs.badgeLabel || "";
 }
 
-function rtTurnEndMeta(e, time) {
-  const parts = [h("span", { class: "rt-cert-label" }, e.text || RT_TURN[e.status] || "本轮结束")];
-  if (e.turnNo) parts.push(h("span", {}, `第 ${rtDisplayTurnNo(e.turnNo)} 轮`));
-  if (time) parts.push(time);
-  return h("div", { class: "rt-cert-meta" }, parts.flatMap((part, i) => i ? [h("span", { "aria-hidden": "true" }, "·"), part] : [part]));
+/** 用时：38秒 / 4分12秒 / 1小时5分 */
+function rtFmtTurnDuration(ms) {
+  if (!Number.isFinite(ms) || ms < 0) return "";
+  const sec = Math.round(ms / 1000);
+  if (sec < 60) return `${sec}秒`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}分${sec % 60 ? `${sec % 60}秒` : ""}`;
+  return `${Math.floor(min / 60)}小时${min % 60 ? `${min % 60}分` : ""}`;
 }
 
-function rtEnforcementEnd(e, sid, time, flags) {
-  if (e.occurredAt) time = h("time", { class: "rt-time", datetime: e.occurredAt, title: "北京时间（UTC+8）" }, new Date(e.occurredAt).toLocaleTimeString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false, hour: "2-digit", minute: "2-digit" }));
+// 后台门禁登记 running 后服务重启就不会再回写：超过这个时长仍是 running 的按「没有跑完」显示，不一直转圈
+const RT_GATE_STALE_MS = 30 * 60 * 1000;
+/** 回合门禁结果（服务端 turn-gates.ts）汇总成结束卡第二行的「开发 / 设计 / 记忆」计数。没有门禁数据返回 null。 */
+function rtTurnGates(e) {
+  const recorded = Array.isArray(e.gates) ? e.gates : [];
+  const extra = [];
+  const groupsOfRules = e.enforcementGroups || [];
+  if (groupsOfRules.length && !recorded.some(g => g.id === "memory")) {
+    const counts = rtEnforcementCounts(groupsOfRules);
+    extra.push({ id: "memory", group: "memory", label: "记忆约束", state: counts.failed ? "failed" : counts.passed ? "passed" : "skipped", ...counts });
+  }
+  if (!groupsOfRules.length && !recorded.some(g => ["memory", "deliverables"].includes(g.id)) && (e.gateNotices || []).some(rtEnforcementFeedback)) {
+    extra.push({ id: "memory", group: "memory", label: "检查补齐", state: "skipped", passed: 0, failed: 0, summary: "没有最终检查结果" });
+  }
+  const shots = (e.gateNotices || []).filter(n => /^browser-provenance:/.test(n.key || ""));
+  if (shots.length) {
+    const failed = shots.some(n => /未通过/.test(n.text || ""));
+    extra.push({ id: "browser-provenance", group: "memory", label: "截图来源可信", state: failed ? "failed" : "passed", passed: failed ? 0 : 1, failed: failed ? 1 : 0 });
+  }
+  if (!recorded.length && !extra.length) return null;
+  const now = Date.now();
+  const list = [...recorded, ...extra].map(g => {
+    if (!["memory", "deliverables"].includes(g.id)) return g;
+    return { ...g, group: "memory", ...(g.id === "memory" && groupsOfRules.length ? { skipped: rtEnforcementCounts(groupsOfRules).skipped } : {}) };
+  }).map((g) => g.state === "running" && now - Date.parse(g.at || "") > RT_GATE_STALE_MS ? { ...g, state: "skipped", summary: "没有跑完" } : g);
+  const groups = [["dev", "开发"], ["design", "设计"], ["memory", "记忆"]].map(([key, label]) => {
+    const items = list.filter((g) => g.group === key);
+    const sum = (f) => items.reduce((n, g) => n + f(g), 0);
+    const passed = sum((g) => g.passed || 0), failed = sum((g) => g.failed || 0);
+    const skipped = sum(g => g.skipped ?? (g.state === "skipped" ? 1 : 0));
+    const advisory = items.filter((g) => g.state === "advisory").length, running = items.filter((g) => g.state === "running").length;
+    const tone = failed ? "bad" : advisory ? "warn" : running ? "neutral" : passed ? "ok" : "neutral";
+    return { key, label, items, passed, failed, skipped, advisory, running, tone };
+  }).filter((g) => g.items.length);
+  const running = groups.some((g) => g.running);
+  const checking = e.status === "completed" && (running || (recorded.length > 0 && !e.gatesSettledAt));
+  const latest = list.reduce((t, g) => (g.at && g.at > t ? g.at : t), "");
+  return {
+    list, groups, running, checking,
+    failed: groups.reduce((n, g) => n + g.failed, 0),
+    advisory: groups.reduce((n, g) => n + g.advisory, 0),
+    settledAt: checking ? null : e.gatesSettledAt || latest || e.occurredAt || null
+  };
+}
+
+/** 第一行：轮次基本信息（状态 · 第几轮 · 结束时间 · 用时）；门禁没跑完时显示「平台检查中」，不给结束时间。 */
+function rtTurnEndMeta(e, time, gates = null, sid = rtId(), opts = {}) {
+  const checking = !!gates?.checking;
+  // 并进最后一条回复时：正常完成不再写「本轮完成」（回复在、时间在，就是完成了）；检查中、中断、失败照写
+  const quietDone = opts.lead && !checking && e.status === "completed";
+  const parts = quietDone ? [] : [h("span", { class: `rt-cert-label${checking ? " is-checking" : ""}` }, checking ? "平台检查中" : e.text || RT_TURN[e.status] || "本轮结束")];
+  // 第几轮写在这一轮开头的分隔线上，结束行不再重复
+  if (!checking && time) parts.push(time);
+  const endAt = gates?.settledAt || e.occurredAt;
+  const took = !checking && e.turnStartedAt && endAt ? rtFmtTurnDuration(Date.parse(endAt) - Date.parse(e.turnStartedAt)) : "";
+  if (took) parts.push(h("span", { class: "rt-cert-took", title: gates ? "本轮用时：从开始到平台门禁全部跑完" : "本轮用时", "aria-label": `用时 ${took}` }, h("span", { class: "rt-cert-took-ico", "aria-hidden": "true" }, rtTurnIconTimer()), took));
+  const cost = e.costNotice ? rtTurnCost(e, sid) : null;
+  if (cost) parts.push(cost.button);
+  // 各项之间只留间距，不再用「·」分隔（圆点占地方又没有信息）
+  return h("div", { class: "rt-cert-meta" }, opts.lead || null, parts, cost?.note);
+}
+/** 消息下的「复制 · 时间」小字；轮次还没结束但费用已到时，金额跟在后面（点开看口径）。 */
+function rtMessageMeta(e, sid, copyBtn, time, meta, pendingCost) {
+  const cost = pendingCost ? rtTurnCost({ key: e.key, costNotice: pendingCost }, sid) : null;
+  return h("div", { class: `rt-row-meta${cost ? " has-cost" : ""}` }, copyBtn, time, cost ? [h("span", { "aria-hidden": "true" }, "·"), cost.button, cost.note] : null, meta);
+}
+/** 轮末分隔线上的字：第N轮结束（按对话轮次显示号；旧记录没有轮次就写「本轮结束」）。 */
+function rtTurnEndLabel(e) {
+  return e.turnNo !== undefined ? `第 ${rtDisplayTurnNo(e.turnNo)} 轮结束` : "本轮结束";
+}
+/** 本轮结束是否带统计（门禁 / 强约束 / 缓存 / 上下文 / 脱敏）：带的话第二行是可展开的统计区。 */
+function rtTurnHasCert(ev) {
+  return !!(ev.enforcementGroups?.length || ev.gateNotices?.length || ev.gates?.length || ev.cacheStats || ev.contextStats || (ev.privacyStats && (ev.privacyStats.protectedCount > 0 || ev.privacyStats.bypassed)));
+}
+/**
+ * 本轮最后一条回复下面的「轮末信息」：第一行 复制 · 第几轮 · 结束时间 · 用时 · 费用；第二行是统计区（点开看明细）。
+ * 原来单独一行的「本轮完成」与消息下的「复制 · 时间 · 第几轮」说的是同一件事，合成这一处。
+ */
+function rtTurnFoot(te, sid, lead) {
+  const time = te.occurredAt ? h("time", { class: "rt-time", datetime: te.occurredAt, title: rtTime(te.occurredAt) }, new Date(te.occurredAt).toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" })) : null;
+  if (rtTurnHasCert(te)) return rtEnforcementEnd(te, sid, time, null, { lead });
+  const label = rtTurnEndLabel(te);
+  return h("section", { class: `rt-turn-foot rt-certified-end ${te.status || ""}`, "aria-label": "本轮结束" }, rtTurnEndMeta(te, time, null, sid, { lead }),
+    h("div", { class: "rt-turn-end-line", role: "separator", "aria-label": label }, h("span", {}, label)));
+}
+/** 本轮费用：结束行只放金额，点开在下面一行看 runtime 原话（口径说明）。展开状态按会话 + 轮次记住。 */
+function rtTurnCost(e, sid) {
+  const amount = rtCostAmount(e.costNotice.text);
+  if (!amount) return null;
+  const foldKey = `${sid}:${e.key}:cost`;
+  const open = !!(ui.rt.folds || {})[foldKey];
+  const note = h("span", { class: "rt-cert-cost-note", hidden: !open }, e.costNotice.text);
+  const button = h("button", {
+    type: "button", class: "rt-cert-cost", "aria-expanded": open ? "true" : "false", title: "本轮费用（点开看口径）",
+    onclick: (ev) => {
+      const next = note.hidden;
+      note.hidden = !next;
+      (ui.rt.folds ||= {})[foldKey] = next;
+      ev.currentTarget.setAttribute("aria-expanded", next ? "true" : "false");
+    }
+  }, amount);
+  return { button, note };
+}
+
+/** 第二行的一组门禁计数：研发 / 设计 / 记忆 harness 图标 + 检查项数（和缓存、上下文一样都是图标打头）；后台还在跑的显示转圈。 */
+function rtTurnGateBadge(g) {
+  const done = g.passed + g.failed + g.advisory + g.skipped;
+  const title = `${g.label}门禁：${g.items.map((x) => `${x.label}${RT_GATE_STATE[x.state] ? ` ${RT_GATE_STATE[x.state]}` : ""}`).join("、")}`;
+  return h("span", { class: `rt-cert-ind rt-cert-gate ${g.tone}`, "data-jump": "gates", "data-gate-group": g.key, title, "aria-label": title },
+    // 不写勾叉：harness 图标按结果着色（全过绿、有提醒黄、没通过红、检查中 / 只有跳过灰），后面只写检查了几项
+    h("span", { class: "rt-cert-gate-name", "aria-hidden": "true" }, rtHarnessIcon(RT_GATE_GROUP_HARNESS[g.key] || "dev")),
+    done || !g.running ? h("span", { class: "rt-cert-gate-n" }, done ? String(done) : "—") : null,
+    g.running ? h("span", { class: "rt-cert-gate-spin", role: "img", "aria-label": "检查中" }) : null);
+}
+// 门禁组 → 对应 harness 图标；记忆组（强约束 / 交付物 / 截图来源检查）用大脑图标，和研发、设计一眼区分
+const RT_GATE_GROUP_HARNESS = { dev: "dev", design: "design", memory: "memory" };
+const RT_GATE_STATE = { passed: "通过", failed: "没通过", advisory: "有提醒", running: "检查中", skipped: "没能运行" };
+const RT_GATE_MARK = { passed: ["ok", "check"], failed: ["bad", "cross"], advisory: ["warn", "!"], running: ["skip", "…"], skipped: ["skip", "−"] };
+
+// 组内排序：没通过 → 有提醒 → 检查中 → 没能运行 → 通过，要处理的排最前
+const RT_GATE_ORDER = { failed: 0, advisory: 1, running: 2, skipped: 3, passed: 4 };
+/** Harness 段标题只给一个结论：没通过 X 项 ＞ X 项提醒 ＞ 检查中 ＞ N 项全部通过（跳过的单独说）。 */
+function rtTurnGateVerdict(gates) {
+  const sum = (k) => gates.groups.reduce((n, g) => n + g[k], 0);
+  const passed = sum("passed"), skipped = sum("skipped");
+  if (gates.failed) return ["bad", `没通过 ${gates.failed} 项`];
+  if (gates.advisory) return ["warn", `${gates.advisory} 项提醒`];
+  if (gates.checking) return ["neutral", "检查中"];
+  if (skipped) return ["neutral", `通过 ${passed} 项 · 跳过 ${skipped} 项`];
+  return ["ok", `${passed} 项全部通过`];
+}
+/**
+ * 展开后的 Harness 段：标题一个结论；按开发 / 设计 / 记忆分组，组标题右侧「通过数/总数」（和横线上的数字同口径）；
+ * 通过的项只占一行（多条子项的条数放右侧），没通过 / 提醒 / 跳过 / 检查中的项排在组内最前、下一行写原因。下面附本轮门禁的原始时间线消息。
+ */
+function rtTurnGateSection(e, gates, sid) {
+  const [tone, verdict] = rtTurnGateVerdict(gates);
+  const notices = [...(e.enforcementGroups || []), ...(e.gateNotices || [])];
+  return h("div", { class: "rt-cert-sec", "data-sec": "gates" },
+    h("div", { class: "rt-cert-sec-head" },
+      h("span", { class: `rt-cert-ind ${tone}`, "aria-hidden": "true" }, rtTurnIconShield(tone === "bad" ? "bad" : tone === "ok" ? "ok" : "skip")),
+      h("span", {}, "Harness"),
+      h("span", { class: `rt-cert-sec-tag rt-cert-gate-verdict ${tone}` }, verdict)),
+    gates.groups.map((g) => {
+      const total = g.passed + g.failed + g.advisory + g.skipped;
+      const items = [...g.items].sort((a, b) => (RT_GATE_ORDER[a.state] ?? 3) - (RT_GATE_ORDER[b.state] ?? 3));
+      return h("div", { class: "rt-cert-gate-group", "data-gate-sec": g.key },
+        h("div", { class: "rt-cert-gate-title" },
+          h("span", {}, g.label),
+          total ? h("span", { class: "rt-cert-gate-ratio", "aria-label": `通过 ${g.passed} 项，共 ${total} 项` },
+            h("span", { class: g.failed ? "bad" : "" }, String(g.passed)), `/${total}`) : null),
+        h("div", { class: "rt-cert-rules" }, items.map((x) => {
+          const [mark, glyph] = RT_GATE_MARK[x.state] || RT_GATE_MARK.skipped;
+          const n = (x.passed || 0) + (x.failed || 0);
+          // 通过 / 没通过不再写字（对勾 / 叉号和颜色已经说了），没通过的原因打头；提醒 / 检查中 / 没能运行照写状态。只有原因、补救次数或摘要才给第二行
+          const sub = x.state === "failed"
+            ? [x.summary || "", n > 1 ? `没通过 ${x.failed} 条` : "", x.attempts ? `自动打回 ${x.attempts} 次` : ""].filter(Boolean).join(" · ") || RT_GATE_STATE.failed
+            : [x.state === "passed" ? "" : RT_GATE_STATE[x.state], x.attempts ? `自动打回 ${x.attempts} 次` : "", x.summary || ""].filter(Boolean).join(" · ");
+          return h("div", { class: "rt-cert-rule", "data-gate": x.id, "data-state": x.state },
+            h("span", { class: `rt-cert-rule-mark ${mark}`, "aria-hidden": "true" }, rtGlyph(glyph)),
+            h("div", { class: "rt-cert-rule-body" },
+              h("span", {}, x.label),
+              sub ? h("span", { class: `rt-cert-rule-sub${x.state === "failed" ? " bad" : x.state === "advisory" ? " warn" : ""}` }, sub) : null),
+            n > 1 ? h("span", { class: "rt-cert-rule-n" }, `${n} 条`) : null);
+        })));
+    }),
+    notices.length ? h("details", { class: "rt-cert-gate-log" },
+      h("summary", {}, `平台检查记录 ${notices.length} 条`, h("span", { class: "rt-cert-gate-log-caret", "aria-hidden": "true" }, rtTurnIconCaret())),
+      h("div", { class: "rt-cert-gate-log-body" }, notices.map((n) => {
+        const row = rtEventRow({ ...n, checkArchived: true }, sid);
+        // 已收进结束卡：去掉行定位属性，避免增量更新把它当成独立的一行
+        if (row) { row.removeAttribute("data-ev-key"); row.removeAttribute("data-ev-seq"); }
+        return rtEnforcementFeedback(n) ? h("div", {}, h("div", { class: "rt-cert-feedback-title" }, "自动补救指令："), row) : row;
+      }))) : null);
+}
+
+function rtEnforcementEnd(e, sid, time, flags, opts = {}) {
+  const gates = rtTurnGates(e);
+  const endAt = gates?.settledAt || e.occurredAt;
+  if (endAt) time = h("time", { class: "rt-time", datetime: endAt, title: gates ? "平台门禁全部跑完的时间（北京时间 UTC+8）" : "北京时间（UTC+8）" }, new Date(endAt).toLocaleTimeString("zh-CN", { timeZone: "Asia/Shanghai", hour12: false, hour: "2-digit", minute: "2-digit" }));
   const hasEnforce = !!e.enforcementGroups?.length;
   const cs = e.cacheStats || null;
   const ctx = e.contextStats && e.contextStats.totalTokens > 0 ? e.contextStats : null;
@@ -1175,6 +2140,10 @@ function rtEnforcementEnd(e, sid, time, flags) {
     state = privBypassed ? "bad" : priv.unrestoredPlaceholders > 0 ? "warn" : "ok";
   }
   if (privBypassed) state = "bad";
+  if (gates) state = gates.failed || privBypassed ? "bad" : gates.advisory ? "warn" : !hasEnforce && state === "bad" ? "bad" : gates.checking || gates.groups.some(g => g.skipped) ? "neutral" : "ok";
+  // 强约束和交付物归记忆 Harness，第二行不再单放盾牌
+  if (gates) enforceBadge = null;
+  const gateBadges = gates ? gates.groups.map(rtTurnGateBadge) : [];
 
   const cacheRateText = rtTurnCacheRateText(cs);
   const cacheTag = rtTurnCacheStatusTag(cs);
@@ -1233,7 +2202,9 @@ function rtEnforcementEnd(e, sid, time, flags) {
     : null;
 
   const ariaParts = [
-    hasEnforce ? `强约束检测，共 ${total} 项，${notice.summary}` : null,
+    rtTurnEndLabel(e),
+    gates ? `平台门禁${gates.checking ? "检查中" : ""}：${gates.groups.map((g) => `${g.label}通过 ${g.passed} 项${g.failed ? `、没通过 ${g.failed} 项` : ""}${g.skipped ? `、跳过 ${g.skipped} 项` : ""}${g.advisory ? `、提醒 ${g.advisory} 项` : ""}${g.running ? "、还在检查" : ""}`).join("；")}` : null,
+    !gates && hasEnforce ? `强约束检测，共 ${total} 项，${notice.summary}` : null,
     cs ? `缓存检测 ${cacheRateText}（${cacheTag}），${cs.summary}` : null,
     ctx ? `上下文占用 ${ctxSummaryText}` : null,
     priv ? (privBypassed ? "隐私脱敏代理未生效" : `隐私脱敏已保护 ${priv.protectedCount} 项（${privScopeDetail}）`) : null
@@ -1249,52 +2220,21 @@ function rtEnforcementEnd(e, sid, time, flags) {
       pendingJump = target ? target.getAttribute("data-jump") : null;
     }
   },
+  // 轮末是一条横线分隔，中间两行：第一行「第N轮结束」，第二行「缓存命中 上下文圆环 ｜ harness 统计 ⌄」，
+  // 两侧横线对齐在两行中间。上下文占用常显；脱敏平时收进展开区，只有出问题（代理没生效或有未还原）才跟在后面提醒
   h("span", { class: "rt-cert-trigger" },
-    enforceBadge,
-    cacheBadge,
-    ctxBadge,
-    privBadge,
-    h("span", { class: "rt-cert-caret", "aria-hidden": "true" }, rtTurnIconCaret())));
+    h("span", { class: "rt-cert-round" }, rtTurnEndLabel(e)),
+    h("span", { class: "rt-cert-stats" },
+      ...(() => {
+        const stats = [cacheBadge, ctxBadge, privTone === "bad" || privTone === "warn" ? privBadge : null].filter(Boolean);
+        const harness = [enforceBadge, ...gateBadges].filter(Boolean);
+        return [...stats, stats.length && harness.length ? h("span", { class: "rt-cert-sep", "aria-hidden": "true" }) : null, ...harness];
+      })(),
+      h("span", { class: "rt-cert-caret", "aria-hidden": "true" }, rtTurnIconCaret()))));
 
   const fold = rtLazyFold({ class: "rt-cert-details" }, summary, () => {
     const sections = [];
-    if (hasEnforce) {
-      const ruleNodes = [];
-      const feedbackNodes = [];
-      for (const g of e.enforcementGroups) {
-        if (rtEnforcementFeedback(g)) {
-          feedbackNodes.push(h("div", { class: "rt-cert-feedback" },
-            h("div", { class: "rt-cert-feedback-title" }, "自动补救指令："),
-            rtText(g.text, sid)));
-          continue;
-        }
-        const check = g.enforcement;
-        if (!check?.rules?.length) continue;
-        const mark = check.phase === "passed" ? "ok" : check.phase === "skipped" ? "skip" : "bad";
-        const glyph = mark === "ok" ? "✓" : mark === "bad" ? "!" : "−";
-        for (const r of check.rules) {
-          const desc = [
-            r.problem ? `问题：${r.problem}` : null,
-            r.fix ? `怎么改：${r.fix}` : null,
-            r.note ? `原因：${r.note}` : null,
-            !r.problem && !r.fix && !r.note && r.statement ? `记忆「${r.topic || "规则"}」：${r.statement}` : null
-          ].filter(Boolean).join(" · ");
-          ruleNodes.push(h("div", { class: "rt-cert-rule" },
-            h("span", { class: `rt-cert-rule-mark ${mark}`, "aria-hidden": "true" }, glyph),
-            h("div", { class: "rt-cert-rule-body" },
-              h("span", {}, r.title || r.topic || "强约束项"),
-              desc ? h("span", { class: `rt-cert-rule-sub${mark === "bad" ? " bad" : ""}` }, desc) : null)));
-        }
-      }
-      sections.push(h("div", { class: "rt-cert-sec", "data-sec": "enforce" },
-        h("div", { class: "rt-cert-sec-head" },
-          h("span", { class: `rt-cert-ind ${enforceTone}`, "aria-hidden": "true" }, rtTurnIconShield(enforceMark)),
-          h("span", {}, "强约束检测"),
-          h("span", { class: `rt-cert-sec-tag ${enforceTone}` }, notice.summary),
-          rtCopyButton(notice.detail, "复制", { announce: "已复制检查明细" })),
-        ruleNodes.length ? h("div", { class: "rt-cert-rules" }, ruleNodes) : rtText(notice.detail, sid),
-        feedbackNodes));
-    }
+    if (gates) sections.push(rtTurnGateSection(e, gates, sid));
     if (cs) {
       const detailText = cs.detail || cs.summary || "";
       const tipsId = `rt-cache-tips-${String(e.key).replace(/[^\w-]/g, "_")}`;
@@ -1411,9 +2351,11 @@ function rtEnforcementEnd(e, sid, time, flags) {
     setTimeout(() => sec.classList.remove("is-flash"), 650);
   });
 
-  const regionLabel = hasEnforce ? "本轮结束与强约束校验" : cs ? "本轮结束与缓存命中" : ctx ? "本轮结束与上下文统计" : "本轮结束与隐私脱敏";
-  return h("section", { class: `rt-row rt-certified-end ${e.status || ""}`, "data-ev-key": e.key, "data-ev-seq": String(e.seq), "aria-label": regionLabel },
-    rtTurnEndMeta(e, time),
+  const regionLabel = gates ? "本轮结束与平台门禁" : hasEnforce ? "本轮结束与强约束校验" : cs ? "本轮结束与缓存命中" : ctx ? "本轮结束与上下文统计" : "本轮结束与隐私脱敏";
+  // 并进最后一条回复（opts.lead 是复制按钮）时不再是独立的一行，定位键留给外层消息行
+  const where = opts.lead ? { class: `rt-turn-foot rt-certified-end ${e.status || ""}${gates?.checking ? " is-checking" : ""}` } : { class: `rt-row rt-certified-end ${e.status || ""}${gates?.checking ? " is-checking" : ""}`, "data-ev-key": e.key, "data-ev-seq": String(e.seq) };
+  return h("section", { ...where, "aria-label": regionLabel },
+    rtTurnEndMeta(e, time, gates, sid, { lead: opts.lead }),
     fold, flags);
 }
 
@@ -1509,7 +2451,7 @@ function rtCompactionRow(e, sid = rtId(), { time, meta, flags } = {}) {
 
   return rtLazyFold({ ...attrs, class: "rt-row fold compaction" },
     h("summary", {},
-      h("span", { class: `rt-cmp-dot ${state}`, "aria-hidden": "true" }, aborted ? "!" : running ? "" : "✓"),
+      h("span", { class: `rt-cmp-dot ${state}`, "aria-hidden": "true" }, aborted ? "!" : running ? "" : piMark("check")),
       h("span", { class: "rt-fold-title" }, title),
       reasonTag ? h("span", { class: `rt-cmp-tag ${state}` }, reasonTag) : null,
       before > 0 ? h("span", { class: "rt-cmp-nums" }, `${rtFmtTokensCn(before)} → ${after > 0 ? rtFmtTokensCn(after) : "?"} tokens${dropPct !== null ? `（−${dropPct}%）` : ""}`) : null,
@@ -1610,6 +2552,71 @@ function rtDesignPolishRow(e, sid = rtId(), { time, meta, flags } = {}) {
 }
 
 /**
+ * 界面改动授权（确认高保真稿）：卡片里选方案 → 「确认这版，开始改代码」。确认后平台记下授权、绑定应用的设计合同；
+ * 稿子带合同改动的，等改完代码、核对一致后自动生效。授权以会话详情的 designGrants 为准（页面不自己记）。
+ */
+function rtDesignGrantOf(runId) {
+  const grants = Array.isArray(ui.rt.view?.designGrants) ? ui.rt.view.designGrants : [];
+  return grants.find((g) => g && g.runId === runId) || null;
+}
+function rtDesignGrantSection(c, sid) {
+  if (c.fidelity !== "hifi") return null;
+  const box = h("div", { class: "rt-cmp-sec rt-dg-sec", "data-design-grant": c.runId || "" });
+  const directions = (Array.isArray(c.directions) ? c.directions : []).filter((d) => d && d.id);
+  let pick = directions[0]?.id || "", busy = false;
+  const confirm = async () => {
+    if (!pick || busy) return;
+    busy = true; paint();
+    const gen = ui.rt.gen;
+    try {
+      const r = await api(`/api/runtime-sessions/${encodeURIComponent(sid)}/design-grants`, { method: "POST", body: JSON.stringify({ runId: c.runId, direction: pick }) });
+      window.piNotice?.show({ key: `dg:${c.runId}`, tone: "ok", text: "已确认这版", note: r?.grant?.status || "可以开始改界面代码了" });
+      if (rtReadCurrent(sid, gen)) { await rtLoadView(sid, gen); rtRenderSoft(); }
+    } catch (err) {
+      window.piNotice?.show({ key: `dg:${c.runId}`, tone: "error", text: "没确认成", note: err?.message || "稍后再试" });
+    } finally { busy = false; paint(); }
+  };
+  function paint() {
+    const grant = rtDesignGrantOf(c.runId);
+    const head = h("div", { class: "rt-cmp-sec-head" }, h("span", {}, "确认改代码"));
+    if (grant) {
+      box.replaceChildren(head,
+        h("p", { class: "rt-dg-done" }, h("span", { class: `rt-cmp-tag ${grant.valid ? "ok" : "warn"}` }, grant.valid ? "已确认" : "已失效"), ` 方案「${grant.directionName}」`),
+        h("p", { class: "rt-cmp-note" }, grant.status));
+      return;
+    }
+    if (c.scope !== "registered") {
+      box.replaceChildren(head, h("p", { class: "rt-cmp-note" }, "这个应用还没登记设计治理，没有合同可绑定；先登记应用，再确认稿子。"));
+      return;
+    }
+    // 高保真 = 最终稿：视觉评审判定不是最终稿的，不给确认按钮（确认接口同样拒绝）
+    const notFinal = c.l2?.fidelity?.verdict === "not-final" ? c.l2.fidelity : null;
+    if (notFinal) {
+      box.replaceChildren(head,
+        h("p", { class: "rt-dg-done" }, h("span", { class: "rt-cmp-tag warn", "data-dg-not-final": "" }, "不是最终稿"), ` ${notFinal.gaps?.[0] || notFinal.evidence || "和线上真实页面对不上"}`),
+        h("p", { class: "rt-cmp-note" }, "高保真稿就是最终稿，确认后代码要做到和它一致。请让会话按真实页面重出一版再确认。"));
+      return;
+    }
+    const canAct = !!ui.rt.access?.control && ui.rt.statusConfirmed !== false;
+    const chosen = directions.find((d) => d.id === pick);
+    const changes = Number(chosen?.contractChanges) || 0;
+    box.replaceChildren(head,
+      directions.length > 1 ? h("div", { class: "sh2-reasons rt-dg-pick", role: "group", "aria-label": "选择要确认的方案" }, ...directions.map((d) =>
+        h("button", { type: "button", class: "sh2-reason", "aria-pressed": String(d.id === pick), "data-dg-direction": d.id, disabled: busy, onclick: () => { pick = d.id; paint(); } },
+          `方案「${d.name || d.id}」`))) : null,
+      h("p", { class: "rt-cmp-note" }, [
+        `确认后，授权按${directions.length > 1 ? "选中的方案" : "这版"}改 ${c.appId} 的界面代码`,
+        changes ? `；这版会改设计合同 ${changes} 处，改完代码、核对一致后自动生效` : `；按合同 ${c.contract || "未签发"}${c.contract === "未签发" ? "（确认时签发第 1 版）" : ""} 改`,
+        c.state && c.state !== "accepted" ? "。这版还没验收通过，确认后照样授权" : "",
+      ].join("") + "。"),
+      h("div", { class: "rt-dg-actions" },
+        h("button", { type: "button", class: "btn small primary", "data-dg-confirm": "", disabled: busy || !pick || !canAct, onclick: () => void confirm() }, busy ? "正在确认…" : "确认这版，开始改代码")));
+  }
+  paint();
+  return box;
+}
+
+/**
  * 原型质量验收卡（v4.30 P0-d）：默认一行（结论 + 第一条原因），展开看三道检查、要修的问题和截图。
  * 数据是平台写的 designCandidate（宿主检查结果的人话摘要），截图按 runId + 文件名经设计接口读取。
  */
@@ -1619,6 +2626,7 @@ function rtDesignCandidateRow(e, sid = rtId(), { time, meta, flags } = {}) {
   const c = e.designCandidate || {};
   const [tone, stateText] = RT_DQ_STATE[c.state] || ["warn", "未验收"];
   const shadow = c.mode !== "enforce";
+  const grant = c.fidelity === "hifi" ? rtDesignGrantOf(c.runId) : null;
   const reasons = Array.isArray(c.reasons) ? c.reasons.filter(Boolean) : [];
   const headline = c.state === "accepted" ? "三道检查都通过" : reasons[0] || "";
   const attrs = { "data-ev-key": e.key, "data-ev-seq": String(e.seq), "data-dq": c.state || "unknown" };
@@ -1683,24 +2691,24 @@ function rtDesignCandidateRow(e, sid = rtId(), { time, meta, flags } = {}) {
 
   return rtLazyFold({ ...attrs, class: "rt-row fold design-quality" },
     h("summary", {},
-      h("span", { class: `rt-cmp-dot ${tone}`, "aria-hidden": "true" }, tone === "ok" ? "✓" : "!"),
+      h("span", { class: `rt-cmp-dot ${tone}`, "aria-hidden": "true" }, tone === "ok" ? piMark("check") : "!"),
       h("span", { class: "rt-fold-title" }, "原型质量验收"),
       h("span", { class: `rt-cmp-tag ${tone}` }, stateText),
       headline ? h("span", { class: "rt-dq-headline" }, headline) : null,
       shadow ? h("span", { class: "rt-cmp-tag" }, "观察期") : null,
+      c.fidelity === "hifi" ? (grant ? h("span", { class: `rt-cmp-tag ${grant.valid ? "ok" : "warn"}`, "data-dg-tag": "" }, grant.valid ? "已确认" : "授权失效") : c.l2?.fidelity?.verdict === "not-final" ? h("span", { class: "rt-cmp-tag warn", "data-dg-tag": "" }, "不是最终稿") : c.scope === "registered" ? h("span", { class: "rt-cmp-tag", "data-dg-tag": "" }, "待你确认") : null) : null,
       h("span", { class: "rt-fold-caret", "aria-hidden": "true" }, "›"),
       time),
-    () => h("div", { class: "rt-fold-body rt-cmp-body" }, checks, problems, shotSec, note, meta ? h("div", { class: "rt-row-meta" }, meta) : null),
+    () => h("div", { class: "rt-fold-body rt-cmp-body" }, rtDesignGrantSection(c, sid), checks, problems, shotSec, note, meta ? h("div", { class: "rt-row-meta" }, meta) : null),
     flags, `${sid}:${e.key}`);
 }
 
-function rtEventRow(e, sid = rtId()) {
+/** opts.turnLast：false 表示这条 agent 消息不是本轮最后一条，不带「复制 · 时间」小字；opts.turnOpen：本轮还在进行，也先不带。 */
+function rtEventRow(e, sid = rtId(), opts = {}) {
   if (rtBackgroundTask(e)) return rtBackgroundRow(e, sid);
   const time = e.occurredAt ? h("time", { class: "rt-time", datetime: e.occurredAt, title: rtTime(e.occurredAt) }, new Date(e.occurredAt).toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" })) : null;
-  const meta = [
-    e.turnNo ? h("span", {}, `第 ${rtDisplayTurnNo(e.turnNo)} 轮`) : null,
-    e.subagent ? h("span", {}, "子 Agent") : null
-  ];
+  // 第几轮只写在本轮结束行，消息下的小字不再逐条重复
+  const meta = [e.subagent ? h("span", {}, "子 Agent") : null];
   // 生成中 / 截断 / 脱敏 / 未采集：始终可见（meta 只在悬停时显示）
   const flagList = [
     e.partial ? "生成中" : null,
@@ -1711,14 +2719,22 @@ function rtEventRow(e, sid = rtId()) {
   const flags = flagList.length ? h("div", { class: "rt-row-flags" }, flagList.map((f) => h("span", {}, f))) : null;
   const attrs = { "data-ev-key": e.key, "data-ev-seq": String(e.seq) };
   const copy = (text) => rtCopyButton(text || "", "复制", { announce: "已复制消息" });
-  const hasTurnCert = (ev) => !!(ev.enforcementGroups?.length || ev.cacheStats || ev.contextStats || (ev.privacyStats && (ev.privacyStats.protectedCount > 0 || ev.privacyStats.bypassed)));
+  const hasTurnCert = rtTurnHasCert;
   const recovery = e.kind === "turn-status" ? rtRecoveryRow(e, sid, time, flags) : null;
   if (recovery) return hasTurnCert(e) ? h("div", { ...attrs, class: "rt-recovery-group" }, recovery, rtEnforcementEnd({ ...e, text: e.enforcementGroups?.length ? "强约束校验" : "本轮完成" }, sid, null, null)) : recovery;
   if (e.kind === "turn-status" && hasTurnCert(e)) return rtEnforcementEnd(e, sid, time, flags);
   if (e.kind === "notice" && e.inspection) return rtInspectionCard(e, sid, { time, meta, flags });
   if (e.contextGroups || rtIsContextInjection(e)) return rtContextInjectionRow(e, sid, { time, flags });
+  const deployStart = rtDeploymentStart(e);
+  if (deployStart) return rtDeployStartRow(e, deployStart);
   const deployment = rtDeploymentNotice(e);
-  if (deployment) return rtSystemNotice(e, deployment, { sid, time, flags, deployment: true });
+  if (deployment) {
+    const row = rtSystemNotice(e, deployment, { sid, time, flags, deployment: true });
+    // 用户手动触发的部署：成功结果上面补一行「部署检测 · 耗时」，三行连起来就是这一段部署的经过
+    if (deployment.tone !== "ok" || !deployment.summary.startsWith("已上线：") || !rtDeploymentHasStart(deployment, e.deployMerged)) return row;
+    const commit = rtDeploymentCompact(deployment).commit;
+    return h("div", { class: "rt-deploy-result-group", "data-ev-key": e.key, "data-ev-seq": String(e.seq) }, rtDeployCheckRow(commit), row);
+  }
   const enforcement = deployment ? null : rtEnforcementNotice(e);
   if (enforcement) return rtSystemNotice(e, enforcement, { sid, time, flags });
   const harness = rtHarnessNotice(e);
@@ -1760,14 +2776,16 @@ function rtEventRow(e, sid = rtId()) {
       rtMarkdown(e.text, {sessionId:sid, streaming:!!e.partial}), flags,
       // 回复里提到的图片 / HTML：预览卡片（流式生成中先不检查）
       e.partial || typeof fileChip === "function" ? null : rtFileStrip(sid, rtFileRefs(e.text)),
-      h("div", { class: "rt-row-meta" }, copy(e.text), time, meta));
+      opts.turnEnd ? rtTurnFoot(opts.turnEnd, sid, copy(e.text))
+        : opts.turnLast === false || opts.turnOpen ? null : rtMessageMeta(e, sid, copy(e.text), time, meta, opts.pendingCost));
   }
   if (e.kind === "reasoning") return rtLazyFold({ ...attrs, class: "rt-row fold reasoning" },
     h("summary", {}, h("span", { class: "rt-fold-icon", "aria-hidden": "true" }, "✻"), h("span", { class: "rt-fold-title" }, "思考过程"), h("span", { class: "rt-fold-caret", "aria-hidden": "true" }, "›"), time),
     () => h("div", { class: "rt-fold-body rt-reasoning-text" }, e.text || ""), flags, `${sid}:${e.key}`);
   if (e.kind === "tool") {
     const t = e.tool || {};
-    const st = t.status === "completed" || t.exitCode === 0 ? ["✓", "ok"] : t.status === "failed" || t.status === "declined" || (typeof t.exitCode === "number" && t.exitCode !== 0) ? ["✕", "bad"] : ["", "run"];
+    // 成功不打勾：只有运行中（脉冲点）和失败（✕）给状态
+    const st = rtToolFailed(t) ? ["✕", "bad"] : rtToolDone(t) || t.exitCode === 0 ? ["", "ok"] : ["", "run"];
     const label = t.status ? { completed: "", inProgress: "进行中", failed: "失败", declined: "已拒绝" }[t.status] ?? t.status : "";
     // 运行中的工具显示已经跑了多久（每秒由 rtTickVisibleTimes 刷新）：卡住不再只能靠用户等
     const startedAt = st[1] === "run" ? (e.recordedAt || e.occurredAt) : undefined;
@@ -1776,9 +2794,9 @@ function rtEventRow(e, sid = rtId()) {
       : (label || typeof t.exitCode === "number" ? h("span", { class: `rt-tool-state ${st[1]}` }, `${label}${typeof t.exitCode === "number" && t.exitCode !== 0 ? `${label ? " · " : ""}退出码 ${t.exitCode}` : ""}`) : null);
     return rtLazyFold({ ...attrs, class: "rt-row fold tool" },
       h("summary", {},
-        h("span", { class: `rt-tool-dot ${st[1]}`, "aria-hidden": "true" }, st[0]),
-        h("span", { class: "rt-fold-title" }, t.name || "工具"),
-        h("span", { class: "rt-tool-input" }, (t.input || "").replace(/\s+/g, " ").slice(0, 160)),
+        st[1] === "ok" ? null : h("span", { class: `rt-tool-dot ${st[1]}`, "aria-hidden": "true" }, st[0]),
+        h("span", { class: "rt-fold-title", title: t.name || "" }, rtToolAction(t.name)),
+        h("span", { class: "rt-tool-input" }, rtToolBrief(t.input).replace(/\s+/g, " ").slice(0, 160)),
         state,
         h("span", { class: "rt-fold-caret", "aria-hidden": "true" }, "›")),
       () => h("div", { class: "rt-fold-body" },
@@ -1789,14 +2807,19 @@ function rtEventRow(e, sid = rtId()) {
         e.partial || typeof fileChip === "function" ? null : rtFileStrip(sid, rtFileRefs(`${t.input || ""}\n${t.output || ""}`, 6), { collapsed: true }),
         h("div", { class: "rt-row-meta" }, time, meta)), flags, `${sid}:${e.key}`);
   }
-  // 运行时记录的「查看图片」：小号预览图，点击看大图
-  if (e.kind === "notice" && e.image?.path) return h("div", { ...attrs, class: "rt-row note rt-image-ref-row" }, rtViewedImage(sid, e.image.path, e), time, meta);
+  // 运行时记录的「查看图片」：直接显示图片（文件名多是无意义的编号，不显示；时间放在悬停提示里），点击看大图
+  if (e.kind === "notice" && e.image?.path) return h("div", { ...attrs, class: "rt-row note rt-image-ref-row" }, rtViewedImage(sid, e.image.path, e), meta);
   if (e.kind === "compaction" && e.compaction) return rtCompactionRow(e, sid, { time, meta, flags });
   if (e.kind === "notice" && e.designCandidate) return rtDesignCandidateRow(e, sid, { time, meta, flags });
   if (e.kind === "notice" && e.designPolish && Array.isArray(e.designPolish.problems) && e.designPolish.problems.length) return rtDesignPolishRow(e, sid, { time, meta, flags });
-  if (e.kind === "approval") return h("div", { ...attrs, class: "rt-row note" }, h("span", {}, `⚑ ${e.text || ""}`), time);
-  if (e.kind === "turn-status") return h("div", { ...attrs, class: `rt-row turn ${e.status || ""}` }, rtTurnEndMeta(e, time));
+  if (e.kind === "approval") {
+    if (rtHumanTriggered(e)) return rtHumanApprovalRow(e, attrs, time);
+    return h("div", { ...attrs, class: "rt-row note" }, h("span", {}, `⚑ ${e.text || ""}`), time);
+  }
+  if (e.kind === "turn-status") return h("div", { ...attrs, class: `rt-row turn ${e.status || ""}` }, rtTurnEndMeta(e, time, null, sid));
   if (e.kind === "error") return h("div", { ...attrs, class: "rt-row note bad" }, h("span", {}, rtQuotaRejectNotice(e.text) || e.text || "错误"), time);
+  const platformNote = rtPlatformNoteCard(e);
+  if (platformNote) return rtSystemNotice(e, platformNote, { sid, time, flags });
   return h("div", { ...attrs, class: "rt-row note" }, h("span", {}, rtQuotaRejectNotice(e.text) || e.text || e.kind), time, meta, flags);
 }
 
@@ -1892,12 +2915,12 @@ function rtFileStrip(sid, rawPaths, opts = {}) {
  */
 function rtViewedImage(sid, path, event) {
   const name = String(path || "").split("/").pop() || "图片";
-  const label = h("span", { class: "rt-image-ref-name", title: path }, name);
-  if (!sid || !path) return label;
+  if (!sid || !path) return h("span", { class: "rt-image-ref-name", title: path }, name);
+  const at = event?.occurredAt ? ` · ${rtTime(event.occurredAt)}` : "";
   const url = `/api/runtime-sessions/${encodeURIComponent(sid)}/file-content?path=${encodeURIComponent(path)}`;
   const img = h("img", { src: `${url}&size=thumb`, alt: name, loading: "lazy", decoding: "async" });
   const button = h("button", {
-    type: "button", class: "rt-image-thumb rt-image-ref-thumb", title: `查看大图：${path}`, "aria-label": `查看图片 ${name}`,
+    type: "button", class: "rt-image-thumb rt-image-ref-thumb", title: `查看大图${at}`, "aria-label": "查看图片",
     onclick: (ev) => {
       if (typeof openImageZoom === "function") {
         const item = { src: `${url}&size=view`, original: url, name, kind: "file", path, ...(event?.key ? { key: event.key } : {}), ...(Number.isInteger(event?.seq) ? { seq: event.seq } : {}) };
@@ -1907,7 +2930,7 @@ function rtViewedImage(sid, path, event) {
     }
   }, img);
   img.addEventListener("error", () => button.replaceWith(h("span", { class: "rt-image-ref-missing" }, `查看图片：${path}（图片不可读）`)));
-  return h("span", { class: "rt-image-ref" }, button, label);
+  return h("span", { class: "rt-image-ref" }, button);
 }
 
 /** 预览卡片：可折叠；图片缩略图 / HTML 沙箱预览；放大、新标签打开、在访达中显示（本机入口）、复制路径 */
@@ -1941,7 +2964,7 @@ async function rtRevealFile(sid, f, btn) {
   const label = btn.textContent;
   try {
     await api(`/api/runtime-sessions/${sid}/files/reveal`, { method: "POST", body: JSON.stringify({ path: f.path }) });
-    btn.textContent = "✓ 已在访达中显示";
+    btn.replaceChildren(...piMark("check", "已在访达中显示"));
   } catch (e) { btn.textContent = "打开失败"; if (typeof announce === "function") announce(`打开失败：${e.message}`); }
   setTimeout(() => { btn.textContent = label; }, 1800);
 }

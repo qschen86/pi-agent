@@ -96,8 +96,11 @@ import { loadProbeKey, mountLanNetworkRoute, probePort } from "./lan-probe.js";
 import { mountHostStatsRoute } from "./host-stats.js";
 import { DESIGN_ROOT, mountDesignHarness } from "./design-harness.js";
 import { designContracts, loadRevisionsModule, mountDesignContracts } from "./design-contracts.js";
-import { mountDesignOverview } from "./design-overview.js";
+import { mountDesignOverview, readAcceptedFindings } from "./design-overview.js";
+import { appendDesignTurn } from "./design-sessions.js";
 import { aiJobViews, mountDesignAiJobs, reconcileAiJobs, watchAiJobs, type AiJobRevisions, type AiJobSession, type AiJobSessions } from "./design-ai-jobs.js";
+import { grantLandingText, mountDesignGrants, sessionGrantViews, watchDesignGrants, type GrantRevisions } from "./design-grants.js";
+import { auditTurn, watchDeployGrantAudit, type DeployRequestLike } from "./design-grant-audit.js";
 import { RevisionShots, mountRevisionShots } from "./design-revision-shots.js";
 import { mountSecurityHarness } from "./security-harness.js";
 import type { CodexResetService } from "./codex-reset/service.js";
@@ -566,7 +569,9 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
   });
   // 应用界面 AI 视觉评审（WP9）：回合末后台评审 + 页面手动评审，记录与截图副本在宿主诊断目录。
   const designReviewDir = ledgerDir ? join(diagnosticsDir(ledgerDir), "design-review") : null;
-  mountDesignVisualReview(app, designControl, { dir: designReviewDir, available: !!options.designReviewPort, manual: designReviewDir ? new ManualDesignReviews({ port: options.designReviewPort, root: DESIGN_ROOT, dir: designReviewDir }) : null });
+  // 人在设置页判过「不是问题」的评审结论：评审时带进提示词，同一页面不再报同一问题
+  const acceptedReviewNotes = (pages: ReadonlyArray<{ appId: string; route: string }>) => (ledgerDir ? readAcceptedFindings(revisionStoreRoot(ledgerDir), pages) : []);
+  mountDesignVisualReview(app, designControl, { dir: designReviewDir, available: !!options.designReviewPort, manual: designReviewDir ? new ManualDesignReviews({ port: options.designReviewPort, root: DESIGN_ROOT, dir: designReviewDir, accepted: acceptedReviewNotes }) : null });
   // 视觉基准库（设计 harness 2.0）：每页一张人确认过的首屏基准，回合末逐像素比，变了等人接受或保留。
   const designBaselineDir = ledgerDir ? join(diagnosticsDir(ledgerDir), "design-baselines") : null;
   mountDesignBaselines(app, designControl, { dir: designBaselineDir, root: DESIGN_ROOT, captures: designBaselineDir ? new BaselineCaptures({ root: DESIGN_ROOT, dir: designBaselineDir }) : null });
@@ -590,8 +595,26 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     const stopAiJobs = watchAiJobs(options.runtime as unknown as Parameters<typeof watchAiJobs>[0], { storeRoot: contractStore, sessions: aiJobSessions, revisions: aiJobRevisions, onDraft: onAiDraft });
     options.shutdownSignal?.addEventListener('abort', stopAiJobs, { once: true });
   }
+  // 界面改动授权：会话里确认高保真稿 = 授权改界面代码 + 绑定设计合同；带合同改动的等改完代码核对一致后自动生效。
+  const grantRevisions = () => loadRevisionsModule(DESIGN_ROOT).then((m) => m as unknown as GrantRevisions).catch(() => null);
+  const grantNotify = (sessionId: string, key: string, text: string) => { try { options.runtime?.recordSystemNotice(sessionId, { idempotencyKey: key.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 80), text }, 'platform'); } catch { /* 会话不在了就不提示 */ } };
+  mountDesignGrants(app, designControl, { candidatesDir: ledgerDir ? join(diagnosticsDir(ledgerDir), "design-candidates") : null, storeRoot: contractStore, sessions: aiJobSessions, revisions: grantRevisions, actor: (c) => authId(c) ?? (isPublic(c) ? 'public' : 'local'), notify: grantNotify });
+  if (options.runtime && aiJobSessions && contractStore) {
+    if (typeof options.runtime.setDesignGrantsProvider === 'function') options.runtime.setDesignGrantsProvider((id) => sessionGrantViews(contractStore, id));
+    const stopGrants = watchDesignGrants(options.runtime as unknown as Parameters<typeof watchDesignGrants>[0], { storeRoot: contractStore, sessions: aiJobSessions, revisions: grantRevisions,
+      onLanding: (l) => { grantNotify(l.grant.sessionId, `${l.grant.id}-${l.event}`, grantLandingText(l)); if (l.grant.contract.revision) void contractShots?.request(l.grant.appId, l.grant.contract.revision, "draft"); else if (l.grant.contract.draftRevision) void contractShots?.request(l.grant.appId, l.grant.contract.draftRevision, "draft"); } });
+    options.shutdownSignal?.addEventListener('abort', stopGrants, { once: true });
+    // 第二批（观察期只记录不拦）：回合末核对改界面有没有授权；部署请求逐个核对一次，结果写台账并在发起会话里留一句。
+    if (typeof options.runtime.setDesignGrantAuditor === 'function') options.runtime.setDesignGrantAuditor((input) => auditTurn({ storeRoot: contractStore, baselinesDir: designBaselineDir, input }));
+    const deployQueue = options.deployQueue;
+    if (deployQueue?.rawRequests) {
+      const stopDeployAudit = watchDeployGrantAudit({ storeRoot: contractStore, readRequests: () => (deployQueue.rawRequests?.() ?? []) as DeployRequestLike[], notify: grantNotify });
+      options.shutdownSignal?.addEventListener('abort', stopDeployAudit, { once: true });
+    }
+  }
   mountDesignOverview(app, designControl, { root: DESIGN_ROOT, storeRoot: contractStore, diagnosticsDir: ledgerDir ? diagnosticsDir(ledgerDir) : null, whenIdleDir: join(process.env["PI_AGENT_GUI_ROOT"] ?? join(homedir(), ".pi-agent-gui"), "when-idle"), contracts: () => designContracts(DESIGN_ROOT, contractStore),
-    aiJobs: { reconcile: async () => { if (aiJobSessions && contractStore) reconcileAiJobs({ storeRoot: contractStore, sessions: aiJobSessions, revisions: await aiJobRevisions(), onDraft: onAiDraft }); }, list: () => aiJobViews(contractStore, aiJobSessions) } });
+    aiJobs: { reconcile: async () => { if (aiJobSessions && contractStore) reconcileAiJobs({ storeRoot: contractStore, sessions: aiJobSessions, revisions: await aiJobRevisions(), onDraft: onAiDraft }); }, list: () => aiJobViews(contractStore, aiJobSessions) },
+    sessionTitle: (id) => { try { const t = options.runtime?.store.binding(id)?.title; return typeof t === 'string' && t.trim() ? t.trim() : undefined; } catch { return undefined; } } });
   app.post('/api/auth/device-session/renew', c => {
     c.header('Cache-Control', 'private, no-store');
     const id = authId(c);
@@ -841,6 +864,18 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     }
     // 两个推送通道都就绪后再开始扫描。
     noteReminderService?.start();
+    // runtime 升级自检不兼容：推送到所有已开启通知的设备（成功只在设置页卡片留痕，不推送）
+    if (options.runtime && typeof options.runtime.on === "function") {
+      const onUpgradeCheck = ({ record, notify }: { record: import("@pi-agent/runtime-sessions").UpgradeCheckRecord; notify: boolean }) => {
+        if (!notify) return;
+        const label = record.runtimeKind === "codex" ? "Codex" : record.runtimeKind;
+        const notice = { id: `runtime-upgrade:${record.id}`, title: `${label} 升级后自检未通过`, body: (record.reason ?? "升级后的版本与平台可能不兼容").slice(0, 200), url: "/#/runtimes", at: Date.now() };
+        try { webReminders?.remind({ ...notice, expires: notice.at + 24 * 3600_000 }); } catch { /* 没开通知或推送存储忙：卡片上仍有记录 */ }
+        try { nativeReminders?.enqueueReminder({ eventId: notice.id, title: notice.title, body: notice.body, route: notice.url.replace(/^\//, ""), at: notice.at, expiresAt: notice.at + 24 * 3600_000 }); } catch { /* 同上 */ }
+      };
+      options.runtime.on("upgrade-check", onUpgradeCheck);
+      options.shutdownSignal?.addEventListener("abort", () => options.runtime!.off("upgrade-check", onUpgradeCheck), { once: true });
+    }
     const rooms = options.rooms ?? new RoomService(options.runtime);
     const enabled=options.sessionSyncEnabled??process.env['PI_SESSION_SYNC']!=='0',journal=options.sessionSyncJournal??new SessionSyncJournal();
     const stillAuthenticated=(c:Context)=>{
@@ -942,6 +977,11 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
         return bad;
       });
     }
+    // 设计轮次日志（v4.32）：轮前载入的合同版本、回合结束每道设计检查的结论，给「检查与上线记录」按会话汇总
+    if (options.runtime && typeof (options.runtime as { setDesignJournal?: unknown }).setDesignJournal === 'function') {
+      const turnsDir = join(diagnosticsDir(ledgerDir), "design-turns");
+      (options.runtime as unknown as { setDesignJournal: (fn: (row: unknown) => void) => void }).setDesignJournal((row) => appendDesignTurn(turnsDir, row));
+    }
     // 设计漂移守护：宿主的棘轮（scripts/design-ratchet.mjs）不可用时不启用，不影响会话
     if (options.runtime && typeof options.runtime.setDesignDriftChecker === 'function') {
       const mgr = options.runtime;
@@ -956,7 +996,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     }
     // 视觉评审（WP9）：L1 通过后后台评审，只记录 + 下一轮提醒；没有看图模型就不启用
     if (options.runtime && typeof options.runtime.setDesignVisualReviewer === 'function' && ledgerDir) {
-      const reviewer = createDesignVisualReviewer(options.designReviewPort, join(diagnosticsDir(ledgerDir), "design-review"));
+      const reviewer = createDesignVisualReviewer(options.designReviewPort, join(diagnosticsDir(ledgerDir), "design-review"), acceptedReviewNotes);
       if (reviewer) options.runtime.setDesignVisualReviewer(reviewer);
     }
     // 交付前自动打磨 L1（v4.26）：宿主的 scripts/design-polish.mjs 或 Playwright 不可用时不启用，不影响会话

@@ -15,7 +15,7 @@ import { RISK_BACKUP_RUNTIMES } from "./self-heal/risk-reviewers.js";
  *   - 判定：blocking、高可信 major 才算「要修」；分数只记录、只用于比较，不当门禁。评审器无权改合同、策略和最终状态。
  */
 const HOST_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-export const PREVIEW_REVIEW_PROMPT_VERSION = "ui-preview-review@2";
+export const PREVIEW_REVIEW_PROMPT_VERSION = "ui-preview-review@3";
 export const MAX_PREVIEW_REVIEW_IMAGES = 12;
 /** 迭代稿最多带几张上一版截图做前后对比（占用总张数）。 */
 export const MAX_BASELINE_IMAGES = 3;
@@ -69,6 +69,10 @@ export interface PreviewReviewInput {
   requirement: string;
   /** 稿件类型：sketch = 示意图（低保真，只定结构），hifi = 高保真；老稿没有这个字段按 hifi 评。 */
   fidelity?: "sketch" | "hifi";
+  /** 高保真稿里从真实页面导出、未改动的屏（「方案/屏」）：截图就是线上真实页面，保真度核对拿它当对照。 */
+  realScreens?: string[];
+  /** 高保真稿声明应用里还没有这一页（没有真实页面可对照）的原因。 */
+  noCurrentPage?: string;
   /** 用户原话（平台从会话事件里取，优先于摘要）。 */
   userText?: string;
   /** 登记应用的 design-system.md 摘要；临时范围为空。 */
@@ -79,8 +83,14 @@ export interface PreviewReviewInput {
   l1: string[];
 }
 export interface PreviewReviewAttempt { reviewer: string; error: string }
+/**
+ * 保真度核对（只对高保真稿）：高保真 = 最终稿，确认后代码要做到和稿子一致。
+ * final = 看起来就是做完的样子；not-final = 占位图标 / 简化重画 / 和线上真实页面不是同一套组件；uncertain = 判断不了。
+ */
+export interface PreviewFidelityCheck { verdict: "final" | "not-final" | "uncertain"; evidence: string; gaps: string[] }
+const FIDELITY_VERDICTS: readonly PreviewFidelityCheck["verdict"][] = ["final", "not-final", "uncertain"];
 export type PreviewReviewResult =
-  | { status: "ok"; reviewer: string; verdict: "accept" | "revise" | "uncertain"; findings: PreviewReviewFinding[]; dimensionScores: Partial<Record<PreviewReviewDimension, number>>; weightedScore?: number; strengths: string[]; summary?: string; shots: Array<Omit<PreviewReviewShot, "file">>; attempts: PreviewReviewAttempt[]; durationMs: number }
+  | { status: "ok"; reviewer: string; verdict: "accept" | "revise" | "uncertain"; findings: PreviewReviewFinding[]; dimensionScores: Partial<Record<PreviewReviewDimension, number>>; weightedScore?: number; strengths: string[]; summary?: string; fidelityCheck?: PreviewFidelityCheck; shots: Array<Omit<PreviewReviewShot, "file">>; attempts: PreviewReviewAttempt[]; durationMs: number }
   | { status: "failed"; reason: string; attempts: PreviewReviewAttempt[]; durationMs: number };
 export type PreviewReviewer = (input: PreviewReviewInput) => Promise<PreviewReviewResult>;
 /** 一个评审席位：有 port + config 才能用；否则带跳过原因。与自愈风险评估的席位同一个形状。 */
@@ -139,7 +149,8 @@ export const PREVIEW_REVIEW_SYSTEM = `你是合己平台的界面设计评审，
 - verdict：accept = 可以交付；revise = 有 blocking 或高可信 major 需要先修；uncertain = 截图不足或无法判断。
 - dimensionScores 每维 1–5 分：1 明显不可用 / 偏离，2 明显不足，3 基本可接受，4 成熟，5 优秀且有证据。维度：${PREVIEW_REVIEW_DIMENSIONS.map((d) => `${d.id}=${d.label}`).join("，")}。
 - 最多 ${MAX_PREVIEW_FINDINGS} 条问题，按严重程度排序；没有就返回空数组，不要硬凑。strengths 写 1–3 条做得好的地方。全部用简体中文。
-只输出 JSON：{"verdict":"accept|revise|uncertain","findings":[{"shot":1,"severity":"blocking|major|minor|suggestion","dimension":"${PREVIEW_REVIEW_DIMENSIONS.map((d) => d.id).join("|")}","evidence":"…","location":"…","basis":"…","fix":"…","confidence":"high|medium|low"}],"dimensionScores":{"consistency":1-5,…},"strengths":["…"],"summary":"一句话总体评价"}`;
+- 稿件类型是高保真时，还要做「保真度核对」并输出 fidelityCheck：高保真稿就是最终稿，用户确认后代码要做到和它一致。逐项看改后屏是不是做完的样子——图标是不是应用真实图标（不是 ⚙ ▢ 🔔 这类字符、emoji 或灰块占位）、顶栏 / 列表行 / 按钮等组件和标了「线上真实页面」的截图是不是同一套（字号、圆角、间距、阴影、头像、图标风格）、有没有被简化重画或省掉细节。有任何一项对不上 verdict 就是 not-final，gaps 逐条写对不上的地方；全部对得上才是 final；截图看不清才写 uncertain。示意图不做这项（fidelityCheck 省略）。
+只输出 JSON：{"verdict":"accept|revise|uncertain","findings":[{"shot":1,"severity":"blocking|major|minor|suggestion","dimension":"${PREVIEW_REVIEW_DIMENSIONS.map((d) => d.id).join("|")}","evidence":"…","location":"…","basis":"…","fix":"…","confidence":"high|medium|low"}],"dimensionScores":{"consistency":1-5,…},"strengths":["…"],"summary":"一句话总体评价","fidelityCheck":{"verdict":"final|not-final|uncertain","evidence":"一句话依据","gaps":["…"]}}`;
 
 function excerpt(file: string, max: number): string {
   try { const t = readFileSync(file, "utf8"); return t.length > max ? `${t.slice(0, max)}\n……（截断）` : t; } catch { return ""; }
@@ -152,8 +163,12 @@ function principleHeadings(root: string): string[] {
 /** 登记应用的规范摘要（宿主读，不让模型自己去翻）。 */
 export const designSystemExcerpt = (root: string, workspace: string): string => excerpt(join(root, workspace, ".design/design-system.md"), 2500);
 
+/** 这张截图是不是高保真稿里导出的线上真实页面。 */
+const isRealShot = (input: Pick<PreviewReviewInput, "realScreens">, s: PreviewReviewShot): boolean => !s.baseline && !!input.realScreens?.includes(`${s.direction}/${s.screen}`);
+
 export function buildPreviewReviewPrompt(input: PreviewReviewInput, picked: readonly PreviewReviewShot[], root = HOST_ROOT): string {
   const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}……（截断）` : s);
+  const realNos = picked.map((s, i) => (isRealShot(input, s) ? i + 1 : 0)).filter(Boolean);
   return [
     "## 用户需求",
     input.userText?.trim() ? `用户原话：${clip(input.userText.trim(), 1500)}` : "（没有取到用户原话）",
@@ -162,10 +177,17 @@ export function buildPreviewReviewPrompt(input: PreviewReviewInput, picked: read
     "## 稿件类型",
     input.fidelity === "sketch"
       ? "示意图（低保真，非高保真稿）：只用来定结构、信息取舍和主流程。只评 hierarchy / ux / layout 与是否满足用户需求；配色、字号、图标、精致度、辨识度不作为问题提（polish / taste / identity 三维固定给 3 分），也不要因为「不够精致」判 revise。"
-      : "高保真原型：按全部维度评审。",
+      : "高保真稿 = 最终稿：用户确认后代码要做到和它一致。按全部维度评审，并做「保真度核对」输出 fidelityCheck。",
+    ...(input.fidelity === "sketch" ? [] : [
+      realNos.length
+        ? `保真度核对的对照：截图 ${realNos.join("、")} 是从线上真实页面导出、没改过的「现状」，改后屏的组件、图标、字号、间距要和它们是同一套。`
+        : input.noCurrentPage?.trim()
+          ? `应用里还没有这一页（出稿方说明：${clip(input.noCurrentPage.trim(), 200)}），没有真实页面可对照：按应用规范判断改后屏是不是做完的样子。`
+          : "这份高保真稿没有附线上真实页面：按应用规范判断改后屏是不是做完的样子；占位图标、简化重画一律判 not-final。",
+    ]),
     "",
     "## 截图",
-    ...picked.map((s, i) => `${i + 1}. ${s.baseline ? "【上一版】" : ""}${shotLabel(s)}`),
+    ...picked.map((s, i) => `${i + 1}. ${s.baseline ? "【上一版】" : ""}${isRealShot(input, s) ? "【线上真实页面】" : ""}${shotLabel(s)}`),
     "",
     `## 应用与规范：${input.scope === "registered" ? `${input.appId}（合同 ${input.contract}）` : "新应用 / 临时范围（没有已签发规范，按平台原则和用户需求判断）"}`,
     input.designSystem?.trim() ? input.designSystem.trim() : "（没有应用规范摘要）",
@@ -185,8 +207,8 @@ const clipStr = (v: unknown, n: number): string => String(v ?? "").replace(/\s+/
  * 规整模型输出：截图编号不合法的丢弃；target 按编号回填；blocking 没写依据或不是高可信就降成 major（单个模型的模糊判断不能无限阻塞）。
  * 分数只收 1–5 的整数；加权分只在 7 维都给了时才算。
  */
-export function normalizePreviewReview(value: unknown, picked: readonly PreviewReviewShot[]): Omit<Extract<PreviewReviewResult, { status: "ok" }>, "status" | "reviewer" | "shots" | "attempts" | "durationMs"> {
-  const v = (value ?? {}) as { verdict?: unknown; findings?: unknown; dimensionScores?: unknown; strengths?: unknown; summary?: unknown };
+export function normalizePreviewReview(value: unknown, picked: readonly PreviewReviewShot[], fidelity: "sketch" | "hifi" = "hifi"): Omit<Extract<PreviewReviewResult, { status: "ok" }>, "status" | "reviewer" | "shots" | "attempts" | "durationMs"> {
+  const v = (value ?? {}) as { verdict?: unknown; findings?: unknown; dimensionScores?: unknown; strengths?: unknown; summary?: unknown; fidelityCheck?: unknown };
   const findings: PreviewReviewFinding[] = [];
   for (const raw of Array.isArray(v.findings) ? v.findings : []) {
     const f = (raw ?? {}) as Record<string, unknown>;
@@ -211,11 +233,24 @@ export function normalizePreviewReview(value: unknown, picked: readonly PreviewR
   const weightedScore = complete ? Math.round(PREVIEW_REVIEW_DIMENSIONS.reduce((s, d) => s + scores[d.id]! * d.weight, 0) / 100 * 100) / 100 : undefined;
   const verdict = v.verdict === "accept" || v.verdict === "revise" || v.verdict === "uncertain" ? v.verdict : "uncertain";
   const summary = clipStr(v.summary, 200);
+  const fidelityCheck = fidelity === "hifi" ? normalizeFidelityCheck(v.fidelityCheck) : undefined;
   return {
     verdict, findings: findings.slice(0, MAX_PREVIEW_FINDINGS), dimensionScores: scores, ...(weightedScore !== undefined ? { weightedScore } : {}),
     strengths: (Array.isArray(v.strengths) ? v.strengths : []).map((s) => clipStr(s, 120)).filter(Boolean).slice(0, 3), ...(summary ? { summary } : {}),
+    ...(fidelityCheck ? { fidelityCheck } : {}),
   };
 }
+
+/** 高保真稿的保真度核对：没给或写得不合规按 uncertain 记（不当通过，也不拦）；not-final 没写依据也照样算。 */
+export function normalizeFidelityCheck(raw: unknown): PreviewFidelityCheck {
+  const f = (raw ?? {}) as { verdict?: unknown; evidence?: unknown; gaps?: unknown };
+  const verdict = FIDELITY_VERDICTS.includes(f.verdict as PreviewFidelityCheck["verdict"]) ? f.verdict as PreviewFidelityCheck["verdict"] : "uncertain";
+  return { verdict, evidence: clipStr(f.evidence, 200) || (raw ? "" : "评审没有给出保真度核对"), gaps: (Array.isArray(f.gaps) ? f.gaps : []).map((g) => clipStr(g, 120)).filter(Boolean).slice(0, 6) };
+}
+
+/** 评审判定「不是最终稿」：卡片不出确认按钮，确认接口也拒绝。 */
+export const previewNotFinal = (r: PreviewReviewResult | undefined): PreviewFidelityCheck | undefined =>
+  r?.status === "ok" && r.fidelityCheck?.verdict === "not-final" ? r.fidelityCheck : undefined;
 
 /** 要修的问题：blocking，或高可信的 major。 */
 export const actionablePreviewFindings = (fs: readonly PreviewReviewFinding[]): PreviewReviewFinding[] => fs.filter((f) => f.severity === "blocking" || (f.severity === "major" && f.confidence === "high"));
@@ -224,6 +259,8 @@ export const actionablePreviewFindings = (fs: readonly PreviewReviewFinding[]): 
 export function previewReviewLayer(r: PreviewReviewResult | undefined, why?: string): DesignLayerEvidence {
   if (!r) return { layer: "L2", status: "skipped", reason: why ?? "没有可用的评审" };
   if (r.status !== "ok") return { layer: "L2", status: "skipped", reason: r.reason };
+  const notFinal = previewNotFinal(r);
+  if (notFinal) return { layer: "L2", status: "failed", findings: actionablePreviewFindings(r.findings).length + 1, reason: `高保真稿不是最终稿：${notFinal.gaps[0] ?? notFinal.evidence ?? "和真实页面对不上"}` };
   if (r.verdict === "uncertain") return { layer: "L2", status: "skipped", reason: "评审结论不确定（截图不足或无法判断）" };
   const n = actionablePreviewFindings(r.findings).length;
   return n ? { layer: "L2", status: "failed", findings: n } : { layer: "L2", status: "passed", findings: 0 };
@@ -251,7 +288,7 @@ export function createPreviewReviewer(seats: () => Promise<PreviewReviewSeat[]>,
         const r = await invokeStructured<unknown>(seat.port, seat.config, { system: PREVIEW_REVIEW_SYSTEM, prompt, images, imageLimits: IMAGE_LIMITS },
           (v) => (v && typeof v === "object" && Array.isArray((v as { findings?: unknown }).findings) ? [] : ["缺少 findings 数组"]));
         if (!r.ok) { attempts.push({ reviewer: seat.label, error: clipStr(r.error ?? "模型调用失败", 200) }); continue; }
-        return { status: "ok", reviewer: seat.label, ...normalizePreviewReview(r.value, picked), shots: picked.map(({ file: _f, ...rest }) => rest), attempts, durationMs: Date.now() - t0 };
+        return { status: "ok", reviewer: seat.label, ...normalizePreviewReview(r.value, picked, input.fidelity === "sketch" ? "sketch" : "hifi"), shots: picked.map(({ file: _f, ...rest }) => rest), attempts, durationMs: Date.now() - t0 };
       } catch (e) { attempts.push({ reviewer: seat.label, error: clipStr((e as Error).message, 200) }); }
     }
     const reason = attempts.length ? `看图评审都不可用：${attempts.map((a) => `${a.reviewer}（${a.error}）`).join("；")}` : "没有配置看图评审";

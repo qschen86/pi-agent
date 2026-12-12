@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { activateRevision, createDraftRevision, digestOfAssets, listRevisions } from "../../../scripts/lib/design-revisions.mjs";
 import { DESIGN_CONTEXT_MARK } from "../src/design-drift.js";
 import { MAX_CONTEXT_APPS, digestOfSnapshot, designRevisionSigned, renderDesignAppSection, renderDesignRevisionChange, resolveDesignContext, revisionStoreRoot, type DesignContextResolution } from "../src/design-context.js";
+import type { SessionDesignGrant } from "../src/design-grants.js";
 import { RuntimeSessionManager } from "../src/manager.js";
 import { FakeDriver, tick, until } from "./fake-driver.js";
 
@@ -142,15 +143,14 @@ describe("design context: 生效合同解析", () => {
     expect(bare.warnings.join()).toContain("找不到 token 入口");
   });
 
-  it("mode=off 的应用不展开；指定 appIds 时就只展开这些，未登记的给明确告警", () => {
+  it("旧 mode=off 的应用也展开；指定 appIds 时就只展开这些，未登记的给明确告警", () => {
     const all = resolveDesignContext(root, { storeRoot });
-    expect(all.contexts.map((c) => c.appId)).toEqual(["heji-web", "policy-book"]);
+    expect(all.contexts.map((c) => c.appId)).toEqual(["heji-web", "policy-book", "off-app"]);
     const only = resolveDesignContext(root, { storeRoot, appIds: ["policy-book"] });
     expect(only.contexts.map((c) => c.appId)).toEqual(["policy-book"]);
     const unknown = resolveDesignContext(root, { storeRoot, appIds: ["ghost-app", "off-app"] });
-    expect(unknown.contexts).toEqual([]);
+    expect(unknown.contexts.map((c) => c.appId)).toEqual(["off-app"]);
     expect(unknown.warnings.join()).toContain("ghost-app");
-    expect(unknown.warnings.join()).toContain("off-app");
   });
 
   it("没有注册表 / 没给存储位置时都明确说明，而不是假装有合同", () => {
@@ -243,7 +243,7 @@ describe("manager: 生效设计上下文注入", () => {
     expect(prompt).toContain("docs/design/components");
     expect(prompt).toContain("由 张三 批准");
     const notice = mgr.store.events(pid).find((e) => e.key === "platform-design:1");
-    expect(notice?.injection?.apps).toBe("heji-web r0001、policy-book 未签发");
+    expect(notice?.injection?.apps).toBe("heji-web r0001、policy-book 未签发、off-app 未签发");
     expect(notice?.injection?.text).toContain("heji-web");
   }, 60000);
 
@@ -252,7 +252,7 @@ describe("manager: 生效设计上下文注入", () => {
     const prompt = driver.turns[0]!.args.prompt;
     expect(prompt).toContain("尚未签发");
     expect(prompt).not.toContain("由 张三 批准");
-    expect(mgr.store.events(pid).find((e) => e.key === "platform-design:1")?.injection?.apps).toBe("heji-web 未签发、policy-book 未签发");
+    expect(mgr.store.events(pid).find((e) => e.key === "platform-design:1")?.injection?.apps).toBe("heji-web 未签发、policy-book 未签发、off-app 未签发");
   }, 60000);
 
   it("同一会话里合同换了，下一轮界面任务补一条 from → to 的变更提示", async () => {
@@ -270,5 +270,57 @@ describe("manager: 生效设计上下文注入", () => {
     const prompt2 = driver.turns[1]!.args.prompt;
     expect(prompt2).toContain("设计合同已更新：heji-web r0001 → r0002");
     expect(prompt2).toContain(DESIGN_CONTEXT_MARK);
+  }, 60000);
+});
+
+describe("manager: 界面改动授权（确认高保真稿）", () => {
+  let dir: string, ws: string, mgr: RuntimeSessionManager, driver: FakeDriver;
+  const grant = (patch: Partial<SessionDesignGrant> = {}): SessionDesignGrant => ({
+    id: "dgabc123", appId: "policy-book", appName: "政策手册", runId: "ui-20261210-1000-ab12", direction: "B", directionName: "温和卡片",
+    confirmedAt: "2026-12-10T10:00:00.000Z", contract: { state: "pending", revision: null, changes: 2 }, valid: true,
+    status: "合同改动 2 处待生效：改完代码、和确认的一致后自动生效", changeLines: ["colors.accent → #0a7", "rounded.card → 12px"], ...patch,
+  });
+  let grants: SessionDesignGrant[];
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), "rt-design-grant-mgr-"));
+    ws = join(dir, "work");
+    mkdirSync(join(ws, "skills/platform/ui-design-refinement"), { recursive: true });
+    writeFileSync(join(ws, "skills/platform/ui-design-refinement/targets.json"), JSON.stringify(REGISTRY));
+    driver = new FakeDriver("codex");
+    mgr = new RuntimeSessionManager({ dataDir: join(dir, "rt"), drivers: { codex: driver }, skipRecovery: true });
+    mgr.updateSettings({ workspaceRoots: [ws] }, "test");
+    await mgr.probe("codex");
+    grants = [];
+    mgr.setDesignGrantsProvider(() => grants);
+  });
+  afterEach(async () => { mgr.shutdown(); await tick(35); rmSync(dir, { recursive: true, force: true }); });
+
+  it("会话详情带上授权；刚确认的授权在下一轮派发时告诉模型一次，之后不重复；失效的不告诉", async () => {
+    const { session } = await mgr.create({ idempotencyKey: "dg-create-1", runtimeKind: "codex", workspace: ws, title: "t", prompt: "出个高保真稿", confirmedProfileVersion: mgr.profile("codex")!.checkedAt } as never, "test");
+    const pid = session.platformSessionId;
+    await until(() => driver.turns.length === 1);
+    expect(mgr.sessionView(pid).designGrants).toBeUndefined();
+    expect(driver.turns[0]!.args.prompt).not.toContain("界面改动授权");
+    driver.turns[0]!.finish({ status: "completed" });
+    await until(() => mgr.store.binding(pid)!.status === "idle", 15000);
+
+    grants = [grant(), grant({ id: "dgold999", appId: "heji-web", appName: "主应用", valid: false, status: "合同已换成第 4 版，这个授权失效" })];
+    expect(mgr.sessionView(pid).designGrants?.map((g) => g.id)).toEqual(["dgabc123", "dgold999"]);
+
+    await mgr.sendTurn(pid, { idempotencyKey: "dg-turn-2", prompt: "按这版改", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+    await until(() => driver.turns.length === 2);
+    const p2 = driver.turns[1]!.args.prompt;
+    expect(p2).toContain("[平台：界面改动授权]");
+    expect(p2).toContain("政策手册（policy-book） · 高保真稿 ui-20261210-1000-ab12 方案「温和卡片」 · 合同改动 2 处待生效");
+    expect(p2).toContain("合同改动：colors.accent → #0a7");
+    expect(p2).not.toContain("dgold999");
+    expect(p2).not.toContain("主应用（heji-web）");
+    expect(mgr.store.events(pid).some((e) => e.key.startsWith("platform-design-grant:dgabc123:"))).toBe(true);
+    driver.turns[1]!.finish({ status: "completed" });
+    await until(() => mgr.store.binding(pid)!.status === "idle", 15000);
+
+    await mgr.sendTurn(pid, { idempotencyKey: "dg-turn-3", prompt: "再微调", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+    await until(() => driver.turns.length === 3);
+    expect(driver.turns[2]!.args.prompt).not.toContain("[平台：界面改动授权]");
   }, 60000);
 });
