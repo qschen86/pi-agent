@@ -278,8 +278,30 @@ describe("QoderCN helpers and permissions", () => {
     expect(q1.available).toBe(true);
     expect(q1.plan).toBe("Pro");
     expect(q1.windows).toEqual([
-      { label: "套餐", usedPercent: 72.15, resetsAt: "2026-12-04T16:00:00.000Z" },
-      { label: "加量", usedPercent: 0, resetsAt: null }
+      { label: "加量", usedPercent: 0, resetsAt: null },
+      { label: "套餐", usedPercent: 72.15, resetsAt: "2026-12-04T16:00:00.000Z" }
+    ]);
+
+    const dedicated = [
+      "QoderCN Plan          : Pro",
+      "Plan Expires At       : Jan 15, 2027 at 00:00:00 GMT+8",
+      "Plan Credits Used     : 0/2000",
+      "Add-on Credits Used   : 314/400",
+      "Org Resource Package  : N/A",
+      // 真实 PTY 光标移动会留下多个空格，段标题不保证单词间只有一个空格
+      "Dedicated   Resource   Packages",
+      "Qoder Bot Exclusive Credits   2 / 1000 credits",
+      "Expires Dec 17, 2026",
+      "Qwen Exclusive Credits   0 / 1000 credits",
+      "Expires Jan 12, 2027"
+    ].join("\n");
+    const q3 = parseQoderCnQuota(dedicated, "2026-12-02T02:00:00.000Z");
+    // 专属积分包最快到期的最先：Bot（12-17）→ Qwen（01-12）→ 加量 → 套餐
+    expect(q3.windows).toEqual([
+      { label: "Bot 专属", usedPercent: 0.2, resetsAt: "2026-12-17T08:00:00.000Z" },
+      { label: "Qwen 专属", usedPercent: 0, resetsAt: "2027-01-12T08:00:00.000Z" },
+      { label: "加量", usedPercent: 78.5, resetsAt: null },
+      { label: "套餐", usedPercent: 0, resetsAt: "2027-01-14T16:00:00.000Z" }
     ]);
 
     const compactAnsi = "\x1b[32mQoderCNPlan:Pro\r\nPlanExpiresAt:Dec4,2026at08:00:00GMT-8\r\nPlanCreditsUsed:2000/2000\r\nAdd-onCreditsUsed:N/A\r\nOrgResourcePackage:N/A\x1b[0m";
@@ -342,8 +364,8 @@ describe("QoderCnDriver ACP lifecycle", () => {
       expect(rl?.available).toBe(true);
       expect(rl?.plan).toBe("Pro");
       expect(rl?.windows).toEqual([
-        { label: "套餐", usedPercent: 72.15, resetsAt: "2026-12-04T16:00:00.000Z" },
-        { label: "加量", usedPercent: 25, resetsAt: null }
+        { label: "加量", usedPercent: 25, resetsAt: null },
+        { label: "套餐", usedPercent: 72.15, resetsAt: "2026-12-04T16:00:00.000Z" }
       ]);
     } finally {
       driver.shutdown();
@@ -516,8 +538,8 @@ describe("QoderCnDriver ACP lifecycle", () => {
       expect(ok.capabilities.rateLimits.status).toBe("supported");
       expect(ok.rateLimit?.plan).toBe("Pro");
       expect(ok.rateLimit?.windows).toEqual([
-        { label: "套餐", usedPercent: 72.15, resetsAt: "2026-12-04T16:00:00.000Z" },
-        { label: "加量", usedPercent: 10, resetsAt: null }
+        { label: "加量", usedPercent: 10, resetsAt: null },
+        { label: "套餐", usedPercent: 72.15, resetsAt: "2026-12-04T16:00:00.000Z" }
       ]);
 
       const fallback = await withoutQuota.probe();

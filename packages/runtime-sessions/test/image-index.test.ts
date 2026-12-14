@@ -53,3 +53,15 @@ it('gives directory-less image references the directories written elsewhere in t
   expect(items[0].hints).toEqual(['src', '/tmp', 'list-entry', 'docs/a/evidence']);
   expect(items[2].hints).toBeUndefined();
 });
+
+it('keeps legacy image attachments without mimeType while excluding document file attachments', () => {
+  const result = sessionImageIndex([event(1, {
+    attachments: [
+      { attachmentId: 'img-legacy', originalName: '旧图.jpg' } as any,
+      { attachmentId: 'file-' + 'a'.repeat(32), kind: 'file', originalName: '汇报.pptx', mimeType: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' } as any,
+      { attachmentId: 'file-' + 'b'.repeat(32), originalName: '文档.pdf', mimeType: 'application/pdf' } as any
+    ],
+    text: '混合附件'
+  })]);
+  expect(result.items.map(i => i.name)).toEqual(['旧图.jpg']);
+});

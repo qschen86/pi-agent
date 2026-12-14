@@ -24,17 +24,39 @@ export interface AuthSessionRecord {
   kind?: "browser" | "device" | "acceptance";
   /** 手机 App 的稳定安装标识：同一台手机重新配对时复用同一条设备会话，不新增记录。 */
   deviceId?: string;
+  /** 浏览器的稳定标识（来自 pi_agent_client Cookie）：同一浏览器再次登录复用它原来的会话。 */
+  clientId?: string;
+  /** 签发入口的主机名（不含端口）：同一台设备在主域与备用域各有一条登录，列表按设备合并显示。 */
+  host?: string;
 }
 
 export type AuthFailureReason = "no-cookie" | "malformed" | "unknown" | "unknown-in-memory" | "revoked" | "password-changed" | "expired" | "idle";
 
 export interface AuthSessionOptions { file?: string; ttlMs?: number; idleMs?: number; password: string }
 
+export interface AuthSessionIssueOptions { deviceId?: string; clientId?: string; host?: string }
+
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 /** 手机安装标识：只接受安全字符，长度受限；不合法就当没带。 */
 export const normalizeDeviceId = (raw: unknown): string | undefined =>
   typeof raw === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(raw) ? raw : undefined;
+/** 浏览器标识与安装标识同一套字符规则：它只是随机串，不是凭据。 */
+export const normalizeClientId = normalizeDeviceId;
+/** 入口主机名：只留小写主机名，端口与协议都去掉。 */
+const normalizeHost = (raw: unknown): string | undefined => {
+  if (typeof raw !== "string") return undefined;
+  const host = raw.trim().toLowerCase().replace(/:\d+$/, "");
+  return /^[a-z0-9.-]{3,253}$/.test(host) ? host : undefined;
+};
 const DEVICE_WINDOW_MS = 90 * 24 * 3600_000;
+/** 旧设备会话超过这么久没再用过，才算被同一条重新配对取代（另一个入口还在用就保留）。 */
+const SUPERSEDE_IDLE_MS = 24 * 3600_000;
+/** 「Android: vivo V2502A」「Remote: vivo V2502A」都算同一台手机，重新配对时收掉旧的。 */
+const phoneLabel = (userAgent: string): string | undefined => {
+  const m = /^(?:Android|iOS|iPhone|iPad|Remote)\s*[:：]\s*(.+)$/i.exec((userAgent ?? "").trim());
+  const label = m?.[1]?.trim().toLowerCase();
+  return label ? label.slice(0, 80) : undefined;
+};
 /** 验收登录态：只给平台浏览器用的短期登录，绝对期限固定，不续期（见 issueAcceptance）。 */
 export const ACCEPTANCE_TTL_MS = 60 * 60_000;
 
@@ -57,16 +79,22 @@ export class AuthSessions {
 
   get maxAgeSeconds(): number { return Math.floor(this.ttlMs / 1000); }
 
-  issue(userAgent: string, kind: "browser" | "device" = "browser", opts: { deviceId?: string } = {}): { token: string; record: AuthSessionRecord } {
+  issue(userAgent: string, kind: "browser" | "device" = "browser", opts: AuthSessionIssueOptions = {}): { token: string; record: AuthSessionRecord } {
+    const host = normalizeHost(opts.host);
+    const clientId = kind === 'browser' ? normalizeClientId(opts.clientId) : undefined;
+    // 同一个浏览器再次登录（换了入口域名之外的任何重新登录）：复用原记录，只换令牌，不新增一条。
+    const reused = clientId ? this.rotateBrowser(clientId, userAgent, host) ?? this.adoptBrowser(clientId, userAgent, host) : undefined;
+    if (reused) return reused;
     const token = randomBytes(32).toString("base64url");
     const now = Date.now();
     const deviceId = kind === 'device' ? normalizeDeviceId(opts.deviceId) : undefined;
     const record: AuthSessionRecord = {
       id: `ls-${randomUUID().slice(0, 12)}`, tokenHash: hash(token), passwordTag: this.passwordTag,
       createdAt: new Date(now).toISOString(), expiresAt: new Date(now + (kind === 'device' ? DEVICE_WINDOW_MS : this.ttlMs)).toISOString(), lastSeenAt: new Date(now).toISOString(),
-      kind, userAgent: userAgent.slice(0, 160), ...(deviceId ? { deviceId } : {})
+      kind, userAgent: userAgent.slice(0, 160), ...(deviceId ? { deviceId } : {}), ...(clientId ? { clientId } : {}), ...(host ? { host } : {})
     };
     this.records[record.id] = record;
+    if (kind === 'device') this.revokeSupersededDevices(record.id, now);
     this.prune();
     this.save(true);
     return { token, record };
@@ -197,6 +225,119 @@ export class AuthSessions {
     return this.opts.file ? withAuthFileLock(this.opts.file, rotate) : rotate();
   }
 
+  /** 同一浏览器再次登录：沿用原来的会话 id，只换令牌、更新最后使用时间与入口，不新增记录。 */
+  rotateBrowser(clientId: string, userAgent?: string, host?: string): { token: string; record: AuthSessionRecord } | undefined {
+    const wanted = normalizeClientId(clientId);
+    if (!wanted) return undefined;
+    return this.withBrowserLock((now) => {
+      const r = Object.values(this.records).find((x) => x.kind === 'browser' && x.clientId === wanted && this.alive(x, now));
+      return r ? this.rewrite(r, { userAgent, host, clientId: wanted }) : undefined;
+    });
+  }
+
+  /**
+   * 老记录（本次升级前签发的浏览器登录）没有客户端标识：同一个浏览器登录时认领最近在用的那条，
+   * 不另开一条。这样升级后第一次登录就把原来的记录接过来，而不是又堆一条新的。
+   */
+  private adoptBrowser(clientId: string, userAgent?: string, host?: string): { token: string; record: AuthSessionRecord } | undefined {
+    const wanted = normalizeClientId(clientId);
+    if (!wanted || !userAgent) return undefined;
+    return this.withBrowserLock((now) => {
+      const ua = userAgent.slice(0, 160);
+      const [r] = Object.values(this.records)
+        .filter((x) => x.kind === 'browser' && !x.clientId && x.userAgent === ua && this.alive(x, now))
+        .sort((a, b) => Date.parse(b.lastSeenAt) - Date.parse(a.lastSeenAt));
+      return r ? this.rewrite(r, { userAgent, host, clientId: wanted }) : undefined;
+    });
+  }
+
+  /** 换令牌并落盘：复用的登录只换凭据，会话 id 不变（推送绑定、吊销记录都还能对上）。 */
+  private rewrite(r: AuthSessionRecord, patch: { userAgent?: string; host?: string; clientId?: string }): { token: string; record: AuthSessionRecord } {
+    const token = randomBytes(32).toString("base64url");
+    const now = Date.now();
+    r.tokenHash = hash(token);
+    r.lastSeenAt = new Date(now).toISOString();
+    r.expiresAt = new Date(now + this.ttlMs).toISOString();
+    if (patch.userAgent) r.userAgent = patch.userAgent.slice(0, 160);
+    if (patch.host) r.host = patch.host;
+    if (patch.clientId) r.clientId = patch.clientId;
+    this.dirty = true;
+    if (this.opts.file) {
+      const tmp = `${this.opts.file}.rewrite-${process.pid}`;
+      writeFileSync(tmp, JSON.stringify(this.records, null, 1), { mode: 0o600 });
+      renameSync(tmp, this.opts.file);
+    }
+    return { token, record: { ...r } };
+  }
+
+  /** 读最新一份记录再改：部署时两个槽位各持一份，先读盘避免把对方刚签发的登录覆盖掉。 */
+  private withBrowserLock<T>(run: (now: number) => T | undefined): T | undefined {
+    const reload = () => {
+      if (this.opts.file) {
+        try { this.records = JSON.parse(readFileSync(this.opts.file, "utf8")) as Record<string, AuthSessionRecord>; }
+        catch { /* 读不到就按内存记录处理 */ }
+      }
+      return run(Date.now());
+    };
+    return this.opts.file ? withAuthFileLock(this.opts.file, reload) : reload();
+  }
+
+  /**
+   * 同一台手机重新配对后，把更早的、已经闲置的重复设备会话作废（保留刚签发的这条）。
+   * 另一个入口还在用（24 小时内活跃）的不动，避免把并存的登录一起踢掉。
+   */
+  private revokeSupersededDevices(keepId: string, now: number): number {
+    const keep = this.records[keepId];
+    const label = keep?.kind === 'device' ? phoneLabel(keep.userAgent) : undefined;
+    if (!label) return 0;
+    let n = 0;
+    for (const r of Object.values(this.records)) {
+      if (r.id === keepId || r.kind !== 'device' || r.revokedAt) continue;
+      if (phoneLabel(r.userAgent) !== label) continue;
+      if (Date.parse(r.lastSeenAt) > now - SUPERSEDE_IDLE_MS) continue;
+      r.revokedAt = new Date(now).toISOString(); r.revokeReason = '同一台手机重新配对'; n++;
+    }
+    return n;
+  }
+
+  /**
+   * 启动清扫：历史上同一台手机堆下的多条设备登录只留最近活跃的一条。
+   * 幂等，每次启动跑一遍，把之前重复配对留下的、再也不会被使用的记录收进历史。
+   */
+  sweepSupersededDevices(): number {
+    if (this.opts.file) {
+      try { this.records = JSON.parse(readFileSync(this.opts.file, "utf8")) as Record<string, AuthSessionRecord>; }
+      catch { return 0; }
+    }
+    const now = Date.now();
+    const groups = new Map<string, AuthSessionRecord[]>();
+    for (const r of Object.values(this.records)) {
+      if (r.kind !== 'device' || r.revokedAt) continue;
+      const label = phoneLabel(r.userAgent);
+      if (!label) continue;
+      const list = groups.get(label);
+      if (list) list.push(r); else groups.set(label, [r]);
+    }
+    let n = 0;
+    for (const rows of groups.values()) {
+      if (rows.length < 2) continue;
+      rows.sort((a, b) => Date.parse(b.lastSeenAt) - Date.parse(a.lastSeenAt));
+      for (const r of rows.slice(1)) {
+        if (Date.parse(r.lastSeenAt) > now - SUPERSEDE_IDLE_MS) continue;
+        r.revokedAt = new Date(now).toISOString(); r.revokeReason = '同一台手机重新配对'; n++;
+      }
+    }
+    if (n) this.save(true);
+    return n;
+  }
+
+  /** 一条登录是否仍然有效（未吊销、密码未改、未过期、未闲置超时）。 */
+  private alive(r: AuthSessionRecord | undefined, now = Date.now()): r is AuthSessionRecord {
+    if (!r || r.revokedAt || r.passwordTag !== this.passwordTag) return false;
+    if (Date.parse(r.expiresAt) <= now) return false;
+    return Date.parse(r.lastSeenAt) + (r.kind === 'device' ? DEVICE_WINDOW_MS : this.idleMs) > now;
+  }
+
   /** 按手机安装标识找还有效的设备会话（重新配对时复用，不重复造记录）。 */
   findActiveDevice(deviceId: string): ReturnType<AuthSessions['list']>[number] | undefined {
     const wanted = normalizeDeviceId(deviceId);
@@ -227,12 +368,15 @@ export class AuthSessions {
     return n;
   }
 
-  list(): Array<Omit<AuthSessionRecord, "tokenHash" | "passwordTag"> & { active: boolean }> {
+  list(): Array<Omit<AuthSessionRecord, "tokenHash" | "passwordTag" | "clientId"> & { active: boolean }> {
     if (this.opts.file) this.inspectFresh(undefined);
     const now = Date.now();
-    return Object.values(this.records).filter((r) => r.kind !== "acceptance").sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 50).map(({ tokenHash: _t, passwordTag, ...r }) => ({
-      ...r, active: !r.revokedAt && passwordTag === this.passwordTag && Date.parse(r.expiresAt) > now && Date.parse(r.lastSeenAt) + (r.kind === 'device' ? DEVICE_WINDOW_MS : this.idleMs) > now
-    }));
+    // 历史记录只保留最近 50 条。有效登录全量展示，避免漏掉当前登录或可退出的旧设备。
+    let historyCount = 0;
+    return Object.values(this.records).filter((r) => r.kind !== "acceptance")
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      .map(({ tokenHash: _t, passwordTag, clientId: _c, ...r }) => ({ ...r, active: this.alive({ ...r, passwordTag } as AuthSessionRecord, now) }))
+      .filter(row => row.active || historyCount++ < 50);
   }
 
   /** 只留近 90 天的记录（含已吊销的，作审计） */

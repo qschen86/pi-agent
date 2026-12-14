@@ -35,7 +35,15 @@ export class PublicMemoryStore {
       if (parsed.version !== undefined && parsed.version !== 1) throw new PublicMemoryError('storage-error');
     }
     const d = defaultSettings(), s = parsed.settings ?? {};
-    return { settings: { injectEnabled: typeof s.injectEnabled === 'boolean' ? s.injectEnabled : d.injectEnabled, pipelineEnabled: typeof s.pipelineEnabled === 'boolean' ? s.pipelineEnabled : d.pipelineEnabled } };
+    return {
+      settings: {
+        injectEnabled: typeof s.injectEnabled === 'boolean' ? s.injectEnabled : d.injectEnabled,
+        pipelineEnabled: typeof s.pipelineEnabled === 'boolean' ? s.pipelineEnabled : d.pipelineEnabled,
+        proactiveSupplement: typeof s.proactiveSupplement === 'boolean' ? s.proactiveSupplement : d.proactiveSupplement,
+        reinjectAfterCompact: typeof s.reinjectAfterCompact === 'boolean' ? s.reinjectAfterCompact : d.reinjectAfterCompact,
+        softSamplingEnabled: typeof s.softSamplingEnabled === 'boolean' ? s.softSamplingEnabled : d.softSamplingEnabled
+      }
+    };
   }
 
   /** 读-改-写。expectedVersion 与当前版本不一致就拒绝（乐观并发）；内容没变不重写文件。 */

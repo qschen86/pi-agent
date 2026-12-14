@@ -9,14 +9,16 @@ import { dailyBeijingSchedule, registerPlatformScheduledTask } from '../../../pl
 import { captureSessions, classifyMessage, stripMemoryQuotes, memoryRevisionContext } from './capture.js';
 import { hasRememberCue } from './distill.js';
 import { CONSTRAINT_JUDGE_VERSION } from './constraint.js';
+import { activeRuleOf, isEnforced } from './injection.js';
 import { draftRule, validateDraft, type RuleDraft } from './rule-draft.js';
 import { enforcementRule, enforcementRuleCatalog, type EnforcementRuleInfo } from '../../../../../../packages/runtime-sessions/src/memory-enforcement.js';
 import { runPipeline } from './job.js';
+import { applyRedistill, parseScope, scopeLabel, summarize, workOf, type DistillEstimate, type RedistillScope } from './incremental.js';
 import { CROSS_MODULE, moduleFromQuery, moduleIds, moduleName, resolveModule } from './modules.js';
 import { PipelineStore } from './store.js';
 import { appendChanges, diffChanges } from './changes.js';
 import { applyReviewUnits, prepareManualReview, type ReviewSummary } from './manual-review.js';
-import type { PipelineState } from './types.js';
+import type { HeldDistill, PipelineState } from './types.js';
 import { rebuildTopic, topicIdFor } from './topics.js';
 import { HUMAN_SCOPE_KEEP, PERSONAL_SUBS, PROGRESS_SUB, trimRuns, type ChangeEntry, type RuleSpec, type Domain, type HumanScopeLabel, type Observation, type PendingObservation, type PersonalSub, type RunRecord, type Shipped, type Topic } from './types.js';
 
@@ -87,7 +89,15 @@ export interface PipelineServiceOptions {
   onChange?: () => void;
   /** 一轮运行 / 整理落盘后回调：给出此刻的「待决策」条数（冲突 + 归属待判定），用来投通知服务。 */
   onSettled?: (counts: PendingCounts) => void;
+  /** 每日提炼被闸门挂起了一批会话（v4.33）：投一条通知，请人确认后再继续。回调出错不影响运行结果。 */
+  onHeld?: (held: HeldDistill) => void;
+  /** 测试用：覆盖闸门上限 */
+  fuse?: { sessions: number; tokens: number };
 }
+
+/** 手动重新提炼的预估（v4.33）：先给人看，带 token 回来确认才执行。 */
+export interface RedistillPlan { token: string; scope: RedistillScope; label: string; estimate: DistillEstimate; sessionIds: number; expiresAt: string }
+const REDISTILL_PLAN_TTL_MS = 30 * 60_000;
 
 /** 需要人来裁决的条数：冲突要裁决新旧说法，归属待判定要选给谁用。newest 是这批里最新一条的时间，用来给通知去重。 */
 export interface PendingCounts { conflicts: number; pendingScopes: number; newest: string; trigger: RunRecord['trigger'] | 'review' }
@@ -183,7 +193,7 @@ export class PipelineService {
   }
 
   /** 跑一次增量运行。同进程单飞；别的进程在跑（锁）时返回 null。失败只记录，不抛。 */
-  run(trigger: RunRecord['trigger'] = 'manual', onlySessions?: readonly string[]): Promise<RunRecord | null> {
+  run(trigger: RunRecord['trigger'] = 'manual', onlySessions?: readonly string[], extra: { redistill?: RedistillScope } = {}): Promise<RunRecord | null> {
     if (this.running) return this.running;
     this.running = (async () => {
       const release = this.store.acquire(this.now().getTime());
@@ -191,10 +201,13 @@ export class PipelineService {
       try {
         const prev = this.store.read();
         try {
-          const r = await runPipeline(prev, { dataDir: this.opts.dataDir, port: this.opts.port, now: this.now(), trigger, manualMarks: this.store.manualMarks(), ...(onlySessions ? { onlySessions } : {}), ...(this.opts.log ? { log: this.opts.log } : {}), ...(this.opts.resolveTitle ? { resolveTitle: this.opts.resolveTitle } : {}), ...(this.opts.concurrency ? { concurrency: this.opts.concurrency } : {}) });
+          const backup = this.store.backupBeforeIncremental(prev, this.now());
+          if (backup) this.opts.log?.(`按消息增量提炼：迁移旧进度前已备份到 ${backup}`);
+          const r = await runPipeline(prev, { dataDir: this.opts.dataDir, port: this.opts.port, now: this.now(), trigger, manualMarks: this.store.manualMarks(), ...(onlySessions ? { onlySessions } : {}), ...(extra.redistill ? { redistill: extra.redistill } : {}), ...(this.opts.fuse ? { fuse: this.opts.fuse } : {}), ...(this.opts.log ? { log: this.opts.log } : {}), ...(this.opts.resolveTitle ? { resolveTitle: this.opts.resolveTitle } : {}), ...(this.opts.concurrency ? { concurrency: this.opts.concurrency } : {}) });
           this.store.write(r.state);
           try { this.opts.onChange?.(); } catch { /* 索引下次读取时会重新生成 */ }
           this.settle(r.state, trigger);
+          if (r.run.heldSessions && r.state.held) { try { this.opts.onHeld?.(r.state.held); } catch { /* 通知失败不影响运行 */ } }
           return r.run;
         } catch (e) {
           const run: RunRecord = { at: this.now().toISOString(), durationMs: 0, trigger, sessions: 0, changedSessions: 0, distillCalls: 0, observationsAdded: 0, observationsRemoved: 0, attachCalls: 0, statementCalls: 0, modelFailures: 0, topicsPublic: 0, topicsMaterial: 0, error: (e as Error).message };
@@ -232,6 +245,38 @@ export class PipelineService {
     }
     return r;
   }
+
+  private readonly redistillPlans = new Map<string, { scope: RedistillScope; expires: number }>();
+  /**
+   * 手动重新提炼第一步（v4.33）：按范围算出会涉及多少会话、多少次调用、预计 token 和费用，不改任何东西。
+   * 返回的 token 30 分钟内有效，带回来 confirmRedistill 才真正执行——人必须先看到预估。
+   */
+  planRedistill(raw: unknown): RedistillPlan {
+    const scope = parseScope(raw);
+    if (!scope) throw new PipelineError('invalid-input', '重新提炼的范围不对：kind 取 sessions（带 sessionIds）/ since（带时间）/ backlog / held');
+    const state = structuredClone(this.store.read());
+    const cap = captureSessions({ dataDir: this.opts.dataDir, manualMarks: this.store.manualMarks() });
+    const ids = new Set(applyRedistill(state, cap.sessions, scope));
+    const work = cap.sessions.filter(s => ids.has(s.sessionId)).map(s => workOf(s, state.sessions[s.sessionId])).filter(w => w.batches.length);
+    const now = this.now().getTime();
+    for (const [k, v] of this.redistillPlans) if (v.expires < now) this.redistillPlans.delete(k);
+    const token = createHash('sha256').update(`${now}|${JSON.stringify(scope)}|${Math.random()}`).digest('hex').slice(0, 24);
+    this.redistillPlans.set(token, { scope, expires: now + REDISTILL_PLAN_TTL_MS });
+    return { token, scope, label: scopeLabel(scope), estimate: summarize(work), sessionIds: ids.size, expiresAt: new Date(now + REDISTILL_PLAN_TTL_MS).toISOString() };
+  }
+
+  /** 手动重新提炼第二步：凭预估时拿到的 token 执行（后台跑，不过闸门）。token 用一次就作废。 */
+  confirmRedistill(token: unknown): { started: boolean; scope: RedistillScope } {
+    const plan = typeof token === 'string' ? this.redistillPlans.get(token) : undefined;
+    if (!plan || plan.expires < this.now().getTime()) throw new PipelineError('not-found', '预估已过期或不存在，请重新预估后再确认');
+    if (this.running) throw new PipelineError('busy', '记忆正在处理中，稍后再试');
+    this.redistillPlans.delete(token as string);
+    void this.run('manual', undefined, { redistill: plan.scope });
+    return { started: true, scope: plan.scope };
+  }
+
+  /** 每日运行被闸门挂起、等人确认的会话（没有就是 null）。 */
+  held(): HeldDistill | null { return this.store.read().held ?? null; }
 
   /** 这个会话里用户手动「加入记忆」过的消息 key（页面用来显示「已加入」）。 */
   manualKeys(sessionId: string): string[] { return [...(this.store.manualMarks().get(sessionId) ?? [])]; }
@@ -473,10 +518,12 @@ export class PipelineService {
    * 校验规则的四要素（校验节点 / 对象范围 / 校验规则 / 结果反馈）与记忆一起绑定，没有规则只能选软约束 / 待补规则。
    * 写 constraint.by='human'：之后流水线不再自动改动；记一条 trigger=human 的变更。
    */
-  setConstraint(topicId: string, input: { level?: unknown; rule?: unknown; note?: unknown }): ChangeEntry {
+  setConstraint(topicId: string, input: { level?: unknown; rule?: unknown; mode?: unknown; note?: unknown }): ChangeEntry {
     if (this.running) throw new PipelineError('busy', '流水线正在运行，稍后再试');
     const level = input.level === 'hard' || input.level === 'soft' || input.level === 'needs-rule' ? input.level : null;
     if (!level) throw new PipelineError('invalid-input', '约束类型必须是强约束、软约束或待补规则');
+    const mode = input.mode === undefined ? undefined : input.mode === 'observe' || input.mode === 'enforce' ? input.mode : null;
+    if (mode === null) throw new PipelineError('invalid-input', '规则模式必须是 observe 或 enforce');
     const bound = level === 'hard' ? this.parseConfirmedRule(input.rule) : undefined;
     const note = typeof input.note === 'string' && input.note.trim() ? input.note.trim().slice(0, 120) : undefined;
     const release = this.store.acquire(this.now().getTime());
@@ -490,12 +537,14 @@ export class PipelineService {
       // 代码规则要和这条记忆语义一致才挂（确认的草稿里带的 ruleId 以服务端再核一次为准）
       const code = bound?.ruleId ? enforcementRule(bound.ruleId) : undefined;
       if (bound?.ruleId && !code?.fits(t.statement)) delete bound.ruleId;
-      const same = (before?.level === level || (!before && level === 'soft')) && before?.by === 'human' && (level !== 'hard' || (before?.rule?.scope === bound?.scope && before?.rule?.criteria === bound?.criteria && before?.rule?.feedback === bound?.feedback && before?.ruleId === bound?.ruleId));
+      const nextMode = level === 'hard' ? (mode ?? 'observe') : undefined;
+      const sameRule = before?.rule?.scope === bound?.scope && before?.rule?.criteria === bound?.criteria && before?.rule?.feedback === bound?.feedback && before?.ruleId === bound?.ruleId;
+      const same = (before?.level === level || (!before && level === 'soft')) && before?.by === 'human' && (level !== 'hard' || (sameRule && (mode === undefined || (before?.mode ?? 'enforce') === mode)));
       if (same) throw new PipelineError('invalid-input', '约束类型没有变化');
       const name = (c: Topic['constraint']): string => (c?.level === 'hard' ? '强约束' : c?.level === 'needs-rule' ? '待补规则' : c?.level === 'uncertain' ? '待定' : '软约束');
       const { ruleId, ...rule } = bound ?? ({} as Partial<RuleDraft>);
-      t.constraint = { level, by: 'human', ...(level === 'hard' ? { ...(ruleId ? { ruleId } : {}), rule: rule as RuleSpec } : {}), at, v: CONSTRAINT_JUDGE_VERSION };
-      const ruleText = level === 'hard' ? `，绑定校验规则「${bound!.title}」` : '';
+      t.constraint = { level, by: 'human', ...(level === 'hard' ? { ...(ruleId ? { ruleId } : {}), rule: rule as RuleSpec, mode: nextMode, modeSince: at } : {}), at, v: CONSTRAINT_JUDGE_VERSION };
+      const ruleText = level === 'hard' ? `，绑定校验规则「${bound!.title}」${nextMode === 'observe' ? '（观察期）' : ''}` : '';
       const change: ChangeEntry = {
         id: createHash('sha256').update(`${at}|human|constraint|${t.id}`).digest('hex').slice(0, 12), at, kind: 'updated', topicId: t.id, topic: t.topic, statement: t.statement,
         tier: t.tier, domain: t.domain, project: t.project, trigger: 'human',
@@ -509,15 +558,49 @@ export class PipelineService {
     } finally { release(); }
   }
 
+  /**
+   * 切换强约束规则的运行模式（observe 观察期 ⇄ enforce 正式打回）。
+   * 人工转正或误报超阈值自动退回共用此入口，写入变更日志并重生成索引。
+   */
+  setRuleMode(topicId: string, input: { mode: 'observe' | 'enforce'; by: 'human' | 'auto'; reason?: string }): { topicId: string; topic: string; ruleId: string; mode: 'observe' | 'enforce'; modeSince: string } {
+    if (this.running) throw new PipelineError('busy', '流水线正在运行，稍后再试');
+    const release = this.store.acquire(this.now().getTime());
+    if (!release) throw new PipelineError('busy', '别的进程正在运行流水线，稍后再试');
+    try {
+      const st = this.store.read();
+      const t = st.topics[topicId];
+      if (!t || !isEnforced(t) || !t.constraint) throw new PipelineError('not-found', '这条记忆不是已绑定规则的强约束');
+      const prev = t.constraint.mode ?? 'enforce';
+      const at = this.now().toISOString();
+      const ruleId = activeRuleOf(t).ruleId;
+      if (prev === input.mode) return { topicId: t.id, topic: t.topic, ruleId, mode: prev, modeSince: t.constraint.modeSince ?? t.constraint.at };
+      t.constraint = { ...t.constraint, mode: input.mode, modeSince: at };
+      const label = (m: 'observe' | 'enforce'): string => (m === 'observe' ? '观察期（只记不拦）' : '正式生效（会打回）');
+      const reason = input.reason?.trim() ? `（${input.reason.trim().slice(0, 120)}）` : '';
+      const change: ChangeEntry = {
+        id: createHash('sha256').update(`${at}|${input.by}|rule-mode|${t.id}|${input.mode}`).digest('hex').slice(0, 12),
+        at, kind: 'updated', topicId: t.id, topic: t.topic, statement: t.statement,
+        tier: t.tier, domain: t.domain, project: t.project, trigger: input.by === 'human' ? 'human' : 'schedule',
+        note: `${input.by === 'human' ? '你切换' : '平台自动切换'}规则模式：${label(prev)} → ${label(input.mode)}${reason}`
+      };
+      appendChanges(st, [change]);
+      this.store.write(st);
+      try { this.opts.onChange?.(); } catch { /* 索引下次读取时会重新生成 */ }
+      return { topicId: t.id, topic: t.topic, ruleId, mode: input.mode, modeSince: at };
+    } finally { release(); }
+  }
+
   /** 确认强约束时带上来的规则：四要素必须齐全、合格（和 DeepSeek 写出来时的校验一样）。 */
   private parseConfirmedRule(raw: unknown): RuleDraft {
     const r = raw as Partial<RuleDraft> | null;
     if (!r || typeof r !== 'object') throw new PipelineError('invalid-input', '强约束必须先生成校验规则并确认：校验节点、校验对象范围、校验规则、结果反馈都要写清楚');
-    const errs = validateDraft({ feasible: true, replyOnly: !r.probes?.length, ...r });
+    // 人确认的规则不因缺触发词被拒（v4.33 前生成、还没确认的草稿没有触发词）；缺了由流水线之后补上
+    const errs = validateDraft({ feasible: true, replyOnly: !r.probes?.length, ...r }, { legacy: true });
     if (errs.length) throw new PipelineError('invalid-input', `校验规则不完整：${errs[0]}`);
     const t = (v: unknown): string => String(v).trim();
     const probes = Array.isArray(r.probes) ? [...new Set(r.probes)] : [];
-    return { title: t(r.title), node: 'turn-end', scope: t(r.scope), criteria: t(r.criteria), feedback: t(r.feedback), ...(probes.length ? { probes } : {}), ...(typeof r.ruleId === 'string' && r.ruleId ? { ruleId: r.ruleId } : {}) };
+    const trigger = !probes.length && Array.isArray(r.trigger) ? [...new Set(r.trigger.filter((w): w is string => typeof w === 'string').map(w => w.trim()).filter(Boolean))].slice(0, 16) : [];
+    return { title: t(r.title), node: 'turn-end', scope: t(r.scope), criteria: t(r.criteria), feedback: t(r.feedback), ...(probes.length ? { probes } : {}), ...(trigger.length ? { trigger } : {}), ...(typeof r.ruleId === 'string' && r.ruleId ? { ruleId: r.ruleId } : {}) };
   }
 
   /**

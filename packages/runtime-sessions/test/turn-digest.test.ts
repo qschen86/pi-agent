@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelInvocationPort, ModelResponse, RoleModelConfig } from "@pi-agent/model-port";
 import { RuntimeSessionManager } from "../src/manager.js";
-import { TURN_DIGEST_CONFIG, digestReplyText, turnDigestSource, validateTurnDigest } from "../src/turn-digest.js";
+import { TURN_DIGEST_CONFIG, digestReplyText, turnDigestPrompt, turnDigestSource, validateTurnDigest } from "../src/turn-digest.js";
 import type { ProjectedEvent } from "../src/types.js";
 import { FakeDriver, ev, until, tick } from "./fake-driver.js";
 
@@ -32,15 +32,77 @@ describe("turn digest contract", () => {
     };
     const source = "改好了，说明见 `docs/switch.md`，预览 https://console.example.com/#/x";
     expect(validateTurnDigest(source)(value)).toEqual([]);
-    expect(Array.from(value.conclusion as string).length).toBeLessThanOrEqual(60);
+    expect(Array.from(value.conclusion as string).length).toBeLessThanOrEqual(48);
     expect(value.conclusion).not.toContain("**");
-    expect(value.points).toEqual(["7 个子页的开关改成同一种组件", "补了对比度", "a", "b"]);
+    // 摘要要简略：做了什么最多 3 条，风险最多 2 条
+    expect(value.points).toEqual(["7 个子页的开关改成同一种组件", "补了对比度", "a"]);
     expect(value.artifacts).toEqual([{ label: "改动说明", ref: "docs/switch.md" }, { label: "链接", ref: "https://console.example.com/#/x" }]);
     expect(value).not.toHaveProperty("decision");
     expect(value).not.toHaveProperty("extra");
     expect(value.risks).toEqual(["手机横屏没验"]);
     expect(validateTurnDigest("x")({ points: [] })).not.toEqual([]);
     expect(validateTurnDigest("x")({ conclusion: "ok", points: "x" })).not.toEqual([]);
+  });
+
+  it("keeps only user-facing artifacts (docs/sheets/slides, HTML, images, web links) and drops code/config/script files", () => {
+    const allowed = [
+      { label: "文档", ref: "docs/switch.md#L1-L20" },
+      { label: "规范PDF", ref: "docs/spec.pdf" },
+      { label: "预览页", ref: "designs/preview.html" },
+      { label: "截图", ref: "docs/after.png" },
+      { label: "表格", ref: "data/export.csv" },
+      { label: "幻灯片", ref: "slides/deck.pptx" },
+    ];
+    const rejected = [
+      { label: "源码TS", ref: "packages/runtime-sessions/src/turn-digest.ts" },
+      { label: "前端JS", ref: "apps/web/public/runtime-transcript.js" },
+      { label: "样式", ref: "apps/web/public/styles.css" },
+      { label: "配置", ref: "package.json" },
+      { label: "脚本", ref: "scripts/deploy-gui.sh" },
+      { label: "日志", ref: "logs/run.log" },
+      { label: "压缩包", ref: "dist/bundle.zip" },
+      { label: "无后缀", ref: "Makefile" },
+    ];
+    const source = [...rejected, ...allowed, { label: "验收链接", ref: "https://console.example.com/#/x" }].map(a => a.ref).join(" ");
+    // 代码文件排在前面也不应占满 6 个产出物名额
+    const value: Record<string, unknown> = {
+      conclusion: "已整理交付物",
+      points: [],
+      artifacts: [...rejected, ...allowed],
+      risks: []
+    };
+    expect(validateTurnDigest(source)(value)).toEqual([]);
+    expect(value.artifacts).toEqual(allowed);
+
+    const linkAndDocs: Record<string, unknown> = {
+      conclusion: "补验链接与文档",
+      points: [],
+      artifacts: [
+        { label: "验收", ref: "https://console.example.com/#/x" },
+        { label: "文本", ref: "notes/readme.txt" },
+        { label: "Word", ref: "docs/plan.docx" },
+        { label: "SVG图", ref: "docs/arch.svg" },
+        { label: "Python", ref: "tools/gen.py" }
+      ],
+      risks: []
+    };
+    expect(validateTurnDigest("https://console.example.com/#/x notes/readme.txt docs/plan.docx docs/arch.svg tools/gen.py")(linkAndDocs)).toEqual([]);
+    expect(linkAndDocs.artifacts).toEqual([
+      { label: "验收", ref: "https://console.example.com/#/x" },
+      { label: "文本", ref: "notes/readme.txt" },
+      { label: "Word", ref: "docs/plan.docx" },
+      { label: "SVG图", ref: "docs/arch.svg" }
+    ]);
+  });
+
+  it("asks for a terse digest: short conclusion, at most 3 points / 2 risks, results only (no process or IDs)", () => {
+    const p = turnDigestPrompt("<x/>");
+    expect(p).toContain("conclusion：单行纯文本，30 字以内");
+    expect(p).toContain("0～3 条，每条一个短句、30 字以内");
+    expect(p).toContain("0～2 条，每条 30 字以内");
+    expect(p).toMatch(/不写过程/);
+    expect(p).toMatch(/提交号、ID、哈希、截图编号/);
+    expect(p).toMatch(/不要放代码/);
   });
 
   it("feeds only the human message and assistant replies of the turn, never thinking or tool calls", () => {

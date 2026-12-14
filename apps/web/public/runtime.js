@@ -326,7 +326,7 @@ function rtInstallInfoSwipe(layout) {
     // 会话详情遮罩（模态区域）本身是按钮，但允许在它上面左滑收起
     const onBackdrop = !!target?.closest(".rt-info-backdrop");
     // 输入、按钮、链接、消息目录、菜单/提示浮层等交互区域不接管
-    if (!onBackdrop && target?.closest("input, textarea, select, button, a, [contenteditable='true'], .rt-list, .rt-message-nav, .rt-message-nav-rail, .rt-more, .rt-notice")) return;
+    if (!onBackdrop && target?.closest("input, textarea, select, button, a, [contenteditable='true'], .rt-list, .rt-round-nav, .rt-more, .rt-notice")) return;
     start = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, inPanel: onBackdrop || !!target?.closest(".rt-side") };
   }, { passive: true });
   const finish = (ev) => {
@@ -388,7 +388,7 @@ function rtInstallPhoneInfoSwipe(layout) {
     const target = ev.target instanceof Element ? ev.target : null;
     const open = !!ui.rt.infoOpen;
     if (!target?.closest(open ? ".rt-side, .rt-info-backdrop" : ".rt-transcript")) return;
-    if (target.closest("input, textarea, select, button:not(.rt-info-backdrop), a, img, pre, code, .rt-table-wrap, [contenteditable='true'], [role='button'], .rt-message-nav, .rt-notice, .rt-note-pop")) return;
+    if (target.closest("input, textarea, select, button:not(.rt-info-backdrop), a, img, pre, code, .rt-table-wrap, [contenteditable='true'], [role='button'], .rt-round-nav, .rt-notice, .rt-note-pop")) return;
     // 页面上残留的旧选区（长按选字后没点掉）不该让滑动一直失效：只有触点就在选区上才让给选区手柄
     const touch = ev.touches[0];
     const selected = rtSelectionText();
@@ -997,14 +997,17 @@ function rtApplyMessages(m,id,gen,exact=false) {
       r.events = changed ? events : before;
       r.hasMoreBefore = before.length && events[0]?.seq === before[0]?.seq && (r.trimmedTail || events[0]?.seq < m.events[0]?.seq) ? r.hasMoreBefore : m.hasMoreBefore || events[0]?.seq > before[0]?.seq; r.total = m.total; r.coverage = m.coverage; r.notes = m.notes || [];
       r.lastSeq = Math.max(r.lastSeq || 0, m.lastSeq || 0); r.messagesFor = id;
+      // 消息与详情并行到达。占位区不能被增量消息填成原文，空结果也要结束等待。
+      const waiting = document.querySelector(".rt-loading-list [data-digest-loading]");
+      if (waiting && r.view) rtRenderSoft();
       if (changed) {
         r.panelRevision = (r.panelRevision || 0) + 1;
         if (!r.atBottom) r.newCount += m.events.filter(e => !known.has(e.key)).length;
         const box = document.querySelector('.rt-transcript');
         const reading = sessionReadingCapture(box, r.atBottom);
-        if (box) {
+        if (box && !waiting) {
           const removed = before.some(e => !events.some(x => x.key === e.key));
-          if (removed) rtRerenderTranscript(box);
+          if (removed || (typeof rtDigestActive === "function" && rtDigestActive(id))) rtRerenderTranscript(box);
           else for (const e of events) if (JSON.stringify(known.get(e.key)) !== JSON.stringify(e)) rtPatchEventRow(e, !known.has(e.key));
           sessionReadingRestore(box, reading);
         }
@@ -1499,7 +1502,7 @@ function rtPatchConn() {
 }
 function rtPatchEventRow(e, isNew) {
   const box = document.querySelector(".rt-transcript");
-  if (!box) return;
+  if (!box || box.querySelector?.("[data-digest-loading]")) return;
   if (e.kind === "turn-status" && ui.rt.events.some(rtBackgroundTask)) { rtRerenderTranscript(box); return; }
   return rtPatchBlock(box, e, isNew);
 }
@@ -1589,7 +1592,9 @@ function rtRerenderTranscript(box) {
     const sig = canReuse ? rtBlockSignature(b, sid, box) : "";
     const stepsOpenOk = !b.steps || !!old?.open === !!(ui.rt.openSteps || {})[b.steps[0].key];
     if (old && old.rtBlockSig === sig && stepsOpenOk) return { node: old, replaced: null };
-    return { node: rtBlockNode(b, sid, box), replaced: old || null };
+    const node = rtBlockNode(b, sid, box);
+    if (old && b.digest && rtPatchReadyDigest(old, node)) return { node: old, replaced: null };
+    return { node, replaced: old || null };
   });
   // 原地替换变化的块，再移除滑出窗口的旧块，避免整段清空导致滚动高度瞬间归零。
   const rows = entries.map((x) => x.node);
@@ -2255,7 +2260,7 @@ function rtViewBehind(fresh) {
 function rtDirBehind(fresh) {
   const d = ui.rt.dir;
   if (!d || !d.entries) return false;
-  const sig = (e) => [e.status, e.statusReason || "", e.latestTurn ? e.latestTurn.turnNo : "", e.latestTurn ? e.latestTurn.status : "", e.latestTurn?.queuedAt || "", e.latestTurn?.startedAt || "", e.lastTurnEndedAt || e.latestTurn?.endedAt || "", e.pendingApprovals || 0, e.archived ? 1 : 0, e.observation || "", rtMarkerState(e.deploy)].join("|");
+  const sig = (e) => [e.status, e.statusReason || "", e.latestTurn ? e.latestTurn.turnNo : "", e.latestTurn ? e.latestTurn.status : "", e.latestTurn?.queuedAt || "", e.latestTurn?.startedAt || "", e.lastTurnEndedAt || e.latestTurn?.endedAt || "", e.pendingApprovals || 0, e.waitingChoice || "", e.archived ? 1 : 0, e.observation || "", rtMarkerState(e.deploy)].join("|");
   const listed = new Map(d.entries.map((e) => [e.id, sig(e)]));
   // 只看服务端是否筛过：本地关键字过滤时目录仍是完整的，新会话照样算“落后”
   const filtered = !!(ui.rt.dirQuery || ui.rt.dirRuntime);
@@ -2299,7 +2304,7 @@ function rtListAttention(e, att) {
 /**
  * 会话自身状态的兜底标签：每个会话在列表和详情里都至少有这一个标签，文案、颜色两处同源。
  * 需要注意的状态（运行中、等待你处理、被中断、失败…）沿用 rtListAttention；
- * 静态的结果类状态（本轮完成 / 已停止 / 已结束 / 空闲）用默认灰色，不抢注意力；本轮失败、状态未知仍带颜色。
+ * 本轮完成用成功绿（灰色会被读成「不可用」，前面不加图标）；已停止 / 已结束 / 空闲这类静态状态用默认灰色，不抢注意力；本轮失败、状态未知仍带颜色。
  * 空闲时按最后一轮的结果区分（列表读 latestTurn，详情读 turns 末项折成同样的 latestTurn）。
  */
 function rtBaseStateBadge(e) {
@@ -2308,7 +2313,7 @@ function rtBaseStateBadge(e) {
   const mk = (state, text, tone = "") => { const node = badge(text, tone); node.setAttribute("data-rt-state", state); if (e.statusReason) node.title = e.statusReason; return node; };
   if (e.status === "idle") {
     const last = e.latestTurn?.status;
-    if (last === "completed") return mk("completed", "本轮完成");
+    if (last === "completed") return mk("completed", "本轮完成", "ok");
     if (last === "failed") return mk("turn-failed", "本轮失败", "bad");
     if (last === "cancelled") return mk("cancelled", "已停止");
     if (last === "interrupted") return mk("turn-interrupted", "被中断", "bad");
@@ -2332,7 +2337,7 @@ function rtGroupStateBadge(members, { room = false } = {}) {
   }
   if (live.some((m) => m.status === "idle" && m.latestTurn?.status === "failed" || m.status === "failed")) return mk("turn-failed", "本轮失败", "bad");
   if (live.some((m) => m.status === "interrupted")) return mk("interrupted", "被中断", "bad");
-  if (live.some((m) => m.status === "idle" && m.latestTurn?.status === "completed")) return mk(room ? "replied" : "completed", room ? "已完成" : "本轮完成");
+  if (live.some((m) => m.status === "idle" && m.latestTurn?.status === "completed")) return mk(room ? "replied" : "completed", room ? "已完成" : "本轮完成", "ok");
   if (live.length && live.every((m) => m.status === "completed")) return mk("ended", "已结束");
   return mk("idle", "空闲");
 }
@@ -2678,6 +2683,12 @@ function rtDeployPie(node, d) {
 }
 function rtDeployBadge(d) {
   // 冲突自动解决：会话正在合并 main / 自动处理不了、需要人
+  if (d.state === "resolving" && d.waitingQuota) {
+    // 解决冲突那一轮被额度打断、已排好自动续聊：部署暂停，不需要人
+    const node = badge("等额度恢复", "warn");
+    node.title = `部署暂停：会话合并时额度用尽，额度恢复后自动继续，完成后自动重新提交部署${d.subject ? `（${d.subject}）` : ""}`;
+    return node;
+  }
   if (d.state === "resolving" || d.state === "needs-human") {
     const human = d.state === "needs-human";
     const node = badge(human ? "部署待处理" : "解决冲突中", "warn");
@@ -2809,7 +2820,7 @@ function rtHeadLoading(kind = "session", override = null, options = {}) {
       h("button", { type: "button", class: "btn small rt-list-toggle", ...(cached ? { onclick: back } : { disabled: true }) }, "会话列表"),
       room ? null : h("button", { type: "button", class: "btn small rt-info-toggle", disabled: true }, "会话详情"),
       h("div", { class: "rt-title-row" },
-        !room && typeof rtAvatar === "function" ? rtAvatar(entry?.runtimeKind || "pi", entry?.model || "", "lg") : null,
+        !room && typeof rtAvatar === "function" ? rtAvatar(entry?.runtimeKind || "pi", entry?.model || "", "lg", true) : null,
         h("div", { class: "rt-title-main" },
           h("h1", { class: "rt-title" }, h("span", { class: "rt-title-text" }, title)),
           h("p", { class: "rt-sub muted small" }, subtitle)),
@@ -2818,7 +2829,7 @@ function rtHeadLoading(kind = "session", override = null, options = {}) {
   return h("header", { class: `rt-head rt-head-phone${room ? " room-head" : ""}`, ...(cached ? {} : { "aria-busy": "true" }) },
     h("div", { class: "rt-head-nav" },
       h("button", { type: "button", class: "btn small rt-list-toggle rt-back", "aria-label": "会话列表", onclick: back }, "‹"),
-      !room && typeof rtAvatar === "function" ? h("span", { class: "rt-head-logo" }, rtAvatar(entry?.runtimeKind || "pi", entry?.model || "", "lg")) : null,
+      !room && typeof rtAvatar === "function" ? h("span", { class: "rt-head-logo" }, rtAvatar(entry?.runtimeKind || "pi", entry?.model || "", "lg", true)) : null,
       h("div", { class: "rt-title-line" },
         h("h1", { class: "rt-title" }, h("span", { class: "rt-title-text" }, title))),
       h("div", { class: "rt-more" },
@@ -2834,9 +2845,9 @@ function renderRtLoadingWorkbench() {
     h('a', { class: 'btn', href: '#/rt' }, '会话列表'));
   return h('div', { class: 'rt-page' }, h('div', {
     class: `rt-layout${listing ? ' list-open' : ''}${ui.rt.sideCollapsed ? ' side-collapsed' : ''}`
-  }, list, rtDetailLoading(), h('aside', { class: 'rt-side', 'aria-label': '会话信息', 'aria-busy': 'true', hidden: ui.rt.sideCollapsed })));
+  }, list, rtDetailLoading(!listing && window.piReplyView?.mode() === "digest"), h('aside', { class: 'rt-side', 'aria-label': '会话信息', 'aria-busy': 'true', hidden: ui.rt.sideCollapsed })));
 }
-function rtDetailLoading() {
+function rtDetailLoading(digest = false) {
   return h("section", { class: "rt-center" },
     // 先摆好会话框与标题（标题取自会话目录），内容区显示“加载中…”，加载完由 rtHead 接手
     rtHeadLoading("session"),
@@ -2847,7 +2858,9 @@ function rtDetailLoading() {
         h("button", { type: "button", class: "btn", onclick: () => refresh({ main: true, force: true, global: false }) }, "重新读取会话")
       ] : [
         // 消息区先占位，loading 固定落在消息列表下方，和本机缓存画面同一位置
-        h("div", { class: "rt-transcript rt-loading-list", "aria-hidden": "true" }),
+        h("div", { class: "rt-transcript rt-loading-list", "aria-hidden": "true" },
+          digest ? h("div", { class: "rt-dg-sk-list", "data-digest-loading": "" },
+            ...["w1", "w2", "w3"].map(w => h("i", { class: "rt-dg-sk " + w }))) : null),
         h("p", { class: "rt-loading", role: "status" }, h("span", { class: "rt-spinner", "aria-hidden": "true" }), "加载中…")
       ]),
     rtComposerLoading());
@@ -2898,6 +2911,7 @@ async function rtLoadDeployOnce(id) {
     rtUpdateDeployProgress(d.requests);
     if (!rtReadCurrent(id, gen)) return;
     ui.rt.deploy = { id, info: d };
+    if (typeof rtResumePreparation === "function") rtResumePreparation(id, d);
   } catch { ui.rt.deployCache[id] = null; if (rtReadCurrent(id, gen)) { const had = !!ui.rt.deploy; ui.rt.deploy = null; if (had) rtRenderSoft(); } return; }
   rtRenderSoft();
   // 排队中：每 30 秒更新一次，开始部署 / 部署完就能看到
@@ -3044,7 +3058,11 @@ function rtQuotaWindowUnavailable(w, now = Date.now()) {
   const weekly = w.label === "周窗口" || w.windowMinutes === 10080;
   return weekly && w.usedPercent > RT_QUOTA_WEEK_USED_LIMIT && !aboutToReset;
 }
-function rtQuotaShortLabel(label) { return label === "5 小时窗口" ? "5h" : label === "周窗口" ? "周" : String(label || "").replace(/窗口$/, "").trim() || "额度"; }
+function rtQuotaShortLabel(label) {
+  if (label === "Qwen 专属") return "Qwen";
+  if (label === "Bot 专属") return "Bot";
+  return label === "5 小时窗口" ? "5h" : label === "周窗口" ? "周" : String(label || "").replace(/窗口$/, "").trim() || "额度";
+}
 function rtQuotaWindowName(w) { return [w.group, w.label].filter(Boolean).join(" · "); }
 function rtQuotaGroups(windows) {
   const groups = new Map();
@@ -3103,8 +3121,22 @@ function rtQuotaModelCode(kind, model) {
   if (kind === "qodercn") return rtQoderModelCode(model);
   return RT_QUOTA_MODEL_CODE[rtQuotaModelShort(kind, model)] || "";
 }
+/**
+ * QoderCN：专属积分包有时间限制，按到期先后排最前；加量/企业居中，套餐续订周期最长放最后。
+ * 旧缓存快照还是「套餐在前」，这里统一兜底，保证展示顺序一致。
+ */
+function rtOrderQoderWindows(windows) {
+  const rank = (w) => /^(qwen|bot)/i.test(w.label || "") ? 0 : w.label === "加量" ? 1 : w.label === "企业" ? 2 : w.label === "套餐" ? 3 : 2;
+  return [...windows].sort((a, b) => {
+    const ra = rank(a), rb = rank(b);
+    if (ra !== rb) return ra - rb;
+    const ta = Date.parse(a.resetsAt || ""), tb = Date.parse(b.resetsAt || "");
+    return Number.isFinite(ta) && Number.isFinite(tb) ? ta - tb : 0;
+  });
+}
 /** 紧凑位置只取一个模型组、至多两个窗口；未识别模型不冒用其他模型的额度。 */
 function rtQuotaForModel(rl, kind, model) {
+  if (kind === "qodercn" && rl?.windows?.length) return { ...rl, windows: rtOrderQoderWindows(rl.windows) };
   if (kind !== "antigravity" || !rl?.windows?.some(w => w.group)) return rl;
   const raw = String(model || rtQuotaSelectedModel(kind)).trim();
   const id = raw.toLowerCase().split("/").pop();
@@ -3117,6 +3149,55 @@ function rtQuotaForModel(rl, kind, model) {
     : /^(gemini|orchestrator)(?:-|$)/.test(id) ? (/argon|g1-pro/.test(tag) ? groups.find(g => /argon/i.test(g.name)) || base : base) : null;
   const rank = w => w.windowMinutes === 300 || w.label === "5 小时窗口" ? 0 : w.windowMinutes === 10080 || w.label === "周窗口" ? 1 : 2;
   return { ...rl, windows: group ? [...group.windows].sort((a, b) => rank(a) - rank(b)).slice(0, 2) : [] };
+}
+/**
+ * QoderCN 专属积分包（Qwen / Bot）带到期日：先用最快到期的，过期作废。
+ * Bot 积分没有对应的 CLI 模型，只展示到期，不参与推荐。
+ */
+function rtQoderPackInfo(kind, rl) {
+  if (kind !== "qodercn") return null;
+  const snapshot = rl || (ui.rt.profiles || []).find(p => p.runtimeKind === kind)?.rateLimit;
+  if (!snapshot?.available) return null;
+  const now = Date.now();
+  const pack = (snapshot.windows || []).find(w => /^qwen/i.test(w.label || "")
+    && rtQuotaUsedPct(w.usedPercent) != null && rtQuotaUsedPct(w.usedPercent) < 100
+    && (!w.resetsAt || Date.parse(w.resetsAt) > now));
+  if (!pack) return null;
+  const profile = (ui.rt.profiles || []).find(p => p.runtimeKind === kind);
+  const model = rtSelectableModels(kind, profile).models.find(m => /qwen/i.test(`${m.label || ""} ${m.id || ""}`));
+  return model ? { pack, model } : null;
+}
+function rtQoderRecommendedModel(kind, rl) {
+  return rtQoderPackInfo(kind, rl)?.model || null;
+}
+function rtQoderModelIsQwen(kind, model) {
+  const profile = (ui.rt.profiles || []).find(p => p.runtimeKind === kind);
+  const label = rtModelOption(profile, model)?.label || "";
+  return /qwen/i.test(`${model || ""} ${label}`);
+}
+function rtQoderPackText(pack) {
+  const left = rtQuotaLeftPct(pack.usedPercent);
+  const ts = Date.parse(pack.resetsAt || "");
+  const expiry = Number.isFinite(ts) ? new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit" }).format(new Date(ts)) : "";
+  return `Qwen 专属积分${left == null ? "" : `剩 ${left}%`}${expiry ? `，${expiry} 到期` : ""}`;
+}
+/** 选了非 Qwen 模型但还有未到期的 Qwen 专属积分：二选一（换模型 / 保持），关闭弹窗即取消发送。resolve "switch" | "keep" | "cancel" */
+function rtQoderPackPrompt(info, selectedLabel) {
+  return new Promise(resolve => {
+    const modal = rtScheduleDialog("先用快到期的专属积分");
+    modal.dialog.classList.add("rt-qoder-pack-dialog");
+    let settled = false;
+    const settle = action => { if (settled) return; settled = true; modal.close(); resolve(action); };
+    modal.dialog.addEventListener("close", () => { if (!settled) { settled = true; resolve("cancel"); } }, { once: true });
+    const label = info.model.label || info.model.id;
+    modal.body.append(
+      h("p", {}, `当前选择 ${selectedLabel || "非 Qwen 模型"}，但 ${rtQoderPackText(info.pack)}；专属积分到期作废。`),
+      h("p", { class: "muted small" }, `按“先用快到期的”策略，推荐 ${label}。`),
+      h("div", { class: "rt-quota-low-actions" },
+        h("button", { type: "button", class: "btn primary", "data-qoder-pack-switch": "", onclick: () => settle("switch") }, `换成 ${label}`),
+        h("button", { type: "button", class: "btn", "data-qoder-pack-keep": "", onclick: () => settle("keep") }, "仍然使用当前模型")));
+    modal.dialog.querySelector("[data-qoder-pack-switch]").focus();
+  });
 }
 function rtQuotaResetTime(iso) {
   if (!Number.isFinite(Date.parse(iso))) return "";
@@ -3216,7 +3297,7 @@ function rtPatchQuotaViews() {
     }
     for (const el of document.querySelectorAll(`[data-quota-kind="${p.runtimeKind}"]`)) {
       if (el.dataset.quotaScope && el.dataset.quotaScope !== p.rateLimit?.identityScopeId) continue;
-      el.replaceChildren(...[rtRateLimit(p.rateLimit, true)].flat(Infinity));
+      el.replaceChildren(...[rtRateLimit(p.rateLimit, true, p.runtimeKind)].flat(Infinity));
     }
     if (ui.rt.view?.session.runtimeKind === p.runtimeKind) {
       // 同一个账户作用域才合并；合并后无论新旧都重画胶囊：新数值到了就换掉上次数值
@@ -3265,7 +3346,7 @@ function rtPatchQuotaViews() {
   rtTickCountdowns();
 }
 function rtQuotaContent(kind, rl, scope = rl?.identityScopeId || "") {
-  return h("div", { "data-quota-kind": kind, "data-quota-scope": scope }, rtRateLimit(rl, true));
+  return h("div", { "data-quota-kind": kind, "data-quota-scope": scope }, rtRateLimit(rl, true, kind));
 }
 const rtQuotaAttempts = new Map();
 const rtQuotaPending = new Set();
@@ -3582,12 +3663,12 @@ function rtComposeAccount(v, onOpen = () => { if (rtPhone.matches) rtSetInfoOpen
   if (data.rateLimit && data.rateLimit.available && data.rateLimit.windows && data.rateLimit.windows.length) {
     const rl = data.cached ? { ...data.rateLimit, stale: true } : data.rateLimit;
     const model = data.kind === "antigravity" || data.kind === "qodercn" ? (v.session.effectiveModel || v.session.requestedModel || rtQuotaSelectedModel(data.kind)) : "";
-    const selected = data.kind === "antigravity" ? rtQuotaForModel(rl, data.kind, model) : rl;
+    const selected = rtQuotaForModel(rl, data.kind, model);
     const modelShort = data.kind === "antigravity" ? rtQuotaModelShort(data.kind, model) : data.kind === "qodercn" ? rtQuotaModelCode(data.kind, model) : "";
     const modelName = data.kind === "qodercn" ? rtQuotaModelShort(data.kind, model) : "";
     const windows = selected.windows.slice(0, 2);
     if (!windows.length) return h("span", { class: "rt-compose-account", hidden: true });
-    const spoken = rl.windows.map((w) => `${rtQuotaWindowName(w)} 已用 ${rtQuotaPctText(w.usedPercent, "未知")}${w.resetsAt ? `，${rtQuotaResetTime(w.resetsAt)}重置` : ""}`).join("；");
+    const spoken = rl.windows.map((w) => `${rtQuotaWindowName(w)} 已用 ${rtQuotaPctText(w.usedPercent, "未知")}${w.resetsAt ? `，${rtQuotaResetTime(w.resetsAt)}${/专属$/.test(w.label || "") ? "到期" : "重置"}` : ""}`).join("；");
     return h("button", { type: "button", class: `rt-compose-account${windows.length > 1 ? " multi" : ""}${data.cached ? " cached" : ""}`, "data-account": "quota",
       "aria-label": `账户额度${rl.stale ? `（${note || "已陈旧"}）` : ""}：${spoken}。查看详情`,
       onclick: () => onOpen() }, rtComposeQuotaStrip(data.kind, { ...rl, windows }, note, modelShort, modelName));
@@ -3619,9 +3700,10 @@ function rtBalances(balances) {
     b.status === "ok" ? h("p", { class: `small ${b.stale ? "warn-text" : "muted"}` }, [b.stale ? "非实时" : "", b.fetchedAt ? `${rtAgo(b.fetchedAt)}读取` : "", b.scope || ""].filter(Boolean).join(" · ")) : null));
 }
 
-function rtRateLimit(rl, compact) {
+function rtRateLimit(rl, compact, kind = "") {
   if (!rl) return h("p", { class: "muted small" }, "不可用：还没有读到 runtime 返回的账户窗口");
   if (!rl.available) return h("p", { class: "muted small" }, `不可用：${rl.reason || "runtime 未提供"}`);
+  if (kind === "qodercn") rl = rtQuotaForModel(rl, kind);
   const row = (w) => h("div", { class: `rt-meter${rtQuotaTone(w.usedPercent)}` },
       h("span", { class: "rt-meter-label small" }, w.label),
       h("span", { class: "rt-meter-bar", role: "meter", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(rtQuotaUsedPct(w.usedPercent) ?? 0), "aria-label": `${rtQuotaWindowName(w)} 已用` },
@@ -4027,6 +4109,11 @@ function rtRuntimeDraft(kind) {
 function rtDraftValue(kind, key) {
   const d = rtRuntimeDraft(kind);
   if (d.explicit?.[key]) return d[key];
+  // QoderCN 有未过期的 Qwen 专属积分时，默认就推荐 Qwen 模型（专属积分最快到期，过期作废）
+  if (key === "model") {
+    const rec = typeof rtQoderRecommendedModel === "function" ? rtQoderRecommendedModel(kind) : null;
+    if (rec) return rec.id;
+  }
   const server = ui.rt.settings?.defaultSessionByRuntime?.[kind];
   if (server && typeof server[key] === "string") {
     if (key === "permissionMode") return server.permissionMode || d.permissionMode;
@@ -4299,10 +4386,10 @@ function rtDeployMarker(info, id) {
   const q = reqs.find((x) => x.startedAt) || reqs[0];
   if (q) return { action: q.action, expectedLive: q.expectedLive, id: q.id, notifySession: q.notifySession, progress: q.progress, staging: q.staging, stage: q.stage, state: q.startedAt ? "started" : "pending", sha: q.sha, subject: q.subject, requestedAt: q.requestedAt, ...(q.startedAt ? { startedAt: q.startedAt } : {}), ...(q.wait ? { wait: { kind: q.wait.kind, short: q.wait.short, detail: q.wait.detail } } : {}) };
   const ar = info.autoResolve;
-  if (ar && ar.phase !== "queued" && ar.session === id) return { state: ar.phase, sha: ar.head || "", subject: ar.phase === "needs-human" ? ar.reason || "" : (ar.conflicts || []).join("、"), requestedAt: ar.at };
+  if (ar && ar.phase !== "queued" && ar.session === id) return { state: ar.phase, sha: ar.head || "", subject: ar.phase === "needs-human" ? ar.reason || "" : (ar.conflicts || []).join("、"), requestedAt: ar.at, ...(ar.phase === "resolving" && ar.waitingQuota ? { waitingQuota: ar.waitingQuota } : {}) };
   return null;
 }
-const rtMarkerState = (m) => m ? JSON.stringify([m.id, m.state, m.sha, m.staging, m.stage, m.action, m.startedAt, m.requestedAt, m.progress, m.wait]) : "";
+const rtMarkerState = (m) => m ? JSON.stringify([m.id, m.state, m.sha, m.staging, m.stage, m.action, m.startedAt, m.requestedAt, m.progress, m.wait, m.waitingQuota]) : "";
 
 /** 这个会话的请求：有正在部署的就取它，否则取最早排队的（与列表标记同口径） */
 const rtDeployMine = (d, id) => { const reqs = d ? (d.requests || []).filter((q) => q.notifySession === id) : []; return reqs.find((q) => q.startedAt) || reqs[0]; };
@@ -4837,7 +4924,8 @@ function rtQuotaLowInfo(kind, model, rl) {
   const snapshot = rl || (ui.rt.profiles || []).find(p => p.runtimeKind === kind)?.rateLimit;
   if (!snapshot?.available || !snapshot.windows?.length) return null;
   // 没有重置时间的窗口没法给出「等到什么时候」；重置时间已过的窗口是旧快照，等下一次采样
-  const low = rtQuotaForModel(snapshot, kind, model).windows.filter(w => w.usedPercent != null && 100 - w.usedPercent < RT_QUOTA_LOW_REMAINING && Date.parse(w.resetsAt || "") > now);
+  // 专属积分包的 resetsAt 是到期作废，不是周期性重置：等不到「下个周期」，不参与余量提醒
+  const low = rtQuotaForModel(snapshot, kind, model).windows.filter(w => !/专属$/.test(w.label || "") && w.usedPercent != null && 100 - w.usedPercent < RT_QUOTA_LOW_REMAINING && Date.parse(w.resetsAt || "") > now);
   if (!low.length) return null;
   // 5 小时和周窗口可能同时见底：等它们全部重置，即最晚的那个
   const resetAt = Math.max(...low.map(w => Date.parse(w.resetsAt)));

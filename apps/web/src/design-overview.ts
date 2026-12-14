@@ -17,12 +17,16 @@ import type { Context, Hono } from 'hono';
 import { pendingItems } from './design-baselines.js';
 import type { DesignAiJobView } from './design-ai-jobs.js';
 import { designSessions, type DesignSessionRecord } from './design-sessions.js';
+import { ISSUE_VERDICTS, acceptPageIssues, judgeIssues, openIssues, pageKey, readIssueLedger, reviewQuality, type IssueLedger, type IssueVerdict, type ReviewIssue, type ReviewQuality } from './design-review-issues.js';
 
 export type DesignMode = 'off' | 'advisory' | 'enforced';
 export const MODE_LABEL: Record<DesignMode, string> = { enforced: '严格', advisory: '只提醒', off: '不检查' };
 
 export type DesignEventKind = 'checked' | 'check-failed' | 'reworked' | 'blocked' | 'rechecked' | 'bypassed' | 'approved' | 'reviewed' | 'mode';
 export interface DesignEvent { id: string; at: string; kind: DesignEventKind; appIds: string[]; title: string; detail?: string }
+/** 评审卡里的一条问题。fresh = 最近一次评审才发现；regressed = 修好过又出现。 */
+export interface DesignIssueView { id: string; message: string; where?: string; fix?: string; viewport?: string; theme?: string; seen: number; fresh?: boolean; regressed?: boolean; verdict?: 'fix' | 'later'; judgedAt?: string }
+export interface DesignParkedPage { appId: string; route: string; issues: DesignIssueView[] }
 export interface DesignDecision {
   id: string;
   kind: 'contract' | 'review' | 'bypass' | 'baseline';
@@ -38,6 +42,9 @@ export interface DesignDecision {
   route?: string;
   shots?: Array<{ name: string; viewport: string; theme: string }>;
   findings?: Array<{ severity: string; message: string; where?: string; fix?: string; viewport?: string; theme?: string }>;
+  /** 有问题清单的评审卡：逐条列出等判定的问题（含已交给 AI 修的），和人说「先放着」的那些。 */
+  issues?: DesignIssueView[];
+  parked?: DesignIssueView[];
   /** 视觉评审：最近 7 天这一页有几次评审报了重要问题（评审结果有噪声，同一问题时有时无，按页面累计）。 */
   occurrences?: number;
   /** 交给 AI 的活（第 2 批）：落地会话 / 「让 AI 修」的会话现在怎样。 */
@@ -66,6 +73,10 @@ export interface DesignOverview {
   /** blocks 只算补检后仍没过的拦截（同一批文件反复重试算一次）；rechecks 是门禁第一次没过、合并后自动补检通过放行的次数。 */
   summary: { checks: number; reworks: number; blocks: number; rechecks: number; bypasses: number };
   decisions: DesignDecision[];
+  /** 视觉评审准不准、吵不吵：人认可的问题占比、平均每次评审新报几条（读不到评审记录时没有这一项）。 */
+  reviewQuality?: ReviewQuality;
+  /** 问题全都「先放着」的页面（不算待办）；待办页底部收起展示，可以重新处理。 */
+  parkedPages?: DesignParkedPage[];
   apps: DesignOverviewApp[];
   events: DesignEvent[];
   /** 哪几类记录这次没读到（如实告诉页面，不当成「没有」）。 */
@@ -210,18 +221,35 @@ export function readAcceptedFindings(storeRoot: string, pages?: ReadonlyArray<{ 
 }
 /** 收起方式：later = 稍后再说（下次评审再报这一页就重新提醒）；not-issue = 不是问题（记下结论，之后评审不再报同一问题）。 */
 export type DismissAs = 'later' | 'not-issue';
-export function dismissDecision(storeRoot: string, id: string, now = new Date(), as: DismissAs = 'later', messages: readonly string[] = []): void {
+export function dismissDecision(storeRoot: string, id: string, now = new Date(), as: DismissAs = 'later', messages: readonly string[] = [], reviewDir?: string | null): void {
   if (!/^(review|bypass|contract):[\w:./@一-龥-]{1,200}$/.test(id)) throw Object.assign(new Error('这条待办不能在这里关掉'), { code: 'input' });
   const { dismissed, accepted } = readDecisionsFile(storeRoot);
   dismissed[id] = now.toISOString();
   if (as === 'not-issue') {
     const page = /^review:([\w.@-]+):(\/.*)$/.exec(id);
     if (!page) throw Object.assign(new Error('只有视觉评审的问题能标成「不是问题」'), { code: 'input' });
-    for (const m of messages.map((x) => String(x).replace(/\s+/g, ' ').trim().slice(0, 200)).filter(Boolean).slice(0, 5)) accepted.unshift({ appId: page[1]!, route: page[2]!, message: m, at: now.toISOString() });
+    const notes = messages.map((x) => String(x).replace(/\s+/g, ' ').trim().slice(0, 200)).filter(Boolean).slice(0, 5);
+    for (const m of notes) accepted.unshift({ appId: page[1]!, route: page[2]!, message: m, at: now.toISOString() });
+    // 页面问题清单里对应的问题一起标成「已接受」：之后不再作为已知问题带进评审，也不再出卡片
+    if (reviewDir) { try { acceptPageIssues(reviewDir, page[1]!, page[2]!, notes, now); } catch { /* 清单标不上：结论已经记进 accepted，评审提示词照样带 */ } }
   }
   // 只留最近 500 条收起记录、200 条「不是问题」，避免文件一直长
   const kept = Object.fromEntries(Object.entries(dismissed).sort((a, b) => b[1].localeCompare(a[1])).slice(0, 500));
   writeJsonAtomic(decisionsFileOf(storeRoot), { schemaVersion: 2, dismissed: kept, accepted: accepted.slice(0, 200) });
+}
+
+/**
+ * 逐条判定评审问题（评审降噪第 2 步）：先放着 / 不是问题 / 去修 / 撤回。
+ * 「不是问题」同时把结论记进 accepted（评审提示词带上它，之后不再报同一个问题）。返回实际判了几条。
+ */
+export function judgeReviewIssues(storeRoot: string, reviewDir: string, input: { appId: string; route: string; ids: readonly string[]; verdict: IssueVerdict }, now = new Date()): number {
+  const done = judgeIssues(reviewDir, input.appId, input.route, input.ids, input.verdict, now);
+  if (done.length && input.verdict === 'not-issue') {
+    const { dismissed, accepted } = readDecisionsFile(storeRoot);
+    for (const i of done) accepted.unshift({ appId: input.appId, route: input.route, message: str(i.message).replace(/\s+/g, ' ').trim().slice(0, 200), at: now.toISOString() });
+    writeJsonAtomic(decisionsFileOf(storeRoot), { schemaVersion: 2, dismissed, accepted: accepted.slice(0, 200) });
+  }
+  return done.length;
 }
 
 /* ------------------------------ 各类记录 ------------------------------ */
@@ -415,12 +443,36 @@ const REVIEW_ID = /^\d{14}-[0-9a-f]{6}$/;
  * - 卡片带「已出现 N 次」= 最近 7 天这一页有几次评审报了重要问题；
  * - 收起（稍后再说 / 不是问题）都记收起时间：之后又有评审报这一页的重要问题，卡片重新出现。
  *   旧版按某一次评审收起的记录（review:<评审 id>:<应用>:<页面>）同样当「稍后再说」处理。
+ *
+ * 评审降噪后（ui-visual-review@3），评审过的页面有一份问题清单（design-review/issues.json）：这些页面的卡片直接读清单——
+ * 还有没解决的重要问题就出卡；问题由评审逐条确认「没了」才消失，截图没变、沿用上次结论的轮次不影响它；
+ * 收起之后，评审又确认问题还在或报了新问题，卡片重新出现。还没按新口径评审过的页面继续按上面的旧规则从评审记录里算。
  */
-function reviewDecisions(reviews: readonly ReviewRow[], dismissed: Record<string, string>, since: number, jobs: readonly DesignAiJobView[] = []): DesignDecision[] {
+function issueView(i: ReviewIssue, pageReviewId?: string): DesignIssueView {
+  return {
+    id: i.id, message: str(i.message), ...(str(i.where) ? { where: str(i.where) } : {}), ...(str(i.fix) ? { fix: str(i.fix) } : {}), ...(str(i.viewport) ? { viewport: str(i.viewport) } : {}), ...(str(i.theme) ? { theme: str(i.theme) } : {}),
+    seen: i.seen, ...(i.reopenedAt && i.reopenedAt === i.lastAt ? { regressed: true } : i.seen === 1 && i.reviewId === pageReviewId ? { fresh: true } : {}),
+    ...(i.verdict ? { verdict: i.verdict } : {}), ...(i.judgedAt ? { judgedAt: i.judgedAt } : {}),
+  };
+}
+
+/** 问题全都「先放着」的页面：不出待办卡，但要留个地方能重新处理。 */
+function parkedOnlyPages(ledger: IssueLedger): DesignParkedPage[] {
+  const out: DesignParkedPage[] = [];
+  for (const page of Object.values(ledger.pages)) {
+    const all = openIssues(page);
+    if (!all.length || all.some((i) => i.verdict !== 'later')) continue;
+    out.push({ appId: page.appId, route: page.route, issues: all.sort((a, b) => str(b.judgedAt).localeCompare(str(a.judgedAt))).map((i) => issueView(i, page.reviewId)) });
+  }
+  return out.sort((a, b) => str(b.issues[0]?.judgedAt).localeCompare(str(a.issues[0]?.judgedAt)));
+}
+
+function reviewDecisions(reviews: readonly ReviewRow[], dismissed: Record<string, string>, since: number, jobs: readonly DesignAiJobView[] = [], ledger: IssueLedger = { version: 1, pages: {} }): DesignDecision[] {
   const pages = new Map<string, Array<{ r: ReviewRow; major: NonNullable<ReviewRow['findings']> }>>();
   for (const r of [...reviews].sort((a, b) => atMs(a.at) - atMs(b.at))) {
     if (r.status !== 'ok' || atMs(r.at) < since) continue;
     for (const appId of r.apps ?? []) for (const route of r.routes ?? []) {
+      if (ledger.pages[pageKey(appId, route)]) continue; // 有清单的页面走下面的清单口径
       const key = `${appId}\0${route}`;
       const major = (r.findings ?? []).filter((f) => f.severity === 'major' && (!f.appId || f.appId === appId) && (!f.route || f.route === route));
       pages.set(key, [...(pages.get(key) ?? []), { r, major }]);
@@ -453,6 +505,29 @@ function reviewDecisions(reviews: readonly ReviewRow[], dismissed: Record<string
       occurrences: hits.length,
       shots: (r.shots ?? []).filter((s) => s.appId === appId && s.route === route).slice(0, 4).map((s) => ({ name: s.name, viewport: s.viewport, theme: s.theme })),
       findings: major.slice(0, 5).map((f) => ({ severity: f.severity, message: str(f.message), ...(str(f.where) ? { where: str(f.where) } : {}), ...(str(f.fix) ? { fix: str(f.fix) } : {}), ...(str(f.viewport) ? { viewport: str(f.viewport) } : {}), ...(str(f.theme) ? { theme: str(f.theme) } : {}) })),
+      ...(fix ? { aiJob: jobBrief(fix) } : {}),
+    });
+  }
+  for (const page of Object.values(ledger.pages)) {
+    const all = openIssues(page).sort((a, b) => b.lastAt.localeCompare(a.lastAt));
+    // 「先放着」的不算待办：只收在卡片底部；全都放着了就不出卡
+    const open = all.filter((i) => i.verdict !== 'later'), parked = all.filter((i) => i.verdict === 'later');
+    if (!open.length) continue;
+    const { appId, route } = page;
+    const latest = open[0]!.lastAt;
+    if (atMs(latest) <= (laterOf.get(`${appId}\0${route}`) ?? 0)) continue; // 整页收起之后评审没有再确认或新报
+    const occurrences = Math.max(...open.map((i) => i.seen));
+    const shotReview = reviews.find((r) => r.id === page.reviewId);
+    const fix = jobs.find((j) => j.kind === 'fix' && j.appId === appId && j.route === route);
+    const view = (i: ReviewIssue): DesignIssueView => issueView(i, page.reviewId);
+    out.push({
+      id: `review:${appId}:${route}`, kind: 'review', appId, at: latest, ...(page.reviewId ? { reviewId: page.reviewId } : {}), route,
+      title: open.map((i) => str(i.message).split(/[。；]/)[0]).filter(Boolean).slice(0, 2).join('；') || `${open.length} 个重要问题`,
+      detail: `${route} · 视觉评审有 ${open.length} 个重要问题还没解决${occurrences > 1 ? `（最多的已被看到 ${occurrences} 次）` : ''}`,
+      occurrences,
+      shots: (shotReview?.shots ?? []).filter((s) => s.appId === appId && s.route === route).slice(0, 4).map((s) => ({ name: s.name, viewport: s.viewport, theme: s.theme })),
+      findings: open.slice(0, 5).map((i) => ({ severity: 'major', message: str(i.message), ...(str(i.where) ? { where: str(i.where) } : {}), ...(str(i.fix) ? { fix: str(i.fix) } : {}), ...(str(i.viewport) ? { viewport: str(i.viewport) } : {}), ...(str(i.theme) ? { theme: str(i.theme) } : {}) })),
+      issues: open.map(view), ...(parked.length ? { parked: parked.map(view) } : {}),
       ...(fix ? { aiJob: jobBrief(fix) } : {}),
     });
   }
@@ -515,7 +590,12 @@ export async function designOverview(opts: DesignOverviewOptions): Promise<Desig
     bypasses: recent.filter((e) => e.kind === 'bypassed').length,
   };
   const bypassDecisions: DesignDecision[] = recent.filter((e) => e.kind === 'bypassed' && !dismissed[e.id]).map((e) => ({ id: e.id, kind: 'bypass', appId: e.appIds[0] ?? null, at: e.at, title: e.title, detail: e.detail ?? '' }));
-  const decisions = [...bypassDecisions, ...contractDecisions(contracts, dismissed, jobs), ...reviewDecisions(reviews, dismissed, sinceSummary, jobs), ...(diag ? baselineDecisions(diag) : [])];
+  const ledger = diag ? readIssueLedger(join(diag, 'design-review')) : undefined;
+  const decisions = [...bypassDecisions, ...contractDecisions(contracts, dismissed, jobs), ...reviewDecisions(reviews, dismissed, sinceSummary, jobs, ledger), ...(diag ? baselineDecisions(diag) : [])];
+  const parkedPages = ledger ? parkedOnlyPages(ledger) : [];
+
+  let quality: ReviewQuality | undefined;
+  if (diag) { try { quality = reviewQuality(join(diag, 'design-review'), reviews as never, sinceSummary); } catch { /* 算不出就不给这一项 */ } }
 
   const apps: DesignOverviewApp[] = registry.map((a) => {
     const c = contracts.find((x) => x.appId === a.appId);
@@ -537,7 +617,7 @@ export async function designOverview(opts: DesignOverviewOptions): Promise<Desig
       ? { tone: 'warn', title: `有 ${others} 件事等你拍板`, detail: '其余的检查、返工和拦截，平台都在后台处理了。' }
       : { tone: 'ok', title: '一切正常', detail: summary.checks ? `最近 ${SUMMARY_DAYS} 天的界面改动都经过了自动检查，没过的已经自动返工或拦下。` : `最近 ${SUMMARY_DAYS} 天没有界面改动。` };
 
-  return { generatedAt: now.toISOString(), days: SUMMARY_DAYS, status, summary, decisions, apps, events: events.slice(0, MAX_EVENTS), unavailable };
+  return { generatedAt: now.toISOString(), days: SUMMARY_DAYS, status, summary, decisions, ...(quality ? { reviewQuality: quality } : {}), ...(parkedPages.length ? { parkedPages } : {}), apps, events: events.slice(0, MAX_EVENTS), unavailable };
 }
 
 /** 检查与上线记录 · 按会话（v4.32）：最近 30 天改过界面的会话，按轮次列出轮前 / 轮后检查和上线结果。单独一个接口，首页不背这份数据。 */
@@ -571,6 +651,16 @@ export function mountDesignOverview(app: Hono, allowed: (c: Context) => boolean,
     try { return c.json(await designSessionsOverview(opts)); }
     catch { return c.json({ error: '暂时汇总不了按会话的记录', code: 'unavailable' }, 503); }
   });
+  app.post('/api/design-harness/review-issues/judge', async (c) => {
+    const denied = guard(c); if (denied) return denied;
+    if (!opts.storeRoot || !opts.diagnosticsDir) return c.json({ error: '当前服务没有平台数据目录', code: 'unavailable' }, 503);
+    const data = await body(c);
+    const appId = str(data.appId), route = str(data.route), verdict = str(data.verdict) as IssueVerdict;
+    const ids = Array.isArray(data.ids) ? data.ids.map(str).filter((x) => /^P\d{1,6}$/.test(x)).slice(0, 50) : [];
+    if (!/^[\w.@-]{1,80}$/.test(appId) || !/^[#/][^\s]{0,200}$/.test(route) || !ids.length || !ISSUE_VERDICTS.includes(verdict)) return c.json({ error: '判定参数不对', code: 'input' }, 400);
+    const done = judgeReviewIssues(opts.storeRoot, join(opts.diagnosticsDir, 'design-review'), { appId, route, ids, verdict });
+    return done ? c.json({ ok: true, judged: done }) : c.json({ error: '没有找到还没解决的这条问题，可能已经修好或判过了', code: 'not-found' }, 404);
+  });
   app.post('/api/design-harness/decisions/dismiss', async (c) => {
     const denied = guard(c); if (denied) return denied;
     if (!opts.storeRoot) return c.json({ error: '当前服务没有平台数据目录', code: 'unavailable' }, 503);
@@ -578,7 +668,7 @@ export function mountDesignOverview(app: Hono, allowed: (c: Context) => boolean,
     const id = str(data.id);
     const as: DismissAs = data.as === 'not-issue' ? 'not-issue' : 'later';
     const messages = Array.isArray(data.messages) ? data.messages.map(str) : [];
-    try { dismissDecision(opts.storeRoot, id, new Date(), as, messages); return c.json({ ok: true }); }
+    try { dismissDecision(opts.storeRoot, id, new Date(), as, messages, opts.diagnosticsDir ? join(opts.diagnosticsDir, 'design-review') : null); return c.json({ ok: true }); }
     catch (e) { return c.json({ error: (e as Error).message, code: 'input' }, 400); }
   });
   app.put('/api/design-harness/apps/:appId/mode', async (c) => {

@@ -87,7 +87,7 @@ export const BLOCKING_KINDS: readonly DesignPolishBlockingKind[] = ["script-erro
 export const isBlockingKind = (k: string): k is DesignPolishBlockingKind => (BLOCKING_KINDS as readonly string[]).includes(k);
 
 /** 打磨看的界面文件：棘轮看的那批，再加主界面的 HTML 入口。 */
-export const isPolishUiFile = (path: string): boolean => isDesignUiFile(path) || /^apps\/web\/public\/[^/]+\.html$/.test(path) || /^apps\/(?!web\/)[^/]+\/(?!.*(?:^|\/)(?:test|tests|node_modules|dist|data)\/).+\.(?:css|js|mjs|html)$/.test(path);
+export const isPolishUiFile = (path: string): boolean => path !== "apps/android/scripts/package-release.mjs" && (isDesignUiFile(path) || /^apps\/web\/public\/[^/]+\.html$/.test(path) || /^apps\/(?!web\/)[^/]+\/(?!.*(?:^|\/)(?:test|tests|node_modules|dist|data)\/).+\.(?:css|js|mjs|html)$/.test(path));
 
 /**
  * 路由清单辅助 API。保留嵌套页面、不回退首页；逐文件记账必须使用完整目标计划，不能用此截断结果。

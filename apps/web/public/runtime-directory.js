@@ -213,8 +213,7 @@ function rtSummaryStart(kind) {
 }
 /**
  * 会话列表底部：新建会话页输入框上方那套 runtime 卡片的弱化版（同样的名称、状态角标、5h / 周 · 已用% · ↻倒计时、Pi 余额），
- * 整格可点，直接用这个 runtime 新建会话。和下面的「最近」组成列表尾（方案 A：上沿一条细线、无底色，左列小标题「额度」「最近」）：格子无描边、之间一条竖线，平分一行不横滑，
- * 只有快不够用 / 用完的数字带色。
+ * 点卡片用这个 runtime 新建会话。列表底部单排横滑，长读数撑宽卡片，刷新时保留横滑位置。
  * 额度数值与新建页同源（rtQuotaStrip / rtBalanceStrip），进度条在这里不画。
  */
 function rtRuntimesCards(data) {
@@ -236,8 +235,7 @@ function rtRuntimesCards(data) {
       body || (unavailable ? null : h("span", { class: "rt-quota-strip rt-sum-card-empty" }, "—")));
   });
   return h("div", { class: "rt-runtimes-summary rt-sum-cards", role: "group", "aria-label": "用哪个 runtime 新建会话（附账户额度与余额）" },
-    h("span", { class: "rt-tail-label", "aria-hidden": "true" }, "额度"),
-    h("div", { class: "rt-rt-sum-grid" }, cards));
+    h("div", { class: "rt-rt-sum-grid", "data-keep-scroll-x": "rt-runtimes-summary" }, cards));
 }
 /**
  * PC「用量栏置顶」模式的方框：一行三个，两行高（一行一个窗口 / 一个服务商余额）。
@@ -825,12 +823,14 @@ function rtQuickActionBadge(e) {
   // 部署已成功（请求还没从队列里消失的那一瞬或列表还没刷新）：只认归档，旧的「部署」推荐不再出现
   const deployed = e.deploy?.progress?.phase === "ready";
   if ((e.deploy && !deployed) || !a?.label || (a.action !== "deploy" && a.action !== "archive") || (deployed && a.action !== "archive")) return null;
-  const archive = a.action === "archive";
+  return rtRecommendationBadge(a.action, a.label, `推荐操作：${a.label}（打开会话后可执行）`, `推荐操作：${a.label}`);
+}
+function rtRecommendationBadge(action, label, title, aria = label) {
+  const archive = action === "archive";
   return h("span", {
-    class: `badge ${archive ? "ok" : "warn"} rt-item-quick-action`, "data-rt-quick-action": a.action,
-    title: `推荐操作：${a.label}（打开会话后可执行）`,
-    "aria-label": `推荐操作：${a.label}`
-  }, rtMiniIcon(RT_MINI_PATHS.next, { className: "rt-item-quick-action-icon", size: 11, attrs: { "stroke-width": "1.6" } }), h("span", { class: "rt-item-quick-action-label" }, a.label));
+    class: `badge ${archive ? "ok" : "warn"} rt-item-quick-action`, "data-rt-quick-action": action,
+    title, "aria-label": aria
+  }, rtMiniIcon(RT_MINI_PATHS.next, { className: "rt-item-quick-action-icon", size: 11, attrs: { "stroke-width": "1.6" } }), h("span", { class: "rt-item-quick-action-label" }, label));
 }
 /** 预约标签：会话里排着预约发送的消息时显示「预约 12:04」（非当天带日期），悬停看完整时间；点开会话可修改或撤销 */
 function rtScheduledBadge(e) {
@@ -917,17 +917,24 @@ function rtObservationBadge(e) {
 }
 /**
  * 会话状态的主标签与它的来源。列表行与详情头部共用这一个函数，文案 / 颜色 / 计时规则只在这里定义；每个会话必有主标签。
- * 优先级：部署需要人 / 正在解决冲突 > 额度打断后的自动续聊 > 会话进行中 / 异常（创建中、运行中、排队中、等待你处理、停止中、被中断、失败）
+ * 优先级：部署需要人 / 正在解决冲突 > 额度打断后的自动续聊（含「解决冲突那一轮被额度打断、等续聊」的部署暂停：只显示这一个） > 会话进行中 / 异常（创建中、运行中、排队中、等待你处理、停止中、被中断、失败）
  *   > 观察非实时 > 部署进度 > 本地验证 > 推荐操作 > 预约发送 > 兜底（按最后一轮结果：本轮完成 / 本轮失败 / 已停止 / 已结束 / 空闲 / 状态未知）。
  * overlay=true 表示主标签盖掉了会话自身状态（部署、验证、推荐操作、预约、观察），详情头部在它后面补一个会话自身状态标签；
  * 额度自动续聊本身就是「被中断」的细化，不另补。
  */
 function rtSessionPrimaryState(e) {
-  const deployHuman = e.deploy && (e.deploy.state === "needs-human" || e.deploy.state === "resolving");
+  // 解决冲突那一轮被额度打断、已排好自动续聊：部署只是暂停，标签交给下面的「自动续聊」，不再并排「部署待处理」「被中断」
+  const deployPaused = e.deploy && e.deploy.state === "resolving" && !!e.deploy.waitingQuota;
+  const deployHuman = e.deploy && !deployPaused && (e.deploy.state === "needs-human" || e.deploy.state === "resolving");
   if (deployHuman) return { node: rtDeployBadge(e.deploy), overlay: true };
   // 额度打断已经排好自动续聊：标签要说「还差多久自己继续」，比单纯「被中断」有用
   const quotaResume = rtQuotaResumeBadge(e);
-  if (quotaResume) return { node: quotaResume, overlay: false };
+  if (quotaResume) {
+    if (deployPaused) quotaResume.title = `${quotaResume.title}；部署暂停，续聊完成合并后自动重新提交部署`;
+    return { node: quotaResume, overlay: false };
+  }
+  // 续聊时刻还没同步到列表：用部署暂停标签兜底，仍只显示一个
+  if (deployPaused) return { node: rtDeployBadge(e.deploy), overlay: false };
   const attention = RT_ATTENTION[e.status] ? rtListAttention(e, RT_ATTENTION[e.status]) : null;
   if (attention) return { node: attention, overlay: false };
   const observation = rtObservationBadge(e);
@@ -948,9 +955,14 @@ function rtSessionPrimaryState(e) {
 }
 /** 会话行上只放一个状态标签（第二个参数保留给旧调用，不再使用）；草稿、外部写入不是状态，仍可并排显示。 */
 function rtSessionStatusBadge(e) {
-  return rtSessionPrimaryState(e).node;
+  const { node } = rtSessionPrimaryState(e);
+  // 只替换列表里的完成或待答问询，保留审批、部署、异常等主状态。
+  const state = node?.getAttribute("data-rt-state");
+  if (state === "completed" && e.waitingChoice === "replies") return rtRecommendationBadge("choice", "等待选择", "打开会话查看推荐操作");
+  if (state === "waiting-input" && e.waitingChoice === "question") return rtRecommendationBadge("choice", "等待选择", "打开会话回答问题");
+  return node;
 }
-/** 详情头部的状态标签：第一个与列表完全一致；主标签盖掉了会话自身状态时，再补一个会话自身状态。 */
+/** 详情头部沿用原状态，不做列表专用的「等待选择」替换。主标签盖掉了会话自身状态时，再补一个会话自身状态。 */
 function rtSessionStatusBadges(e) {
   const { node, overlay } = rtSessionPrimaryState(e);
   return overlay ? [node, rtBaseStateBadge(e)] : [node];
@@ -958,7 +970,7 @@ function rtSessionStatusBadges(e) {
 function rtSessionListContent(e) {
   const unread = rtUnread(e), orderAt = rtTurnOrderAt(e), knownTime = !!orderAt;
   return [
-      rtAvatarUnread(e.serviceNotifications ? h("span", { class: "rt-avatar", "aria-hidden": "true" }, "🔔") : rtAvatar(e.runtimeKind, e.model), rtUnreadCount(e), e.pendingApprovals || 0, e.status === "waiting-input"),
+      rtAvatarUnread(e.serviceNotifications ? h("span", { class: "rt-avatar", "aria-hidden": "true" }, "🔔") : rtAvatar(e.runtimeKind, e.model, "", true), rtUnreadCount(e), e.pendingApprovals || 0, e.status === "waiting-input"),
       h("span", { class: "rt-item-main" },
         h("span", { class: "rt-item-top" },
           h("span", { class: "rt-item-title" }, unread ? h("span", { class: "sr-only" }, "未读：") : null, e.title),
@@ -968,7 +980,8 @@ function rtSessionListContent(e) {
           rtSessionLinkIcon(e),
           rtDraftBadge(e.id),
           // 等待审批 / 待审批数改由头像上的黄点表示，这里不再重复
-          rtSessionStatusBadge(e),
+          // 通知服务是聚合出来的虚拟会话，没有「本轮完成」这类轮次状态，行里只放最近通知摘要
+          e.serviceNotifications ? null : rtSessionStatusBadge(e),
           e.conflict ? badge("外部写入", "warn") : null))];
 }
 

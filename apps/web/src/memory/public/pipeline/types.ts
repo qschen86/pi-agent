@@ -150,13 +150,22 @@ export interface Pending { kind: 'conflict'; withTopicId: string; reason: string
  * by：cue=原话里有必须 / 一定等措辞，默认强约束；model=判定模型；human=人在记忆页指定（之后不再被自动改动）。
  */
 export type ConstraintLevel = 'hard' | 'soft' | 'uncertain' | 'needs-rule';
+/** 强约束执行模式：observe = 观察期（只判定、只记账、不打回）；enforce = 正式打回（缺省）。 */
+export type ConstraintMode = 'observe' | 'enforce';
 /** 一条校验规则的四要素。node 目前只有回合结束。 */
-export interface RuleSpec { title: string; node: 'turn-end'; scope: string; criteria: string; feedback: string; /** 判定要核对的功能事实（取证项，见 runtime-sessions/memory-probes.ts）；没有 = 规则只看回复 / 工具记录 */ probes?: string[] }
+export interface RuleSpec {
+  title: string; node: 'turn-end'; scope: string; criteria: string; feedback: string;
+  /** 判定要核对的功能事实（取证项，见 runtime-sessions/memory-probes.ts）；没有 = 规则只看回复 / 工具记录 */ probes?: string[];
+  /** 触发词（v4.33）：只看回复的规则，本回合出现其中任一词才请判定模型（见 memory-enforcement.ts shouldRunModelRule） */ trigger?: string[];
+}
 export interface Constraint {
   level: ConstraintLevel; ruleId?: string; /** DeepSeek 写的四要素（强约束必有，除非是只挂着代码规则的旧数据） */ rule?: RuleSpec;
+  /** observe = 观察期只记不拦；缺省 / enforce = 正式打回 */ mode?: ConstraintMode;
+  /** 当前 mode 开始的时间（ISO）：用于观察期 7 天 / 20 次适用与转正后误报窗口 */ modeSince?: string;
   by: 'cue' | 'model' | 'human'; reason?: string; at: string;
   /** 判定时的规则清单版本；清单变了，非人工的判定会重判一次 */ v?: string;
   /** 待补规则：最近一次写规则的提示词版本（写不成时标记，同一版本不再重试；技术失败不标，下次运行再试） */ draftV?: string;
+  /** 补触发词：最近一次尝试的提示词版本（写不出时标记，同一版本不再重试） */ triggerV?: string;
 }
 
 /** 变更日志：公共层每一次入库 / 更新 / 取代 / 冲突 / 裁决 / 升降级 / 移除，记一条（供「动态」按时间查看）。 */
@@ -180,6 +189,15 @@ export const MATERIAL_TTL_DAYS = 90;
 export const PROGRESS_TTL_DAYS = 14;
 
 /** 一次运行的记录（只留最近 30 条）。 */
+/**
+ * 一个会话的提炼进度。
+ * - done：已送过模型（或判定不必送）的用户消息指纹（messageId）。只有不在 done 里的消息才会送模型——采集 / 提示词 / 落地规则改了都不会让旧消息重跑。
+ * - backlog：v4.33 之前按「整段前 12000 字」提炼时从没送过模型的消息（长会话尾巴）。迁移时记进 done 不自动补，要补走手动重新提炼（scope=backlog）。
+ * - hash：旧版整段指纹（v4.33 前的判断依据）。照旧随运行更新，只为回滚到旧版本时不触发全量重跑。
+ */
+export interface SessionMark { hash: string; obsIds: string[]; done?: string[]; backlog?: string[] }
+export interface HeldDistill { at: string; sessionIds: string[]; estimatedTokens: number; estimatedUsd: number }
+
 export interface RunRecord {
   at: string; durationMs: number; trigger: 'schedule' | 'manual' | 'instant';
   sessions: number; changedSessions: number; distillCalls: number; observationsAdded: number; observationsRemoved: number;
@@ -187,6 +205,12 @@ export interface RunRecord {
   reviewCalls?: number;
   /** 约束类型判定的模型调用次数 */
   constraintCalls?: number;
+  /** 本次要提炼的会话里被闸门挂起、等人确认的个数（v4.33） */
+  heldSessions?: number;
+  /** 本次待提炼内容的预计输入 token（含被挂起的部分；v4.33） */
+  estimatedTokens?: number;
+  /** 手动重新提炼的范围（v4.33）；普通运行没有 */
+  redistill?: string;
   error: string | null;
 }
 
@@ -202,8 +226,10 @@ export interface PipelineState {
   version: 1;
   /** 已复核主题对的内容指纹；内容变化或复核版本升级后重判，失败不缓存。 */
   topicReviews?: Record<string, { at: string; relation: string }>;
-  /** 已提炼过的会话：digest 指纹 → 该会话的观察 id */
-  sessions: Record<string, { hash: string; obsIds: string[] }>;
+  /** 每个会话的提炼进度（v4.33 起按消息增量，见 incremental.ts） */
+  sessions: Record<string, SessionMark>;
+  /** 每日运行被闸门挂起、等人确认后再提炼的会话（见 incremental.ts FUSE_*）；确认后清掉 */
+  held?: HeldDistill;
   observations: Record<string, Observation>;
   /** 观察 → 主题；存量复核确认合并时整体迁移，保留原观察。 */
   assignment: Record<string, string>;

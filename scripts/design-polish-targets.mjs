@@ -48,10 +48,12 @@ const key = t => `${t.appId}:${t.route}`;
 // 以 /rt 为代理页面：它们改了就必须看一眼会话页，既不假装检查了 42 个页面，也不再落到「定位不到」的空档。
 // notes-shared.js 同理：文件名对不上任何路由，但它画的记录卡片出现在待办页，取 /notes 当代理页面（下面还有 /notes/categories）。
 // file-chips.js / diagram-preview.js / image-zoom.js 是全站加载的统一预览层脚本，主渲染与交互在会话页，取 /rt 当代理页面。
+// android-shell.js：原生壳桥接 + 「迭代升级 → APP」的 Android 客户端更新卡片（版本、下载进度、安装按钮），取 /settings/upgrades（含 /app）当代理页面（2026-12-12 更新按钮改动被门禁拦下）。
 // room.js（群聊列表行与群聊目录）、runtime-compare.js（对比组列表行）：模块名对不上路由，画的是会话列表里的群聊 / 对比行，取 /rt 当代理页面（2026-12-12 状态标签改动被门禁拦下）。
 // runtime-directory.js（会话列表）、runtime-attachments.js（输入区附件）、notifications.js（会话页的通知铃）、
 // host-stats.js（连接浮层里的主机状态）、session-persistence.js（会话时间线的本地缓存）画在会话页，取 /rt；artifact-collections.js 是产物页的分类 / 收藏，artifacts-eval.js 是产物页「评测产物」分类与评测详情，都取 /artifacts。
-const aliases = { 'runtime-directory': '/rt', 'runtime-attachments': '/rt', 'notifications': '/rt', 'host-stats': '/rt', 'splash': '/rt', 'session-persistence': '/rt', 'artifact-collections': '/artifacts', 'artifacts-eval': '/artifacts', 'design-harness': '/settings/designharness', 'security-harness': '/settings/securityharness', 'dev-harness': '/settings/devharness', 'runtime-new': '/rt/new', 'runtime-settings': '/runtimes', 'memory-public': '/memory', 'memory-architecture': '/memory/architecture', 'runtime': '/rt', 'runtime-chat': '/rt', 'overlay-history': '/rt', 'telemetry': '/rt', 'file-chips': '/rt', 'diagram-preview': '/rt', 'image-zoom': '/rt', 'notes-shared': '/notes', 'room': '/rt', 'runtime-compare': '/rt' };
+// seg-indicator.js 是全站分段控件的选中气泡 + 页内切换仲裁，最典型的形态是待办的类型切换 / 筛选胶囊，取 /notes 当代理页面（这条登记合并 main 时也出现在 v2.26.8 的 aliases 里；产物页那部分由 artifacts.js 自己的映射覆盖，不重复占预算）。
+const aliases = { 'toast': '/rt', 'seg-indicator': '/notes', 'runtime-directory': '/rt', 'runtime-attachments': '/rt', 'notifications': '/rt', 'host-stats': '/rt', 'splash': '/rt', 'session-persistence': '/rt', 'artifact-collections': '/artifacts', 'artifacts-eval': '/artifacts', 'design-harness': '/settings/designharness', 'security-harness': '/settings/securityharness', 'dev-harness': '/settings/devharness', 'memory-harness': '/settings/memoryharness', 'runtime-new': '/rt/new', 'runtime-settings': '/runtimes', 'memory-public': '/memory', 'memory-architecture': '/memory/architecture', 'runtime': '/rt', 'runtime-chat': '/rt', 'overlay-history': '/rt', 'telemetry': '/rt', 'file-chips': '/rt', 'diagram-preview': '/rt', 'image-zoom': '/rt', 'notes-shared': '/notes', 'room': '/rt', 'runtime-compare': '/rt', 'android-shell': '/settings/upgrades' };
 /** 仅在演示会话详情页才会被 route-loader 按需加载的脚本：直接指向演示夹具的首条会话详情路由。 */
 // element-remodel.js 是全站加载的「元素改造」层，入口在会话列表（与待办卡片）；room-page.js 是群聊页按需加载的模块，只有群聊页（新建群）会加载它。
 const DIRECT_DEMO_ROUTES = { 'runtime-transcript': '/rt/rt-0000000000000001', 'runtime-detail': '/rt/rt-0000000000000001', 'element-remodel': '/rt', 'room-page': '/rt/room/new' };
@@ -103,6 +105,7 @@ const SETTINGS_SECTION_PATTERNS = [
   [/\bselfHeal|\bsh[A-Z]/, ['/settings/selfheal']],
   [/\bdesignHarness/, ['/settings/designharness']],
   [/dev[-_]?harness/i, ['/settings/devharness']],
+  [/memory[-_]?harness/i, ['/settings/memoryharness']],
   [/\bruntimeUpdates|\bappVersion|\bversionSection|\binstallsSection/, ['/settings/upgrades']],
   [/\bapplicationSection|\bappsSection/, ['/settings/application']],
   [/\bsettingsHeader\b|\bmanagementTabs\b|\bhomeSection\b|\bsettingsNav\b|\bSECTIONS\b|\bSUBS\b|\brender\b/, ['/settings']],
@@ -271,14 +274,14 @@ export function planPolishTargets({ root, changed, routes, targets = [], maxRout
   const src = rev && rev !== 'WORKTREE' && repo ? { repo, rev } : undefined;
   const files = [];
   for (const path of changed) {
-    let required = [], reason;
+    let required = [], reason, sampled = false;
     if (path.startsWith('apps/web/public/')) {
       const scoped = scopedMainRoutes(root, path, routes, base, src);
       let picked = scoped ?? mainRoutes(path, routes);
       if (!scoped && isGlobalMainFile(path)) {
         const routeSet = new Set(routes);
         const sample = GLOBAL_SAMPLE_ROUTES.filter(r => routeSet.has(r));
-        if (picked.length > sample.length && sample.length >= 3) picked = sample;
+        if (picked.length > sample.length && sample.length >= 3) { picked = sample; sampled = true; }
       }
       required = picked.map(route => ({ appId: 'heji-web', route }));
     } else {
@@ -291,7 +294,7 @@ export function planPolishTargets({ root, changed, routes, targets = [], maxRout
     }
     if (!required.length) reason = '无法从源码定位到可检查的应用页面';
     else if (required.length > maxRoutes) reason = `需要检查 ${required.length} 个页面，超过本次 ${maxRoutes} 页预算，未获得完整覆盖`;
-    files.push({ path, targets: required, ...(reason ? { reason } : {}) });
+    files.push({ path, targets: required, ...(reason ? { reason } : {}), ...(sampled ? { sampled: true } : {}) });
   }
   // 按文件分配预算；某文件无法完整覆盖时整份保留为未检查，不静默截断。
   const selected = new Map();
@@ -307,6 +310,68 @@ export function planPolishTargets({ root, changed, routes, targets = [], maxRout
     }
   }
   return { files, targets: [...selected.values()] };
+}
+
+/* ------------------- 部署门禁的检查范围：合并后查一次，按改动范围分级 ------------------- */
+
+/** 一次部署门禁最多查多少页（初定值，按 gate-runs.jsonl 的用时与漏检数据调）。 */
+export const GATE_MAX_PAGES = 12;
+/**
+ * 部署门禁（scripts/design-ui-gate.mjs）的检查范围。和回合检查的 planPolishTargets 不同：这里从不因为「查不全」留下未检查的文件，
+ * 查不全就少查、如实记范围，由门禁记成「部分验证」放行——只有查出来的问题才拦。
+ *   full    文件自己对得上页面：这些页面查全（两端 × 明暗 × 首屏 + 三种接口状态）
+ *   sample  全站公共文件、对不上任何页面的文件（unmapped）：抽样代表页只查首屏
+ *   none    连代表页都没有（小应用没有入口页）：不查，reason 说明
+ * 总页数超过 maxPages 时按文件轮流取（先 full 后 sample），保证每个文件先各查到一页；没排上的页数记在 dropped。
+ * 返回 { files: [{ path, tier, targets, total, dropped, unmapped?, reason? }], targets: [{ appId, route, requiredAssets, initialOnly? }] }。
+ */
+export function planGateTargets({ root, changed, routes, targets = [], subRoutes = {}, base, repo, rev, maxPages = GATE_MAX_PAGES }) {
+  const mapped = planPolishTargets({ root, changed, routes, targets, subRoutes, base, repo, rev, maxRoutes: Number.MAX_SAFE_INTEGER });
+  const routeSet = new Set(routes);
+  const sample = GLOBAL_SAMPLE_ROUTES.filter(r => routeSet.has(r));
+  const files = mapped.files.map((f) => {
+    if (f.targets.length) return { path: f.path, tier: f.sampled ? 'sample' : 'full', wanted: f.targets };
+    if (f.path.startsWith('apps/web/public/')) {
+      const pages = sample.length ? sample : [...routeSet].sort().slice(0, 3);
+      if (pages.length) return { path: f.path, tier: 'sample', unmapped: true, wanted: pages.map(route => ({ appId: 'heji-web', route })) };
+    } else {
+      const appId = f.path.match(/^apps\/([a-z0-9-]+)\//)?.[1];
+      if (appId && existsSync(join(root, `apps/${appId}/index.html`))) {
+        const registered = targets.find(t => t.workspace === `apps/${appId}`);
+        const first = subRoutes[appId]?.find(r => r !== '/');
+        return { path: f.path, tier: 'sample', unmapped: true, wanted: [{ appId: registered?.appId ?? appId, route: first ? `#${first}` : '/', ...(!registered ? { dir: `apps/${appId}` } : {}), themes: registered?.themes ?? ['light', 'dark'] }] };
+      }
+    }
+    return { path: f.path, tier: 'none', wanted: [], reason: f.reason ?? '无法从源码定位到可检查的应用页面' };
+  });
+  const selected = new Map();
+  const order = [...files.filter(f => f.tier === 'full'), ...files.filter(f => f.tier === 'sample')];
+  for (const f of files) f.targets = [];
+  for (let round = 0, more = true; more; round++) {
+    more = false;
+    for (const f of order) {
+      const t = f.wanted[round];
+      if (!t) continue;
+      more = true;
+      if (!selected.has(key(t))) {
+        if (selected.size >= maxPages) continue;
+        selected.set(key(t), { ...t, requiredAssets: [], initialOnly: true });
+      }
+      const picked = selected.get(key(t));
+      if (f.tier === 'full') picked.initialOnly = false;
+      // 对不上页面的文件不要求代表页一定加载它：代表页只是「全站没被它弄坏」的抽样
+      if (!f.unmapped) {
+        const asset = f.path.startsWith('apps/web/public/') ? '/' + f.path.slice('apps/web/public/'.length) : '/' + f.path.split('/').slice(2).join('/');
+        if (!picked.requiredAssets.includes(asset)) picked.requiredAssets.push(asset);
+      }
+      f.targets.push(t);
+    }
+  }
+  const plan = [...selected.values()].map(({ initialOnly, ...t }) => (initialOnly ? { ...t, initialOnly: true } : t));
+  return {
+    files: files.map(({ wanted, ...f }) => ({ ...f, total: wanted.length, dropped: wanted.length - f.targets.length })),
+    targets: plan,
+  };
 }
 
 export function fileCoverage(file, results) {

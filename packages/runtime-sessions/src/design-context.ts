@@ -18,7 +18,7 @@ export const REVISION_INDEX_FILE = "index.json";
 const MAX_COMPONENT_INDEX = 200;
 /** 一次注入最多展开几个应用：注册表越长越要克制，其余只报个数。 */
 export const MAX_CONTEXT_APPS = 4;
-/** 应用段的字符预算（超过就截断尾部，不静默丢应用：先报还有几个）。 */
+/** 应用段的字符预算；超过时精简每个应用的入口说明，保留全部目标与版本。 */
 export const MAX_CONTEXT_SECTION_CHARS = 1400;
 
 export type DesignRevisionState = "active" | "unversioned" | "stale";
@@ -163,7 +163,27 @@ function resolveApp(root: string, storeRoot: string, index: StoreIndex | undefin
   };
 }
 
-/** 解析生效设计上下文。appIds 给定时只解析这些应用（一轮改了哪几个就展开哪几个）；否则按注册表顺序取前 MAX_CONTEXT_APPS 个。 */
+/** 仅用登记的名称、appId 或工作目录识别明确目标；不按注册表顺序猜应用。 */
+export function designTargetAppIds(root: string, prompt: string): string[] {
+  const mentions = (value: string): boolean => {
+    let from = 0;
+    while (from < prompt.length) {
+      const at = prompt.indexOf(value, from);
+      if (at < 0) return false;
+      const before = prompt[at - 1] ?? "";
+      const after = prompt[at + value.length] ?? "";
+      if ((!/^[\w-]/.test(value) || !/[\w-]/.test(before))
+        && (!/[\w-]$/.test(value) || !/[\w-]/.test(after))) return true;
+      from = at + value.length;
+    }
+    return false;
+  };
+  return (readDesignRegistry(root)?.apps ?? [])
+    .filter((app) => [app.appId, app.name, app.workspace].some((value) => value && mentions(value)))
+    .map((app) => app.appId);
+}
+
+/** 解析生效设计上下文。appIds 给定时只解析这些应用（一轮改了哪几个就展开哪几个）；显式空数组表示只加载通用入口。未提供 appIds 的查询接口仍按注册表顺序取前 MAX_CONTEXT_APPS 个。 */
 export function resolveDesignContext(root: string, opts: { storeRoot?: string; appIds?: readonly string[]; maxApps?: number } = {}): DesignContextResolution {
   const storeRoot = opts.storeRoot ?? "";
   const registry = readDesignRegistry(root);
@@ -171,8 +191,8 @@ export function resolveDesignContext(root: string, opts: { storeRoot?: string; a
     return { contexts: [], warnings: [], fingerprint: "no-registry", storeRoot, reason: "这个工作区没有应用注册表，设计合同未启用" };
   }
   const governed = registry.apps.filter((a) => a.mode !== "off");
-  const wanted = opts.appIds?.length ? opts.appIds : undefined;
-  const picked = (wanted ? governed.filter((a) => wanted.includes(a.appId)) : governed).slice(0, opts.maxApps ?? MAX_CONTEXT_APPS);
+  const wanted = opts.appIds;
+  const picked = (wanted ? governed.filter((a) => wanted.includes(a.appId)) : governed).slice(0, opts.maxApps ?? (wanted ? wanted.length : MAX_CONTEXT_APPS));
   const warnings = [...registry.warnings];
   if (wanted) {
     const known = new Set(governed.map((a) => a.appId));
@@ -220,7 +240,12 @@ export function renderDesignAppSection(resolution: DesignContextResolution): str
   for (const warning of resolution.warnings) lines.push(`- ${warning}`);
   const text = lines.join("\n");
   if (text.length <= MAX_CONTEXT_SECTION_CHARS) return text;
-  return `${text.slice(0, MAX_CONTEXT_SECTION_CHARS)}\n（已按预算截断；完整状态用 node scripts/design-revisions.mjs list --app <appId> 查）`;
+  return [
+    lines[0],
+    ...resolution.contexts.map((c) => `- ${c.appId}${c.name ? `（${c.name}）` : ""}：${c.state === "active" && c.revision ? `生效 ${c.revision.revision}` : c.state === "stale" ? "存档校验不通过，按未签发处理" : "尚未签发 revision"}；token 入口 ${c.tokenEntries[0] ?? "未找到"}。${c.warnings.length ? `告警：${c.warnings.join("；")}` : ""}`),
+    ...resolution.warnings.map((w) => `- ${w}`),
+    "（已按预算精简入口说明，保留全部目标；完整状态用 node scripts/design-revisions.mjs list --app <appId> 查）"
+  ].join("\n");
 }
 
 /** 契约变化提示：同一会话里 revision 变了（重新签发 / 回退）就提醒一句，避免模型沿用旧版本。 */

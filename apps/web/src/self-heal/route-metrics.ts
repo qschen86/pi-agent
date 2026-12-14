@@ -281,6 +281,82 @@ export interface WebDomainSseWindow {
   lastAt: string | null;
 }
 
+interface CachedSseRow {
+  eventId: string | null;
+  atStr: string;
+  ts: number;
+  entryTag: string;
+  pageId: string | null;
+  reconn: number;
+  errs: number;
+  opens: number;
+  apiDone: number;
+  hMs: number;
+}
+const sseDayCache = new Map<string, { mtimeMs: number; size: number; rows: CachedSseRow[] }>();
+
+function readSseDayRows(file: string): CachedSseRow[] {
+  let st: { mtimeMs: number; size: number };
+  try { st = statSync(file); } catch { return []; }
+  const cached = sseDayCache.get(file);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.rows;
+  let text = "";
+  try { text = readFileSync(file, "utf8"); } catch { return []; }
+  const rows: CachedSseRow[] = [];
+  for (const line of text.split("\n")) {
+    // 99%+ 的诊断事件不是 network_window，先按子串预筛跳过，避免对整份 20MB 日志逐行 JSON.parse
+    if (!line || !line.includes('"network_window"')) continue;
+    let r: Record<string, unknown>;
+    try { r = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
+    if (r["event_name"] !== "network_window") continue;
+    if (r["environment"] === "test") continue;
+    const atStr = typeof r["occurred_at"] === "string" ? r["occurred_at"] : (typeof r["at"] === "string" ? r["at"] : "");
+    const ts = Date.parse(atStr);
+    if (!Number.isFinite(ts)) continue;
+
+    const ctx = (r["context"] && typeof r["context"] === "object" ? r["context"] : {}) as Record<string, unknown>;
+    const entry = typeof ctx["entry"] === "string" ? ctx["entry"] : "unknown";
+    const ingress = typeof r["ingress_entry"] === "string" ? r["ingress_entry"] : "unknown";
+    // 本机 localhost 回环不算公网/自有域名连接线路
+    if (entry === "local" || ingress === "local") continue;
+
+    const extra = (r["extra"] && typeof r["extra"] === "object" ? r["extra"] : null) as Record<string, unknown> | null;
+    if (!extra) continue;
+    const num = (k: string) => {
+      const v = extra[k];
+      return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0;
+    };
+
+    const reconn = num("sse_reconnects");
+    const errs = num("sse_errors");
+    const opens = num("sse_opens");
+    const apiDone = num("api_finished");
+    const hMs = num("headers_ms");
+    const sseLive = num("sse_open") + num("sse_connecting");
+    // 只把实际有 SSE 或公网 API 活动的窗口计入样本
+    if (reconn === 0 && errs === 0 && opens === 0 && sseLive === 0 && apiDone === 0) continue;
+
+    rows.push({
+      eventId: typeof r["event_id"] === "string" && r["event_id"] ? r["event_id"] : null,
+      atStr,
+      ts,
+      entryTag: ingress !== "unknown" ? ingress : entry,
+      pageId: typeof r["page_instance_id"] === "string" && r["page_instance_id"] ? r["page_instance_id"] : null,
+      reconn,
+      errs,
+      opens,
+      apiDone,
+      hMs,
+    });
+  }
+  if (sseDayCache.size >= 16) {
+    const oldest = sseDayCache.keys().next().value;
+    if (oldest) sseDayCache.delete(oldest);
+  }
+  sseDayCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, rows });
+  return rows;
+}
+
 /**
  * 读取前端诊断事件流（<diagnosticsDir>/events/YYYY-MM-DD.jsonl）里近 1 小时的 Web / 自有域名 SSE 统计：
  * - 排除 environment="test" 与 localhost 本机回环（entry="local" 或 ingress_entry="local"）；
@@ -306,56 +382,21 @@ export function readWebDomainSseWindow(diagnosticsDir: string, now: Date, window
 
   for (const day of daySet) {
     const file = join(diagnosticsDir, "events", `${day}.jsonl`);
-    if (!existsSync(file)) continue;
-    let text = "";
-    try { text = readFileSync(file, "utf8"); } catch { continue; }
-    for (const line of text.split("\n")) {
-      if (!line) continue;
-      let r: Record<string, unknown>;
-      try { r = JSON.parse(line) as Record<string, unknown>; } catch { continue; }
-      if (r["event_name"] !== "network_window") continue;
-      if (r["environment"] === "test") continue;
-      const eventId = typeof r["event_id"] === "string" ? r["event_id"] : null;
-      if (eventId) {
-        if (seen.has(eventId)) continue;
-        seen.add(eventId);
+    for (const row of readSseDayRows(file)) {
+      if (row.eventId) {
+        if (seen.has(row.eventId)) continue;
+        seen.add(row.eventId);
       }
-      const atStr = typeof r["occurred_at"] === "string" ? r["occurred_at"] : (typeof r["at"] === "string" ? r["at"] : "");
-      const ts = Date.parse(atStr);
-      if (!Number.isFinite(ts) || ts < fromMs || ts > toMs) continue;
-
-      const ctx = (r["context"] && typeof r["context"] === "object" ? r["context"] : {}) as Record<string, unknown>;
-      const entry = typeof ctx["entry"] === "string" ? ctx["entry"] : "unknown";
-      const ingress = typeof r["ingress_entry"] === "string" ? r["ingress_entry"] : "unknown";
-      // 本机 localhost 回环不算公网/自有域名连接线路
-      if (entry === "local" || ingress === "local") continue;
-
-      const extra = (r["extra"] && typeof r["extra"] === "object" ? r["extra"] : null) as Record<string, unknown> | null;
-      if (!extra) continue;
-      const num = (k: string) => {
-        const v = extra[k];
-        return typeof v === "number" && Number.isFinite(v) && v >= 0 ? v : 0;
-      };
-
-      const reconn = num("sse_reconnects");
-      const errs = num("sse_errors");
-      const opens = num("sse_opens");
-      const apiDone = num("api_finished");
-      const hMs = num("headers_ms");
-      const sseLive = num("sse_open") + num("sse_connecting");
-      // 只把实际有 SSE 或公网 API 活动的窗口计入样本
-      if (reconn === 0 && errs === 0 && opens === 0 && sseLive === 0 && apiDone === 0) continue;
-
+      if (row.ts < fromMs || row.ts > toMs) continue;
       windowCount++;
-      sseReconnects += reconn;
-      sseErrors += errs;
-      sseOpens += opens;
-      apiFinished += apiDone;
-      headersMsSum += hMs;
-      if (typeof r["page_instance_id"] === "string" && r["page_instance_id"]) pageIds.add(r["page_instance_id"]);
-      const entryTag = ingress !== "unknown" ? ingress : entry;
-      if (reconn > 0) entries[entryTag] = (entries[entryTag] ?? 0) + reconn;
-      if (!lastAt || atStr > lastAt) lastAt = atStr;
+      sseReconnects += row.reconn;
+      sseErrors += row.errs;
+      sseOpens += row.opens;
+      apiFinished += row.apiDone;
+      headersMsSum += row.hMs;
+      if (row.pageId) pageIds.add(row.pageId);
+      if (row.reconn > 0) entries[row.entryTag] = (entries[row.entryTag] ?? 0) + row.reconn;
+      if (!lastAt || row.atStr > lastAt) lastAt = row.atStr;
     }
   }
 

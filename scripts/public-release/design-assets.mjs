@@ -97,8 +97,9 @@ console.log(JSON.stringify(out));
 
 /**
  * 公开包里的设计资产必须「必然不可用」：design-harness 面板列出的私有路径在包里一个都不该有，
- * 变更日志与它的解析脚本也不该有。这样面板只能如实报不可用，不可能装作有——审计 A23 的具体检查点。
- * 这里只看装完的树里的文件事实，不跑应用（公开包是生产依赖，没有 tsx 之类的开发工具）。
+ * 设计变更日志的数据（docs/design/CHANGELOG.md）也不该有。这样面板只能如实报不可用，不可能装作有——审计 A23 的具体检查点。
+ * 解析脚本 scripts/design-changelog.mjs 例外：部署队列在构建时 import 它，源码包必须带它才能离线重建；
+ * 它单独存在不会让面板声称可用（没有变更日志数据时代码仍返回 unavailable）。
  */
 export function honestUnavailableCheck(dir) {
   const harness = join(dir, 'apps/web/src/design-harness.ts');
@@ -109,9 +110,8 @@ export function honestUnavailableCheck(dir) {
   const privateListed = listed.filter((rel) => FORBIDDEN_IN_PUBLIC.some((rule) => rule.pattern.test(rel)));
   const present = privateListed.filter((rel) => existsSync(join(dir, rel)));
   const changelog = existsSync(join(dir, 'docs/design/CHANGELOG.md'));
-  const parser = existsSync(join(dir, 'scripts/design-changelog.mjs'));
   if (present.length) return { status: 'failed', detail: `公开包里带了 ${present.length} 个私有设计文件（${present.slice(0, 3).join('、')}），面板会当成可用` };
-  if (changelog || parser) return { status: 'failed', detail: `公开包里带了设计变更日志${changelog ? '（docs/design/CHANGELOG.md）' : ''}${parser ? '（scripts/design-changelog.mjs）' : ''}` };
+  if (changelog) return { status: 'failed', detail: '公开包里带了设计变更日志（docs/design/CHANGELOG.md）' };
   return { status: 'ok', detail: `设计资产如实不可用：面板列的 ${privateListed.length} 个私有文件与变更日志都不在公开包里` };
 }
 

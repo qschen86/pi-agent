@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "sharp";
 import { afterEach, expect, it } from "vitest";
-import { AttachmentStore, IMAGE_LIMITS } from "../src/attachments.js";
+import { AttachmentStore, FILE_LIMITS, IMAGE_LIMITS } from "../src/attachments.js";
+import { sessionImageIndex } from "../src/image-index.js";
 const dirs: string[] = [];
 const store = () => { const d = mkdtempSync(join(tmpdir(), "v34-images-")); dirs.push(d); return new AttachmentStore(d); };
 afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
@@ -143,4 +144,76 @@ it("collapses byte-identical copies stored before sharing into links on cleanup"
   s.cleanup();
   for (const ext of ["bin", "webp"]) expect(statSync(join(dir, `${b.attachmentId}.${ext}`)).ino).toBe(statSync(join(dir, `${a.attachmentId}.${ext}`)).ino);
   expect(s.read(b.attachmentId, "o").bytes).toEqual(bytes);
+});
+
+it("uploads, validates, deduplicates, reuses and materializes PDF/PPT/office/text file attachments", async () => {
+  const s = store();
+  const pdf = Buffer.from("%PDF-1.7\n1 0 obj\n<<>>\nendobj\n%%EOF\n");
+  const pptx = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.from("fake-pptx-zip-body")]);
+  const ppt = Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.from("fake-ole2-ppt")]);
+  const md = Buffer.from("# 汇报大纲\n- 第一页\n", "utf8");
+
+  const aPdf = await s.upload(pdf, "application/pdf", "方案.pdf", "o", "d1");
+  // Mobile file managers often send application/octet-stream for .pptx
+  const aPptx = await s.upload(pptx, "application/octet-stream", "../Q3汇报.pptx", "o", "d1");
+  const aPpt = await s.upload(ppt, "application/vnd.ms-powerpoint", "旧版.ppt", "o", "d1");
+  const aMd = await s.upload(md, "text/plain", "notes.md", "o", "d1");
+
+  expect(aPdf).toMatchObject({ kind: "file", mimeType: "application/pdf", originalName: "方案.pdf", width: 0, height: 0 });
+  expect(aPdf.attachmentId).toMatch(/^file-[a-f0-9]{32}$/);
+  expect(aPptx).toMatchObject({ kind: "file", mimeType: "application/vnd.openxmlformats-officedocument.presentationml.presentation" });
+  expect(aPpt).toMatchObject({ kind: "file", mimeType: "application/vnd.ms-powerpoint" });
+  expect(aMd).toMatchObject({ kind: "file", mimeType: "text/markdown" });
+
+  // No thumbnail for document attachments; driver images() skips file attachments.
+  expect(() => s.read(aPdf.attachmentId, "o", true)).toThrow(/缩略图/);
+  s.attach([aPdf.attachmentId, aPptx.attachmentId], "o", "rt-doc-1");
+  expect(s.images([aPdf.attachmentId, aPptx.attachmentId], "rt-doc-1")).toEqual([]);
+
+  // Materialize read-only files with safe names and original extensions outside any git workspace.
+  const materialized = s.materializeSessionFiles([aPdf.attachmentId, aPptx.attachmentId], "rt-doc-1");
+  expect(materialized).toHaveLength(2);
+  expect(materialized[0]!.path.endsWith(".pdf")).toBe(true);
+  expect(materialized[1]!.path.endsWith(".pptx")).toBe(true);
+  expect(materialized[1]!.path).not.toContain("..");
+  expect(readFileSync(materialized[0]!.path)).toEqual(pdf);
+  expect(readFileSync(materialized[1]!.path)).toEqual(pptx);
+  expect(statSync(materialized[0]!.path).ino).toBe(statSync(join(s.root, "attachments", `${aPdf.attachmentId}.bin`)).ino);
+
+  // Deduplication and owner-scoped hash reuse for files.
+  const pdfDup = await s.upload(pdf, "application/pdf", "方案副本.pdf", "other", "d2");
+  expect(statSync(join(s.root, "attachments", `${pdfDup.attachmentId}.bin`)).ino).toBe(statSync(join(s.root, "attachments", `${aPdf.attachmentId}.bin`)).ino);
+  const reused = s.reuse(aPdf.sha256, "o", "d3", "重命名.pdf")!;
+  expect(reused).toMatchObject({ kind: "file", originalName: "重命名.pdf", sha256: aPdf.sha256 });
+  expect(s.reuse(aPdf.sha256, "intruder", "d3")).toBeUndefined();
+
+  // Session image index must exclude file attachments.
+  const idx = sessionImageIndex([{
+    key: "user:1", seq: 1, kind: "message", role: "user", text: "看附件",
+    attachments: [aPdf, aPptx], source: "platform", parserVersion: "1", availability: "recorded", recordedAt: new Date().toISOString()
+  }]);
+  expect(idx.items).toEqual([]);
+
+  // Removing session cleans up materialized directory too.
+  const dir = materialized[0]!.dir;
+  expect(existsSync(dir)).toBe(true);
+  s.removeSession("rt-doc-1");
+  expect(existsSync(dir)).toBe(false);
+});
+
+it("rejects spoofed, unsupported, or oversized file attachments and enforces 30 MiB single / 50 MiB total limits", async () => {
+  const s = store();
+  await expect(s.upload(Buffer.from("not a pdf"), "application/pdf", "fake.pdf", "o", "d")).rejects.toThrow(/PDF/);
+  await expect(s.upload(Buffer.from("not a zip"), "application/vnd.openxmlformats-officedocument.presentationml.presentation", "fake.pptx", "o", "d")).rejects.toThrow(/PPTX/);
+  await expect(s.upload(Buffer.from([0x61, 0x00, 0x62]), "text/plain", "bin.txt", "o", "d")).rejects.toThrow(/TXT/);
+  await expect(s.upload(Buffer.from("MZexe"), "application/x-msdownload", "bad.exe", "o", "d")).rejects.toThrow(/不支持/);
+  await expect(s.upload(Buffer.concat([Buffer.from("%PDF-1.7\n"), Buffer.alloc(FILE_LIMITS.singleBytes)]), "application/pdf", "huge.pdf", "o", "d")).rejects.toThrow(/30 MiB/);
+
+  // 26 MiB + 26 MiB = 52 MiB > 50 MiB total limit
+  const bigPdf = Buffer.concat([Buffer.from("%PDF-1.7\n"), Buffer.alloc(26 * 1024 ** 2, 0x20)]);
+  const bigPdf2 = Buffer.concat([Buffer.from("%PDF-1.7\n%2\n"), Buffer.alloc(26 * 1024 ** 2, 0x20)]);
+  const f1 = await s.upload(bigPdf, "application/pdf", "part1.pdf", "o", "d");
+  const f2 = await s.upload(bigPdf2, "application/pdf", "part2.pdf", "o", "d");
+  expect(s.resolve([f1.attachmentId], "o")).toHaveLength(1);
+  expect(() => s.resolve([f1.attachmentId, f2.attachmentId], "o")).toThrow(/50 MiB/);
 });

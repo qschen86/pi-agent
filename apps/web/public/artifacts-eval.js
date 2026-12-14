@@ -37,7 +37,7 @@
     if (typeof ui === "undefined" || ui.view !== "artifacts" || ui.artifactGame) return;
     if (!ui.artifactEval) {
       // 列表页：评测区块在页面上就原地换掉；不在（当前停在别的分类）就什么都不用画
-      const old = document.querySelector(".eval-section");
+      const old = document.querySelector(".eval-section") || document.querySelector(".artifact-eval-group");
       if (old && S.category) old.replaceWith(renderSection(S.category, S.scope));
       window.piArtifacts?.syncRecent?.();
       return;
@@ -106,8 +106,10 @@
     S.category = category;
     S.scope = scope;
     void load();
-    // 分类名已经在顶部 tab 上，这里只留一句说明
-    const head = h("div", { class: "artifact-section__head" },
+    // plain：产物库首页把它当页面上的一个分区，外面已经有段标题，这里不再套 section、也不重复说明
+    const plain = !!scope?.plain;
+    // 单分类页的分类名已经在页头 / tab 上，这里只留一句说明
+    const head = plain ? null : h("div", { class: "artifact-section__head" },
       h("span", { class: "muted small" }, category.description));
     let body;
     if (S.error) {
@@ -125,13 +127,16 @@
           return updated(b) - updated(a);
         }),
       })).filter((suite) => suite.cases.length);
-      body = visible.map((suite) => h("div", { class: "eval-suite" },
-        h("h3", { class: "eval-suite__name" }, suite.name),
-        h("p", { class: "muted small" }, suite.purpose),
-        renderTips(suite),
-        h("div", { class: "artifact-grid" }, suite.cases.map((testCase) => renderCaseCard(suite, testCase)))));
+      body = visible.map((suite) => plain
+        ? h("div", { class: "artifact-grid" }, suite.cases.map((testCase) => renderCaseCard(suite, testCase)))
+        : h("div", { class: "eval-suite" },
+          h("h3", { class: "eval-suite__name" }, suite.name),
+          h("p", { class: "muted small" }, suite.purpose),
+          renderTips(suite),
+          h("div", { class: "artifact-grid" }, suite.cases.map((testCase) => renderCaseCard(suite, testCase)))));
       if (!visible.length) body = h("p", { class: "muted small", role: "status" }, query ? "没有找到匹配的评测，试试其他关键词或分类。" : "这个分类下还没有评测任务。");
     }
+    if (plain) return h("div", { class: "artifact-eval-group" }, body);
     return h("section", { class: "artifact-section eval-section", "aria-label": category.name, role: "tabpanel", id: "artifact-panel" },
       scope?.hideFilter ? null : h("div", { class: "artifact-secondary-row pm-filter-line", role: "group", "aria-label": "二级分类" },
         h("span", { class: "muted small" }, "细分"),
@@ -310,6 +315,14 @@
     return route.compare ? renderCompare(route, found) : renderCasePage(route, found);
   }
 
-  window.piEvalArtifacts = { renderSection, renderRoute, load, state: () => ({ ...S }) };
+  /* 首页分区按关键词是否命中决定这一段出不出（数据还没到时保守地留着这一段，等它自己加载完再刷）。 */
+  function hasMatch(query) {
+    const q = (query || "").trim().toLocaleLowerCase();
+    if (!q || !S.data) return true;
+    return suites().some((suite) => [suite.name, suite.purpose, ...suite.cases.flatMap((testCase) => [testCase.title, testCase.summary])]
+      .join(" ").toLocaleLowerCase().includes(q));
+  }
+
+  window.piEvalArtifacts = { renderSection, renderRoute, load, hasMatch, state: () => ({ ...S }) };
   window.addEventListener("focus", () => { if (typeof ui !== "undefined" && ui.view === "artifacts" && !ui.artifactGame) void load({ force: true }); });
 })();

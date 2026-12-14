@@ -4,7 +4,8 @@
  * - 部署日志 <guiRoot>/when-idle/history.log：失败的部署；
  * - 审计 <dataDir>/runtime/audit.jsonl：`memory-enforcement-exhausted`（强约束重试用尽），以及 `boundary-write`（worktree 会话改到了
  *   主检出目录或其他会话的 worktree；只收能基本认定是本会话的 solo，规则记为 `boundary-write`；早期记录带 followUp=true 的是反馈后那一轮，不收）；
- * - 门禁 <guiRoot>/test-gates/flaky-tests.jsonl：复跑才通过的测试文件。
+ * - 门禁 <guiRoot>/test-gates/flaky-tests.jsonl：复跑才通过的测试文件；
+ * - 部署前界面检查 <guiRoot>/data/apps/deploy-ops/diagnostics/design-polish/gate-runs.jsonl：检查器没跑起来、没验证就放行的那几次（记在部署类）。
  * 每个文件只读游标之后追加的部分；第一次（没有游标）只回填 sinceMs 之后有改动的文件。
  * 整份事件目录有几百 MB，所以按块读、行级先用字符串过滤再解析 JSON，并且每个文件之间让出事件循环。
  *
@@ -16,7 +17,7 @@ import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { StringDecoder } from "node:string_decoder";
 import { parseLocalStamp } from "../diagnostics/triage.js";
-import { deployOccurrences, flakyOccurrences, type GateResult, memoryFingerprint, NOISE_LABEL, noiseReason, PARSER_PREFIXES, runtimeOfParser, sampleOfTool, toolFingerprint, type Occurrence, type StatsRuntime } from "./normalize.js";
+import { deployOccurrences, designGateOccurrences, flakyOccurrences, type GateResult, memoryFingerprint, NOISE_LABEL, noiseReason, PARSER_PREFIXES, runtimeOfParser, sampleOfTool, toolFingerprint, type Occurrence, type StatsRuntime } from "./normalize.js";
 import type { ErrorStatsStore } from "./store.js";
 
 const CHUNK = 1 << 20;
@@ -309,6 +310,34 @@ export async function collectEnforcementExhausted(o: CollectOptions): Promise<nu
     if (stored) t.stored++;
     else if (duplicate) t.duplicateLines++;
     else t.notFailure++;
+  });
+  cur.offset = next;
+  return added;
+}
+
+/** 部署前界面检查的运行记录在哪（守候进程与线上检查脚本都往这里写）。 */
+export const designGateRunsFile = (guiRoot: string) => join(guiRoot, "data", "apps", "deploy-ops", "diagnostics", "design-polish", "gate-runs.jsonl");
+/**
+ * 部署前界面检查「没跑起来就放行」的记录：检查器自己坏了不拦上线，所以要在这里数出来（账记在部署日志那一栏）。
+ * 运行记录超过上限会被截短重写，文件变小就从头再读，靠去重键不重复入库。
+ */
+export async function collectDesignGate(o: CollectOptions): Promise<number> {
+  const file = designGateRunsFile(o.guiRoot);
+  if (!existsSync(file)) return 0;
+  const st = statSync(file);
+  const cur = (o.store.state.cursors.designGate ??= { offset: 0 });
+  const from = st.size >= cur.offset ? cur.offset : 0;
+  if (from === st.size) return 0;
+  const t = o.stats.deploy;
+  let added = 0;
+  const next = await readLines(file, from, st.size, (line) => {
+    t.lines++;
+    const occs = designGateOccurrences(line);
+    if (!occs) { t.malformed++; return; }
+    if (!occs.length) { t.notFailure++; return; }
+    const occ = occs[0]!;
+    if (occ.at < o.sinceMs) { t.tooOld++; return; }
+    if (o.store.add(occ)) { added++; t.added++; t.stored++; } else t.duplicateLines++;
   });
   cur.offset = next;
   return added;

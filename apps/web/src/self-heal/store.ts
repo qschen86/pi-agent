@@ -61,6 +61,8 @@ export interface Finding {
   /** 用簇键合并时，这条结论背后的原始指纹（按路由 / 页面拆开的那些），定位信息靠它保留 */
   /** 经验升级提议：只交人审核，夜检不判收益、不自动开会话（见 error-stats/promote.ts） */
   proposalOnly?: boolean;
+  /** 经验升级提议要升级成什么（rule / test / doc / tooling）；文档类的修复会话只许改文档 */
+  promoteTo?: "rule" | "test" | "doc" | "tooling";
   members?: string[];
   /** 已并入另一条同类结论：只是子项，不再单独计入待处理，也不能单独决定 */
   parentId?: string;
@@ -95,8 +97,36 @@ export interface Finding {
   retryMode?: "gated" | "confirm";
   /** 最近一次启动修复 / 部署的来源：定时夜检统一并入当晚 1 条汇总，指标自愈或人工操作即时通知。 */
   notifyOrigin?: "nightly" | "metric" | "human";
+  /** 修好没有：修复上线后进观察期，期内没再出现才算已验证；又出现记复发并在这条结论上重开（见 FixVerify） */
+  verify?: FixVerify;
+  /** 复发次数：修复上线后又出现了几回 */
+  recurrences?: number;
+  /** 部署失败后平台已经自动补救过几次（每条结论最多 MAX_DEPLOY_RETRIES 次，人点「确认部署」后清零） */
+  deployRetries?: number;
   createdAt: string;
   updatedAt: string;
+}
+
+/** 修复上线后观察多久没再出现才算「已验证」。 */
+export const OBSERVE_MS = 7 * 86_400_000;
+/**
+ * 修复上线之后的验证状态：
+ * observing 观察中（since 起 OBSERVE_MS 内）→ verified 已验证（期内没再出现）/ recurred 复发（期内又出现，结论重开）。
+ */
+export interface FixVerify {
+  status: "observing" | "verified" | "recurred";
+  /** 这次修复记为已修复（合入 main 并上线）的时间 */
+  since: string;
+  /** 观察到什么时候 */
+  until: string;
+  /** 修复上线时的出现次数：没有「最近出现时间」的来源靠它判断有没有新增 */
+  baseline?: number;
+  /** 上线的修复提交 */
+  commit?: string;
+  verifiedAt?: string;
+  recurredAt?: string;
+  /** 判定依据（一句话，给人看） */
+  basis?: string;
 }
 
 export interface Check {
@@ -138,6 +168,8 @@ export interface PendingSummary {
   /** 指标自愈候选（CI 部署成功率 / 次均成功耗时等越线且无活跃结论的项） */
   metrics?: number;
   flaky: number;
+  /** 每晚全部测试里连红够晚数、还没有结论在处理的测试文件数 */
+  tests?: number;
   /** 独立进程进接投递的候选（每晚全部测试这类定时任务） */
   inbound?: number;
   /** 服务端事件采集里还没有结论的候选（已有结论的同类不重复算，否则每晚都有「新东西」） */
@@ -161,7 +193,8 @@ export interface SkipRecord {
 export interface IgnoreRule { id: string; board: BoardId; match: string; reason: string; createdAt: string }
 export interface BoardSettings { model?: string; effort?: string }
 /** UI 结论里的一处问题（结构化保留：「不修复」时按它沉淀裁定，不靠解析文字） */
-export interface UiIssueRecord { principle: string; element: string; problem: string; suggestion: string }
+/** foundAt：从同页旧卡带进来的问题记下当时是哪晚发现的；这张卡自己巡检出的不写（按卡片创建时间算）。 */
+export interface UiIssueRecord { principle: string; element: string; problem: string; suggestion: string; foundAt?: string }
 /** 点「不修复」时选的原因：有意为之 / 影响太小 / 规范该调整（全站放行）/ 其他 */
 export type UiRulingReason = "intentional" | "minor" | "rule-change" | "other";
 export const UI_RULING_REASON_LABEL: Record<UiRulingReason, string> = { intentional: "有意为之", minor: "影响太小", "rule-change": "规范该调整", other: "其他" };
@@ -211,6 +244,9 @@ export interface NightlyRegressionStatus {
  * 每晚夜检跑完后先挂起，等当晚自动修复会话全部收尾且当天全部测试跑完（或到兜底截止时间），
  * 再合并为一条通知发出，避免把夜检、待审、单条修复结果、全量测试拆成一串通知。
  */
+/** 每周一次的「待你决定」汇总：记下上次发出的北京日期，一周只发一条 */
+export interface WeeklyDecisionDigest { date: string; total: number }
+
 export interface PendingDigest {
   runId: string;
   /** 北京时间日期 YYYY-MM-DD */
@@ -243,6 +279,7 @@ export interface State {
   replay?: ReplayEntry[];
   /** 待发出的每晚（或手动）自愈汇总通知：等修复会话与每晚全部测试收尾后合并为 1 条发出 */
   pendingDigest?: PendingDigest;
+  weeklyDecisionDigest?: WeeklyDecisionDigest;
   /** 最近一次已发出「每晚定时自愈汇总」的北京时间日期 YYYY-MM-DD，用于去重 */
   lastDigestDate?: string;
 }
@@ -502,7 +539,25 @@ export class SelfHealStore {
   setResult(f: Finding, result: Result, reason: string): void {
     const at = this.now().toISOString();
     if (f.result !== result || f.resultReason !== reason) f.history.push({ at, result, reason });
+    // 进入「已修复」的那一刻开始观察：之后同一问题没再出现才算已验证，又出现就是复发
+    if (result === "fixed" && f.result !== "fixed") {
+      const commit = [...f.tasks].reverse().find((t) => t.type === "commit")?.ref;
+      f.verify = {
+        status: "observing", since: at, until: new Date(Date.parse(at) + OBSERVE_MS).toISOString(),
+        ...(f.impact?.occurrences !== undefined ? { baseline: f.impact.occurrences } : {}),
+        ...(commit ? { commit } : {})
+      };
+    }
     f.result = result; f.resultReason = reason; f.updatedAt = at;
+  }
+
+  /** 同一问题有没有「修复已上线、还在观察期」的结论：有就不另起一条（没新增 → 挂在它下面；有新增 → 记复发重开）。 */
+  watching(board: BoardId, key: string): Finding | undefined {
+    this.refresh();
+    const list = this.state.findings;
+    const on = (f: Finding) => !f.parentId && f.result === "fixed" && f.verify?.status === "observing" && f.board === board;
+    return [...list].reverse().find((f) => on(f) && f.key === key)
+      ?? [...list].reverse().find((f) => on(f) && (f.members ?? []).includes(key));
   }
 
   addTask(f: Finding, task: Omit<TaskRef, "id" | "at"> & { at?: string }): TaskRef {

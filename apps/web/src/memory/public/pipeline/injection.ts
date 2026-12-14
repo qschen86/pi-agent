@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { DESIGN_UI_INTENT } from '../../../../../../packages/runtime-sessions/src/design-drift.js';
 import { enforcementRule, modelRuleId, type ActiveRule } from '../../../../../../packages/runtime-sessions/src/memory-enforcement.js';
 import { indexFileNames } from '../index-files.js';
-import { isGoalModule } from './modules.js';
+import { isGoalModule, moduleById } from './modules.js';
 import { hasUsableRule } from './rule-draft.js';
 import { BACKGROUND_SUB, PROGRESS_SUB, type Topic } from './types.js';
 
@@ -44,20 +44,42 @@ const len = (s: string): number => Array.from(s).length;
 /** 强约束且绑定了规则：会话回合结束时平台会检查（首轮注入时登记到会话）。没有规则的强约束只在文字里标注。
  * 规则 = DeepSeek 写的四要素（确认强约束时绑定），或有效的代码规则；代码规则非人工判定的还得和记忆语义一致（以前挂错的旧数据在重判前也不再触发检查）。 */
 export const isEnforced = (t: Topic): boolean => t.constraint?.level === 'hard' && hasUsableRule(t.constraint, t.statement, t.constraint.by);
-export const topicLine = (t: Topic): string => `- ${isEnforced(t) ? '【强约束】' : ''}${t.condition ? `${t.condition}：` : ''}${t.statement}`;
+/** 处于观察期（只判定、只记账、不打回）的强约束条目 */
+export const isObserved = (t: Topic): boolean => isEnforced(t) && t.constraint?.mode === 'observe';
+/** 正式生效（会打回）的强约束条目 */
+export const isBlockingEnforced = (t: Topic): boolean => isEnforced(t) && t.constraint?.mode !== 'observe';
+export const topicLine = (t: Topic): string => `- ${isBlockingEnforced(t) ? '【强约束】' : ''}${t.condition ? `${t.condition}：` : ''}${t.statement}`;
 /** 这条强约束的规则名：优先代码规则的名字，其次 DeepSeek 写的标题。 */
 export const ruleTitleOfTopic = (t: Topic): string => {
   const c = t.constraint, code = c?.ruleId ? enforcementRule(c.ruleId) : undefined;
   return (code && (c!.by === 'human' || code.fits(t.statement)) ? code.title : c?.rule?.title) ?? code?.title ?? '校验规则';
 };
 const enforcedLine = (t: Topic): string => `${topicLine(t)}（平台每轮结束后会检查：${ruleTitleOfTopic(t)}）`;
-/** 登记到会话的规则：能用代码规则的用代码（确定性），否则带上四要素交给判定模型。 */
+/** 登记到会话的规则：能用代码规则的用代码（确定性），否则带上四要素交给判定模型；观察期规则带 mode:'observe'。 */
 export const activeRuleOf = (t: Topic): ActiveRule => {
   const c = t.constraint!, code = c.ruleId ? enforcementRule(c.ruleId) : undefined;
   const useCode = !!code && (c.by === 'human' || code.fits(t.statement) || !c.rule);
-  const base = { topicId: t.id, statement: t.statement, topic: t.topic };
-  return useCode ? { ...base, ruleId: code!.id } : { ...base, ruleId: modelRuleId(t.id), title: c.rule!.title, spec: { node: c.rule!.node, scope: c.rule!.scope, criteria: c.rule!.criteria, feedback: c.rule!.feedback, ...(c.rule!.probes?.length ? { probes: c.rule!.probes } : {}) } };
+  const mode = c.mode === 'observe' ? { mode: 'observe' as const } : {};
+  const base = { topicId: t.id, statement: t.statement, topic: t.topic, ...mode };
+  return useCode ? { ...base, ruleId: code!.id } : { ...base, ruleId: modelRuleId(t.id), title: c.rule!.title, spec: { node: c.rule!.node, scope: c.rule!.scope, criteria: c.rule!.criteria, feedback: c.rule!.feedback, ...(c.rule!.probes?.length ? { probes: c.rule!.probes } : {}), ...(c.rule!.trigger?.length ? { trigger: c.rule!.trigger } : {}) } };
 };
+/**
+ * 回合结束时按最新规则检查（manager 的 RuleResolver）：这几条记忆现在的规则。
+ * 还是带规则的强约束 → 现在的规则；已经不是（改成软约束 / 规则失效 / 降为素材 / 待确认）→ null，老会话也不再查；
+ * 找不到这个编号（主题合并换了编号、已删除）→ 不给结论，照会话登记时的查，不因为编号变了漏检。
+ * 记忆库读不到（topics 为空）→ 返回 null，全部照登记时的查。
+ */
+export function currentRulesOf(topics: readonly Topic[], topicIds: readonly string[]): Map<string, ActiveRule | null> | null {
+  if (!topics.length) return null;
+  const byId = new Map(topics.map(t => [t.id, t]));
+  const out = new Map<string, ActiveRule | null>();
+  for (const id of topicIds) {
+    const t = byId.get(id);
+    if (!t) continue;
+    out.set(id, t.tier !== 'material' && !t.pending && t.sub !== PROGRESS_SUB && isEnforced(t) ? activeRuleOf(t) : null);
+  }
+  return out;
+}
 /** 按重要度排：分高的先占预算（被反复强调的比只说过一次的更该常驻），同分取新的。人定的条目分数钉在 A=6 / B=4，不会因为是“导入”就排在被反复强调的前面。 */
 const rankDesc = (a: Topic, b: Topic): number => b.score - a.score || b.signals.lastAt.localeCompare(a.signals.lastAt) || a.id.localeCompare(b.id);
 
@@ -84,6 +106,173 @@ const pack = (list: readonly Topic[], budget: number): { kept: Topic[]; over: To
   return { kept, over };
 };
 
+export const SUPPLEMENT_MAX_ITEMS = 3;
+export const SUPPLEMENT_MAX_CHARS = 600;
+
+export interface SupplementPreview {
+  text: string; chars: number; estTokens: number;
+  topics: Topic[]; topicIds: string[]; scenes: MemoryScene[];
+}
+
+export interface ReinjectionPreview {
+  text: string; chars: number; estTokens: number;
+  enforced: Topic[]; topics: Topic[]; count: number; topicIds: string[];
+}
+
+const SUPPLEMENT_CJK_STOPWORDS = new Set([
+  '用户', '平台', '项目', '功能', '系统', '问题', '要求', '原则', '规范', '方式', '风格', '体验',
+  '默认', '统一', '一致', '流程', '发布', '开发', '说明', '表达', '处理', '机制', '相关', '设计',
+  '页面', '界面', '应用', '文件', '数据', '程序', '规则', '信息', '范围', '底线', '边界', '确认',
+  '入口', '节奏', '内容', '标准', '状态', '显示', '支持', '需要', '不要', '不能', '必须', '尽量',
+  '应该', '所有', '每次', '以后', '保持', '避免', '使用', '进行', '以及', '其他', '一般', '具体'
+]);
+const SUPPLEMENT_ASCII_STOPWORDS = new Set([
+  'app', 'api', 'ui', 'web', 'src', 'md', 'ts', 'js', 'css', 'html', 'json', 'http', 'https', 'url', 'id', 'ok', 'pc', 'ai'
+]);
+
+const splitCjkTerms = (raw: string): string[] => {
+  const out = new Set<string>();
+  for (const part of raw.split(/[·•/／、，,；;：:（）()【】「」\s与和及或的]+/)) {
+    const t = part.trim();
+    if (!t || !/[\u4e00-\u9fff]/.test(t)) continue;
+    const chars = Array.from(t);
+    if (chars.length >= 2 && !SUPPLEMENT_CJK_STOPWORDS.has(t)) out.add(t);
+    if (chars.length >= 4 && chars.length <= 8) {
+      const head = chars.slice(0, 2).join(''), tail = chars.slice(-2).join('');
+      if (!SUPPLEMENT_CJK_STOPWORDS.has(head)) out.add(head);
+      if (!SUPPLEMENT_CJK_STOPWORDS.has(tail)) out.add(tail);
+    }
+  }
+  return [...out];
+};
+
+const extractAsciiTerms = (raw: string): string[] => {
+  const out = new Set<string>();
+  for (const m of raw.match(/[A-Za-z][A-Za-z0-9_-]{1,}/g) ?? []) {
+    const low = m.toLowerCase();
+    if (low.length < 3 && low !== 'ui') continue;
+    if (SUPPLEMENT_ASCII_STOPWORDS.has(low)) continue;
+    out.add(low);
+  }
+  return [...out];
+};
+
+const hasAsciiWord = (textLower: string, wordLower: string): boolean => {
+  const escaped = wordLower.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?:^|[^a-z0-9_])${escaped}(?:$|[^a-z0-9_])`, 'i').test(textLower);
+};
+
+/**
+ * 按需条目主动补载（第二步 2A，纯函数、不调模型）：
+ * 拿本轮用户消息确定性匹配尚未送过的条目（场景桶 ui/family/deploy + 模块 hints + 主题词 + 适用条件 + 领域英文词），
+ * 每条每会话只送一次（由 excludeIds 排除），每轮最多 maxItems 条且总字数不超过 maxChars。
+ */
+export function buildSupplement(
+  all: readonly Topic[],
+  project: string | null,
+  opts: {
+    prompt: string;
+    excludeIds?: ReadonlySet<string> | readonly string[];
+    extraScenes?: readonly Exclude<MemoryScene, 'always'>[];
+    maxItems?: number;
+    maxChars?: number;
+  }
+): SupplementPreview {
+  const prompt = opts.prompt.trim();
+  const extraScenes = opts.extraScenes ?? [];
+  if (!prompt && !extraScenes.length) return { text: '', chars: 0, estTokens: 0, topics: [], topicIds: [], scenes: [] };
+  const excluded = opts.excludeIds instanceof Set ? opts.excludeIds : new Set(opts.excludeIds ?? []);
+  const maxItems = Math.max(1, opts.maxItems ?? SUPPLEMENT_MAX_ITEMS);
+  const maxChars = Math.max(120, opts.maxChars ?? SUPPLEMENT_MAX_CHARS);
+  const activeScenes = detectPromptScenes(prompt, project);
+  for (const s of extraScenes) activeScenes.add(s);
+  const promptLower = prompt.toLowerCase();
+
+  const visible = all.filter(t => t.tier !== 'material' && !t.pending && t.sub !== PROGRESS_SUB
+    && !isBlockingEnforced(t) && !excluded.has(t.id)
+    && (t.domain === 'personal' || (project !== null && t.project === project)));
+
+  const scored: Array<{ topic: Topic; matchScore: number }> = [];
+  for (const t of visible) {
+    let s = 0;
+    const scene = memorySceneOf(t);
+    if (scene !== 'always' && activeScenes.has(scene)) s += t.tier === 'A' ? 6 : 4;
+    if (t.domain === 'project' && t.module && t.module !== 'cross' && !isGoalModule(t.module)) {
+      const mod = moduleById(t.module);
+      if (mod?.hints.some(h => promptLower.includes(h.toLowerCase()))) s += 4;
+    }
+    const topicName = t.topic.trim();
+    if (topicName.length >= 2 && promptLower.includes(topicName.toLowerCase())) {
+      s += 6;
+    } else {
+      let topicHits = 0;
+      for (const term of splitCjkTerms(topicName)) {
+        if (promptLower.includes(term.toLowerCase())) topicHits += 4;
+      }
+      s += Math.min(8, topicHits);
+    }
+    if (t.condition) {
+      let condHits = 0;
+      for (const term of splitCjkTerms(t.condition)) {
+        if (promptLower.includes(term.toLowerCase())) condHits += 5;
+      }
+      s += Math.min(10, condHits);
+    }
+    let asciiHits = 0;
+    for (const word of extractAsciiTerms(`${t.topic} ${t.condition ?? ''} ${t.statement}`)) {
+      if (hasAsciiWord(promptLower, word)) asciiHits += 4;
+    }
+    s += Math.min(8, asciiHits);
+    if (s >= 4) scored.push({ topic: t, matchScore: s });
+  }
+
+  scored.sort((a, b) =>
+    b.matchScore - a.matchScore
+    || (a.topic.tier === b.topic.tier ? 0 : a.topic.tier === 'A' ? -1 : 1)
+    || rankDesc(a.topic, b.topic)
+  );
+
+  const header = '【平台公共记忆】本轮相关长期要求（按需补载，与本轮明确要求冲突时以本轮为准，不必复述）：';
+  const kept: Topic[] = [];
+  const lines = [header];
+  let used = len(header);
+  for (const { topic: t } of scored) {
+    if (kept.length >= maxItems) break;
+    const line = topicLine(t);
+    const nextUsed = used + 1 + len(line);
+    if (nextUsed > maxChars) continue;
+    kept.push(t);
+    lines.push(line);
+    used = nextUsed;
+  }
+  if (!kept.length) return { text: '', chars: 0, estTokens: 0, topics: [], topicIds: [], scenes: [...activeScenes] };
+  const text = lines.join('\n'), chars = len(text);
+  return { text, chars, estTokens: Math.round(chars * 1.4), topics: kept, topicIds: kept.map(t => t.id), scenes: [...activeScenes] };
+}
+
+/**
+ * 上下文压缩后重注入（第二步 2A，纯函数）：
+ * 重新送出当前生效的强约束段 + 本会话此前已命中的条目（不重复，不附按需索引指针），标明是重注入。
+ */
+export function buildReinjection(
+  all: readonly Topic[],
+  project: string | null,
+  opts: { topicIds?: readonly string[] } = {}
+): ReinjectionPreview {
+  const visible = all.filter(t => t.tier !== 'material' && !t.pending && t.sub !== PROGRESS_SUB
+    && (t.domain === 'personal' || (project !== null && t.project === project)));
+  const enforced = visible.filter(isBlockingEnforced).sort(rankDesc);
+  const wanted = new Set(opts.topicIds ?? []);
+  const topics = visible.filter(t => !isBlockingEnforced(t) && wanted.has(t.id)).sort(rankDesc);
+  if (!enforced.length && !topics.length) return { text: '', chars: 0, estTokens: 0, enforced: [], topics: [], count: 0, topicIds: [] };
+  const lines: string[] = ['【平台公共记忆（压缩后重注入）】上下文已压缩，重新载入强约束与本会话已命中的长期要求（与本轮明确要求冲突时以本轮为准，不必复述）：'];
+  if (enforced.length) lines.push('强约束（每轮结束后平台会自动检查，没做到会被要求补齐重做）：', ...enforced.map(enforcedLine));
+  if (topics.length) lines.push('本会话已命中的长期要求：', ...topics.map(topicLine));
+  const text = lines.join('\n'), chars = len(text);
+  const topicIds = [...new Set([...enforced, ...topics].map(t => t.id))];
+  return { text, chars, estTokens: Math.round(chars * 1.4), enforced, topics, count: enforced.length + topics.length, topicIds };
+}
+
 const SCENE_LABEL: Record<Exclude<MemoryScene, 'always'>, string> = { ui: '界面/样式', family: '家庭/学习', deploy: '部署/发布' };
 
 /**
@@ -99,9 +288,11 @@ export function buildInjection(
 ): InjectionPreview {
   const budget = opts.budget ?? RESIDENT_BUDGET;
   const visible = all.filter(t => t.tier !== 'material' && !t.pending && t.sub !== PROGRESS_SUB && (t.domain === 'personal' || (project !== null && t.project === project)));
-  // 强约束 + 有检测规则的：与常驻 / 按需无关，一律常驻（模型要事先知道会被检查），也不占各桶的预算
-  const enforced = visible.filter(isEnforced).sort(rankDesc);
-  const plain = visible.filter(t => !isEnforced(t));
+  // 正式生效的强约束：与常驻 / 按需无关，一律常驻（模型要事先知道会被检查），也不占各桶预算；
+  // 观察期（mode === 'observe'）留在普通 A/B 位置不写「会打回」，但规则照常登记到 rules 里做只记不拦检查。
+  const enforced = visible.filter(isBlockingEnforced).sort(rankDesc);
+  const observed = visible.filter(isObserved).sort(rankDesc);
+  const plain = visible.filter(t => !isBlockingEnforced(t));
   const a = plain.filter(t => t.tier === 'A').sort(rankDesc);
 
   // 中途转场场景补载：只取指定场景的普通 A 层条目
@@ -143,7 +334,7 @@ export function buildInjection(
     lines.push(`按需查阅（另有 ${onDemand.length} 条未列在上面）：先读 ${join(dir, names.map)}（目录，很短），再在同目录 grep -n "#模块或关键词" ${stem}.catalog.md 找条目、grep -n -A8 "### 编号" ${stem}.details.md 看详情；读不到文件就 curl -s '${base}/api/memory/public/index${q}'`);
   }
   const text = lines.join('\n'), chars = len(text);
-  const rules: ActiveRule[] = enforced.map(activeRuleOf);
+  const rules: ActiveRule[] = [...enforced, ...observed].map(activeRuleOf);
   return {
     text, chars, estTokens: Math.round(chars * 1.4), personal: p.kept, project: j.kept, goal: g.kept, enforced, rules, overflow, onDemand,
     ...(filterScenes ? { scenes: [...filterScenes], deferredCount: deferred.length } : {})

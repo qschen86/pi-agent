@@ -1,5 +1,6 @@
 /** 长命令预执行守卫：按命令形状识别“无界递归扫描”，命中就拒绝并给替代写法。启发式防呆，不是沙箱。 */
 import { isAbsolute, join, normalize } from 'node:path';
+import { homedir } from 'node:os';
 
 const HOME_EXACT = /^(?:~|\$HOME|\$\{HOME\})\/?$/;
 const HOME_DEEP = /^(?:~|\$HOME|\$\{HOME\})\//;
@@ -85,12 +86,19 @@ function cut(value, max = 90) {
 function classify(raw, ctx) {
   const p = raw === '' ? '.' : raw;
   if (HOME_EXACT.test(p)) return 'root';
-  if (HOME_DEEP.test(p)) return 'outside';
-  let abs = p;
+  // 仅作词法归一化，不执行 shell 或展开 glob，避免检查本身遍历目录。
+  let abs = HOME_DEEP.test(p) ? p.replace(/^(?:~|\$HOME|\$\{HOME\})/, homedir()) : p;
   if (!isAbsolute(abs)) abs = normalize(join(ctx.cwd, abs));
-  abs = abs.replace(/\/+$/, '') || '/';
+  abs = normalize(abs).replace(/\/+$/, '') || '/';
   if (ROOTISH.has(abs) || USER_HOME.test(abs)) return 'root';
   if (TEMP_DIRS.some((d) => abs === d.slice(0, -1) || abs.startsWith(d))) return 'allowed';
+  // 只豁免具体部署槽位里的子目录；slots 根、整槽与通配槽位仍需限深。
+  // 这是扫描耗时启发式，不授予写权限；后续审批与 OS 边界继续生效。
+  const slots = join(homedir(), '.pi-agent-gui', 'slots') + '/';
+  if (abs.startsWith(slots)) {
+    const parts = abs.slice(slots.length).split('/');
+    if (parts.length >= 2 && !/[\*?\[\]{}$`]/.test(abs)) return 'allowed';
+  }
   return ctx.roots.some((root) => abs === root || abs.startsWith(`${root}/`)) ? 'allowed' : 'outside';
 }
 
@@ -204,7 +212,10 @@ export function scanViolations(name, input, options = {}) {
   for (const tokens of segments(command)) {
     const { name: cmd, target, rest } = commandOf(tokens);
     if (cmd === 'cd') {
-      if (typeof target === 'string' && target && !target.startsWith('-')) ctx.cwd = isAbsolute(target) ? normalize(target) : normalize(join(ctx.cwd, target));
+      if (typeof target === 'string' && target && !target.startsWith('-')) {
+        const expanded = HOME_DEEP.test(target) ? target.replace(/^(?:~|\$HOME|\$\{HOME\})/, homedir()) : target;
+        ctx.cwd = isAbsolute(expanded) ? normalize(expanded) : normalize(join(ctx.cwd, expanded));
+      }
       continue;
     }
     if (SHELLS.has(cmd)) {

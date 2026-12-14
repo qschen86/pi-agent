@@ -1,6 +1,7 @@
 import { createDeployReadCommands, planDeployRead } from "./deploy-read-commands.js";
 import { isFunctionalDeployPath, NO_FUNCTIONAL_DEPLOY_CHANGES } from "./deploy-code-changes.js";
 import { deploymentActionsSupported } from "../../../scripts/deployment-actions.mjs";
+import { CHANGELOG as DESIGN_CHANGELOG, mergeChangelog } from "../../../scripts/design-changelog.mjs";
 import { deploymentProgress, readDeploymentRun, runTimes, stagingTimeline, type DeploymentProgress, type StagingTimeline } from "./deployment-progress.js";
 /**
  * 会话页「空闲时部署」：由 Web 服务登记部署请求，不依赖会话里的命令越出 runtime 沙箱，
@@ -14,19 +15,38 @@ import { deploymentProgress, readDeploymentRun, runTimes, stagingTimeline, type 
  * - shared：直接在共享的仓库目录里改。那里混着别的会话的未提交改动，不能替它提交；只能部署 main 上已有的提交。
  * 两种都要求 main 与确认框里显示的一致；守候进程在部署前自动集成最新 main、线上与请求提交。
  */
-import { execFileSync } from "node:child_process";
+import { promisify } from "node:util";
+import { fileURLToPath } from "node:url";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { commitSessionWorktree, rebaseSessionWorktree, RuntimeError, sessionWorktreeStatus, sessionWorktreeDeployPaths, type SessionBinding, type WorktreeStatus } from "@pi-agent/runtime-sessions";
-import { enqueueRollback, cancelRequest, clearAutoResolve, clearGateRetry, gateRetrySummary, readGateRetry, type GateRetryChain, enqueue, isAncestor, readAutoResolve, readBaselineRed, baselineRedForRequest, baselineRedWait, readStaged, BASELINE_RED_COOLDOWN_MS, readRequests, watcherPid, whenIdleDirs, writeAutoResolve, type AutoResolveState, type BaselineRedState, type WhenIdleRequest } from "../../../scripts/deploy-when-idle.mjs";
+import { sessionWorktreeTree } from "../../../packages/runtime-sessions/src/worktree.js";
+import { clearPreviewRed, readPreviewRed, type PreviewRed } from "../../../scripts/preview-red.mjs";
+import { enqueueRollback, cancelRequest, clearAutoResolve, clearGateRetry, gateRetrySummary, readGateRetry, writeGateRetry, type GateRetryChain, enqueue, isAncestor, readAutoResolve, readBaselineRed, baselineRedForRequest, baselineRedWait, readStaged, BASELINE_RED_COOLDOWN_MS, readRequests, watcherPid, whenIdleDirs, writeAutoResolve, type AutoResolveState, type BaselineRedState, type WhenIdleRequest } from "../../../scripts/deploy-when-idle.mjs";
 import { readLatestDeployForSession, type DeployHistoryEntry } from "./deploy-history.js";
+import { affectsTypes, typecheckSummary, type DeployTypecheck, type TypecheckBlock } from "./deploy-typecheck.js";
 
 export type { AutoResolveState };
+
+/** 登记前的类型检查没过：没有登记、没有排队；带上错误位置，供自动修复使用 */
+export class DeployTypecheckError extends RuntimeError {
+  constructor(message: string, readonly block: TypecheckBlock, readonly head: string, readonly committed?: string) { super(message, 409, "RT_DEPLOY_TYPECHECK"); }
+}
 
 /** 登记时变基到 main 冲突：带上冲突文件与会话分支当前提交，供冲突自动解决使用 */
 export class DeployConflictError extends RuntimeError {
   constructor(message: string, readonly conflicts: string[], readonly head: string, readonly committed?: string) { super(message, 409, "RT_DEPLOY_CONFLICT"); }
+}
+
+/**
+ * 点部署时，后台预跑已经确认这份内容有确定性失败（类型错误 / 测试断言）：不排队，先交给会话修（见 deploy-auto-resolve.ts beginFix）。
+ * 记录只拦一次（读到就删）：会话说没问题、人再点一次时照常进门禁。
+ */
+export class DeployPreflightRedError extends RuntimeError {
+  constructor(message: string, readonly red: PreviewRed, readonly head: string, readonly committed?: string) { super(message, 409, "RT_DEPLOY_PREFLIGHT_RED"); }
+  get files(): string[] { return this.red.failures.map((f) => f.file); }
 }
 
 export interface DeployRequestView {
@@ -75,7 +95,7 @@ export interface DeployInfo {
   rollback?: { sha: string; live: string; subject: string };
   /** 不能用时的原因 */
   reason?: string;
-  blockedCode?: "RT_DEPLOY_MAIN" | "RT_DEPLOY_NO_CODE" | "RT_DEPLOY_DIFF_UNAVAILABLE";
+  blockedCode?: "RT_DEPLOY_PREFLIGHT" | "RT_DEPLOY_MAIN" | "RT_DEPLOY_NO_CODE" | "RT_DEPLOY_DIFF_UNAVAILABLE";
   branch: string;
   mode?: "worktree" | "shared";
   /** shared：为什么这个会话的改动不会自动进 main */
@@ -96,13 +116,17 @@ export interface DeployInfo {
   /** 最近一次结束的部署（接口补上；结果通知还没发回会话时，详情页先用它把「部署中」更新成成功 / 失败） */
   last?: DeployHistoryEntry;
 }
-type DeploySession = Pick<SessionBinding, "platformSessionId" | "workspace" | "status" | "title" | "worktree"> & { runtimeKind?: string };
-export interface DeployResult { request: DeployRequestView; committed?: string; rebased?: boolean; /** 变基时自动解决的 index.html 资源版本号冲突块数 */ autoResolvedAssets?: number }
+type DeploySession = Pick<SessionBinding, "platformSessionId" | "workspace" | "status" | "title" | "worktree"> & { runtimeKind?: string; turns?: Array<{ endedAt?: string }> };
+export interface DeployResult { request: DeployRequestView; committed?: string; rebased?: boolean; /** 变基时自动解决的 index.html 资源版本号冲突块数 */ autoResolvedAssets?: number; /** 变基时按条目自动合并的文件（设计变更日志：两边各加了条目，版本号顺延） */ autoMergedFiles?: string[] }
+/** 登记部署变基时可以由宿主自己合并的文件：设计变更日志按条目三方合并，合不了（返回 undefined）才交回会话 */
+const REBASE_MERGE_FILES = { [DESIGN_CHANGELOG]: (sides: { base: string; ours: string; theirs: string }) => { const r = mergeChangelog(sides); return r.ok ? r.content : undefined; } };
+export type PreparationPhase = "waiting" | "review" | "commit" | "sync" | "joining" | "checking" | "register";
 export interface DeployQueue {
+  warmTypecheck?(session: DeploySession): Promise<void>;
   /** activity：服务端当前活动；给了就为排队中的请求标出在等什么（wait） */
   info(session: DeploySession, activity?: DeployActivity): Promise<DeployInfo>;
   /** auto：冲突自动解决后由平台重新登记（不清掉已自动处理的次数）；人点按钮时清掉，重新开始计数 */
-  request(input: { session: DeploySession; expectedSha: string; message?: string; auto?: boolean }): Promise<DeployResult>;
+  request(input: { session: DeploySession; expectedSha: string; message?: string; auto?: boolean; progress?: (phase: PreparationPhase) => void }): Promise<DeployResult>;
   autoResolveState(platformSessionId: string): AutoResolveState | undefined;
   /**
    * 排队状态的指纹：请求的增删、开始部署（startedAt）、冲突自动解决状态的变化都会改变它。
@@ -121,6 +145,8 @@ export interface DeployQueue {
   byNotifySession(activity?: DeployActivity): Promise<Map<string, DeployRequestView>>;
   /** 队列里原样的请求文件（界面改动授权的部署核对用：要 repo / ffFrom / liveAtRequest）。 */
   rawRequests?(): WhenIdleRequest[];
+  /** 人点了部署但没排队（预跑已确认有失败，先让会话修）：记下点击时刻，修好后自动登记的那次部署沿用它 */
+  noteConfirmed?(platformSessionId: string): void;
 }
 
 const ACTIVE = ["creating", "running", "waiting-input", "stopping"];
@@ -225,7 +251,7 @@ export function resolveRepo(cwd = process.cwd()): string | undefined {
   return c ? dirname(c) : undefined;
 }
 
-export function createDeployQueue(opts: { repo?: string; root?: string; branch?: string; startWatcher?: boolean } = {}): DeployQueue {
+export function createDeployQueue(opts: { repo?: string; root?: string; branch?: string; startWatcher?: boolean; /** 登记前的类型检查（不给就不查，测试默认不查） */ typecheck?: DeployTypecheck; /** worktree 会话登记成功后通知一声（修复类提交的自动反向验证用）；只是旁路，抛错不影响登记 */ onRequested?: (e: { sessionId: string; sha: string; base: string }) => void } = {}): DeployQueue {
   const repo = opts.repo ?? resolveRepo();
   const branch = opts.branch ?? "main";
   const root = opts.root ?? process.env["PI_AGENT_GUI_ROOT"] ?? join(homedir(), ".pi-agent-gui");
@@ -316,6 +342,23 @@ export function createDeployQueue(opts: { repo?: string; root?: string; branch?:
     if (st.changes.length || st.ahead) {
       try {
         const paths = await sessionWorktreeDeployPaths(wt.repoRoot, wt.path, branch);
+        // Only the registered host repository is used for Git. Check uncommitted files
+        // against the common ancestor without trusting the worktree's .git or scripts.
+        if (!ACTIVE.includes(s.status)) {
+          const prototype = paths.find(p => p.startsWith(".shots/") && existsSync(join(wt.path, p)));
+          if (prototype) return { ...result, eligible: false, blockedCode: "RT_DEPLOY_PREFLIGHT", reason: `请先把原型产物移出提交范围：${prototype}` };
+          const script = fileURLToPath(new URL("../../../scripts/design-changelog.mjs", import.meta.url));
+          if (existsSync(script) && paths.some(p => /^(docs\/design\/|docs\/requirements\/self-heal\/|skills\/platform\/ui-design-refinement\/|scripts\/(lib\/)?design-|apps\/web\/(public\/styles.css|\.design\/)|packages\/.*\/(design-|screenshot-policy))/.test(p))) {
+            const { stdout } = await promisify(execFile)(process.execPath, [script, "--json", "--cwd", repo, "--base", mainSha, "--head", st.head, "--working-tree", wt.path], { timeout: 15000 }).catch((error) => {
+              if (error.code === 1 && error.stdout) return { stdout: String(error.stdout) };
+              throw error;
+            });
+            const check = JSON.parse(stdout);
+            if (check.status === "missing" || check.status === "version") {
+              return { ...result, eligible: false, blockedCode: "RT_DEPLOY_PREFLIGHT", reason: `设计变更日志待补充：${check.versionProblem || check.missing.join("、")}` };
+            }
+          }
+        }
         if (!paths.some(isFunctionalDeployPath)) return { ...result, eligible: false, blockedCode: "RT_DEPLOY_NO_CODE", reason: NO_FUNCTIONAL_DEPLOY_CHANGES };
       } catch {
         return { ...result, eligible: false, blockedCode: "RT_DEPLOY_DIFF_UNAVAILABLE", reason: "无法核实有效代码变动，请刷新后重试。" };
@@ -324,10 +367,10 @@ export function createDeployQueue(opts: { repo?: string; root?: string; branch?:
     return result;
   };
 
-  const enqueueFor = (sha: string, s: DeploySession, ff?: { ref: string; ffFrom: string }): DeployRequestView => {
+  const enqueueFor = (sha: string, s: DeploySession, confirmedAt: string | undefined, ff?: { ref: string; ffFrom: string }): DeployRequestView => {
     try {
       return view(enqueue({
-        repo: repo!, sha, ref: ff?.ref ?? branch, notifySession: s.platformSessionId,
+        repo: repo!, sha, ...(confirmedAt ? { confirmedAt } : {}), ref: ff?.ref ?? branch, notifySession: s.platformSessionId,
         ...(s.runtimeKind ? { runtimeKind: s.runtimeKind } : {}),
         ...(ff ? { ffBranch: branch, ffFrom: ff.ffFrom } : {}),
         ...(root ? { root } : {}), ...(opts.startWatcher === false ? { startWatcher: false } : {})
@@ -341,41 +384,80 @@ export function createDeployQueue(opts: { repo?: string; root?: string; branch?:
 
   return {
     info,
-    request: ({ session: s, expectedSha, message, auto }) => serial(async () => {
-      const i = await info(s);
-      if (!i.eligible || !i.main) throw new RuntimeError(i.reason ?? "不能从这个会话部署", i.blockedCode ? 409 : 400, i.blockedCode ?? "RT_DEPLOY_INELIGIBLE");
-      if (!expectedSha || expectedSha !== i.main.sha) throw new RuntimeError(`${branch} 已更新到 ${i.main.sha.slice(0, 7)}（${i.main.subject}），请重新确认`, 409, "RT_DEPLOY_MOVED");
-      const pending = (sha: string) => i.requests.some((q) => q.sha === sha && q.notifySession === s.platformSessionId && !q.startedAt);
+    async warmTypecheck(s) {
+      const wt = s.worktree;
+      if (!opts.typecheck?.warm || !repo || !wt || wt.removedAt || wt.baseRef !== branch || s.status !== "idle" || !await inRepo(wt.repoRoot)) return;
+      if (readRequests(root).some(q => q.notifySession === s.platformSessionId)) return;
+      const changed = await sessionWorktreeDeployPaths(wt.repoRoot, wt.path, branch);
+      if (!changed.some(affectsTypes)) return;
+      const base = (await reads.git(repo, "rev-parse", "--verify", `refs/heads/${branch}^{commit}`))?.trim();
+      if (!base) return;
+      await opts.typecheck.warm({ sessionId: s.platformSessionId, worktree: wt.path, changed, base,
+        snapshot: () => sessionWorktreeTree(wt.repoRoot, wt.path) });
+    },
+    request: ({ session: s, expectedSha, message, auto, progress }) => {
+      const confirmedAt = auto ? readGateRetry(s.platformSessionId, root)?.confirmedAt : new Date().toISOString();
+      return serial(async () => {
+        progress?.("review");
+        const i = await info(s);
+        if (!i.eligible || !i.main) throw new RuntimeError(i.reason ?? "不能从这个会话部署", i.blockedCode ? 409 : 400, i.blockedCode ?? "RT_DEPLOY_INELIGIBLE");
+        if (!expectedSha || expectedSha !== i.main.sha) throw new RuntimeError(`${branch} 已更新到 ${i.main.sha.slice(0, 7)}（${i.main.subject}），请重新确认`, 409, "RT_DEPLOY_MOVED");
+        const pending = (sha: string) => i.requests.some((q) => q.sha === sha && q.notifySession === s.platformSessionId && !q.startedAt);
 
-      if (i.mode === "shared") {
-        if (i.live?.sha === i.main.sha) throw new RuntimeError(`${branch} 的 ${i.main.sha.slice(0, 7)} 已经在线上，没有新提交可部署。${SHARED_NOTE}`, 409, "RT_DEPLOY_ALREADY_LIVE");
-        if (pending(i.main.sha)) throw new RuntimeError(`已经排队等着部署 ${i.main.sha.slice(0, 7)}`, 409, "RT_DEPLOY_DUPLICATE");
-        return { request: enqueueFor(i.main.sha, s) };
-      }
+        if (i.mode === "shared") {
+          if (i.live?.sha === i.main.sha) throw new RuntimeError(`${branch} 的 ${i.main.sha.slice(0, 7)} 已经在线上，没有新提交可部署。${SHARED_NOTE}`, 409, "RT_DEPLOY_ALREADY_LIVE");
+          if (pending(i.main.sha)) throw new RuntimeError(`已经排队等着部署 ${i.main.sha.slice(0, 7)}`, 409, "RT_DEPLOY_DUPLICATE");
+          return { request: enqueueFor(i.main.sha, s, confirmedAt) };
+        }
 
-      // worktree 会话：提交 → 变基到 main 最新提交 → 登记部署会话分支的提交（部署成功后守候进程才快进 main）
-      const wt = s.worktree!, st = i.worktree!;
-      if (ACTIVE.includes(s.status)) throw new RuntimeError("会话还在运行，等这一轮结束再提交", 409, "RT_BUSY");
-      if (!st.changes.length && !st.ahead) throw new RuntimeError(`这个会话的 worktree 里没有新改动（和 ${branch} 一样）`, 409, "RT_DEPLOY_NOTHING");
-      // 人重新点了部署：之前自动解决冲突的记录（含「需要人处理」）作废，次数从头算
-      if (!auto) { clearAutoResolve(s.platformSessionId, root); clearGateRetry(s.platformSessionId, root); }
-      let committed: string | undefined;
-      if (st.changes.length) {
-        const msg = (message ?? "").trim() || s.title.trim() || "pi-agent 会话改动";
-        try { committed = await commitSessionWorktree(wt.repoRoot, wt.path, msg.slice(0, 2000)); }
-        catch (e) { throw new RuntimeError((e as Error).message, 409, "RT_DEPLOY_COMMIT"); }
-      }
-      let head = committed ?? st.head, rebased = false, autoResolvedAssets: number | undefined;
-      if (!isAncestor(repo!, i.main.sha, head)) {
-        const r = await rebaseSessionWorktree(wt.repoRoot, wt.path, branch);
-        if (!r.ok) throw new DeployConflictError(`${committed ? `已提交 ${committed.slice(0, 7)}，但` : ""}和 ${branch} 最新的改动冲突，没有部署：${r.conflicts.length ? r.conflicts.join("、") : r.detail}。可以让会话把 ${branch} 合进来解决冲突后再试`, r.conflicts, head, committed);
-        head = r.head; rebased = true; autoResolvedAssets = r.autoResolvedAssets;
-      }
-      if (i.live?.sha === head) throw new RuntimeError(`${head.slice(0, 7)} 已经在线上`, 409, "RT_DEPLOY_ALREADY_LIVE");
-      if (pending(head)) throw new RuntimeError(`已经排队等着部署 ${head.slice(0, 7)}`, 409, "RT_DEPLOY_DUPLICATE");
-      // 变基后 main 就是 head 的祖先；记下登记时的 main，守候进程部署成功后从它快进
-      return { request: enqueueFor(head, s, { ref: wt.branch, ffFrom: i.main.sha }), ...(committed ? { committed } : {}), ...(rebased ? { rebased } : {}), ...(autoResolvedAssets ? { autoResolvedAssets } : {}) };
-    }),
+        // worktree 会话：提交 → 变基到 main 最新提交 → 登记部署会话分支的提交（部署成功后守候进程才快进 main）
+        const wt = s.worktree!, st = i.worktree!;
+        if (ACTIVE.includes(s.status)) throw new RuntimeError("会话还在运行，等这一轮结束再提交", 409, "RT_BUSY");
+        if (!st.changes.length && !st.ahead) throw new RuntimeError(`这个会话的 worktree 里没有新改动（和 ${branch} 一样）`, 409, "RT_DEPLOY_NOTHING");
+        // 人重新点了部署：之前自动解决冲突的记录（含「需要人处理」）作废，次数从头算
+        if (!auto) { clearAutoResolve(s.platformSessionId, root); clearGateRetry(s.platformSessionId, root); }
+        let committed: string | undefined;
+        if (st.changes.length) {
+          progress?.("commit");
+          const msg = (message ?? "").trim() || s.title.trim() || "pi-agent 会话改动";
+          try { committed = await commitSessionWorktree(wt.repoRoot, wt.path, msg.slice(0, 2000)); }
+          catch (e) { throw new RuntimeError((e as Error).message, 409, "RT_DEPLOY_COMMIT"); }
+        }
+        let head = committed ?? st.head, rebased = false, autoResolvedAssets: number | undefined, autoMergedFiles: string[] | undefined;
+        // 人点的部署：后台预跑已确认这份内容有确定性失败时不排队（省掉排队 + 门禁那几分钟），直接交给会话修
+        let tree: string | undefined;
+        if (!auto) {
+          tree = (await reads.git(repo!, "rev-parse", "--verify", `${head}^{tree}`))?.trim();
+          const red = tree ? readPreviewRed(root, tree) : undefined;
+          if (tree && red) {
+            clearPreviewRed(root, tree);
+            const what = [red.typecheck ? "类型检查" : "", red.failures.length ? `${red.failures.length} 个测试文件（${red.failures.map((f) => f.file).join("、")}）` : ""].filter(Boolean).join("、");
+            throw new DeployPreflightRedError(`${committed ? `已提交 ${committed.slice(0, 7)}，` : ""}后台预跑已确认${what}没过，没有排队部署`, red, head, committed);
+          }
+        }
+        if (!isAncestor(repo!, i.main.sha, head)) {
+          progress?.("sync");
+          const r = await rebaseSessionWorktree(wt.repoRoot, wt.path, branch, { mergeFiles: REBASE_MERGE_FILES });
+          if (!r.ok) throw new DeployConflictError(`${committed ? `已提交 ${committed.slice(0, 7)}，但` : ""}和 ${branch} 最新的改动冲突，没有部署：${r.conflicts.length ? r.conflicts.join("、") : r.detail}。可以让会话把 ${branch} 合进来解决冲突后再试`, r.conflicts, head, committed);
+          tree = undefined; head = r.head; rebased = true; autoResolvedAssets = r.autoResolvedAssets; autoMergedFiles = r.autoMergedFiles;
+        }
+        if (i.live?.sha === head) throw new RuntimeError(`${head.slice(0, 7)} 已经在线上`, 409, "RT_DEPLOY_ALREADY_LIVE");
+        if (pending(head)) throw new RuntimeError(`已经排队等着部署 ${head.slice(0, 7)}`, 409, "RT_DEPLOY_DUPLICATE");
+        // 秒级能查出的问题不进排队：这次改动自己的文件里有类型错误就不登记，交给会话修（见 deploy-typecheck.ts）
+        if (opts.typecheck) {
+          const changed = await sessionWorktreeDeployPaths(wt.repoRoot, wt.path, branch).catch(() => [] as string[]);
+          if (!tree && changed.some(affectsTypes)) tree = (await reads.git(repo!, "rev-parse", "--verify", `${head}^{tree}`))?.trim();
+          const block = await opts.typecheck({ sessionId: s.platformSessionId, worktree: wt.path, changed, base: i.main.sha,
+            ...(tree ? { tree } : {}), ...(progress ? { progress } : {}) }).catch(() => undefined);
+          if (block) throw new DeployTypecheckError(`${committed ? `已提交 ${committed.slice(0, 7)}，但` : ""}${typecheckSummary(block)}，没有登记部署`, block, head, committed);
+        }
+        // 变基后 main 就是 head 的祖先；记下登记时的 main，守候进程部署成功后从它快进
+        progress?.("register");
+        const request = enqueueFor(head, s, confirmedAt, { ref: wt.branch, ffFrom: i.main.sha });
+        try { opts.onRequested?.({ sessionId: s.platformSessionId, sha: head, base: i.main.sha }); } catch { /* 旁路出错不影响登记 */ }
+        return { request, ...(committed ? { committed } : {}), ...(rebased ? { rebased } : {}), ...(autoResolvedAssets ? { autoResolvedAssets } : {}), ...(autoMergedFiles?.length ? { autoMergedFiles } : {}) };
+      });
+    },
     rawRequests: () => readRequests(root),
     autoResolveState: (id) => readAutoResolve(id, root),
     signature() {
@@ -388,6 +470,7 @@ export function createDeployQueue(opts: { repo?: string; root?: string; branch?:
       return [...reqs, "|", ...auto].join(",");
     },
     saveAutoResolve: (state) => writeAutoResolve(state, root),
+    noteConfirmed: (id) => { const now = new Date().toISOString(); writeGateRetry({ session: id, confirmedAt: now, startedAt: now, attempts: [] }, root); },
     clearAutoResolve: (id) => clearAutoResolve(id, root),
     lastDeploy: (id) => {
       const last = readLatestDeployForSession(id, root);

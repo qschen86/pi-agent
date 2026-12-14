@@ -151,6 +151,7 @@ const RT_HARNESS_TITLES = {
   "harness.quota-resume": "额度恢复 · 自动继续",
   "harness.deploy-auto-resolve": "自动部署 · 合并冲突交回",
   "harness.deploy-gate-retry": "自动部署 · 门禁修复",
+  "harness.deploy-follow-up": "部署后续",
   "harness.deploy-result": "自动部署 · 结果通知",
   "harness.verify-notify": "验证服务 · 结果通知",
   "harness.self-heal": "会话自愈 · 自动修复",
@@ -812,11 +813,23 @@ function rtModelName(kind, model) {
 function rtLogoSrc(id) { return typeof piLogoSrc === "function" ? piLogoSrc(id) : `/logos/${id}.svg`; }
 
 /** 头像：模型系列图标，右下角是运行时角标（Codex / Claude Code / Pi） */
-function rtAvatar(kind, model, size) {
+function rtAvatar(kind, model, size, session = false) {
   const f = rtFamily(model, kind);
+  const id = rtModelShort(model).trim();
+  const gold = session && (
+    (f?.id === "claude" && /^(?:claude[- ])?fable(?:[- ]\d[\d.-]*)?$/i.test(id)) ||
+    (f?.id === "openai" && /^(?:gpt(?:[- ]?\d+(?:\.\d+)?)?[- ])?astra(?:[- ]pro)?$/i.test(id))
+  );
   const mono = (rtModelShort(model) || RT_KIND[kind] || "?").slice(0, 1).toUpperCase();
-  return h("span", { class: `rt-avatar${size ? ` ${size}` : ""}`, title: `${f ? f.label : rtModelShort(model) || "模型未知"} · ${RT_KIND[kind] || kind}`, "aria-hidden": "true" },
-    f ? h("img", { class: "rt-avatar-logo", src: rtLogoSrc(f.id), alt: "", draggable: "false" }) : h("span", { class: "rt-avatar-mono" }, mono),
+  let logo;
+  if (gold) {
+    logo = h("span", { class: "rt-avatar-logo" });
+    logo.style.setProperty("--rt-avatar-mask", `url("${rtLogoSrc(f.id)}")`);
+  } else {
+    logo = f ? h("img", { class: "rt-avatar-logo", src: rtLogoSrc(f.id), alt: "", draggable: "false" }) : h("span", { class: "rt-avatar-mono" }, mono);
+  }
+  return h("span", { class: `rt-avatar${size ? ` ${size}` : ""}${gold ? " rt-avatar-gold" : ""}`, title: `${f ? f.label : rtModelShort(model) || "模型未知"} · ${RT_KIND[kind] || kind}`, "aria-hidden": "true" },
+    logo,
     h("span", { class: `rt-runtime-badge ${kind}` },
       kind === "codex" ? h("img", { src: rtLogoSrc("codexmark"), alt: "", draggable: "false" })
         : kind === "claude-code" ? h("img", { src: rtLogoSrc("claudecode"), alt: "", draggable: "false" })

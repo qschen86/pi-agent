@@ -90,9 +90,8 @@
     ['.rt-config-nav', '.rt-config', ':scope > .rt-config-pane[data-rt-pane-active="true"]'],
     ['.rtc-lane-tabs', '.rtc-side, .room-round', '.rtc-cards, .room-round-cards'],
     ['.rt-tabs', '.rtc-page, .rt-center, .room-round', ':scope > :not(:has(.rt-tabs)):not(.rt-tabs)'],
-    ['.sh2-metric-tabs', '.sh2-metrics', '.sh2-metric-panel:not([hidden])'],
-    // 产物保留已有跟手 / 动画实现，这里只补应用级仲裁，不安装第二套手势。
-    ['.artifact-tabs', '.artifacts-page', '.artifact-swipe', true]
+    ['.sh2-metric-tabs', '.sh2-metrics', '.sh2-metric-panel:not([hidden])']
+    // 产物库的分类已经改成页面上的分区（不再是切一部分内容的 tab），这里没有可仲裁的组。
   ];
   const active = el => el.matches('.active, [aria-selected=true], [aria-pressed=true]');
   const reduced = () => matchMedia('(prefers-reduced-motion: reduce)').matches;

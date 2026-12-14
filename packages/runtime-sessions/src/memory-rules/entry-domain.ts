@@ -124,7 +124,8 @@ export const rule: EnforcementRule = {
 
   fits(statement: string): boolean {
     const s = statement;
-    const mentionsDomain = DOMAIN_HINT.test(s);
+    // 「备用域名 / 主域名」是这套入口的约定叫法（备用 = gui-backup-cn，主 = gui）：记忆陈述常这样写、不带具体域名（v4.33 人工补充，只影响能否挂这条规则，不改判定逻辑）
+    const mentionsDomain = DOMAIN_HINT.test(s) || /备用域名|主域名/.test(s);
     const aboutUse = /(入口|域名|链接|地址|网址|访问|验收|上线|核查|url|domain|entry|link)/i.test(s);
     const restrictive = /(使用|统一|只|必须|一律|不再|不要|禁止|都用|只能|use|only|must)/i.test(s);
     return mentionsDomain && aboutUse && restrictive;

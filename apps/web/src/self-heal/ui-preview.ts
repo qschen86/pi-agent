@@ -25,6 +25,10 @@ export interface UiPreview {
   error?: string;
   /** 因额度 / 服务问题中断、自动重做时不再使用的运行时 */
   excludeRuntimes?: string[];
+  /** 对比图没生成出来后平台已经自动补做几次（每条结论一共 1 次，人点「重新生成」不重置） */
+  autoRetries?: number;
+  /** 只在自动补做的那一次上有：补做前那次失败的原因（页面据此说清「第一次为什么没出来，正在补做」） */
+  lastError?: string;
   summary?: string;
   fixture?: string;
   comparisons?: UiComparison[];

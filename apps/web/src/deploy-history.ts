@@ -55,6 +55,8 @@ export interface DeployHistoryEntry {
   controller?: string;
   requestId?: string;
   deployedSha?: string;
+  /** 从服务端收到确认到请求结束，包括自动门禁修复。 */
+  confirmationElapsedMs?: number;
   /** 部署耗时（毫秒）：从开始准备到上线完成，扣掉等待会话的时间；有流程存档时由部署接口补上 */
   durationMs?: number;
 }
@@ -157,6 +159,7 @@ export function parseDeployHistoryLine(line: string, index = 0): DeployHistoryEn
     runtimeKind: runtimeOf(clean(rest[2] ?? "")),
     ...(clean(rest[3] ?? "") ? { controller: clean(rest[3] ?? "") } : {}),
     ...(clean(rest[4] ?? "") ? { requestId: clean(rest[4] ?? "") } : {}),
+    ...(/^\d{1,15}$/.test(rest[6] ?? "") ? { confirmationElapsedMs: Number(rest[6]) } : {}),
     ...(/^[a-f0-9]{7,40}$/i.test(rest[5] ?? "") ? { deployedSha: rest[5] } : {}),
   };
 }

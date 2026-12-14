@@ -1,4 +1,5 @@
 /** V3.5 bounded, passive previews. Authorization is supplied by the source route. */
+import { officeKind, serveOffice } from './office-preview.js';
 import { constants } from 'node:fs';
 import { open, readdir, realpath, stat } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, resolve, sep } from 'node:path';
@@ -136,6 +137,7 @@ export async function readPreviewFile(scope:FileScope,input:string,hints:readonl
   else if(bytes.subarray(4,8).toString()==='ftyp'&&['.mp4','.mov','.m4a'].includes(ext)){mode=ext==='.m4a'?'audio':'video';type=ext==='.m4a'?'audio/mp4':'video/mp4';}
   else if(bytes.subarray(0,4).equals(Buffer.from([26,69,223,163]))&&ext==='.webm'){mode='video';type='video/webm';}
   else if(bytes.subarray(0,4).toString()==='OggS'&&ext==='.ogg'){mode='audio';type='audio/ogg';}
+  else if(officeKind(path,bytes))mode='office';
   else if(/^\.(txt|md|markdown|json|ya?ml|toml|ini|log|csv|tsv|[cm]?[jt]sx?|py|rb|go|rs|java|c|cpp|h|css|html?|svg|xml|sh|sql|tex|vue|svelte|conf)$/i.test(ext) || !ext){
    if(!bytes.includes(0)) {try{new TextDecoder('utf-8',{fatal:true}).decode(bytes.subarray(0,Math.min(bytes.length,4096)),{stream:true});mode='text';type='text/plain; charset=utf-8';}catch{/* binary */}}
   }
@@ -206,6 +208,14 @@ export async function serveFilePreview(c:Context,scope:FileScope,content=false){
   file=await readPreviewFile(scope,c.req.query('path')||'',c.req.queries('hint')??[]);
   const headers={'Cache-Control':'private, no-store','X-Content-Type-Options':'nosniff'};
   const accept=c.req.header('accept-encoding');
+  if(file.meta.mode==='office' && content){
+   const bytes=await file.content(0,file.meta.size-1);
+   if(c.req.query('download')==='1'){
+    return c.body(new Uint8Array(bytes),200,{...headers,'Content-Type':'application/octet-stream',
+      'Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(file.meta.name).replace(/'/g,'%27')});
+   }
+   return await serveOffice(c,file.meta.name,bytes);
+  }
   if(!content){
    const out=await encodePreviewText(accept,Buffer.from(JSON.stringify(file.meta)));
    return c.body(out.body,200,{...headers,'Content-Type':'application/json; charset=UTF-8',Vary:'Accept-Encoding',...(out.encoding?{'Content-Encoding':out.encoding}:{}),'Content-Length':String(out.body.byteLength)});

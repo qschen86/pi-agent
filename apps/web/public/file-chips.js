@@ -43,7 +43,7 @@ function fileType(path){
  return 'file';
 }
 function fileIcon(type){
- const paths={image:'M3 3h18v18H3z M3 16l6-6 5 5 3-3 4 4 M15 7h.01',pdf:'M5 2h9l5 5v15H5z M14 2v6h5 M8 12h8 M8 16h6',document:'M5 2h9l5 5v15H5z M8 12h8 M8 16h8 M8 19h5',sheet:'M3 3h18v18H3z M3 9h18 M3 15h18 M9 3v18',slides:'M3 4h18v13H3z M12 17v5 M7 22h10 M7 8h10 M7 12h5',audio:'M9 18V5l11-2v13 M9 5v5l11-2 M9 18c0 3-6 4-6 1s6-4 6-1 M20 16c0 3-6 4-6 1s6-4 6-1',video:'M3 5h13v14H3z M16 10l5-4v12l-5-4',archive:'M5 2h14v20H5z M12 2v12 M10 14h4v4h-4z',code:'M8 7l-5 5 5 5 M16 7l5 5-5 5 M14 4l-4 16',text:'M5 2h14v20H5z M8 7h8 M8 12h8 M8 17h6',file:'M5 2h9l5 5v15H5z M14 2v6h5'};
+ const paths={image:'M3 3h18v18H3z M3 16l6-6 5 5 3-3 4 4 M15 7h.01',pdf:'M5 2h9l5 5v15H5z M14 2v6h5 M8 12h8 M8 16h6',document:'M5 2h9l5 5v15H5z M8 12h8 M8 16h8 M8 19h5',sheet:'M3 3h18v18H3z M3 9h18 M3 15h18 M9 3v18',slides:'M3 4h18v13H3z M12 17v5 M7 22h10 M7 8h10 M7 12h5',audio:'M9 18V5l11-2v13 M9 5v5l11-2 M9 18c0 3-6 4-6 1s6-4 6-1 M20 16c0 3-6 4-6 1s6-4 6-1',video:'M3 5h13v14H3z M16 10l5-4v12l-5-4',archive:'M5 2h14v20H5z M12 2v12 M10 14h4v4h-4z',code:'M8 7l-5 5 5 5 M16 7l5 5-5 5 M14 4l-4 16',text:'M5 2h14v20H5z M8 7h8 M8 12h8 M8 17h6',markdown:'M3 6h18v12H3z M6 15V9l2.5 3L11 9v6 M16 9v6 M13.5 12.5 16 15l2.5-2.5',html:'M3 4h18v16H3z M3 8h18 M10 11.5 7.5 14l2.5 2.5 M14 11.5l2.5 2.5-2.5 2.5',link:'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1 M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1',file:'M5 2h9l5 5v15H5z M14 2v6h5'};
  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
  for(const [key,value] of Object.entries({viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':'1.7','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))svg.setAttribute(key,value);
  const path=document.createElementNS(svg.namespaceURI,'path');path.setAttribute('d',paths[type]||paths.file);svg.append(path);return svg;
@@ -549,7 +549,7 @@ async function openUnifiedPreview(spec,trigger){
  }},copyLabel);
  let closed=false;
  const bridgeGroups=new Set(['dir-seg','screen-seg','vp-seg','theme-btn','marks-btn','cmp-btn']);
- let bridgeFrame=null,bridgeToken='',bridgeSection=null,bridgeView=null,previewMenuToggle=null,directionToggle=null,recentButton=null,compareTool=null,bridgeCompare=false,bridgeMarksApplied=false;
+ let bridgeFrame=null,bridgeToken='',bridgeSection=null,bridgeView=null,previewMenuToggle=null,directionToggle=null,recentButton=null,compareTool=null,bridgeCompare=false,bridgeMarksApplied=false,bridgeCompareName='上一版';
  let menuMain=null,menuSub=null,navRow=null,planSlot=null,infoLink=null,infoText=null;
  const preferenceKey='pi-agent:preview-marks:v1',recentKey='pi-agent:preview-recent:v1';
  const readPreference=key=>{try{return localStorage.getItem(key);}catch{return null;}};
@@ -569,7 +569,7 @@ async function openUnifiedPreview(spec,trigger){
   recentButton.hidden=!action;
   if(!action)return;
   recentButton.dataset.action=action;
-  if(action==='compare'){recentButton.textContent='对比';recentButton.setAttribute('aria-label','长按对比上一版');recentButton.disabled=false;}
+  if(action==='compare'){recentButton.textContent='对比';recentButton.setAttribute('aria-label',`长按对比${bridgeCompareName}`);recentButton.disabled=false;}
   else if(action==='annotate'){recentButton.textContent='标注';recentButton.setAttribute('aria-label','标注问题，发给会话');recentButton.disabled=false;}
   else{const main=control?.querySelector('.artifact-collect-main');recentButton.setAttribute('aria-label',main?.getAttribute('aria-label')||'加入产物');recentButton.disabled=!!main?.disabled;recentButton.textContent=main?.classList.contains('is-added')?'已加入':'加入';}
  }
@@ -591,7 +591,7 @@ async function openUnifiedPreview(spec,trigger){
   if(!navRow)return;
   const plan=planSlot.childElementCount>0;
   navRow.classList.toggle('has-plan',plan);
-  infoLink.firstChild.textContent=plan?'说明':bridged?'说明与文件':'文件与更多操作';
+  infoLink.firstChild.textContent=plan?'详细说明与文件':bridged?'说明与文件':'文件与更多操作';
   infoLink.setAttribute('aria-label',bridged?'方案说明与文件信息':'文件信息与更多操作');
  }
  function showMenuView(view,focus=true){
@@ -603,7 +603,7 @@ async function openUnifiedPreview(spec,trigger){
   annotStop(false);annotSupported=false;
   bridgeFrame=null;bridgeToken='';bridgeSection?.remove();bridgeSection=null;bridgeView?.remove();bridgeView=null;
   planSlot?.replaceChildren();if(infoText){infoText.textContent='';infoText.hidden=true;}refreshNav(false);
-  bridgeCompare=false;bridgeMarksApplied=false;if(directionToggle)directionToggle.hidden=true;if(compareTool)compareTool.hidden=true;refreshRecent();
+  bridgeCompare=false;bridgeMarksApplied=false;bridgeCompareName='上一版';if(directionToggle)directionToggle.hidden=true;if(compareTool)compareTool.hidden=true;refreshRecent();
  }
  function annotData(){
   let d=filePreviewAnnotations.get(annotStoreKey);
@@ -784,10 +784,17 @@ async function openUnifiedPreview(spec,trigger){
   const dir=group('dir-seg'),screens=group('screen-seg'),vp=group('vp-seg'),theme=group('theme-btn'),marks=group('marks-btn');
   const pick=(id,index)=>{sendPreviewCommand(id,index);previewMenu.hidePopover?.();previewMenuToggle.focus();};
   planSlot.replaceChildren();
-  if(dir&&dir.options.length>1)planSlot.append(h('span',{class:'file-preview-row-label'},'方案'),h('div',{class:'file-preview-seg',role:'group','aria-label':'方案'},dir.options.map(o=>{
-   const name=o.label.replace(/\s*推荐$/,'');
-   return h('button',{type:'button','aria-pressed':String(o.pressed===true),'aria-label':name,'data-preview-control':`dir-seg:${o.index}`,onclick:()=>pick('dir-seg',o.index)},name.split('·')[0].trim().slice(0,4));
-  })));
+  // 方案：字母分段 + 一张只讲选中方案的卡（标题 + 副标题），不同时展开所有方案；详细要点在第三层。
+  if(dir&&dir.options.length>=1){
+   const chosen=dir.options.find(o=>o.pressed===true)||dir.options[0],recommended=/\s推荐$/.test(chosen.label),name=chosen.label.replace(/\s*推荐$/,'');
+   const title=name.split('·').slice(1).join('·').trim()||name,hint=typeof chosen.hint==='string'?chosen.hint.slice(0,200):'';
+   planSlot.append(
+    h('div',{class:'file-preview-seg file-preview-plan-seg',role:'group','aria-label':'方案'},dir.options.map(o=>{
+     const full=o.label.replace(/\s*推荐$/,'');
+     return h('button',{type:'button','aria-pressed':String(o.pressed===true),'aria-label':full,'data-preview-control':`dir-seg:${o.index}`,onclick:()=>pick('dir-seg',o.index)},full.split('·')[0].trim().slice(0,4));
+    })),
+    h('div',{class:'file-preview-plan-card'},h('strong',{},title,recommended?h('span',{class:'file-preview-plan-rec'},'推荐'):null),hint?h('small',{},hint):null));
+  }
   refreshNav(true);
   if(!bridgeSection){bridgeSection=h('div',{'data-preview-bridge':'',role:'group','aria-label':'页面',class:'file-preview-pages'});navRow.after(bridgeSection);}
   bridgeSection.hidden=!(screens&&screens.options.length>1);
@@ -811,14 +818,17 @@ async function openUnifiedPreview(spec,trigger){
   if(!bridgeView){bridgeView=h('div',{class:'file-preview-view'},h('div',{class:'file-preview-view-bar',role:'group','aria-label':'预览视图，点按切换'}));bridgeSection.after(bridgeView);}
   bridgeView.hidden=!views.length;bridgeView.firstChild.replaceChildren(...views);
   const current=dir?.options.find(o=>o.pressed===true);
-  infoText.replaceChildren(h('strong',{},current?`方案 ${current.label.replace(/\s*推荐$/,'')}`:m.direction),m.info?h('span',{},m.info):'');infoText.hidden=false;
+  const lines=Array.isArray(m.infoLines)?m.infoLines.filter(x=>typeof x==='string').slice(0,30).map(x=>x.slice(0,400)):[];
+  infoText.replaceChildren(h('strong',{},current?`方案 ${current.label.replace(/\s*推荐$/,'')}`:m.direction),lines.length?h('ul',{class:'file-preview-info-list'},lines.map(x=>h('li',{},x))):m.info?h('span',{},m.info):'');infoText.hidden=false;
   if(focusKey)Array.from(menuMain.querySelectorAll('button')).find(b=>b.dataset.previewControl===focusKey)?.focus();
   const summary=`${m.direction} · ${m.fidelity==='hifi'?'高保真':'低保真'}`;
   directionToggle.hidden=false;
   const number=h('span',{class:'file-preview-direction-number'},m.direction.replace(/^方案\s*/,''));
   directionToggle.replaceChildren(h('span',{class:'file-preview-plan-anchor'},number,h('span',{class:'file-preview-fidelity','data-fidelity':m.fidelity},m.fidelity==='hifi'?'高保':'低保')));
   directionToggle.setAttribute('aria-label',`${summary}，切换方案`);
-  bridgeCompare=m.groups.some(g=>g.id==='cmp-btn'&&g.options.length);
+  const cmp=m.groups.find(g=>g.id==='cmp-btn'&&g.options.length);
+  bridgeCompare=!!cmp;bridgeCompareName=cmp&&/线上现状/.test(cmp.options[0].label)?'线上现状':'上一版';
+  if(compareTool)compareTool.setAttribute('aria-label',`长按对比${bridgeCompareName}`);
   annotSupported=m.annotate===true;
   compareTool.hidden=!bridgeCompare;refreshRecent();
   // 确认接管后同步本机配置；沙箱没有存储权限，偏好由宿主保存。

@@ -55,8 +55,30 @@ const ROLE_CHANNELS: Record<string, DeepSeekChannel> = {
   runtimeUpdateAnalysis: { app: "平台", feature: "运行时更新分析" }
 };
 
+/**
+ * 公共记忆的各环节共用 role memoryCandidate，按提示词版本前缀拆开记账（v4.33），否则账本只有一行「公共记忆候选」，看不出钱花在哪。
+ * 拆分前写下的账本行保持原样（「公共记忆候选」），不回算。
+ */
+const MEMORY_STAGES: ReadonlyArray<[prefix: string, feature: string]> = [
+  ["memory-distill", "会话提炼"],
+  ["memory-rule-judge", "强约束检查"],
+  ["memory-rule-trigger", "强约束规则"],
+  ["memory-rule-draft", "强约束规则"],
+  ["memory-constraint", "强约束规则"],
+  ["memory-soft-sample", "软约束抽样"],
+  ["memory-scope", "归属复判"],
+  ["memory-attach", "主题整理"],
+  ["memory-statement", "主题整理"],
+  ["memory-topic-review", "主题复核"],
+  ["memory-manual-", "人工整理"]
+];
+
 /** 角色到应用-功能的映射；同一角色有审查/记忆等变体时按提示词版本再细分。 */
 export function deepSeekChannelOf(config: Pick<RoleModelConfig, "role" | "promptVersion"> & { model?: string }): DeepSeekChannel {
+  if (config.role === "memoryCandidate") {
+    const stage = MEMORY_STAGES.find(([prefix]) => (config.promptVersion ?? "").startsWith(prefix));
+    if (stage) return { app: "记忆", feature: stage[1] };
+  }
   if (config.role === "noteIteration" && /review/i.test(config.promptVersion)) return { app: "待办", feature: "推荐任务审查" };
   if (config.role === "errorStatsAssess" && /promote/i.test(config.promptVersion)) return { app: "平台", feature: "经验升级评估" };
   if (config.role === "gameCompanion" && /memory/i.test(config.promptVersion)) return { app: "产物", feature: "小马伙伴记忆" };

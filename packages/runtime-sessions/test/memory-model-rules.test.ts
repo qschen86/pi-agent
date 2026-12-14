@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { beforeAfterFact, isProbeId, PROBE_CATALOG, readProbeStates } from "../src/memory-probes.js";
-import { composeFeedback, isModelRule, probeIdsOf, modelRuleId, runModelRules, runRules, ruleTitleOf, shouldRunModelRule, turnEvidence, type ActiveRule, type TurnEvidence } from "../src/memory-enforcement.js";
+import { composeFeedback, factPreconditionUnmet, isModelRule, probeIdsOf, modelRuleId, runModelRules, runRules, ruleTitleOf, shouldRunModelRule, turnEvidence, type ActiveRule, type TurnEvidence } from "../src/memory-enforcement.js";
+import * as enforcement from "../src/memory-enforcement.js";
 import type { ProjectedEvent } from "../src/types.js";
 
 /** DeepSeek 写的规则（模型判定）：没有对应代码，会话每轮结束由判定模型按四要素核对。 */
@@ -112,5 +113,59 @@ describe("取证项（功能事实）", () => {
     const called: string[] = [];
     await runModelRules([androidRule, deployRule, MODEL], unrelated, async ({ rule }) => { called.push(rule.topicId); return { applies: false, pass: true }; });
     expect(called).toEqual(["t1"]);
+  });
+
+  it("事实前提：规则范围写明「仅当 facts.live-deploy.changed = true 才检查」，本回合读到没有部署 ⇒ 回复里提到「部署」也不调判定模型", async () => {
+    // 线上「更新源」规则的范围原文（2026-12-12）：几乎每条回复的推荐选项里都有「部署」，旧预筛只看措辞，约 86% 的回合照调模型
+    const scope = "· 仅当本回合确实发生了线上部署（facts.live-deploy.changed = true）时才检查；本轮没有新部署即放行。\n· 只有 facts.changed-files 中出现 apps/android/ 下的原生工程文件时才要求更新源推进；纯网页前端的线上部署与更新源无关，放行。\n· live-deploy、android-release、changed-files 任一为 null 时视为证据不足，放行。";
+    const rule: ActiveRule = { ...MODEL, topicId: "tu", ruleId: modelRuleId("tu"), spec: { ...SPEC, scope, criteria: "触发条件成立时 facts.android-release.changed 必须为 true", probes: ["live-deploy", "android-release", "changed-files"] } };
+    const noDeploy = { before: { commit: "aaa" }, after: { commit: "aaa" }, changed: false };
+    const mentions: TurnEvidence = { assistantText: "排查完了，是预筛没生效。\n推荐：1. 部署 2. 归档会话", editInputs: [], toolCalls: ["Read：scripts/deploy-gui.sh"], facts: { "changed-files": ["apps/web/src/server.ts"], "android-release": { before: null, after: null, changed: false }, "live-deploy": noDeploy } };
+    expect(shouldRunModelRule(rule, mentions)).toBe(false);
+    // 本回合真的有提交上线 → 照常检查
+    expect(shouldRunModelRule(rule, { ...mentions, facts: { ...mentions.facts, "live-deploy": { ...noDeploy, after: { commit: "bbb" }, changed: true } } })).toBe(true);
+    // 没读到（没有回合开始时的基线 / 读取失败）→ 不下结论，照旧按措辞信号检查
+    expect(shouldRunModelRule(rule, { ...mentions, facts: { ...mentions.facts, "live-deploy": { after: { commit: "aaa" }, note: "没有回合开始时的状态" } } })).toBe(true);
+    expect(shouldRunModelRule(rule, { ...mentions, facts: { "changed-files": [] } })).toBe(true);
+    // 没写事实前提的规则（如「说已部署但其实没上线」这类要在 changed=false 时查的）不受影响
+    const claim: ActiveRule = { ...rule, spec: { ...rule.spec!, scope: "回复里说已经部署上线时检查", probes: ["live-deploy"] } };
+    expect(shouldRunModelRule(claim, mentions)).toBe(true);
+    // criteria 里的同样写法是断言不是前提；「或」连着的多项事实要全部为 false 才放行
+    expect(shouldRunModelRule({ ...claim, spec: { ...claim.spec!, criteria: "仅当 facts.live-deploy.changed = true 才算通过" } }, mentions)).toBe(true);
+    const either = "仅当 facts.live-deploy.changed = true 或 facts.android-release.changed = true 时才检查";
+    expect(factPreconditionUnmet(either, { "live-deploy": noDeploy, "android-release": { changed: true } })).toBe(false);
+    expect(factPreconditionUnmet(either, { "live-deploy": noDeploy, "android-release": { changed: false } })).toBe(true);
+    expect(factPreconditionUnmet(either, { "live-deploy": noDeploy })).toBe(false);
+    expect(factPreconditionUnmet("facts.live-deploy.changed = true 的情形不算违反", { "live-deploy": noDeploy })).toBe(false);
+
+    const called: string[] = [];
+    await runModelRules([rule], mentions, async ({ rule: r }) => { called.push(r.topicId); return { applies: false, pass: true }; });
+    expect(called).toEqual([]);
+  });
+
+  it("v4.33 触发词：纯回复规则带触发词时，回复 / 工具 / 改动文件里都没出现就不调判定模型；出现（不分大小写）才调", async () => {
+    const apk: ActiveRule = { ...MODEL, topicId: "tk", ruleId: modelRuleId("tk"), spec: { ...SPEC, trigger: ["APK", "安装包"] } };
+    const plain: TurnEvidence = { assistantText: "查完日志了，是超时导致的。", editInputs: [], toolCalls: ["Read：server.ts"] };
+    expect(shouldRunModelRule(apk, plain)).toBe(false);
+    expect(shouldRunModelRule(apk, { ...plain, assistantText: "新的 apk 已经构建好" })).toBe(true);
+    expect(shouldRunModelRule(apk, { ...plain, toolCalls: ["Bash：ls 安装包目录"] })).toBe(true);
+    expect(shouldRunModelRule(apk, { ...plain, facts: { "changed-files": ["dist/app-release.APK"] } })).toBe(true);
+    expect(shouldRunModelRule({ ...apk, spec: { ...SPEC, trigger: [" ", ""] } }, plain)).toBe(true);   // 空触发词 = 没有触发词，照旧检查
+    const called: string[] = [];
+    await runModelRules([apk, MODEL], plain, async ({ rule }) => { called.push(rule.topicId); return { applies: false, pass: true }; });
+    expect(called).toEqual(["t1"]);
+  });
+
+  it("安卓发布关键词当触发词：讲安卓 / APK 发布的规则文字才给这组词；带上后，普通回合（推荐选项里有「部署」）不调判定模型，提到 APK / 安装包 / 改了 apps/android 才调", () => {
+    const forRule = (enforcement as { androidReleaseTriggerFor?: (text: string) => string[] | null }).androidReleaseTriggerFor;
+    const words = forRule?.("原生 App 发布：不得直接交付 APK 文件\n仅当本回合涉及原生 App 时才检查") ?? [];
+    expect(words).toEqual(expect.arrayContaining(["apk", "安装包", "安卓", "发版"]));
+    expect(forRule?.("页面排布：用线框图不用层级\n回复里出现页面区块排布时检查")).toBeNull();
+    const apk: ActiveRule = { ...MODEL, topicId: "ta", ruleId: modelRuleId("ta"), spec: { ...SPEC, trigger: words } };
+    const plain: TurnEvidence = { assistantText: "查完了，是预筛没生效。\n推荐选项：1. 部署 2. 归档会话", editInputs: [], toolCalls: ["Read：scripts/deploy-gui.sh"], facts: { "changed-files": ["apps/web/src/server.ts"] } };
+    expect(shouldRunModelRule(apk, plain)).toBe(false);
+    expect(shouldRunModelRule(apk, { ...plain, assistantText: "APK 已生成：dist/app-release.apk" })).toBe(true);
+    expect(shouldRunModelRule(apk, { ...plain, assistantText: "安装包发你了" })).toBe(true);
+    expect(shouldRunModelRule(apk, { ...plain, facts: { "changed-files": ["apps/android/app/build.gradle"] } })).toBe(true);
   });
 });

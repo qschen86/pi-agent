@@ -5,6 +5,8 @@ export const STATIC: Record<string, string> = {
   "/security-harness.js": "security-harness.js",
   "/dev-harness.css": "dev-harness.css",
   "/dev-harness.js": "dev-harness.js",
+  "/memory-harness.css": "memory-harness.css",
+  "/memory-harness.js": "memory-harness.js",
   "/open-source-release.css": "open-source-release.css",
   "/open-source-release.js": "open-source-release.js",
   "/communications.js": "communications.js",

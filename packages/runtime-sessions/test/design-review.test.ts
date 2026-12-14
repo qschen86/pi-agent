@@ -137,12 +137,44 @@ describe("manager：回合末视觉评审只记录、下一轮提醒，不续发
     expect(driver.turns[2]!.args.prompt).not.toContain("视觉评审");
   }, 60000);
 
-  it("没有问题记一条“没有发现明显问题”；模型失败如实记没评成；没有截图或没有评审器就不跑", async () => {
+  it("只提醒这次新发现的：已知问题只带一句数量；截图没变沿用上次结论时时间线不再记、也不提醒模型", async () => {
+    // 这一页还有 2 个早就报过的已知问题（不在 findings 里），这次新发现 1 个、确认修好 1 个
+    next = { status: "ok", reviewId: "r1", shots: 1, findings: [f({ regressed: true })], open: 3, resolved: 1 };
     const pid = await start();
     put("apps/web/public/notes.js", "// b\n");
     finish(0);
     await until(() => mgr.store.events(pid).some((e) => e.key === "design-review:1"), 15000);
-    expect(mgr.store.events(pid).find((e) => e.key === "design-review:1")!.text).toContain("没有发现明显问题");
+    const notice = mgr.store.events(pid).find((e) => e.key === "design-review:1")!.text!;
+    expect(notice).toContain("新发现 1 条问题（重要 1；只提醒");
+    expect(notice).toContain("修好后又出现");
+    expect(notice).toContain("另有 2 个已知问题还没解决，确认修好 1 个");
+    await until(() => mgr.store.binding(pid)!.status === "idle", 15000);
+    const end1 = mgr.store.events(pid).find((e) => e.kind === "turn-status" && e.turnNo === 1);
+    expect(end1?.gates?.find((g) => g.id === "design-review")).toMatchObject({ state: "advisory", summary: "新发现 1 条问题（重要 1，只提醒）" });
+
+    // 下一轮只提醒那 1 条新发现；这一轮截图没变：沿用上次结论
+    next = { status: "ok", reviewId: "r1", shots: 0, findings: [], open: 3, reused: true };
+    await send(pid, "review-turn-02", "继续");
+    await until(() => driver.turns.length === 2);
+    expect(driver.turns[1]!.args.prompt).toContain(designVisualReminderBlock([f({ regressed: true })]));
+    put("apps/web/public/notes.js", "// c\n");
+    finish(1);
+    await until(() => inputs.length === 2, 15000);
+    await until(() => mgr.store.binding(pid)!.status === "idle", 15000);
+    await until(() => mgr.store.events(pid).find((e) => e.kind === "turn-status" && e.turnNo === 2)?.gates?.find((g) => g.id === "design-review")?.state === "passed", 15000);
+    expect(mgr.store.events(pid).some((e) => e.key === "design-review:2")).toBe(false);
+    expect(mgr.store.events(pid).find((e) => e.kind === "turn-status" && e.turnNo === 2)?.gates?.find((g) => g.id === "design-review")?.summary).toBe("截图没变，沿用上次结论（3 个已知问题还没解决）");
+    await send(pid, "review-turn-03", "好");
+    await until(() => driver.turns.length === 3);
+    expect(driver.turns[2]!.args.prompt).not.toContain("视觉评审");
+  }, 60000);
+
+  it("没有新问题记一条“没有发现新问题”；模型失败如实记没评成；没有截图或没有评审器就不跑", async () => {
+    const pid = await start();
+    put("apps/web/public/notes.js", "// b\n");
+    finish(0);
+    await until(() => mgr.store.events(pid).some((e) => e.key === "design-review:1"), 15000);
+    expect(mgr.store.events(pid).find((e) => e.key === "design-review:1")!.text).toBe("视觉评审：上一轮改到的页面没有发现新问题");
 
     await until(() => mgr.store.binding(pid)!.status === "idle", 15000);
     next = { status: "failed", reason: "看图模型超时" };

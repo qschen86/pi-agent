@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { mkdtempSync, readFileSync, rmSync, mkdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { scanViolation, scanViolations } from "../src/scan-policy.mjs";
 import { createPiToolGate } from "../src/pi-approval-extension.js";
@@ -58,6 +58,47 @@ describe("长命令扫描守卫", () => {
   it.each(allowed)("放行：%s", (label, command) => {
     const input = label.startsWith("写入工具") ? { path: "notes.md", content: command } : { command };
     expect(scanViolation("bash", input, wt)).toBeUndefined();
+  });
+
+  // 夜检只提供了 E1/E2/E4/E5 的命令类别，没有原始证据包；以下是对应形状的复现。
+  describe("工作区外部署槽位定点读取", () => {
+    const home = homedir();
+    const slot = `${home}/.pi-agent-gui/slots/blue`;
+    it.each([
+      `grep -rn scanViolation ${slot}/skills/platform/diagnose-pwa`,
+      `grep -R SKILL ${slot}/skills/platform/`,
+      "grep -rn SKILL ~/.pi-agent-gui/slots/blue/skills/platform/",
+      "grep -rn SKILL $HOME/.pi-agent-gui/slots/blue/skills/platform/",
+      "grep -rn SKILL ${HOME}/.pi-agent-gui/slots/blue/skills/platform/",
+      `find ${slot}/skills/platform/diagnose-pwa -name '*.mjs'`,
+      `rg SCAN_TOO_BROAD ${slot}/packages/pi-runtime/src`,
+      `cd ${slot}/skills/platform && grep -rn SKILL .`,
+      "cd ~/.pi-agent-gui/slots/blue/skills/platform && grep -rn SKILL .",
+      "grep -n version ~/.pi-agent-gui/*.json",
+      "ls ~/.pi-agent-gui/*.json",
+    ])("放行定点读取：%s", (command) => {
+      expect(scanViolation("bash", { command }, wt)).toBeUndefined();
+    });
+    it.each([
+      `find ${home}/.pi-agent-gui ${home}/.pi ${home}/.claude -name '*.json'`,
+      `grep -rn foo ${home}`,
+      "find ~ -name '*.json'",
+      `grep -rn foo ${home}/.pi-agent-gui/slots`,
+      `grep -rn foo ${home}/.pi-agent-gui/slots/blue`,
+      "grep -rn foo ~/.pi-agent-gui/slots/*/skills/platform",
+      `grep -rn foo ${slot}/skills/../../../../..`,
+      `grep -rn foo ${slot}/skills/platform ${home}`,
+      `grep -rn foo ${home}/.pi-agent-gui/data`,
+    ])("保留宽范围扫描拦截：%s", (command) => {
+      expect(scanViolation("bash", { command }, wt)).toContain("SCAN_TOO_BROAD");
+    });
+    it("扫描规则放行后仍执行原来的只读权限检查", async () => {
+      const result = await createPiToolGate("pi-read-only")(
+        { toolName: "bash", toolCallId: "slot-read", input: { command: `grep -rn SKILL ${slot}/skills/platform` } },
+        { hasUI: false, ui: { confirm: async () => false } },
+      );
+      expect(result).toEqual({ block: true, reason: "Read-only conversation" });
+    });
   });
 
   it("同一轮命令里多处命中只报一条，且能列出全部", () => {

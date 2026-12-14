@@ -10,7 +10,7 @@
 import type { HealDoctor } from "./doctors.js";
 import type { UiContext } from "./ui-preview.js";
 import type { Assessment } from "../error-stats/store.js";
-import { PROMOTE_LABEL, promoteKey } from "../error-stats/promote.js";
+import { PROMOTE_LABEL, promoteKey, type PromoteTarget } from "../error-stats/promote.js";
 import type { Impact, UiIssueRecord } from "./store.js";
 import { boardOfFingerprint, type BoardId } from "./boards.js";
 import type { Plan } from "./policy.js";
@@ -58,8 +58,12 @@ export interface IntakeItem {
   coveredBy?: string;
   /** 允许自动开修复会话，但修完提交后必须等人类确认才部署（不走改动核对自动上线） */
   requireDeployConfirm?: boolean;
-  /** 只出提议、交人审核：不判收益、不分类、不自动开修复会话（经验升级提议走这条，Agent 不能自己改门禁） */
+  /** 只出提议、交人审核：不判收益、不分类（经验升级提议走这条，Agent 不能自己改门禁）。只有把握高的文档类提议会自动开会话起草，见 promoteTo */
   proposalOnly?: boolean;
+  /** 经验升级提议要升级成什么；文档类（doc）低风险可回退，把握高时自动开会话起草，提交后仍等人确认部署 */
+  promoteTo?: PromoteTarget;
+  /** 单次损耗档由来源直接给定（规则型来源，如每晚全部测试连红）：不再花钱让模型判 */
+  presetLoss?: { lossTier: 0 | 1 | 2 | 3; reason: string };
 }
 
 export interface IntakeSink {
@@ -125,7 +129,7 @@ export function statsItem(fingerprint: string, a: Assessment, rule?: string): In
   };
 }
 
-/** 经验升级提议 → 自愈候选：只交人审核（proposalOnly），批准后开会话也要人确认部署。 */
+/** 经验升级提议 → 自愈候选：交人审核（proposalOnly），批准后开会话也要人确认部署；把握高的文档类由自愈自动开会话起草。 */
 export function promoteItem(fingerprint: string, a: Assessment): IntakeItem {
   const target = a.promoteTo ? PROMOTE_LABEL[a.promoteTo] : "硬约束";
   const guard = "只新增或收紧：没有放宽、跳过、隔离、豁免或删除任何已有的门禁、测试、规则和基线";
@@ -141,8 +145,10 @@ export function promoteItem(fingerprint: string, a: Assessment): IntakeItem {
       `反复出现的根因（假设）：${a.rootCause}`, `代价：${a.impact}`,
       ...(a.proposal.length ? [`升级方案：${a.proposal.join("；")}`] : []),
       ...(a.benefit ? [`收益：${a.benefit}`] : []), `成本：${a.cost}`, ...(a.risk ? [`误伤风险：${a.risk}`] : []),
-      "这是经验升级提议：只交你审核，不会自动修改；批准后开的修复会话也要你确认才部署"
+      a.promoteTo === "doc" && a.confidence === "high"
+        ? "这是文档类经验升级提议：只改文档、可回退，平台会自动开会话起草；提交后要你确认才部署"
+        : "这是经验升级提议：只交你审核，不会自动修改；批准后开的修复会话也要你确认才部署"
     ],
-    proposalOnly: true, requireDeployConfirm: true
+    proposalOnly: true, requireDeployConfirm: true, ...(a.promoteTo ? { promoteTo: a.promoteTo } : {})
   };
 }

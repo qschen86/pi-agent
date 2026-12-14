@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ENFORCEMENT_PROMPT_MARK, activeRulesOf, modelRuleId, composeFeedback, enforcementRule, frontendFilesOf, runRules, turnEvidence, unfinishedChainStart, type ActiveRule } from "../src/memory-enforcement.js";
+import { ENFORCEMENT_PROMPT_MARK, activeRulesOf, modelRuleId, composeFeedback, enforcementRule, frontendFilesOf, memoryCheckResults, runRules, turnEvidence, unfinishedChainStart, type ActiveRule } from "../src/memory-enforcement.js";
 import { RuntimeSessionManager } from "../src/manager.js";
 import type { ProjectedEvent } from "../src/types.js";
 import { dirtyChanges, type WorkspaceSnapshot } from "../src/workspace-evidence.js";
@@ -169,6 +169,17 @@ describe("evidence & feedback", () => {
     expect(msg.split("怎么改：")).toHaveLength(2);
     expect(msg).not.toContain("（1）");
   });
+  it("memoryCheckResults：每条登记规则一个结果；通过 / 不通过 / 未检查之外的都是不适用，模型规则标 model", () => {
+    const model: ActiveRule = { topicId: "t-2", ruleId: modelRuleId("t-2"), statement: "s", topic: "模型规则", title: "x", spec: { node: "turn-end", scope: "a", criteria: "b", feedback: "c" } };
+    const skip: ActiveRule = { ...RULE, topicId: "t-3" }, na: ActiveRule = { topicId: "t-4", ruleId: "entry-domain", statement: "s", topic: "域名" };
+    expect(memoryCheckResults([RULE, model, skip, na], { passed: [model], failed: [{ rule: RULE, title: "t", problem: "没有对照表", fix: "补" }], skipped: [{ rule: skip, note: "这一轮没改界面" }] })).toEqual([
+      { topicId: "t-1", ruleId: "ui-change-screenshot-table", by: "code", o: "fail", note: "没有对照表" },
+      { topicId: "t-2", ruleId: "model:t-2", by: "model", o: "pass" },
+      { topicId: "t-3", ruleId: "ui-change-screenshot-table", by: "code", o: "skip", note: "这一轮没改界面" },
+      { topicId: "t-4", ruleId: "entry-domain", by: "code", o: "na" }
+    ]);
+  });
+
   it("未登记的规则 id 被忽略，不会让回合失败", () => {
     expect(runRules([{ ...RULE, ruleId: "no-such-rule" }], { assistantText: "x", editInputs: [EDIT] })).toEqual({ failed: [], passed: [], skipped: [] });
   });
@@ -184,6 +195,11 @@ describe("entry-domain rule（入口链接只用国内入口域名）", () => {
     expect([rule.scope, rule.criteria, rule.feedback].every((x) => x.length > 10)).toBe(true);
     expect(rule.fits("所有入口链接和验收核查都使用 console.example.com，不再用 primary.example.com。")).toBe(true);
     expect(rule.fits("改动前先确认需求和方案。")).toBe(false);
+  });
+  it("v4.33：记忆写成「备用域名 / 主域名」也能挂这条代码规则（线上那条就是这样写的，之前挂不上只能每轮调模型判）", () => {
+    expect(rule.fits("验收和所有对外链接（含分享链接）一律使用备用域名，不要使用主域名。")).toBe(true);
+    expect(rule.fits("所有验收、公网核查和对外入口链接都一律使用备用域名，不要使用主域名。")).toBe(true);
+    expect(rule.fits("备用域名的证书要每月检查一次。")).toBe(false);
   });
   it("回复里没有入口网址：不检查", () => {
     expect(rule.applies(run("已改好，测试通过。"))).toBe(false);
@@ -386,6 +402,55 @@ describe("manager: 回合结束校验强约束", () => {
     expect(driver.turns).toHaveLength(3);
   }, 45000);
 
+  it("回合结束按最新规则检查：老会话首轮登记的是模型规则，记忆库后来把它改挂代码规则 → 下一轮起不再调判定模型；读不到 / 找不到编号照登记时的查；不再是强约束就不查", async () => {
+    // 线上 2026-12-13：「备用域名」夜里已改挂 entry-domain，但开着的老会话登记的是首轮快照，仍每轮调一次判定模型
+    const DOMAIN: ActiveRule = { topicId: "t-dom", ruleId: modelRuleId("t-dom"), statement: "验收和所有对外链接一律使用备用域名，不要使用主域名。", topic: "对外的备用域名", title: "入口链接只能用备用域名", spec: { node: "turn-end", scope: "回复里给了入口链接时检查", criteria: "链接用备用域名", feedback: "换成备用域名" } };
+    mgr.setPublicMemoryProvider(() => ({ text: "【平台公共记忆】\n强约束：\n- 验收和所有对外链接一律使用备用域名。", count: 1, rules: [DOMAIN] }));
+    const seen: string[] = [];
+    mgr.setModelRuleJudge(async ({ rule }) => { seen.push(rule.ruleId); return { applies: true, pass: true }; });
+    const pid = await start();
+    const LINK = "入口：https://console.example.com";
+    const passedTitles = () => mgr.store.events(pid).filter((e) => e.enforcement?.phase === "passed").map((e) => e.enforcement!.rules[0]!.ruleId);
+    const next = async (n: number) => {
+      await mgr.sendTurn(pid, { idempotencyKey: `enf-latest-${n}`, prompt: "继续", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+      await until(() => driver.turns.length === n + 1, 12000);
+      say(n, LINK);
+      driver.turns[n]!.finish({ status: "completed" });
+      await until(() => passedTitles().length === n + 1, 12000);
+    };
+    say(0, LINK);
+    driver.turns[0]!.finish({ status: "completed" });
+    await until(() => passedTitles().length === 1, 12000);
+    expect(seen).toEqual(["model:t-dom"]);   // 没装查询：照登记的模型规则查
+
+    // 记忆库里这条现在挂的是代码规则
+    let latest: Map<string, ActiveRule | null> | null = new Map([["t-dom", { topicId: "t-dom", ruleId: "entry-domain", statement: DOMAIN.statement, topic: DOMAIN.topic }]]);
+    const asked: string[][] = [];
+    (mgr as unknown as { setPublicMemoryRuleResolver?: (fn: (ids: readonly string[]) => Map<string, ActiveRule | null> | null) => void }).setPublicMemoryRuleResolver?.((ids) => { asked.push([...ids]); return latest; });
+    await next(1);
+    expect(seen).toEqual(["model:t-dom"]);   // 第 2 轮不再调判定模型
+    expect(passedTitles()).toEqual(["model:t-dom", "entry-domain"]);
+    expect(asked.at(-1)).toEqual(["t-dom"]);   // 只问登记过的条目，后来新增的强约束不追加
+
+    // 记忆库读不到、或找不到这个编号（主题合并换了编号）：照登记时的查，不漏检
+    latest = null;
+    await next(2);
+    latest = new Map();
+    await next(3);
+    expect(seen).toEqual(["model:t-dom", "model:t-dom", "model:t-dom"]);
+
+    // 这条记忆已经不是带规则的强约束（改成软约束）：老会话也不再查
+    latest = new Map([["t-dom", null]]);
+    await mgr.sendTurn(pid, { idempotencyKey: "enf-latest-4", prompt: "继续", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+    await until(() => driver.turns.length === 5, 12000);
+    say(4, LINK);
+    driver.turns[4]!.finish({ status: "completed" });
+    await until(() => mgr.store.binding(pid)!.turns.at(-1)?.status === "completed" && !mgr.store.binding(pid)!.turns.at(-1)?.completionPending, 12000);
+    await tick(300);
+    expect(seen).toHaveLength(3);
+    expect(passedTitles()).toHaveLength(4);
+  }, 60000);
+
   it("按功能事实核对（原生 App 发布）：改了 apps/android 但发布目录没推进 → 不通过并把事实交给判定模型；补发布后 release.json 前进 → 通过", async () => {
     const APK: ActiveRule = { topicId: "t-apk", ruleId: modelRuleId("t-apk"), statement: "涉及原生 App，部署就包含 App 的发布。", topic: "原生 App 发布", title: "原生 App 改动要推进到发布", spec: { node: "turn-end", scope: "facts.changed-files 含 apps/android/ 文件才检查", criteria: "facts.android-release.changed 必须为 true", feedback: "运行打包发布脚本，让 release.json 推进", probes: ["changed-files", "android-release"] } };
     mgr.setPublicMemoryProvider(() => ({ text: "【平台公共记忆】\n强约束：\n- 涉及原生 App，部署就包含 App 的发布。", count: 1, rules: [APK] }));
@@ -431,6 +496,64 @@ describe("manager: 回合结束校验强约束", () => {
     await tick(300);
     expect(driver.turns).toHaveLength(3);
     expect((await mgr.injections(pid)).checks.map((c) => c.phase)).toEqual(["failed", "failed", "exhausted"]);
+  }, 45000);
+
+  it("记忆 harness 台账的观察点：注入带轮次与条目，每次检查给出每条登记规则的结果和平台随后的动作", async () => {
+    type Checked = Parameters<NonNullable<NonNullable<Parameters<RuntimeSessionManager["setPublicMemoryObserver"]>[0]>["checked"]>>[0];
+    const injected: unknown[] = [], checked: Checked[] = [];
+    mgr.setPublicMemoryProvider(() => ({ text: "【平台公共记忆】\n强约束：\n- 界面改动后用表格对照改前改后截图。", count: 1, onDemand: 3, rules: [RULE], topicIds: ["t-1", "t-2"] }));
+    mgr.setPublicMemoryObserver({ injected: (c) => { injected.push(c); }, checked: (c) => { checked.push(c); } });
+    const pid = await start();
+    expect(injected).toEqual([{ platformSessionId: pid, runtimeKind: "codex", turnNo: 1, kind: "first", topicIds: ["t-1", "t-2"], ruleIds: ["ui-change-screenshot-table"], onDemand: 3 }]);
+    // 第 1 轮改了界面没给对照表 → 不通过并打回；平台自己加的截图来源检查这一轮不适用
+    say(0, "已改好。", true);
+    driver.turns[0]!.finish({ status: "completed" });
+    await until(() => driver.turns.length === 2, 12000);
+    expect(checked).toHaveLength(1);
+    expect(checked[0]).toMatchObject({ platformSessionId: pid, runtimeKind: "codex", turnNo: 1, since: 1, attempt: 0, action: "feedback" });
+    expect(checked[0]!.results).toEqual([
+      { topicId: "t-1", ruleId: "ui-change-screenshot-table", by: "code", o: "fail", note: expect.stringContaining("截图对照表") },
+      { topicId: "platform-browser", ruleId: "platform-screenshot-provenance", by: "code", o: "na" }
+    ]);
+    // 第 2 轮补上 → 通过；同一条补救链（since 相同），attempt 递增
+    say(1, TABLE);
+    driver.turns[1]!.finish({ status: "completed" });
+    await until(() => checked.length === 2, 12000);
+    expect(checked[1]).toMatchObject({ turnNo: 2, since: 1, attempt: 1, action: "pass" });
+    expect(checked[1]!.results[0]).toEqual({ topicId: "t-1", ruleId: "ui-change-screenshot-table", by: "code", o: "pass" });
+    // 观察者抛错不影响会话
+    mgr.setPublicMemoryObserver({ checked: () => { throw new Error("ledger down"); } });
+    await mgr.sendTurn(pid, { idempotencyKey: "enf-obs-3", prompt: "再看一眼", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+    await until(() => driver.turns.length === 3, 12000);
+    say(2, "看过了，没问题。");
+    driver.turns[2]!.finish({ status: "completed" });
+    await until(() => mgr.store.binding(pid)!.turns.at(-1)?.status === "completed" && mgr.store.binding(pid)!.turns.length === 3, 12000);
+  }, 45000);
+
+  it("记忆 harness 台账的观察点：这一轮没有适用的规则也留一次检查记录（none），每条规则都是不适用", async () => {
+    const seen: Array<{ action: string; o: string[] }> = [];
+    mgr.setPublicMemoryObserver({ checked: (c) => { seen.push({ action: c.action, o: c.results.map((r) => r.o) }); } });
+    await start();
+    say(0, "这个问题的答案是 42。");
+    driver.turns[0]!.finish({ status: "completed" });
+    await until(() => seen.length === 1, 12000);
+    expect(seen).toEqual([{ action: "none", o: ["na", "na"] }]);
+  }, 30000);
+
+  it("记忆 harness 台账的观察点：提醒次数用完记 exhausted", async () => {
+    const actions: string[] = [];
+    mgr.setPublicMemoryObserver({ checked: (c) => { actions.push(`${c.turnNo}:${c.attempt}:${c.action}`); } });
+    await start();
+    say(0, "已改好。", true);
+    driver.turns[0]!.finish({ status: "completed" });
+    await until(() => driver.turns.length === 2, 12000);
+    say(1, "还是没图");
+    driver.turns[1]!.finish({ status: "completed" });
+    await until(() => driver.turns.length === 3, 12000);
+    say(2, "仍然没图");
+    driver.turns[2]!.finish({ status: "completed" });
+    await until(() => actions.length === 3, 12000);
+    expect(actions).toEqual(["1:0:feedback", "2:1:feedback", "3:2:exhausted"]);
   }, 45000);
 
   it("第一次就做到了：也留一条「通过」的校验记录（卡片里看得到平台检查过）", async () => {
@@ -533,4 +656,77 @@ describe("manager: 回合结束校验强约束", () => {
     await tick(300);
     expect(driver.turns).toHaveLength(2);
   }, 30000);
+
+  it("观察期（observe）：不通过只记账、不续发、不标红门禁；转正（enforce）后立即打回", async () => {
+    const obsRule: ActiveRule = { ...RULE, mode: "observe" };
+    let current: ActiveRule = obsRule;
+    mgr.setPublicMemoryProvider(() => ({ text: "【平台公共记忆】\n- 界面改动后用表格对照改前改后截图。", count: 1, rules: [obsRule] }));
+    mgr.setPublicMemoryRuleResolver(() => new Map([[RULE.topicId, current]]));
+    const checked: Array<{ turnNo: number; action: string; mode?: string; o?: string }> = [];
+    mgr.setPublicMemoryObserver({
+      checked: (c) => {
+        const hit = c.results.find((r) => r.topicId === RULE.topicId);
+        checked.push({ turnNo: c.turnNo, action: c.action, mode: hit?.mode, o: hit?.o });
+      }
+    });
+    const pid = await start();
+    say(0, "已改好样式。", true);
+    driver.turns[0]!.finish({ status: "completed" });
+    await until(() => checked.length === 1, 12000);
+    await tick(500);
+    // 观察期不打回（没有第 2 轮）、不在会话里发强约束未通过通知，但台账记了 action=observe、o=fail、mode=observe
+    expect(driver.turns).toHaveLength(1);
+    expect(mgr.store.events(pid).some((e) => e.enforcement)).toBe(false);
+    expect(checked[0]).toEqual({ turnNo: 1, action: "observe", mode: "observe", o: "fail" });
+
+    // 转正后下一轮不通过立即打回
+    current = { ...RULE, mode: "enforce" };
+    await mgr.sendTurn(pid, { idempotencyKey: "enf-promote-1", prompt: "再改一下样式", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+    await until(() => driver.turns.length === 2, 12000);
+    say(1, "又改好了。", true);
+    driver.turns[1]!.finish({ status: "completed" });
+    await until(() => driver.turns.length === 3, 12000);
+    expect(driver.turns[2]!.args.prompt).toContain(ENFORCEMENT_PROMPT_MARK);
+    expect(checked.at(-1)).toMatchObject({ turnNo: 2, action: "feedback", o: "fail" });
+  }, 45000);
+});
+
+describe("2B 规则救回：截图对照表与北京时间误报修复", () => {
+  const shotRule = enforcementRule("ui-change-screenshot-table")!;
+  const bjRule = enforcementRule("beijing-time")!;
+
+  it("ui-change-screenshot-table：排除 .design/ 手册页与纯 version-web-assets 版本号变动；支持反引号截图路径与新页面多行表格", () => {
+    // 1. .design/handbook.html 不算前端界面改动
+    expect(shotRule.applies({ assistantText: "更新设计手册", editInputs: ["apps/web/.design/handbook.html", "apps/word-detective/.design/handbook.html"] })).toBe(false);
+    // 2. 仅运行 version-web-assets 改动 index.html 不算界面改动；直接改 index.html 仍检查
+    expect(shotRule.applies({ assistantText: "更新资源版本号", editInputs: ["apps/web/public/index.html"], toolCalls: ["bash：node scripts/version-web-assets.mjs"] })).toBe(false);
+    expect(shotRule.applies({ assistantText: "改了首页结构", editInputs: ["apps/web/public/index.html"], toolCalls: ["edit：apps/web/public/index.html"] })).toBe(true);
+    // 3. 平台反引号截图路径：一行两图通过
+    const backtickCompare = "| 维度 | 改前 | 改后 |\n| --- | --- | --- |\n| 手机浅色 | `.platform-browser/rt-1/before.png` | `.platform-browser/rt-1/after.png` |";
+    expect(shotRule.check({ assistantText: backtickCompare, editInputs: ["apps/web/public/styles.css"] }).pass).toBe(true);
+    // 4. 新页面无改前：标注「新页面」且表格至少 2 行带真实截图路径通过；普通修改单图仍不通过
+    const newPageTable = "这是新页面，没有「改前」。\n| 画面 | 截图 | receiptId |\n| --- | --- | --- |\n| 手机浅色 | `.platform-browser/rt-1/a.png` | a |\n| 手机夜间 | `.platform-browser/rt-1/b.png` | b |";
+    expect(shotRule.check({ assistantText: newPageTable, editInputs: ["apps/web/public/memory-harness.js"] }).pass).toBe(true);
+    const oldPageSingle = "| 画面 | 截图 |\n| --- | --- |\n| 手机浅色 | `.platform-browser/rt-1/a.png` |\n| 手机夜间 | `.platform-browser/rt-1/b.png` |";
+    expect(shotRule.check({ assistantText: oldPageSingle, editInputs: ["apps/web/public/styles.css"] }).pass).toBe(false);
+  });
+
+  it("beijing-time：放行主时刻在前括号补充 UTC 的表格行与北京时间表头，真实违规仍精准拦下", () => {
+    // 历史唯一误报（rt-c60bac34fb774825）：主时刻已是北京时间、括号里补 UTC
+    const fpRow = "| 排队 | 登记 17:55:59 → 预发开始 18:06:25（09:55:59 → 10:06:25 UTC） | 约 10 分钟 |";
+    expect(bjRule.applies({ assistantText: fpRow, editInputs: [] })).toBe(false);
+    // 表头已写明北京时间时，括号里的补充不误报
+    const tableWithHeader = "| 阶段 | 北京时间 |\n| --- | --- |\n| 预发 | 18:06（10:06 UTC） |";
+    expect(bjRule.applies({ assistantText: tableWithHeader, editInputs: [] })).toBe(false);
+    // 历史 5 条真实违规全部仍不通过
+    for (const bad of [
+      "任务记录里也有对应的记录：13:07:38（UTC）发送成功",
+      "只花了 16s（10:16:18 到 10:16:35 UTC）",
+      "直到 23:55（UTC；本机时间 11-12 15:55）它才第一次引用自己的 worktree 路径",
+      "目前只有 1 条，下次运行在 2026-11-13 03:11 UTC"
+    ]) {
+      expect(bjRule.applies({ assistantText: bad, editInputs: [] }), bad).toBe(true);
+      expect(bjRule.check({ assistantText: bad, editInputs: [] }).pass, bad).toBe(false);
+    }
+  });
 });

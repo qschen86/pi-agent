@@ -15,13 +15,13 @@ import { snapshotWorkspace, changedFilesSince, type WorkspaceSnapshot } from "./
 import { attributeBoundary, boundaryChanges, boundaryNotice, snapshotBoundary, type BoundarySnapshot } from "./boundary-watch.js";
 import { DESIGN_POLISH_FIX, POLISH_BACKGROUND_MINUTES, designPolishCard, designPolishProblemLines, designPolishReminderBlock, isPolishBudgetReason, isPolishUiFile, polishUnchecked, visualBaselineNote, type DesignPolishCard, type DesignPolishChecker, type DesignPolishResult } from "./design-polish.js";
 import { DESIGN_DRIFT_FIX, DESIGN_UI_INTENT, MAX_LEGACY_SHOWN, designContextBlock, designDriftProblemLines, designLegacyLine, designLegacyReminderBlock, designReminderBlock, hasDesignSystem, isDesignUiFile, type DesignDriftChecker, type DesignLegacyChecker, type DesignLegacyFinding } from "./design-drift.js";
-import { renderDesignAppSection, renderDesignRevisionChange, resolveDesignContext, type DesignContextResolution } from "./design-context.js";
+import { designTargetAppIds, renderDesignAppSection, renderDesignRevisionChange, resolveDesignContext, type DesignContextResolution } from "./design-context.js";
 import { designGrantAuditNotice, designGrantPromptBlock, type DesignGrantAuditor, type SessionDesignGrant } from "./design-grants.js";
 import { collectDesignChanges, designModesFileOf, setDesignModeOverridesFile, type DesignChangeSet } from "./design-contract.js";
 import { designVisualLine, designVisualReminderBlock, type DesignVisualFinding, type DesignVisualReviewer } from "./design-review.js";
 import { designCandidateCard, designCandidateNotice, previewRunsOfTurn, type DesignCandidateChecker } from "./design-candidate.js";
 import { beforeAfterFact, readProbeStates, READER_PROBE_IDS, type ProbeReaders } from "./memory-probes.js";
-import { activeRulesOf, composeFeedback, probeIdsOf, ENFORCEMENT_PROMPT_MARK, enforcementRule, MAX_ENFORCEMENT_RETRIES, runModelRules, runRules, ruleTitleOf, turnEvidence, unfinishedChainStart, type ActiveRule, type ModelRuleJudge } from "./memory-enforcement.js";
+import { activeRulesOf, composeFeedback, memoryCheckResults, probeIdsOf, refreshActiveRules, type RuleResolver, ENFORCEMENT_PROMPT_MARK, enforcementRule, MAX_ENFORCEMENT_RETRIES, runModelRules, runRules, ruleTitleOf, turnEvidence, unfinishedChainStart, type ActiveRule, type MemoryCheckObservation, type ModelRuleJudge } from "./memory-enforcement.js";
 import { platformLookups, type PlatformLookupItem } from "./platform-memory-lookups.js";
 import { sessionImageIndex } from "./image-index.js";
 import { PLATFORM_SKILLS_ROOT, preparePlatformPrompt, prependPlatformPreamble, type PlatformSkillInfo } from "./platform-skills.js";
@@ -34,7 +34,7 @@ import { DELIVERABLE_FIX, deliverableProblems, type DeliverableFileChecker } fro
 import { evaluationPermission, normalizeEvaluation } from "./evaluation.js";
 import type { EvaluationBoundary } from "./evaluation.js";
 import { COMPARE_WORKTREE_PERMISSION_MODES, defaultPermissionMode, effectivePermissionMode, permissionOption, permissionOptions, readOnlyPermissionMode } from "./permissions.js";
-import { addSessionWorktree, addWorktree, applyPatch, defaultBase, gitWorkspaceInfo, insideRepo, laneDiff, removeSessionWorktree, removeSessionWorktreeIfMerged, removeWorktree, sessionWorktreeBranch, sessionWorktreePath, worktreePath } from "./worktree.js";
+import { addSessionWorktree, addWorktree, applyPatch, defaultBase, gitWorkspaceInfo, insideRepo, laneDiff, removeSessionWorktree, removeSessionWorktreeIfMerged, removeWorktree, sessionWorktreeBranch, sessionWorktreePath, treeHasPath, worktreePath } from "./worktree.js";
 import type { GitWorkspaceInfo, LaneDiff } from "./worktree.js";
 import type { PermissionMode } from "./permissions.js";
 /**
@@ -77,11 +77,11 @@ import { COMPARE_MAX_LANES, REQUIRED_FOR_CREATE, RUNTIME_KINDS, RUNTIME_LABEL } 
 import type { PlatformEnforcement } from "./types.js";
 import { dailyUsage, summarizeUsage, usageCalls, usageTime } from "./usage.js";
 
-import { AttachmentStore } from "./attachments.js";
-import type { ImageAttachment } from "./attachments.js";
+import { AttachmentStore, formatAttachmentBytes, isFileAttachment } from "./attachments.js";
+import type { ImageAttachment, MaterializedSessionFile } from "./attachments.js";
 import type { ModelInvocationPort } from "@pi-agent/model-port";
 import { pendingSessionTitle, SessionTitleWorker } from "./session-title.js";
-import { QUOTA_RESUME_MARGIN_MS, QUOTA_RESUME_MAX_STREAK, QUOTA_RESUME_PROMPT, filterQuotaWindowsForModel, planQuotaResume, stillExhaustedUntil } from "./quota-resume.js";
+import { QUOTA_RESUME_MARGIN_MS, QUOTA_RESUME_MAX_STREAK, QUOTA_RESUME_PROMPT, filterQuotaWindowsForModel, isQuotaExpiryWindow, planQuotaResume, stillExhaustedUntil } from "./quota-resume.js";
 import { AUTO_REDEPLOY_LIMIT, RETRY_REPLY, canonicalizeQuickActions, lastAssistantMessage, lastDeploymentOutcome, lastTurnEnd, quotaInterruptedReplies, QuickReplyService, withDeploymentPriority } from "./quick-replies.js";
 import type { QuickReplyResult } from "./quick-replies.js";
 import { DIGEST_KEEP, TURN_DIGEST_POLICY_VERSION, TurnDigestService, digestInputHash, digestRootTurn, digestTurnNos, turnDigestInput, turnDigestSource } from "./turn-digest.js";
@@ -153,6 +153,8 @@ export interface ManagerOptions {
   /** 测试：不在构造时自动核对 */
   skipRecovery?: boolean;
   historyCacheMs?: number;
+  /** 测试：替换会话 worktree 的检出（默认 git worktree add），用来控制检出何时完成 */
+  addSessionWorktree?: (repoRoot: string, path: string, branch: string, commit: string) => Promise<void>;
   /** Platform metadata completion; production wires an isolated no-tools model port. */
   titlePort?: ModelInvocationPort;
   /**
@@ -356,6 +358,8 @@ export interface ComparisonView {
 }
 
 const ACTIVE: SessionStatus[] = ["creating", "running", "waiting-input", "stopping"];
+/** 会话 worktree 后台检出期间的状态说明；检出完成后换回「提交中」 */
+const PREPARING_WORKTREE = "正在准备工作目录";
 /** 排队消息上限：条数与单条长度（与续聊一致） */
 export const OUTBOX_LIMITS = { count: 20, prompt: 100_000 };
 const OUTBOX_ID = /^[A-Za-z0-9_-]{8,64}$/;
@@ -572,6 +576,7 @@ export class RuntimeSessionManager extends EventEmitter {
   private boundaryBaselines = new Map<string, { turnNo: number; snap: BoundarySnapshot }>();
   private designDriftEnforcement = new Map<string, { turnNo: number; attempt: number; since: number }>();
   private designUiTouched = new Set<string>();
+  private designTouchedApps = new Map<string, string[]>();
   /** 已提示过「设计基线等人重新绑定」的会话（每个会话只提示一次）。 */
   private designBaselineNoticed = new Set<string>();
   // 生效设计上下文（WP2）：宿主给 revision 表位置后，注入时按应用展开「哪一版合同在生效 + token 入口 + 组件索引」。
@@ -671,6 +676,11 @@ export class RuntimeSessionManager extends EventEmitter {
   private readonly approvalTtlMs: number;
   private readonly questionTtlMs: number;
   private readonly historyCacheMs: number;
+  private readonly addSessionWorktree: (repoRoot: string, path: string, branch: string, commit: string) => Promise<void>;
+  /** 正在执行的创建（按 idempotencyKey）：同一个键的重试等第一次的结果，不再并发检出第二份 worktree */
+  private creating = new Map<string, Promise<unknown>>();
+  /** 会话 worktree 正在后台检出：完成前 schedule 跳过这个会话（首轮不派发），检出完成或失败后移除 */
+  private preparingWorktrees = new Map<string, Promise<void>>();
   private historyCache = new Map<RuntimeKind, { at: number; rootsKey: string; items: HistoryItem[]; coverage: string; notes: string[] }>();
   private readCache = new Map<string, { at: number; read: HistoryRead; seqd: ProjectedEvent[] }>();
   private discovered = new Map<string, { kind: RuntimeKind; item: HistoryItem }>();
@@ -727,6 +737,7 @@ export class RuntimeSessionManager extends EventEmitter {
     this.authAutoVerifyRetryMs = opts.authAutoVerifyRetryMs ?? AUTH_AUTO_VERIFY_RETRY_MS;
     this.questionTtlMs = opts.questionTtlMs ?? 0;
     this.historyCacheMs = opts.historyCacheMs ?? 30_000;
+    this.addSessionWorktree = opts.addSessionWorktree ?? addSessionWorktree;
     if (opts.platformSkills) {
       this.platformSkillsRoot = opts.platformSkills.root ?? PLATFORM_SKILLS_ROOT;
       if (opts.platformSkills.switchesFile) this.platformSkillSwitches = new PlatformSkillSwitches(opts.platformSkills.switchesFile, this.platformSkillsRoot);
@@ -1137,8 +1148,8 @@ export class RuntimeSessionManager extends EventEmitter {
         || b.turns.at(-1)?.turnNo !== q.turnNo || sampled <= Date.parse(q.createdAt)
         || Date.parse(q.scheduledFor) <= now + 1000) continue;
       const filter = this.quotaModelFilter(b);
-      const before = filterQuotaWindowsForModel(previous, filter);
-      const after = filterQuotaWindowsForModel(current, filter);
+      const before = filterQuotaWindowsForModel(previous, filter).filter((w) => !isQuotaExpiryWindow(w));
+      const after = filterQuotaWindowsForModel(current, filter).filter((w) => !isQuotaExpiryWindow(w));
       // 所有当前窗口都明确可用才唤醒；未知读数、仍耗尽的周窗口和无关模型组不能放行。
       if (!after.length || !after.every(w => typeof w.usedPercent === "number" && Number.isFinite(w.usedPercent) && w.usedPercent >= 0 && w.usedPercent < 99)) continue;
       const recovered = before.some(old => {
@@ -1250,6 +1261,16 @@ export class RuntimeSessionManager extends EventEmitter {
   async create(input: CreateInput, actor: string): Promise<{ session: SessionBinding; operation: OperationRecord; replayed: boolean }> {
     const key = String(input.idempotencyKey ?? "").trim();
     if (!/^[A-Za-z0-9_-]{8,80}$/.test(key)) throw new RuntimeError("缺少有效的 idempotencyKey", 400, "RT_INPUT");
+    // 网关超时后页面会用同一个键重试：第一次还没落盘时，重试若并发往下走会再检出一份 worktree（成了没人认领的孤儿）。
+    // 同一个键排队：等前一次结束，再按已落盘的操作记录重放（或在前一次失败后重新创建）。
+    for (let inflight = this.creating.get(key); inflight; inflight = this.creating.get(key)) await inflight.catch(() => undefined);
+    const run = this.createOnce(input, actor, key);
+    this.creating.set(key, run);
+    try { return await run; }
+    finally { if (this.creating.get(key) === run) this.creating.delete(key); }
+  }
+
+  private async createOnce(input: CreateInput, actor: string, key: string): Promise<{ session: SessionBinding; operation: OperationRecord; replayed: boolean }> {
     const attachments = this.attachments.resolve(input.attachmentIds, actor);
     const inputHash = this.imageInputHash(input, attachments);
     const origin = inputOrigin(input.origin, actor), segments = input.segments;
@@ -1285,18 +1306,14 @@ export class RuntimeSessionManager extends EventEmitter {
       if (!info) throw new RuntimeError("工作目录不在 git 仓库里（或仓库还没有提交），不能用独立 worktree", 400, "RT_INPUT");
       if (!underRoots(info.repoRoot, this.workspaceRoots(input.runtimeKind))) throw new RuntimeError(`仓库根 ${info.repoRoot} 不在允许的工作目录根里，worktree 放不进去`, 400, "RT_INPUT");
       const base = await defaultBase(info.repoRoot);
+      // 子目录没提交进 base 时 worktree 里不会有它：检出前就拒绝，不用先检出再删
+      if (info.subdir && !(await treeHasPath(info.repoRoot, base.commit, info.subdir))) throw new RuntimeError(`子目录 ${info.subdir} 没有提交进 ${base.ref}，worktree 里没有它`, 400, "RT_INPUT");
       const path = sessionWorktreePath(info.repoRoot, platformSessionId);
       const branch = sessionWorktreeBranch(platformSessionId);
-      try { await addSessionWorktree(info.repoRoot, path, branch, base.commit); }
-      catch (e) { throw new RuntimeError((e as Error).message, 400, "RT_INPUT"); }
-      const inner = info.subdir ? join(path, info.subdir) : path;
-      if (!existsSync(inner)) {
-        await removeSessionWorktreeIfMerged(info.repoRoot, path, branch, base.ref).catch(() => undefined);
-        throw new RuntimeError(`子目录 ${info.subdir} 没有提交进 ${base.ref}，worktree 里没有它`, 400, "RT_INPUT");
-      }
+      // 检出整个仓库可能要几十秒（大仓库、磁盘忙），放到会话落盘之后在后台做：创建请求马上返回，不撞网关超时。
       worktree = { repoRoot: info.repoRoot, path, branch, baseRef: base.ref, baseCommit: base.commit, subdir: info.subdir };
       createdWorktree = true;
-      workspace = inner;
+      workspace = info.subdir ? join(path, info.subdir) : path;
     }
     const operationId = `op-${randomUUID().replace(/-/g, "").slice(0, 16)}`;
     const clientMessageId = randomUUID();
@@ -1331,7 +1348,7 @@ export class RuntimeSessionManager extends EventEmitter {
         evidence: { requested: true as const, runtimeConfirmed: "not_collected" as const }
       } } : {}),
       createdAt: { at: now, source: "platform" }, lastActivityAt: { at: now, source: "platform" },
-      bindingRevision: 1, creationOperationId: operationId, status: "creating", statusReason: "提交中",
+      bindingRevision: 1, creationOperationId: operationId, status: "creating", statusReason: createdWorktree ? PREPARING_WORKTREE : "提交中",
       observation: "live", turns: deferFirstTurn ? [] : [turn], coverage: "complete",
       ...(scheduledFor ? { scheduledCreate: true as const, outbox: [{ messageId: createHash("sha256").update(`first:${key}`).digest("hex").slice(0, 32), prompt, scheduledFor, actor, ...originFields(origin, segments), createdAt: now, ...(attachments.length ? { attachments } : {}), ...(effort ? { effort } : {}) }] } : {})
     };
@@ -1349,6 +1366,7 @@ export class RuntimeSessionManager extends EventEmitter {
       binding.status = "idle"; binding.statusReason = scheduledFor ? "等待预约发送" : input.roomRef ? "等待人类 @" : "等待部署完成后发送";
       op.state = "confirmed"; delete op.turnNo;
       const publication = this.store.createSessionOperation(binding, op);
+      if (!publication.replayed && worktree && createdWorktree) this.prepareSessionWorktree(platformSessionId, worktree);
       // 首条消息的图片先绑定到会话，排队消息出队时还要用
       this.attachments.attach(attachments.map(a => a.attachmentId), actor, platformSessionId);
       this.emit("directory", {});
@@ -1357,10 +1375,10 @@ export class RuntimeSessionManager extends EventEmitter {
       if (scheduledFor) void this.drainOutbox(platformSessionId);
       return publication;
     }
-    let publication: { session: SessionBinding; operation: OperationRecord; replayed: boolean };
-    try { publication = this.store.createSessionOperation(binding, op); }
-    catch (e) { if (worktree && createdWorktree) void removeSessionWorktreeIfMerged(worktree.repoRoot, worktree.path, worktree.branch, worktree.baseRef).catch(() => undefined); throw e; }
+    const publication = this.store.createSessionOperation(binding, op);
     if (publication.replayed) return publication;
+    // 先登记「检出中」再登记首轮：schedule 跳过检出中的会话，检出完成后再排队派发
+    if (worktree && createdWorktree) this.prepareSessionWorktree(platformSessionId, worktree);
     this.attachments.attach(attachments.map(a => a.attachmentId), actor, platformSessionId);
     const userEvent = this.store.upsertEvent(platformSessionId, {
       displayTurnNo: 1, ...originFields(origin, segments),
@@ -1383,6 +1401,52 @@ export class RuntimeSessionManager extends EventEmitter {
     // Yield creation first; title completion never delays the first native turn.
     setImmediate(() => this.titleWorker?.wake());
     return { session: this.store.binding(platformSessionId)!, operation: this.store.operation(operationId)!, replayed: false };
+  }
+
+  /** 后台检出会话 worktree（会话已落盘）。完成前 schedule 不派发这个会话；失败把会话和排队的首轮标成失败。 */
+  private prepareSessionWorktree(pid: string, wt: NonNullable<SessionBinding["worktree"]>): void {
+    const job = (async () => {
+      let failure: string | undefined;
+      try {
+        await this.addSessionWorktree(wt.repoRoot, wt.path, wt.branch, wt.baseCommit);
+        const inner = wt.subdir ? join(wt.path, wt.subdir) : wt.path;
+        if (!existsSync(inner)) failure = `子目录 ${wt.subdir} 没有提交进 ${wt.baseRef}，worktree 里没有它`;
+      } catch (e) {
+        const msg = (e as Error).message || String(e);
+        failure = msg.startsWith("创建 worktree 失败") ? msg : `创建 worktree 失败：${msg}`;
+      } finally { this.preparingWorktrees.delete(pid); }
+      const b = this.store.binding(pid);
+      if (!b || b.archived) {
+        // 检出期间会话被删除：worktree 没人认领，直接删掉（没有任何改动）
+        if (!failure && !b) await removeSessionWorktree(wt.repoRoot, wt.path, wt.branch).catch(() => undefined);
+        return;
+      }
+      if (failure) { this.failWorktreePrep(pid, failure); return; }
+      if (b.statusReason === PREPARING_WORKTREE) {
+        this.store.updateBinding(pid, (x) => { if (x.statusReason === PREPARING_WORKTREE) x.statusReason = "提交中"; }, undefined, { bump: false });
+        this.emit("session", { platformSessionId: pid });
+      }
+      this.schedule();
+    })().catch((e) => { console.error(`会话 worktree 检出收尾出错（${pid}）：`, e); });
+    this.preparingWorktrees.set(pid, job);
+  }
+
+  private failWorktreePrep(pid: string, reason: string): void {
+    const now = new Date().toISOString();
+    for (const op of this.store.allOperations()) {
+      if (op.platformSessionId !== pid || (op.state !== "prepared" && op.state !== "queued") || !this.pendingPrompts.has(op.operationId)) continue;
+      this.pendingPrompts.delete(op.operationId);
+      this.store.stepOperation(op.operationId, "worktree-failed", reason, "failed", `${reason}（未执行）`);
+      if (op.turnNo) this.finishTurn(pid, op.turnNo, { status: "failed", reason }, false);
+    }
+    this.store.updateBinding(pid, (x) => {
+      x.status = x.nativeSessionId ? "idle" : "failed";
+      x.statusReason = reason;
+      if (x.outbox?.length && !x.outboxPaused) x.outboxPaused = { at: now, reason };
+    });
+    this.store.audit({ type: "worktree-prepare-failed", platformSessionId: pid, reason });
+    this.emit("session", { platformSessionId: pid });
+    this.emit("directory", {});
   }
 
   /** 创建前的全部校验（不落盘）：单个创建与对比组的整组预检共用 */
@@ -1452,17 +1516,30 @@ export class RuntimeSessionManager extends EventEmitter {
   private platformSkillsRoot: string | undefined;
   /** 技能开关（设置里禁用的技能不展开、不进首轮目录）；没配置存盘位置时为 undefined */
   platformSkillSwitches: PlatformSkillSwitches | undefined;
-  private publicMemoryProvider: ((ctx: { runtimeKind: RuntimeKind; workspace: string; repoRoot?: string; prompt?: string; onlyScenes?: readonly ("ui" | "family" | "deploy")[] }) => { text: string; count: number; onDemand?: number; rules?: import("./memory-enforcement.js").ActiveRule[]; sceneSupplement?: boolean } | null | undefined) | undefined;
+  private publicMemoryProvider: ((ctx: { runtimeKind: RuntimeKind; workspace: string; repoRoot?: string; prompt?: string; onlyScenes?: readonly ("ui" | "family" | "deploy")[] }) => { text: string; count: number; onDemand?: number; rules?: import("./memory-enforcement.js").ActiveRule[]; sceneSupplement?: boolean; /** 这次送到模型面前的记忆编号（记忆 harness 台账用） */ topicIds?: string[] } | null | undefined) | undefined;
   /** 平台公共记忆：新会话首轮把已确认的条目补进提示词（和技能目录同一条路径）。提供者必须同步、不抛错；返回空表示不注入。 */
   setPublicMemoryProvider(fn: RuntimeSessionManager["publicMemoryProvider"]): void { this.publicMemoryProvider = fn; }
+  /** 开关开启时，每轮人发消息按确定性匹配主动补载尚未送过的按需条目（合并 ui / family / deploy 场景补载）。 */
+  private publicMemorySupplementProvider: ((ctx: { runtimeKind: RuntimeKind; workspace: string; repoRoot?: string; prompt: string; excludeTopicIds: readonly string[]; extraScenes?: readonly ("ui" | "family" | "deploy")[] }) => { active: boolean; block: { text: string; count: number; topicIds?: string[] } | null } | null | undefined) | undefined;
+  setPublicMemorySupplementProvider(fn: RuntimeSessionManager["publicMemorySupplementProvider"]): void { this.publicMemorySupplementProvider = fn; }
+  /** 上下文压缩后下一轮人发消息重新注入强约束与本会话已命中条目（受开关控制）。 */
+  private publicMemoryReinjectProvider: ((ctx: { runtimeKind: RuntimeKind; workspace: string; repoRoot?: string; topicIds: readonly string[] }) => { text: string; count: number; topicIds?: string[] } | null | undefined) | undefined;
+  setPublicMemoryReinjectProvider(fn: RuntimeSessionManager["publicMemoryReinjectProvider"]): void { this.publicMemoryReinjectProvider = fn; }
+  /** 强约束规则的最新版本（按记忆编号查）：回合结束检查时用它替换首轮登记的快照；没装或读不到就照登记时的查。 */
+  private publicMemoryRuleResolver: RuleResolver | undefined;
+  setPublicMemoryRuleResolver(fn: RuleResolver | undefined): void { this.publicMemoryRuleResolver = fn; }
+  /** 这个会话现在要查的规则：首轮登记了哪几条 × 这几条现在的规则。 */
+  private currentRules(pid: string, events?: readonly ProjectedEvent[]): ActiveRule[] {
+    return refreshActiveRules(activeRulesOf(events ?? this.store.events(pid)), this.publicMemoryRuleResolver);
+  }
   /** 界面改动授权的读取方（宿主 apps/web/src/design-grants.ts）：按会话给出已确认的高保真稿与绑定的合同。读失败当没有。 */
   private designGrantsProvider: ((platformSessionId: string) => SessionDesignGrant[]) | undefined;
   setDesignGrantsProvider(fn: RuntimeSessionManager["designGrantsProvider"]): void { this.designGrantsProvider = fn; }
   private designGrantsFor(platformSessionId: string): SessionDesignGrant[] {
     try { return this.designGrantsProvider?.(platformSessionId) ?? []; } catch { return []; }
   }
-  /** 公共记忆观察（只读）：首轮注入发生 / 会话里出现一次工具调用 / 一轮结束（即时提炼用）。出错只丢统计，不影响会话。 */
-  private publicMemoryObserver: { injected?: (ctx: { platformSessionId: string; runtimeKind: RuntimeKind }) => void; turnEnded?: (ctx: { platformSessionId: string; runtimeKind: RuntimeKind; turnNo: number; status: string }) => void; tool?: (ctx: { platformSessionId: string; runtimeKind: RuntimeKind; key: string; name?: string; input?: string }) => void; enforced?: (ctx: { platformSessionId: string; runtimeKind: RuntimeKind; topicId: string; ruleId: string; pass: boolean }) => void } | undefined;
+  /** 公共记忆观察（只读）：注入发生（首轮 / 场景补载）/ 会话里出现一次工具调用 / 一轮结束（即时提炼用）/ 强约束检查完成一次（记忆 harness 台账用）。出错只丢统计，不影响会话。 */
+  private publicMemoryObserver: { injected?: (ctx: { platformSessionId: string; runtimeKind: RuntimeKind; turnNo?: number; /** first = 首轮注入；scene = 场景补载；supplement = 按需主动补载；reinject = 压缩后重注入 */ kind?: "first" | "scene" | "supplement" | "reinject"; topicIds?: string[]; ruleIds?: string[]; onDemand?: number }) => void; turnEnded?: (ctx: { platformSessionId: string; runtimeKind: RuntimeKind; turnNo: number; status: string }) => void; tool?: (ctx: { platformSessionId: string; runtimeKind: RuntimeKind; key: string; name?: string; input?: string; turnNo?: number }) => void; enforced?: (ctx: { platformSessionId: string; runtimeKind: RuntimeKind; topicId: string; ruleId: string; pass: boolean }) => void; /** 回合结束的强约束检查做完一次：每条登记规则一个结果（记忆 harness 台账用，只读） */ checked?: (ctx: MemoryCheckObservation) => void } | undefined;
   setPublicMemoryObserver(o: RuntimeSessionManager["publicMemoryObserver"]): void { this.publicMemoryObserver = o; }
   /** 模型判定的强约束规则（DeepSeek 按四要素写的、没有对应代码的）由谁来判；不设置就只查代码规则。 */
   private modelRuleJudge: ModelRuleJudge | undefined;
@@ -1474,13 +1551,22 @@ export class RuntimeSessionManager extends EventEmitter {
   private imageInputHash(input: { prompt: string; model?: string; effort?: string; workspace?: string; runtimeKind?: string; capabilityGateway?: boolean; browserProfileId?: string; permissionMode?: string; role?: unknown; noteRef?: unknown; recordSourceRefs?: unknown; recommendationRef?: unknown; scheduledFor?: string }, images: ImageAttachment[]): string {
     return createHash("sha256").update(JSON.stringify({ prompt: input.prompt, images: images.map(a => ({id: a.attachmentId, hash: a.sha256})), model: input.model ?? null, effort: input.effort ?? null, workspace: input.workspace ?? null, runtime: input.runtimeKind ?? null, permission: input.permissionMode ?? null, ...(input.capabilityGateway?{capabilityGateway:true}:{}), ...(input.browserProfileId ? { browserProfileId: input.browserProfileId } : {}), role: input.role ?? null, ...(input.recordSourceRefs?{recordSourceRefs:input.recordSourceRefs}:{}), ...(input.scheduledFor !== undefined ? { scheduledFor: input.scheduledFor } : {}), ...(input.recommendationRef ? { recommendationRef: input.recommendationRef } : {}) })).digest("hex");
   }
-  private checkImageInput(profile: RuntimeProfile, model: string | undefined, images: ImageAttachment[]): void {
+  private checkImageInput(profile: RuntimeProfile, model: string | undefined, attachments: ImageAttachment[]): void {
+    const images = attachments.filter((a) => !isFileAttachment(a));
     if (!images.length) return;
     if (profile.capabilities.imageInput?.status !== "supported" || !this.modelOption(profile, model)?.inputModalities?.includes("image")) throw new RuntimeError("所选运行时或模型未确认支持图片输入，请选择支持图片的模型或移除图片", 409, "RT_IMAGE_UNSUPPORTED");
     if (profile.runtimeKind === "claude-code") for (const image of images) {
       if (image.width > 8000 || image.height > 8000) throw new RuntimeError(`${image.originalName}：Claude 图片单边不能超过 8000 像素`, 400, "RT_IMAGE_LIMIT");
       if (4 * Math.ceil(image.byteSize / 3) > 10_000_000) throw new RuntimeError(`${image.originalName}：Claude 图片 base64 编码后不能超过 10 MB，请使用较小图片`, 400, "RT_IMAGE_LIMIT");
     }
+  }
+  private appendAttachedFilesPrompt(prompt: string, files: MaterializedSessionFile[]): string {
+    if (!files.length) return prompt;
+    const block = [
+      "【用户上传的文件附件（本机只读路径，可直接读取分析）】",
+      ...files.map((f) => `- ${f.originalName}（${f.label}，${formatAttachmentBytes(f.byteSize)}）：${f.path}`)
+    ].join("\n");
+    return prompt.trim() ? `${prompt}\n\n${block}` : block;
   }
 
   /** 推理强度只接受该模型报告支持的值；模型没报告支持就拒绝，不悄悄忽略 */
@@ -2142,7 +2228,9 @@ export class RuntimeSessionManager extends EventEmitter {
     const run = this.running.get(platformSessionId);
     if (!run?.handle || run.stopRequested) throw new RuntimeError("本轮没有在运行，无法插话；消息会在本轮结束后照常发出", 409, "RT_STEER_UNAVAILABLE");
     if (!run.handle.steer) throw new RuntimeError(`${RUNTIME_LABEL[b.runtimeKind]} 不支持插话，请排队发送`, 409, "RT_STEER_UNAVAILABLE");
-    const images = m.attachments?.length ? this.attachments.images(m.attachments.map(a => a.attachmentId), platformSessionId) : undefined;
+    const attachmentIds = m.attachments?.map(a => a.attachmentId) ?? [];
+    const driverImages = attachmentIds.length ? this.attachments.images(attachmentIds, platformSessionId) : [];
+    const sessionFiles = attachmentIds.length ? this.attachments.materializeSessionFiles(attachmentIds, platformSessionId) : [];
     const key = `${platformSessionId}|${messageId}`, turnNo = run.turnNo, clientMessageId = randomUUID();
     this.steeringInFlight.add(key);
     try {
@@ -2157,7 +2245,8 @@ export class RuntimeSessionManager extends EventEmitter {
           profile: run.privacy.profile
         })).text;
       }
-      await run.handle.steer({ clientMessageId, prompt: steerPrompt, ...(images ? { images } : {}) });
+      if (sessionFiles.length) steerPrompt = this.appendAttachedFilesPrompt(steerPrompt, sessionFiles);
+      await run.handle.steer({ clientMessageId, prompt: steerPrompt, ...(driverImages.length ? { images: driverImages } : {}) });
       return this.store.binding(platformSessionId)!;
     } catch (e) {
       this.steeringInFlight.delete(key);
@@ -2408,6 +2497,8 @@ export class RuntimeSessionManager extends EventEmitter {
     const ready = new Set<string>();
     for (const op of queued) {
       const b = this.store.binding(op.platformSessionId); if (!b) continue;
+      // worktree 还在后台检出：工作目录还不存在，先不进共享队列；检出结束会再调一次 schedule
+      if (this.preparingWorktrees.has(b.platformSessionId)) continue;
       try {
         const ledger = this.sharedSlots.inspect(b.identityScopeId);
         const previous = new Set(b.turns.filter(t => t.operationId !== op.operationId).map(t => t.operationId));
@@ -2599,34 +2690,45 @@ export class RuntimeSessionManager extends EventEmitter {
         && !(b.roomRef && b.permissionMode === readOnlyPermissionMode(b.runtimeKind));
       const skillsOn = this.platformSkillsRoot !== undefined && platformPromptOn;
       // 检查补救轮按登记的来源判断（V3.2），不再看正文前缀
-      const remediationTurn = isRemediationInput(b.turns.find((t) => t.turnNo === turnNo)?.origin, input.prompt);
+      const turnOrigin = b.turns.find((t) => t.turnNo === turnNo)?.origin;
+      const remediationTurn = isRemediationInput(turnOrigin, input.prompt);
+      const humanTurn = !remediationTurn && (!turnOrigin || turnOrigin.kind === "user");
       const skillPrep = skillsOn
         ? preparePlatformPrompt(input.prompt, { firstTurn: turnNo === 1, root: this.platformSkillsRoot!, autoInvoke: !remediationTurn, ...(this.platformSkillSwitches?.disabledIds().length ? { disabled: this.platformSkillSwitches.disabledIds() } : {}), ...(b.platformSkillsExclude?.length ? { exclude: b.platformSkillsExclude } : {}) })
         : { prompt: input.prompt, skills: [] as PlatformSkillInfo[], indexed: [] as PlatformSkillInfo[], injectedText: undefined as string | undefined };
       // 平台公共记忆：首轮按场景条件注入，同样不进自动化 / 评估会话；失败只是不注入，不影响派发。
       let dispatchPrompt = skillPrep.prompt;
       const priorEvents = turnNo > 1 ? this.store.events(pid) : [];
+      const deliveredTopicIds = new Set<string>();
+      for (const e of priorEvents) {
+        if (e.kind === "notice" && e.key.startsWith("platform-memory:") && e.injection?.topicIds?.length) {
+          for (const id of e.injection.topicIds) deliveredTopicIds.add(id);
+        }
+      }
       if (platformPromptOn && turnNo === 1 && this.publicMemoryProvider) {
         try {
           const memory = this.publicMemoryProvider({ runtimeKind: b.runtimeKind, workspace: b.workspace, ...(b.worktree ? { repoRoot: b.worktree.repoRoot } : {}), prompt: input.prompt });
           if (memory?.text?.trim()) {
             dispatchPrompt = prependPlatformPreamble(memory.text, dispatchPrompt);
-            this.ingest(pid, { key: `platform-memory:${turnNo}`, kind: "notice", text: (memory.count>0?`已载入平台公共记忆：${memory.count} 条`:`已载入公共记忆按需索引${memory.onDemand!==undefined?`：${memory.onDemand} 条`:""}`)+(memory.rules?.length?`，其中 ${memory.rules.length} 条强约束已登记检查规则（每轮结束后校验）`:""), source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", injection: { label: "平台公共记忆", text: memory.text, count: memory.count, ...(memory.onDemand !== undefined ? { onDemand: memory.onDemand } : {}), ...(memory.rules?.length ? { rules: memory.rules } : {}) } }, turnNo);
-            try { this.publicMemoryObserver?.injected?.({ platformSessionId: pid, runtimeKind: b.runtimeKind }); } catch { /* 统计失败不影响派发 */ }
+            if (memory.topicIds?.length) for (const id of memory.topicIds) deliveredTopicIds.add(id);
+            this.ingest(pid, { key: `platform-memory:${turnNo}`, kind: "notice", text: (memory.count>0?`已载入平台公共记忆：${memory.count} 条`:`已载入公共记忆按需索引${memory.onDemand!==undefined?`：${memory.onDemand} 条`:""}`)+(memory.rules?.length?`，其中 ${memory.rules.length} 条强约束已登记检查规则（每轮结束后校验）`:""), source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", injection: { label: "平台公共记忆", text: memory.text, count: memory.count, ...(memory.onDemand !== undefined ? { onDemand: memory.onDemand } : {}), ...(memory.rules?.length ? { rules: memory.rules } : {}), ...(memory.topicIds?.length ? { topicIds: memory.topicIds } : {}) } }, turnNo);
+            try { this.publicMemoryObserver?.injected?.({ platformSessionId: pid, runtimeKind: b.runtimeKind, turnNo, kind: "first", ...(memory.topicIds ? { topicIds: memory.topicIds } : {}), ...(memory.rules?.length ? { ruleIds: memory.rules.map((r) => r.ruleId) } : {}), ...(memory.onDemand !== undefined ? { onDemand: memory.onDemand } : {}) }); } catch { /* 统计失败不影响派发 */ }
           }
         } catch { /* 公共记忆读不了就不注入 */ }
       }
+      const freshDesignAppIds: string[] = [];
       // 界面改动授权：用户刚在会话里确认了高保真稿，下一轮派发时告诉模型一次（按哪版稿、哪个方案、哪版合同改）。
       if (this.designScope(b) && !remediationTurn) {
         const announced = new Set(priorEvents.filter((e) => e.kind === "notice" && e.key.startsWith("platform-design-grant:")).flatMap((e) => (e.key.split(":")[1] ?? "").split(",")));
         const fresh = this.designGrantsFor(pid).filter((g) => g.valid && !announced.has(g.id));
         if (fresh.length) {
+          freshDesignAppIds.push(...fresh.map((g) => g.appId));
           const block = designGrantPromptBlock(fresh);
           dispatchPrompt = prependPlatformPreamble(block, dispatchPrompt);
           this.ingest(pid, { key: `platform-design-grant:${fresh.map((g) => g.id).join(",")}:${turnNo}`, kind: "notice", text: `已告知模型界面改动授权：${fresh.map((g) => `${g.appId} 方案「${g.directionName}」`).join("、")}`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", injection: { label: "界面改动授权", text: block, count: fresh.length } }, turnNo);
         }
       }
-      // 设计规范入口：按需注入——首次命中界面/样式意图或触碰过界面文件时注入完整入口；已注入后再改界面只发 1 行精简提醒；平台检查反馈不补。
+      // 设计规范入口：通用规范共享，按本轮目标展开应用合同；新目标 / 合同换版补载，已加载的同版合同只提醒；平台检查反馈不补。
       // 注入只依赖「工作区有生效的设计合同」，不依赖检查器是否装好：检查器缺失时照样给规范，并明确告出这轮没有自动检查（WP1）。
       const touchedDesign = this.designUiTouched.has(pid);
       const priorDesign = priorEvents.some((e) => e.kind === "notice" && e.key.startsWith("platform-design:"));
@@ -2636,21 +2738,27 @@ export class RuntimeSessionManager extends EventEmitter {
         const uiIntent = DESIGN_UI_INTENT.test(input.prompt);
         // 生效设计上下文（WP2）：按应用展开「哪一版合同在生效」+ token 入口 + 组件/模式索引。
         // revision 变了（重新签发或回退）也触发一次注入，避免模型沿用上一轮的变量名或取值。
-        const resolution = this.resolveDesignContextFor(b);
+        const explicitAppIds = designTargetAppIds(this.designRoot(b), input.prompt);
+        const appIds = explicitAppIds.length ? explicitAppIds
+          : [...new Set([...freshDesignAppIds, ...(touchedDesign ? this.designTouchedApps.get(pid) ?? [] : [])])];
+        const resolution = this.resolveDesignContextFor(b, appIds);
         const changeNote = renderDesignRevisionChange(this.designContexts.get(pid), resolution);
-        const shouldInjectDesign = touchedDesign || (!priorDesign && uiIntent) || (priorDesign && uiIntent && !!changeNote);
+        const previous = this.designContexts.get(pid);
+        const needsContracts = resolution.contexts.some((c) => !previous?.contexts.some((old) => old.appId === c.appId && old.fingerprint === c.fingerprint));
+        const shouldInjectDesign = touchedDesign || uiIntent || freshDesignAppIds.length > 0 || (priorDesign && explicitAppIds.length > 0 && needsContracts);
         if (shouldInjectDesign) {
           this.designUiTouched.delete(pid);
-          const reminder = priorDesign && touchedDesign;
+          this.designTouchedApps.delete(pid);
+          const reminder = priorDesign && !needsContracts;
           const appsSection = renderDesignAppSection(resolution);
-          this.designContexts.set(pid, resolution);
+          if (!reminder) this.designContexts.set(pid, resolution);
           const block = [
             reminder ? designReminderBlock() : designContextBlock(!!this.designDriftChecker, appsSection, { mwg: !!this.designLegacyChecker }),
             ...(changeNote ? [changeNote] : [])
           ].join("\n");
-          this.journalDesign({ at: new Date().toISOString(), session: pid, turnNo, kind: "context", mode: reminder ? "reminder" : "full", apps: resolution.contexts.map((c) => ({ appId: c.appId, revision: c.revision?.revision ?? null })) });
+          this.journalDesign({ at: new Date().toISOString(), session: pid, turnNo, kind: "context", mode: reminder ? "reminder" : "full", apps: (reminder ? [] : resolution.contexts).map((c) => ({ appId: c.appId, revision: c.revision?.revision ?? null })) });
           const unchecked = !reminder && !this.designDriftChecker;
-          const signed = resolution.contexts.map((c) => `${c.appId}${c.revision ? ` ${c.revision.revision}` : c.state === "stale" ? " 存档异常" : " 未签发"}`);
+          const signed = (reminder ? [] : resolution.contexts).map((c) => `${c.appId}${c.revision ? ` ${c.revision.revision}` : c.state === "stale" ? " 存档异常" : " 未签发"}`);
           dispatchPrompt = prependPlatformPreamble(block, dispatchPrompt);
           this.ingest(pid, { key: `platform-design:${turnNo}`, kind: "notice", text: reminder ? "已提醒沿用设计规范（回合结束会检查本轮新增的设计违规）" : unchecked ? "已载入设计规范入口（本轮自动检查器不可用，只能人工对照）" : "已载入设计规范入口（回合结束会检查本轮新增的设计违规）", source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", injection: { label: reminder ? "平台设计规范（提醒）" : "平台设计规范", text: block, count: 1, ...(signed.length ? { apps: signed.join("、") } : {}) } }, turnNo);
         }
@@ -2679,16 +2787,58 @@ export class RuntimeSessionManager extends EventEmitter {
         dispatchPrompt = prependPlatformPreamble(block, dispatchPrompt);
         this.ingest(pid, { key: `platform-design-review:${turnNo}`, kind: "notice", text: `已提醒模型上一轮视觉评审的 ${reviewPending.length} 条问题（只提醒，不拦）`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", injection: { label: "视觉评审提醒", text: block, count: reviewPending.length } }, turnNo);
       }
-      // 中途转场补载：首轮非界面会话未加载 UI 类公共记忆，后续首次进入界面任务时自动补载一次
-      if (platformPromptOn && enteredUiSceneLater && this.publicMemoryProvider) {
+      // 压缩后重注入（第二步 2A，受开关控制）：检测到上下文压缩后的下一轮人发消息，重送强约束与本会话已命中条目（每次压缩只重送一次）。
+      if (platformPromptOn && turnNo > 1 && humanTurn && this.publicMemoryReinjectProvider) {
+        let lastCompactIdx = -1, lastReinjectIdx = -1;
+        for (let i = 0; i < priorEvents.length; i++) {
+          const e = priorEvents[i]!;
+          if ((e.kind === "compaction" && (!e.compaction || (e.compaction.phase === "end" && !e.compaction.aborted && !e.compaction.error)))
+            || (e.kind === "notice" && !e.key.startsWith("platform-memory:") && /压缩|compact/i.test(e.text ?? ""))) {
+            lastCompactIdx = i;
+          }
+          if (e.kind === "notice" && e.key.startsWith("platform-memory:reinject:")) lastReinjectIdx = i;
+        }
+        if (lastCompactIdx >= 0 && lastCompactIdx > lastReinjectIdx) {
+          try {
+            const re = this.publicMemoryReinjectProvider({ runtimeKind: b.runtimeKind, workspace: b.workspace, ...(b.worktree ? { repoRoot: b.worktree.repoRoot } : {}), topicIds: [...deliveredTopicIds] });
+            if (re?.text?.trim() && re.count > 0) {
+              dispatchPrompt = prependPlatformPreamble(re.text, dispatchPrompt);
+              if (re.topicIds?.length) for (const id of re.topicIds) deliveredTopicIds.add(id);
+              this.ingest(pid, { key: `platform-memory:reinject:${turnNo}`, kind: "notice", text: `上下文压缩后已重注入平台公共记忆：${re.count} 条`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", injection: { label: "平台公共记忆（压缩后重注入）", text: re.text, count: re.count, ...(re.topicIds?.length ? { topicIds: re.topicIds } : {}) } }, turnNo);
+              try { this.publicMemoryObserver?.injected?.({ platformSessionId: pid, runtimeKind: b.runtimeKind, turnNo, kind: "reinject", ...(re.topicIds ? { topicIds: re.topicIds } : {}) }); } catch { /* 统计失败不影响派发 */ }
+            }
+          } catch { /* 重注入失败不影响派发 */ }
+        }
+      }
+      // 按需条目主动补载（第二步 2A，受开关控制）：每轮人发消息确定性匹配未送过的按需条目（含 ui/family/deploy 场景）；
+      // 开关关闭时保持原行为（首轮非界面会话后续首次进入界面任务时按 onlyScenes: ["ui"] 补载一次）。
+      let proactiveHandled = false;
+      if (platformPromptOn && humanTurn && this.publicMemorySupplementProvider) {
+        try {
+          const sup = this.publicMemorySupplementProvider({ runtimeKind: b.runtimeKind, workspace: b.workspace, ...(b.worktree ? { repoRoot: b.worktree.repoRoot } : {}), prompt: input.prompt, excludeTopicIds: [...deliveredTopicIds], ...(touchedDesign ? { extraScenes: ["ui"] } : {}) });
+          if (sup?.active) {
+            proactiveHandled = true;
+            if (sup.block?.text?.trim() && sup.block.count > 0) {
+              dispatchPrompt = prependPlatformPreamble(sup.block.text, dispatchPrompt);
+              if (sup.block.topicIds?.length) for (const id of sup.block.topicIds) deliveredTopicIds.add(id);
+              const supKey = turnNo === 1 ? "platform-memory:1:supplement" : `platform-memory:${turnNo}`;
+              this.ingest(pid, { key: supKey, kind: "notice", text: `已按需补载相关公共记忆：${sup.block.count} 条`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", injection: { label: "平台公共记忆（按需补载）", text: sup.block.text, count: sup.block.count, ...(sup.block.topicIds?.length ? { topicIds: sup.block.topicIds } : {}) } }, turnNo);
+              try { this.publicMemoryObserver?.injected?.({ platformSessionId: pid, runtimeKind: b.runtimeKind, turnNo, kind: "supplement", ...(sup.block.topicIds ? { topicIds: sup.block.topicIds } : {}) }); } catch { /* 统计失败不影响派发 */ }
+            }
+          }
+        } catch { /* 补载失败不影响派发 */ }
+      }
+      // 中途转场补载（旧行为兜底）：主动补载开关未开时，首轮非界面会话未加载 UI 类公共记忆，后续首次进入界面任务时自动补载一次
+      if (!proactiveHandled && platformPromptOn && enteredUiSceneLater && this.publicMemoryProvider) {
         const firstUserText = priorEvents.find((e) => e.kind === "message" && e.role === "user" && e.turnNo === 1)?.text ?? "";
-        const alreadyLoadedUiMemory = DESIGN_UI_INTENT.test(firstUserText) || priorEvents.some((e) => e.kind === "notice" && e.key.startsWith("platform-memory:") && (e.turnNo ?? 0) > 1);
+        const alreadyLoadedUiMemory = DESIGN_UI_INTENT.test(firstUserText) || priorEvents.some((e) => e.kind === "notice" && e.key.startsWith("platform-memory:") && !e.key.startsWith("platform-memory:reinject:") && (e.turnNo ?? 0) > 1);
         if (!alreadyLoadedUiMemory) {
           try {
             const extra = this.publicMemoryProvider({ runtimeKind: b.runtimeKind, workspace: b.workspace, ...(b.worktree ? { repoRoot: b.worktree.repoRoot } : {}), prompt: input.prompt, onlyScenes: ["ui"] });
             if (extra?.sceneSupplement && extra.text?.trim() && extra.count > 0) {
               dispatchPrompt = prependPlatformPreamble(extra.text, dispatchPrompt);
-              this.ingest(pid, { key: `platform-memory:${turnNo}`, kind: "notice", text: `已补载界面相关公共记忆：${extra.count} 条`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", injection: { label: "平台公共记忆（场景补载）", text: extra.text, count: extra.count } }, turnNo);
+              this.ingest(pid, { key: `platform-memory:${turnNo}`, kind: "notice", text: `已补载界面相关公共记忆：${extra.count} 条`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", injection: { label: "平台公共记忆（场景补载）", text: extra.text, count: extra.count, ...(extra.topicIds?.length ? { topicIds: extra.topicIds } : {}) } }, turnNo);
+              try { this.publicMemoryObserver?.injected?.({ platformSessionId: pid, runtimeKind: b.runtimeKind, turnNo, kind: "scene", ...(extra.topicIds ? { topicIds: extra.topicIds } : {}) }); } catch { /* 统计失败不影响派发 */ }
             }
           } catch { /* 补载失败不影响派发 */ }
         }
@@ -2775,11 +2925,20 @@ export class RuntimeSessionManager extends EventEmitter {
           })).text;
         }
       }
+      const dispatchAttachmentIds = input.attachmentIds ?? [];
+      const driverImages = dispatchAttachmentIds.length ? this.attachments.images(dispatchAttachmentIds, pid) : [];
+      const sessionFiles = dispatchAttachmentIds.length ? this.attachments.materializeSessionFiles(dispatchAttachmentIds, pid) : [];
+      if (sessionFiles.length) dispatchPrompt = this.appendAttachedFilesPrompt(dispatchPrompt, sessionFiles);
+      const sessionFilesDir = this.attachments.sessionFilesDir(pid);
+      const readRoots = [
+        ...(recordAccess ? [recordAccess.contextFile, recordAccess.clientPath] : []),
+        ...(sessionFiles.length || existsSync(sessionFilesDir) ? [sessionFilesDir] : [])
+      ];
       handle = await this.driver(b.runtimeKind).startTurn({
         platformSessionId: b.platformSessionId,
         ...(capabilityAccess ? {capabilityGateway:capabilityAccess.access}:{}),
         ...(platformBrowser ? {platformBrowser:platformBrowser.access}:{}),
-        ...(recordAccess?{recordReadRoots:[recordAccess.contextFile,recordAccess.clientPath]}:{}),
+        ...(readRoots.length ? { recordReadRoots: readRoots } : {}),
         ...(b.nativeSessionId ? { nativeSessionId: b.nativeSessionId } : {}),
         ...(input.presetSessionId ? { presetSessionId: input.presetSessionId } : {}),
         workspace: b.workspace, ...(selectedModel ? { model: selectedModel } : {}),
@@ -2792,7 +2951,7 @@ export class RuntimeSessionManager extends EventEmitter {
         ...(roleInstructions ? { roleInstructions } : {}),
         ...(b.evaluation ? { evaluation: structuredClone(b.evaluation) } : {}),
         ...(privacyProxyArg ? { privacyProxy: privacyProxyArg } : {}),
-        prompt: dispatchPrompt, ...(input.attachmentIds?.length ? { images: this.attachments.images(input.attachmentIds, pid) } : {}), clientMessageId: turn.clientMessageId,
+        prompt: dispatchPrompt, ...(driverImages.length ? { images: driverImages } : {}), clientMessageId: turn.clientMessageId,
         ...(priorRequestCount !== undefined ? { priorRequestCount } : {})
       }, sink);
     } catch (e) {
@@ -3258,9 +3417,9 @@ export class RuntimeSessionManager extends EventEmitter {
 
   private designRoot = (b: SessionBinding): string => b.worktree?.path ?? b.workspace;
   /** 解析生效设计上下文；任何异常都降级成「只有规范入口」，不让注入把派发搞挂，也不假装知道生效版本。 */
-  private resolveDesignContextFor = (b: SessionBinding): DesignContextResolution => {
+  private resolveDesignContextFor = (b: SessionBinding, appIds: readonly string[]): DesignContextResolution => {
     try {
-      return resolveDesignContext(this.designRoot(b), this.designRevisionsRoot ? { storeRoot: this.designRevisionsRoot } : {});
+      return resolveDesignContext(this.designRoot(b), { appIds, ...(this.designRevisionsRoot ? { storeRoot: this.designRevisionsRoot } : {}) });
     } catch (e) {
       return { contexts: [], warnings: [`设计合同解析失败：${(e as Error).message}`], fingerprint: "error", storeRoot: this.designRevisionsRoot ?? "" };
     }
@@ -3388,6 +3547,7 @@ export class RuntimeSessionManager extends EventEmitter {
       const changed = changes.uiFiles;
       if (!changed.length) { done(); return null; }
       this.designUiTouched.add(pid);
+      this.designTouchedApps.set(pid, [...new Set([...(this.designTouchedApps.get(pid) ?? []), ...changes.apps.map((app) => app.appId)])]);
       const found = await checker(base.root, changed, {
         platformSessionId: pid, turnNo, attempt,
         apps: changes.apps.map((a) => ({ appId: a.appId, files: a.files })),
@@ -3496,7 +3656,8 @@ export class RuntimeSessionManager extends EventEmitter {
 
   /**
    * 视觉评审（WP9）：L1 通过后在后台评审这轮截图。不 await——回合照常结束；评审完成后在时间线记一条，
-   * 重要 / 一般问题留到下一轮派发时提醒模型。同一会话同时只跑一个；任何失败只记审计 + 一行通知，不影响会话。
+   * 这次新发现的问题留到下一轮派发时提醒模型（页面上的已知问题不重复提醒；截图和上次评审时一样就沿用结论、时间线不再记）。
+   * 同一会话同时只跑一个；任何失败只记审计 + 一行通知，不影响会话。
    */
   private startDesignVisualReview(pid: string, turnNo: number, root: string, shots: readonly string[], routes: readonly string[]): void {
     const reviewer = this.designVisualReviewer;
@@ -3522,11 +3683,22 @@ export class RuntimeSessionManager extends EventEmitter {
           this.designReviewPending.set(pid, pending.slice(-20));
         }
         const major = actionable.filter((f) => f.severity === "major").length;
+        // 已知问题（页面上早就有、还没解决的）不重复提醒，只在这里带一句数量；确认修好的也说一句
+        const open = Math.max(0, r.open ?? 0), resolved = Math.max(0, r.resolved ?? 0);
+        const knownOpen = Math.max(0, open - major);
+        const tail = [knownOpen ? `另有 ${knownOpen} 个已知问题还没解决` : "", resolved ? `确认修好 ${resolved} 个` : ""].filter(Boolean).join("，");
+        if (r.reused) {
+          // 截图和上次评审时一样：沿用上次结论，不在时间线上再说一遍
+          this.recordGate(pid, turnNo, { id: "design-review", state: "passed", summary: `截图没变，沿用上次结论${open ? `（${open} 个已知问题还没解决）` : ""}` }); settled = true;
+          this.emit("session", { platformSessionId: pid });
+          this.store.audit({ type: "design-review-recorded", platformSessionId: pid, turnNo, reviewId: r.reviewId, findings: 0, actionable: 0, reused: true });
+          return;
+        }
         const text = actionable.length
-          ? `视觉评审：上一轮改到的页面有 ${actionable.length} 条问题（重要 ${major} / 一般 ${actionable.length - major}${suggestions ? ` / 另有建议 ${suggestions}` : ""}；只提醒，不拦，下一轮提醒模型）：${actionable.slice(0, 2).map(designVisualLine).join("；")}`
-          : `视觉评审：上一轮改到的页面没有发现明显问题${suggestions ? `（${suggestions} 条建议见设计 harness）` : ""}`;
+          ? `视觉评审：上一轮改到的页面新发现 ${actionable.length} 条问题（重要 ${major}${actionable.length - major ? ` / 一般 ${actionable.length - major}` : ""}${suggestions ? ` / 另有建议 ${suggestions}` : ""}；只提醒，不拦，下一轮提醒模型）：${actionable.slice(0, 2).map(designVisualLine).join("；")}${tail ? `。${tail}` : ""}`
+          : `视觉评审：上一轮改到的页面没有发现新问题${[tail, suggestions ? `${suggestions} 条建议见设计 harness` : ""].filter(Boolean).length ? `（${[tail, suggestions ? `${suggestions} 条建议见设计 harness` : ""].filter(Boolean).join("；")}）` : ""}`;
         this.ingest(pid, { key: `design-review:${turnNo}`, kind: "notice", text, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded" }, turnNo);
-        this.recordGate(pid, turnNo, actionable.length ? { id: "design-review", state: "advisory", summary: `${actionable.length} 条问题（重要 ${major}，只提醒）` } : { id: "design-review", state: "passed" }); settled = true;
+        this.recordGate(pid, turnNo, actionable.length ? { id: "design-review", state: "advisory", summary: `新发现 ${actionable.length} 条问题（重要 ${major}，只提醒）` } : { id: "design-review", state: "passed", ...(tail ? { summary: tail } : {}) }); settled = true;
         this.emit("session", { platformSessionId: pid });
         this.store.audit({ type: "design-review-recorded", platformSessionId: pid, turnNo, reviewId: r.reviewId, findings: r.findings.length, actionable: actionable.length });
       } catch { /* 评审失败不影响会话 */ } finally {
@@ -3862,7 +4034,7 @@ export class RuntimeSessionManager extends EventEmitter {
     try {
       const b = this.store.binding(pid);
       if (!b || stopRequested || this.shuttingDown || this.draining || b.archived || b.conflict || b.turns.at(-1)?.status !== "completed" || b.turns.at(-1)?.turnNo !== turnNo) return null;
-      const events = this.store.events(pid), active = [...activeRulesOf(events)];
+      const events = this.store.events(pid), active = this.currentRules(pid, events);
       if(!b.evaluation && !(b.roomRef && b.permissionMode === readOnlyPermissionMode(b.runtimeKind)))active.push({topicId:"platform-browser",ruleId:"platform-screenshot-provenance",topic:"平台浏览器截图",statement:SCREENSHOT_INSTRUCTIONS});
       if (!active.length) { this.workspaceBaselines.delete(pid); this.probeBaselines.delete(pid); return null; }
       const start = unfinishedChainStart(b.turns, turnNo);
@@ -3875,36 +4047,48 @@ export class RuntimeSessionManager extends EventEmitter {
       if (facts) evidence.facts = facts;
       const code = runRules(active, evidence), modeled = this.modelRuleJudge ? await runModelRules(active, evidence, this.modelRuleJudge) : { failed: [], passed: [], skipped: [] };
       const failed = [...code.failed, ...modeled.failed], passed = [...code.passed, ...modeled.passed], skipped = [...code.skipped, ...modeled.skipped];
+      // 观察期（mode === "observe"）只判定、只记账，不打回、不发会话通知、不计入门禁失败
+      const enforcedFailed = failed.filter((f) => f.rule.mode !== "observe");
+      const observedFailed = failed.filter((f) => f.rule.mode === "observe");
+      const enforcedPassed = passed.filter((a) => a.mode !== "observe");
+      const enforcedSkipped = skipped.filter((x) => x.rule.mode !== "observe");
       for (const a of passed) try { this.publicMemoryObserver?.enforced?.({ platformSessionId: pid, runtimeKind: b.runtimeKind, topicId: a.topicId, ruleId: a.ruleId, pass: true }); } catch { /* 统计失败不影响 */ }
+      for (const f of observedFailed) try { this.publicMemoryObserver?.enforced?.({ platformSessionId: pid, runtimeKind: b.runtimeKind, topicId: f.rule.topicId, ruleId: f.rule.ruleId, pass: false }); } catch { /* 统计失败不影响 */ }
       const ruleInfo = (a: ActiveRule): PlatformEnforcement["rules"][number] => ({ topicId: a.topicId, ruleId: a.ruleId, topic: a.topic, statement: a.statement, title: ruleTitleOf(a) });
       const record = (phase: PlatformEnforcement["phase"], text: string, rules: PlatformEnforcement["rules"]): void => {
-        const key = phase === "passed" && failed.length ? `memory-enforce-pass:${turnNo}` : `memory-enforce:${turnNo}`;
+        const key = phase === "passed" && enforcedFailed.length ? `memory-enforce-pass:${turnNo}` : `memory-enforce:${turnNo}`;
         this.ingest(pid, { key, kind: "notice", text, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", enforcement: { phase, attempt, rules } }, turnNo);
         this.emit("session", { platformSessionId: pid });
       };
-      if (skipped.length) {
-        this.ingest(pid, { key: `memory-enforce-skip:${turnNo}`, kind: "notice", text: `强约束未检查：${skipped.map((x) => `「${x.rule.topic}」`).join("、")}（${skipped[0]!.note}）`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", enforcement: { phase: "skipped", attempt: 0, rules: skipped.map((x) => ({ ...ruleInfo(x.rule), note: x.note })) } }, turnNo);
+      const observeChecked = (action: MemoryCheckObservation["action"]): void => {
+        try { this.publicMemoryObserver?.checked?.({ platformSessionId: pid, runtimeKind: b.runtimeKind, turnNo, since, attempt, action, results: memoryCheckResults(active, { passed, failed, skipped }) }); } catch { /* 统计失败不影响 */ }
+      };
+      if (enforcedSkipped.length) {
+        this.ingest(pid, { key: `memory-enforce-skip:${turnNo}`, kind: "notice", text: `强约束未检查：${enforcedSkipped.map((x) => `「${x.rule.topic}」`).join("、")}（${enforcedSkipped[0]!.note}）`, source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", enforcement: { phase: "skipped", attempt: 0, rules: enforcedSkipped.map((x) => ({ ...ruleInfo(x.rule), note: x.note })) } }, turnNo);
         this.emit("session", { platformSessionId: pid });
       }
-      if (passed.length) record("passed", `强约束检查通过：${passed.map((a) => `「${a.topic}」`).join("、")}${attempt > 0 ? "（补救后）" : ""}`, passed.map(ruleInfo));
-      if (!failed.length) {
+      if (enforcedPassed.length) record("passed", `强约束检查通过：${enforcedPassed.map((a) => `「${a.topic}」`).join("、")}${attempt > 0 ? "（补救后）" : ""}`, enforcedPassed.map(ruleInfo));
+      if (!enforcedFailed.length) {
         this.workspaceBaselines.delete(pid); this.probeBaselines.delete(pid);
         this.enforcement.delete(pid);
-        this.recordGate(pid, turnNo, passed.length ? { id: "memory", state: "passed", passed: passed.length, attempts: attempt, ...(skipped.length ? { summary: `${skipped.length} 条未检查` } : {}) } : { id: "memory", state: "skipped", summary: `${skipped.length} 条未检查` });
+        this.recordGate(pid, turnNo, enforcedPassed.length ? { id: "memory", state: "passed", passed: enforcedPassed.length, attempts: attempt, ...(enforcedSkipped.length ? { summary: `${enforcedSkipped.length} 条未检查` } : {}) } : { id: "memory", state: "skipped", summary: `${enforcedSkipped.length} 条未检查` });
+        observeChecked(observedFailed.length ? "observe" : passed.length ? "pass" : "none");
         return null;
       }
-      const failedRules = failed.map((f) => ({ ...ruleInfo(f.rule), problem: f.problem, fix: f.fix }));
-      for (const f of failed) try { this.publicMemoryObserver?.enforced?.({ platformSessionId: pid, runtimeKind: b.runtimeKind, topicId: f.rule.topicId, ruleId: f.rule.ruleId, pass: false }); } catch { /* 同上 */ }
-      const names = failed.map((f) => `「${f.rule.topic}」`).join("、");
+      const failedRules = enforcedFailed.map((f) => ({ ...ruleInfo(f.rule), problem: f.problem, fix: f.fix }));
+      for (const f of enforcedFailed) try { this.publicMemoryObserver?.enforced?.({ platformSessionId: pid, runtimeKind: b.runtimeKind, topicId: f.rule.topicId, ruleId: f.rule.ruleId, pass: false }); } catch { /* 同上 */ }
+      const names = enforcedFailed.map((f) => `「${f.rule.topic}」`).join("、");
       if (attempt >= MAX_ENFORCEMENT_RETRIES) {
         this.enforcement.delete(pid); this.workspaceBaselines.delete(pid); this.probeBaselines.delete(pid);
-        record("exhausted", `强约束检查仍未通过：${names}（已提醒 ${attempt} 次，不再自动提醒）。${failed.map((f) => f.problem).join(" ")}`, failedRules);
-        this.recordGate(pid, turnNo, { id: "memory", state: "failed", passed: passed.length, failed: failed.length, attempts: attempt, summary: `${names} 未通过` });
-        this.store.audit({ type: "memory-enforcement-exhausted", platformSessionId: pid, turnNo, rules: failed.map((f) => f.rule.ruleId) });
+        record("exhausted", `强约束检查仍未通过：${names}（已提醒 ${attempt} 次，不再自动提醒）。${enforcedFailed.map((f) => f.problem).join(" ")}`, failedRules);
+        this.recordGate(pid, turnNo, { id: "memory", state: "failed", passed: enforcedPassed.length, failed: enforcedFailed.length, attempts: attempt, summary: `${names} 未通过` });
+        this.store.audit({ type: "memory-enforcement-exhausted", platformSessionId: pid, turnNo, rules: enforcedFailed.map((f) => f.rule.ruleId) });
+        observeChecked("exhausted");
         return null;
       }
+      observeChecked("feedback");
       const key = `me-${pid}-${turnNo}-${attempt}`.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 80);
-      const singlePrompt = composeFeedback(failed, attempt);
+      const singlePrompt = composeFeedback(enforcedFailed, attempt);
       const body = singlePrompt.split("\n\n").slice(1, -1).join("\n\n");
       return {
         idKey: key,
@@ -3916,7 +4100,7 @@ export class RuntimeSessionManager extends EventEmitter {
         },
         onSent: (nextTurnNo) => {
           if (nextTurnNo !== undefined) this.enforcement.set(pid, { turnNo: nextTurnNo, attempt: attempt + 1, since });
-          this.store.audit({ type: "memory-enforcement-sent", platformSessionId: pid, turnNo, attempt, rules: failed.map((f) => f.rule.ruleId) });
+          this.store.audit({ type: "memory-enforcement-sent", platformSessionId: pid, turnNo, attempt, rules: enforcedFailed.map((f) => f.rule.ruleId) });
         }
       };
     } catch (e) {
@@ -3928,7 +4112,7 @@ export class RuntimeSessionManager extends EventEmitter {
   /** 强约束规则要不要按结果取证：已登记的规则里有声明要的；首轮规则还没登记，只要装了公共记忆就先拍。 */
   private needsWorkspaceChanges(pid: string, turnNo: number, active?: readonly ActiveRule[]): boolean {
     if (turnNo === 1 && !active?.length) return !!this.publicMemoryProvider;
-    const rules = active ?? activeRulesOf(this.store.events(pid));
+    const rules = active ?? this.currentRules(pid);
     return rules.some((a) => enforcementRule(a.ruleId)?.usesWorkspaceChanges) || probeIdsOf(rules).includes("changed-files");
   }
   private workspaceRef = (b: SessionBinding) => ({ workspace: b.workspace, ...(b.worktree ? { worktree: { repoRoot: b.worktree.repoRoot, path: b.worktree.path } } : {}) });
@@ -3950,7 +4134,7 @@ export class RuntimeSessionManager extends EventEmitter {
 
   /** 回合开始读一次取证项（发布状态、线上部署）：已登记规则用到的；首轮规则还没登记，装了读取器就全读（很轻，只读本机文件）。 */
   private async markProbeBaseline(pid: string, turnNo: number): Promise<void> {
-    const active = activeRulesOf(this.store.events(pid));
+    const active = this.currentRules(pid);
     const ids = turnNo === 1 && !active.length ? READER_PROBE_IDS.filter((id) => this.evidenceReaders[id]) : probeIdsOf(active).filter((id) => this.evidenceReaders[id]);
     if (!ids.length) return;
     const state = await readProbeStates(ids, this.evidenceReaders);
@@ -4408,7 +4592,7 @@ export class RuntimeSessionManager extends EventEmitter {
     const out = this.store.upsertEvent(pid, { ...e, ...(pendingEnd ? { completionPending: true } : {}), recordedAt: new Date().toISOString(), ...(tn !== undefined ? { turnNo: tn, displayTurnNo: b ? visibleTurns(b.turns, b.deployRounds).find(t => t.executionTurnNos?.includes(tn))?.displayTurnNo : undefined } : {}) }, seqHint);
     if (!out) return;
     if (out.kind === "tool" && out.tool?.input && this.publicMemoryObserver?.tool && b) {
-      try { this.publicMemoryObserver.tool({ platformSessionId: pid, runtimeKind: b.runtimeKind, key: out.key, ...(out.tool.name ? { name: out.tool.name } : {}), input: out.tool.input }); } catch { /* 同上 */ }
+      try { this.publicMemoryObserver.tool({ platformSessionId: pid, runtimeKind: b.runtimeKind, key: out.key, ...(out.tool.name ? { name: out.tool.name } : {}), input: out.tool.input, ...(out.turnNo !== undefined ? { turnNo: out.turnNo } : {}) }); } catch { /* 同上 */ }
     }
     // 在 partial 分支之前：Codex 的 item/started 是 partial，不在这里登记就永远没有计时
     if (out.kind === "tool") this.trackStall(pid, out, tn);
@@ -5065,6 +5249,7 @@ export class RuntimeSessionManager extends EventEmitter {
     if (!next) return;
     this.store.updateBinding(platformSessionId, (x) => { x.quickReplies = next; }, undefined, { bump: false });
     this.emit("session", { platformSessionId });
+    this.emit("directory", {});
   }
 
   /**
@@ -5352,9 +5537,15 @@ export class RuntimeSessionManager extends EventEmitter {
       firstSeq: all[0]?.seq, lastSeq: all.at(-1)?.seq,
       items: all.filter(e => {
         if (e.subagent) return false;
-        if (e.kind === "notice" && e.source === "platform") return /^\[pi-agent 自动部署通知\] /.test(e.text ?? "");
+        if (e.kind === "message" && e.origin?.producer === "harness.deploy-follow-up") return true;
+        if (e.kind === "notice" && e.source === "platform") return !!e.text?.startsWith(DEPLOY_START_MARK) || /^\[pi-agent 自动部署通知\] /.test(e.text ?? "");
         return e.kind === "message" && (isUserAuthored(e) || /^\[pi-agent 自动部署通知\] /.test(e.text ?? ""));
       }).map(e => {
+        if (e.origin?.producer === "harness.deploy-follow-up") return { key: e.key, seq: e.seq, summary: "部署后续" };
+        if (e.kind === "notice" && e.text?.startsWith(DEPLOY_START_MARK)) {
+          const sha = /用户触发部署：([a-f0-9]{7})/i.exec(e.text)?.[1];
+          return { key: e.key, seq: e.seq, summary: "用户触发部署" + (sha ? " · " + sha : "") };
+        }
         const deployment = (e.kind === "notice" || !e.attachments?.length) && /^\[pi-agent 自动部署通知\] ([^\n]+)(?:\n[\s\S]*)?$/.exec(e.text || "");
         const headline = deployment ? deployment[1]!.trim() : "";
         const result = headline.startsWith("已上线：") ? "部署成功"
@@ -5522,7 +5713,12 @@ export class RuntimeSessionManager extends EventEmitter {
     // 请求内快照：避免每个 binding 重新解析整份 profile / approval 表。
     const profiles = this.store.profiles();
     const pendingBySession = new Map<string, number>();
-    for (const a of this.store.allApprovals()) if (a.state === "pending") pendingBySession.set(a.platformSessionId, (pendingBySession.get(a.platformSessionId) ?? 0) + 1);
+    const questions = new Set<string>();
+    for (const a of this.store.allApprovals()) {
+      if (a.state !== "pending") continue;
+      pendingBySession.set(a.platformSessionId, (pendingBySession.get(a.platformSessionId) ?? 0) + 1);
+      if (a.kind === "question") questions.add(a.platformSessionId);
+    }
     for (const b of this.store.allBindings()) {
       if (b.nativeSessionId) nativeSeen.add(`${b.runtimeKind}:${b.nativeSessionId}`);
       if (b.archived ? q.archived !== "include" && q.archived !== "only" : q.archived === "only") continue;
@@ -5534,6 +5730,10 @@ export class RuntimeSessionManager extends EventEmitter {
       if (!b.archived && !b.turns.length && (b.scheduledCreate || b.outbox?.[0]?.scheduledFor)) continue;
       const display = visibleBinding(b);
       const latest = display.turns.at(-1);
+      const waitingChoice = display.status === "waiting-input" && questions.has(b.platformSessionId) ? "question"
+        : display.status === "idle" && latest?.status === "completed" && !b.outbox?.length && !b.quickAction
+          && b.quickReplies && b.quickReplies.replies.length > 0 && b.quickReplies.replies.every(r => !r.action)
+          && this.quickKeyCurrent(b.platformSessionId, b.quickReplies.eventKey) ? "replies" : undefined;
       const lastEnded = [...display.turns].reverse().find((t) => !!t.endedAt);
       const scheduledNext = b.archived ? undefined : (b.outbox ?? []).map(m => m.scheduledFor).filter((t): t is string => !!t && Number.isFinite(Date.parse(t))).sort((a, c) => Date.parse(a) - Date.parse(c))[0];
       // 额度用尽后的自动续聊：列表显示「自动续聊 5h23m」（只有真被额度打断、且平台已排定时间时才有）
@@ -5555,6 +5755,7 @@ export class RuntimeSessionManager extends EventEmitter {
         href: `#/rt/${b.platformSessionId}`, ...(b.conflict ? { conflict: true } : {}),
         ...(b.noteRef ? { noteRef: b.noteRef } : {}),
         ...(b.recommendationRef ? { recommendationRef: { taskId: b.recommendationRef.taskId, revision: b.recommendationRef.revision, title: b.recommendationRef.title, sourceCount: b.recommendationRef.sources.length } } : {}),
+        ...(waitingChoice ? { waitingChoice } : {}),
         pendingApprovals: pendingBySession.get(b.platformSessionId) ?? 0,
         ...(lastEnded?.endedAt ? { lastTurnEndedAt: lastEnded.endedAt } : {}),
         ...(latest ? { latestTurn: { turnNo: latest.displayTurnNo ?? latest.turnNo, status: latest.status, ...(latest.status === "queued" && this.store.operation(latest.operationId)?.createdAt ? { queuedAt: this.store.operation(latest.operationId)!.createdAt } : {}), ...(latest.startedAt ? { startedAt: latest.startedAt } : {}), ...(latest.endedAt ? { endedAt: latest.endedAt } : {}) } } : {}),
@@ -5684,6 +5885,7 @@ export class RuntimeSessionManager extends EventEmitter {
       if (archived) return pending;
       throw new RuntimeError("worktree 正在清理，请稍后恢复", 409, "RT_BUSY");
     }
+    if (archived && this.preparingWorktrees.has(platformSessionId)) throw new RuntimeError("工作目录还在准备中，稍后再归档", 409, "RT_BUSY");
     if (archived && (b.turns.at(-1)?.completionPending || this.running.has(b.platformSessionId) || b.turns.some((t) => ["queued", "running", "waiting-input"].includes(t.status)))) throw new RuntimeError("运行中的会话不能归档", 409, "RT_BUSY");
     const out = this.store.updateBinding(platformSessionId, (x) => {
       x.archived = archived;
@@ -5835,7 +6037,8 @@ export class RuntimeSessionManager extends EventEmitter {
     return {
       draining: this.draining, active, pendingApprovals: this.pendingApprovals().length,
       queued: ops.filter((o) => (o.state === "queued" || o.state === "prepared") && this.pendingPrompts.has(o.operationId)).length,
-      dispatching: ops.filter((o) => o.state === "dispatching").length,
+      // 后台检出 worktree 也算派发中：部署要等它结束，不能在检出一半时重启
+      dispatching: ops.filter((o) => o.state === "dispatching").length + this.preparingWorktrees.size,
       unknownOps: uncertain.size
     };
   }

@@ -8,16 +8,14 @@
  */
 (() => {
   const CACHE_PREFIX = "pi-artifact-seen:";
-  const TAB_KEY = "pi-artifact-tab";
   const FILTER_KEY = "pi-artifact-mine-filter";
   const RECENT_KEY = "pi-artifact-recent:v1";
   const VIEW_KEY = "pi-artifact-view:v1";
-  const MINE_ID = "mine";
   const POLL_MS = 300000;
   const CHECK_MIN_MS = 30000;
 
   const STATE = { tab: "", mineFilter: null, panelOpen: false, catalog: null, collections: null, loading: false, error: "", applying: false, pending: null, dismissed: null, lastCheck: 0, entered: false };
-  const LIBRARY = { query: "", sort: "updated", view: "cards", searchOpen: false };
+  const LIBRARY = { query: "", sort: "updated", view: "cards" };
   try { if (localStorage.getItem(VIEW_KEY) === "list") LIBRARY.view = "list"; } catch { /* 隐私模式仍可切换 */ }
 
   // 只保存引用和打开时间；名称、权限和可用性每次从当前目录重新解析。
@@ -121,10 +119,20 @@
         : null);
   }
 
+  /* 搜索 / 排序变化：只换段里的内容，不重建搜索框（整页重绘会让输入丢焦点和光标）。 */
   function refreshLibrary() {
-    const body = document.querySelector(".artifact-swipe"), current = activeCategory(categories());
-    if (!body || !current) return;
-    body.replaceChildren(renderCategory(current));
+    const groups = document.querySelector(".artifact-groups"), panel = document.querySelector("[data-category-panel]");
+    if (groups && groups.isConnected) {
+      const cats = categories(), nav = document.querySelector(".artifact-group-nav"), next = renderGroupNav(cats);
+      groups.replaceChildren(...renderGroups(cats));
+      if (nav && next) nav.replaceWith(next);
+      else if (nav) nav.remove();
+      else if (next) groups.before(next);
+      return;
+    }
+    const current = activeCategory(categories());
+    if (panel && panel.isConnected && current) { panel.replaceChildren(...[categoryBody(current)].flat().filter(Boolean)); return; }
+    repaint();
   }
   function categoryHasFiles(category) {
     if (!category) return false;
@@ -149,9 +157,18 @@
   function seenVersion(id) { try { return localStorage.getItem(seenKey(id)); } catch { return null; } }
   function markSeen(id, version) { try { localStorage.setItem(seenKey(id), version); } catch { /* 隐私模式下忽略 */ } }
 
-  /* 产物页顶部的分类 tab：选中的分类记在本机，从游戏/评测详情返回时仍停在原来的分类 */
-  function savedTab() { try { return localStorage.getItem(TAB_KEY) || ""; } catch { return ""; } }
-  function rememberTab(id) { STATE.tab = id; try { localStorage.setItem(TAB_KEY, id); } catch { /* 隐私模式下忽略 */ } }
+  /* 分类不再是导航条：首页把所有分类铺成一段段，「全部 N」才进单分类页。聚焦只记在内存里，
+   * 刷新 / 重新进产物库都先看到首页，不会停在上次点开的那个分类。 */
+  function focusCategory(id) {
+    STATE.tab = id || "";
+    STATE.panelOpen = false;
+    repaint();
+    requestAnimationFrame(() => {
+      const scroller = document.querySelector("main.main");
+      if (scroller) scroller.scrollTop = 0;
+      window.scrollTo({ top: 0, behavior: "auto" });
+    });
+  }
   /* 进入产物区（从别的页面切回来）就按需刷一次目录：新上线的分类（比如当天新加的「阅读」）
    * 不用等 5 分钟轮询、也不用退出重进。同一视图内的重绘不重复拉（force 还受 CHECK_MIN_MS 去重）。 */
   const libraryRoute = () => /^#\/artifacts(?:$|[/?])/.test(location.hash);
@@ -162,9 +179,9 @@
     if (STATE.catalog) void loadArtifacts({ force: true });
   }
 
-  /* 当前分类：记住的那个还在目录里就用它，否则落到第一个分类（分类被下线 / 重命名时不会空白） */
+  /* 当前聚焦的分类：首页（全部段铺开）为 null；分类被下线 / 重命名时也回到首页，不留空白 */
   function activeCategory(list) {
-    return list.find((category) => category.id === (STATE.tab || savedTab())) || list[0] || null;
+    return STATE.tab ? list.find((category) => category.id === STATE.tab) || null : null;
   }
 
   const catalogCategories = () => (STATE.catalog && STATE.catalog.categories) || [];
@@ -521,7 +538,7 @@
     return tile;
   }
 
-  function renderApps() {
+  function appsBody() {
     const nav = window.piNav;
     const apps = orderItems((nav ? nav.apps() : []).filter((app) => matchesSearch(app.name, app.title)), "app");
     /* 类应用（内置小程序 + 全部工具 / 小游戏类小程序）均用紧凑 Icon 宫格展示，一屏直达、控屏效；
@@ -529,10 +546,9 @@
     const tools = orderItems(items().filter((item) => item.category === "apps" && !apps.some((app) => app.id === item.id) && matchesSearch(item.name, item.summary, ...(item.tags || []))), "game");
     const empty = LIBRARY.query ? "没有找到匹配的小程序，试试其他关键词。" : "暂时没有可用的小程序。";
     const tiles = [...apps.map(renderAppTile), ...tools.map(renderCard)];
-    return h("section", { class: "artifact-section", "aria-label": "应用", role: "tabpanel", id: "artifact-panel" },
-      tiles.length
-        ? h("div", { class: "artifact-icon-grid artifact-app-grid" }, tiles)
-        : h("p", { class: "card muted small", role: "status" }, empty));
+    return tiles.length
+      ? h("div", { class: "artifact-icon-grid artifact-app-grid" }, tiles)
+      : h("p", { class: "card muted small", role: "status" }, empty);
   }
   if (window.piNav) window.piNav.onChange(() => repaint());
 
@@ -742,40 +758,18 @@
     void refresh();
   }
 
-  /* 搜索默认收成页头右上角的放大镜（和会话列表同款）；点开才出现输入框，有搜索词时保持展开。关闭时清空搜索词，恢复完整列表。 */
-  const searchOpen = () => LIBRARY.searchOpen || !!LIBRARY.query;
-  function searchIcon() {
-    if (typeof rtSearchIcon === "function") return rtSearchIcon();
-    const span = h("span", { "aria-hidden": "true" });
-    span.innerHTML = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 19a8 8 0 1 0 0-16 8 8 0 0 0 0 16Z"/><path d="m21 21-4.35-4.35"/></svg>';
-    return span;
-  }
+  /* 搜索框常驻在页头下面一行：不再需要右上角放大镜开关，输入即过滤所有分类段。 */
   function renderSearchRow() {
-    const input = h("input", { type: "search", value: LIBRARY.query, placeholder: "搜索当前分类中的产物", "aria-label": "搜索当前分类中的产物",
+    const input = h("input", { type: "search", value: LIBRARY.query, placeholder: "搜索产物、分类名", "aria-label": "搜索产物、分类名",
       oninput: (event) => { LIBRARY.query = event.target.value; refreshLibrary(); },
-      onkeydown: (event) => { if (event.key === "Escape") { event.preventDefault(); toggleSearch(false); } } });
+      onkeydown: (event) => {
+        if (event.key !== "Escape" || !LIBRARY.query) return;
+        event.preventDefault();
+        LIBRARY.query = "";
+        event.target.value = "";
+        refreshLibrary();
+      } });
     return h("label", { class: "artifact-library-search", id: "artifact-search-box" }, h("span", { "aria-hidden": "true" }, "⌕"), input);
-  }
-  function toggleSearch(open) {
-    LIBRARY.searchOpen = open;
-    const row = document.querySelector(".artifact-library-search"), button = document.querySelector(".artifact-search-toggle");
-    if (button) {
-      button.classList.toggle("active", open);
-      button.setAttribute("aria-expanded", String(open));
-      button.title = button.ariaLabel = open ? "关闭搜索" : "搜索产物";
-    }
-    if (open) {
-      if (row) return;
-      const next = renderSearchRow();
-      /* 手机上页头会被搬进共享顶栏，不再是产物库的子节点：这时搜索框放在产物库最上面 */
-      const library = document.querySelector(".artifact-library"), head = library?.querySelector(":scope > .artifact-page-head");
-      if (!library) return;
-      if (head) head.after(next); else library.prepend(next);
-      next.querySelector("input")?.focus();
-    } else {
-      row?.remove();
-      if (LIBRARY.query) { LIBRARY.query = ""; refreshLibrary(); }
-    }
   }
   /* 右上角「筛选」菜单：排序、（文件类分类的）显示方式、管理分类收在一处。每次打开按当前分类现画，
    * 选中项用 aria-checked 标出。弹层走浏览器 popover（点外面 / Esc / 返回都先关它，见 overlay-history.js）。 */
@@ -832,14 +826,11 @@
     }
     return [button, menu];
   }
-  /* 页头：标题 + 右上角「搜索 / 筛选」两个图标。产物库不是小程序，右上角没有胶囊；回会话列表走底部「会话」条
-   * （session-drawer.js），不再在左上角放返回。这两点是 PT-01 对产物库主页的已裁定例外（2026-12-10）。 */
-  function artifactPageHead(withSearch = false) {
+  /* 页头：标题 + 右上角「筛选」（搜索框常驻在下面，不再有放大镜开关）。产物库不是小程序，右上角没有胶囊；
+   * 回会话列表走底部「会话」条（session-drawer.js）。这两点是 PT-01 对产物库主页的已裁定例外（2026-12-10）。 */
+  function artifactPageHead() {
     const lead = h("div", { class: "artifact-page-lead" }, h("h1", {}, "产物库"));
-    if (!withSearch) return [h("div", { class: "artifact-section__head artifact-page-head" }, lead)];
-    const open = searchOpen();
-    const toggle = h("button", { type: "button", class: "btn small ghost artifact-search-toggle" + (open ? " active" : ""), title: open ? "关闭搜索" : "搜索产物", "aria-label": open ? "关闭搜索" : "搜索产物", "aria-expanded": String(open), "aria-controls": "artifact-search-box", onclick: () => toggleSearch(!searchOpen()) }, searchIcon());
-    return [h("div", { class: "artifact-section__head artifact-page-head" }, lead, h("div", { class: "page-navigation-actions" }, toggle, ...filterControl()))];
+    return [h("div", { class: "artifact-section__head artifact-page-head" }, lead, h("div", { class: "page-navigation-actions" }, ...filterControl()))];
   }
 
   function syncCollections() {
@@ -912,6 +903,18 @@
       h("button", { class: "artifact-collection-open", type: "button", "aria-label": `浏览 ${item.title}`, onclick: open }, collectionThumb(item), caption));
   }
 
+  /* 首页里的图片 / 文档用 56px 行卡（图标 + 名称 + 类型与时间），比大缩略图卡省一半高度；
+   * 单分类页仍用缩略图卡 / 列表视图。 */
+  function renderCollectionRow(item, list) {
+    const kind = window.piArtifactCollect?.kindLabel?.(item.kind) || "产物";
+    const meta = [kind, item.updatedAt ? collectionDate(item.updatedAt) : ""].filter(Boolean).join(" · ");
+    return h("button", { class: "card artifact-file-row", type: "button", "aria-label": `浏览 ${item.title}`, onclick: () => openCollectionItem(item, list) },
+      makeAppGlyph({ fileKind: FILE_GLYPHS[item.kind] ? item.kind : "document" }),
+      h("span", { class: "artifact-file-copy" },
+        h("span", { class: "artifact-file-name" }, item.title),
+        meta ? h("span", { class: "artifact-file-meta" }, meta) : null));
+  }
+
   /** 图片在现有放大器里浏览同分类的前后项；视频 / 文档沿用文件预览半屏。 */
   function openCollectionItem(item, list) {
     if (!window.piArtifactCollect) return;
@@ -954,14 +957,12 @@
     openFilePreview(ref, { sessionId: item.source.sessionId, artifactSource: item.source }, null);
   }
 
-  /** 只重画「我的」这一块（展开 / 收起分类面板、选了分类）；整页重绘会把 tab 条的滚动和动画一起带掉。 */
+  /** 只重画「我的」这一块（展开 / 收起分类面板、选了分类）。 */
   function refreshMine() {
-    const body = document.querySelector(".artifact-swipe");
+    const panel = document.querySelector("[data-category-panel]");
     const current = activeCategory(categories());
-    if (!body || !body.isConnected || current?.id !== MINE_ID) { repaint(); return; }
-    // 切 tab 的滑入动画带 transform：它会让 position:fixed 的手机浮层相对这块区域定位，先收掉
-    body.classList.remove("artifact-slide-from-right", "artifact-slide-from-left");
-    body.replaceChildren(renderCollectionCategory(current));
+    if (!panel || !panel.isConnected || !current) { repaint(); return; }
+    panel.replaceChildren(...[categoryBody(current)].flat().filter(Boolean));
   }
 
   function setPanel(open) {
@@ -971,7 +972,7 @@
     refreshMine();
   }
 
-  function renderCollectionCategory(category) {
+  function collectionBody(category, { rows = false } = {}) {
     const api = window.piArtifactCollect;
     const children = (collections().categories || []).filter((c) => c.parentId && c.parentId === category.primaryId);
     if (SECONDARIES.get(category.id) && !children.some((c) => c.id === SECONDARIES.get(category.id))) SECONDARIES.delete(category.id);
@@ -982,21 +983,20 @@
     const games = orderItems(items().filter((item) => refs.includes("game:" + item.id) && matchesSearch(item.name, item.summary, ...(item.tags || []))), "game");
     const evalIds = refs.filter((ref) => ref.startsWith("eval:")).map((ref) => ref.slice(5));
     const count = owned.length + games.length + evalIds.length;
-    return h("section", { class: "artifact-section", "aria-label": category.name, role: "tabpanel", id: "artifact-panel" },
+    return [
       games.length ? h("div", { class: "artifact-icon-grid" }, games.map(renderCard)) : null,
-      owned.length ? h("div", { class: "artifact-collection-grid" }, owned.map((item) => renderCollectionCard(item, owned))) : null,
-      evalIds.length ? window.piEvalArtifacts?.renderSection({ name: "评测产物", description: "" }, { suiteIds: evalIds, hideFilter: true, query: LIBRARY.query, sort: LIBRARY.sort }) : null,
-      !count ? h("p", { class: "card muted small", role: "status" }, LIBRARY.query ? "没有找到匹配的产物，试试其他关键词或分类。" : "这个分类下还没有产物。") : null);
+      owned.length ? (rows
+        ? h("div", { class: "artifact-file-list" }, owned.map((item) => renderCollectionRow(item, owned)))
+        : h("div", { class: "artifact-collection-grid" }, owned.map((item) => renderCollectionCard(item, owned)))) : null,
+      evalIds.length ? window.piEvalArtifacts?.renderSection({ name: "评测产物", description: "" }, { suiteIds: evalIds, hideFilter: true, query: LIBRARY.query, sort: LIBRARY.sort, plain: true }) : null,
+      !count ? h("p", { class: "card muted small", role: "status" }, LIBRARY.query ? "没有找到匹配的产物，试试其他关键词或分类。" : "这个分类下还没有产物。") : null,
+    ];
   }
 
   function renderArtifacts() {
     syncEnterRefresh();
     if (!STATE.collections && window.piArtifactCollect && !STATE.loading) {
       void window.piArtifactCollect.load().then((data) => { STATE.collections = data; repaint(); }).catch(() => {});
-    }
-    if (ui.artifactEval) {
-      const linked = (collections().categories || []).find((c) => (c.catalogRefs || []).includes("eval:" + ui.artifactEval.suite));
-      rememberTab(linked ? linked.parentId || linked.id : "evals");
     }
     if (ui.artifactEval) return window.piEvalArtifacts ? window.piEvalArtifacts.renderRoute(ui.artifactEval) : h("section", { class: "card" }, h("p", { role: "status" }, "正在加载评测产物…"));
     if (!STATE.catalog && !STATE.loading) void loadArtifacts();
@@ -1019,195 +1019,105 @@
     if (!STATE.catalog) return h("section", { class: "artifacts-page" }, ...artifactPageHead(), h("p", { class: "card", role: "status" }, "正在加载产物…"));
 
     const cats = categories();
-    const current = activeCategory(cats);
-    const tabs = renderTabs(cats);
-    if (tabs) requestAnimationFrame(() => revealTab(tabs.querySelector('[role="tab"][aria-selected="true"]')));
-    const body = h("div", { class: "artifact-swipe" }, current ? renderCategory(current) : null);
-    // 左右滑切换分类（跟手 + 滑入动画）；滑到两端再往外滑，才交给一级应用的左右切换（seg-indicator.js 的仲裁）
-    if (cats.length > 1) installSwipe(body, cats);
+    const focus = activeCategory(cats);
     if (recentVisits().some((r) => r.kind === "eval") && !window.piEvalArtifacts?.state().data) void window.piEvalArtifacts?.load();
-    return h("section", { class: "artifacts-page artifact-library" + (LIBRARY.view === "list" ? " is-list" : "") }, ...artifactPageHead(true),
-      searchOpen() ? renderSearchRow() : null, renderRecent(), tabs,
-      h("div", { class: "artifact-library-workspace" },
-        h("aside", { class: "artifact-sub-slot", "aria-label": "二级分类" }, subRail(current)),
-        h("div", { class: "artifact-library-results" }, body)));
+    return h("section", { class: "artifacts-page artifact-library" + (LIBRARY.view === "list" ? " is-list" : "") }, ...artifactPageHead(),
+      renderSearchRow(), renderRecent(),
+      ...(focus
+        ? [renderFocusBar(focus), h("div", { class: "artifact-focus-body", "data-category-panel": "" }, categoryBody(focus))]
+        : [renderGroupNav(cats), h("div", { class: "artifact-groups" }, ...renderGroups(cats))]));
   }
 
-  function renderCategory(category) {
-    if (category.kind === "eval") return window.piEvalArtifacts ? window.piEvalArtifacts.renderSection(category, { query: LIBRARY.query, sort: LIBRARY.sort }) : null;
-    if (category.kind === "apps") return renderApps();
-    if (category.kind === "collection" || category.kind === "uncategorized") return renderCollectionCategory(category);
+  /* ------------------------------ 首页：分类一段段铺开 ------------------------------
+   * 分类不再是需要横向滑动切换的导航，而是页面上的分区：从上到下把每个分类各铺成一段，
+   * 顶部的 chips 只是跳到对应段的目录（分类多时不用一直往下找）。没有内容的分类整段不出现。 */
+  const groupHasContent = (category) => category.kind === "eval"
+    ? !!window.piEvalArtifacts?.hasMatch?.(LIBRARY.query)
+    : (categoryCount(category, LIBRARY.query) || 0) > 0;
+
+  function renderGroups(cats) {
+    const shown = cats.filter(groupHasContent);
+    if (shown.length) return shown.map(renderGroup);
+    return [h("p", { class: "card muted small", role: "status" }, "没有找到匹配的产物，试试其他关键词。")];
+  }
+
+  function renderGroup(category) {
+    const count = categoryCount(category, LIBRARY.query);
+    return h("section", { class: "artifact-section artifact-group", id: "artifact-group-" + category.id, "aria-label": category.name },
+      h("div", { class: "artifact-section__head artifact-group-head" },
+        h("h2", { class: "artifact-group-title" }, category.name, count == null ? null : h("span", { class: "artifact-group-count" }, String(count))),
+        h("button", { type: "button", class: "artifact-group-more", "aria-label": "查看全部" + category.name, onclick: () => focusCategory(category.id) },
+          count == null ? "全部" : "全部 " + count)),
+      categoryBody(category, { rows: true }));
+  }
+
+  /* 分类快捷导航：一行 chips，点一下跳到对应段（不换内容、不换路由）。分类多时只多出横滑，不用往下翻。 */
+  function renderGroupNav(cats) {
+    const shown = cats.filter(groupHasContent);
+    if (shown.length < 2) return null;   // 只剩一个分类时没有跳转价值，别在标题上面再重复一行
+    return h("nav", { class: "artifact-group-nav pm-filter-line", "aria-label": "分类快捷导航" },
+      shown.map((category) => {
+        const count = categoryCount(category, LIBRARY.query);
+        return h("button", { type: "button", class: "pm-chip", "data-group": category.id,
+          onclick: (event) => {
+            const target = document.getElementById("artifact-group-" + category.id);
+            if (!target) return;
+            document.querySelectorAll(".artifact-group-nav .pm-chip").forEach((chip) => chip.classList.toggle("active", chip === event.currentTarget));
+            target.scrollIntoView({ block: "start", behavior: reducedMotion() ? "auto" : "smooth" });
+          } },
+        category.name, count == null ? null : h("span", { class: "pm-chip-count" }, String(count)));
+      }));
+  }
+
+  /* 单分类页（点了「全部 N」）：顶上是返回全部 + 分类名，下面接二级分类和完整列表。 */
+  function renderFocusBar(category) {
+    const count = categoryCount(category);
+    return h("div", { class: "artifact-focus-bar" },
+      h("button", { type: "button", class: "artifact-focus-back", onclick: () => focusCategory("") },
+        h("span", { class: "artifact-focus-chevron", "aria-hidden": "true" }, "‹"), "全部分类"),
+      h("h2", { class: "artifact-focus-title" }, category.name, count == null ? null : h("span", { class: "artifact-group-count" }, String(count))),
+      subRail(category));
+  }
+
+  /* 一段的内容：不同分类各自的内容体，外面统一由 renderGroup / 单分类页包一层。 */
+  function categoryBody(category, { rows = false } = {}) {
+    if (!category) return null;
+    if (category.kind === "eval") return window.piEvalArtifacts ? window.piEvalArtifacts.renderSection(category, { query: LIBRARY.query, sort: LIBRARY.sort, plain: true, hideFilter: true }) : null;
+    if (category.kind === "apps") return appsBody();
+    if (category.kind === "collection" || category.kind === "uncategorized") return collectionBody(category, { rows });
     const scoped = items().filter((item) => item.category === category.id);
     const secondary = SECONDARIES.get(category.id) || "";
     const owned = orderItems((secondary ? scoped.filter((item) => item.id === secondary) : scoped).filter((item) => matchesSearch(item.name, item.summary, ...(item.tags || []))), "game");
-    return h("section", { class: "artifact-section", "aria-label": category.name, role: "tabpanel", id: "artifact-panel" },
-      owned.length
-        ? h("div", { class: "artifact-icon-grid" }, owned.map(renderCard))
-        : h("p", { class: "card muted small", role: "status" }, LIBRARY.query ? "没有找到匹配的产物，试试其他关键词或分类。" : "这个分类下还没有产物。"));
+    return owned.length
+      ? h("div", { class: "artifact-icon-grid" }, owned.map(renderCard))
+      : h("p", { class: "card muted small", role: "status" }, LIBRARY.query ? "没有找到匹配的产物，试试其他关键词或分类。" : "这个分类下还没有产物。");
+  }
+
+  /* 分类后面的数量：每个分类同一个口径（「应用」也带数），评测产物的数量要等评测数据加载，读不到就不写。
+   * 带搜索词时按过滤后的条数算，段标题和快捷导航的数量就不会和段里看到的对不上。 */
+  function categoryCount(category, query = "") {
+    const q = String(query || "").trim();
+    const search = (...text) => !q || matchesSearch(...text);
+    if (category.kind === "apps") {
+      const all = window.piNav ? window.piNav.apps() : [];
+      const apps = all.filter((app) => search(app.name, app.title));
+      return apps.length + items().filter((item) => item.category === "apps" && !all.some((app) => app.id === item.id) && search(item.name, item.summary, ...(item.tags || []))).length;
+    }
+    if (category.kind === "collection") {
+      const api = window.piArtifactCollect, refs = catalogRefs(category);
+      const owned = collectionItems().filter((item) => api?.matchesCategory(item, category.id) && search(item.title, item.source?.sessionTitle)).length;
+      const games = items().filter((item) => refs.includes("game:" + item.id) && search(item.name, item.summary, ...(item.tags || []))).length;
+      // 评测任务的关键词命中在评测模块里判断，读不到就保守地算命中
+      const evalRefs = refs.filter((ref) => ref.startsWith("eval:"));
+      const evalCount = evalRefs.length && (window.piEvalArtifacts?.hasMatch?.(q) ?? true) ? evalRefs.length : 0;
+      return owned + games + evalCount;
+    }
+    if (category.kind === "uncategorized") return uncategorizedItems().filter((item) => search(item.title, item.source?.sessionTitle)).length;
+    if (category.kind === "eval") return null;
+    return items().filter((item) => item.category === category.id && search(item.name, item.summary, ...(item.tags || []))).length;
   }
 
   const reducedMotion = () => { try { return !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches; } catch { return false; } };
-
-  /* 内容区换成新分类，并从切换的那一侧滑入（位移 / 时长 / 缓动和待办页的类型切换共用同一套 keyframes） */
-  function slideInto(body, category, direction) {
-    body.classList.remove("artifact-slide-from-right", "artifact-slide-from-left");
-    // 滑出 / 跟手留下的行内位移先清掉，否则新内容会顶着 translateX 停在屏外
-    body.style.removeProperty("transition"); body.style.removeProperty("transform"); body.style.removeProperty("opacity");
-    delete body.dataset.leaving;
-    body.replaceChildren(...[renderCategory(category)].filter(Boolean));
-    if (!direction || reducedMotion()) return;
-    void body.offsetWidth;   // 重新开始动画：连续快速切换时每次都从头滑入
-    const cls = direction > 0 ? "artifact-slide-from-right" : "artifact-slide-from-left";
-    body.classList.add(cls);
-    body.addEventListener("animationend", () => body.classList.remove(cls), { once: true });
-  }
-
-  /* 切到另一个分类。tab 按钮原地改选中状态（同一个节点，选中气泡才会滑过去），内容区单独换，
-   * 整页不重建——和待办页切 笔记 / 待办 / 日程 一样。页面还没渲染出来时退回整页重绘。 */
-  function switchTab(cats, id) {
-    const current = activeCategory(cats);
-    const from = cats.findIndex((category) => category.id === current?.id), to = cats.findIndex((category) => category.id === id);
-    if (to < 0 || to === from) return;
-    STATE.panelOpen = false;   // 离开「我的」时收起分类面板
-    rememberTab(id);
-    const tabs = document.querySelector(".artifact-tabs"), body = document.querySelector(".artifact-swipe");
-    if (!tabs || !body || !body.isConnected) { renderMain(); return; }
-    [...tabs.querySelectorAll('[role="tab"]')].forEach((btn, i) => {
-      const on = i === to;
-      btn.setAttribute("aria-selected", String(on));
-      btn.classList.toggle("active", on);
-      btn.tabIndex = on ? 0 : -1;
-    });
-    revealTab(tabs.querySelectorAll('[role="tab"]')[to]);
-    document.querySelector(".artifact-sub-slot")?.replaceChildren(...[subRail(cats[to])].filter(Boolean));
-    slideInto(body, cats[to], Math.sign(to - from));
-  }
-
-  function renderTabs(cats) {
-    if (cats.length < 2) return null;   // 只有一个分类时不需要切换
-    const onKey = (ev) => {
-      const step = ev.key === "ArrowRight" ? 1 : ev.key === "ArrowLeft" ? -1 : 0;
-      if (!step) return;
-      ev.preventDefault();
-      const at = cats.findIndex((category) => category.id === activeCategory(cats)?.id);
-      const next = (at + step + cats.length) % cats.length;
-      switchTab(cats, cats[next].id);
-      ev.currentTarget.querySelectorAll('[role="tab"]')[next]?.focus();
-    };
-    const current = activeCategory(cats);
-    // 外面这层固定在顶栏下面：页面往下滚时 tab 始终可见
-    return h("div", { class: "artifact-tabbar" },
-      h("div", { class: "artifact-tabs pm-filter-line", role: "tablist", "aria-label": "产物分类", onkeydown: onKey },
-        h("span", { class: "pm-filter-label" }, "分类"),
-        cats.map((category) => h("button", {
-          type: "button", class: "pm-chip" + (category.id === current?.id ? " active" : ""), role: "tab", "aria-label": category.name, "aria-selected": String(category.id === current?.id),
-          tabindex: category.id === current?.id ? "0" : "-1",
-          onclick: () => switchTab(cats, category.id),
-        }, category.name, ((count) => count == null ? null : h("span", { class: "pm-chip-count" }, String(count)))(categoryCount(category))))),
-    );
-  }
-  /* 分类标签后面的数量：每个分类同一个口径（「应用」也带数），不再在内容上方另起一行「应用 8 项」。评测产物的数量要等评测数据加载，读不到就不写。 */
-  function categoryCount(category) {
-    if (category.kind === "apps") {
-      const apps = window.piNav ? window.piNav.apps() : [];
-      return apps.length + items().filter((item) => item.category === "apps" && !apps.some((app) => app.id === item.id)).length;
-    }
-    if (category.kind === "collection") return collectionItems().filter((item) => window.piArtifactCollect?.matchesCategory(item, category.id)).length + catalogRefs(category).length;
-    if (category.kind === "uncategorized") return uncategorizedItems().length;
-    if (category.kind === "eval") return null;
-    return items().filter((item) => item.category === category.id).length;
-  }
-  /* 分类只占一行、放不下就横滑：切到的那一个要整个露出来（点了被遮一半的标签、或左右滑内容切过去时） */
-  function revealTab(tab) {
-    const strip = tab?.parentElement;
-    if (!strip || strip.scrollWidth <= strip.clientWidth) return;
-    const pad = 16, left = tab.offsetLeft, right = left + tab.offsetWidth;
-    const target = left - pad < strip.scrollLeft ? left - pad : right + pad > strip.scrollLeft + strip.clientWidth ? right + pad - strip.clientWidth : null;
-    if (target != null) strip.scrollTo({ left: Math.max(0, target), behavior: reducedMotion() ? "auto" : "smooth" });
-  }
-
-  /* ------------------------------ 左右滑动切换分类 ------------------------------
-   * 手感和待办页「笔记 / 待办 / 日程」一致：先跟手（带淡出、只往有下一个分类的方向走），
-   * 松手够远就把当前内容往手指方向滑出、换分类、新内容从另一侧滑入；不够远弹回。竖滑始终留给页面滚动。 */
-  const SWIPE_MIN = 56;
-  const SWIPE_OUT_MS = 160;
-  /* 这些地方的横向手势归它们自己（输入、可横滚的表格 / 代码、分类 tab 自己的横滚） */
-  const SWIPE_IGNORE = "input, textarea, select, pre, table, .artifact-tabbar, .artifact-category-directory, dialog";
-
-  /* 手势位移 → 下一个分类 id；竖滑、不够远、已在两端都返回 null */
-  function swipeTarget(dx, dy, ids, currentId, { needDistance = true } = {}) {
-    if (Math.abs(dx) < Math.abs(dy) * 1.5) return null;
-    if (needDistance && Math.abs(dx) < SWIPE_MIN) return null;
-    const at = ids.indexOf(currentId);
-    if (at < 0) return null;
-    return ids[at + (dx < 0 ? 1 : -1)] ?? null;   // 手指向左滑 = 看右边一个 tab
-  }
-
-  function installSwipe(region, cats) {
-    const ids = cats.map((category) => category.id);
-    let drag = null;
-    const reset = () => { region.style.removeProperty("transition"); region.style.removeProperty("transform"); region.style.removeProperty("opacity"); delete region.dataset.leaving; };
-    const bounce = () => {
-      if (reducedMotion()) { reset(); finish(); return; }
-      region.style.transition = "transform 160ms ease-out, opacity 160ms ease-out";
-      region.style.transform = ""; region.style.opacity = "";
-      region.dataset.leaving = "1";
-      setTimeout(() => { reset(); finish(); }, 200);
-    };
-    region.addEventListener("pointerdown", (ev) => {
-      const previous = drag; drag = null;
-      if (ev.pointerType === "touch" && window.piOtherTouchDown?.(ev)) { if (previous?.active) bounce(); return; }
-      if (ev.clientX < 24 || ev.clientX > window.innerWidth - 24 || window.getSelection()?.toString()) return;
-      if (ev.pointerType !== "touch" || region.dataset.leaving) return;
-      if (ev.target instanceof Element && ev.target.closest(SWIPE_IGNORE)) return;
-      drag = { id: ev.pointerId, x: ev.clientX, y: ev.clientY, width: region.clientWidth || window.innerWidth || 1, active: false };
-    });
-    region.addEventListener("pointermove", (ev) => {
-      const s = drag;
-      if (!s || ev.pointerId !== s.id) return;
-      const dx = ev.clientX - s.x, dy = ev.clientY - s.y;
-      if (!s.active) {
-        if (Math.max(Math.abs(dx), Math.abs(dy)) < 10) return;
-        // 竖滑留给页面滚动；这个方向没有下一个分类（已在两端）也不接管
-        if (!swipeTarget(dx, dy, ids, activeCategory(cats)?.id, { needDistance: false })) { drag = null; return; }
-        s.active = true;
-        region.classList.remove("artifact-slide-from-right", "artifact-slide-from-left");
-        region.style.transition = "none";
-        document.body.classList.add("artifact-swiping");   // 滑动期间裁掉横向溢出，免得出现横向滚动条
-        try { region.setPointerCapture?.(ev.pointerId); } catch { /* 合成事件 / 老浏览器没有指针捕获也照常 */ }
-      }
-      const forward = swipeTarget(dx, dy, ids, activeCategory(cats)?.id, { needDistance: false }) ? dx : 0;
-      region.style.transform = forward ? "translateX(" + forward + "px)" : "";
-      region.style.opacity = forward ? String(Math.max(0.25, 1 - Math.abs(forward) / (s.width * 0.9))) : "";
-    });
-    const finish = () => document.body.classList.remove("artifact-swiping");
-    region.addEventListener("pointerup", (ev) => {
-      const s = drag; drag = null;
-      if (!s) return;
-      try { region.releasePointerCapture?.(ev.pointerId); } catch { /* 没有捕获就忽略 */ }
-      if (!s.active || ev.pointerId !== s.id) return;
-      const dx = ev.clientX - s.x, dy = ev.clientY - s.y;
-      // 已经横滑：挡掉这次落在卡片 / 按钮上的 click，免得顺手打开游戏
-      region.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); }, { capture: true, once: true });
-      const target = swipeTarget(dx, dy, ids, activeCategory(cats)?.id);
-      if (!target) { bounce(); return; }
-      if (reducedMotion()) { reset(); finish(); switchTab(cats, target); return; }
-      region.dataset.leaving = "1";
-      region.style.transition = "transform " + SWIPE_OUT_MS + "ms ease-in, opacity " + SWIPE_OUT_MS + "ms ease-in";
-      region.style.transform = "translateX(" + (dx < 0 ? -1 : 1) * s.width + "px)";
-      region.style.opacity = "0";
-      setTimeout(() => {
-        finish();
-        // 页面被重绘（节点已摘下）：这次滑动作废。滑出期间点了 tab 切过分类的，switchTab 里会因为已在目标分类而不重复切换
-        if (!region.isConnected) return;
-        switchTab(cats, target);
-      }, SWIPE_OUT_MS);
-    });
-    region.addEventListener("pointercancel", () => {
-      const s = drag; drag = null;
-      if (s?.active) bounce();
-    });
-  }
 
   /* ------------------------------ 启动 ------------------------------ */
   function onFrameMessage(ev) {
@@ -1265,7 +1175,7 @@
   Object.assign(window, {
     renderArtifacts,
     loadArtifacts,
-    piArtifacts: { swipeTarget, state: () => ({ ...STATE }), outdated: () => outdated().map((item) => item.id), syncNow: syncTrigger, noteRecent, syncRecent,
+    piArtifacts: { state: () => ({ ...STATE }), outdated: () => outdated().map((item) => item.id), syncNow: syncTrigger, noteRecent, syncRecent,
       recentAt: (kind, id) => recentVisits().find((r) => r.kind === kind && r.id === id)?.at || 0 },
   });
   if (document.readyState === "loading") window.addEventListener("DOMContentLoaded", start, { once: true });

@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { posix } from "node:path";
+import { isFileAttachment } from "./attachments.js";
 import type { ProjectedEvent } from "./types.js";
 
 export interface SessionImageEntry {
@@ -27,7 +28,10 @@ export function sessionImageIndex(events: readonly ProjectedEvent[]) {
       items.push({ id: createHash("sha256").update(`${e.key}\0${identity}`).digest("hex").slice(0, 24), key: e.key, seq: e.seq,
         kind, name, ...(kind === "attachment" ? { attachmentId: resource } : { path: resource }), ...(hints?.length ? { hints } : {}) });
     };
-    for (const a of e.attachments || []) add("attachment", a.attachmentId, a.originalName || "图片附件");
+    for (const a of e.attachments || []) {
+      if (isFileAttachment(a)) continue;
+      add("attachment", a.attachmentId, a.originalName || "图片附件");
+    }
     if (e.image?.path && (e.kind !== "image" || e.image.status === "completed")) {
       const path = imagePath(e.image.path);
       if (path) add(e.kind === "image" ? "generated" : "file", path, posix.basename(path));

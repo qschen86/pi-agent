@@ -2,10 +2,10 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, unlinkSync } from 'no
 import { join } from 'node:path';
 import { atomicWrite } from '../store.js';
 import { PublicMemoryStore, mutationVersion } from './store.js';
-import { HitLog, type UsageStats } from './hits.js';
+import { HitLog, type UsageKind, type UsageStats } from './hits.js';
 import { classifyIndexRead } from '../../../../../packages/runtime-sessions/src/platform-memory-lookups.js';
 import { indexFileNames } from './index-files.js';
-import { buildInjection, type MemoryScene } from './pipeline/injection.js';
+import { buildInjection, buildReinjection, buildSupplement, type MemoryScene } from './pipeline/injection.js';
 import { moduleOfTopic, renderTopicCatalog, renderTopicDetails, renderTopicMap, renderTopicSearch, searchTopics, topicIndexFiles, topicSid, TOPIC_SEARCH_LIMIT } from './pipeline/topic-index.js';
 import type { Topic } from './pipeline/types.js';
 import { PublicMemoryError, type PublicData } from './types.js';
@@ -23,7 +23,7 @@ export interface PublicMemoryOptions {
   baseUrl?: string;
 }
 
-export interface InjectionBlock { text: string; count: number; /** 强约束且有检测规则的条目，注入时登记到会话 */ rules: ActiveRule[]; global: number; project: number; chars: number; estTokens: number; withoutBrief: number; onDemand: number; indexPath: string | null; indexAvailable: boolean; indexError: string | null; /** true = 中途转场场景补载块 */ sceneSupplement?: boolean }
+export interface InjectionBlock { text: string; count: number; /** 强约束且有检测规则的条目，注入时登记到会话 */ rules: ActiveRule[]; global: number; project: number; chars: number; estTokens: number; withoutBrief: number; onDemand: number; indexPath: string | null; indexAvailable: boolean; indexError: string | null; /** true = 中途转场场景补载块 */ sceneSupplement?: boolean; /** 这次写进提示词正文的记忆编号（记忆 harness 台账用；按需层只给了指针的不算） */ topicIds: string[] }
 
 /**
  * 平台公共记忆的服务层：设置（注入开关 / 每日提炼开关）、新会话首轮注入、按需查阅索引（文件 + 接口兜底）、使用率统计。
@@ -67,15 +67,15 @@ export class PublicMemoryService {
     return { since: d.since, runtimes, recent: u?.recent ?? [] };
   }
 
-  /** 观察会话的一次工具调用：若是在查公共记忆索引，记使用率；读详情按编号记条目命中。只读观察，永不抛错。 */
-  observeToolEvent(ctx: { runtime: string; sessionId: string; key: string; name?: string; input?: string }): void {
+  /** 观察会话的一次工具调用：若是在查公共记忆索引，记使用率；读详情按编号记条目命中。只读观察，永不抛错。返回认出来的这次查阅（记忆 harness 台账用），不是查阅或已记过返回 null。 */
+  observeToolEvent(ctx: { runtime: string; sessionId: string; key: string; name?: string; input?: string }): { kinds: UsageKind[]; ids: string[]; query?: string } | null {
     try {
       const input = ctx.input;
-      if (!input || (!input.includes('memory-public') && !input.includes('/api/memory/public/index'))) return;
+      if (!input || (!input.includes('memory-public') && !input.includes('/api/memory/public/index'))) return null;
       const dedup = `${ctx.sessionId}|${ctx.key}`;
-      if (this.seenLookups.has(dedup)) return;
+      if (this.seenLookups.has(dedup)) return null;
       const read = classifyIndexRead(ctx.name, input);
-      if (!read) return;
+      if (!read) return null;
       this.seenLookups.add(dedup);
       if (this.seenLookups.size > 4000) { const first = this.seenLookups.values().next().value; if (first !== undefined) this.seenLookups.delete(first); }
       this.hitLog.recordLookup(ctx.runtime, ctx.sessionId, read.kinds, { ...(read.query ? { query: read.query } : {}), ids: read.ids });
@@ -83,7 +83,13 @@ export class PublicMemoryService {
         const all = this.opts.topicsSource();
         this.hitLog.record(read.ids.map(p => all.find(t => topicSid(t).startsWith(p) || t.id.startsWith(p))?.id).filter((x): x is string => !!x));
       }
-    } catch { /* 统计失败不影响会话 */ }
+      return { kinds: [...read.kinds], ids: [...read.ids], ...(read.query ? { query: read.query } : {}) };
+    } catch { return null; /* 统计失败不影响会话 */ }
+  }
+
+  /** 按需索引里的编号前缀（或完整 id）→ 记忆 id；认不出返回 undefined。 */
+  topicIdByPrefix(prefix: string): string | undefined {
+    try { return this.opts.topicsSource().find(t => topicSid(t).startsWith(prefix) || t.id.startsWith(prefix))?.id; } catch { return undefined; }
   }
 
   /** 观察到一个会话拿到了公共记忆首轮注入。 */
@@ -129,6 +135,9 @@ export class PublicMemoryService {
     return this.store.change(d => {
       if (patch.injectEnabled !== undefined) d.settings.injectEnabled = patch.injectEnabled;
       if (patch.pipelineEnabled !== undefined) d.settings.pipelineEnabled = patch.pipelineEnabled;
+      if (patch.proactiveSupplement !== undefined) d.settings.proactiveSupplement = patch.proactiveSupplement;
+      if (patch.reinjectAfterCompact !== undefined) d.settings.reinjectAfterCompact = patch.reinjectAfterCompact;
+      if (patch.softSamplingEnabled !== undefined) d.settings.softSamplingEnabled = patch.softSamplingEnabled;
       return { ...d.settings };
     }, expectedVersion);
   }
@@ -217,7 +226,48 @@ export class PublicMemoryService {
       project: r.goal.length + r.project.length + r.enforced.filter(t => t.domain === 'project').length,
       chars: r.chars, estTokens: r.estTokens, withoutBrief: 0, onDemand: r.onDemand.length,
       indexPath: this.indexError ? null : this.indexPath(project), indexAvailable: !this.indexError, indexError: this.indexError,
-      ...(r.sceneSupplement ? { sceneSupplement: true } : {})
+      ...(r.sceneSupplement ? { sceneSupplement: true } : {}),
+      topicIds: [...new Set([...r.enforced, ...r.goal, ...r.personal, ...r.project].map(t => t.id))]
     };
+  }
+
+  /**
+   * 按需条目主动补载（受 injectEnabled && proactiveSupplement 开关控制，默认关）。
+   * 仅返回尚未送过的命中条目（每轮最多 3 条、不超过 600 字）；没命中或开关关着返回 null。
+   */
+  supplementFor(
+    projects: readonly string[],
+    opts: { force?: boolean; prompt: string; excludeTopicIds?: readonly string[]; extraScenes?: readonly Exclude<MemoryScene, 'always'>[] }
+  ): { text: string; count: number; chars: number; estTokens: number; topicIds: string[] } | null {
+    const s = this.store.read().settings;
+    if ((!s.injectEnabled || !s.proactiveSupplement) && !opts.force) return null;
+    const topics = this.opts.topicsSource();
+    const names = new Set(projects);
+    const project = [...new Set(topics.filter(t => t.tier !== 'material' && t.domain === 'project' && t.project && names.has(t.project)).map(t => t.project!))][0] ?? null;
+    const r = buildSupplement(topics, project, {
+      prompt: opts.prompt,
+      ...(opts.excludeTopicIds?.length ? { excludeIds: opts.excludeTopicIds } : {}),
+      ...(opts.extraScenes?.length ? { extraScenes: opts.extraScenes } : {})
+    });
+    if (!r.text.trim() || !r.topics.length) return null;
+    return { text: r.text, count: r.topics.length, chars: r.chars, estTokens: r.estTokens, topicIds: r.topicIds };
+  }
+
+  /**
+   * 上下文压缩后重注入（受 injectEnabled && reinjectAfterCompact 开关控制，默认关）。
+   * 重送当前强约束段 + 本会话已命中的条目；开关关着或无内容返回 null。
+   */
+  reinjectionFor(
+    projects: readonly string[],
+    opts: { force?: boolean; topicIds?: readonly string[] } = {}
+  ): { text: string; count: number; chars: number; estTokens: number; topicIds: string[] } | null {
+    const s = this.store.read().settings;
+    if ((!s.injectEnabled || !s.reinjectAfterCompact) && !opts.force) return null;
+    const topics = this.opts.topicsSource();
+    const names = new Set(projects);
+    const project = [...new Set(topics.filter(t => t.tier !== 'material' && t.domain === 'project' && t.project && names.has(t.project)).map(t => t.project!))][0] ?? null;
+    const r = buildReinjection(topics, project, { ...(opts.topicIds?.length ? { topicIds: opts.topicIds } : {}) });
+    if (!r.text.trim() || !r.count) return null;
+    return { text: r.text, count: r.count, chars: r.chars, estTokens: r.estTokens, topicIds: r.topicIds };
   }
 }

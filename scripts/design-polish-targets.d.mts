@@ -1,5 +1,8 @@
-export interface PolishTarget { appId: string; route: string; dir?: string; themes?: string[]; requiredAssets?: string[] }
-export interface PlannedFile { path: string; targets: PolishTarget[]; reason?: string }
+export interface PolishTarget { appId: string; route: string; dir?: string; themes?: string[]; requiredAssets?: string[]; initialOnly?: boolean }
+export interface PlannedFile { path: string; targets: PolishTarget[]; reason?: string; sampled?: boolean }
+export interface GatePlannedFile { path: string; tier: 'full' | 'sample' | 'none'; targets: PolishTarget[]; total: number; dropped: number; unmapped?: boolean; reason?: string }
+export const GATE_MAX_PAGES: number;
+export function planGateTargets(opts: { root: string; changed: readonly string[]; routes: readonly string[]; targets?: Array<{ appId: string; workspace: string; themes?: string[] }>; subRoutes?: Record<string, string[]>; base?: string; repo?: string; rev?: string; maxPages?: number }): { files: GatePlannedFile[]; targets: PolishTarget[] };
 export interface StateResult { viewport: 'phone' | 'pc'; theme: 'light' | 'dark'; state: 'loading' | 'empty' | 'error'; status: 'passed' | 'failed' | 'not_run' | 'not_applicable'; reason?: string }
 export interface TargetResult extends PolishTarget { status: 'passed' | 'failed' | 'skipped'; reason?: string; states?: StateResult[] }
 export const COVERAGE_VERSION: number;

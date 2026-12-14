@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -146,6 +147,7 @@ describe("design context: 生效合同解析", () => {
   it("旧 mode=off 的应用也展开；指定 appIds 时就只展开这些，未登记的给明确告警", () => {
     const all = resolveDesignContext(root, { storeRoot });
     expect(all.contexts.map((c) => c.appId)).toEqual(["heji-web", "policy-book", "off-app"]);
+    expect(resolveDesignContext(root, { storeRoot, appIds: [] }).contexts).toEqual([]);
     const only = resolveDesignContext(root, { storeRoot, appIds: ["policy-book"] });
     expect(only.contexts.map((c) => c.appId)).toEqual(["policy-book"]);
     const unknown = resolveDesignContext(root, { storeRoot, appIds: ["ghost-app", "off-app"] });
@@ -166,6 +168,7 @@ describe("design context: 生效合同解析", () => {
     const many = { schemaVersion: 3, targets: Array.from({ length: MAX_CONTEXT_APPS + 2 }, (_, i) => ({ appId: `app-${i}`, workspace: `apps/app-${i}`, adapterId: "generic-web", mode: "advisory" })) };
     writeFileSync(join(root, "skills/platform/ui-design-refinement/targets.json"), JSON.stringify(many));
     expect(resolveDesignContext(root, { storeRoot }).contexts).toHaveLength(MAX_CONTEXT_APPS);
+    expect(resolveDesignContext(root, { storeRoot, appIds: many.targets.map((a) => a.appId) }).contexts).toHaveLength(MAX_CONTEXT_APPS + 2);
   });
 
   it("合同变了才提醒：同一版本不重复，重新签发给一条 from → to", () => {
@@ -183,7 +186,7 @@ describe("design context: 生效合同解析", () => {
     expect(listRevisions(storeRoot, "heji-web").activeRevision).toBe("r0002");
   });
 
-  it("超出预算就截断并指路，不静默丢应用", () => {
+  it("超出预算只精简说明，保留每个实际加载的应用与版本", () => {
     const long = (appId: string): DesignContextResolution["contexts"][number] => ({
       appId, workspace: `apps/${appId}`, mode: "enforced", adapterId: "generic-web", policyVersion: "v1",
       revision: null, state: "unversioned", authority: "legacy-source",
@@ -193,7 +196,8 @@ describe("design context: 生效合同解析", () => {
     });
     const text = renderDesignAppSection({ contexts: [long("a"), long("b"), long("c"), long("d")], warnings: [], fingerprint: "f", storeRoot });
     expect(text.length).toBeLessThanOrEqual(1500);
-    expect(text).toContain("已按预算截断");
+    expect(text).toContain("已按预算精简");
+    for (const id of ["a", "b", "c", "d"]) expect(text).toContain(`- ${id}：尚未签发 revision`);
     expect(text).toContain("design-revisions.mjs list");
   });
 });
@@ -224,8 +228,8 @@ describe("manager: 生效设计上下文注入", () => {
   });
   afterEach(async () => { mgr.shutdown(); await tick(35); rmSync(dir, { recursive: true, force: true }); });
 
-  const start = async () => {
-    const { session } = await mgr.create({ idempotencyKey: "dc-create-1", runtimeKind: "codex", workspace: ws, title: "t", prompt: "把按钮改成圆角", confirmedProfileVersion: mgr.profile("codex")!.checkedAt } as never, "test");
+  const start = async (prompt = "把主应用按钮改成圆角") => {
+    const { session } = await mgr.create({ idempotencyKey: "dc-create-1", runtimeKind: "codex", workspace: ws, title: "t", prompt, confirmedProfileVersion: mgr.profile("codex")!.checkedAt } as never, "test");
     await until(() => driver.turns.length === 1);
     return session.platformSessionId;
   };
@@ -243,8 +247,67 @@ describe("manager: 生效设计上下文注入", () => {
     expect(prompt).toContain("docs/design/components");
     expect(prompt).toContain("由 张三 批准");
     const notice = mgr.store.events(pid).find((e) => e.key === "platform-design:1");
-    expect(notice?.injection?.apps).toBe("heji-web r0001、policy-book 未签发、off-app 未签发");
+    expect(notice?.injection?.apps).toBe("heji-web r0001");
     expect(notice?.injection?.text).toContain("heji-web");
+    expect(prompt).not.toContain("- policy-book");
+  }, 60000);
+
+  it("目标不明时只注入通用入口，日志和通知都不列应用合同", async () => {
+    const rows: Array<Record<string, unknown>> = [];
+    mgr.setDesignJournal((r) => rows.push(r as never));
+    const pid = await start("把按钮改成圆角");
+    expect(driver.turns[0]!.args.prompt).toContain(DESIGN_CONTEXT_MARK);
+    expect(driver.turns[0]!.args.prompt).not.toContain("设计合同（");
+    expect(driver.turns[0]!.args.prompt).not.toContain("policy-book");
+    expect(mgr.store.events(pid).find((e) => e.key === "platform-design:1")?.injection?.apps).toBeUndefined();
+    expect(rows.find((r) => r.kind === "context")).toMatchObject({ apps: [] });
+  }, 60000);
+
+  it("后续点名新目标会补载对应合同，跨应用切换不混入主应用", async () => {
+    const pid = await start("把按钮改成圆角");
+    driver.turns[0]!.finish({ status: "completed" });
+    await until(() => mgr.store.binding(pid)!.status === "idle", 15000);
+    await mgr.sendTurn(pid, { idempotencyKey: "dc-target-2", prompt: "调整政策手册的按钮", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+    await until(() => driver.turns.length === 2);
+    expect(driver.turns[1]!.args.prompt).toContain("- policy-book（政策手册）");
+    expect(driver.turns[1]!.args.prompt).not.toContain("- heji-web");
+    expect(mgr.store.events(pid).find((e) => e.key === "platform-design:2")?.injection?.apps).toBe("policy-book 未签发");
+  }, 60000);
+
+  it("实际改动可补载目标；同合同精简提醒不冒充重新加载", async () => {
+    const rows: Array<Record<string, unknown>> = [];
+    mgr.setDesignJournal((r) => rows.push(r as never));
+    mgr.setDesignDriftChecker(() => []);
+    const git = (...args: string[]) => execFileSync("git", ["-c", "core.hooksPath=/dev/null", "-c", "user.name=test", "-c", "user.email=test@example.com", ...args], { cwd: ws });
+    git("init", "-q"); git("add", "."); git("commit", "-qm", "fixture");
+    const pid = await start("把按钮改成圆角");
+    put("apps/web/public/styles.css", "a{color:var(--accent)}");
+    driver.turns[0]!.finish({ status: "completed" });
+    await until(() => mgr.store.binding(pid)!.status === "idle", 15000);
+    await mgr.sendTurn(pid, { idempotencyKey: "dc-files-2", prompt: "继续", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+    await until(() => driver.turns.length === 2);
+    expect(driver.turns[1]!.args.prompt).toContain("- heji-web（主应用）");
+    expect(driver.turns[1]!.args.prompt).not.toContain("- policy-book");
+    put("apps/web/public/styles.css", "a{color:var(--muted)}");
+    driver.turns[1]!.finish({ status: "completed" });
+    await until(() => mgr.store.binding(pid)!.status === "idle", 15000);
+    await mgr.sendTurn(pid, { idempotencyKey: "dc-files-3", prompt: "继续", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+    await until(() => driver.turns.length === 3);
+    expect(driver.turns[2]!.args.prompt).not.toContain("设计合同（");
+    expect(mgr.store.events(pid).find((e) => e.key === "platform-design:3")?.injection?.apps).toBeUndefined();
+    expect(rows.find((r) => r.kind === "context" && r.turnNo === 3)).toMatchObject({ mode: "reminder", apps: [] });
+  }, 60000);
+
+  it("同时点名多个应用时只加载这些，路径中的应用名不得误匹配更长目录", async () => {
+    const pid = await start("调整 apps/web/public/styles.css 和政策手册的按钮");
+    expect(mgr.store.events(pid).find((e) => e.key === "platform-design:1")?.injection?.apps).toBe("heji-web 未签发、policy-book 未签发");
+    expect(driver.turns[0]!.args.prompt).not.toContain("- off-app");
+  }, 60000);
+
+  it("相似 appId 或目录名不能当作明确目标", async () => {
+    const pid = await start("调整 apps/web-other/styles.css 和 policy-book-extra 的按钮");
+    expect(driver.turns[0]!.args.prompt).not.toContain("设计合同（");
+    expect(mgr.store.events(pid).find((e) => e.key === "platform-design:1")?.injection?.apps).toBeUndefined();
   }, 60000);
 
   it("没有生效 revision 时如实说未签发，不说已批准", async () => {
@@ -252,7 +315,7 @@ describe("manager: 生效设计上下文注入", () => {
     const prompt = driver.turns[0]!.args.prompt;
     expect(prompt).toContain("尚未签发");
     expect(prompt).not.toContain("由 张三 批准");
-    expect(mgr.store.events(pid).find((e) => e.key === "platform-design:1")?.injection?.apps).toBe("heji-web 未签发、policy-book 未签发、off-app 未签发");
+    expect(mgr.store.events(pid).find((e) => e.key === "platform-design:1")?.injection?.apps).toBe("heji-web 未签发");
   }, 60000);
 
   it("同一会话里合同换了，下一轮界面任务补一条 from → to 的变更提示", async () => {
@@ -265,7 +328,7 @@ describe("manager: 生效设计上下文注入", () => {
     put("apps/web/public/styles.css", "a{color:var(--accent)}");
     const second = draft();
     activateRevision({ storeRoot, appId: "heji-web", revision: second.revision, expectedRevision: "r0001", approvedBy: "李四" });
-    await mgr.sendTurn(pid, { idempotencyKey: "dc-turn-2", prompt: "再调整一下按钮", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+    await mgr.sendTurn(pid, { idempotencyKey: "dc-turn-2", prompt: "再调整一下主应用按钮", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
     await until(() => driver.turns.length === 2);
     const prompt2 = driver.turns[1]!.args.prompt;
     expect(prompt2).toContain("设计合同已更新：heji-web r0001 → r0002");

@@ -64,6 +64,17 @@ export class PipelineStore {
   }
 
   /**
+   * 按消息增量提炼（v4.33）上线后第一次运行前留一份原样备份：旧进度（只有整段指纹）会被迁移成按消息的进度。
+   * 已经迁移过（没有旧格式条目）或备份已在就不做。返回备份路径或 null。调用者负责持运行锁。
+   */
+  backupBeforeIncremental(state: PipelineState, now: Date): string | null {
+    if (!existsSync(this.file()) || !Object.values(state.sessions).some(m => !m.done)) return null;
+    const backup = join(this.root, `pipeline.json.bak-incremental-${now.toISOString().slice(0, 10)}`);
+    if (!existsSync(backup)) writeFileSync(backup, readFileSync(this.file(), 'utf8'), { mode: 0o600 });
+    return backup;
+  }
+
+  /**
    * 「动态」已读到哪一刻（ISO）。单独一个小文件，不进 pipeline.json：标已读不该抢运行锁（流水线跑几分钟，期间标已读会失败），
    * 也不该重写整份几 MB 的状态。读不到 / 损坏当作还没读过。
    */

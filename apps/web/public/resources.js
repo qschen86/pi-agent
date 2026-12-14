@@ -72,6 +72,18 @@ function quotaUsedPctText(pct) {
 function quotaShortValue(w) {
   return `${quotaShortLabel(w.label)} ${quotaUsedPctText(w.usedPercent)}`;
 }
+/** QoderCN 的资源包按「先用快过期的」排序：专属包（按到期升序）→ 加量 → 企业 → 套餐。 */
+function resourceQuotaWindows(q) {
+  const windows = q?.windows || [];
+  if (q?.runtimeKind !== "qodercn" || windows.length < 2) return windows;
+  const rank = (w) => /^(qwen|bot)/i.test(w.label || "") ? 0 : w.label === "加量" ? 1 : w.label === "企业" ? 2 : w.label === "套餐" ? 3 : 2;
+  return [...windows].sort((a, b) => {
+    const ra = rank(a), rb = rank(b);
+    if (ra !== rb) return ra - rb;
+    const ta = Date.parse(a.resetsAt || ""), tb = Date.parse(b.resetsAt || "");
+    return Number.isFinite(ta) && Number.isFinite(tb) ? ta - tb : 0;
+  });
+}
 function mobileAmount(s) {
   const q = s.quota, b = s.balance, infra = s.infra;
   if (infra) {
@@ -81,8 +93,9 @@ function mobileAmount(s) {
   }
   if (q) {
     if (!q.available) return { text: "额度不可用", tone: "warn" };
-    if (!q.windows?.length) return { text: "额度尚未读取", tone: "muted" };
-    return { text: quotaShortValue(q.windows[0]), tone: "" };
+    const windows = resourceQuotaWindows(q);
+    if (!windows.length) return { text: "额度尚未读取", tone: "muted" };
+    return { text: quotaShortValue(windows[0]), tone: "" };
   }
   if (b.status === "ok") {
     // 常见配置同时有 CNY / USD 或账户余额 / 累计充值：手机上只突出第一笔非零金额。
@@ -111,7 +124,7 @@ function mobileMeta(s) {
   }
   if (s.quota) {
     const q = s.quota;
-    const rest = q.windows?.slice(1).map(quotaShortValue).join(" · ");
+    const rest = resourceQuotaWindows(q).slice(1).map(quotaShortValue).join(" · ");
     return [rest, q.available ? "订阅额度" : "订阅额度不可用", q.plan ? `计划 ${q.plan}` : "", q.sampledAt ? `采样 ${whenShort(q.sampledAt)}` : "尚未采样"].filter(Boolean).join(" · ");
   }
   const parts = [`${s.usage.calls.toLocaleString()} 次`];
@@ -285,7 +298,7 @@ function resourceDetailGrid(s) {
     q
       ? [q.reason ? h("p", { class: q.available ? "muted small" : "warn-text small" }, q.reason) : null,
         q.available && q.windows.length ? h("div", { class: "resource-quota-detail" },
-          typeof rtRateLimit === "function" ? rtRateLimit(q, true) : rtQuotaStripNode(q)) : null,
+          typeof rtRateLimit === "function" ? rtRateLimit(q, true, q.runtimeKind) : rtQuotaStripNode(q)) : null,
         h("dl", { class: "kv" },
           h("dt", {}, "采样时间"), h("dd", {}, when(q.sampledAt)),
           q.plan ? [h("dt", {}, "计划"), h("dd", {}, q.plan)] : null,
@@ -380,7 +393,7 @@ function renderResourceCard(s) {
 // 复用「新建会话」的紧凑额度条（rtQuotaStrip），保证两处展示一致；runtime.js 未加载时退回纯文本。
 function rtQuotaStripNode(rl, kind = "") {
   if (typeof rtQuotaStrip === "function") return rtQuotaStrip(rl, "short", "", "", kind || rl?.runtimeKind || "");
-  return h("span", { class: "muted small" }, (rl.windows || []).map((w) => `${w.label} ${quotaUsedPctText(w.usedPercent) === "未知" ? "未知" : `已用 ${quotaUsedPctText(w.usedPercent)}`}`).join(" · "));
+  return h("span", { class: "muted small" }, resourceQuotaWindows({ windows: rl.windows, runtimeKind: kind || rl?.runtimeKind }).map((w) => `${w.label} ${quotaUsedPctText(w.usedPercent) === "未知" ? "未知" : `已用 ${quotaUsedPctText(w.usedPercent)}`}`).join(" · "));
 }
 
 function resourceSection(title, list, extra, className = "") {

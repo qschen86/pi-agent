@@ -129,3 +129,61 @@ it("会话变基遇到两边各自新增的资源标签时自动并集解决，�
     }
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+it("会话变基遇到登记了三方合并函数的文件（设计变更日志）和 index.html 同时冲突：按函数结果解决，合不了才交回", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "rebase-merge-files-")));
+  const git = (...args: string[]) => execFileSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
+  const id = "rt-0123456789abcdef", branch = `pi/${id}`, path = join(root, ".pi-worktrees", id);
+  const inWt = (...args: string[]) => execFileSync("git", ["-C", path, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
+  const LOG = "docs/design/CHANGELOG.md";
+  const seen: Array<{ base: string; ours: string; theirs: string }> = [];
+  // 测试替身：把会话新增的行放到 main 新增的行上面（真实的合并函数是 scripts/design-changelog.mjs 的 mergeChangelog）
+  const merge = (sides: { base: string; ours: string; theirs: string }) => {
+    seen.push(sides);
+    const added = sides.theirs.split("\n").filter((l) => l && !sides.base.split("\n").includes(l));
+    return [...added, ...sides.ours.split("\n")].join("\n");
+  };
+  try {
+    mkdirSync(join(root, "apps/web/public"), { recursive: true }); mkdirSync(join(root, "docs/design"), { recursive: true });
+    git("init", "-q", "-b", "main");
+    writeFileSync(join(root, ".git/info/exclude"), ".pi-worktrees/\n");
+    writeFileSync(join(root, "apps/web/public/a.js"), "base js");
+    writeFileSync(join(root, "apps/web/public/index.html"), `<script src="/a.js?v=base"></script>\n`);
+    writeFileSync(join(root, LOG), "老条目\n");
+    git("add", "-A"); git("commit", "-qm", "base");
+    git("worktree", "add", "-q", "-b", branch, path);
+    writeFileSync(join(path, "apps/web/public/notes.js"), "notes module");
+    writeFileSync(join(path, "apps/web/public/index.html"), `<script src="/a.js?v=base"></script>\n<script src="/notes.js?v=new"></script>\n`);
+    writeFileSync(join(path, LOG), "会话的\n老条目\n");
+    inWt("add", "-A"); inWt("commit", "-qm", "会话改动");
+    writeFileSync(join(root, "apps/web/public/stats.js"), "stats module");
+    writeFileSync(join(root, "apps/web/public/index.html"), `<script src="/a.js?v=base"></script>\n<script src="/stats.js?v=new"></script>\n`);
+    writeFileSync(join(root, LOG), "main 的\n老条目\n");
+    git("add", "-A"); git("commit", "-qm", "main 前进");
+    const before = inWt("rev-parse", "HEAD").trim();
+
+    // 没登记合并函数：和以前一样整体放弃，会话分支不动
+    const plain = await rebaseSessionWorktree(root, path, "main");
+    expect(plain).toMatchObject({ ok: false });
+    if (!plain.ok) expect(plain.conflicts.sort()).toEqual(["apps/web/public/index.html", LOG]);
+    expect(inWt("rev-parse", "HEAD").trim()).toBe(before);
+    expect(inWt("status", "--porcelain").trim()).toBe("");
+
+    // 合并函数说合不了：同样整体放弃，分支回到变基前，index.html 也不留半截
+    const refused = await rebaseSessionWorktree(root, path, "main", { mergeFiles: { [LOG]: () => undefined } });
+    expect(refused).toMatchObject({ ok: false });
+    if (!refused.ok) expect(refused.conflicts.sort()).toEqual(["apps/web/public/index.html", LOG]);
+    expect(inWt("rev-parse", "HEAD").trim()).toBe(before);
+    expect(inWt("status", "--porcelain").trim()).toBe("");
+
+    const r = await rebaseSessionWorktree(root, path, "main", { mergeFiles: { [LOG]: merge } });
+    expect(r).toMatchObject({ ok: true, autoMergedFiles: [LOG] });
+    expect(seen[0]).toEqual({ base: "老条目\n", ours: "main 的\n老条目\n", theirs: "会话的\n老条目\n" });
+    expect(readFileSync(join(path, LOG), "utf8")).toBe("会话的\nmain 的\n老条目\n");
+    const html = readFileSync(join(path, "apps/web/public/index.html"), "utf8");
+    expect(html).toContain("/notes.js?v="); expect(html).toContain("/stats.js?v="); expect(html).not.toContain("<<<<<<<");
+    expect(inWt("merge-base", "--is-ancestor", "main", "HEAD")).toBe("");
+    expect(inWt("status", "--porcelain").trim()).toBe("");
+
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

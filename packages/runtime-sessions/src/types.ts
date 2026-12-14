@@ -351,6 +351,8 @@ export interface PlatformInjection {
   onDemand?: number;
   /** 强约束记忆登记到本会话的检测规则：每轮结束后平台据此检查（见 memory-enforcement.ts） */
   rules?: import("./memory-enforcement.js").ActiveRule[];
+  /** 本次写入提示词正文的公共记忆编号（供主动补载去重、压缩后重注入与台账回溯） */
+  topicIds?: string[];
   /** 设计规范注入覆盖的应用与生效 revision（如「heji-web r0003、policy-book 未签发」），供时间线核对用的是哪一版 */
   apps?: string;
 }
@@ -835,6 +837,8 @@ export interface DirectoryEntry {
   /** 从推荐任务发起的会话：列表显示聚合待办图标；完整需求只在会话详情里读，目录只带摘要 */
   recommendationRef?: { taskId: string; revision: number; title: string; sourceCount: number };
   pendingApprovals?: number;
+  /** 列表等待选择的原因，不下发问题和推荐正文。 */
+  waitingChoice?: "question" | "replies";
   /** 受管会话的最后一轮（页面据此按「已结束的轮次」算未读） */
   latestTurn?: { turnNo: number; status: string; queuedAt?: string; startedAt?: string; endedAt?: string };
   /** 受管会话的用途：chat = 用户在「新建运行时会话」里开的普通对话；project = 项目角色会话；probe = 宿主验收资格探针 */

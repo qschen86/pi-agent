@@ -5,6 +5,7 @@
  * 任何一步失败都只记进 health，不影响业务请求本身。
  */
 import type { ReverseCheckService } from "../development-harness/reverse-check.js";
+import type { AutoReverseCheck } from "../development-harness/auto-reverse-check.js";
 import { appData } from "../app-data.js";
 import { randomBytes } from "node:crypto";
 import { join } from "node:path";
@@ -53,6 +54,8 @@ export class ServerDiagnostics {
   selfHeal: SelfHealService | undefined;
   /** 反向验证（main.ts 接上）：修复报告导入后，平台自己在旧 / 新实现上跑登记的回归测试 */
   reverseCheck: ReverseCheckService | undefined;
+  /** 修复类提交登记部署时自动做的反向验证（只记录、不拦） */
+  autoReverse?: AutoReverseCheck | undefined;
 
   private manifest: () => ReleaseIdentity | undefined;
 

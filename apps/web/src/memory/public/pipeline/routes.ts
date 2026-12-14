@@ -5,7 +5,11 @@ import { PipelineError, type PipelineService } from './service.js';
 /**
  * 公共记忆 v2 流水线的接口。和旧公共记忆同一口径：已登录本机，或公网需「控制」权限。
  * GET  /api/memory/public/pipeline        状态 + 公共层主题（material=1 时含素材层）+ 归属待判定。证据带平台会话 id 与用户原话。
- * POST /api/memory/public/pipeline/run    手动触发一次增量运行（后台执行，立即返回 202；已在运行则 202 + running）。
+ * POST /api/memory/public/pipeline/run    手动触发一次增量运行（后台执行，立即返回 202；已在运行则 202 + running）。和每日运行一样过闸门。
+ * POST /api/memory/public/pipeline/redistill {scope}   手动重新提炼第一步：只预估不执行 → {plan:{token,label,estimate:{sessions,messages,calls,tokens,usd},expiresAt}}。
+ *      scope.kind：sessions（带 sessionIds）/ since（带时间）/ backlog（v4.33 前长会话从没送过的尾巴）/ held（每日运行被闸门挂起的）。
+ * POST /api/memory/public/pipeline/redistill {confirm: token}   第二步：人看过预估后确认执行（后台跑，202）。token 30 分钟有效、用一次作废。
+ * GET  /api/memory/public/pipeline/held   每日运行被闸门挂起、等人确认的会话 → {held: {at, sessionIds, estimatedTokens, estimatedUsd} | null}。
  * GET  /api/memory/public/pipeline/status     只读运行状态（上次运行、每日定时、下次运行），设置页用，不带主题数据。
  * GET  /api/memory/public/pipeline/feed-unread   「动态」里未读的变动数（任何类型，不含你自己的裁决）{count, since, latestAt}；已读记录在服务端，多端共用。
  * POST /api/memory/public/pipeline/feed-seen {upTo?}   标「动态」已读到 upTo（缺省现在；只往后推）。
@@ -140,6 +144,22 @@ export function mountPipelineRoutes(app: Hono, service: PipelineService, ctx: { 
     const body = (await c.req.json().catch(() => ({}))) as { note?: unknown };
     try { return c.json({ change: service.removeTopic(c.req.param('id'), { note: body.note }) }); }
     catch (e) {
+      if (e instanceof PipelineError) return c.json({ error: e.message, code: e.code }, e.code === 'not-found' ? 404 : e.code === 'busy' ? 409 : 400);
+      return c.json({ error: (e as Error).message, code: 'storage-error' }, 503);
+    }
+  });
+  app.get('/api/memory/public/pipeline/held', c => {
+    const denied = guard(c); if (denied) return denied;
+    try { return c.json({ held: service.held() }); }
+    catch (e) { return c.json({ error: (e as Error).message, code: 'storage-error' }, 503); }
+  });
+  app.post('/api/memory/public/pipeline/redistill', async c => {
+    const denied = guard(c); if (denied) return denied;
+    const body = await c.req.json().catch(() => ({})) as { scope?: unknown; confirm?: unknown };
+    try {
+      if (body?.confirm !== undefined) return c.json(service.confirmRedistill(body.confirm), 202);
+      return c.json({ plan: service.planRedistill(body?.scope) });
+    } catch (e) {
       if (e instanceof PipelineError) return c.json({ error: e.message, code: e.code }, e.code === 'not-found' ? 404 : e.code === 'busy' ? 409 : 400);
       return c.json({ error: (e as Error).message, code: 'storage-error' }, 503);
     }

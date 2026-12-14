@@ -3,11 +3,12 @@ import {LINK_READ_INSTRUCTIONS} from "../src/public-link-reader.js";
 import {PROCESS_CLEANUP_INSTRUCTIONS} from "../src/platform-injection.js";
 import { PRESENTATION_POLICY } from "../src/presentation-policy.js";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RuntimeSessionManager } from "../src/manager.js";
+import { addSessionWorktree } from "../src/worktree.js";
 import { ANTIGRAVITY_IDENTITY_SOURCE, ANTIGRAVITY_IDENTITY_FINGERPRINT } from "../src/antigravity.js";
 import type { RuntimeKind } from "../src/types.js";
 import { ev, FakeDriver, tick, until } from "./fake-driver.js";
@@ -18,7 +19,7 @@ let codex: FakeDriver;
 let claude: FakeDriver;
 let mgr: RuntimeSessionManager;
 
-function make(opts: { approvalTtlMs?: number; authAutoVerifyDelayMs?: number; authAutoVerifyRetryMs?: number; binaryWatchMs?: number; skipRecovery?: boolean; upgradeCheck?: ConstructorParameters<typeof RuntimeSessionManager>[0]["upgradeCheck"] } = {}): RuntimeSessionManager {
+function make(opts: { approvalTtlMs?: number; authAutoVerifyDelayMs?: number; authAutoVerifyRetryMs?: number; binaryWatchMs?: number; skipRecovery?: boolean; upgradeCheck?: ConstructorParameters<typeof RuntimeSessionManager>[0]["upgradeCheck"]; addSessionWorktree?: ConstructorParameters<typeof RuntimeSessionManager>[0]["addSessionWorktree"] } = {}): RuntimeSessionManager {
   // 升级自检默认关：本文件里大量用例会改版本号，不该顺带真跑冒烟（自检另有 upgrade-check.test.ts）
   return new RuntimeSessionManager({ dataDir: join(dir, "data"), drivers: { codex, "claude-code": claude }, skipRecovery: true, upgradeCheck: { kinds: [] }, ...opts });
 }
@@ -452,6 +453,8 @@ describe("审批（V28-07）", () => {
     ];
     const asked = sink.approval({ nativeRequestId: "ask-1", kind: "question", title: "Claude 想问你", questions, action: "", scope: "", source: "Claude", params: { questions } });
     const ap = mgr.pendingApprovals().find(x => x.nativeRequestId === "ask-1")!;
+    const choiceEntry = async () => (await mgr.directory({ source: "chat", includeHistory: false })).entries.find(e => e.id === sid);
+    expect(await choiceEntry()).toMatchObject({ status: "waiting-input", waitingChoice: "question" });
     expect(ap).toMatchObject({ state: "pending", kind: "question", requiresExplicitApproval: true, action: expect.stringContaining("用哪个库") });
     expect(ap.expiresAt).toBeUndefined();
     const decide = (body: Record<string, unknown>) => mgr.decideApproval(sid, ap.approvalId, { paramsDigest: ap.paramsDigest, turnNo: 1, approve: true, ...body } as never, "owner");
@@ -464,6 +467,7 @@ describe("审批（V28-07）", () => {
     expect(mgr.store.approval(ap.approvalId)!.state).toBe("pending");
     decide({ answers: { q1: ["luxon"], q2: ["时区", "自己的功能"], q3: ["hunter2"] } });
     await expect(asked).resolves.toMatchObject({ approve: true, answers: { q1: ["luxon"], q2: ["时区", "自己的功能"], q3: ["hunter2"] } });
+    expect((await choiceEntry())?.waitingChoice).toBeUndefined();
     const line = mgr.store.events(sid).find(e => e.approvalId === ap.approvalId && e.status === "approved")!;
     expect(line.text).toContain("库：luxon");
     expect(line.text).not.toContain("hunter2");
@@ -2324,6 +2328,79 @@ describe("单聊归档删除 worktree", () => {
     expect(() => mgr.archive(session.platformSessionId, false, "test")).toThrow(/清理/);
     expect(() => mgr.deletePlatformData(session.platformSessionId, "test")).toThrow(/清理/);
     await pending;
+  });
+});
+
+describe("新建 worktree 会话：先返回、后台检出、重试不重复检出", () => {
+  const sh = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8" });
+  function initRepo() {
+    sh(ws, "init", "-q", "-b", "main");
+    sh(ws, "config", "user.email", "t@example.test");
+    sh(ws, "config", "user.name", "t");
+    writeFileSync(join(ws, "a.txt"), "base\n");
+    sh(ws, "add", "-A"); sh(ws, "commit", "-q", "-m", "base");
+  }
+  const sessionWorktrees = () => existsSync(join(ws, ".pi-worktrees")) ? readdirSync(join(ws, ".pi-worktrees")) : [];
+  /** 换成检出可控的 manager：checkout 要等 release() 才真正执行 */
+  async function gatedManager(fail?: Error) {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => { release = r; });
+    mgr.shutdown();
+    mgr = make({ addSessionWorktree: async (...args) => { await gate; if (fail) throw fail; await addSessionWorktree(...args); } });
+    mgr.updateSettings({ workspaceRoots: [join(dir, "work")] }, "test");
+    await mgr.probe("codex");
+    return () => release();
+  }
+
+  it("网关超时后用同一个请求号重试：等第一次的结果，只检出一份 worktree，不留孤儿", async () => {
+    initRepo();
+    const p = mgr.profile("codex")!, k = key();
+    const body = { idempotencyKey: k, runtimeKind: "codex" as const, workspace: ws, prompt: "改代码", confirmedProfileVersion: p.checkedAt, worktree: true };
+    const [first, retry] = await Promise.all([mgr.create(body, "test"), mgr.create(body, "test")]);
+    expect(retry.session.platformSessionId).toBe(first.session.platformSessionId);
+    expect(retry.replayed).toBe(true);
+    await until(() => codex.turns.length === 1);
+    expect(sessionWorktrees()).toEqual([first.session.platformSessionId]);
+    expect(sh(ws, "worktree", "list", "--porcelain").match(/^worktree /gm)).toHaveLength(2);
+    codex.turns[0]!.finish({ status: "completed" });
+  });
+
+  it("创建请求不等检出：先返回「正在准备工作目录」，检出完成后才发首轮；检出期间部署要等、不能归档", async () => {
+    initRepo();
+    const release = await gatedManager();
+    const started = create("codex", "改代码", { worktree: true });
+    const out = await Promise.race([started, tick(500).then(() => "still-waiting" as const)]);
+    expect(out).not.toBe("still-waiting");
+    const { session } = out as Awaited<typeof started>;
+    const pid = session.platformSessionId;
+    expect(session).toMatchObject({ status: "creating", statusReason: "正在准备工作目录" });
+    expect(existsSync(session.worktree!.path)).toBe(false);
+    await tick(250);
+    expect(codex.turns).toHaveLength(0);
+    expect(mgr.activity().dispatching).toBeGreaterThanOrEqual(1);
+    expect(() => mgr.archive(pid, true, "test")).toThrow(/准备中/);
+    release();
+    await until(() => codex.turns.length === 1);
+    expect(existsSync(join(session.worktree!.path, "a.txt"))).toBe(true);
+    expect(mgr.store.binding(pid)!.statusReason).not.toBe("正在准备工作目录");
+    expect(mgr.activity().dispatching).toBe(0);
+    codex.turns[0]!.finish({ status: "completed" });
+    await until(() => mgr.store.binding(pid)!.status === "idle");
+  });
+
+  it("后台检出失败：会话标成失败并写明原因，首轮不发出", async () => {
+    initRepo();
+    const release = await gatedManager(new Error("创建 worktree 失败：磁盘已满"));
+    const { session } = await create("codex", "改代码", { worktree: true });
+    release();
+    const pid = session.platformSessionId;
+    await until(() => mgr.store.binding(pid)!.status === "failed");
+    expect(mgr.store.binding(pid)!.statusReason).toContain("磁盘已满");
+    expect(mgr.store.binding(pid)!.turns[0]).toMatchObject({ status: "failed" });
+    expect(mgr.store.operation(session.creationOperationId)!.state).toBe("failed");
+    await tick(250);
+    expect(codex.turns).toHaveLength(0);
+    expect(mgr.activity().dispatching).toBe(0);
   });
 });
 

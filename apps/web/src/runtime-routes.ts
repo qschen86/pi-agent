@@ -3,9 +3,10 @@ import { relationSources } from "./note-relation-service.js";
 import type { VerifyService } from "./verify-routes.js";
 import type {RuntimeMemoryPort} from './memory/port.js';
 import { deploymentProgress, readDeploymentRun } from "./deployment-progress.js";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { DeploymentInbox, type DeploymentSubmission } from "./deployment-inbox.js";
 import type { NoteIterations } from "./note-iterations.js";
+import { serveOffice } from './office-preview.js';
 import { checkPreviewFiles, FilePreviewError, readPreviewFile, serveFilePreview, temporaryFileReferences, workspaceLocation } from './file-preview.js';
 import type { RoomService } from "./room-service.js";
 import { readFile, realpath, stat } from "node:fs/promises";
@@ -24,14 +25,16 @@ import { DirectoryFeed } from "./directory-feed.js";
 import { ReadState } from "./read-state.js";
 import type { Context, Hono } from "hono";
 import { streamSSE } from "hono/streaming";
-import { AttachmentError, DEFAULT_RUNTIME_PRIORITY, IMAGE_LIMITS, originOf, reservedOriginField, webUserOrigin, PlatformSkillSwitchError, RELAY_PROMPT, RuntimeError, RUNTIME_KINDS, defaultPermissionMode, listPlatformSkills, permissionOption } from "@pi-agent/runtime-sessions";
+import { AttachmentError, DEFAULT_RUNTIME_PRIORITY, FILE_LIMITS, IMAGE_LIMITS, isImageMime, orderQoderCnWindows, originOf, reservedOriginField, resolveFileSpec, webUserOrigin, PlatformSkillSwitchError, RELAY_PROMPT, RuntimeError, RUNTIME_KINDS, defaultPermissionMode, listPlatformSkills, permissionOption } from "@pi-agent/runtime-sessions";
 import type { AuthFlowMode, DirectoryEntry, MessageOrigin, MessageSegment, PermissionMode, RuntimeAuthFlowSnapshot, RuntimeAuthSubmitInput, RuntimeKind, RuntimeSessionManager, RuntimeSettings } from "@pi-agent/runtime-sessions";
 import {factAuditQuery} from './memory/facts.js';
 import { readFileSync } from "node:fs";
 import { revealInFileManager } from "./reveal.js";
 import { compressImage, compressedImageHeaders, imageSizeParam } from "./image-compress.js";
 import { inlineHtmlAssets, resolveSessionAsset, resolveSessionFile, SESSION_FILE_CSP, SESSION_HTML_INTERACTIVE_CSP, staticHtmlForThumb } from "./runtime-files.js";
-import { DeployConflictError, type DeployInfo, type DeployQueue } from "./deploy-queue.js";
+import { resumeDeploymentTask } from "./deploy-follow-up.js";
+import { DeployConflictError, DeployPreflightRedError, DeployTypecheckError, type DeployInfo, type PreparationPhase, type DeployQueue } from "./deploy-queue.js";
+import { createDeployPrerun } from "./deploy-prerun.js";
 import { readDeployHistory } from "./deploy-history.js";
 import { createDeployAutoResolver } from "./deploy-auto-resolve.js";
 import { needsDeployInfo, withReplyFallback } from "./quick-reply-deploy.js";
@@ -177,7 +180,7 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
         else {
           // 冲突自动解决中 / 需要人处理：列表上也要看得到（尤其是需要人的时候）
           const a = e.worktreeBranch ? q.autoResolveState(e.id) : undefined;
-          if (a && a.phase !== "queued") next = { ...next, deploy: { state: a.phase, sha: a.head ?? "", subject: a.phase === "needs-human" ? a.reason ?? "" : a.conflicts.join("、"), requestedAt: a.at } };
+          if (a && a.phase !== "queued") next = { ...next, deploy: { state: a.phase, sha: a.head ?? "", subject: a.phase === "needs-human" ? a.reason ?? "" : a.conflicts.join("、"), requestedAt: a.at, ...(a.phase === "resolving" && a.waitingQuota ? { waitingQuota: a.waitingQuota } : {}) } };
         }
       }
       const v = verifyBy?.get(e.id);
@@ -190,13 +193,17 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
   app.post("/api/runtime-attachment-diagnostics", guard("control"), receiveUploadDiagnostics);
   // Binary uploads avoid base64 amplification in ordinary message JSON. Never read an unbounded body.
   app.post("/api/runtime-attachments", guard("control"), (c) => run(c, async () => {
-    if (activeUploads >= 2) throw new RuntimeError("图片上传繁忙，请稍后重试", 503, "RT_UPLOAD_BUSY");
+    if (activeUploads >= 2) throw new RuntimeError("附件上传繁忙，请稍后重试", 503, "RT_UPLOAD_BUSY");
     activeUploads++;
     try {
+    const mime = (c.req.header("content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+    const isImage = isImageMime(mime);
+    const maxBytes = isImage ? IMAGE_LIMITS.singleBytes : FILE_LIMITS.singleBytes;
+    const overLimitMsg = isImage ? "单图不能超过 10 MiB" : "单个文件不能超过 30 MiB";
     const declared = Number(c.req.header("content-length") ?? 0);
-    if (declared > IMAGE_LIMITS.singleBytes) throw new AttachmentError("单图不能超过 10 MiB", 413);
+    if (declared > maxBytes) throw new AttachmentError(overLimitMsg, 413);
     const reader = c.req.raw.body?.getReader();
-    if (!reader) throw new AttachmentError("图片内容为空");
+    if (!reader) throw new AttachmentError("附件内容为空");
     const chunks: Uint8Array[] = []; let size = 0;
     // 手机上行慢但持续有数据时不应被杀：这是空闲超时，每收到一块就重置。
     let timer = setTimeout(() => void reader.cancel("upload idle timeout"), 30_000);
@@ -206,22 +213,23 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
         const part = await reader.read(); if (part.done) break;
         resetIdle();
         size += part.value.byteLength;
-        if (size > IMAGE_LIMITS.singleBytes) { await reader.cancel(); throw new AttachmentError("单图不能超过 10 MiB", 413); }
+        if (size > maxBytes) { await reader.cancel(); throw new AttachmentError(overLimitMsg, 413); }
         chunks.push(part.value);
       }
     } finally { clearTimeout(timer); reader.releaseLock(); }
     uploadLog("body_received", { uploadId: c.res.headers.get("x-upload-id"), bytes: size });
-    const attachment = await mgr.attachments.upload(Buffer.concat(chunks), (c.req.header("content-type") ?? "").split(";")[0]!.trim(), c.req.query("name") ?? "图片", ctx.actor(c), c.req.query("draftId") ?? "", c.req.header("x-source-sha256") || undefined);
-    uploadLog("stored", { uploadId: c.res.headers.get("x-upload-id"), attachmentId: attachment.attachmentId, bytes: attachment.byteSize, width: attachment.width, height: attachment.height, mime: attachment.mimeType });
+    const attachment = await mgr.attachments.upload(Buffer.concat(chunks), mime, c.req.query("name") ?? (isImage ? "图片" : "文件"), ctx.actor(c), c.req.query("draftId") ?? "", c.req.header("x-source-sha256") || undefined);
+    uploadLog("stored", { uploadId: c.res.headers.get("x-upload-id"), attachmentId: attachment.attachmentId, kind: attachment.kind ?? "image", bytes: attachment.byteSize, width: attachment.width, height: attachment.height, mime: attachment.mimeType });
     return attachment;
     } finally { activeUploads--; }
   }, 201));
-  // 再次添加同一张图：浏览器先报原文件哈希，命中本人已存的图就直接建新草稿条目，不再传字节。
+  // 再次添加同一张图或同一份文件：浏览器先报原文件哈希，命中本人已存的就直接建新草稿条目，不再传字节。
   app.post("/api/runtime-attachments/reuse", guard("control"), (c) => run(c, async () => {
     const b = await c.req.json().catch(() => ({})) as Record<string, unknown>;
-    const attachment = mgr.attachments.reuse(String(b["sha256"] ?? ""), ctx.actor(c), String(b["draftId"] ?? ""));
-    if (!attachment) return c.json({ error: "没有可复用的图片", code: "RT_ATTACHMENT_MISS" }, 404);
-    uploadLog("reused", { attachmentId: attachment.attachmentId, bytes: attachment.byteSize });
+    const name = typeof b["name"] === "string" ? b["name"] : undefined;
+    const attachment = mgr.attachments.reuse(String(b["sha256"] ?? ""), ctx.actor(c), String(b["draftId"] ?? ""), name);
+    if (!attachment) return c.json({ error: "没有可复用的附件", code: "RT_ATTACHMENT_MISS" }, 404);
+    uploadLog("reused", { attachmentId: attachment.attachmentId, kind: attachment.kind ?? "image", bytes: attachment.byteSize });
     return { ...attachment, reused: true };
   }));
   // 从待办带图发起会话：图片本来就在本机，按待办图片 id 直接建附件（相同字节会链接到已存的那份）。
@@ -241,6 +249,23 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
       if (session) await mgr.view(session);
       const id = param(c, "attachmentId"), thumbnail = c.req.query("thumbnail") === "1";
       const read = mgr.attachments.read(id, ctx.actor(c), thumbnail, session);
+      if (read.kind === "file") {
+        if (c.req.query("office") === "1" && c.req.query("download") !== "1") {
+          return await serveOffice(c, read.originalName, Buffer.from(read.bytes));
+        }
+        const spec = resolveFileSpec(read.mimeType, read.originalName);
+        const download = c.req.query("download") === "1" || !spec?.inlinePreview;
+        const safeAscii = (read.originalName || "file").replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "_") || "file";
+        const disp = `${download ? "attachment" : "inline"}; filename="${safeAscii}"; filename*=UTF-8''${encodeURIComponent(read.originalName || "file")}`;
+        const contentType = spec?.magic === "utf8" ? `${read.mimeType}; charset=utf-8` : read.mimeType;
+        return c.body(new Uint8Array(read.bytes), 200, {
+          "Content-Type": contentType,
+          "Content-Disposition": disp,
+          "Cache-Control": "private, no-store",
+          "X-Content-Type-Options": "nosniff",
+          "Content-Security-Policy": "default-src 'none'; script-src 'none'; frame-ancestors 'self'"
+        });
+      }
       // ?size=view：放大查看用的压缩图（附件不可变，按 id 缓存）；原图仍是不带参数的地址
       const size = thumbnail ? undefined : imageSizeParam(c.req.query("size"));
       const result = size ? await compressImage(`attachment|${id}|${read.bytes.length}`, read.mimeType, size, () => read.bytes) : read;
@@ -718,7 +743,7 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
       return {
         runtimeKind: p.runtimeKind, state: p.state,
         ...(rl && rl.available && rl.windows?.length
-          ? { rateLimit: { windows: rl.windows.map((w) => ({ label: w.label, ...(w.group ? { group: w.group } : {}), usedPercent: w.usedPercent ?? null, resetsAt: w.resetsAt ?? null })), sampledAt: rl.sampledAt ?? null, stale: !!rl.stale } }
+          ? { rateLimit: { windows: (p.runtimeKind === "qodercn" ? orderQoderCnWindows(rl.windows) : rl.windows).map((w) => ({ label: w.label, ...(w.group ? { group: w.group } : {}), usedPercent: w.usedPercent ?? null, resetsAt: w.resetsAt ?? null })), sampledAt: rl.sampledAt ?? null, stale: !!rl.stale } }
           : {}),
         ...(p.runtimeKind === "pi" && balances.length ? { balances } : {})
       };
@@ -1286,13 +1311,17 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     return { session: mgr.setStallGuardAutoAbort(param(c, "id"), b["autoAbort"] === true, ctx.actor(c)) };
   }));
   app.post("/api/runtime-sessions/:id/turns", guard("control"), c => run(c, () => submit(c, 'turn', param(c, 'id')), 201));
-  /* 平台系统通知事件：仅写入会话时间线并刷新快捷回复，不唤醒底层模型（用于成功上线等无需模型干活的通知） */
+  // 通知只负责落盘。仅本机守候回传、且部署历史与当前手动请求一致时才检查是否有后续任务。
   app.post("/api/runtime-sessions/:id/system-notices", guard("control"), (c) => run(c, async () => {
     const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
-    return mgr.recordSystemNotice(param(c, "id"), {
-      idempotencyKey: String(b["idempotencyKey"] ?? ""),
-      text: String(b["text"] ?? "")
-    }, ctx.actor(c));
+    const id = param(c, "id");
+    const idempotencyKey = String(b["idempotencyKey"] ?? "");
+    const localResult = !ctx.isPublic(c) && idempotencyKey.startsWith("deploy-when-idle-");
+    const round = localResult ? mgr.store.binding(id)?.deployRounds?.find(d => "deploy-when-idle-" + d.requestId === idempotencyKey) : undefined;
+    const display = round && mgr.store.events(id).find(e => e.key === "platform:notice:deploy-start-" + round.requestId)?.displayTurnNo;
+    const result = mgr.recordSystemNotice(id, { idempotencyKey, text: String(b["text"] ?? "") }, ctx.actor(c), display);
+    if (round && !result.replayed) await resumeDeploymentTask(mgr, result, ctx.deployQueue?.lastDeploy(id));
+    return result;
   }, 201));
   /*
    * 平台脚本的事实上报（会话流 V3.2 §4.4）：部署守候进程、验证 worker 只报记录 id，
@@ -1329,6 +1358,36 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
    * （随会话详情 / 实时同步到达手机）；这个接口只在还没有存下来的结果时才现算，之后同一条消息直接返回存下来的。
    * POST 以经过同源校验，避免被跨站触发计费。
    */
+  // 独立于快捷回复和重型预跑。一次仅预查一个会话，用户点击部署不等后台队列。
+  const warmed = new Map<string, number>();
+  let warming = Promise.resolve();
+  const onSessionIdle = ({ platformSessionId: id }: { platformSessionId: string }) => {
+    const s = mgr.store.binding(id);
+    const turn = s?.turns.at(-1);
+    if (!s?.worktree || s.sourceMode !== "platform-managed" || s.status !== "idle" ||
+        turn?.status !== "completed" || turn.completionPending || warmed.get(id) === turn.turnNo) return;
+    if (warmed.size >= 512) warmed.delete(warmed.keys().next().value!);
+    warmed.set(id, turn.turnNo);
+    warming = warming.then(async () => {
+      if (ctx.shutdown?.aborted) return;
+      const latest = mgr.store.binding(id);
+      if (latest?.status === "idle" && latest.turns.at(-1)?.turnNo === turn.turnNo) await ctx.deployQueue?.warmTypecheck?.(latest);
+    }).catch(() => { /* 预查失败时登记路径仍会检查 */ });
+  };
+  if (ctx.deployQueue?.warmTypecheck) mgr.on("session", onSessionIdle);
+  const previewKeys = new Set<string>();
+  // 后台预跑：会话还停在那一轮、没在跑、自己没排队时才值得继续（否则内容已经变了，或正式门禁马上就跑）
+  const prerun = ctx.verifyService ? createDeployPrerun({
+    verify: ctx.verifyService,
+    busy: () => (ctx.deployQueue?.rawRequests?.().length ?? 0) > 0,
+    // 只给测试缩短「多久看一次」
+    ...(Number(process.env["PI_DEPLOY_PRERUN_RETRY_MS"]) > 0 ? { retryMs: Number(process.env["PI_DEPLOY_PRERUN_RETRY_MS"]) } : {}),
+    stillWanted: async ({ sessionId, turnNo }) => {
+      const b = mgr.store.binding(sessionId);
+      if (!b || b.status !== "idle" || b.turns.at(-1)?.turnNo !== turnNo) return false;
+      return !ctx.deployQueue?.rawRequests?.().some((q) => q.notifySession === sessionId);
+    }
+  }) : undefined;
   mgr.setQuickReplyFinalizer(async (id, result) => {
     const canFallback = result.state === "ready" || (result.state === "unavailable" && !!result.eventKey);
     if (!canFallback) return { result, cacheable: false };
@@ -1345,6 +1404,16 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     if (ctx.deployQueue && wantDeploy && turnStatus === "completed") {
       try {
         deploy = await ctx.deployQueue.info(s, mgr.activity());
+        // Speculative validation must not delay the deploy action or enqueue a release.
+        const wt = deploy.worktree;
+        // 别的会话在排队不妨碍预跑（预跑只用重型名额的空档，被正式部署抢占后稍后接着跑）；这个会话自己已经排队就不用了
+        const previewKey = `preflight-${id}-${s.turns.at(-1)?.turnNo}-${deploy.main?.sha}`;
+        if (prerun && !previewKeys.has(previewKey) && deploy.eligible && deploy.mode === "worktree" && wt &&
+            (wt.ahead || wt.changes.length) && !deploy.requests.some((q) => q.notifySession === id) && s.status === "idle") {
+          if (previewKeys.size >= 512) previewKeys.delete(previewKeys.values().next().value!);
+          previewKeys.add(previewKey);
+          prerun.schedule({ key: previewKey, sessionId: id, workspace: wt.path, turnNo: s.turns.at(-1)?.turnNo ?? -1 });
+        }
         // 现在不能部署（主工作区被占用等）是暂时状态：不存下来，之后能部署了再重新算
         if (!deploy.eligible) cacheable = false;
       } catch { cacheable = false; /* 读不到部署状态就只走通用兜底，也不存 */ }
@@ -1420,7 +1489,7 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     if (sig !== deploySig) { deploySig = sig; mgr.emit("directory", {}); }
   }, 2_000) : undefined;
   deployWatch?.unref?.();
-  ctx.shutdown?.addEventListener("abort", () => { autoResolver?.stop(); clearInterval(deployWatch); }, { once: true });
+  ctx.shutdown?.addEventListener("abort", () => { mgr.off("session", onSessionIdle); autoResolver?.stop(); prerun?.stop(); clearInterval(deployWatch); }, { once: true });
 
   app.get("/api/runtime-sessions/:id/verify", guard("history"), (c) => run(c, async () => {
     const id = param(c, "id");
@@ -1445,31 +1514,82 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     if (s.sourceMode !== "platform-managed") throw new RuntimeError("只读历史会话不能请求部署", 400, "RT_INPUT");
     return { q: ctx.deployQueue, s };
   };
+  // 受理与正式入队分开。只缓存本进程的短期回执，队列仍是部署事实来源。
+  type Preparation = { id: string; startedAt: string; phase: PreparationPhase };
+  const preparing = new Map<string, Preparation>();
+  const receipts = new Map<string, { session: string; outcome: { result: unknown } | { error: unknown } }>();
   app.get("/api/runtime-sessions/:id/deploy", guard("control"), (c) => run(c, async () => {
+    const key = c.req.query("preparation");
+    const id = param(c, "id");
+    if (key) {
+      // 轮询不重读会话历史、Git 及队列。
+      c.header("Cache-Control", "no-store");
+      const active = preparing.get(id);
+      if (active?.id === key) return { preparation: active };
+      const receipt = receipts.get(key);
+      if (!receipt || receipt.session !== id) throw new RuntimeError("部署准备记录已失效，请核对最新部署状态", 404, "RT_DEPLOY_EXPIRED");
+      if ("error" in receipt.outcome) throw receipt.outcome.error;
+      return receipt.outcome.result;
+    }
     const { q, s } = await deployTarget(c);
     const activity = mgr.activity();
     const last = q.lastDeploy(s.platformSessionId);
-    return { ...(await q.info(s, activity)), ...(last ? { last } : {}), activity };
+    const preparation = preparing.get(s.platformSessionId);
+    return { ...(await q.info(s, activity)), ...(last ? { last } : {}), activity, preparation };
   }));
   app.post("/api/runtime-sessions/:id/deploy", guard("control"), (c) => run(c, async () => {
     const { q, s } = await deployTarget(c);
     const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
-    // 只有界面自动触发的那一次才占用配额；手动点击重新部署不带这个标记，不受上限影响。
-    // Failure deduplication is host-owned in enqueue(), for manual, automatic and CLI requests alike.
-    const claim = b["autoRedeploy"] === true ? mgr.claimAutoRedeploy(s.platformSessionId) : undefined;
-    if (claim && !claim.allowed) throw new RuntimeError(`本会话自动重新部署已达 ${claim.limit} 次上限，可手动点击「重新部署」`, 409, "RT_AUTO_REDEPLOY_LIMIT");
-    let result;
-    try { result = await q.request({ session: s, expectedSha: String(b["expectedSha"] ?? ""), ...(typeof b["message"] === "string" ? { message: b["message"] } : {}) }); }
-    catch (e) {
-      // 部署没有登记成功：退回刚占用的自动部署配额。
-      if (claim) mgr.releaseAutoRedeploy(s.platformSessionId);
-      // 和 main 冲突：先让会话自己合并解决，结束后自动重新登记部署；自动处理不了才交给人（返回 needs-human 与原因）
-      if (!(e instanceof DeployConflictError) || !autoResolver) throw e;
-      const autoResolve = await autoResolver.begin(s, e, { manual: true });
-      return { conflict: { message: e.message, conflicts: e.conflicts, ...(e.committed ? { committed: e.committed } : {}) }, ...(await q.info(s, mgr.activity())), autoResolve, activity: mgr.activity() };
+    const actor = ctx.actor(c);
+    const id = s.platformSessionId;
+    const asyncRequested = c.req.header("Prefer") === "respond-async";
+    const existing = preparing.get(id);
+    if (existing) {
+      if (asyncRequested) return c.json({ preparation: existing }, 202);
+      throw new RuntimeError("正在准备部署", 409, "RT_DEPLOY_PREPARING");
     }
-    mgr.noteDeployRequest(s.platformSessionId, ctx.actor(c), result, !!claim);
-    return { ...result, ...(claim ? { autoRedeploy: claim } : {}), ...(await q.info(s, mgr.activity())), activity: mgr.activity() };
+    const register = async (job?: Preparation) => {
+      // 只有界面自动触发的那一次才占用配额；手动点击重新部署不带这个标记，不受上限影响。
+      // Failure deduplication is host-owned in enqueue(), for manual, automatic and CLI requests alike.
+      const claim = b["autoRedeploy"] === true ? mgr.claimAutoRedeploy(s.platformSessionId) : undefined;
+      if (claim && !claim.allowed) throw new RuntimeError(`本会话自动重新部署已达 ${claim.limit} 次上限，可手动点击「重新部署」`, 409, "RT_AUTO_REDEPLOY_LIMIT");
+      let result;
+      try { result = await q.request({ session: s, ...(job ? { progress: (phase: PreparationPhase) => { job.phase = phase; } } : {}), expectedSha: String(b["expectedSha"] ?? ""), ...(typeof b["message"] === "string" ? { message: b["message"] } : {}) }); }
+      catch (e) {
+        // 部署没有登记成功：退回刚占用的自动部署配额。
+        if (claim) mgr.releaseAutoRedeploy(s.platformSessionId);
+        // 登记前类型检查没过：没有排队，直接让会话修，修好后自动重新登记；页面上按「自动修复重试」显示
+        if (e instanceof DeployTypecheckError && autoResolver) {
+          const fix = await autoResolver.beginTypecheckFix(s, e, { manual: true });
+          // 和预跑命中失败一样：记下人点部署的时刻，修好后自动登记的那次部署沿用它
+          if (fix.phase === "resolving") q.noteConfirmed?.(s.platformSessionId);
+          mgr.emit("directory", {});
+          throw new RuntimeError(fix.phase === "resolving" ? `${e.message}：已交给会话自动修复，修好后自动重新提交部署` : `${e.message}。${fix.reason ?? ""}`, 409, "RT_DEPLOY_TYPECHECK");
+        }
+        // 后台预跑已确认这份改动有确定性失败：不排队，直接让会话修，修好后自动提交部署
+        if (e instanceof DeployPreflightRedError && autoResolver) {
+          const autoResolve = await autoResolver.beginFix(s, e);
+          mgr.emit("directory", {});
+          return { preflight: { message: e.message, files: e.files, typecheck: e.red.typecheck, ...(e.committed ? { committed: e.committed } : {}) }, ...(await q.info(s, mgr.activity())), autoResolve, activity: mgr.activity() };
+        }
+        // 和 main 冲突：先让会话自己合并解决，结束后自动重新登记部署；自动处理不了才交给人（返回 needs-human 与原因）
+        if (!(e instanceof DeployConflictError) || !autoResolver) throw e;
+        const autoResolve = await autoResolver.begin(s, e, { manual: true });
+        return { conflict: { message: e.message, conflicts: e.conflicts, ...(e.committed ? { committed: e.committed } : {}) }, ...(await q.info(s, mgr.activity())), autoResolve, activity: mgr.activity() };
+      }
+      mgr.noteDeployRequest(s.platformSessionId, actor, result, !!claim);
+      return { ...result, ...(claim ? { autoRedeploy: claim } : {}), ...(await q.info(s, mgr.activity())), activity: mgr.activity() };
+    };
+    if (!asyncRequested) return register();
+    const preparation: Preparation = { id: randomUUID(), startedAt: new Date().toISOString(), phase: "waiting" };
+    preparing.set(id, preparation);
+    const finish = (outcome: { result: unknown } | { error: unknown }) => {
+      receipts.set(preparation.id, { session: id, outcome });
+      preparing.delete(id);
+      setTimeout(() => receipts.delete(preparation.id), 10 * 60_000).unref();
+    };
+    void register(preparation).then(result => finish({ result }), error => finish({ error }));
+    return c.json({ preparation }, 202);
   }, 201));
   app.post("/api/runtime-sessions/:id/deploy-rollback", guard("control"), (c) => run(c, async () => {
     const { q, s } = await deployTarget(c);

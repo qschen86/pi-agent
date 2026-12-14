@@ -26,17 +26,15 @@ const noteDoneDeadline = new Map();
 const noteDoneVersion = new Map();
 
 /** 分组用的日期标题：今天／昨天用相对说法，其余给完整日期（一律北京时间） */
-function noteDayLabel(iso) {
+function noteDayHeading(iso) {
   const d = noteValid(iso);
   if (!d) return iso || "时间未知";
   const parts = noteBeijingParts(d);
   const todayKey = noteBeijingDateKey(new Date());
   const dateKey = noteBeijingDateKey(d);
-  const day = `${parts.year} 年 ${parts.month} 月 ${parts.day} 日 · 周${NOTE_WEEKDAY[parts.weekday]}`;
-  if (dateKey === todayKey) return `今天 · ${day}`;
-  const yesterday = new Date(Date.parse(`${todayKey}T00:00:00Z`) - 86400000).toISOString().slice(0, 10);
-  if (dateKey === yesterday) return `昨天 · ${day}`;
-  return day;
+  const day = `${parts.month} 月 ${parts.day} 日 · 周${NOTE_WEEKDAY[parts.weekday]}`;
+  const relative = dateKey === todayKey ? "今天" : dateKey === noteDateKeyShift(todayKey, -1) ? "昨天" : "";
+  return relative ? [h("strong", {}, relative), day] : `${parts.year} 年 ${day}`;
 }
 
 /** 只显示时分；完整时刻放在 title 里（北京时间） */
@@ -2668,8 +2666,30 @@ const noteCalendarDockQuery = typeof window !== "undefined" && typeof window.mat
 function noteCalendarDocked() { return false; }
 function noteCalendarInlineOpen() { return ui.view === "notes" && !ui.notesManagement && noteKindFilter() === "event"; }
 
+const NOTE_BACK_TOP_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5"/><path d="m6 11 6-6 6 6"/></svg>';
+
+function noteScrollToTop() {
+  const reduce = typeof window.matchMedia === "function" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  window.scrollTo({ top: 0, behavior: reduce ? "instant" : "smooth" });
+  document.querySelector(".notes-kind-tab.active")?.focus({ preventScroll: true });
+}
+
+function noteBackTopButton() {
+  const btn = h("button", {
+    type: "button",
+    id: "notes-back-top",
+    class: "notes-back-top",
+    hidden: true,
+    "aria-label": "回到顶部",
+    title: "回到顶部",
+    onclick: noteScrollToTop
+  });
+  btn.innerHTML = NOTE_BACK_TOP_ICON;
+  return btn;
+}
+
 /**
- * 新建入口：PC 是大类 tab 行右端的主按钮，点了在下面展开输入框；
+ * 新建入口：PC 是大类 tab 下方的主按钮，点了向上展开输入框；
  * 手机是右下角圆形「＋」（位置同会话列表的新建会话），点了拉起新建浮层；
  * 按住后上滑松手则新建会话（与会话列表里「按住上滑进入待办」刚好相反）。
  * 两个按钮都渲染，按宽度用 CSS 只留一个，窗口变宽变窄时不用重绘也跟着换。
@@ -3511,21 +3531,24 @@ function noteSetKindFilter(filter, { keepOpen = false, automatic = false } = {})
   if (!keepOpen) ui.notesFilterMenu = null;
   ui.notesQuickCategory = null;
   const direction = changed ? noteKindSlideDirection(previous, next) : 0;
+  const fromRevealed = noteRevealKindsShown;
   // 头部已固顶（列表滚过一段）时，换大类要停在固顶状态：新列表从头部下面开始，不跳回页面顶部。
   const pinned = changed && noteHeadStuck();
   const region = pinned ? document.getElementById("notes-list-region") : null;
+  if (changed && fromRevealed) noteResetScrollAssist();
   // 新大类的记录回来前列表区会变矮，页面高度缩水会把滚动位置夹回顶部：先按旧高度撑住；
   // 数据回来后列表可能不满一屏，再撑到至少一屏（头部下面的整块视口），页面才有滚动余量让头部继续固顶。
   if (region) { region.style.minHeight = `${region.offsetHeight}px`; region.dataset.pinFill = "1"; }
   if (changed) noteQueryReload(); else noteRefreshList();
   if (direction) noteKindSlide(direction);
+  if (changed && fromRevealed) { window.scrollTo({ top: 0, behavior: "instant" }); return; }
   if (!pinned) return;
   noteScrollListToHead();
   Promise.resolve(noteKindReloading).finally(() => {
     const current = document.getElementById("notes-list-region");
     if (!current || ui.view !== "notes" || noteKindFilter() !== next) return;
     const bar = document.getElementById("notes-sticky-head");
-    if (bar) current.style.minHeight = `${Math.ceil((window.innerHeight || 0) - bar.getBoundingClientRect().bottom)}px`;
+    if (bar) current.style.minHeight = `${Math.ceil((window.innerHeight || 0) - noteResultsTop(bar))}px`;
     noteScrollListToHead();
   });
 }
@@ -3560,15 +3583,29 @@ function noteReleasePinFill() {
 /** 固顶头部（大类 tab + 筛选行）此刻是否真的吸在页面顶部。 */
 function noteHeadStuck() {
   const bar = document.getElementById("notes-sticky-head");
-  return !!bar && bar.getBoundingClientRect().top <= noteTopbarHeight() + 0.5;
+  if (!bar || bar.closest(".notes-reveal-kinds")) return false;
+  const style = getComputedStyle(bar);
+  if (style.position !== "sticky") return false;
+  const stickyTop = parseFloat(style.top);
+  return bar.getBoundingClientRect().top <= (Number.isFinite(stickyTop) ? stickyTop : noteTopbarHeight()) + 0.5;
+}
+
+// 桌面筛选在左栏，不占右侧列表的垂直空间。
+function noteControlsBesideList(bar) {
+  return getComputedStyle(bar.parentElement).display === "grid";
+}
+
+function noteResultsTop(bar) {
+  return noteControlsBesideList(bar)
+    ? noteTopbarHeight()
+    : bar.getBoundingClientRect().bottom + (parseFloat(getComputedStyle(bar).marginBottom) || 0);
 }
 
 /** 固顶状态下把列表滚到「第一条紧贴头部下方」：头部保持固顶，列表回到开头。 */
 function noteScrollListToHead() {
   const bar = document.getElementById("notes-sticky-head"), region = document.getElementById("notes-list-region");
   if (!bar || !region || !noteHeadStuck()) return;
-  const gap = parseFloat(getComputedStyle(bar).marginBottom) || 0;
-  const delta = region.getBoundingClientRect().top - bar.getBoundingClientRect().bottom - gap;
+  const delta = region.getBoundingClientRect().top - noteResultsTop(bar);
   if (Math.abs(delta) >= 1) window.scrollBy(0, delta);
 }
 
@@ -3669,6 +3706,7 @@ function noteFilterDropdown(dim, counts) {
         ui.notesFilterMenu = open ? null : dim.key; noteRefreshList();
       }
     },
+      h("span", { class: "notes-filter-caption", "aria-hidden": "true" }, label),
       h("span", { class: "notes-filter-label" }, selected.label),
       h("span", { class: "notes-filter-caret", "aria-hidden": "true" }, "▾")),
     open ? menu : null);
@@ -3701,9 +3739,11 @@ if (typeof window !== "undefined") {
     const open = !!ev.state?.[NOTE_CATEGORY_FILTER_HISTORY_KEY];
     if (open === (ui.notesFilterMenu === "category")) return;
     ui.notesFilterMenu = open ? "category" : null;
+    if (open) ui.notesFiltersOpen = true;
     // 只换筛选条，保留列表节点、滚动位置及筛选条件。
     const x = window.scrollX, y = window.scrollY;
     document.getElementById("notes-filters")?.replaceWith(noteFilterBar());
+    noteSyncFilterToggle();
     if (!open) document.querySelector('[data-filter-dim="category"] .notes-filter-trigger')?.focus({ preventScroll: true });
     // 宽屏目录占据正文高度；关闭后的滚动锚定和浏览器历史恢复不能挪动列表位置。
     window.scrollTo(x, y);
@@ -3712,12 +3752,100 @@ if (typeof window !== "undefined") {
 }
 
 // 筛选行只放筛选，不再渲染行末的结果条数（2026-12-08 用户裁定：孤零零一个数字看不出含义）。
+const NOTE_FILTER_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h18l-7 8v5l-4 2v-7z"/></svg>';
+
+/** 筛选面板默认收起，点漏斗图标按需展开；分类目录仍打开时自动保持面板展开。 */
+function noteFiltersOpen() {
+  return !!ui.notesFiltersOpen || !!ui.notesFilterMenu;
+}
+
+/** 当前大类偏离默认筛选的条件数量，每个大类独立计算（待办默认未完成且隐藏 debug）。 */
+function noteFilterAppliedCount(kind = noteKindFilter()) {
+  let count = 0;
+  if (noteKindHasDimension("status", kind) && noteFilter() !== (kind === "todo" ? "todo" : "all")) count += 1;
+  if (noteKindHasDimension("link", kind) && noteLinkFilter() !== "all") count += 1;
+  if (noteKindHasDimension("category", kind) && noteCategoryFilterKeys().length > 0) count += 1;
+  if (kind === "todo" && ui.notesShowDebug) count += 1;
+  if (kind === "event" && ui.notesCalendar && ((ui.notesCalendar.hiddenSources?.length || 0) > 0 || (ui.notesCalendar.shownSources?.length || 0) > 0)) count += 1;
+  return count;
+}
+
+function noteFilterToggleLabel(count = noteFilterAppliedCount()) {
+  return count ? `筛选，已筛选 ${count} 项` : "筛选";
+}
+
+function noteToggleFilters(force, { focus = false } = {}) {
+  const next = typeof force === "boolean" ? force : !noteFiltersOpen();
+  ui.notesFiltersOpen = next;
+  if (!next) ui.notesFilterMenu = null;
+  noteRefreshList();
+  if (focus) document.getElementById("notes-filter-toggle")?.focus();
+}
+
+function noteFilterToggle() {
+  const open = noteFiltersOpen();
+  const count = noteFilterAppliedCount();
+  const label = noteFilterToggleLabel(count);
+  const btn = h("button", {
+    type: "button",
+    id: "notes-filter-toggle",
+    class: `notes-filter-toggle${open ? " open" : ""}${count ? " applied" : ""}`,
+    "aria-expanded": open ? "true" : "false",
+    "aria-controls": "notes-filters",
+    "aria-label": label,
+    title: label,
+    onclick: () => noteToggleFilters()
+  });
+  btn.innerHTML = NOTE_FILTER_ICON;
+  btn.append(h("span", { class: "notes-filter-signal", "aria-hidden": "true" }));
+  return btn;
+}
+
+function noteSyncFilterToggle() {
+  const btn = document.getElementById("notes-filter-toggle");
+  if (!btn) return;
+  const open = noteFiltersOpen();
+  const count = noteFilterAppliedCount();
+  const label = noteFilterToggleLabel(count);
+  btn.classList.toggle("open", open);
+  btn.classList.toggle("applied", count > 0);
+  btn.setAttribute("aria-expanded", open ? "true" : "false");
+  btn.setAttribute("aria-label", label);
+  btn.title = label;
+}
+
+/** 将当前大类的筛选项恢复到默认状态，保持面板展开方便确认结果。 */
+function noteResetFilters() {
+  const kind = noteKindFilter();
+  const defaultStatus = kind === "todo" ? "todo" : "all";
+  let changed = false;
+  if (noteKindHasDimension("status", kind) && noteFilter() !== defaultStatus) { ui.notesFilter = defaultStatus; changed = true; }
+  if (noteKindHasDimension("link", kind) && noteLinkFilter() !== "all") { ui.notesLinkFilter = "all"; changed = true; }
+  if (noteKindHasDimension("category", kind) && noteCategoryFilterKeys().length > 0) { ui.notesCategories = []; ui.notesCategory = ""; changed = true; }
+  if (kind === "todo" && ui.notesShowDebug) { ui.notesShowDebug = false; ui.notesCounts = null; ui.notesCategoryCounts = null; changed = true; }
+  let calendarChanged = false;
+  if (kind === "event" && ui.notesCalendar) {
+    if ((ui.notesCalendar.hiddenSources?.length || 0) > 0 || (ui.notesCalendar.shownSources?.length || 0) > 0) {
+      ui.notesCalendar.hiddenSources = [];
+      ui.notesCalendar.shownSources = [];
+      calendarChanged = true;
+    }
+  }
+  ui.notesFilteredCounts = null;
+  ui.notesMore = null;
+  ui.notesFilterMenu = null;
+  ui.notesQuickCategory = null;
+  noteRememberTabFilters();
+  if (calendarChanged) noteReplaceCalendarPanel();
+  if (changed) noteQueryReload(); else noteRefreshList();
+}
 
 /** 日历来源直接平铺，多选状态与日期网格、列表及计数共用。 */
 function noteCalendarSourceFilters() {
   const st = noteCalendarState();
   return h("div", { class: "notes-filter-dropdown notes-calendar-sources", "data-filter-dim": "calendarSource",
     role: "listbox", "aria-multiselectable": "true", "aria-label": "日历来源筛选" },
+    h("span", { class: "notes-filter-caption", "aria-hidden": "true" }, "日历来源"),
     noteCalendarSources(st, noteCalendarEventsOf(st.data)).map(source => {
       const selected = !noteCalendarSourceHidden(st, source.key);
       return h("button", {
@@ -3746,13 +3874,16 @@ function noteFilterBar() {
         ? { all: cc.all?.[""] ?? 0, todo: cc.todo?.[""] ?? 0, done: cc.done?.[""] ?? 0 }
         : client;
   if (noteKindFilter() === "event" && !ui.notesCalendarRecord) counts = { all: noteCalendarListEvents("all").length, todo: noteCalendarListEvents("todo").length, done: noteCalendarListEvents("done").length };
-  return h("div", { class: `notes-filters${noteCalendarInlineOpen() ? " notes-calendar-filters" : ""}`, id: "notes-filters", "aria-label": "待办筛选" },
+  return h("div", { class: `notes-filters${noteCalendarInlineOpen() ? " notes-calendar-filters" : ""}`, id: "notes-filters", "aria-label": "待办筛选", hidden: !noteFiltersOpen() },
     ui.notesFilterMenu === "category" ? h("div", { class: "notes-filter-backdrop", "aria-hidden": "true", onclick: () => { ui.notesFilterMenu = null; noteRefreshList(); } }) : null,
     // 筛选栏只留筛选本身：结果条数已在页头大类 tab 上，行末不再放孤零零的数字。
     h("div", { class: "notes-filter-row" },
       h("div", { class: "notes-filter-groups" },
         noteCalendarInlineOpen() ? noteCalendarSourceFilters() : null,
         NOTE_FILTER_DIMENSIONS.filter((dim) => noteKindHasDimension(dim.key)).map((dim) => noteFilterDropdown(dim, counts)))),
+    h("div", { class: "notes-filter-tools" },
+      h("button", { type: "button", class: "notes-filter-tool notes-filter-reset", onclick: noteResetFilters }, "重置"),
+      h("button", { type: "button", class: "notes-filter-tool notes-filter-close", onclick: () => noteToggleFilters(false, { focus: true }) }, "收起")),
     ui.notesFilterMenu === "category" ? noteCategoryDirectory() : null);
 }
 
@@ -3784,14 +3915,15 @@ function noteListChildren() {
   const back = noteKindFilter() === "event" && ui.notesCalendarRecord ? h("button", { type: "button", class: "btn small", onclick: () => { ui.notesCalendarRecord = null; noteRefreshList(); } }, "‹ 返回日程列表") : null;
   const groups = [];
   for (const note of notes) {
-    const key = noteDayLabel(note.createdAt);
+    const date = noteValid(note.createdAt);
+    const key = date ? noteBeijingDateKey(date) : note.createdAt;
     const last = groups[groups.length - 1];
     if (last && last.key === key) last.items.push(note);
     else groups.push({ key, items: [note] });
   }
   return [back, h("ol", { class: "notes-timeline" }, groups.map((group) =>
     h("li", { class: "notes-day" },
-      h("h2", { class: "notes-day-label" }, group.key),
+      h("h2", { class: "notes-day-label" }, noteDayHeading(group.items[0].createdAt)),
       h("ol", { class: "notes-list" }, group.items.map(noteEntry))))), noteLoadFooter()].filter(Boolean);
 }
 
@@ -4025,10 +4157,82 @@ function noteSyncTabBarStuck() {
   if (!stuck) noteReleasePinFill();
 }
 
+const NOTE_SCROLL_DIR_MIN = 12;
+const NOTE_BACK_TOP_SHOW_SCREENS = 1.5;
+const NOTE_BACK_TOP_HIDE_SCREENS = 1;
+let noteScrollLastY = null, noteScrollAccum = 0, noteScrollDir = 0;
+let noteBackTopShown = false, noteRevealKindsShown = false;
+
+function noteResetScrollAssist() {
+  noteScrollLastY = null;
+  noteScrollAccum = 0;
+  noteScrollDir = 0;
+  const panel = document.getElementById("notes-records-panel");
+  if (noteRevealKindsShown || panel?.classList.contains("notes-reveal-kinds")) {
+    noteRevealKindsShown = false;
+    panel?.classList.remove("notes-reveal-kinds");
+    panel?.style.removeProperty("--notes-reveal-h");
+    window.piSegSync?.();
+  }
+  const backTop = document.getElementById("notes-back-top");
+  if (noteBackTopShown || (backTop && !backTop.hidden)) {
+    const hadFocus = backTop && document.activeElement === backTop;
+    noteBackTopShown = false;
+    if (backTop) backTop.hidden = true;
+    if (hadFocus) document.querySelector(".notes-kind-tab.active")?.focus({ preventScroll: true });
+  }
+}
+
+/** 往回滑辅助：大类栏滚出视口后往回滑在顶部浮出三大类；滚深（>1.5 屏）后往回滑在加号上方显示回顶按钮。 */
+function noteSyncScrollAssist() {
+  if (ui.view !== "notes" || ui.notesManagement) return;
+  const panel = document.getElementById("notes-records-panel");
+  const head = document.getElementById("notes-sticky-head");
+  const results = panel?.querySelector(".notes-results");
+  const backTop = document.getElementById("notes-back-top");
+  if (!panel || !head || !results) return;
+  const y = Math.max(0, Math.round(window.scrollY || 0));
+  const vh = Math.max(320, window.innerHeight || 0);
+  const topbar = noteTopbarHeight();
+  const resultsDocTop = results.getBoundingClientRect().top + y;
+  const passedHead = y > resultsDocTop - topbar + 4;
+  if (noteScrollLastY === null) {
+    noteScrollLastY = y;
+    noteScrollAccum = 0;
+  } else {
+    const delta = y - noteScrollLastY;
+    noteScrollLastY = y;
+    if (delta) noteScrollAccum = Math.sign(delta) === Math.sign(noteScrollAccum) ? noteScrollAccum + delta : delta;
+    if (noteScrollAccum >= NOTE_SCROLL_DIR_MIN) noteScrollDir = 1;
+    else if (noteScrollAccum <= -NOTE_SCROLL_DIR_MIN) noteScrollDir = -1;
+  }
+  if (y <= 4) { noteScrollDir = 0; noteScrollAccum = 0; }
+  const blocked = !!document.querySelector("dialog[open]") || !!ui.notesEdit;
+  const singleColumn = !noteControlsBesideList(head) && !noteCalendarInlineOpen();
+  const wantReveal = !blocked && singleColumn && passedHead && noteScrollDir === -1 && !noteSearchExpanded() && !noteFiltersOpen();
+  if (wantReveal !== noteRevealKindsShown) {
+    noteRevealKindsShown = wantReveal;
+    panel.classList.toggle("notes-reveal-kinds", wantReveal);
+    if (wantReveal) panel.style.setProperty("--notes-reveal-h", `${Math.ceil(head.getBoundingClientRect().height)}px`);
+    else panel.style.removeProperty("--notes-reveal-h");
+    window.piSegSync?.();
+  }
+  const showAt = Math.round(vh * NOTE_BACK_TOP_SHOW_SCREENS);
+  const hideAt = Math.round(vh * NOTE_BACK_TOP_HIDE_SCREENS);
+  const wantBackTop = !blocked && noteScrollDir === -1 && (y >= showAt || (noteBackTopShown && y >= hideAt));
+  if (backTop && wantBackTop !== noteBackTopShown) {
+    const hadFocus = document.activeElement === backTop;
+    noteBackTopShown = wantBackTop;
+    backTop.hidden = !wantBackTop;
+    if (!wantBackTop && hadFocus) document.querySelector(".notes-kind-tab.active")?.focus({ preventScroll: true });
+  }
+}
+
 function noteViewportChanged(ev) {
   if (ui.view !== "notes") return;
   noteSyncCalendarView();
   noteSyncTabBarStuck();
+  noteSyncScrollAssist();
   noteMaybeAutoLoad();
   // 宽度变了会影响换行和正文高度：只在 resize 时重新量一次，滚动手势不做多余布局。
   if (ev?.type === "resize") noteCollapseLater();
@@ -4049,6 +4253,7 @@ function noteDeactivate() {
   // 离开待办页：手机日历视图的历史标记不能跟着带到下一条路由，否则返回时会莫名重新打开日历。
   if (noteCalendarHistoryState()) noteCalendarDropHistoryMarker();
   if (ui.notesTab === "calendar") ui.notesTab = "records";
+  noteResetScrollAssist();
   noteCloseSheet();
   if (!noteEventsInstalled) return;
   window.removeEventListener("scroll", noteViewportChanged);
@@ -4242,6 +4447,25 @@ if (typeof document !== "undefined") {
       return;
     }
     if (!docked && ui.notesTab === "calendar" && !noteCalendarInlineOpen()) { noteDismissDrawer(); ev.preventDefault(); }
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key !== "Escape" || ev.defaultPrevented) return;
+    if (ui.view !== "notes" || ui.notesManagement) return;
+    if (document.querySelector("dialog[open]")) return;
+    const target = ev.target;
+    if (target instanceof Element && target.closest("input, textarea, select")) return;
+    if (ui.notesFilterMenu) {
+      const dim = ui.notesFilterMenu;
+      ui.notesFilterMenu = null;
+      noteRefreshList();
+      document.querySelector(`[data-filter-dim="${CSS.escape(dim)}"] .notes-filter-trigger`)?.focus();
+      ev.preventDefault();
+      return;
+    }
+    if (ui.notesFiltersOpen) {
+      noteToggleFilters(false, { focus: true });
+      ev.preventDefault();
+    }
   });
 }
 
@@ -4523,8 +4747,9 @@ function noteFitMoreMenu() {
   }
   const head = document.querySelector(".notes-sticky-head");
   // 吸顶区贴住屏幕顶时占掉的高度（页面往上滚时卡片最多滚到它下面）；它没贴住时以当前所在位置为准
-  const stuck = head ? (parseFloat(getComputedStyle(head).top) || 0) + head.offsetHeight + 8 : 8;
-  const top = head ? Math.max(stuck, head.getBoundingClientRect().bottom + 8) : 8;
+  const aboveList = head && !noteControlsBesideList(head);
+  const stuck = aboveList ? (parseFloat(getComputedStyle(head).top) || 0) + head.offsetHeight + 8 : noteTopbarHeight() + 8;
+  const top = aboveList ? Math.max(stuck, head.getBoundingClientRect().bottom + 8) : stuck;
   const anchor = menu.parentElement;
   const height = menu.getBoundingClientRect().height;
   const roomBelow = () => bottom - anchor.getBoundingClientRect().bottom - 4;
@@ -4551,6 +4776,12 @@ if (typeof document !== "undefined") {
   });
 }
 
+/** 旧浏览器不支持 CSS :has() 时，用容器类同步编辑态（现代浏览器直接由 :has() 驱动）。 */
+function noteSyncPanelEditing(panel = document.getElementById("notes-records-panel")) {
+  if (!panel || (typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("selector(:has(*))"))) return;
+  panel.classList.toggle("is-editing", !!panel.querySelector(".note-entry.editing, .notes-category-browser.is-editing"));
+}
+
 /** 局部刷新：只更新筛选 tab、计数、错误提示与列表区域，保留输入框里的草稿与焦点 */
 function noteRefreshList({ keepDirectory = false } = {}) {
   if (ui.notesManagement) { renderMain(); return; }
@@ -4561,6 +4792,7 @@ function noteRefreshList({ keepDirectory = false } = {}) {
   const tabFocus = active?.classList?.contains("notes-kind-tab") ? active.getAttribute("data-kind-filter") : null;
   const selection = focusKey && typeof active.selectionStart === 'number' ? [active.selectionStart, active.selectionEnd] : null;
   noteSyncTabs();
+  noteSyncFilterToggle();
   noteSyncSearch();
   const categories = document.getElementById("notes-category-controls");
   if (categories) {
@@ -4573,7 +4805,10 @@ function noteRefreshList({ keepDirectory = false } = {}) {
     const next = noteFilterBar();
     const row = bar.querySelector(":scope > .notes-filter-row"), nextRow = next.querySelector(":scope > .notes-filter-row");
     // 分类目录开着时只换筛选行（下拉标签 + 结果数），目录本身原地保留：两列滚动位置、改名输入、拖动都不被打断。
-    if (keepDirectory && row && nextRow && bar.querySelector("#notes-category-directory")) row.replaceWith(nextRow);
+    if (keepDirectory && row && nextRow && bar.querySelector("#notes-category-directory")) {
+      row.replaceWith(nextRow);
+      bar.hidden = next.hidden;
+    }
     else bar.replaceWith(next);
   }
   const title = document.getElementById("notes-list-title");
@@ -4590,6 +4825,7 @@ function noteRefreshList({ keepDirectory = false } = {}) {
     region.replaceChildren(...noteListChildren().filter(Boolean)); noteSyncCollapse(region);
     noteListRefreshPending = false;
   }
+  noteSyncPanelEditing();
   if (focusKey) {
     const restored = document.querySelector(`[data-category-focus="${CSS.escape(focusKey)}"]`);
     restored?.focus({ preventScroll: true });
@@ -4920,6 +5156,8 @@ function noteEntry(note) {
     noteImageStrip(images));
   // 文档附件不进折叠区：收起全文时它仍然可见，点一下就能读全文
   const documents = noteDocumentStrip(note.documents || []);
+  const classified = note.classification?.state === "classified";
+  const category = noteCategoryBadge(note);
   const meta = h("div", { class: "note-meta" },
     note.schedule ? h("button", {
       type: "button", class: "note-schedule-badge",
@@ -4936,7 +5174,7 @@ function noteEntry(note) {
     note.schedule?.remind
       ? h("span", { class: "note-remind-badge", title: `到点前全端推送（${NOTE_REMIND_SCENE_TEXT[note.schedule.remind.scene] || "按场景推断"}）` }, noteRemindAlarm(), noteRemindSummary(note.schedule.remind.offsets) + "提醒")
       : null,
-    noteCategoryBadge(note),
+    classified ? null : category,
     noteSessionLinks(note.sessions, noteRelationBadge(note)),
     noteDiagnosticLine(note),
     done
@@ -4952,6 +5190,7 @@ function noteEntry(note) {
     h("div", { class: "note-main" }, body, toggle, documents, meta),
     h("div", { class: "note-actions" },
       noteKindPendingBadge(note),
+      classified ? category : null,
       h("time", { class: "note-time", datetime: note.createdAt, title: noteStamp(note.createdAt) }, noteClock(note.createdAt)),
       h("button", { class: "btn small", type: "button", disabled: busy, "aria-label": "用这条记录发起对话", title: "把这条记录引用到新建会话", onclick: () => noteStartConversation(note) }, "发起对话"),
       h("button", { class: "btn small", type: "button", disabled: busy, "aria-label": "编辑这条记录", title: dblClick ? "也可以直接双击这条记录" : null, onclick: () => noteBeginEdit(note, false) }, "编辑"),
@@ -5512,17 +5751,18 @@ function noteCalendarEventDone(event, range = noteCalendarEventRange(event)) {
 function noteCalendarAgendaItem(st, event, dayKey) {
   const kind = noteCalendarSourceKind(event);
   const time = noteCalendarEventTime(event, dayKey);
+  const [start, end] = time.split("–");
   return h("button", {
     type: "button", class: `notes-calendar-agenda-item ${kind}${event.done ? " done" : ""}${noteCalendarEventDone(event) ? " completed" : ""}`, "data-event-id": event.id, "data-note-id": event.noteId || "",
     "aria-label": `${event.title}，${time}，${noteCalendarSourceLabelFor(st, event)}`,
     onclick: () => event.source === "pi" ? noteOpenNoteById(event.noteId) : noteShowCalendarEvent(st, event)
   },
+    h("span", { class: "notes-calendar-agenda-time" }, start,
+      end ? h("span", { class: "notes-calendar-end" }, h("span", { class: "sr-only" }, "–"), end) : null),
     h("span", { class: "notes-calendar-agenda-bar", "aria-hidden": "true" }),
     h("span", { class: "notes-calendar-agenda-main" },
       h("span", { class: "notes-calendar-agenda-title" }, event.title),
       h("span", { class: "notes-calendar-agenda-meta" },
-        h("span", { class: "notes-calendar-agenda-time" }, time),
-        h("span", { class: "notes-calendar-agenda-sep", "aria-hidden": "true" }, "·"),
         h("span", { class: "notes-calendar-agenda-source" }, noteCalendarSourceLabelFor(st, event)),
         noteEventReminders(event).find((r) => Date.parse(r.at) > Date.now())
           ? h("span", { class: "notes-calendar-agenda-remind", title: `已设置提醒：${noteRemindSummary(event.remind?.offsets)}` },
@@ -5584,6 +5824,7 @@ function noteCalendarToggleSource(source) {
   // 开启另一个范围时补读数据；请求 token 防止旧范围响应覆盖外部切换。
   if (wasHidden) void noteLoadCalendar();
   else noteReplaceCalendarPanel();
+  noteSyncFilterToggle();
 }
 
 /** 只留下没被点掉来源的日程；月历圆点与当天日程都按这个走。 */
@@ -5933,9 +6174,9 @@ function noteCalendarListChildren() {
   // 日期筛选条件：右侧一个带 × 的小标签，点一下就取消；没有筛选时占位不显示，列表头高度不变。
   const chip = filter
     ? h("button", { type: "button", class: "notes-calendar-date-chip", "data-key": "calendar-date-chip", "aria-label": `取消日期筛选：${Number(filter.slice(5, 7))} 月 ${Number(filter.slice(8))} 日`, title: "取消日期筛选", onclick: () => noteCalendarClearDate() },
-      h("span", {}, `${Number(filter.slice(5, 7))} 月 ${Number(filter.slice(8))} 日`), noteCalendarGlyph("close"))
+      h("span", {}, "清除日期"), noteCalendarGlyph("close"))
     : null;
-  const head = h("div", { class: "notes-calendar-list-head" }, h("h2", {}, "日程", h("span", { class: "muted small" }, ` ${events.length}`)),
+  const head = h("div", { class: "notes-calendar-list-head" }, filter ? noteCalendarDayHeading(filter, today) : h("h2", {}, "日程", h("span", { class: "muted small" }, ` ${events.length}`)),
     h("div", { class: "notes-calendar-date-slot" }, chip));
   const window = noteCalendarRange(noteMonthDate(st.month));
   const todayInWindow = !filter && today >= noteWallDateKey(window.start) && today < noteWallDateKey(window.end);
@@ -5956,7 +6197,7 @@ function noteCalendarListChildren() {
     const past = !filter && day < today;
     if (past && !pastMarked) { pastMarked = true; sections.push(h("p", { class: "notes-calendar-past-label", role: "separator" }, "已结束")); }
     sections.push(h("section", { class: `notes-calendar-list-day${past ? " past" : ""}${day === today && !filter ? " today" : ""}`, "data-list-date": day },
-      noteCalendarDayHeading(day, today),
+      filter ? null : noteCalendarDayHeading(day, today),
       ...(items.length ? items.map(event => noteCalendarAgendaItem(st, event, day)) : [h("p", { class: "notes-calendar-day-empty muted small" }, "今天没有日程")])));
   }
   // 末尾留出一屏的余量：未来的日程不多时，页面仍能滚到让「今天」贴着日历下沿。
@@ -5984,7 +6225,7 @@ function noteCalendarAnchorToday() {
     const stuckTop = head ? parseFloat(getComputedStyle(head).top) || 0 : 0;
     // 页面本身已有 scroll-padding-top（给固顶头部留的）：边距只补它和真实固顶高度之间的差。
     const padding = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop) || 0;
-    section.style.scrollMarginTop = `${Math.max(0, stuckTop + (head ? head.offsetHeight : 0) + 6 - padding)}px`;
+    section.style.scrollMarginTop = `${Math.max(0, stuckTop + (head && !noteControlsBesideList(head) ? head.offsetHeight : 0) + 6 - padding)}px`;
     section.scrollIntoView({ block: "start" });
   });
 }
@@ -6580,8 +6821,8 @@ function noteSearchBox() {
   if (!open) return h("div", { id: "notes-search", class: "notes-search collapsed", role: "search" }, toggle);
 
   const input = h("input", {
-    type: "search", class: "notes-search-input", id: "notes-search-input", "data-key": "notes-search",
-    placeholder: "搜索记录：正文、分类、图片名、关联会话（多个词用空格分开）",
+    type: "search", class: "notes-search-input", id: "notes-search-input", title: "多个词用空格分开", "data-key": "notes-search",
+    placeholder: "搜索正文、分类、图片名或关联会话",
     "aria-label": "搜索记录", autocomplete: "off", enterkeyhint: "search", maxlength: String(NOTE_SEARCH_MAX_LENGTH), value,
     oninput: (e) => { if (e.isComposing) { ui.notesSearchDraft = e.target.value; return; } noteScheduleSearch(e.target.value, false); },
     oncompositionend: (e) => noteScheduleSearch(e.target.value, false),
@@ -6664,25 +6905,31 @@ function renderNotes() {
   const pageComposer = noteComposerPhone() && ui.notesSheetOpen ? null : noteComposer();
   const records = h("div", { class: "notes-column" },
     h("header", { class: "notes-head" },
-      h("div", {}, h("h1", {}, "笔记 · 待办 · 日程")), noteSearchBox()),
+      h("div", {}, h("h1", {}, "笔记 · 待办 · 日程"))),
     h("div", { id: "notes-error", class: "error", role: "alert", hidden: !ui.notesError }, ui.notesError || ""),
     h("div", { id: "notes-read-notice", class: "muted small notes-read-notice", role: "status", hidden: !ui.noteReadError }, ...noteReadNoticeChildren()),
     h("section", { id: "notes-records-panel", class: "notes-records-panel", "aria-label": "记录" },
-      // 大类复用会话列表快捷入口的图标与分隔样式；搜索在页头，新建保留原入口。
+      // 大类复用会话列表快捷入口的图标与分隔样式；搜索紧邻大类标签，新建保留原入口。
       // 标题行 + 筛选行放进同一个固顶容器：列表往下滚时它们停在页面顶部。
       // 输入区在头部上面：新建不属于某个大类，展开时向上撑开、把「今天」卡片顶上去，标签行和新建按钮留在原处。
       pageComposer,
       h("div", { id: "notes-sticky-head", class: "notes-sticky-head" },
-        h("div", { id: "notes-list-bar", class: "notes-list-bar" }, noteListTitle(), ...noteNewEntry()),
+        h("div", { id: "notes-list-bar", class: "notes-list-bar" },
+          h("div", { class: "notes-kind-tools" }, noteListTitle(), noteFilterToggle(), noteSearchBox()),
+          ...noteNewEntry()),
         noteFilterBar(),
         // 日历跟标题、筛选一起固顶：下面的日程列表在它底下滚动，今天定位后日历仍在眼前。
         h("div", { id: "notes-calendar-view", class: "notes-calendar-inline", hidden: !noteCalendarInlineOpen() },
           noteCalendarPanelShell())),
-      noteKindResult(),
-      h("p", { id: "notes-search-summary", class: "notes-search-summary muted small", role: "status", "aria-live": "polite", hidden: !noteSearchQuery() }, noteSearchSummary()),
-      noteCategoryControls(),
-      h("div", { class: "notes-region", id: "notes-list-region" }, noteListChildren())));
+      h("div", { class: "notes-results" },
+        noteKindResult(),
+        h("p", { id: "notes-search-summary", class: "notes-search-summary muted small", role: "status", "aria-live": "polite", hidden: !noteSearchQuery() }, noteSearchSummary()),
+        noteCategoryControls(),
+        h("div", { class: "notes-region", id: "notes-list-region" }, noteListChildren())),
+      noteBackTopButton()));
   const node = h("div", { class: "notes" }, records);
+  noteSyncPanelEditing(node.querySelector("#notes-records-panel"));
+  noteResetScrollAssist();
   if (ui.notesPendingCalendarEvent) requestAnimationFrame(() => {
     if (ui.view !== "notes" || !ui.notesPendingCalendarEvent) return;
     const { event, scope } = ui.notesPendingCalendarEvent;
@@ -7417,6 +7664,7 @@ function noteRefreshCategoryDirectory() {
   current.querySelectorAll('[data-category-column]').forEach(el => { scroll[el.getAttribute('data-category-column')] = el.scrollTop; });
   const next = noteCategoryDirectory();
   current.replaceWith(next);
+  noteSyncPanelEditing();
   next.querySelectorAll('[data-category-column]').forEach(el => { const top = scroll[el.getAttribute('data-category-column')]; if (top != null) el.scrollTop = top; });
   const focus = ui.noteCategoryBrowserFocus;
   if (focus) {
@@ -7555,7 +7803,7 @@ function noteCategoryDirectory() {
   let lastPoint = null;
 
   const directory = h('div', {
-    class: 'notes-category-directory notes-category-browser', id: 'notes-category-directory',
+    class: `notes-category-directory notes-category-browser${state.editing ? ' is-editing' : ''}`, id: 'notes-category-directory',
     role: 'group', 'aria-label': '分类筛选',
     oncontextmenu: e => { if (drag) e.preventDefault(); }
   });

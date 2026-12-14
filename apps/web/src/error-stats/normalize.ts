@@ -244,6 +244,24 @@ export function deployOccurrences(line: string, index: number, runtimeOfSession:
   return (gated.length ? gated : deployFingerprints(e)).map((fingerprint) => ({ kind: "deploy" as const, runtime, fingerprint, at, ...(e.sessionId ? { sessionId: e.sessionId } : {}), sample, key: `deploy:${e.at}|${e.sha}|${e.outcome}|${e.sessionId ?? ""}|${fingerprint}` }));
 }
 
+/** 部署前界面检查「没跑起来就放行」的指纹前缀（docs/requirements/design-gate-slim）。 */
+export const DESIGN_GATE_UNVERIFIED = "deploy|design-gate-unverified|";
+/**
+ * 部署前界面检查的运行记录（…/diagnostics/design-polish/gate-runs.jsonl）的一行。
+ * 只有「检查器没跑起来、没验证就放行」（claim=unverified）算报错：这是检查器自己的故障，不拦上线，但必须有人知道。
+ * 记在部署类下，没有 runtime 之分。返回 null = 这一行解析不了；[] = 正常的放行 / 拦下记录，不是报错。
+ */
+export function designGateOccurrences(line: string): Occurrence[] | null {
+  let e: { at?: string; head?: string; claim?: string; unverified?: string };
+  try { e = JSON.parse(line); } catch { return null; }
+  const at = Date.parse(e?.at ?? "");
+  if (!e || typeof e !== "object" || !Number.isFinite(at)) return null;
+  if (e.claim !== "unverified") return [];
+  const reason = String(e.unverified ?? "").trim() || "(没有原因)";
+  const head = String(e.head ?? "").slice(0, 7);
+  return [{ kind: "deploy", runtime: "unknown", fingerprint: `${DESIGN_GATE_UNVERIFIED}${normalizeText(reason) || "(没有原因)"}`.slice(0, 200), at, sample: `部署前界面检查没跑起来，没验证就放行｜${reason}｜候选 ${head || "?"}`.slice(0, 300), key: `design-gate:${e.at}|${e.head ?? ""}` }];
+}
+
 /** 门禁 flaky 记录（<guiRoot>/test-gates/flaky-tests.jsonl）的一行：每个复跑才通过的测试文件一条。 */
 export function flakyOccurrences(line: string): Occurrence[] {
   let e: { at?: string; tree?: string; files?: unknown; details?: Array<{ file?: string; kind?: string; test?: string; error?: string }> };

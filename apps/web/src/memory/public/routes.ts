@@ -9,7 +9,7 @@ const STATUS: Record<PublicErrorCode, 400 | 404 | 409 | 503> = {
 };
 
 type Body = Record<string, unknown>;
-const SETTING_KEYS = ['injectEnabled', 'pipelineEnabled'];
+const SETTING_KEYS = ['injectEnabled', 'pipelineEnabled', 'proactiveSupplement', 'reinjectAfterCompact', 'softSamplingEnabled'];
 
 /**
  * 公共记忆 API（设置、注入预览、按需查阅索引、使用率）。条目的读写在 pipeline/routes.ts。
@@ -69,7 +69,13 @@ export function mountPublicMemoryRoutes(app: Hono, service: PublicMemoryService,
       const b = await body(c, SETTING_KEYS);
       if (!SETTING_KEYS.some(k => k in b)) throw new PublicMemoryError('invalid-input');
       if (typeof b['expectedVersion'] !== 'string' || !/^[a-f0-9]{64}$/.test(b['expectedVersion'])) throw new PublicMemoryError('invalid-input', '缺少当前设置版本，请刷新后重试');
-      const settings = service.updateSettings(b['expectedVersion'], { ...('injectEnabled' in b ? { injectEnabled: b['injectEnabled'] as boolean } : {}), ...('pipelineEnabled' in b ? { pipelineEnabled: b['pipelineEnabled'] as boolean } : {}) });
+      const settings = service.updateSettings(b['expectedVersion'], {
+        ...('injectEnabled' in b ? { injectEnabled: b['injectEnabled'] as boolean } : {}),
+        ...('pipelineEnabled' in b ? { pipelineEnabled: b['pipelineEnabled'] as boolean } : {}),
+        ...('proactiveSupplement' in b ? { proactiveSupplement: b['proactiveSupplement'] as boolean } : {}),
+        ...('reinjectAfterCompact' in b ? { reinjectAfterCompact: b['reinjectAfterCompact'] as boolean } : {}),
+        ...('softSamplingEnabled' in b ? { softSamplingEnabled: b['softSamplingEnabled'] as boolean } : {})
+      });
       return c.json({ settings });
     } catch (e) { return fail(c, e); }
   });

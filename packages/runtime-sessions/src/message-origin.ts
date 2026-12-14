@@ -77,6 +77,7 @@ export const PRODUCERS = {
   "harness.recommendation": harness("推荐任务说明"),
   // ---- 平台：外部脚本只报记录 id，服务端核对后生成（POST /api/platform/reports） ----
   "harness.deploy-gate-retry": harness("部署门禁修复", { channels: ["internal"] }),
+  "harness.deploy-follow-up": harness("部署后续", { channels: ["internal"], userTurn: true }),
   "harness.deploy-result": harness("部署结果通知", { channels: ["internal"] }),
   "harness.verify-notify": harness("验证结果通知", { channels: ["internal"] }),
   // 纯通知：只写时间线事件，不触发执行（/system-notices）

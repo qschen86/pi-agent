@@ -22,12 +22,16 @@ import { PublicMemoryService } from './memory/public/service.js';
 import { PublicMemoryStore } from './memory/public/store.js';
 import { buildCatalog, projectAliasesOf, canonicalProjectOf } from './memory/public/projects.js';
 import { mountPublicMemoryRoutes } from './memory/public/routes.js';
-import { PipelineService, needsInstantIntake, pipelineRoot } from './memory/public/pipeline/service.js';
-import { memoryPendingNotice } from './memory/public/pending-notice.js';
+import { PipelineService, needsInstantIntake, pendingCountsOf, pipelineRoot } from './memory/public/pipeline/service.js';
+import { memoryHeldNotice, memoryPendingNotice } from './memory/public/pending-notice.js';
+import { MemoryHarnessService } from './memory/harness/service.js';
+import { mountMemoryHarnessRoutes } from './memory/harness/routes.js';
+import { turnOrigin } from './development-harness/changes.js';
 import { watchQuotaRecovery } from './runtime-quota-notifications.js';
 import { mountArchitectureRoutes } from './memory/architecture/routes.js';
 import { captureSessions } from './memory/public/pipeline/capture.js';
 import { PipelineStore } from './memory/public/pipeline/store.js';
+import { currentRulesOf } from './memory/public/pipeline/injection.js';
 import { mountPipelineRoutes } from './memory/public/pipeline/routes.js';
 import { gitTitleResolver } from './memory/public/pipeline/git-title.js';
 import { createRuleJudge } from './memory/public/pipeline/rule-judge.js';
@@ -65,7 +69,7 @@ import { agentCalendarEvents, scanAgentScheduledTasks, type AgentCalendarScanOpt
 import { GoogleCalendarService } from "./google-calendar.js";
 import { GoogleCalendarSync } from "./google-calendar-sync.js";
 import { noteRefLookup } from "./note-ref-backfill.js";
-import { AuthSessions, type AuthFailureReason } from "./auth-sessions.js";
+import { AuthSessions, normalizeClientId, type AuthFailureReason } from "./auth-sessions.js";
 import { createDesignDriftChecker, withDesignDriftStats } from "./design-drift-checker.js";
 import { createDesignMwgChecker, designMwgOverview, withDesignMwgStats } from "./design-mwg-checker.js";
 import { BaselineCaptures, compareWithBaselines, mountDesignBaselines, summarizeCompare } from "./design-baselines.js";
@@ -186,6 +190,9 @@ const MIME: Record<string, string> = {
 
 const SESSION_COOKIE = "pi_agent_session";
 const DEVICE_SESSION_COOKIE = "pi_agent_device_session";
+/** 浏览器的稳定标识：只用来认出「同一个浏览器又登录了一次」，不含任何权限，也不能换登录。 */
+const CLIENT_ID_COOKIE = "pi_agent_client";
+const CLIENT_ID_MAX_AGE = 400 * 24 * 3600;
 
 /**
  * 对外登录。maxFailures / windowMs：窗口内猜错这么多次，登录整体暂停到最早那次过期——不按来源 IP 算，
@@ -394,6 +401,9 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
   if (auth) {
     const swept = auth.revokeAllAcceptance("服务启动清扫");
     if (swept) console.log(`作废遗留验收登录 ${swept} 条`);
+    // 同一台手机重复配对留下的旧设备登录：只留最近活跃的一条，其余收进历史（再也不会被使用）。
+    const superseded = auth.sweepSupersededDevices();
+    if (superseded) console.log(`作废同一台手机的旧登录 ${superseded} 条`);
     options.runtime?.setAcceptanceAuthProvider?.((platformSessionId) => {
       const { token, record } = auth.issueAcceptance(`session=${platformSessionId}`);
       console.log(`[acceptance-login] issue ${record.id} session=${platformSessionId}`);
@@ -495,11 +505,16 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
         return c.html(loginPage("密码不对", notificationReturn(c), imageShareReturn(c), devicePairReturn(c)), 401, LOGIN_HEADERS);
       }
       failures = [];
-      const { token } = auth.issue(c.req.header("user-agent") ?? "");
+      // 同一浏览器的稳定标识：首次登录下发，之后再次登录都复用它原来那条会话，不再堆出重复登录。
+      const clientId = normalizeClientId(getCookie(c, CLIENT_ID_COOKIE)) ?? randomBytes(16).toString("base64url");
+      const secure = c.req.header("origin")?.startsWith("https://") ?? false;
+      const { token } = auth.issue(c.req.header("user-agent") ?? "", "browser", { clientId, host: c.req.header("host") ?? "" });
+      // 登录态 Cookie 先发（既有调用方按第一条读它），客户端标识跟在后面。
       setCookie(c, SESSION_COOKIE, token, {
         path: "/", httpOnly: true, sameSite: "Lax", maxAge: auth.maxAgeSeconds,
-        secure: c.req.header("origin")?.startsWith("https://") ?? false
+        secure
       });
+      setCookie(c, CLIENT_ID_COOKIE, clientId, { path: "/", httpOnly: true, sameSite: "Lax", maxAge: CLIENT_ID_MAX_AGE, secure });
       const target = notificationReturn(c), shareId = imageShareReturn(c);
       return c.redirect(devicePairReturn(c) ? `/device-pair?id=${devicePairReturn(c)}` : shareId ? `/?shareId=${shareId}#/notes` : target ? `/?notification-session=${target}#/rt/${target}` : "/", 303);
     }
@@ -1092,7 +1107,11 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     });
     // 新会话首轮注入：开关默认关；关闭或没有可注入条目时返回 null（manager 不动提示词）
     const injecting=publicMemoryService;
-    if(typeof runtime.setPublicMemoryProvider==='function')runtime.setPublicMemoryProvider(ctx=>{const block=injecting.injectionFor(projectAliasesOf({workspace:ctx.workspace,repoRoot:ctx.repoRoot}),{...(ctx.prompt!==undefined?{prompt:ctx.prompt}:{}),...(ctx.onlyScenes?.length?{onlyScenes:ctx.onlyScenes}:{})});return block?{text:block.text,count:block.count,onDemand:block.onDemand,...(block.rules.length?{rules:block.rules}:{}),...(block.sceneSupplement?{sceneSupplement:true}:{})}:null;});
+    if(typeof runtime.setPublicMemoryProvider==='function')runtime.setPublicMemoryProvider(ctx=>{const block=injecting.injectionFor(projectAliasesOf({workspace:ctx.workspace,repoRoot:ctx.repoRoot}),{...(ctx.prompt!==undefined?{prompt:ctx.prompt}:{}),...(ctx.onlyScenes?.length?{onlyScenes:ctx.onlyScenes}:{})});return block?{text:block.text,count:block.count,onDemand:block.onDemand,...(block.rules.length?{rules:block.rules}:{}),...(block.sceneSupplement?{sceneSupplement:true}:{}),topicIds:block.topicIds}:null;});
+    if(typeof runtime.setPublicMemorySupplementProvider==='function')runtime.setPublicMemorySupplementProvider(ctx=>{const s=injecting.settings();if(!s.injectEnabled||!s.proactiveSupplement)return{active:false,block:null};const block=injecting.supplementFor(projectAliasesOf({workspace:ctx.workspace,repoRoot:ctx.repoRoot}),{prompt:ctx.prompt,excludeTopicIds:ctx.excludeTopicIds,...(ctx.extraScenes?.length?{extraScenes:ctx.extraScenes}:{})});return{active:true,block:block?{text:block.text,count:block.count,topicIds:block.topicIds}:null};});
+    if(typeof runtime.setPublicMemoryReinjectProvider==='function')runtime.setPublicMemoryReinjectProvider(ctx=>{const block=injecting.reinjectionFor(projectAliasesOf({workspace:ctx.workspace,repoRoot:ctx.repoRoot}),{topicIds:ctx.topicIds});return block?{text:block.text,count:block.count,topicIds:block.topicIds}:null;});
+    // 回合结束按最新规则检查：老会话登记的是首轮快照，规则后来改挂代码规则 / 补了触发词，下一轮就用上
+    if(typeof runtime.setPublicMemoryRuleResolver==='function')runtime.setPublicMemoryRuleResolver((ids:readonly string[])=>currentRulesOf(pipelineStore.topics(),ids));
     // 即时通道：明确记忆指令、引用纠正及随后确认，本轮结束只提炼当前会话。
     let instantPipeline:PipelineService|undefined;
     const onTurnEnded=(c:{platformSessionId:string;turnNo:number})=>{
@@ -1110,12 +1129,39 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     // 强约束里 DeepSeek 写的规则（没有对应代码的）每轮结束由判定模型按四要素核对
     if(options.memoryTitlePort&&typeof runtime.setModelRuleJudge==='function')runtime.setModelRuleJudge(createRuleJudge(options.memoryTitlePort));
     if(typeof runtime.setEvidenceReaders==='function')runtime.setEvidenceReaders(evidenceReaders({releaseDir:androidConfig.releaseDir??(ledgerDir?appData(ledgerDir,'memory').foreign('android','android-release'):undefined)}));
-    if(typeof runtime.setPublicMemoryObserver==='function')runtime.setPublicMemoryObserver({turnEnded:onTurnEnded,injected:c=>injecting.observeInjection({runtime:c.runtimeKind,sessionId:c.platformSessionId}),enforced:c=>injecting.recordEnforcement(c.topicId,c.pass),tool:c=>injecting.observeToolEvent({runtime:c.runtimeKind,sessionId:c.platformSessionId,key:c.key,...(c.name?{name:c.name}:{}),...(c.input?{input:c.input}:{})})});
+    // 记忆 harness（docs/requirements/memory-harness）：轮次台账 + 指标 + 观察期转正/退回 + 软约束抽样 + 每周复看。
+    const memoryHarness=new MemoryHarnessService({
+      root:pipelineRoot(ledgerDir!),
+      topics:()=>pipelineStore.topics(),
+      state:()=>{try{const st=pipelineStore.read();return{changes:st.changes??[],pending:pendingCountsOf(st)};}catch{return null;}},
+      legacyEnforcement:()=>injecting.enforcementStats(),
+      resolveLookupId:prefix=>injecting.topicIdByPrefix(prefix),
+      originOf:(sessionId,turnNo)=>{const turn=runtime.store.binding(sessionId)?.turns.find(t=>t.turnNo===turnNo);if(!turn)return'auto';if(turn.origin?.kind==='user')return'human';const origin=turnOrigin(runtime.store.operation(turn.operationId)?.idempotencyKey);return origin==='human'&&turn.origin?'auto':origin;},
+      sessionTitle:sessionId=>runtime.store.binding(sessionId)?.title,
+      notify:notice=>svc.serviceNotifications.publish(notice),
+      samplingEnabled:()=>injecting.settings().softSamplingEnabled===true,
+      setSamplingEnabled:enabled=>{const view=injecting.view() as {mutationVersion:string};return injecting.updateSettings(view.mutationVersion,{softSamplingEnabled:enabled}).softSamplingEnabled;},
+      ...(options.memoryTitlePort?{samplingPort:options.memoryTitlePort}:{}),
+      turnContent:(sessionId,turnNo)=>{try{const evs=runtime.store.events(sessionId).filter(e=>e.turnNo===turnNo&&e.kind==='message'&&!e.partial&&e.text);const userPrompt=evs.filter(e=>e.role==='user').map(e=>e.text!).join('\n');const assistantReply=evs.filter(e=>e.role==='assistant').map(e=>e.text!).join('\n\n');return assistantReply?{userPrompt,assistantReply}:null;}catch{return null;}},
+      setRuleMode:input=>{if(!instantPipeline)throw new Error('流水线服务未启动');return instantPipeline.setRuleMode(input.topicId,{mode:input.mode,by:input.by,...(input.reason?{reason:input.reason}:{})});},
+      log:m=>console.warn(`[memory-harness] ${m}`)
+    });
+    if(typeof runtime.setPublicMemoryObserver==='function')runtime.setPublicMemoryObserver({
+      turnEnded:c=>{memoryHarness.observeTurnEnded({sessionId:c.platformSessionId,runtime:c.runtimeKind,turnNo:c.turnNo,status:c.status});onTurnEnded(c);},
+      // 使用率里「收到注入的会话数」只数首轮；场景补载只进台账
+      injected:c=>{if((c.kind??'first')==='first')injecting.observeInjection({runtime:c.runtimeKind,sessionId:c.platformSessionId});memoryHarness.observeInjection({sessionId:c.platformSessionId,runtime:c.runtimeKind,...(c.turnNo!==undefined?{turnNo:c.turnNo}:{}),...(c.kind?{kind:c.kind}:{}),...(c.topicIds?{topicIds:c.topicIds}:{}),...(c.ruleIds?{ruleIds:c.ruleIds}:{}),...(c.onDemand!==undefined?{onDemand:c.onDemand}:{})});},
+      enforced:c=>injecting.recordEnforcement(c.topicId,c.pass),
+      checked:c=>memoryHarness.observeCheck({sessionId:c.platformSessionId,runtime:c.runtimeKind,turnNo:c.turnNo,since:c.since,attempt:c.attempt,action:c.action,results:c.results}),
+      tool:c=>{const read=injecting.observeToolEvent({runtime:c.runtimeKind,sessionId:c.platformSessionId,key:c.key,...(c.name?{name:c.name}:{}),...(c.input?{input:c.input}:{})});if(read)memoryHarness.observeLookup({sessionId:c.platformSessionId,runtime:c.runtimeKind,kinds:read.kinds,ids:read.ids,...(read.query?{query:read.query}:{}),...(c.turnNo!==undefined?{turnNo:c.turnNo}:{})});}
+    });
     injecting.startMaintenance();
     const stopPublicMemory=()=>injecting.stop();
     options.shutdownSignal?.addEventListener('abort',stopPublicMemory,{once:true});runtime.on('shutdown',stopPublicMemory);
     mountPublicMemoryRoutes(app,publicMemoryService,{allowed:c=>!isPublic(c)||runtime.settings().publicControl});
     mountArchitectureRoutes(app,{allowed:c=>!isPublic(c)||runtime.settings().publicControl});
+    mountMemoryHarnessRoutes(app,memoryHarness,{allowed:c=>!isPublic(c)||runtime.settings().publicControl});
+    const stopMemoryHarness=memoryHarness.startScheduler();
+    options.shutdownSignal?.addEventListener('abort',stopMemoryHarness,{once:true});runtime.on('shutdown',stopMemoryHarness);
     // v2 流水线：直接从平台会话账本提炼（独立于各 runtime 的私有记忆）；每日定时运行默认关，手动触发随时可用
     if(options.memoryTitlePort&&ledgerDir){
       // 记忆的待决策（冲突 + 归属待判定）也进通知服务：一轮运行 / 整理落盘后按这一刻的条数记一条。
@@ -1127,6 +1173,8 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
       const pipeline=new PipelineService({dataDir:ledgerDir,root:pipelineRoot(ledgerDir),port:options.memoryTitlePort,enabled:()=>publicMemoryService?.settings().pipelineEnabled===true,log:m=>console.warn(`[memory-pipeline] ${m}`),
         onChange:()=>{try{publicMemoryService?.ensureIndex();}catch{/* 接口兜底 */}},
         onSettled:counts=>publishMemoryPending(counts),
+        // 每日提炼被闸门挂起（待提炼的太多）：记一条通知，请人确认后再继续（v4.33）
+        onHeld:held=>{try{svc.serviceNotifications.publish(memoryHeldNotice(held));}catch(e){console.warn(`[memory-pipeline] 挂起通知写入失败：${(e as Error).message}`);}},
         // 进展标题：集成部署的“Merge commit …”换成会话自己的提交标题（到各项目的仓库根里查）
         resolveTitle:gitTitleResolver(()=>[...new Set([...runtime.store.allBindings()].map(b=>b.worktree?.repoRoot).filter((r):r is string=>!!r))])});
       instantPipeline=pipeline;
@@ -1187,7 +1235,8 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
   mountDevelopmentHarness(app, {
     ...(options.runtime ? { runtime: options.runtime } : {}),
     repoRoot: resolveRepoRoot(fileURLToPath(new URL("../../../", import.meta.url))),
-    ...(diagnostics ? { diagnosticsFindings: () => diagnostics.findings.all(), selfHealFindings: () => diagnostics.selfHeal?.store.state.findings ?? [] } : {}),
+    ...(diagnostics ? { diagnosticsFindings: () => diagnostics.findings.all(), selfHealFindings: () => diagnostics.selfHeal?.store.state.findings ?? [], autoReverse: () => diagnostics.autoReverse } : {}),
+    ...(ledgerDir ? { postReleaseCacheFile: join(diagnosticsDir(ledgerDir), "development-harness", "release-content.json") } : {}),
     allowed: canReadPrivacy
   });
 

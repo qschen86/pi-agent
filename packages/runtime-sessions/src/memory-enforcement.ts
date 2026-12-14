@@ -64,11 +64,21 @@ export interface EnforcementRule {
  * 模型判定的规则：DeepSeek 开推理按记忆原句写的四要素（校验节点 / 对象范围 / 校验规则 / 结果反馈），确认强约束时和记忆绑定。
  * 没有对应的代码规则，每轮结束由判定模型按这四段文字核对本回合的回复和工具记录。
  */
-export interface ModelRuleSpec { node: EnforcementNode; scope: string; criteria: string; feedback: string; /** 判定要用的取证项（见 memory-probes.ts）；为空 = 规则只看最终回复 / 工具记录 */ probes?: string[] }
+export interface ModelRuleSpec {
+  node: EnforcementNode; scope: string; criteria: string; feedback: string;
+  /** 判定要用的取证项（见 memory-probes.ts）；为空 = 规则只看最终回复 / 工具记录 */ probes?: string[];
+  /**
+   * 触发词（v4.33）：只看回复 / 工具记录的规则，本回合「最终回复 + 工具调用 + 改动文件」里出现其中任一词（不分大小写）才请判定模型；
+   * 一个都没出现就直接放行，不花 token。没有触发词的旧规则照旧每轮检查（不漏检）。带取证项的规则走取证项的领域预筛，不看触发词。
+   */
+  trigger?: string[];
+}
 /** 登记的模型判定规则里用到的取证项（去重）。 */
 export const probeIdsOf = (active: readonly ActiveRule[]): string[] => [...new Set(active.filter(isModelRule).flatMap((a) => a.spec!.probes ?? []))];
+/** 规则运行模式：observe 观察期（只判定、只记账、不打回）；enforce 正式生效（不通过就打回，缺省值）。 */
+export type RuleEnforcementMode = "observe" | "enforce";
 /** 首轮注入时登记到会话里的一条规则。ruleId 是代码规则的 id；模型判定的规则 ruleId 形如 model:<记忆编号>，并带 title / spec。 */
-export interface ActiveRule { topicId: string; ruleId: string; /** 记忆的一句话规则（反馈里引用） */ statement: string; topic: string; title?: string; spec?: ModelRuleSpec }
+export interface ActiveRule { topicId: string; ruleId: string; /** 记忆的一句话规则（反馈里引用） */ statement: string; topic: string; title?: string; spec?: ModelRuleSpec; /** observe = 观察期只记不拦；缺省 / enforce = 正式打回 */ mode?: RuleEnforcementMode }
 export const modelRuleId = (topicId: string): string => `model:${topicId}`;
 /** 这条登记的规则由谁判：有代码规则就用代码（确定性、不花 token），否则看有没有模型判定的四要素。 */
 export const isModelRule = (a: ActiveRule): boolean => !enforcementRule(a.ruleId) && !!a.spec;
@@ -89,8 +99,8 @@ const FRONTEND_EXT = "(?:js|css|html|tsx|jsx|vue|svg)";
 const FRONTEND_PATH = /(?:[^\s"'\\]*\/)?public\/[^\s"'\\]+\.(?:js|css|html|svg)\b|(?:[^\s"'\\]*\/)?apps\/[^\s"'\\/]+\/[^\s"'\\]+\.(?:js|svg)\b|[^\s"'\\]+\.(?:css|html|tsx|jsx|vue)\b/g;
 /** 只认 App 的前端目录：`apps/<应用>/…`，或以 `public/` 开头的相对路径（在 apps/web 里工作时）。docs/、designs/、skills/、videos/ 里的设计稿、原型页、示例 html 不是 App 界面，不算。 */
 const APP_PATH = /^(?:(?:.*\/)?apps\/[^/]+\/|public\/)/;
-/** 临时 / 对照 / 产物目录里的文件不算改动（截图用的改前副本、证据图目录等）。 */
-const SCRATCH_PATH = /(?:^|\/)(?:tmp|temp|before|after|shots|evidence|node_modules)\//i;
+/** 临时 / 对照 / 产物 / 设计合同目录里的文件不算 App 界面改动（截图用的改前副本、证据图、.design 手册页等）。 */
+const SCRATCH_PATH = /(?:^|\/)(?:tmp|temp|before|after|shots|evidence|node_modules|\.design)\//i;
 /** 测试、脚本、配置文件不算界面（apps/<应用>/ 下的 js 多了，要把它们挡在外面）。 */
 const TEST_PATH = /(?:^|\/)(?:test|tests|__tests__|e2e|scripts)\/|\.(?:test|spec)\.|(?:^|\/)[^/]*\.config\./i;
 const WRITE_TARGETS: readonly RegExp[] = [
@@ -127,6 +137,16 @@ export const frontendFilesOf = (inputs: readonly string[]): string[] => {
 };
 
 const IMAGE_REF = /\[[^\]]*\]\([^)\s]+\.(?:png|jpe?g|webp|gif)(?:\?[^)\s]*)?\)/gi;
+/** 平台规范里的反引号或相对截图路径（如 `.platform-browser/.../xxx.png` 或 `docs/requirements/.../xxx.png`）；先剥掉 IMAGE_REF 再匹配避免重复计数。 */
+const BACKTICK_IMAGE_REF = /`[^`\n]+\.(?:png|jpe?g|webp|gif)(?:\?[^`\n]*)?`/gi;
+const BARE_SHOT_PATH = /(?:^|[\s|（(])(?:\.platform-browser\/|docs\/requirements\/)[^\s|`）)]+\.(?:png|jpe?g|webp|gif)\b/gi;
+const NEW_PAGE_HINT = /新页面|新增页面|新建页面|没有[「"']?改前[」"']?|无改前|首次上线/;
+
+/** 仅因运行 version-web-assets 更新入口页资源版本号（无其他前端文件改动）不算界面视觉改动。 */
+const isOnlyAssetVersionBump = (ev: TurnEvidence, files: readonly string[]): boolean =>
+  files.length === 1
+  && /(?:^|\/)index\.html$/i.test(files[0]!)
+  && (ev.toolCalls ?? []).some((t) => /version-web-assets/i.test(t));
 
 /** markdown 表格的数据行：`| a | b |` 形式，且不是分隔行。 */
 const tableRows = (text: string): string[][] => {
@@ -139,7 +159,14 @@ const tableRows = (text: string): string[][] => {
   }
   return rows;
 };
-const imagesIn = (cell: string): number => (cell.match(IMAGE_REF) ?? []).length;
+const imagesIn = (cell: string): number => {
+  const md = cell.match(IMAGE_REF) ?? [];
+  const rest1 = cell.replace(IMAGE_REF, " ");
+  const bt = rest1.match(BACKTICK_IMAGE_REF) ?? [];
+  const rest2 = rest1.replace(BACKTICK_IMAGE_REF, " ");
+  const bare = rest2.match(BARE_SHOT_PATH) ?? [];
+  return md.length + bt.length + bare.length;
+};
 
 const uiScreenshotTable: EnforcementRule = {
   id: "ui-change-screenshot-table",
@@ -152,7 +179,8 @@ const uiScreenshotTable: EnforcementRule = {
       "怎么认定改过：按结果。回合开始和结束各取一次工作区状态（git status 的未提交文件 + 文件修改时间，再加期间本分支自己的提交），期间新增或变化的文件都算，不管是编辑工具、apply_patch、sed、重定向、tee，还是 python / node 脚本、cp、mv 写的；编辑工具事件里的路径一并计入（取并集）；取不到工作区状态时只看工具事件",
       "中断的回合：额度 / 失败 / 被停止中断的前几轮也算，改动一直记到下一次正常结束并检查为止",
       "不算改动：",
-      "· docs/、designs/、skills/、videos/ 里的设计稿和示例页",
+      "· docs/、designs/、skills/、videos/ 里的设计稿和示例页，以及各应用 .design/ 里的设计手册与合同页",
+      "· 仅因运行 version-web-assets 更新入口页资源版本号（无其他前端文件改动）",
       "· 测试和脚本文件（test/、scripts/、*.test.*、*.config.*）、后端 .ts",
       "· tmp / temp / before / after / shots / evidence 等临时、对照、产物目录",
       "· ../ 上级路径"
@@ -161,7 +189,8 @@ const uiScreenshotTable: EnforcementRule = {
     [
       "通过：",
       "· 最终回复里有 Markdown 表格（| 开头并结尾的行，分隔行不算）",
-      "· 至少一行里合计 2 张及以上截图（png/jpg/jpeg/webp/gif），改前、改后放同一行即通过",
+      "· 至少一行里合计 2 张及以上截图（支持 Markdown 图片链接或平台反引号截图路径），改前、改后放同一行即通过",
+      "· 或明确说明是「新页面 / 无改前」且表格里至少 2 行各带真实截图（如浅色 + 夜间或多宽度）",
       "不校验：图注是否写了「改前 / 改后」，只数图"
     ].join("\n"),
   feedback:
@@ -173,16 +202,21 @@ const uiScreenshotTable: EnforcementRule = {
   // 记忆要求的得是「汇报时给截图 / 改前改后对照」；只是某个具体样式取值、间距、颜色之类的要求，这条规则查不了
   fits: (statement) => /截图|对照|改前|改后/.test(statement),
   usesWorkspaceChanges: true,
-  applies: (ev) => frontendFilesOf(ev.editInputs).length > 0,
+  applies: (ev) => {
+    const files = frontendFilesOf(ev.editInputs);
+    return files.length > 0 && !isOnlyAssetVersionBump(ev, files);
+  },
   // 只在「本会话改过界面、这一轮没改」时留痕：纯聊天会话不提，界面会话里能看出这一轮平台没查截图
   skipNote: (ev) => frontendFilesOf(ev.sessionEditInputs ?? []).length > 0 ? "本回合（含被中断的前几轮）没有改界面文件，所以没有检查截图对照表；本会话之前改过的界面不在这一轮的检查范围内。" : undefined,
   check(ev) {
     const rows = tableRows(ev.assistantText);
-    // 对照 = 同一行里至少两张图（改前一张、改后一张）
+    // 对照 = 同一行里至少两张图（改前一张、改后一张）；新页面无改前时，表格里至少 2 行各带真实截图即通过
     const compared = rows.filter((r) => r.reduce((n, c) => n + imagesIn(c), 0) >= 2).length;
     if (compared > 0) return { pass: true };
+    const singleShotRows = rows.filter((r) => r.reduce((n, c) => n + imagesIn(c), 0) >= 1).length;
+    if (singleShotRows >= 2 && NEW_PAGE_HINT.test(ev.assistantText)) return { pass: true };
     const files = frontendFilesOf(ev.editInputs).slice(0, 4).join("、");
-    const anyImage = ev.assistantText.match(IMAGE_REF)?.length ?? 0;
+    const anyImage = imagesIn(ev.assistantText);
     return {
       pass: false,
       problem: anyImage
@@ -254,6 +288,30 @@ export function activeRulesOf(events: readonly ProjectedEvent[]): ActiveRule[] {
   return [];
 }
 
+/**
+ * 按记忆编号取这些条目「现在」的规则：有规则 = 现在该怎么查；null = 这条记忆已经不是带规则的强约束（删了 / 改成软约束 / 规则失效）；
+ * 没有这个 key = 不知道（照登记时的查）。整体返回 null / undefined 或抛错 = 记忆库这会儿读不到，全部照登记时的查。
+ */
+export type RuleResolver = (topicIds: readonly string[]) => ReadonlyMap<string, ActiveRule | null> | null | undefined;
+/**
+ * 回合结束时按最新规则检查：查「哪几条」仍以首轮登记的为准（模型只被告知过这几条会被检查，后来新增的强约束不追加到老会话），
+ * 「怎么查」用记忆库里现在的规则——规则改挂代码规则、补了触发词 / 取证项、收紧了范围，老会话下一轮就用上，不必等它归档。
+ * 背景：会话可以开好几天，登记的是首轮那一刻的快照；2026-12-13 账本显示「备用域名」已改挂代码规则，但老会话仍每轮调一次判定模型。
+ */
+export function refreshActiveRules(registered: readonly ActiveRule[], resolve: RuleResolver | undefined): ActiveRule[] {
+  if (!resolve || !registered.length) return [...registered];
+  let latest: ReturnType<RuleResolver>;
+  try { latest = resolve([...new Set(registered.map((a) => a.topicId))]); } catch { latest = null; }
+  if (!latest) return [...registered];
+  const out: ActiveRule[] = [];
+  for (const a of registered) {
+    if (!latest.has(a.topicId)) { out.push(a); continue; }
+    const cur = latest.get(a.topicId);
+    if (cur) out.push(cur);
+  }
+  return out;
+}
+
 export interface RuleFailure { rule: ActiveRule; title: string; problem: string; fix: string }
 /** 对本回合跑一遍登记的规则；返回不通过的、通过的，以及被跳过且要留痕的（规则声明了 skipNote 才有）。 */
 export function runRules(active: readonly ActiveRule[], ev: TurnEvidence): { failed: RuleFailure[]; passed: ActiveRule[]; skipped: Array<{ rule: ActiveRule; note: string }> } {
@@ -274,17 +332,58 @@ export type ModelRuleJudge = (input: { rule: ActiveRule; evidence: TurnEvidence 
  * 模型判定规则的零成本前置过滤：对于依赖特定功能事实（probes）的规则，
  * 在明显不涉及该领域（如纯排障、纯问答、未碰相关目录且回复/工具无相关迹象）时直接放行，
  * 避免每轮结束都空跑 DeepSeek 判定模型浪费延迟与 token。
- * 纯回复类规则（无 probes）或证据不完整时一律返回 true，保证不漏检。
+ * 纯回复类规则（无 probes）：带触发词的按触发词筛（v4.33）；没有触发词、或证据不完整时一律返回 true，保证不漏检。
+ * 带取证项的规则先看它自己写明的事实前提（factPreconditionUnmet）：前提明确不成立就放行，再看领域信号。
  */
 const ANDROID_RELEASE_SIGNAL = /(?:\bapk\b|apps\/android|android|gradle|assembleRelease|package-release|原生\s*app|安装包|应用发布|发布新版本)/i;
+/**
+ * 安卓发布类规则的触发词（和 ANDROID_RELEASE_SIGNAL 同一组词，写成触发词的形式：小写、按子串匹配）。
+ * 只看回复的模型规则讲的是安卓 / APK 发布时，流水线直接用这一组，不请模型另写（fillTriggers）：
+ * 模型写触发词可能连续写不成（2026-12-13 那晚两次都不合格），规则就一直每轮调判定模型。
+ * 比信号多出的几个词（安卓 / 原生app / native app / 发版）是规则原文里常见的说法，宁多勿漏。
+ */
+export const ANDROID_RELEASE_TRIGGER: readonly string[] = ["apk", "安装包", "apps/android", "android", "安卓", "gradle", "assemblerelease", "package-release", "原生 app", "原生app", "native app", "应用发布", "发布新版本", "发版"];
+/** 这段规则文字（标题 + 什么时候查）讲的是不是安卓发布：是就返回那组触发词，否则 null。 */
+export const androidReleaseTriggerFor = (ruleText: string): string[] | null => (ANDROID_RELEASE_SIGNAL.test(ruleText) ? [...ANDROID_RELEASE_TRIGGER] : null);
 const LIVE_DEPLOY_SIGNAL = /(?:部署|上线|更新源|deploy|release|发布|切槽|蓝绿|promote|slot|更新包|构建产物)/i;
+
+/**
+ * 规则自己在校验范围里写明的事实前提：「仅当 …（facts.<取证项>.changed = true）… 才检查」。
+ * 这些前提涉及的取证项本回合都读到了、且全部 changed=false ⇒ 规则按自己的范围必然放行，不必请判定模型。
+ * 只认 scope 里带「仅当 / 只有 … 才」的那一行（criteria 里的同样写法是断言，不是前提）；
+ * 一行里写了多项事实时要全部为 false 才算不成立（「或」的写法不会漏检，「且」的写法只是少省几次）；
+ * 任一项没读到（null / 缺失）就不下结论，交回后面的领域信号。
+ * 背景：领域信号按回复措辞匹配「部署 / 发布」，而几乎每条回复的推荐选项里都有「部署」，约 86% 的回合筛不掉（2026-12-12 账本）。
+ */
+const FACT_PRECONDITION_LINE = /(?:仅当|只有|仅在|只在|只当)[^\n]*才/;
+const FACT_CHANGED_TRUE = /facts\.([a-z][a-z0-9-]*)\.changed\s*(?:===?|=|为|是)\s*true/gi;
+
+export function factPreconditionUnmet(scope: string | undefined, facts: Record<string, unknown>): boolean {
+  for (const line of (scope ?? "").split("\n")) {
+    if (!FACT_PRECONDITION_LINE.test(line)) continue;
+    const ids = [...line.matchAll(FACT_CHANGED_TRUE)].map((m) => m[1]!.toLowerCase());
+    if (!ids.length) continue;
+    const allFalse = ids.every((id) => {
+      const f = facts[id];
+      return !!f && typeof f === "object" && (f as { changed?: unknown }).changed === false;
+    });
+    if (allFalse) return true;
+  }
+  return false;
+}
 
 export function shouldRunModelRule(rule: ActiveRule, ev: TurnEvidence): boolean {
   const probes = rule.spec?.probes;
-  if (!probes?.length) return true;
   const facts = ev.facts ?? {};
+  if (probes?.length && factPreconditionUnmet(rule.spec?.scope, facts)) return false;
   const changedFiles = Array.isArray(facts["changed-files"]) ? (facts["changed-files"] as unknown[]).map(String) : null;
   const corpus = [ev.assistantText, ...(ev.toolCalls ?? []), ...ev.editInputs, ...(changedFiles ?? [])].join("\n");
+  if (!probes?.length) {
+    const words = (rule.spec?.trigger ?? []).map((w) => w.trim().toLowerCase()).filter(Boolean);
+    if (!words.length) return true;
+    const hay = corpus.toLowerCase();
+    return words.some((w) => hay.includes(w));
+  }
   const hasDomainProbe = probes.includes("android-release") || probes.includes("live-deploy");
   if (hasDomainProbe) {
     if (probes.includes("android-release")) {
@@ -316,6 +415,30 @@ export async function runModelRules(active: readonly ActiveRule[], ev: TurnEvide
     failed.push({ rule: a, title: ruleTitleOf(a), problem: v.problem?.trim() || "不符合这条记忆的要求。", fix: v.fix?.trim() || a.spec!.feedback });
   });
   return { failed, passed, skipped };
+}
+
+/* ------------------------------ 检查结果的只读观察（记忆 harness 台账） ------------------------------ */
+
+/** 一条登记规则在这次回合结束检查里的结果：pass 通过、fail 不通过、skip 留了「未检查」记录、na 这一轮不在规则的检查范围里。 */
+export interface MemoryCheckResult { topicId: string; ruleId: string; by: "code" | "model"; o: "pass" | "fail" | "skip" | "na"; note?: string; /** 仅观察期规则标注 observe；正式规则省略以保持向后兼容 */ mode?: RuleEnforcementMode }
+/**
+ * 一次回合结束检查的全貌。action 是检查之后平台做了什么：
+ * pass = 没有不通过的，放行；feedback = 把问题发回模型（第 attempt + 1 次）；exhausted = 提醒次数用完，停下；observe = 只有观察期规则不通过，只记账不打回；none = 没有一条规则适用。
+ * since 是补救链起点的轮次：同一条链上的几次检查 since 相同。
+ */
+export interface MemoryCheckObservation { platformSessionId: string; runtimeKind: string; turnNo: number; since: number; attempt: number; action: "pass" | "feedback" | "exhausted" | "none" | "observe"; results: MemoryCheckResult[] }
+
+/** 把一次检查的三类结果摊成「每条登记规则一个结果」；三类里都没有的就是不适用。 */
+export function memoryCheckResults(active: readonly ActiveRule[], r: { passed: readonly ActiveRule[]; failed: readonly RuleFailure[]; skipped: ReadonlyArray<{ rule: ActiveRule; note: string }> }): MemoryCheckResult[] {
+  const key = (a: ActiveRule): string => `${a.topicId}|${a.ruleId}`;
+  const passed = new Set(r.passed.map(key)), failed = new Map(r.failed.map((f) => [key(f.rule), f.problem])), skipped = new Map(r.skipped.map((x) => [key(x.rule), x.note]));
+  return active.map((a) => {
+    const k = key(a), base = { topicId: a.topicId, ruleId: a.ruleId, by: (isModelRule(a) ? "model" : "code") as "code" | "model", ...(a.mode === "observe" ? { mode: "observe" as const } : {}) };
+    if (failed.has(k)) return { ...base, o: "fail" as const, note: failed.get(k)! };
+    if (passed.has(k)) return { ...base, o: "pass" as const };
+    if (skipped.has(k)) return { ...base, o: "skip" as const, note: skipped.get(k)! };
+    return { ...base, o: "na" as const };
+  });
 }
 
 /**

@@ -95,8 +95,10 @@ export interface StoredCandidate {
 }
 
 export interface PreviewContractChange { path: string; change: "set" | "removed"; value?: string | number; note?: string }
-export interface PreviewMeta { runId: string; appId: string; fidelity?: unknown; realScreens?: unknown; noCurrentPage?: unknown; viewports?: unknown; themes?: unknown; baseline?: { runId?: string } | null; directions: Array<{ id: string; name?: string; screens: Array<{ id: string }>; contractChanges?: PreviewContractChange[] }> }
-export interface ScreensSnapshot { runId: string; appId: string; directions: Array<{ id: string; screens: Array<{ id: string; html: string }> }> }
+export interface PreviewMeta { runId: string; appId: string; fidelity?: unknown; realScreens?: unknown; noCurrentPage?: unknown; viewports?: unknown; themes?: unknown; baseline?: { runId?: string } | null; current?: Array<{ id: string; label?: string }>; directions: Array<{ id: string; name?: string; screens: Array<{ id: string }>; contractChanges?: PreviewContractChange[] }> }
+export interface ScreensSnapshot { runId: string; appId: string; directions: Array<{ id: string; screens: Array<{ id: string; html: string }> }>; current?: Array<{ id: string; html: string }> }
+/** 线上现状屏的「方向」名（与 preview.mjs 的 CURRENT_DIRECTION 一致）：它不是方案，只出截图给看图评审当「线上真实页面」对照。 */
+export const CURRENT_DIRECTION = "现状";
 
 const sha = (...parts: string[]) => { const h = createHash("sha256"); for (const p of parts) h.update(p).update("\0"); return h.digest("hex"); };
 const readSmall = (file: string): string => { const raw = readFileSync(file); if (raw.byteLength > MAX_JSON_BYTES) throw new Error(`${file} 过大`); return raw.toString("utf8"); };
@@ -257,7 +259,8 @@ async function checkOne(runId: string, input: Parameters<DesignCandidateChecker>
   const l0Layer: StoredLayer = l0.errors.length && !l0.scanned
     ? { layer: "L0", status: "skipped", reason: l0.errors[0]!, at }
     : { layer: "L0", status: l0.findings.length ? "failed" : "passed", findings: l0.findings.length, ...(l0.errors.length ? { reason: `${l0.errors.length} 段样式解析失败，未检查` } : {}), at };
-  const l1 = await previewL1({ runner, screens, targets, shellHtml: readShell(dir), shotsDir: join(opts.storeDir, "shots", runId), storeDir: opts.storeDir, tokenCheck: registered, ...(opts.l1TimeoutMs ? { timeoutMs: opts.l1TimeoutMs } : {}) });
+  const currentTargets = (screens.current ?? []).flatMap((s) => viewports.flatMap((viewport) => themes.map((theme) => ({ direction: CURRENT_DIRECTION, screen: s.id, viewport, theme, state: "initial" }))));
+  const l1 = await previewL1({ runner, screens, targets, currentTargets, shellHtml: readShell(dir), shotsDir: join(opts.storeDir, "shots", runId), storeDir: opts.storeDir, tokenCheck: registered, ...(opts.l1TimeoutMs ? { timeoutMs: opts.l1TimeoutMs } : {}) });
   let l2: PreviewReviewResult | undefined, l2Why: string | undefined;
   if (!opts.reviewer) l2Why = "宿主没有配置看图评审";
   else if (!l1.shots.length) l2Why = "浏览器检查没有留下截图，无法评审";
@@ -347,7 +350,7 @@ export function mergeProbeItems(items: readonly ProbeItem[]): DesignL1Finding[] 
 interface L1Outcome { layer: DesignLayerEvidence; findings: DesignL1Finding[]; advisories: DesignL1Finding[]; shots: StoredCandidate["shots"]; uncovered: StoredCandidate["uncovered"]; durationMs: number }
 
 /** L1：结果按「有阻断问题 → failed；有目标没检查成 / 没覆盖 → skipped（不是通过）；全查过且干净 → passed」归类。 */
-async function previewL1(o: { runner: PreviewRunner | undefined; screens: ScreensSnapshot; targets: PreviewTarget[]; shellHtml?: string; shotsDir: string; storeDir: string; tokenCheck: boolean; timeoutMs?: number }): Promise<L1Outcome> {
+async function previewL1(o: { runner: PreviewRunner | undefined; screens: ScreensSnapshot; targets: PreviewTarget[]; currentTargets?: PreviewTarget[]; shellHtml?: string; shotsDir: string; storeDir: string; tokenCheck: boolean; timeoutMs?: number }): Promise<L1Outcome> {
   const none = (reason: string): L1Outcome => ({ layer: { layer: "L1", status: "skipped", reason }, findings: [], advisories: [], shots: [], uncovered: [], durationMs: 0 });
   if (!o.runner) return none("宿主没有浏览器检查脚本");
   try { rmSync(o.shotsDir, { recursive: true, force: true }); } catch { /* 旧截图删不掉不影响新检查 */ }
@@ -359,6 +362,13 @@ async function previewL1(o: { runner: PreviewRunner | undefined; screens: Screen
   const advisories = mergeProbeItems(r.advisories);
   const notChecked = r.coverage.filter((c) => c.status === "skipped");
   const shots = r.shots.map((s) => ({ ...s, file: relative(o.storeDir, s.file).split("\\").join("/") }));
+  // 线上现状屏单独截图（不进外壳检查的屏数，问题也不算候选稿的）：只为看图评审拿到「线上真实页面」对照；截不成就没有对照，不影响其他检查
+  if (o.currentTargets?.length && o.screens.current?.length) {
+    try {
+      const rc = await o.runner.runPreviewPolish({ screens: o.screens.current.map((s) => ({ direction: CURRENT_DIRECTION, screen: s.id, html: String(s.html ?? "") })), targets: o.currentTargets, out: o.shotsDir, tokenCheck: false, ...(o.timeoutMs ? { timeoutMs: o.timeoutMs } : {}) });
+      if (rc.status === "ok") shots.push(...rc.shots.map((s) => ({ ...s, file: relative(o.storeDir, s.file).split("\\").join("/") })));
+    } catch { /* 对照截图是加分项 */ }
+  }
   const layer: DesignLayerEvidence = findings.length
     ? { layer: "L1", status: "failed", findings: findings.length }
     : notChecked.length || r.uncovered.length || (o.shellHtml && !r.shell)

@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { USER_MESSAGE_MARK, prependPlatformPreamble, userVisiblePrompt } from "../src/platform-skills.js";
+import { originOf } from "../src/message-origin.js";
 import { RuntimeSessionManager } from "../src/manager.js";
 import { FakeDriver, until, tick } from "./fake-driver.js";
 
@@ -147,7 +148,8 @@ describe("dispatch", () => {
     const { session } = await create("pm-obs-1", "你好");
     const pid = session.platformSessionId;
     await until(() => driver.turns.length === 1);
-    expect(injected).toEqual([{ platformSessionId: pid, runtimeKind: "codex" }]);
+    // 记忆 harness 台账要知道是哪一轮、哪种注入（首轮 / 场景补载）；提供方没给条目编号时不带
+    expect(injected).toEqual([{ platformSessionId: pid, runtimeKind: "codex", turnNo: 1, kind: "first" }]);
     const sink = driver.turns[0]!.sink;
     sink.event({ key: "t1", kind: "tool", tool: { name: "命令", input: "cat /x/memory-public/index/pi-agent.md", status: "inProgress" }, source: "stream", parserVersion: "f", availability: "recorded" });
     sink.event({ key: "t1", kind: "tool", tool: { name: "命令", input: "cat /x/memory-public/index/pi-agent.md", output: "ok", status: "completed" }, source: "stream", parserVersion: "f", availability: "recorded" });
@@ -157,7 +159,7 @@ describe("dispatch", () => {
     await until(() => tools.some((t) => t.key === "boom"));
     expect(tools.filter((t) => t.key === "t1")).toHaveLength(2);
     expect(tools.some((t) => t.key === "noinput" || t.key === "m1")).toBe(false);
-    expect(tools[0]).toMatchObject({ platformSessionId: pid, runtimeKind: "codex", name: "命令", input: "cat /x/memory-public/index/pi-agent.md" });
+    expect(tools[0]).toMatchObject({ platformSessionId: pid, runtimeKind: "codex", name: "命令", input: "cat /x/memory-public/index/pi-agent.md", turnNo: 1 });
     driver.turns[0]!.finish({ status: "completed" });
     await until(() => mgr.store.binding(pid)!.status === "idle");
     // 第二轮不再算一次注入
@@ -197,5 +199,121 @@ describe("dispatch", () => {
       expect(p.endsWith(`${USER_MESSAGE_MARK}做事`)).toBe(true);
       expect(userVisiblePrompt(p)).toBe("做事");
     } finally { skilled.shutdown(); await tick(35); }
+  });
+
+  it("主动补载：命中才送、每条每会话只送一次、补救轮和平台续发轮不补、聊天里只显示用户原文", async () => {
+    const injected: Array<{ turnNo?: number; kind?: string; topicIds?: string[] }> = [];
+    const seenExclude: string[][] = [];
+    mgr.setPublicMemoryProvider(() => ({
+      text: MEMORY, count: 1, topicIds: ["t-resident"],
+      rules: [{ topicId: "t-domain", ruleId: "entry-domain", topic: "备用域名", statement: "对外链接一律使用备用域名，不要使用主域名。" }]
+    }));
+    mgr.setPublicMemorySupplementProvider((ctx) => {
+      seenExclude.push([...ctx.excludeTopicIds]);
+      const items: Array<{ id: string; text: string }> = [];
+      if (/部署|上线/.test(ctx.prompt) && !ctx.excludeTopicIds.includes("t-deploy")) items.push({ id: "t-deploy", text: "- 部署必须走空闲队列。" });
+      if (/小朋友|作业/.test(ctx.prompt) && !ctx.excludeTopicIds.includes("t-family")) items.push({ id: "t-family", text: "- 小朋友是三年级小明。" });
+      if (/按钮|样式|备用域名/.test(ctx.prompt) && !ctx.excludeTopicIds.includes("t-ui")) items.push({ id: "t-ui", text: "- 按钮不要被键盘遮挡。" });
+      if (!items.length) return { active: true, block: null };
+      return { active: true, block: { text: `【平台公共记忆】本轮相关长期要求：\n${items.map((x) => x.text).join("\n")}`, count: items.length, topicIds: items.map((x) => x.id) } };
+    });
+    mgr.setPublicMemoryObserver({ injected: (c) => { injected.push({ turnNo: c.turnNo, kind: c.kind, topicIds: c.topicIds }); } });
+
+    const { session } = await create("pm-sup-1", "你好，聊聊计划");
+    const pid = session.platformSessionId;
+    await until(() => driver.turns.length === 1);
+    expect(seenExclude[0]).toEqual(["t-resident"]);
+    expect(injected).toEqual([{ turnNo: 1, kind: "first", topicIds: ["t-resident"] }]);
+    driver.turns[0]!.finish({ status: "completed" });
+    await until(() => mgr.store.binding(pid)!.status === "idle");
+
+    // 第 2 轮命中部署场景：补载 t-deploy，用户消息保持原文
+    await mgr.sendTurn(pid, { idempotencyKey: "pm-sup-2", prompt: "帮我准备部署上线", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+    await until(() => driver.turns.length === 2);
+    expect(driver.turns[1]!.args.prompt).toContain("部署必须走空闲队列");
+    expect(userVisiblePrompt(driver.turns[1]!.args.prompt)).toBe("帮我准备部署上线");
+    expect(mgr.store.events(pid).filter((e) => e.kind === "message" && e.role === "user").at(-1)?.text).toBe("帮我准备部署上线");
+    expect(injected.at(-1)).toEqual({ turnNo: 2, kind: "supplement", topicIds: ["t-deploy"] });
+    driver.turns[1]!.finish({ status: "completed" });
+    await until(() => mgr.store.binding(pid)!.status === "idle");
+
+    // 第 3 轮再次提到部署（t-deploy 去重不补载），并故意触发真实强约束打回，验证第 4 轮补救轮即使提示词含「备用域名」也不补载
+    await mgr.sendTurn(pid, { idempotencyKey: "pm-sup-3", prompt: "确认部署结果", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+    await until(() => driver.turns.length === 3);
+    expect(seenExclude.at(-1)).toEqual(expect.arrayContaining(["t-resident", "t-deploy"]));
+    expect(driver.turns[2]!.args.prompt).toBe("确认部署结果");
+    driver.turns[2]!.sink.event({ key: "a3", kind: "message", role: "assistant", text: "请打开 https://primary.example.com 查看", source: "stream", parserVersion: "f", availability: "recorded" } as never);
+    driver.turns[2]!.finish({ status: "completed" });
+    await until(() => driver.turns.length === 4);
+    expect(driver.turns[3]!.args.prompt).toContain("【平台强约束检查未通过】");
+    expect(driver.turns[3]!.args.prompt).not.toContain("按钮不要被键盘遮挡");
+    driver.turns[3]!.sink.event({ key: "a4", kind: "message", role: "assistant", text: "已改为 https://console.example.com", source: "stream", parserVersion: "f", availability: "recorded" } as never);
+    driver.turns[3]!.finish({ status: "completed" });
+    await until(() => mgr.store.binding(pid)!.status === "idle");
+
+    // 第 5 轮平台自动续发轮：即使提到小朋友和按钮也不补载
+    await mgr.sendTurn(pid, { idempotencyKey: "pm-sup-05", prompt: "额度已恢复，继续检查小朋友页面按钮", expectedRevision: mgr.store.binding(pid)!.bindingRevision, origin: originOf("harness.quota-resume") }, "system:quota-resume");
+    await until(() => driver.turns.length === 5);
+    expect(driver.turns[4]!.args.prompt).toBe("额度已恢复，继续检查小朋友页面按钮");
+    driver.turns[4]!.finish({ status: "completed" });
+    await until(() => mgr.store.binding(pid)!.status === "idle");
+
+    // 第 6 轮人发消息提到小朋友和按钮：家庭 + 界面场景中途都能补载
+    await mgr.sendTurn(pid, { idempotencyKey: "pm-sup-06", prompt: "给小朋友做作业页调整按钮样式", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+    await until(() => driver.turns.length === 6);
+    expect(driver.turns[5]!.args.prompt).toContain("小朋友是三年级小明");
+    expect(driver.turns[5]!.args.prompt).toContain("按钮不要被键盘遮挡");
+    expect(userVisiblePrompt(driver.turns[5]!.args.prompt)).toBe("给小朋友做作业页调整按钮样式");
+    expect(injected.at(-1)).toEqual({ turnNo: 6, kind: "supplement", topicIds: ["t-family", "t-ui"] });
+  });
+
+  it("压缩后重注入：压缩通知后的下一轮人发消息带强约束和已命中条目，且每次压缩只重送一次；取消的压缩和补救轮不触发", async () => {
+    const reinjectCalls: string[][] = [];
+    const injected: Array<{ turnNo?: number; kind?: string; topicIds?: string[] }> = [];
+    mgr.setPublicMemoryProvider(() => ({ text: MEMORY, count: 1, topicIds: ["t-hard", "t-hit"] }));
+    mgr.setPublicMemoryReinjectProvider((ctx) => {
+      reinjectCalls.push([...ctx.topicIds]);
+      return { text: "【平台公共记忆（压缩后重注入）】\n- 【强约束】备用域名。", count: 2, topicIds: ["t-hard", "t-hit"] };
+    });
+    mgr.setPublicMemoryObserver({ injected: (c) => { injected.push({ turnNo: c.turnNo, kind: c.kind, topicIds: c.topicIds }); } });
+
+    const { session } = await create("pm-re-01", "开始排查");
+    const pid = session.platformSessionId;
+    await until(() => driver.turns.length === 1);
+    // 被取消的压缩不算压缩
+    driver.turns[0]!.sink.event({ key: "cmp-abort", kind: "compaction", compaction: { phase: "end", aborted: true }, source: "stream", parserVersion: "f", availability: "recorded" } as never);
+    driver.turns[0]!.finish({ status: "completed" });
+    await until(() => mgr.store.binding(pid)!.status === "idle");
+
+    // 第 2 轮：没有成功压缩，不重注入；但本轮末尾发生了真实压缩
+    await mgr.sendTurn(pid, { idempotencyKey: "pm-re-02", prompt: "第二轮", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+    await until(() => driver.turns.length === 2);
+    expect(reinjectCalls).toHaveLength(0);
+    driver.turns[1]!.sink.event({ key: "cmp-1", kind: "compaction", compaction: { phase: "end", reason: "threshold" }, source: "stream", parserVersion: "f", availability: "recorded" } as never);
+    driver.turns[1]!.finish({ status: "completed" });
+    await until(() => mgr.store.binding(pid)!.status === "idle");
+
+    // 第 3 轮：平台自动续发轮不重注入，留给下一轮人发消息
+    await mgr.sendTurn(pid, { idempotencyKey: "pm-re-03", prompt: "额度已恢复，继续", expectedRevision: mgr.store.binding(pid)!.bindingRevision, origin: originOf("harness.quota-resume") }, "system:quota-resume");
+    await until(() => driver.turns.length === 3);
+    expect(reinjectCalls).toHaveLength(0);
+    driver.turns[2]!.finish({ status: "completed" });
+    await until(() => mgr.store.binding(pid)!.status === "idle");
+
+    // 第 4 轮：人发消息触发一次重注入，带回本会话已命中的 topicIds，用户消息仍显示原文
+    await mgr.sendTurn(pid, { idempotencyKey: "pm-re-04", prompt: "继续处理", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+    await until(() => driver.turns.length === 4);
+    expect(reinjectCalls).toEqual([["t-hard", "t-hit"]]);
+    expect(driver.turns[3]!.args.prompt).toContain("【平台公共记忆（压缩后重注入）】");
+    expect(userVisiblePrompt(driver.turns[3]!.args.prompt)).toBe("继续处理");
+    expect(injected.at(-1)).toEqual({ turnNo: 4, kind: "reinject", topicIds: ["t-hard", "t-hit"] });
+    driver.turns[3]!.finish({ status: "completed" });
+    await until(() => mgr.store.binding(pid)!.status === "idle");
+
+    // 第 5 轮：没有新压缩，不再重复重注入（即使重注入通知文本里带「压缩」二字也不会自触发）
+    await mgr.sendTurn(pid, { idempotencyKey: "pm-re-05", prompt: "收尾", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+    await until(() => driver.turns.length === 5);
+    expect(reinjectCalls).toHaveLength(1);
+    expect(driver.turns[4]!.args.prompt).toBe("收尾");
   });
 });

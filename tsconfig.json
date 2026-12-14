@@ -9,7 +9,8 @@
     "tests/**/*.ts",
     "scripts/**/*.ts",
     "vitest.config.ts",
-    "vitest.global-setup.ts"
+    "vitest.global-setup.ts",
+    "vitest.setup.ts"
   ],
   "exclude": ["**/node_modules", "**/dist", "apps/relay/cloudflare"]
 }

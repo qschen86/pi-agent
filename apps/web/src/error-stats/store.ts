@@ -33,7 +33,22 @@ export interface Assessment {
   /** 评估时的次数与 runtime 数：之后次数翻倍 / 新 runtime 加入 / 超过 14 天才重新评估 */
   total: number; runtimes: number; costUsd: number; model?: string;
   /** 经验升级评估（promote|<指纹>）：评估时出现在几个不同日期、提议升级成什么 */
-  days?: number; promoteTo?: "rule" | "test" | "doc";
+  days?: number; promoteTo?: "rule" | "test" | "doc" | "tooling";
+  /** 经验升级评估用的提示词代次（promote.ts 的 PROMOTE_REV）：旧代次判「不升级」的，新代次多了升级形式后要重评一次 */
+  rev?: number;
+  /** 这条升级提议投给自愈（交人审核）的时刻；评出「值得」但当晚名额满了的先不投，之后按浪费从大到小补投 */
+  submittedAt?: string;
+  /** 升级上线后的效果核对（见 promote.ts 的 promotionEffect） */
+  effect?: PromotionEffect;
+}
+/** 升级上线前后同样长的两段时间里，这个指纹各出现几次；没降下来的要换个形式重评 */
+export interface PromotionEffect {
+  /** 升级在自愈里记成「已修复」的时刻 */
+  shippedAt: string; checkedAt: string; windowDays: number;
+  before: number; after: number;
+  verdict: "reduced" | "not-reduced";
+  /** 没降下来、已经带着这个结果重评过：不重复重评 */
+  reassessedAt?: string;
 }
 export interface MergeLogEntry { at: string; canonical: string; members: string[]; reason: string }
 export type RunTrigger = "schedule" | "catch-up" | "manual";
@@ -62,7 +77,7 @@ export interface RunRecord {
 }
 export interface State {
   version: 1;
-  cursors: { events: Record<string, { offset: number; size: number }>; deploy: { offset: number }; audit: { offset: number }; flaky?: { offset: number } };
+  cursors: { events: Record<string, { offset: number; size: number }>; deploy: { offset: number }; audit: { offset: number }; flaky?: { offset: number }; designGate?: { offset: number } };
   buckets: Record<string, Record<string, Bucket>>;
   seen: Record<string, number>;
   merges: Record<string, string>;
@@ -198,6 +213,16 @@ export class ErrorStatsStore {
       s.days = dayCount.get(s.fingerprint)?.size ?? 0;
     }
     return out;
+  }
+
+  /** 代表指纹在 [fromDate, toDate]（北京日期，含两端）里出现的次数，所有 runtime 合起来。 */
+  countBetween(fingerprint: string, fromDate: string, toDate: string): number {
+    let n = 0;
+    for (const [date, day] of Object.entries(this.state.buckets)) {
+      if (date < fromDate || date > toDate) continue;
+      for (const [k, b] of Object.entries(day)) if (this.resolve(k.split("\u0001")[1]!) === fingerprint) n += b.n;
+    }
+    return n;
   }
 
   noteIds(): Set<string> { return new Set(Object.values(this.state.todos).map((t) => t.noteId)); }

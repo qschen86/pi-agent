@@ -34,6 +34,13 @@ describe("planQuotaResume", () => {
     expect(planQuotaResume(undefined, NOW).known).toBe(false);
   });
 
+  it("专属积分包的到期日不算重置：不让远期的到期时间拖延续聊", () => {
+    const pack = { label: "Qwen 专属", usedPercent: 100, resetsAt: at(30 * 24 * H) };
+    const plan = { label: "套餐", usedPercent: 100, resetsAt: at(3 * H) };
+    expect(planQuotaResume({ windows: [pack, plan] }, NOW)).toMatchObject({ at: NOW + 3 * H + QUOTA_RESUME_MARGIN_MS, window: "套餐", known: true });
+    expect(stillExhaustedUntil({ windows: [pack, plan] }, NOW)).toBe(NOW + 3 * H);
+  });
+
   it("stillExhaustedUntil reports only unreset exhausted windows", () => {
     expect(stillExhaustedUntil({ windows: [{ label: "a", usedPercent: 100, resetsAt: at(H) }, { label: "b", usedPercent: 10, resetsAt: at(5 * H) }] }, NOW)).toBe(NOW + H);
     expect(stillExhaustedUntil({ windows: [{ label: "a", usedPercent: 100, resetsAt: at(-H) }] }, NOW)).toBeUndefined();

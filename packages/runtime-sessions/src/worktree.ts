@@ -12,7 +12,7 @@
  * gitdir 取自主仓库自己的 worktrees/<名>/gitdir 记录（通道写不到），不按 worktree 里的 `.git` 文件发现仓库。
  */
 import { execFile } from "node:child_process";
-import { rm } from "node:fs/promises";
+import { copyFile, mkdtemp, rm } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -199,6 +199,11 @@ export async function defaultBase(repoRoot: string): Promise<{ ref: string; comm
   return { ref: "HEAD", commit: (await git(repoRoot, ["rev-parse", "--verify", "HEAD^{commit}"])).trim() };
 }
 
+/** 某个提交里是否有这个路径（文件或目录） */
+export async function treeHasPath(repoRoot: string, commit: string, path: string): Promise<boolean> {
+  try { await git(repoRoot, ["cat-file", "-e", `${commit}:${path.split(/[\\/]+/).join("/")}`]); return true; } catch { return false; }
+}
+
 export async function addSessionWorktree(repoRoot: string, path: string, branch: string, commit: string): Promise<void> {
   await ensureExcludedDir(repoRoot, SESSION_WORKTREE_DIR, "pi-agent 会话的 worktree");
   mkdirSync(dirname(path), { recursive: true });
@@ -245,6 +250,20 @@ export async function sessionWorktreeStatus(repoRoot: string, worktree: string, 
   }
   const [ahead, behind] = counts.trim().split(/\s+/).map(Number);
   return { head: head.trim(), changes, ahead: ahead ?? 0, behind: behind ?? 0 };
+}
+
+/** 用独立索引计算提交后的内容标识，覆盖未跟踪文件，不改会话暂存区和分支。 */
+export async function sessionWorktreeTree(repoRoot: string, worktree: string): Promise<string> {
+  // 预查时连未提交的 blob 也不写入共享仓库，临时对象只活到 write-tree 返回。
+  const objects = (await git(repoRoot, ["rev-parse", "--path-format=absolute", "--git-path", "objects"])).trim();
+  const dir = await mkdtemp(join(tmpdir(), "pi-deploy-tree-"));
+  const env = { GIT_INDEX_FILE: join(dir, "index"), GIT_OBJECT_DIRECTORY: dir, GIT_ALTERNATE_OBJECT_DIRECTORIES: objects };
+  try {
+    // 保留 Git 已有的文件状态缓存，避免每次重新散列整个仓库。
+    await copyFile(join(await trustedGitDir(repoRoot, worktree), "index"), env.GIT_INDEX_FILE);
+    await wtGit(repoRoot, worktree, ["add", "-A", "--", "."], env);
+    return (await wtGit(repoRoot, worktree, ["write-tree"], env)).trim();
+  } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
 /** 会话自身相对分叉点的净改动，包含暂存、未暂存和未跟踪文件；不把主线的新提交算作会话改动。 */
@@ -408,26 +427,44 @@ function readPublicAsset(worktree: string, requestPath: string): Buffer {
 
 const MAX_ASSET_RESOLVE_ROUNDS = 20;
 
+/** 文件级的三方合并（按内容的含义合，不按行）：给出共同祖先 / 已在 base 分支上的 / 正要重放的三份原文，合不了返回 undefined */
+export type ThreeWayFileMerge = (sides: { base: string; ours: string; theirs: string }) => string | undefined;
+
 /**
- * 变基已在冲突中暂停：冲突只有 index.html 且冲突块只差资源版本号时就地解决并 --continue，继续变基可能再遇到同类冲突，最多重试若干轮。
+ * 变基已在冲突中暂停：冲突只有「机械冲突」时就地解决并 --continue，继续变基可能再遇到同类冲突，最多重试若干轮。
+ * 机械冲突 = index.html 里只差资源版本号的冲突块，加上调用方登记了三方合并函数的文件（如设计变更日志：两边各自在顶部加了条目）。
  * 返回新的 head；不能自动解决时返回冲突文件与原因（调用方负责 abort）。
  */
-async function tryResolveAssetVersionRebase(repoRoot: string, worktree: string, conflicts: string[]): Promise<
-  { ok: true; head: string; chunks: number } | { ok: false; conflicts: string[]; detail?: string }> {
+async function tryResolveAssetVersionRebase(repoRoot: string, worktree: string, conflicts: string[], mergeFiles: Record<string, ThreeWayFileMerge> = {}): Promise<
+  { ok: true; head: string; chunks: number; merged: string[] } | { ok: false; conflicts: string[]; detail?: string }> {
   let chunks = 0;
+  const mergedFiles = new Set<string>();
   for (let round = 0; round < MAX_ASSET_RESOLVE_ROUNDS; round++) {
-    if (conflicts.length !== 1 || conflicts[0] !== ASSET_VERSION_FILE) return { ok: false, conflicts };
+    if (!conflicts.length || !conflicts.every((f) => f === ASSET_VERSION_FILE || Object.hasOwn(mergeFiles, f))) return { ok: false, conflicts };
     try {
-      const file = join(worktree, ASSET_VERSION_FILE);
-      const parsed = resolveAssetVersionConflicts(readFileSync(file, "utf8"));
-      if (!parsed.ok) return { ok: false, conflicts, detail: `index.html 的冲突不能自动解决：${parsed.reason}` };
-      writeFileSync(file, refreshAssetVersions(parsed.content, (p) => readPublicAsset(worktree, p)));
-      await wtGit(repoRoot, worktree, ["add", "--", ASSET_VERSION_FILE]);
-      chunks += parsed.hunks;
+      // 先全部算出来再落盘：有一个合不了就整体交回会话，不留半截
+      const writes: Array<[string, string]> = [];
+      let hunks = 0;
+      for (const file of conflicts) {
+        if (file === ASSET_VERSION_FILE) {
+          const parsed = resolveAssetVersionConflicts(readFileSync(join(worktree, file), "utf8"));
+          if (!parsed.ok) return { ok: false, conflicts, detail: `index.html 的冲突不能自动解决：${parsed.reason}` };
+          writes.push([file, refreshAssetVersions(parsed.content, (p) => readPublicAsset(worktree, p))]);
+          hunks += parsed.hunks;
+        } else {
+          const stage = (n: number) => wtGit(repoRoot, worktree, ["show", `:${n}:${file}`]);
+          const merged = mergeFiles[file]!({ base: await stage(1), ours: await stage(2), theirs: await stage(3) });
+          if (merged === undefined) return { ok: false, conflicts, detail: `${file} 的冲突不能自动解决` };
+          writes.push([file, merged]);
+        }
+      }
+      for (const [file, content] of writes) { writeFileSync(join(worktree, file), content); if (file !== ASSET_VERSION_FILE) mergedFiles.add(file); }
+      await wtGit(repoRoot, worktree, ["add", "--", ...conflicts]);
+      chunks += hunks;
     } catch (e) { return { ok: false, conflicts, detail: gitError(e) }; }
     try {
       await wtGit(repoRoot, worktree, ["rebase", "--continue"], { GIT_EDITOR: "true" });
-      return { ok: true, head: (await wtGit(repoRoot, worktree, ["rev-parse", "HEAD"])).trim(), chunks };
+      return { ok: true, head: (await wtGit(repoRoot, worktree, ["rev-parse", "HEAD"])).trim(), chunks, merged: [...mergedFiles] };
     } catch (e) {
       const next = await unmergedFiles(repoRoot, worktree);
       if (!next.length) return { ok: false, conflicts, detail: gitError(e) };
@@ -438,18 +475,18 @@ async function tryResolveAssetVersionRebase(repoRoot: string, worktree: string, 
 }
 
 /**
- * 把 worktree 分支变基到 base 分支最新提交上。index.html 里只差资源版本号（?v=）的冲突自动解决（按文件字节重算），
- * 其余冲突整体放弃（--abort）并返回冲突文件。
+ * 把 worktree 分支变基到 base 分支最新提交上。index.html 里只差资源版本号（?v=）的冲突自动解决（按文件字节重算）；
+ * opts.mergeFiles 里登记了三方合并函数的文件（设计变更日志）冲突时按函数结果解决；其余冲突整体放弃（--abort）并返回冲突文件。
  */
-export async function rebaseSessionWorktree(repoRoot: string, worktree: string, baseRef: string): Promise<{ ok: true; head: string; autoResolvedAssets?: number } | { ok: false; conflicts: string[]; detail: string }> {
+export async function rebaseSessionWorktree(repoRoot: string, worktree: string, baseRef: string, opts: { mergeFiles?: Record<string, ThreeWayFileMerge> } = {}): Promise<{ ok: true; head: string; autoResolvedAssets?: number; autoMergedFiles?: string[] } | { ok: false; conflicts: string[]; detail: string }> {
   try {
     // diff3 样式带上 base 段：才能分清「两边各自追加了标签」和「换掉了原有标签」，前者可以自动合并
     await wtGit(repoRoot, worktree, ["-c", "merge.conflictStyle=diff3", "rebase", "--quiet", `refs/heads/${baseRef}`]);
     return { ok: true, head: (await wtGit(repoRoot, worktree, ["rev-parse", "HEAD"])).trim() };
   } catch (e) {
     const conflicts = await unmergedFiles(repoRoot, worktree);
-    const auto = await tryResolveAssetVersionRebase(repoRoot, worktree, conflicts);
-    if (auto.ok) return { ok: true, head: auto.head, autoResolvedAssets: auto.chunks };
+    const auto = await tryResolveAssetVersionRebase(repoRoot, worktree, conflicts, opts.mergeFiles);
+    if (auto.ok) return { ok: true, head: auto.head, ...(auto.chunks ? { autoResolvedAssets: auto.chunks } : {}), ...(auto.merged.length ? { autoMergedFiles: auto.merged } : {}) };
     await wtGit(repoRoot, worktree, ["rebase", "--abort"]).catch(() => undefined);
     return { ok: false, conflicts: auto.conflicts.length ? auto.conflicts : conflicts, detail: auto.detail ?? gitError(e) };
   }

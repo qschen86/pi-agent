@@ -51,6 +51,14 @@ document.addEventListener("focusin", (ev) => {
    没写内容就收起键盘 → 反向回到未聚焦页；写了内容停在详情结构。状态记在 ui.rt.newFocused，整页重绘时保留。 */
 const RT_NEW_FOCUS_MS = 280;
 const RT_NEW_FOCUS_EASE = "cubic-bezier(.2,.7,.3,1)";
+/* 回退（卡片落回）：比聚焦稍慢、减速更柔，问候 → 切换 → 运行时卡片自上而下错开一点落下 */
+const RT_NEW_BACK_MS = 340;
+const RT_NEW_BACK_EASE = "cubic-bezier(.22,1,.36,1)";
+const RT_NEW_BACK_STAGGER = 30;
+/* 收起要等键盘完全落下、视口连续几帧不再变才播：键盘还在收时 kb-open 下问候 / 切换仍是 display:none、整页高度也还按键盘算，
+   提前播动画会在半路再跳一次（问候突然冒出、卡片被顶下去）。最多等这么久，兜底直接收。 */
+const RT_NEW_SETTLE_MAX_MS = 700;
+let rtNewCollapseWait = 0;
 let rtNewKbSeenOpen = false;
 let rtNewLastPointer = null;
 function rtNewPage() { return document.querySelector(".rt-new-session:not(.rt-home-page)"); }
@@ -81,8 +89,36 @@ function rtNewMaybeCollapse(fromKeyboard = false) {
   const p = rtNewLastPointer;
   if (!fromKeyboard && p && Date.now() - p.at < 800 && p.target instanceof Element && p.target.isConnected && p.target.closest(".rt-new-composer, .rt-new-head, .rt-new-rt-menu, .rt-new-options")) return;
   if (!rtNewCanCollapse()) return;
-  rtNewSetFocused(false);
-  if (document.activeElement === prompt) prompt.blur();
+  rtNewCollapseWhenSettled(fromKeyboard);
+}
+function rtNewCancelCollapse() {
+  if (rtNewCollapseWait) cancelAnimationFrame(rtNewCollapseWait);
+  rtNewCollapseWait = 0;
+}
+const rtNewViewportSig = () => { const vv = window.visualViewport; return `${window.innerWidth}x${window.innerHeight}|${vv ? `${Math.round(vv.height)}|${Math.round(vv.offsetTop)}` : ""}`; };
+/** 等键盘收完、视口稳定后再收起；期间焦点回到输入框、键盘重新弹起、有了草稿或开了菜单就作罢 */
+function rtNewCollapseWhenSettled(fromKeyboard = false) {
+  rtNewCancelCollapse();
+  const started = performance.now();
+  let sig = "", stable = 0;
+  const tick = () => {
+    rtNewCollapseWait = 0;
+    if (!rtNewFocusEligible() || !rtNewCanCollapse()) return;
+    const prompt = rtNewPage()?.querySelector(".rt-new-prompt");
+    if (!fromKeyboard && document.activeElement === prompt) return;
+    // 安卓是键盘落下后才开始等：等的时候键盘又弹起来，说明用户又点回了输入框
+    if (fromKeyboard && rtNewKeyboardOpen()) return;
+    const now = rtNewViewportSig();
+    stable = now === sig ? stable + 1 : 0;
+    sig = now;
+    if ((!rtNewKeyboardOpen() && stable >= 2) || performance.now() - started > RT_NEW_SETTLE_MAX_MS) {
+      rtNewSetFocused(false);
+      if (prompt && document.activeElement === prompt) prompt.blur();
+      return;
+    }
+    rtNewCollapseWait = requestAnimationFrame(tick);
+  };
+  tick();
 }
 /** 动画用的替身：放在原元素的同一个父节点里（样式选择器照样命中），固定在原位置，不占布局、不可交互 */
 function rtNewGhost(el, r, parent = el.parentNode) {
@@ -119,6 +155,7 @@ function rtNewCardGhost(card, r) {
 const rtNewIdleParts = (page) => [...page.querySelectorAll(":scope > .rt-new-nav, :scope > .rt-new-scroll, .rt-new-dock > .rtc-modes, .rt-new-dock > .rt-runtime-choices, .rt-new-dock > .rt-quota-notice")].filter((el) => !el.classList.contains("rt-new-ghost"));
 function rtNewSetFocused(on) {
   on = !!on;
+  rtNewCancelCollapse();
   if (!!ui.rt.newFocused === on) return;
   ui.rt.newFocused = on;
   if (!on) { ui.rt.newRtMenuOpen = false; rtNewKbSeenOpen = false; }
@@ -151,7 +188,7 @@ function rtNewSetFocused(on) {
   const done = (a, el) => { a.onfinish = a.oncancel = () => el.remove(); };
   if (composer && before) {
     const dy = before.top - composer.getBoundingClientRect().top;
-    if (Math.abs(dy) > .5) composer.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], opts);
+    if (Math.abs(dy) > .5) composer.animate([{ transform: `translateY(${dy}px)` }, { transform: "none" }], on ? opts : { duration: RT_NEW_BACK_MS, easing: RT_NEW_BACK_EASE });
   }
   if (on) {
     for (const g of ghosts) done(g.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(-16px)" }], { duration: 180, easing: RT_NEW_FOCUS_EASE, fill: "forwards" }), g);
@@ -167,15 +204,25 @@ function rtNewSetFocused(on) {
     head?.querySelectorAll(".rt-new-head-back, .rt-more-btn").forEach((b) => b.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180, delay: 40, fill: "backwards" }));
     for (const el of page.querySelectorAll(".rt-new-focus-hint, .rt-new-dock .rt-new-account")) el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 200, delay: 120, fill: "backwards" });
   } else {
-    if (headGhost) done(headGhost.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(-8px)" }], { duration: 160, easing: RT_NEW_FOCUS_EASE, fill: "forwards" }), headGhost);
-    for (const el of rtNewIdleParts(page)) el.animate([{ opacity: 0, transform: "translateY(-12px)" }, { opacity: 1, transform: "none" }], { ...opts, delay: 60, fill: "backwards" });
+    if (headGhost) done(headGhost.animate([{ opacity: 1, transform: "none" }, { opacity: 0, transform: "translateY(-8px)" }], { duration: 180, easing: RT_NEW_BACK_EASE, fill: "forwards" }), headGhost);
+    // 选中卡的落点要在那一排开始播之前量：播起来后 fill: backwards 已经把整排往上挪了 14px，量到的是半空里的位置，
+    // 替身会停在比真卡高 14px 的地方，播完一摘再跳下去
     const real = page.querySelector(".rt-new-dock > .rt-runtime-choices > .rt-runtime-choice.selected");
     const a = real?.getBoundingClientRect();
+    // 自上而下错开落下；运行时卡片那一排的落定时刻也是选中卡替身的落定时刻，两者同一帧对齐，不会一前一后
+    let choicesEnd = 0;
+    rtNewIdleParts(page).filter((el) => el.getClientRects().length).forEach((el, i) => {
+      const delay = 40 + i * RT_NEW_BACK_STAGGER;
+      if (el.classList.contains("rt-runtime-choices")) choicesEnd = delay + RT_NEW_BACK_MS;
+      el.animate([{ opacity: 0, transform: "translateY(-14px)" }, { opacity: 1, transform: "none" }], { duration: RT_NEW_BACK_MS, delay, easing: RT_NEW_BACK_EASE, fill: "backwards" });
+    });
     if (real && a?.width && chipBefore?.width) {
       const g = rtNewCardGhost(real, a);
       real.style.visibility = "hidden";
-      const from = `translate(${chipBefore.left - a.left}px, ${chipBefore.top - a.top}px) scale(${chipBefore.width / a.width}, ${chipBefore.height / a.height})`;
-      const anim = g.animate([{ transform: from, opacity: 0 }, { opacity: 1, offset: .45 }, { transform: "none", opacity: 1 }], opts);
+      // 胶囊和卡片宽高比差很多：按高度等比放大，起点以胶囊左上角对齐，避免前半段被压扁再弹开
+      const k = chipBefore.height / a.height;
+      const from = `translate(${chipBefore.left - a.left}px, ${chipBefore.top - a.top}px) scale(${k})`;
+      const anim = g.animate([{ transform: from, opacity: 0 }, { opacity: 1, offset: .4 }, { transform: "none", opacity: 1 }], { duration: choicesEnd || RT_NEW_BACK_MS, easing: RT_NEW_BACK_EASE });
       anim.onfinish = anim.oncancel = () => { g.remove(); real.style.visibility = ""; };
     }
   }
@@ -492,6 +539,7 @@ function renderRtNew(opts = {}) {
   if (p && !permissions.some((x) => x.id === f.permissionMode)) f.permissionMode = permissions[0].id;
   const selectedPermission = permissions.find((x) => x.id === f.permissionMode) || permissions[0];
   const mo = rtModelOption(p, f.model);
+  const packInfo = typeof rtQoderPackInfo === "function" ? rtQoderPackInfo(f.runtimeKind) : null;
   const modelLabel = f.model ? (selectable.models.find((m) => m.id === f.model)?.label || f.model) : "默认模型";
   const activeEffort = f.effort || mo?.defaultEffort || "";
   const effortShort = activeEffort ? (activeEffort === "ultra" ? "极高" : (RT_EFFORT[activeEffort] || activeEffort).split("（")[0]) : "";
@@ -504,6 +552,8 @@ function renderRtNew(opts = {}) {
   // 图片加号放到输入框底部工具栏最左，和发送按钮同一行；草稿缩略图留在输入框上方
   const att = rtAttachmentComposer("new", f.runtimeKind, f.model || "", !!ui.rt.busy);
   const uploadDraft = rtImageDraft("new"), uploadingCount = uploadDraft.images.filter(i => i.state === "uploading").length;
+  const uploadNoun = uploadDraft.images.some(rtIsFileAttachment) ? "附件" : "图片";
+  const uploadUnit = uploadNoun === "附件" ? "个" : "张";
   rtRevealSelected(".rt-runtime-choices", ".rt-runtime-choice.selected");
   const openOptionsSheet = (ctx) => {
     if (ui.rt.newOptionsOpen && ui.rt.newOptionsOpener === ctx) {
@@ -553,7 +603,7 @@ function renderRtNew(opts = {}) {
               h("span", { class: "rt-runtime-check-mark", "aria-hidden": "true" }, piMark("check"))),
             rtQuotaStrip(profile?.rateLimit, "short", "", "", kind, undefined, true) || rtBalanceStrip(profile?.balances)));
       })),
-      focusMode ? h("button", { type: "button", class: "rt-new-focus-hint", tabindex: "-1", "aria-hidden": "true", onclick: () => { if (rtNewCanCollapse()) rtNewSetFocused(false); } }, "发送后创建会话") : null,
+      focusMode ? h("button", { type: "button", class: "rt-new-focus-hint", tabindex: "-1", "aria-hidden": "true", onclick: () => rtNewMaybeCollapse(false) }, "发送后创建会话") : null,
       h("div", { class: "rt-new-composer" },
         att.node,
         rtSessionMentionInput({ onpaste: ev => rtImagePaste("new", ev), ondragover: ev => ev.preventDefault(), ondrop: ev => rtImageDrop("new", ev), onNoteRemove: rtClearNoteReference, class: "rt-new-prompt", rows: "3", "aria-label": "首条消息", "data-key": "rt-prompt", value: f.prompt, oninput: set("prompt"), placeholder: "描述任务，输入 @ 引用未归档会话，/ 调用技能…", onkeydown: (ev) => { if (!rtIsSendKey(ev)) return; ev.preventDefault(); if (!ui.rt.busy) rtPrepareConfirm(); } }),
@@ -587,7 +637,8 @@ function renderRtNew(opts = {}) {
             selectedPermission.detail ? h("p", { class: `rt-new-drawer-perm-note small${RT_RISKY_PERMISSIONS.has(selectedPermission.id) ? " warn-text" : " muted"}` }, selectedPermission.detail) : null,
             h("label", { class: "rt-new-control" }, h("span", { class: "rt-new-option-label" }, rtAvatar(f.runtimeKind, f.model || mo?.id || "", "xxs"), "模型"), h("select", { "aria-label": "模型", "data-key": "rt-model", onchange: (ev) => { f.model = ev.target.value; const nextMo = rtModelOption(p, f.model); if (!nextMo || !(nextMo.efforts || []).includes(f.effort)) f.effort = ""; renderMain(); rtPatchQuotaViews(); } },
               selectable.defaultAllowed ? h("option", { value: "", selected: !f.model }, "默认模型") : null,
-              selectable.models.map((m) => h("option", { value: m.id, selected: f.model === m.id }, m.label)))),
+              selectable.models.map((m) => h("option", { value: m.id, selected: f.model === m.id }, packInfo?.model.id === m.id ? `${m.label}（推荐）` : m.label))),
+              packInfo ? h("p", { class: "muted small", "data-qoder-pack-hint": "" }, `${rtQoderPackText(packInfo.pack)}，优先用 ${packInfo.model.label}。`) : null),
             // 只有确实有得选（多于一个配置）且当前审批模式支持持久浏览器（工作区沙盒）时才显示；
             // 否则它只是一个点不开的「临时隔离」，白占一行把输入框工具栏挤成两行。
             f.runtimeKind === "pi" && f.permissionMode === "pi-ask" && p?.browserProfiles?.length > 1 ? h("label", { class: "rt-new-control", title: "持久浏览器保留登录状态，同一配置同时只供一个任务使用；仅工作区沙盒模式可用" }, h("span", { class: "rt-new-option-label" }, "浏览器配置"),
@@ -595,7 +646,7 @@ function renderRtNew(opts = {}) {
               h("select", { "aria-label": "浏览器配置", "data-key": "rt-browser-profile", onchange: ev => { f.browserProfileId = ev.target.value; renderMain(); } }, p.browserProfiles.map(x => h("option", { value: x.id, selected: x.id === (f.browserProfileId || "isolated"), title: x.persistent ? `${x.label}：保留登录状态，同一时间只供一个任务使用` : `${x.label}：每个任务都从空白浏览器状态开始` }, x.label)))) : null,
             rtEffortSelect(mo, f.effort, (v) => { f.effort = v; renderMain(); }, "rt-effort", true)),
           h("span", { class: "rt-new-send-hint", "aria-hidden": "true" }, "长按可预约"),
-          h("button", { type: "button", class: `rt-new-send${uploadingCount ? " waiting" : ""}`, "aria-label": uploadingCount ? "发送（图片上传中）" : "发送", ...(uploadingCount ? { "aria-disabled": "true" } : {}), title: uploadingCount ? `正在上传图片（${uploadingCount} 张），上传完成后才能发送` : ui.rt.busy ? "正在准备附件…" : "点击发送，长按预约发送（Alt + ↓）", disabled: !!ui.rt.busy || checkBlocksSend || !roots.length || !p || p.state !== "executable", ...rtSchedulePress(() => rtPrepareConfirm(), () => rtScheduleOpen(time => rtPrepareConfirm(time)), () => !checkBlocksSend && !rtImageDraft("new").images.some(i => i.state === "uploading")) }, ui.rt.busy ? "…" : uploadingCount ? h("span", { class: "rt-note-launch-spinner on-accent", "aria-hidden": "true" }) : "发送"))),
+          h("button", { type: "button", class: `rt-new-send${uploadingCount ? " waiting" : ""}`, "aria-label": uploadingCount ? `发送（${uploadNoun}上传中）` : "发送", ...(uploadingCount ? { "aria-disabled": "true" } : {}), title: uploadingCount ? `正在上传${uploadNoun}（${uploadingCount} ${uploadUnit}），上传完成后才能发送` : ui.rt.busy ? "正在准备附件…" : "点击发送，长按预约发送（Alt + ↓）", disabled: !!ui.rt.busy || checkBlocksSend || !roots.length || !p || p.state !== "executable", ...rtSchedulePress(() => rtPrepareConfirm(), () => rtScheduleOpen(time => rtPrepareConfirm(time)), () => !checkBlocksSend && !rtImageDraft("new").images.some(i => i.state === "uploading")) }, ui.rt.busy ? "…" : uploadingCount ? h("span", { class: "rt-note-launch-spinner on-accent", "aria-hidden": "true" }) : "发送"))),
       check?.error ? h("div", { class: "rt-runtime-check small", role: "alert" },
         h("span", {}, check.error),
         h("button", { type: "button", class: "btn small", onclick: () => void rtCheckAntigravityConnection() }, "重试检查")) : null,
@@ -604,7 +655,7 @@ function renderRtNew(opts = {}) {
             h("span", {}, p.state === "not-installed" ? `${RT_KIND[f.runtimeKind]} 尚未启用，可在界面一键安装并登录。` : `${RT_KIND[f.runtimeKind]} 尚未登录，无需打开终端即可在浏览器完成授权。`),
             h("button", { type: "button", class: "btn small primary", onclick: () => { ui.rt.pendingAuthKind = f.runtimeKind; location.hash = "#/settings/runtimes"; } }, p.state === "not-installed" ? "去启用并连接" : "去网页登录"))
         : null,
-      uploadingCount ? h("p", { class: "rt-new-upload-status small", role: "status", "data-key": "rt-upload-status" }, h("span", { class: "rt-note-launch-spinner", "aria-hidden": "true" }), `正在上传图片（${uploadingCount}/${uploadDraft.images.length}），上传完成后才能发送`) : null,
+      uploadingCount ? h("p", { class: "rt-new-upload-status small", role: "status", "data-key": "rt-upload-status" }, h("span", { class: "rt-note-launch-spinner", "aria-hidden": "true" }), `正在上传${uploadNoun}（${uploadingCount}/${uploadDraft.images.length}），上传完成后才能发送`) : null,
       ui.rt.noteLaunch ? h("p", { class: "rt-note-launch-status muted small", role: "status" }, h("span", { class: "rt-note-launch-spinner", "aria-hidden": "true" }), `正在附上推荐来源的图片（${ui.rt.noteLaunch.count} 张）…`) : null,
       ui.rt.formError ? h("p", { class: "field-error", role: "alert" }, ui.rt.formError) : null,
       // 审批模式说明平时在选择框的悬停提示里；只有完全访问这类高风险模式才在桌面常驻提醒（手机端收进配置抽屉）
@@ -642,6 +693,21 @@ async function rtPrepareConfirm(scheduledFor) {
   const p = (ui.rt.profiles || []).find((x) => x.runtimeKind === f.runtimeKind);
   if (!p) { ui.rt.formError = "先到运行时配置检查连接"; return renderMain(); }
   if (p.state !== "executable") { ui.rt.formError = `${RT_KIND[f.runtimeKind]} 当前不可执行：${p.stateReason}`; return renderMain(); }
+  // QoderCN：还有未到期的 Qwen 专属积分时，非 Qwen 模型按“先用快到期的”策略拦一次（换模型 / 保持 / 关闭取消）
+  if (f.runtimeKind === "qodercn" && typeof rtQoderPackInfo === "function") {
+    const info = rtQoderPackInfo(f.runtimeKind);
+    const at = typeof scheduledFor === "string" ? Date.parse(scheduledFor) : Date.now();
+    const live = info && (!info.pack.resetsAt || Date.parse(info.pack.resetsAt) > at);
+    if (live && !rtQoderModelIsQwen(f.runtimeKind, f.model)) {
+      if (ui.rt.qoderPackOpen) return;
+      ui.rt.qoderPackOpen = true;
+      let choice;
+      try { choice = await rtQoderPackPrompt(info, rtQuotaModelShort(f.runtimeKind, f.model)); } finally { ui.rt.qoderPackOpen = false; }
+      if (choice === "cancel") return;
+      if (choice === "switch") { f.model = info.model.id; f.effort = ""; }
+      if (ui.rt.launch && !ui.rt.launch.error) return;
+    }
+  }
   // 额度余量 <3%：先问要不要等到下个周期再发起。已经自己选了预约时间的不再问
   let toScheduledList = false;
   if (typeof scheduledFor !== "string") {

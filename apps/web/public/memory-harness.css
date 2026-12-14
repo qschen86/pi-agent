@@ -1,0 +1,15 @@
+/* 记忆 harness（settings → Harness → 记忆）。外壳、分区、指标格、行列表、筛选全部复用 dev-harness.css 的 .dvh-*；这里只有它自己多出来的几处。 */
+/* 规则详情：行标题是不换行的会话名，网格列要能收窄，否则长标题会把整页撑出屏幕 */
+.mh-app .dvh-detail { grid-template-columns: minmax(0, 1fr); }
+/* 逐轮记录的行标题 = 会话名 + 第几轮：会话名太长时省略，「第几轮」始终留着 */
+.mh-app .mh-turn-title { display: flex; min-width: 0; }
+.mh-app .mh-turn-title > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.mh-app .mh-turn-title > span:last-child { flex: none; white-space: pre; }
+/* 行尾的「判错了 / 撤销」：不被标题挤窄 */
+.mh-app .mh-mark { flex: none; align-self: center; white-space: nowrap; }
+/* 等你拍板下面「这里可能不全」的说明 */
+.mh-app .mh-note { margin-top: var(--sp-2); }
+/* 规则详情是二级页：桌面端也显示返回 */
+@media (min-width: 761px) {
+  .settings-app-head[data-memory-harness-inner="true"] .settings-back { display: grid; }
+}

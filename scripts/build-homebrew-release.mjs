@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { assertSafeTree } from '../apps/homebrew/src/release-safety.mjs';
 import { validatePayload } from '../apps/homebrew/src/payload.mjs';
 import { renderFormula } from '../apps/homebrew/src/formula.mjs';
+import { PUBLIC_SCRIPTS } from './lib/public-source-scripts.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const digest = path => createHash('sha256').update(readFileSync(path)).digest('hex');
@@ -51,13 +52,13 @@ export function copySources(destination) {
   for (const path of ['LICENSE', 'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.base.json', 'apps/homebrew', 'apps/web/src', 'apps/web/public', 'packages']) copy(path);
   // Keep workspace manifests so npm ci can reproduce the root lockfile.
   for (const name of readdirSync(join(repo, 'apps'))) if (existsSync(join(repo, 'apps', name, 'package.json'))) copy(`apps/${name}/package.json`);
-  for (const path of ['scripts/build-homebrew-release.mjs', 'scripts/build-homebrew-payload.mjs', 'scripts/check-homebrew-payload.mjs', 'scripts/prepare-homebrew-image-sources.py', 'scripts/runtime-record.mjs', 'scripts/prepare-dependencies.mjs']) copy(path);
-  for (const path of ['scripts/deploy-failure-policy.mjs', 'scripts/deploy-failure-policy.d.mts', 'scripts/deploy-when-idle.mjs', 'scripts/deploy-when-idle.d.mts', 'scripts/deployment-actions.mjs', 'scripts/deployment-actions.d.mts', 'scripts/design-polish-targets.mjs', 'scripts/design-polish-targets.d.mts', 'scripts/lib/public-transform.mjs']) {
-    if (existsSync(join(repo, path))) copy(path);
-  }
+  // 与维护者导出共用同一份脚本清单：公开树重建时缺一个脚本，esbuild 会直接解析失败。
+  for (const path of PUBLIC_SCRIPTS) if (existsSync(join(repo, path))) copy(path);
   cpSync(join(repo, 'apps/homebrew/README.md'), join(destination, 'README.md'));
   assertSafeTree(destination);
 }
+/** 公开树重建（没有维护者导出模块）时使用的脚本清单；导出与重建必须同源，测试据此防漂移。 */
+export { PUBLIC_SCRIPTS };
 export function buildRelease({ payload, imageSources, output, repository }) {
   const manifest = validatePayload(payload);
   assertSafeTree(payload);

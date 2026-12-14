@@ -29,6 +29,12 @@ describe("ui-design-refinement v2 skill definition & targets", () => {
     expect(info!.description).toContain("从零新建");
     const md = readFileSync(join(SKILL, "SKILL.md"), "utf8");
     expect(md.length).toBeLessThan(6000);
+    expect(md).toContain("references/target-resolution.md");
+    expect(md).toContain("拿到唯一应用（`status=resolved`）前不得改文件");
+    const targetGuide = readFileSync(join(SKILL, "references/target-resolution.md"), "utf8");
+    expect(targetGuide).toContain('resolve-target.mjs --cwd "$PWD" --app heji-web');
+    expect(targetGuide).toContain("retryHint");
+    expect(targetGuide).toContain("--new <appId>");
     expect(md).toContain("三步自然闭环");
     expect(md).toContain("preview.mjs");
     expect(md).toContain("style.mjs");
@@ -63,7 +69,7 @@ describe("ui-design-refinement v2 skill definition & targets", () => {
     expect(parsed.target.name).toBe("家庭食谱本");
 
     const rAmb = spawnSync("node", [script("resolve-target.mjs"), "--cwd", REPO], { encoding: "utf8" });
-    expect(rAmb.status).toBe(3);
+    expect(rAmb.status).toBe(5);
     expect(JSON.parse(rAmb.stdout).status).toBe("ambiguous");
   });
 });
@@ -269,6 +275,67 @@ describe("preview.mjs: standalone HTML/CSS multi-viewport prototype bundler", ()
     const fresh = run({ noCurrentPage: "全新的额度详情页，应用里还没有", directions: [{ id: "A", name: "详情", screens: [{ id: "detail", label: "详情", file: "new.html" }] }] }, "ui-20261211-2302-nw01");
     expect(fresh.status, fresh.stderr).toBe(0);
     expect(JSON.parse(readFileSync(join(repo, ".ui-refinement-runs", "ui-20261211-2302-nw01", "preview.json"), "utf8")).noCurrentPage).toBe("全新的额度详情页，应用里还没有");
+  });
+
+  it("方案是不同方向的新设计，线上现状是按住对比的基线：方案不能是原页面、不能彼此相同，选中方案的标题和副标题进浮层", async () => {
+    mkdirSync(join(repo, "apps/web/public"), { recursive: true });
+    mkdirSync(join(repo, "apps/web/.design"), { recursive: true });
+    writeFileSync(join(repo, "apps/web/public/styles.css"), ".top{display:flex}\n");
+    writeFileSync(join(repo, "apps/web/.design/design-tokens.css"), ":root{--text:#111}\n");
+    const proto = join(repo, ".ui-refinement-runs", "proto-current");
+    mkdirSync(proto, { recursive: true });
+    const { markRealPage } = await import(pathToFileURL(script("lib/fidelity.mjs")).href);
+    const page = (body: string) => `<!doctype html><html data-theme="light"><head><link rel="stylesheet" href="../../apps/web/public/styles.css"></head><body>${body}</body></html>`;
+    const real = markRealPage(page('<b class="top">会话</b>'), { appId: "heji-web", route: "#/" });
+    writeFileSync(join(proto, "real.html"), real);
+    writeFileSync(join(proto, "a.html"), page('<b class="top" data-changed="顶栏收紧">会话 A</b>'));
+    writeFileSync(join(proto, "b.html"), page('<b class="top" data-changed="分组工作台">会话 B</b>'));
+    const manifest = (extra: Record<string, unknown>) => ({ appId: "heji-web", appName: "Heji", title: "会话列表", requirement: "换几个方向", fidelity: "hifi", viewports: ["mobile"], themes: ["light"], ...extra });
+    const dir = (id: string, name: string, file: string, extra: Record<string, unknown> = {}) => ({ id, name, ...extra, screens: [{ id: "list", label: "会话列表", file }] });
+    const run = (m: Record<string, unknown>, runId: string) => {
+      writeFileSync(join(proto, "manifest.json"), JSON.stringify(manifest(m)));
+      return spawnSync("node", [script("draft.mjs"), "--manifest", join(proto, "manifest.json"), "--run", runId, "--no-serve", "--baseline", "none"], { cwd: repo, encoding: "utf8" });
+    };
+    const current = [{ id: "list", label: "会话列表（线上现状）", file: "real.html" }];
+
+    // 反例（2026-12-11）：方案 A 就是线上原稿，B 才是对比稿
+    const asA = run({ directions: [dir("A", "原稿", "real.html"), dir("B", "新稿", "b.html")] }, "ui-20261211-2310-ra01");
+    expect(asA.status).not.toBe(0);
+    expect(asA.stderr).toContain("方案 A 的屏全是未改动的线上真实页面");
+    expect(asA.stderr).toContain("current");
+
+    // 两个方案内容完全相同、方案 id 叫「现状」都不行
+    const same = run({ current, directions: [dir("A", "方向一", "a.html"), dir("B", "方向二", "a.html")] }, "ui-20261211-2311-sm01");
+    expect(same.status).not.toBe(0);
+    expect(same.stderr).toContain("方案 A 与方案 B 的内容完全相同");
+    const named = run({ current, directions: [dir("现状", "线上", "a.html")] }, "ui-20261211-2312-nm01");
+    expect(named.status).not.toBe(0);
+    expect(named.stderr).toContain("线上现状写在清单的 current 里");
+
+    // 方案和线上现状逐屏一模一样（现状屏被动过一个字也算普通稿屏，用示意图口径验证哈希相等）
+    writeFileSync(join(proto, "plain.html"), "<!doctype html><html><body>一样</body></html>");
+    const sketch = run({ appId: "family-recipe", fidelity: "sketch", current: [{ id: "list", label: "现状", file: "plain.html" }], directions: [dir("A", "没改", "plain.html")] }, "ui-20261211-2313-id01");
+    expect(sketch.status).not.toBe(0);
+    expect(sketch.stderr).toContain("方案 A 与线上现状完全一样");
+
+    // 正例：A / B 两个方向 + 线上现状基线
+    const ok = run({ current, recommendation: "B", directions: [dir("A", "克制效率风", "a.html", { tagline: "收紧顶栏，突出活跃会话", highlights: ["顶栏减重"] }), dir("B", "分区工作台", "b.html", { tagline: "左侧固定分组", highlights: ["未读置顶"] })] }, "ui-20261211-2314-ok01");
+    expect(ok.status, ok.stderr).toBe(0);
+    const out = join(repo, ".ui-refinement-runs", "ui-20261211-2314-ok01");
+    const meta = JSON.parse(readFileSync(join(out, "preview.json"), "utf8"));
+    expect(meta.directions.map((d: { id: string }) => d.id)).toEqual(["A", "B"]);          // 线上现状不是方案
+    expect(meta.current).toEqual([expect.objectContaining({ id: "list", label: "会话列表（线上现状）" })]);
+    expect(meta.realScreens).toEqual(["现状/list"]);                                         // 看图评审照样拿它当「线上真实页面」
+    const screens = JSON.parse(readFileSync(join(out, "screens.json"), "utf8"));
+    expect(screens.directions.map((d: { id: string }) => d.id)).toEqual(["A", "B"]);
+    expect(screens.current).toEqual([{ id: "list", html: expect.stringContaining("会话") }]);
+    const html = readFileSync(join(out, "preview.html"), "utf8");
+    expect(html).toContain("线上现状 · ");                                                   // 按住对比的徽标
+    expect(html).toContain('"按住看" + target.name');                                          // 浮层按钮：按住看线上现状
+    expect(html).toContain('id="plan-card"');                                                // 只展示选中方案的标题和副标题
+    expect(html).toContain("plan-tagline")
+    expect(html).toContain('id="info-toggle" class="detail-toggle"');                         // 详细说明单独一层
+    expect(() => new Script(html.slice(html.indexOf("<script>") + 8, html.lastIndexOf("</script>")))).not.toThrow();
   });
 
   it("rejects external http(s) assets that break inside the offline preview sandbox", () => {    const proto = join(runs, "proto-ext");

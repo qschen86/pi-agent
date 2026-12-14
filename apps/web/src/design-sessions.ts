@@ -150,7 +150,13 @@ export function designSessions(input: DesignSessionsInput): DesignSessionRecord[
       const findings = (Array.isArray(r.findings) ? r.findings : []) as Array<{ severity?: string }>;
       const major = findings.filter((f) => f.severity === 'major').length;
       const routes = (Array.isArray(r.routes) ? r.routes : []).length;
-      put(t, { key: 'review', state: major ? 'warn' : 'ok', text: major ? `${routes} 页 · ${major} 个重要问题` : findings.length ? `${routes} 页 · ${findings.length} 条小建议` : `${routes} 页 · 没发现明显问题`, policy: '只提醒', count: major });
+      // 带 known 的是按「页面问题清单」评审的记录：findings 只有这次新发现的，已知问题另算
+      const known = r.known && typeof r.known === 'object' ? r.known as { open?: number; gone?: number } : undefined;
+      const knownOpen = known ? Math.max(0, (Number(known.open) || 0) - major) : 0;
+      const text = known
+        ? (major ? `${routes} 页 · 新发现 ${major} 个重要问题` : `${routes} 页 · 没有新问题`) + (knownOpen ? `，${knownOpen} 个已知问题还在` : '') + (Number(known.gone) > 0 ? `，确认修好 ${Number(known.gone)} 个` : '')
+        : major ? `${routes} 页 · ${major} 个重要问题` : findings.length ? `${routes} 页 · ${findings.length} 条小建议` : `${routes} 页 · 没发现明显问题`;
+      put(t, { key: 'review', state: major ? 'warn' : 'ok', text, policy: '只提醒', count: major });
     }
     // 原型验收（L0 规范 + L1 浏览器 + L2 看图评分，观察期只记录）
     for (const r of cached(join(diag, 'design-candidates', 'events.jsonl'), (x) => jsonLines(x).slice(-600), [] as Array<Record<string, unknown>>)) {

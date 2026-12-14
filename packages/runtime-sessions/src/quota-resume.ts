@@ -15,6 +15,14 @@ export const QUOTA_RESUME_MAX_STREAK = 8;
 /** 用掉 ≥ 这个比例就当作窗口已耗尽。 */
 const EXHAUSTED = 99;
 
+/**
+ * 专属积分包（QoderCN 的 Qwen / Bot 等）的 resetsAt 是「到期作废」，不是周期重置：
+ * 过期后额度不会回来，不能拿它来排「等到下个周期再继续」。
+ */
+export function isQuotaExpiryWindow(w: { label: string }): boolean {
+  return /专属$/.test(w.label);
+}
+
 export const QUOTA_RESUME_PROMPT = "额度已恢复（平台自动继续；需求与方案已在前轮确认，本次属于既定任务续接，无需再次向用户确认方案）。请从刚才因额度中断的地方继续推进：先简单核对当前进度，已经完成的部分不用重做，然后接着做完。";
 
 export interface QuotaResumePlan {
@@ -96,7 +104,7 @@ export function planQuotaResume(
   now = Date.now(),
   options?: PlanQuotaResumeOptions
 ): QuotaResumePlan {
-  const scoped = filterQuotaWindowsForModel(snapshot, options);
+  const scoped = filterQuotaWindowsForModel(snapshot, options).filter((w) => !isQuotaExpiryWindow(w));
   const future = scoped.flatMap((w) => {
     const t = Date.parse(w.resetsAt ?? "");
     return Number.isFinite(t) && t > now ? [{ ...w, t }] : [];
@@ -129,7 +137,7 @@ export function stillExhaustedUntil(
   now = Date.now(),
   filter?: QuotaModelFilter
 ): number | undefined {
-  const ts = filterQuotaWindowsForModel(snapshot, filter).flatMap((w) => {
+  const ts = filterQuotaWindowsForModel(snapshot, filter).filter((w) => !isQuotaExpiryWindow(w)).flatMap((w) => {
     const t = Date.parse(w.resetsAt ?? "");
     return w.usedPercent != null && w.usedPercent >= EXHAUSTED && Number.isFinite(t) && t > now ? [t] : [];
   });

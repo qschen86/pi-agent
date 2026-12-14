@@ -1,18 +1,17 @@
-import { createHash } from 'node:crypto';
 import type { ModelInvocationPort } from '@pi-agent/model-port';
 import { reviewTopics } from './topic-review.js';
 import { captureSessions, type ManualMarks } from './capture.js';
-import { DISTILL_CONFIG, GROUNDING_VERSION, distillInput, distillSession, isMemoryMeta, type DistillDrops } from './distill.js';
+import { distillSession, isMemoryMeta, type DistillDrops } from './distill.js';
+import { adoptLegacyMark, applyFuse, applyRedistill, earlierOf, heldOf, lastFullRunAt, legacyDigestHash, messageId, scopeLabel, summarize, workOf, type RedistillScope } from './incremental.js';
 import { SCOPE_JUDGE_VERSION, judgeScopes } from './scope-judge.js';
 import { resolveModule } from './modules.js';
-import { bindRules, judgeConstraints, needsConstraintJudge, settleConstraint } from './constraint.js';
+import { applyConstraintSplits, bindRules, fillTriggers, judgeConstraints, needsConstraintJudge, preferCodeRules, settleConstraint } from './constraint.js';
 import { RepetitionIndex } from './repetition.js';
 import { buildProgress } from './progress.js';
 import { appendChanges, diffChanges, type RelationDecision } from './changes.js';
 import { Corpus, bothMaterial, enforceCaps, isPinned, memberBasis, placeGroups, planAttach, rebuildTopic, topicIdFor, writeStatements } from './topics.js';
-import { MATERIAL_TTL_DAYS, PROGRESS_SUB, PROGRESS_TTL_DAYS, emptyPipelineState, trimRuns, type Observation, type ObservationDraft, type Pending, type PipelineState, type RunRecord, type SessionDigest, type Shipped, type Topic } from './types.js';
+import { MATERIAL_TTL_DAYS, PROGRESS_SUB, PROGRESS_TTL_DAYS, emptyPipelineState, trimRuns, type Observation, type Pending, type PipelineState, type RunRecord, type SessionDigest, type Shipped, type Topic } from './types.js';
 
-const sha = (s: string): string => createHash('sha256').update(s).digest('hex').slice(0, 16);
 const day = 86_400_000;
 
 async function pool<T>(items: readonly T[], n: number, fn: (x: T) => Promise<void>): Promise<void> {
@@ -37,18 +36,12 @@ export interface PipelineRunOptions {
   resolveTitle?: (s: Shipped) => string;
   /** 是否生成项目进展；缺省取 PROGRESS_ENABLED（目前关） */
   progress?: boolean;
+  /** 人确认过的手动重新提炼（v4.33）：先按范围把消息从进度里拿掉，只处理涉及的会话，不过闸门。 */
+  redistill?: RedistillScope;
+  /** 闸门上限（测试用；缺省 incremental.ts 的 FUSE_*）。即时运行与重新提炼不过闸门。 */
+  fuse?: { sessions: number; tokens: number };
 }
 export interface PipelineRunResult { state: PipelineState; run: RunRecord; drops: DistillDrops; projects: string[] }
-
-/** 会话的提炼指纹：输入文本 + 提示词版本 + 落地规则版本 + 已知项目。变了才重新提炼。 */
-const digestHash = (d: SessionDigest, input: string, projects: readonly string[]): string => {
-  const revisions = d.messages.filter(m => m.memoryRevision).map(m => [m.at, m.context?.memory]);
-  // 仅修订会话追加指纹，让旧缓存补提炼，同时保留普通会话的缓存。
-  const revisionBasis = revisions.length ? JSON.stringify(revisions) : '';
-  // 手动「加入记忆」的消息同样追加指纹：已经提炼过的会话，点了之后要重新提炼一次
-  const manual = d.messages.filter(m => m.manual).map(m => m.at);
-  return sha(input + DISTILL_CONFIG.promptVersion + GROUNDING_VERSION + projects.join(',') + (d.project ?? '') + revisionBasis + (manual.length ? `|manual:${manual.join(',')}` : ''));
-};
 
 /**
  * 一次增量运行：采集 → 只提炼变化了的会话 → 新观察归属（确定性先行，其余问模型一次并落盘）→ 成员变了的主题才重写陈述 → 既有主题复核 → 重算信号与上限 → 进展。
@@ -75,35 +68,49 @@ export async function runPipeline(prev: PipelineState, opts: PipelineRunOptions)
   const sessions = opts.limit ? cap.sessions.slice(-opts.limit) : cap.sessions;
   run.sessions = sessions.length;
 
-  // 0 清掉已有的“讨论公共记忆机制本身”的观察（过滤规则是后来加的；提示词/落地版本没变，所以不会因此重新提炼全部会话）
-  // 被清掉观察的会话同时作废提炼指纹：本次按最新规则重新提炼它（真正的元内容会在提炼时再被丢弃，规则不会被一并误伤）
-  for (const [id, o] of Object.entries(state.observations)) if (isMemoryMeta(o)) { delete state.observations[id]; delete state.assignment[id]; delete state.sessions[o.sessionId]; run.observationsRemoved++; drops.meta++; }
+  // 0 清掉已有的“讨论公共记忆机制本身”的观察（过滤规则是后来加的）。v4.33 起不再因此重提炼整个会话：规则只作用于新消息
+  for (const [id, o] of Object.entries(state.observations)) if (isMemoryMeta(o)) { delete state.observations[id]; delete state.assignment[id]; run.observationsRemoved++; drops.meta++; }
 
-  // 1 提炼：只处理指纹变了的会话（新会话 / 有了新消息）；一个会话重新提炼后，它旧的观察被整体替换
-  const only = opts.onlySessions ? new Set(opts.onlySessions) : null;
-  const changed = sessions.filter(s => { if (only && !only.has(s.sessionId)) return false; const input = distillInput(s); return !!input && state.sessions[s.sessionId]?.hash !== digestHash(s, input, cap.projects); });
-  run.changedSessions = changed.length;
-  const repetitionIndex = changed.length ? new RepetitionIndex(cap.sessions) : null;
-  const fresh = new Map<string, { observations: Observation[]; unscoped: ObservationDraft[] }>();
-  await pool(changed, opts.concurrency ?? 6, async s => {
-    run.distillCalls++;
-    const r = await distillSession(opts.port, s, cap.projects, drops, repetitionIndex?.forSession(s));
-    if (!r.ok) { run.modelFailures++; log(`提炼失败 ${s.sessionId}: ${r.error}`); return; }
-    fresh.set(s.sessionId, { observations: r.observations.filter(o => !dismissed[o.id]), unscoped: r.unscoped.filter(o => !dismissed[o.id]) });
-  });
-  for (const s of changed) {
-    const got = fresh.get(s.sessionId);
-    if (!got) continue;                                                          // 失败的下次再试（指纹没更新）
-    const obs = got.observations;
-    const old = new Set(Object.values(state.observations).filter(o => o.sessionId === s.sessionId).map(o => o.id));
-    for (const id of old) if (!obs.some(o => o.id === id)) { delete state.observations[id]; delete state.assignment[id]; run.observationsRemoved++; }
-    for (const o of obs) { if (!state.observations[o.id]) run.observationsAdded++; state.observations[o.id] = o; }
-    // 归属分不清的：进待判定；会话重新提炼后不再出现的跟进来的观察一起清掉
-    const oldPending = Object.values(pending).filter(p => p.sessionId === s.sessionId);
-    for (const p of oldPending) if (!got.unscoped.some(d => d.id === p.id)) delete pending[p.id];
-    for (const d of got.unscoped) pending[d.id] ??= { ...d, sessionProject: s.project, addedAt: now.toISOString() };
-    state.sessions[s.sessionId] = { hash: digestHash(s, distillInput(s)!, cap.projects), obsIds: obs.map(o => o.id) };
+  // 0b 旧进度（只有整段指纹）迁移成按消息的进度：不调模型；旧版截断从没送过的长会话尾巴记 backlog，不自动补
+  const fullAt = lastFullRunAt(state.runs);
+  for (const s of cap.sessions) { const m = state.sessions[s.sessionId]; if (m && !m.done) state.sessions[s.sessionId] = adoptLegacyMark(s, m, cap.projects, fullAt); }
+
+  // 1 提炼：只送没送过模型的用户消息（按消息增量，见 incremental.ts）。已有观察只增不改
+  let only = opts.onlySessions ? new Set(opts.onlySessions) : null;
+  if (opts.redistill) { only = new Set(applyRedistill(state, sessions, opts.redistill)); run.redistill = scopeLabel(opts.redistill); if (opts.redistill.kind === 'held') delete state.held; }
+  const candidates = sessions.filter(s => !only || only.has(s.sessionId)).map(s => workOf(s, state.sessions[s.sessionId]));
+  const mark = (s: SessionDigest, ids: readonly string[], obsIds: readonly string[] = []): void => {
+    const m = state.sessions[s.sessionId] ?? { hash: '', obsIds: [], done: [] };
+    m.done = [...new Set([...(m.done ?? []), ...ids])];
+    m.obsIds = [...new Set([...m.obsIds, ...obsIds])];
+    m.hash = legacyDigestHash(s, cap.projects) ?? m.hash;                            // 旧版指纹照旧更新：回滚到旧版本时不会全量重跑
+    state.sessions[s.sessionId] = m;
+  };
+  // 没有值得送模型的新消息（全是「继续」「好的」）：只推进进度，不调用
+  for (const w of candidates) if (w.pending.length && !w.batches.length) mark(w.session, w.pending.map(messageId));
+  const work = candidates.filter(w => w.batches.length);
+  const batchRun = run.trigger !== 'instant' && !opts.redistill;
+  const { run: todo, held } = batchRun ? applyFuse(work, opts.fuse) : { run: work, held: [] };
+  run.changedSessions = todo.length; run.estimatedTokens = summarize(work).tokens;
+  if (batchRun && !only) {                                                          // 只跑部分会话的运行不改挂起记录（没看全量，不能判断挂起的是否还在）
+    const h = heldOf(held, now);
+    if (h) { state.held = h; run.heldSessions = held.length; log(`闸门：待提炼 ${work.length} 个会话（预计 ${run.estimatedTokens} token），本次只处理最近的 ${todo.length} 个，其余 ${held.length} 个等人确认`); }
+    else delete state.held;
   }
+  const repetitionIndex = todo.length ? new RepetitionIndex(cap.sessions) : null;
+  await pool(todo, opts.concurrency ?? 6, async w => {
+    const s = w.session;
+    for (const batch of w.batches) {                                                  // 按时间顺序一批批送；某批失败就停，剩下的下次再送
+      run.distillCalls++;
+      const d: SessionDigest = { ...s, messages: batch };
+      const r = await distillSession(opts.port, d, cap.projects, drops, repetitionIndex?.forSession(d), earlierOf(s, batch));
+      if (!r.ok) { run.modelFailures++; log(`提炼失败 ${s.sessionId}: ${r.error}`); return; }
+      const obs = r.observations.filter(o => !dismissed[o.id]);
+      for (const o of obs) { if (state.observations[o.id]) continue; state.observations[o.id] = o; run.observationsAdded++; }
+      for (const d2 of r.unscoped) if (!dismissed[d2.id] && !state.observations[d2.id]) pending[d2.id] ??= { ...d2, sessionProject: s.project, addedAt: now.toISOString() };
+      mark(s, batch.map(messageId), obs.map(o => o.id));
+    }
+  });
 
   // 2 归属二判：提炼时没把握的，开推理再判一次；high 直接落地，仍 uncertain 的冻结（不进主题 / 注入 / 索引），等人判定
   const toJudge = Object.values(pending).filter(p => p.judged?.version !== SCOPE_JUDGE_VERSION);
@@ -199,16 +206,26 @@ export async function runPipeline(prev: PipelineState, opts: PipelineRunOptions)
   // 导入的条目没有成员，不走重算，原样带过去
   for (const t of Object.values(state.topics)) if (t.origin === 'imported') topics.push(t);
 
-  // 4b 约束类型：入库的公共层条目判一次强 / 软约束（强制措辞默认强约束，拿不准的留给人）；人定的不动，规则清单变了才重判
+  // 4b 约束类型：入库的公共层条目判一次强 / 软约束（强制措辞默认强约束，拿不准的留给人）；人定的不动，规则清单变了才重判；复合要求拆成原子条目
   const toConstrain = topics.filter(needsConstraintJudge);
   if (toConstrain.length) {
     const judged = await judgeConstraints(opts.port, toConstrain, now);
     run.constraintCalls = (run.constraintCalls ?? 0) + judged.calls; run.modelFailures += judged.failures;
-    for (const t of toConstrain) { const c = judged.results.get(t.id); if (c) t.constraint = c; }
+    for (const t of toConstrain) {
+      if (judged.splits.has(t.id)) continue;
+      const c = judged.results.get(t.id);
+      if (c) t.constraint = c;
+    }
+    if (judged.splits.size) applyConstraintSplits(topics, judged.splits, now, state);
   }
   // 强约束必须绑定规则：自动判成强约束的，DeepSeek 开推理写四要素、写成了才确认并绑定；写不成的留在「待补规则」
   const bound = await bindRules(opts.port, topics, now);
   run.constraintCalls = (run.constraintCalls ?? 0) + bound.calls; run.modelFailures += bound.failures;
+  // 代码规则优先：能用代码确定性判的，不让判定模型每轮去判（v4.33）
+  preferCodeRules(topics, now);
+  // 只看回复的模型规则补触发词：每轮先按词预筛，不相关的回合不调判定模型（v4.33）
+  const triggered = await fillTriggers(opts.port, topics);
+  run.constraintCalls = (run.constraintCalls ?? 0) + triggered.calls; run.modelFailures += triggered.failures;
   // 兜底：没有可用规则的强约束（旧数据、代码规则被删）落到「待补规则」，含人指定过的
   for (const t of topics) settleConstraint(t);
 

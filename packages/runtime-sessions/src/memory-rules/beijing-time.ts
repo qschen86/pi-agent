@@ -62,9 +62,29 @@ function stripNoise(text: string): string {
   return kept.join("\n");
 }
 
+/** 括号里的补充时区（如「18:06:25（10:06:25 UTC）」）：括号前已有具体时刻且不含外区标记，且括号内不是以时区词开头直接给外侧贴标签（如「13:07:38（UTC）」或「23:55（UTC；...）」），而是带有具体时刻的外区补充时，剥掉该括号补充再判。 */
+const PAREN_GROUP = /[（(]([^（）()\n]+)[）)]/g;
+const STARTS_WITH_LOCAL_TZ = /^\s*(?:UTC|GMT|PST|PDT|EST|EDT|PT|太平洋时间|美西时间|美东时间|洛杉矶|本机时间|本地时间)/i;
+function stripParentheticalTzSupplement(sentence: string): string {
+  return sentence.replace(PAREN_GROUP, (full, inner: string, offset: number) => {
+    if (!LOCAL_TZ_MARK.test(inner)) return full;
+    if (!CLOCK_TIME.test(inner)) return full;             // 例如「13:07:38（UTC）」：括号在给外侧贴 UTC 标签，不能剥
+    if (STARTS_WITH_LOCAL_TZ.test(inner)) return full;    // 例如「23:55（UTC；本机时间 15:55）」：括号首段给外侧贴 UTC 标签
+    const before = sentence.slice(0, offset);
+    if (!CLOCK_TIME.test(before) || LOCAL_TZ_MARK.test(before)) return full;
+    return "";
+  });
+}
+
+/** 整段/整表声明「以下均为北京时间」的引导句 */
+const BEIJING_BLOCK_DECL = /(?:以下|下列|下表|表中|均|都|统一|默认).{0,12}(?:北京时间|北京时区|UTC\s*[+＋]\s*0?8|东八区)/;
+const TABLE_SEP = /^\|[\s:|-]+\|$/;
+const isTableLine = (line: string): boolean => line.startsWith("|") && line.endsWith("|") && line.length >= 3;
+
 /**
  * 找出「只写了 UTC / 洛杉矶本机时间、没给北京时间」的片段。
- * 逐句（句号/问号/分号/换行）→ 逐分句（逗号/顿号），句或分句里已写北京时间即放行。
+ * 逐行跟踪 Markdown 表格表头 / 段首的北京时间声明，再逐句（句号/问号/分号/换行）→ 逐分句（逗号/顿号），
+ * 句或分句里已写北京时间（或主时刻在前、括号里仅补充外区时刻）即放行。
  */
 function findOffenders(text: string): string[] {
   const hits: string[] = [];
@@ -76,31 +96,61 @@ function findOffenders(text: string): string[] {
     hits.push(s);
   };
 
-  for (const rawSentence of text.split(/[。！？!?；;\n]+/)) {
-    const sentence = rawSentence.trim();
-    if (sentence.length < 2) continue;
-    if (BEIJING_MARK.test(sentence)) continue; // 这句已以北京时间为主
-    if (USER_DIRECTED.test(sentence)) continue; // 用户点名要别的时区
-    if (LOG_WORD.test(sentence)) continue; // 日志 / 示例语境
+  const lines = text.split(/\r?\n/);
+  let pendingBeijingTable = false;
+  let inBeijingTable = false;
 
-    // 情形一：带排期词的 ISO 时间串（形如 2026-11-13 06:00 UTC / ...Z）
-    if (SCHEDULE_WORD.test(sentence) && ISO_UTC.test(sentence)) {
-      push(sentence);
-      continue;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!.trim();
+    if (!line) { inBeijingTable = false; continue; }
+    if (isTableLine(line)) {
+      if (TABLE_SEP.test(line)) continue;
+      const next = (lines[i + 1] ?? "").trim();
+      if (TABLE_SEP.test(next)) {
+        inBeijingTable = BEIJING_MARK.test(line) || pendingBeijingTable;
+        pendingBeijingTable = false;
+        continue;
+      }
+      if (!inBeijingTable && pendingBeijingTable) {
+        inBeijingTable = true;
+        pendingBeijingTable = false;
+      }
+    } else {
+      inBeijingTable = false;
+      if (BEIJING_BLOCK_DECL.test(line)) pendingBeijingTable = true;
+      else if (!/^#+\s/.test(line)) pendingBeijingTable = false;
     }
 
-    // 情形二：同一分句里既有非北京时区词、又有具体时刻
-    for (const rawClause of sentence.split(/[，,、]/)) {
-      const clause = rawClause.trim();
-      if (clause.length < 2) continue;
-      if (BEIJING_MARK.test(clause)) continue;
-      if (USER_DIRECTED.test(clause)) continue;
-      if (LOG_WORD.test(clause)) continue;
-      if (!LOCAL_TZ_MARK.test(clause)) continue;
-      // 先挖掉 ISO 串本身，避免把「UTC 时间 2026-11-12T06:30:00Z」这种纯展示当成汇报时刻
-      const rest = clause.replace(ISO_UTC_G, " ");
-      if (!CLOCK_TIME.test(rest)) continue;
-      push(clause);
+    for (const rawSentence of line.split(/[。！？!?；;]+/)) {
+      const sentence = rawSentence.trim();
+      if (sentence.length < 2) continue;
+      if (BEIJING_MARK.test(sentence)) continue; // 这句已以北京时间为主
+      if (USER_DIRECTED.test(sentence)) continue; // 用户点名要别的时区
+      if (LOG_WORD.test(sentence)) continue; // 日志 / 示例语境
+
+      // 先剥掉「主时刻在前、括号内补充外区时刻」的合规补充；若所在表格已声明北京时间且外区词全在括号内，同样放行
+      const cleaned = stripParentheticalTzSupplement(sentence);
+      if (inBeijingTable && !LOCAL_TZ_MARK.test(cleaned.replace(PAREN_GROUP, ""))) continue;
+
+      // 情形一：带排期词的 ISO 时间串（形如 2026-11-13 06:00 UTC / ...Z）
+      if (SCHEDULE_WORD.test(cleaned) && ISO_UTC.test(cleaned)) {
+        push(sentence);
+        continue;
+      }
+
+      // 情形二：同一分句里既有非北京时区词、又有具体时刻
+      for (const rawClause of cleaned.split(/[，,、]/)) {
+        const clause = rawClause.trim();
+        if (clause.length < 2) continue;
+        if (BEIJING_MARK.test(clause)) continue;
+        if (USER_DIRECTED.test(clause)) continue;
+        if (LOG_WORD.test(clause)) continue;
+        if (!LOCAL_TZ_MARK.test(clause)) continue;
+        // 先挖掉 ISO 串本身，避免把「UTC 时间 2026-11-12T06:30:00Z」这种纯展示当成汇报时刻
+        const rest = clause.replace(ISO_UTC_G, " ");
+        if (!CLOCK_TIME.test(rest)) continue;
+        push(clause);
+      }
     }
   }
   return hits;

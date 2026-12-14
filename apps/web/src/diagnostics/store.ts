@@ -201,6 +201,16 @@ export class DiagnosticsStore {
     if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) return null;
     try { return JSON.parse(readFileSync(join(this.dir, "bundles", `${id}.json`), "utf8")); } catch { return null; }
   }
+  async readBundleRawAsync(id: string): Promise<string | null> {
+    if (!/^[A-Za-z0-9_-]{8,64}$/.test(id)) return null;
+    try { return await readFile(join(this.dir, "bundles", `${id}.json`), "utf8"); } catch { return null; }
+  }
+  async readBundleAsync(id: string): Promise<unknown | null> {
+    const raw = await this.readBundleRawAsync(id);
+    if (raw === null) return null;
+    try { return JSON.parse(raw); } catch { return null; }
+  }
+  bundleMeta(id: string): { bytes: number; mtime: number; manual: boolean } | undefined { return this.bundleBytes.get(id); }
   listBundles(): string[] { return [...this.bundleBytes.keys()]; }
 
   /**

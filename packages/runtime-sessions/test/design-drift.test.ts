@@ -88,10 +88,13 @@ describe("manager: 设计漂移守护", () => {
     mgr.setPublicMemoryProvider((ctx) => {
       seen.push({ ...(ctx.prompt !== undefined ? { prompt: ctx.prompt } : {}), ...(ctx.onlyScenes ? { onlyScenes: ctx.onlyScenes } : {}) });
       if (ctx.onlyScenes?.includes("ui")) {
-        return { text: "【平台公共记忆】本轮涉及界面/样式任务，补充载入：\n- 手机端不横向滚动", count: 1, sceneSupplement: true };
+        return { text: "【平台公共记忆】本轮涉及界面/样式任务，补充载入：\n- 手机端不横向滚动", count: 1, sceneSupplement: true, topicIds: ["t-ui"] };
       }
-      return { text: "【平台公共记忆】\n- 用中文沟通", count: 1, onDemand: 3 };
+      return { text: "【平台公共记忆】\n- 用中文沟通", count: 1, onDemand: 3, topicIds: ["t-lang"] };
     });
+    // 记忆 harness 台账的观察点：首轮注入和中途场景补载各通知一次，带轮次、类型和送到模型面前的条目
+    const injected: Array<{ turnNo?: number; kind?: string; topicIds?: string[] }> = [];
+    mgr.setPublicMemoryObserver({ injected: (c) => { injected.push({ turnNo: c.turnNo, kind: c.kind, topicIds: c.topicIds }); } });
     const pid = await start("失败了，看一下原因");
     expect(seen).toEqual([{ prompt: "失败了，看一下原因" }]);
     finish(0);
@@ -106,6 +109,7 @@ describe("manager: 设计漂移守护", () => {
     const supNotice = mgr.store.events(pid).find((e) => e.key === "platform-memory:2");
     expect(supNotice?.text).toBe("已补载界面相关公共记忆：1 条");
     expect(supNotice?.injection?.text).toContain("手机端不横向滚动");
+    expect(injected).toEqual([{ turnNo: 1, kind: "first", topicIds: ["t-lang"] }, { turnNo: 2, kind: "scene", topicIds: ["t-ui"] }]);
   }, 60000);
 
   it("a new violation in a changed stylesheet is sent back once with file and line; fixing it ends the chain", async () => {

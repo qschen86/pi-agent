@@ -1065,7 +1065,44 @@ function parseCreditFraction(text: string, pattern: RegExp): { used: number; tot
   return { used, total, usedPercent };
 }
 
-/** 解析 `qodercn -i "/usage"` 交互面板文本，提取套餐、到期时间、套餐/加量包/企业资源包额度。 */
+/**
+ * QoderCN 额度窗口的展示顺序：专属积分包按到期先后排最前（有时间限制，先用），
+ * 加量/企业在中间，套餐续订周期最长放最后。
+ */
+export function orderQoderCnWindows<T extends { label: string; resetsAt?: string | null }>(windows: T[]): T[] {
+  const rank = (w: T) => /^(qwen|bot)/i.test(w.label) ? 0 : w.label === "加量" ? 1 : w.label === "企业" ? 2 : w.label === "套餐" ? 3 : 2;
+  return [...windows].sort((a, b) => {
+    const ra = rank(a), rb = rank(b);
+    if (ra !== rb) return ra - rb;
+    const ta = Date.parse(a.resetsAt || ""), tb = Date.parse(b.resetsAt || "");
+    return Number.isFinite(ta) && Number.isFinite(tb) ? ta - tb : 0;
+  });
+}
+
+/** `Dedicated Resource Packages` 段：Qoder Bot / Qwen 等专属积分包，带到期日（GMT-8 当天 0 点）。 */
+function parseQoderCnDedicatedPacks(text: string): Array<{ label: string; usedPercent: number; resetsAt: string | null }> {
+  const section = text.split(/Dedicated\s+Resource\s+Packages/i)[1] || "";
+  const lines = section.split("\n").map((line) => line.replace(/\s+/g, " ").trim()).filter(Boolean);
+  const windows: Array<{ label: string; usedPercent: number; resetsAt: string | null }> = [];
+  for (const [index, line] of lines.entries()) {
+    const m = /^(.+?)\s+Exclusive Credits\s+([\d,]+)\s*\/\s*([\d,]+)\s+credits?$/i.exec(line);
+    if (!m) continue;
+    const used = Number(m[2]!.replace(/,/g, "")), total = Number(m[3]!.replace(/,/g, ""));
+    if (!Number.isFinite(used) || !Number.isFinite(total) || total <= 0) continue;
+    let resetsAt: string | null = null;
+    for (const next of lines.slice(index + 1, index + 4)) {
+      const expires = /Expires\s+(.+)$/i.exec(next);
+      if (expires) { resetsAt = parseQoderCnExpiresAt(`${expires[1]!.trim()} at 00:00:00 GMT-8`); break; }
+      if (/Exclusive Credits\s+[\d,]/i.test(next)) break;
+    }
+    const name = m[1]!.trim();
+    const label = /^qoder\s*bot$/i.test(name) ? "Bot 专属" : `${name} 专属`;
+    windows.push({ label, usedPercent: Math.max(0, Math.min(100, (used / total) * 100)), resetsAt });
+  }
+  return windows;
+}
+
+/** 解析 `qodercn -i "/usage"` 交互面板文本，提取套餐、到期时间、套餐/加量包/企业资源包与专属积分包额度。 */
 export function parseQoderCnQuota(rawOutput: string, sampledAt = new Date().toISOString()): NonNullable<ProbeOutcome["rateLimit"]> {
   const text = stripAnsiForQuota(rawOutput);
   const planMatch = /QoderCN\s*Plan\s*:\s*([^\n]+)/i.exec(text);
@@ -1089,9 +1126,10 @@ export function parseQoderCnQuota(rawOutput: string, sampledAt = new Date().toIS
   if (orgCredits) {
     windows.push({ label: "企业", usedPercent: orgCredits.usedPercent, resetsAt: null });
   }
+  windows.push(...parseQoderCnDedicatedPacks(text));
 
   return {
-    windows,
+    windows: orderQoderCnWindows(windows),
     available: true,
     ...(plan ? { plan } : {}),
     source: "qodercn -i /usage (PTY)",

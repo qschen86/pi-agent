@@ -6,7 +6,8 @@
  *    - 工具 / 部署：近 30 天内同一指纹出现在 ≥2 个 runtime，且每个 runtime 至少 2 次（过滤偶发）；不要求日期连续；
  *    - 记忆强约束：任意 runtime 重试用尽 1 次就建（规则本身可能有问题）；
  *    - 门禁 flaky：同一个测试文件近 7 天「复跑才通过」≥3 次就建（规则触发，不调 AI；隔离由门禁自己自动做，这里只通知）；
- *    - 经验升级（P3）：同一指纹近 30 天出现在 ≥3 个不同日期，另评「要不要升级成规则 / 测试 / 文档」，值得的投给自愈只交人审核（见 promote.ts）。
+ *    - 经验升级（P3）：同一指纹近 30 天出现在 ≥3 个不同日期，另评「要不要升级成规则 / 测试 / 文档 / 工具流程改造」，值得的投给自愈交人审核（见 promote.ts）；
+ *      评多少条只看花费上限，按估算浪费的轮次从大到小评；升级上线后核对同类问题降没降，没降的换形式重评。
  * 每个指纹只建一次；待办完成 / 删除视为人的决定，之后只有新证据才再提醒。
  * 时间一律按北京时间（UTC+8）：独立调度每晚 23:50 跑；现在由报错夜检（03:00，见 self-heal/）发起，待办里的时间也是北京时间。
  */
@@ -20,13 +21,13 @@ import { isPeak, nextOffPeak } from "../deepseek-peak.js";
 import { beijingDateKey, beijingStamp, nextBeijingRunAt } from "../platform-time.js";
 import { registerPlatformScheduledTask, dailyBeijingSchedule } from "../platform-scheduled-tasks.js";
 import { catchUpWait } from "../diagnostics/scheduler.js";
-import { auditCollect, collectDeploys, collectEnforcementExhausted, collectFlaky, collectToolFailures, createCollectStats, describeCollect, type CollectOptions } from "./collect.js";
+import { auditCollect, collectDeploys, collectDesignGate, collectEnforcementExhausted, collectFlaky, collectToolFailures, createCollectStats, describeCollect, type CollectOptions } from "./collect.js";
 import { GATE_FLAKY_MIN_7D, GATE_FLAKY_WINDOW_DAYS, readQuarantine } from "./flaky.js";
 import { runMerge } from "./merge.js";
 import { assess, needsAssessment, worthDoing } from "./assess.js";
 import { buildAssessmentContext } from "./context.js";
-import { assessPromotion, MAX_PROMOTE_PER_RUN, needsPromotion, promoteCandidate } from "./promote.js";
-import { RUNTIMES, type StatsRuntime } from "./normalize.js";
+import { assessPromotion, MAX_PROMOTE_ASSESS_PER_RUN, MAX_PROMOTE_SUBMIT_PER_RUN, needsPromotion, promoteCandidate, promotionEffect, wastedTurns } from "./promote.js";
+import { DESIGN_GATE_UNVERIFIED, RUNTIMES, type StatsRuntime } from "./normalize.js";
 import { type Assessment, type ErrorStatsStore, WINDOW_DAYS, type FingerprintStat, type RunRecord, type RunTrigger } from "./store.js";
 import { promoteItem, statsItem, type IntakeSink } from "../self-heal/intake.js";
 
@@ -37,20 +38,27 @@ export const ENTRY_HOST = "console.example.com";
 export const SCHEDULE_HOUR = 23, SCHEDULE_MINUTE = 50;
 /** 一晚最多新建几条待办（第一次回填可能一下冒出很多，分几晚出，按次数从多到少）。 */
 export const MAX_NEW_TODOS_PER_RUN = 8;
-/** 一晚最多让 DeepSeek 评估几个（每个约 $0.01–0.03），以及评估花费的上限（美元）。 */
+/** 一晚最多让 DeepSeek 做几个「值不值得修」评估（每个约 $0.01–0.03），以及评估花费的上限（美元，和经验升级评估共用；经验升级评多少条只看这个花费上限）。 */
 export const MAX_ASSESS_PER_RUN = 12;
 export const ASSESS_BUDGET_USD = 0.5;
 const DAY_MS = 86_400_000;
 const RUNTIME_NAME: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex", pi: "Pi", antigravity: "Antigravity", qodercn: "QoderCN", unknown: "未知" };
 
-export type Trigger = "cross-runtime" | "memory-single" | "gate-flaky";
-/** recent7：门禁 flaky 要看近 7 天的次数（统计窗口是 30 天），其余类型不用。 */
+export type Trigger = "cross-runtime" | "memory-single" | "gate-flaky" | "design-gate-unverified";
+/** 部署前界面检查近 7 天「没跑起来就放行」达到这个次数就触发：偶尔一次多半是抖动，连着两次说明检查器坏了。 */
+export const DESIGN_GATE_UNVERIFIED_MIN_7D = 2;
+/** recent7：门禁 flaky 与界面检查没跑起来要看近 7 天的次数（统计窗口是 30 天），其余类型不用。 */
 export function triggerOf(s: FingerprintStat, recent7?: number): Trigger | null {
   if (s.kind === "flaky") return (recent7 ?? 0) >= GATE_FLAKY_MIN_7D ? "gate-flaky" : null;
+  // 宿主上的检查器故障，没有 runtime 之分，不走「跨 runtime」规则
+  if (s.fingerprint.startsWith(DESIGN_GATE_UNVERIFIED)) return (recent7 ?? 0) >= DESIGN_GATE_UNVERIFIED_MIN_7D ? "design-gate-unverified" : null;
   if (s.kind === "memory") return s.total >= 1 ? "memory-single" : null;
   const qualifying = RUNTIMES.filter((r) => (s.runtimes[r]?.count ?? 0) >= MIN_PER_RUNTIME);
   return qualifying.length >= MIN_RUNTIMES ? "cross-runtime" : null;
 }
+
+/** 这条升级提议什么时候投给人的。旧代次（没有 rev）评出「值得」的当晚就投了，只是当时没记时刻：按评估时刻算，不重复投。 */
+const submittedAtOf = (a: Assessment): string | undefined => a.submittedAt ?? (a.rev === undefined && worthDoing(a) ? a.at : undefined);
 
 const hash = (t: string) => createHash("sha1").update(t).digest("hex").slice(0, 12);
 const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n)}…` : t);
@@ -59,6 +67,7 @@ function titleOf(s: FingerprintStat, ruleTitle?: (id: string) => string | undefi
   const [kind, ...rest] = s.fingerprint.split("|");
   if (kind === "memory" && rest[0] === "boundary-write") return "越界写入：worktree 会话改到了主检出目录或其他会话的 worktree";
   if (kind === "memory") { const id = rest[0] ?? ""; return `记忆强约束「${ruleTitle?.(id) ?? id}」重试用尽仍未通过`; }
+  if (s.fingerprint.startsWith(DESIGN_GATE_UNVERIFIED)) return `部署前界面检查没跑起来：${rest.slice(1).join(" · ")}`.slice(0, 40);
   if (kind === "deploy") return `部署失败：${rest.slice(0, 3).join(" · ")}`.slice(0, 40);
   const [tool, ...more] = rest;
   return `${tool} 工具报错：${more.slice(-1)[0] ?? ""}`.slice(0, 40);
@@ -85,6 +94,8 @@ export interface ErrorStatsOptions {
   repoRoot?: string;
   /** 单晚评估花费上限（美元） */
   assessBudgetUsd?: number;
+  /** 这个指纹的经验升级在自愈里的结果：已上线（记成「已修复」）就给出时刻，用来核对升级后同类问题降没降 */
+  promotionOutcome?: (fingerprint: string) => { fixedAt: string } | undefined;
   now?: () => Date;
   log?: (m: string) => void;
   /** 采集账对不上时发服务通知（不依赖自愈，人能直接看到） */
@@ -163,6 +174,7 @@ export class ErrorStatsService {
       fresh += await collectDeploys(co);
       fresh += await collectEnforcementExhausted(co);
       fresh += await collectFlaky(co);
+      fresh += await collectDesignGate(co);
     } catch (e) { this.options.log?.(`待处理预演采集失败：${(e as Error).message}`); }
     const stats = store.stats();
     const recent = store.stats({ days: GATE_FLAKY_WINDOW_DAYS });
@@ -206,7 +218,7 @@ export class ErrorStatsService {
       let collectionError: unknown;
       try {
       run.byKind.tool = await collectToolFailures(co);
-      run.byKind.deploy = await collectDeploys(co);
+      run.byKind.deploy = await collectDeploys(co) + await collectDesignGate(co);
       run.byKind.memory = await collectEnforcementExhausted(co);
       run.byKind.flaky = await collectFlaky(co);
       run.added = run.byKind.tool + run.byKind.deploy + run.byKind.memory + run.byKind.flaky;
@@ -285,7 +297,8 @@ export class ErrorStatsService {
       return r.value;
     };
     const items: Array<ReturnType<typeof statsItem>> = [];
-    const pending = [...stats.values()].filter((s) => s.kind !== "flaky" && !!triggerOf(s, recent.get(s.fingerprint)?.total)).sort((a, b) => b.total - a.total);
+    // 先评最费的：按估算浪费的轮次从大到小（部署失败一次白费一轮，比工具报错贵得多），不再只看次数
+    const pending = [...stats.values()].filter((s) => s.kind !== "flaky" && !!triggerOf(s, recent.get(s.fingerprint)?.total)).sort((a, b) => wastedTurns(b) - wastedTurns(a) || b.total - a.total);
     for (const s of pending) {
       if (items.length >= MAX_NEW_TODOS_PER_RUN) { run.deferred++; continue; }
       const a = await evaluate(s);
@@ -295,7 +308,7 @@ export class ErrorStatsService {
       items.push(statsItem(s.fingerprint, a, triggerOf(s, recent.get(s.fingerprint)?.total) ?? undefined));
       store.save();
     }
-    items.push(...await this.promotions(run, stats, () => run.assessed! < MAX_ASSESS_PER_RUN && spent < budget, (usd) => { spent += usd; }, addNote));
+    items.push(...await this.promotions(run, stats, () => spent < budget, (usd) => { spent += usd; }, addNote));
     options.intake?.submit(items);
     run.submitted = (run.submitted ?? 0) + items.length; // 另一来源（链路分诊）也可能已经投过
     // 历史页只留摘要：标题 / 结论 / 把握 / 理由（处置与决定都在自愈里）
@@ -305,34 +318,78 @@ export class ErrorStatsService {
   }
 
   /**
-   * 经验升级（P3）：出现在 ≥3 个不同日期的指纹另评一次「要不要升级成规则 / 测试 / 文档」。
-   * 排在普通评估之后，共用单晚个数 / 花费上限；只有这一轮新评出「值得升级」的才投（已经提过的在自愈里等人，不重复提）。
+   * 经验升级（P3）：出现在 ≥3 个不同日期的指纹另评一次「要不要升级成规则 / 测试 / 文档 / 工具流程改造」。
+   * - 排在普通评估之后，共用单晚花费上限；评多少条只看花费（另有防失控的条数上限），按估算浪费的轮次从大到小评。
+   * - 评出「值得升级」的每晚最多投 MAX_PROMOTE_SUBMIT_PER_RUN 条给人，其余留着（没有 submittedAt），之后每晚按浪费从大到小补投；已经投过的不重复提。
+   * - 已上线的升级先核对效果：没降下来的带着前后次数重评一次（换形式），重评出新提议照常投。
    */
   private async promotions(run: RunRecord, stats: Map<string, FingerprintStat>, canSpend: () => boolean, onSpend: (usd: number) => void, addNote: (t: string) => void): Promise<Array<ReturnType<typeof promoteItem>>> {
     const { store, options } = this;
-    if (!options.port) return [];
     const now = this.now();
+    this.checkPromotionEffects(now, addNote);
+    if (!options.port) return [];
     const guiRoot = options.guiRoot ?? process.env["PI_AGENT_GUI_ROOT"] ?? join(homedir(), ".pi-agent-gui");
-    const out: Array<ReturnType<typeof promoteItem>> = [];
+    const byWaste = (a: FingerprintStat, b: FingerprintStat) => wastedTurns(b) - wastedTurns(a) || (b.days ?? 0) - (a.days ?? 0) || b.total - a.total;
     const pending = [...stats.values()]
       .filter((s) => promoteCandidate(s) && needsPromotion(store.state.promotions?.[s.fingerprint], s.days ?? 0, now))
-      .sort((a, b) => (b.days ?? 0) - (a.days ?? 0) || b.total - a.total);
+      .sort(byWaste);
     let tried = 0;
     for (const s of pending) {
-      if (tried >= MAX_PROMOTE_PER_RUN || !canSpend()) { run.deferred++; continue; }
+      if (tried >= MAX_PROMOTE_ASSESS_PER_RUN || !canSpend()) { run.deferred++; continue; }
       tried++;
+      const prev = store.state.promotions?.[s.fingerprint];
+      const failed = prev?.effect?.verdict === "not-reduced" && !prev.effect.reassessedAt ? prev : undefined;
       const context = buildAssessmentContext(s, { store, guiRoot, now, sessionTitle: this.bindings().titleOf, ...(options.repoRoot ? { repoRoot: options.repoRoot } : {}), ...(options.ruleInfo ? { ruleInfo: options.ruleInfo } : {}) });
-      const r = await assessPromotion({ port: options.port, stat: s, context, now: this.now });
+      const r = await assessPromotion({ port: options.port, stat: s, context, now: this.now, ...(failed ? { prior: { title: failed.title, ...(failed.promoteTo ? { promoteTo: failed.promoteTo } : {}), effect: failed.effect! } } : {}) });
       onSpend(r.costUsd); run.costUsd = Math.round((run.costUsd + r.costUsd) * 1e6) / 1e6; run.assessed!++;
-      if (!r.ok) { addNote(`经验升级评估失败：${r.error}`); continue; }
-      (store.state.promotions ??= {})[s.fingerprint] = r.value; store.save();
-      // 不投的也留在历史页（投了的由调用方和普通候选一起记）
+      if (!r.ok) {
+        addNote(`经验升级评估失败：${r.error}`);
+        // 重评没成功：记下已经试过，免得每晚带着同一个结果反复重评；30 天后的常规复评仍会再来
+        if (failed) { failed.effect!.reassessedAt = now.toISOString(); store.save(); }
+        continue;
+      }
+      // 重评过的把上一次的效果结论留在新评估上（标成已重评），历史页能看到「上次没拦住」
+      (store.state.promotions ??= {})[s.fingerprint] = failed ? { ...r.value, effect: { ...failed.effect!, reassessedAt: now.toISOString() } } : r.value;
+      store.save();
+      // 不值得的留在历史页；值得的等下面统一排队投递
       if (!worthDoing(r.value)) { run.assessments = [...(run.assessments ?? []), { title: `经验升级：${r.value.title}`, verdict: r.value.verdict, confidence: r.value.confidence, reason: r.value.reason }]; continue; }
       run.worth!++;
-      out.push(promoteItem(s.fingerprint, r.value));
     }
-    if (out.length) addNote(`经验升级提议 ${out.length} 条（${out.map((i) => i.title.replace(/^经验升级：/, "")).join("、").slice(0, 80)}）`);
+    // 投递：所有评出「值得」还没投过的（含前几晚留下的），按浪费从大到小，每晚最多 MAX_PROMOTE_SUBMIT_PER_RUN 条
+    const waiting = Object.entries(store.state.promotions ?? {})
+      .filter(([fp, a]) => worthDoing(a) && !submittedAtOf(a) && stats.has(fp))
+      .map(([fp, a]) => ({ a, s: stats.get(fp)! }))
+      .sort((x, y) => byWaste(x.s, y.s));
+    const out: Array<ReturnType<typeof promoteItem>> = [];
+    for (const { a, s } of waiting) {
+      if (out.length >= MAX_PROMOTE_SUBMIT_PER_RUN) { run.deferred++; continue; }
+      a.submittedAt = now.toISOString();
+      out.push(promoteItem(s.fingerprint, a));
+    }
+    if (out.length) { store.save(); addNote(`经验升级提议 ${out.length} 条（${out.map((i) => i.title.replace(/^经验升级：/, "")).join("、").slice(0, 80)}）${waiting.length > out.length ? `，另有 ${waiting.length - out.length} 条排队` : ""}`); }
     return out;
+  }
+
+  /**
+   * 升级上线后有没有用：已投给人、在自愈里记成「已修复」的升级，上线满一个观察窗口后比较前后次数，结果记在评估上。
+   * 没降下来的由 needsPromotion 带着这个结果重评一次；降了的只记录。不调模型。
+   */
+  private checkPromotionEffects(now: Date, addNote: (t: string) => void): void {
+    const { store, options } = this;
+    if (!options.promotionOutcome) return;
+    const failed: string[] = [];
+    for (const [fp, a] of Object.entries(store.state.promotions ?? {})) {
+      if (!submittedAtOf(a) || a.effect) continue;
+      let outcome: { fixedAt: string } | undefined;
+      try { outcome = options.promotionOutcome(fp); } catch { continue; }
+      if (!outcome) continue;
+      const effect = promotionEffect(store, fp, outcome.fixedAt, now);
+      if (!effect) continue;
+      a.effect = effect;
+      if (effect.verdict === "not-reduced") failed.push(`${a.title}（上线前 ${effect.before} 次 → 上线后 ${effect.after} 次）`);
+    }
+    if (failed.length) addNote(`升级上线后没降下来 ${failed.length} 条，换形式重评：${failed.join("、").slice(0, 120)}`);
+    store.save();
   }
 }
 

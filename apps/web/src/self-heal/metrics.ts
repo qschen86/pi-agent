@@ -19,7 +19,7 @@
  * - 夜间兜底：每晚 03:00 自愈夜检照常取走当前越线的指标候选，确保不会漏检。
  */
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import {
@@ -210,26 +210,83 @@ function median(values: number[]): number | null {
   return sorted[Math.floor(sorted.length / 2)]!;
 }
 
-/** 读取 when-idle/runs 里的流程耗时存档（与 stats.ts 同口径）。 */
-function readRunTimesMap(runsDir: string): Map<string, RunTimes> {
+const deployHistoryCache = new Map<string, { mtimeMs: number; size: number; valid: DeployHistoryEntry[] }>();
+const runFileCache = new Map<string, { mtimeMs: number; size: number; sha: string | null; times: RunTimes | undefined }>();
+
+function readValidDeployHistory(historyFile: string): DeployHistoryEntry[] {
+  let st: { mtimeMs: number; size: number };
+  try { st = statSync(historyFile); } catch { return []; }
+  const cached = deployHistoryCache.get(historyFile);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.valid;
+  const valid: DeployHistoryEntry[] = [];
+  try {
+    const lines = readFileSync(historyFile, "utf8").split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      const entry = parseDeployHistoryLine(lines[i]!, i);
+      if (!entry || (entry.state !== "ok" && entry.state !== "failed")) continue;
+      valid.push(entry);
+    }
+  } catch { /* 日志不可读时返回空样本 */ }
+  if (deployHistoryCache.size >= 8) {
+    const oldest = deployHistoryCache.keys().next().value;
+    if (oldest) deployHistoryCache.delete(oldest);
+  }
+  deployHistoryCache.set(historyFile, { mtimeMs: st.mtimeMs, size: st.size, valid });
+  return valid;
+}
+
+function readOneRunFile(file: string): { sha: string | null; times: RunTimes | undefined } | null {
+  let st: { mtimeMs: number; size: number };
+  try { st = statSync(file); } catch { return null; }
+  const cached = runFileCache.get(file);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return { sha: cached.sha, times: cached.times };
+  try {
+    const run = JSON.parse(readFileSync(file, "utf8"));
+    const t = runTimes(run);
+    const sha = typeof run.sha === "string" ? run.sha.slice(0, 7).toLowerCase() : null;
+    if (runFileCache.size >= 512) {
+      const oldest = runFileCache.keys().next().value;
+      if (oldest) runFileCache.delete(oldest);
+    }
+    runFileCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, sha, times: t });
+    return { sha, times: t };
+  } catch { return null; }
+}
+
+/** 读取 when-idle/runs 里的流程耗时存档（与 stats.ts 同口径）：优先按窗口里出现的 sha 直接按文件名读，避免每次全扫几百个历史文件。 */
+function readRunTimesMap(runsDir: string, wantedShas?: Set<string>): Map<string, RunTimes> {
   const runs = new Map<string, RunTimes>();
   if (!existsSync(runsDir)) return runs;
   try {
+    if (wantedShas && wantedShas.size > 0) {
+      let missing = false;
+      for (const sha of wantedShas) {
+        if (!/^[a-f0-9]{7}$/.test(sha)) { missing = true; continue; }
+        const parsed = readOneRunFile(join(runsDir, `${sha}.json`));
+        if (parsed?.times && parsed.sha) runs.set(parsed.sha, parsed.times);
+        else missing = true;
+      }
+      if (!missing) return runs;
+      // 仅对非 <7位hex>.json 的兼容文件名兜底扫描（常见路径下 runs/ 均按 <sha7>.json 命名，0 次额外读盘）
+      for (const name of readdirSync(runsDir)) {
+        if (!name.endsWith(".json") || /^[a-f0-9]{7}\.json$/i.test(name)) continue;
+        const parsed = readOneRunFile(join(runsDir, name));
+        if (parsed?.times && parsed.sha) runs.set(parsed.sha, parsed.times);
+      }
+      return runs;
+    }
     for (const name of readdirSync(runsDir)) {
       if (!name.endsWith(".json")) continue;
-      try {
-        const run = JSON.parse(readFileSync(join(runsDir, name), "utf8"));
-        const t = runTimes(run);
-        if (t && typeof run.sha === "string") runs.set(run.sha.slice(0, 7).toLowerCase(), t);
-      } catch { /* 单条坏文件不影响其余部署 */ }
+      const parsed = readOneRunFile(join(runsDir, name));
+      if (parsed?.times && parsed.sha) runs.set(parsed.sha, parsed.times);
     }
   } catch { /* runs 目录不可读时降级为无耗时样本 */ }
   return runs;
 }
 
-/** 评估过去 20 次有效 CI 部署的成功率与次均成功耗时。 */
-export function evaluateDeployMetrics(
-  deployRoot?: string,
+function evaluateDeployFromValid(
+  valid: DeployHistoryEntry[],
+  runsDir: string,
   opts: { windowSize?: number; minSamples?: number; minSuccessRate?: number; maxAvgOkDurationMs?: number; sinceMs?: number } = {}
 ): DeployMetricSnapshot {
   const windowSize = Math.max(1, opts.windowSize ?? METRIC_THRESHOLDS.deploy.windowSize);
@@ -237,27 +294,16 @@ export function evaluateDeployMetrics(
   const minSuccessRate = opts.minSuccessRate ?? METRIC_THRESHOLDS.deploy.minSuccessRate;
   const maxAvgOkDurationMs = opts.maxAvgOkDurationMs ?? METRIC_THRESHOLDS.deploy.maxAvgOkDurationMs;
 
-  const root = deployRoot ?? process.env["PI_AGENT_GUI_ROOT"] ?? join(homedir(), ".pi-agent-gui");
-  const dirs = whenIdleDirs(root);
-  const historyFile = join(dirs.home, "history.log");
-
-  const valid: DeployHistoryEntry[] = [];
-  if (existsSync(historyFile)) {
-    try {
-      const lines = readFileSync(historyFile, "utf8").split("\n");
-      for (let i = 0; i < lines.length; i++) {
-        const entry = parseDeployHistoryLine(lines[i]!, i);
-        if (!entry || (entry.state !== "ok" && entry.state !== "failed")) continue;
-        valid.push(entry);
-      }
-    } catch { /* 日志不可读时返回空样本 */ }
-  }
-
   // 观察期：只认修复上线之后的新部署；旧窗口里的失败 / 慢部署是修复前的，不能拿来再判一次
   const observed = opts.sinceMs !== undefined;
   const counted = observed ? valid.filter((e) => (e.atMs ?? 0) > opts.sinceMs!) : valid;
   const windowEntries = counted.slice(-windowSize);
-  const runs = windowEntries.length ? readRunTimesMap(join(dirs.home, "runs")) : new Map<string, RunTimes>();
+  const wantedShas = new Set<string>();
+  for (const e of windowEntries) {
+    wantedShas.add((e.deployedSha || e.sha).slice(0, 7).toLowerCase());
+    wantedShas.add(e.sha.slice(0, 7).toLowerCase());
+  }
+  const runs = windowEntries.length ? readRunTimesMap(runsDir, wantedShas) : new Map<string, RunTimes>();
 
   const recentSamples: DeployWindowSample[] = windowEntries.map((e) => {
     const shaKey = (e.deployedSha || e.sha).slice(0, 7).toLowerCase();
@@ -341,6 +387,16 @@ export function evaluateDeployMetrics(
     recentSamples,
     ...(observing ? { observation: { sinceAt: new Date(opts.sinceMs!).toISOString(), sampleCount, need: minSamples } } : {})
   };
+}
+
+/** 评估过去 20 次有效 CI 部署的成功率与次均成功耗时。 */
+export function evaluateDeployMetrics(
+  deployRoot?: string,
+  opts: { windowSize?: number; minSamples?: number; minSuccessRate?: number; maxAvgOkDurationMs?: number; sinceMs?: number } = {}
+): DeployMetricSnapshot {
+  const root = deployRoot ?? process.env["PI_AGENT_GUI_ROOT"] ?? join(homedir(), ".pi-agent-gui");
+  const dirs = whenIdleDirs(root);
+  return evaluateDeployFromValid(readValidDeployHistory(join(dirs.home, "history.log")), join(dirs.home, "runs"), opts);
 }
 
 /**
@@ -676,9 +732,13 @@ export class MetricSelfHealService {
     });
   }
 
-  /** CI 两项指标各自按观察期评估：没有观察起点的那项就是完整窗口。 */
+  /** CI 两项指标各自按观察期评估：共享一次 history.log 读取，不再重复读盘 3 遍。 */
   private evaluateDeploy(): { base: DeployMetricSnapshot; rate: DeployMetricSnapshot; dur: DeployMetricSnapshot } {
-    const base = evaluateDeployMetrics(this.opts.deployRoot);
+    const root = this.opts.deployRoot ?? process.env["PI_AGENT_GUI_ROOT"] ?? join(homedir(), ".pi-agent-gui");
+    const dirs = whenIdleDirs(root);
+    const valid = readValidDeployHistory(join(dirs.home, "history.log"));
+    const runsDir = join(dirs.home, "runs");
+    const base = evaluateDeployFromValid(valid, runsDir);
     const since = (key: string) => {
       const ms = this.opts.observeSince?.(key);
       return ms !== undefined && Number.isFinite(ms) ? { sinceMs: ms } : undefined;
@@ -686,12 +746,60 @@ export class MetricSelfHealService {
     const rateSince = since(DEPLOY_RATE_KEY), durSince = since(DEPLOY_DURATION_KEY);
     return {
       base,
-      rate: rateSince ? evaluateDeployMetrics(this.opts.deployRoot, rateSince) : base,
-      dur: durSince ? evaluateDeployMetrics(this.opts.deployRoot, durSince) : base
+      rate: rateSince ? evaluateDeployFromValid(valid, runsDir, rateSince) : base,
+      dur: durSince ? evaluateDeployFromValid(valid, runsDir, durSince) : base
     };
   }
 
-  snapshot(): MetricSelfHealSnapshot {
+  private buildItems(
+    rate: DeployMetricSnapshot,
+    dur: DeployMetricSnapshot,
+    route: RouteMetricSnapshot,
+    externalWrite: ExternalWriteMetricSnapshot,
+    persist: boolean
+  ): IntakeItem[] {
+    const items: IntakeItem[] = [];
+    if (rate.successRateStatus === "alert") {
+      const alertId = persist
+        ? this.upsertBundle(DEPLOY_RATE_KEY, "ci-deploy-success-rate", { deploy: rate })
+        : this.index.byKey[DEPLOY_RATE_KEY]?.alertId;
+      items.push(buildSuccessRateItem(rate, alertId));
+    }
+    if (dur.avgDurationStatus === "alert") {
+      const alertId = persist
+        ? this.upsertBundle(DEPLOY_DURATION_KEY, "ci-deploy-avg-duration", { deploy: dur })
+        : this.index.byKey[DEPLOY_DURATION_KEY]?.alertId;
+      items.push(buildAvgDurationItem(dur, alertId));
+    }
+    for (const entry of route.routes) {
+      if (entry.disconnectStatus === "alert") {
+        const key = `metric:remote-route:disconnect:${entry.key}`;
+        const alertId = persist
+          ? this.upsertBundle(key, "route-disconnect", { route, routeEntry: entry })
+          : this.index.byKey[key]?.alertId;
+        items.push(buildRouteDisconnectItem(route, entry, alertId));
+      }
+      if (entry.speedStatus === "alert" || entry.rttStatus === "alert") {
+        const key = `metric:remote-route:speed:${entry.key}`;
+        const alertId = persist
+          ? this.upsertBundle(key, "route-speed", { route, routeEntry: entry })
+          : this.index.byKey[key]?.alertId;
+        items.push(buildRouteSpeedItem(route, entry, alertId));
+      }
+    }
+    for (const entry of externalWrite.runtimes) {
+      if (entry.status !== "alert") continue;
+      const key = externalWriteMetricKey(entry.runtimeKind);
+      const alertId = persist
+        ? this.upsertBundle(key, "external-write-conflicts", { externalWrite, externalWriteEntry: entry })
+        : this.index.byKey[key]?.alertId;
+      items.push(buildExternalWriteItem(externalWrite, entry, alertId));
+    }
+    return items;
+  }
+
+  /** 一次评估同时产出页面快照与只读越线候选，避免 overview() 连调 snapshot() + collect() 重复算两遍。 */
+  snapshotWithItems(): { snapshot: MetricSelfHealSnapshot; items: IntakeItem[] } {
     const now = this.now();
     const { base, rate, dur } = this.evaluateDeploy();
     const deploy = mergeObservedDeploy(base, rate, dur);
@@ -702,14 +810,21 @@ export class MetricSelfHealService {
       now
     });
     const route = this.evaluateRoute(now);
-    return {
+    const externalWrite = evaluateExternalWrites(this.opts.readExternalWriteSamples?.(now) ?? [], now);
+    const snapshot: MetricSelfHealSnapshot = {
       generatedAt: now.toISOString(),
       deploy,
       cache,
       route,
-      externalWrite: evaluateExternalWrites(this.opts.readExternalWriteSamples?.(now) ?? [], now),
+      externalWrite,
       thresholds: METRIC_THRESHOLDS
     };
+    const items = this.buildItems(rate, dur, route, externalWrite, false);
+    return { snapshot, items };
+  }
+
+  snapshot(): MetricSelfHealSnapshot {
+    return this.snapshotWithItems().snapshot;
   }
 
   /**
@@ -720,44 +835,8 @@ export class MetricSelfHealService {
     const now = this.now();
     const { base: deploy, rate, dur } = this.evaluateDeploy();
     const route = this.evaluateRoute(now);
-    const items: IntakeItem[] = [];
-    if (rate.successRateStatus === "alert") {
-      const alertId = opts.persist
-        ? this.upsertBundle(DEPLOY_RATE_KEY, "ci-deploy-success-rate", { deploy: rate })
-        : this.index.byKey[DEPLOY_RATE_KEY]?.alertId;
-      items.push(buildSuccessRateItem(rate, alertId));
-    }
-    if (dur.avgDurationStatus === "alert") {
-      const alertId = opts.persist
-        ? this.upsertBundle(DEPLOY_DURATION_KEY, "ci-deploy-avg-duration", { deploy: dur })
-        : this.index.byKey[DEPLOY_DURATION_KEY]?.alertId;
-      items.push(buildAvgDurationItem(dur, alertId));
-    }
-    for (const entry of route.routes) {
-      if (entry.disconnectStatus === "alert") {
-        const key = `metric:remote-route:disconnect:${entry.key}`;
-        const alertId = opts.persist
-          ? this.upsertBundle(key, "route-disconnect", { route, routeEntry: entry })
-          : this.index.byKey[key]?.alertId;
-        items.push(buildRouteDisconnectItem(route, entry, alertId));
-      }
-      if (entry.speedStatus === "alert" || entry.rttStatus === "alert") {
-        const key = `metric:remote-route:speed:${entry.key}`;
-        const alertId = opts.persist
-          ? this.upsertBundle(key, "route-speed", { route, routeEntry: entry })
-          : this.index.byKey[key]?.alertId;
-        items.push(buildRouteSpeedItem(route, entry, alertId));
-      }
-    }
     const externalWrite = evaluateExternalWrites(this.opts.readExternalWriteSamples?.(now) ?? [], now);
-    for (const entry of externalWrite.runtimes) {
-      if (entry.status !== "alert") continue;
-      const key = externalWriteMetricKey(entry.runtimeKind);
-      const alertId = opts.persist
-        ? this.upsertBundle(key, "external-write-conflicts", { externalWrite, externalWriteEntry: entry })
-        : this.index.byKey[key]?.alertId;
-      items.push(buildExternalWriteItem(externalWrite, entry, alertId));
-    }
+    const items = this.buildItems(rate, dur, route, externalWrite, !!opts.persist);
     return { items, deploy, route };
   }
 

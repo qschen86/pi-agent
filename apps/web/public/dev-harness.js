@@ -1,6 +1,6 @@
 "use strict";
 // Settings → 基础 → 研发 harness（docs/requirements/development-harness §P1b）：只读。
-// 四块：现在卡着的、指标与按周趋势、返工来源、全部改动（点进去看一项改动的时间线）。
+// 五块：现在卡着的、指标与按周趋势、返工来源、上线后质量、全部改动（点进去看一项改动的时间线）。
 // 数据来自 /api/development-harness/*（服务端从会话、部署历史、自愈 / 诊断记录现算，缓存 60 秒）。
 (() => {
   const ROOT = "#/settings/devharness";
@@ -183,6 +183,43 @@
       ]);
   }
 
+  /** 上线后质量：和上面的「返工来源」成对，一个讲上线前、一个讲上线后。数据来自基线接口的 postRelease / reverseCheck。 */
+  function postSection() {
+    const w = st.week;
+    const p = w?.postRelease, rc = w?.reverseCheck;
+    const proven = rc?.byVerdict?.proven || 0;
+    const recent = (p?.recent || []).slice(0, 5), hot = (p?.hotFiles || []).slice(0, 5);
+    const recentRow = (r) => {
+      const text = h("span", { class: "settings-row-text" },
+        h("span", { class: "dvh-row-title" }, h("b", {}, r.title || `上线 ${String(r.sha || "").slice(0, 7)}`)),
+        h("p", { class: "dvh-reason" }, `上线 ${num(r.by?.hours)} 小时后被修：${r.by?.subject || "修复类提交"}`));
+      return r.changeId
+        ? h("a", { class: "settings-row settings-row-link dvh-row", href: `${ROOT}/c-${encodeURIComponent(r.changeId)}` }, text, h("span", { class: "settings-row-chev", "aria-hidden": "true" }, "›"))
+        : h("div", { class: "settings-row dvh-row" }, text);
+    };
+    return h("section", { class: "dvh-section", "aria-labelledby": "dvh-post", "data-dvh-post": "" },
+      h("div", { class: "dvh-section-head" }, h("h2", { id: "dvh-post" }, "上线后质量"), h("small", {}, "近 7 天上线的改动")),
+      !w ? skeleton(2, "正在读取上线后质量…")
+        : !p ? h("p", { class: "empty dvh-empty" }, "暂时读不到上线后的返修记录。")
+        : [
+          h("dl", { class: "dvh-stats dvh-stats-3" },
+            h("div", {}, h("dt", {}, `${p.windowHours} 小时返修`), h("dd", {}, p.releases ? pct(p.reworkRate) : "—"), h("small", {}, p.releases ? `${p.releases} 次里 ${p.reworked} 次` : "还没有可算的上线")),
+            h("div", {}, h("dt", {}, "还在观察"), h("dd", {}, `${p.pending} 次`), h("small", {}, `不满 ${p.windowHours} 小时`)),
+            h("div", {}, h("dt", {}, "反向验证"), h("dd", {}, rc ? `${rc.changes} 项` : "—"), h("small", {}, !rc || !rc.changes ? "还没有记录" : proven === rc.changes ? "都证明有效" : `${proven} 项证明有效`))),
+          recent.length ? h("div", { class: "card settings-rows dvh-rows", "data-dvh-post-recent": "" },
+            h("div", { class: "settings-row dvh-subhead" }, h("span", { class: "settings-row-text" }, h("b", {}, "最近被返修的上线"))),
+            ...recent.map(recentRow)) : null,
+          hot.length ? h("div", { class: "card settings-rows dvh-rows", "data-dvh-post-hot": "" },
+            h("div", { class: "settings-row dvh-subhead" }, h("span", { class: "settings-row-text" }, h("b", {}, "返修最多的文件"))),
+            ...hot.map((f) => {
+              const i = f.file.lastIndexOf("/");
+              return h("div", { class: "settings-row" },
+                h("span", { class: "settings-row-text" }, h("b", { class: "dvh-file" }, f.file.slice(i + 1)), i > 0 ? h("p", { class: "dvh-file" }, f.file.slice(0, i)) : null),
+                h("span", { class: "dvh-count" }, `${f.count} 次`));
+            })) : null
+        ]);
+  }
+
   function chips(label, key, options) {
     return h("div", { class: "dvh-filter" }, h("span", { class: "dvh-filter-label", id: `dvh-f-${key}` }, label),
       h("div", { class: "rt-chips", role: "group", "aria-labelledby": `dvh-f-${key}` }, ...options.map(([v, text]) =>
@@ -228,7 +265,7 @@
   function homeView() {
     if (st.error && !st.all) return errorState("暂时读不到研发记录", st.error, () => void loadOverview());
     return h("div", { class: "dvh-home" },
-      stuckSection(), metricsSection(), reworkSection(), listSection(),
+      stuckSection(), metricsSection(), reworkSection(), postSection(), listSection(),
       st.generatedAt ? h("p", { class: "dvh-foot" }, `数据更新于 ${when(Date.parse(st.generatedAt))}，每分钟最多重算一次。一项改动 = 一个有提交或部署记录的独立工作区会话。`) : null);
   }
 

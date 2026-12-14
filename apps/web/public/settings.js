@@ -66,6 +66,8 @@
     securityharness: '<path d="M12 3.4 19 6.2v5.4c0 4.5-3 7.6-7 9-4-1.4-7-4.5-7-9V6.2l7-2.8z"/><path d="M9.2 12.1 11.1 14l3.8-4"/>',
     // 研发 harness：提交节点连成的分支
     devharness: '<circle cx="6.5" cy="5.8" r="2.2"/><circle cx="6.5" cy="18.2" r="2.2"/><circle cx="17.5" cy="8.6" r="2.2"/><path d="M6.5 8v8M17.5 10.8c0 3.6-4.4 4.6-8.8 5.6"/>',
+    // 记忆 harness：和「记忆」同一本摊开的书（同一个概念不换图标）
+    memoryharness: '<path d="M12 7.1c-1.6-1.5-3.8-2.1-6.8-1.8a1.2 1.2 0 0 0-1.1 1.2v10.4a1.2 1.2 0 0 0 1.3 1.2c2.8-.3 4.8.2 6.6 1.6 1.8-1.4 3.8-1.9 6.6-1.6a1.2 1.2 0 0 0 1.3-1.2V6.5a1.2 1.2 0 0 0-1.1-1.2c-3-.3-5.2.3-6.8 1.8z"/><path d="M12 7.1v12.6"/>',
     // 迭代升级：圆角立方体
     upgrades: '<path d="M12 3.6 19.8 8v8L12 20.4 4.2 16V8z"/><path d="M4.2 8 12 12.4 19.8 8M12 12.4v8"/>',
   };
@@ -83,7 +85,7 @@
     // 原「授权」：通知权限挪去通知页后只剩设备权限。
     { id: "permissions", group: "general", label: "设备权限", desc: "剪贴板、相册与屏幕方向" },
     { id: "remote", group: "general", label: "网络及设备", desc: "扫码配对手机，端到端加密访问" },
-    { id: "login", group: "general", label: "登录会话", desc: "查看在线设备，吊销或退出" },
+    { id: "login", group: "general", label: "登录会话", desc: "查看登录设备，管理登录会话" },
     { id: "runtimes", group: "runtime", label: "运行时接入", desc: "连接检查与模型" },
     { id: "resources", group: "runtime", label: "账户资源", desc: "模型、搜索、抓取的凭据与余额" },
     { id: "upgrades", group: "runtime", label: "迭代升级", desc: "新稳定版检测与更新记录" },
@@ -91,6 +93,7 @@
     { id: "designharness", group: "harness", label: "设计", desc: "基础规范、Loop 与核心文件" },
     { id: "devharness", group: "harness", label: "研发", desc: "改动进度、卡点与返工" },
     { id: "securityharness", group: "harness", label: "安全", desc: "可逆脱敏、规则词库与防护链路" },
+    { id: "memoryharness", group: "harness", label: "记忆", desc: "待拍板事项、成效与强约束规则" },
     { id: "stats", group: "harness", label: "统计", desc: "消耗、会话、部署的趋势与拆解", href: "#/stats", external: true },
     { id: "selfheal", group: "harness", label: "自愈", desc: "夜间检查、分层与待处理" },
   ];
@@ -1143,7 +1146,8 @@
     const dh = section() === "designharness" ? window.piDesignHarness?.navigation?.() : null;
     const sec = section() === "securityharness" ? window.piSecurityHarness?.navigation?.() : null;
     const dvh = section() === "devharness" ? window.piDevHarness?.navigation?.() : null;
-    const harness = dh || sec || dvh;
+    const mh = section() === "memoryharness" ? window.piMemoryHarness?.navigation?.() : null;
+    const harness = dh || sec || dvh || mh;
     const shPending = shPendingRoute();
     const sh = shBoardRoute();
     const shRoundId = shRoundRoute();
@@ -1178,13 +1182,13 @@
       // 完整路由环境下由 router-stack 统一退栈回能力增强列表页；仅加载 settings.js 的单测环境兜底就地回首页。
       ...(connSub && !window.piRouter && typeof window.route !== "function" ? { onclick: (ev) => { ev.preventDefault(); connectionHome(); } } : {}),
     };
-    return { title, backAttrs, backTarget, backLabel, headAction, dh, sec, dvh };
+    return { title, backAttrs, backTarget, backLabel, headAction, dh, sec, dvh, mh };
   }
 
   function settingsHeader(nav) {
     const closeIcon = h("span", { class: "settings-close-icon", "aria-hidden": "true" });
     closeIcon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m7 7 10 10M17 7 7 17"/></svg>';
-    return h("header", { class: "settings-app-head page-navigation-head", "data-design-harness-inner": nav.dh?.internal ? "true" : null, "data-security-harness-inner": nav.sec?.internal ? "true" : null, "data-dev-harness-inner": nav.dvh?.internal ? "true" : null },
+    return h("header", { class: "settings-app-head page-navigation-head", "data-design-harness-inner": nav.dh?.internal ? "true" : null, "data-security-harness-inner": nav.sec?.internal ? "true" : null, "data-dev-harness-inner": nav.dvh?.internal ? "true" : null, "data-memory-harness-inner": nav.mh?.internal ? "true" : null },
       h("div", { class: "settings-head-row" },
         // 目录页（平台 / 应用设置首页）的返回和「关闭」去的是同一个地方：只留关闭胶囊。
         rootSection() ? null : h("a", nav.backAttrs, backIcon()),
@@ -1733,6 +1737,18 @@
     return modulePlaceholder("研发 harness", !!s.devHarnessLoading);
   }
 
+  function memoryHarnessSection() {
+    if (window.piMemoryHarness) return window.piMemoryHarness.render();
+    const s = state();
+    if (!s.memoryHarnessLoading) {
+      s.memoryHarnessLoading = true;
+      const loading = ensureSectionModule("memory-harness");
+      if (!loading) s.memoryHarnessLoading = false;
+      else void loading.finally(() => { s.memoryHarnessLoading = false; if (ui.view === "settings" && section() === "memoryharness") renderMain(); });
+    }
+    return modulePlaceholder("记忆 harness", !!s.memoryHarnessLoading);
+  }
+
   // 外部资源：主导航里的「资源」搬进设置，内容和 #/resources 是同一份（嵌入模式去掉它自己的页头）。
   function resourcesSection() {
     const s = state();
@@ -1787,34 +1803,167 @@
     await api("/api/auth/logout", { method: "POST", body: "{}" }).catch(() => {});
     location.href = "/login";
   }
+  // 仅用已知平台和客户端名做展示，不将 UA 当成唯一设备标识。
+  function loginDevice(session) {
+    const ua = session.userAgent || "";
+    const platform = /iPhone/i.test(ua) ? "iPhone" : /iPad/i.test(ua) ? "iPad" :
+      /Android/i.test(ua) ? "Android" : /Windows/i.test(ua) ? "Windows" :
+      /Macintosh|Mac OS/i.test(ua) ? "Mac" : /CrOS/i.test(ua) ? "ChromeOS" : /Linux/i.test(ua) ? "Linux" : "";
+    const client = session.kind === "device" ? "合己 App" : /Edg(e|A|iOS)?\//i.test(ua) ? "Edge" :
+      /Firefox|FxiOS/i.test(ua) ? "Firefox" : /SamsungBrowser/i.test(ua) ? "三星浏览器" :
+      /OPR\//i.test(ua) ? "Opera" : /Chrome|CriOS/i.test(ua) ? "Chrome" : /Safari/i.test(ua) ? "Safari" : "";
+    const icon = /iPhone|Android|iPad/.test(platform) ? "phone" : platform === "Mac" ? "laptop" : "desktop";
+    return { icon, name: [platform, client].filter(Boolean).join(" · ") || "未知设备" };
+  }
+
+  function loginIcon(type) {
+    const shapes = {
+      phone: '<rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 18.5h4M11 5h2"/>',
+      laptop: '<rect x="4" y="4" width="16" height="13" rx="2"/><path d="M4 17l-2 2q0 1 2 1h16q2 0 2-1l-2-2M10 17h4"/>',
+      desktop: '<rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v4m-4 0h8"/>',
+      history: '<path d="M3 11a9 9 0 1 1 2 7M3 5v6h6m3-4v6l3 2"/>',
+      arrow: '<path d="m6 9 6 6 6-6"/>'
+    };
+    const box = document.createElement("span");
+    box.innerHTML = `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round">${shapes[type]}</svg>`;
+    return box.firstElementChild;
+  }
+
   function loginSection() {
     const s = state();
     if (!s.authLoaded) void loadAuth();
     const a = s.auth;
-    const act = async (path, msg) => {
-      try { await api(path, { method: "POST", body: "{}" }); announce(msg); s.authError = ""; }
-      catch (error) { s.authError = error?.message || "操作失败"; }
-      await loadAuth();
-    };
-    const when = (iso) => iso ? new Date(iso).toLocaleString("zh-CN", { hour12: false }) : "—";
-    const head = h("div", { class: "settings-card-head" }, h("div", {},
-      h("h2", {}, "登录会话"),
-      h("p", { class: "muted small" }, "每次登录一个服务端会话：30 天到期、7 天不用自动失效，可以单独吊销。")));
     const error = s.authError ? h("p", { class: "field-error", role: "alert" }, s.authError,
-      h("button", { type: "button", class: "btn small", onclick: () => { s.authLoaded = false; s.authError = ""; renderMain(); } }, "重试")) : null;
-    if (!a) return h("section", { class: "card settings-card", "data-login-settings": "" }, head, error || skeletonRows(3, "正在读取登录会话…"));
-    if (!a.enabled || !a.public) return h("section", { class: "card settings-card", "data-login-settings": "" }, head,
-      error, h("p", { class: "muted small" }, "当前入口没有启用登录，没有可管理的登录会话。"));
-    return h("section", { class: "card settings-card", "data-login-settings": "" },
-      head, error,
-      h("table", { class: "rt-table" }, h("tbody", {}, (a.sessions || []).map((x) => h("tr", {},
-        h("td", { class: "small" }, `${when(x.createdAt)}${x.id === a.current ? "（当前）" : ""}`),
-        h("td", { class: "small muted" }, String(x.userAgent || "").slice(0, 60)),
-        h("td", {}, x.active ? h("span", { class: "badge ok" }, "有效") : h("span", { class: "badge" }, x.revokedAt ? "已吊销" : "已过期")),
-        h("td", {}, x.active && x.id !== a.current ? h("button", { type: "button", class: "btn small", onclick: () => act(`/api/auth/sessions/${x.id}/revoke`, "已吊销") }, "吊销") : null))))),
-      h("div", { class: "rt-actions" },
-        h("button", { type: "button", class: "btn", "data-login-revoke-others": "", onclick: () => act("/api/auth/revoke-others", "已退出其他登录") }, "退出其他登录"),
-        h("button", { type: "button", class: "btn", "data-login-logout": "", onclick: logout }, "退出登录")));
+      h("button", { type: "button", class: "btn small", onclick: loadAuth }, "重试")) : null;
+    const shell = (content) => h("section", { class: "card settings-card", "data-login-settings": "" }, content);
+    if (!a) return shell(error || skeletonRows(3, "正在读取登录会话…"));
+    if (!a.enabled || !a.public) return shell(error || h("p", { class: "muted small" }, "当前入口没有启用登录，没有可管理的登录会话。"));
+
+    const sessions = a.sessions || [];
+    const current = sessions.find(x => x.id === a.current);
+    const seen = x => x.lastSeenAt || x.createdAt;
+    const others = sessions.filter(x => x.active && x.id !== a.current)
+      .sort((x, y) => Date.parse(seen(y)) - Date.parse(seen(x)));
+    const history = sessions.filter(x => !x.active && x.id !== a.current);
+    const now = Date.now();
+    const day = ms => Math.floor((ms + 8 * 3600000) / 86400000);
+    function recent(iso) {
+      const ms = Date.parse(iso);
+      if (!Number.isFinite(ms)) return "—";
+      if (now >= ms && now - ms < 60000) return "刚刚";
+      const diff = day(now) - day(ms);
+      if (diff !== 0 && diff !== 1) return beijing(iso);
+      return (diff === 0 ? "今天 " : "昨天 ") + beijing(iso).slice(-5);
+    }
+
+    const view = h("div", { class: "login-sessions", "data-login-settings": "" });
+    // 同一台设备会在不同入口（主域 / 备用域）或重新配对后各留一条登录：列表按设备合并成一行，
+    // 展开才看到每条登录从哪个入口来、什么时候登录的。
+    function groupsOf(rows) {
+      const groups = [];
+      for (const row of rows) {
+        const name = loginDevice(row).name;
+        const group = groups.find(g => g.name === name);
+        if (group) group.entries.push(row); else groups.push({ name, entries: [row] });
+      }
+      for (const group of groups) group.entries.sort((x, y) => Date.parse(seen(y)) - Date.parse(seen(x)));
+      return groups;
+    }
+    const entryName = x => x.host || "未知入口";
+    function confirmExit(target) {
+      if (s.loginBusy || view.querySelector("dialog")) return;
+      const entries = target ? target.entries : others;
+      const mine = entries.length === 1 && entries[0].id === a.current;
+      const single = entries.length === 1 ? entries[0] : null;
+      const name = target ? target.name : "";
+      const hosts = [...new Set(entries.map(entryName).filter(h => h !== "未知入口"))];
+      const title = mine ? "退出当前登录？" : target ? "退出 " + name + "？" : "退出所有其他登录？";
+      const scope = mine ? "当前设备将返回登录页，其他登录不受影响。" : single ?
+        "仅退出 " + (single.host ? single.host + " 入口 " : "") + beijing(single.createdAt) + " 建立的这条登录，其他登录不受影响。" : target ?
+        "这台设备的 " + entries.length + " 条登录" + (hosts.length ? "（" + hosts.join("、") + "）" : "") + "都会失效，其他设备不受影响。" :
+        "只保留当前登录，其他登录都需要重新验证。";
+      const dialog = h("dialog", { "aria-labelledby": "login-confirm-title", "aria-describedby": "login-confirm-scope", onclose: () => dialog.remove() },
+        h("h1", { id: "login-confirm-title" }, title), h("p", { id: "login-confirm-scope" }, scope),
+        h("div", {},
+          h("button", { type: "button", class: "btn", autofocus: true, onclick: () => dialog.close() }, "取消"),
+          h("button", { type: "button", class: "btn danger", onclick: async () => {
+            if (s.loginBusy) return;
+            dialog.close();
+            s.loginBusy = true;
+            view.querySelectorAll("button").forEach(button => { button.disabled = true; });
+            try {
+              if (mine) return await logout();
+              if (!target) {
+                const result = await api("/api/auth/revoke-others", { method: "POST", body: "{}" });
+                if (result?.ok === false) throw new Error("登录状态已变化，请刷新后重试");
+                announce("已退出其他登录");
+              } else {
+                for (const entry of entries) {
+                  const result = await api("/api/auth/sessions/" + encodeURIComponent(entry.id) + "/revoke", { method: "POST", body: "{}" });
+                  if (result?.ok === false) throw new Error("登录状态已变化，请刷新后重试");
+                }
+                announce(entries.length > 1 ? "已退出" + name + "的 " + entries.length + " 条登录" : "已退出该登录");
+              }
+              s.auth = null;
+              await loadAuth();
+            } catch (err) {
+              s.authError = err?.message || "操作失败";
+              if (ui.view === "settings") renderMain();
+            } finally {
+              s.loginBusy = false;
+            }
+          } }, "确认退出")));
+      view.append(dialog);
+      dialog.showModal();
+    }
+    // 单条登录：和以前一样一行，只多了「从哪个入口登录」。
+    function row(x) {
+      const device = loginDevice(x);
+      const mine = x.id === a.current;
+      return h("div", { class: "login-row", "data-login-device": device.name },
+        h("details", {}, h("summary", {},
+          h("span", { class: "login-icon" }, loginIcon(device.icon)),
+          h("span", {}, h("strong", {}, device.name), h("small", {}, "最近使用　" + recent(seen(x)))), loginIcon("arrow")),
+          h("p", {}, "登录时间　" + beijing(x.createdAt) + (x.host ? "　·　" + x.host + " 入口" : ""))),
+        h("button", { type: "button", class: "btn small login-out", [mine ? "data-login-logout" : "data-login-revoke"]: "",
+          "aria-label": mine ? "退出当前登录" : "退出 " + device.name + " " + beijing(x.createdAt) + " 的登录",
+          onclick: () => confirmExit({ name: device.name, entries: [x] }) }, "退出"));
+    }
+    // 同一台设备的多条登录：一行一台设备，展开看每个入口，也能整台退出。
+    function deviceRow(group) {
+      const device = loginDevice(group.entries[0]);
+      const last = group.entries[0];
+      return h("div", { class: "login-row login-device", "data-login-device": device.name },
+        h("details", {},
+          h("summary", {},
+            h("span", { class: "login-icon" }, loginIcon(device.icon)),
+            h("span", {}, h("strong", {}, device.name),
+              h("small", {}, "最近使用　" + recent(seen(last)) + "　·　" + group.entries.length + " 条登录")),
+            loginIcon("arrow")),
+          h("div", { class: "login-entries" }, group.entries.map(x => h("div", { class: "login-entry" },
+            h("span", {}, h("strong", {}, entryName(x)),
+              h("small", {}, beijing(x.createdAt) + " 登录　·　最近使用 " + recent(seen(x)))),
+            h("button", { type: "button", class: "btn small login-out", "data-login-revoke": "",
+              "aria-label": "退出 " + device.name + " " + entryName(x) + " " + beijing(x.createdAt) + " 的登录",
+              onclick: () => confirmExit({ name: device.name, entries: [x] }) }, "退出"))))),
+        h("button", { type: "button", class: "btn small login-out", "data-login-device-revoke": "",
+          "aria-label": "退出 " + device.name + " 这台设备的 " + group.entries.length + " 条登录",
+          onclick: () => confirmExit({ name: device.name, entries: group.entries }) }, "退出"));
+    }
+    if (error) view.append(error);
+    if (current) view.append(h("section", { class: "login-current" },
+      h("h2", {}, "当前登录"), h("div", { class: "login-box" }, row(current))));
+    if (others.length) view.append(h("section", { class: "login-others" },
+      h("h2", {}, "其他有效登录 ", h("span", { class: "login-count" }, others.length)),
+      h("div", { class: "login-box" }, groupsOf(others).map(group => group.entries.length > 1 ? deviceRow(group) : row(group.entries[0])),
+        current && others.length > 1 ? h("button", { type: "button", class: "login-bulk", "data-login-revoke-others": "",
+          onclick: () => confirmExit(null) }, "退出所有其他登录") : null)));
+    if (history.length) view.append(h("details", { class: "login-box login-history" },
+      h("summary", {}, loginIcon("history"), "历史登录", loginIcon("arrow")),
+      h("div", { class: "login-past" }, history.map(x => h("div", {}, loginDevice(x).name,
+        h("small", {}, beijing(x.createdAt) + " 登录" + (x.host ? "　·　" + x.host : "")), h("span", {}, x.revokedAt ? (x.revokeReason === "同一台手机重新配对" ? "已失效" : "已退出") : "已过期"))))));
+    view.append(h("p", { class: "login-note" }, sessions.length ? "同一台设备的多个入口合并成一行。时间均为北京时间。" : "暂无登录记录"));
+    return view;
   }
 
   // 会话缓存：本机会话列表 / 正文的保存与清除。
@@ -2514,8 +2663,11 @@
     let tone = "ok", title = "一切正常", sub = "";
     if (running) { tone = "run"; title = "夜检进行中…"; sub = "跑完这里会更新结果。"; }
     else if (pend) {
-      tone = "warn"; title = `${pend} 条结论等你决定`;
-      sub = [hostAlert ? `主机守护异常：${hostReason}` : "", over ? `另有 ${over} 项指标越线${counts.alert ? "，已触发检测" : ""}` : "", deploy ? `${deploy} 条修复已提交，等你确认部署` : "", totals.busy ? `${totals.busy} 条在处理` : ""].filter(Boolean).join(" · ") || "点「去决定」逐条处理。";
+      // 件数与「等你决定」页同一口径：界面方案按页面算（一页一张卡）
+      const groups = data.backlogGroups || { deploy, fix: pend - deploy, uiPages: 0 };
+      const things = groups.deploy + groups.fix + groups.uiPages;
+      tone = "warn"; title = `${things} 件事等你决定`;
+      sub = [hostAlert ? `主机守护异常：${hostReason}` : "", over ? `另有 ${over} 项指标越线${counts.alert ? "，已触发检测" : ""}` : "", shGroupsText(groups), totals.busy ? `${totals.busy} 条在处理` : ""].filter(Boolean).join(" · ") || "点「去决定」逐条处理。";
     } else if (hostAlert) { tone = "bad"; title = "主机守护异常"; sub = hostReason || "主进程或硬盘水位触达严重告警，请前往六层与定时任务查看。"; }
     else if (over) { tone = counts.alert ? "bad" : "warn"; title = `${over} 项指标越线`; sub = counts.alert ? "已触发检测，出了结论会在这里等你决定。" : "都已有处理结论，暂不再触发检测。"; }
     else if (!last) { tone = "none"; title = "还没有夜检记录"; sub = "点「立即检查」跑一轮，或等今晚 03:00 自动跑。"; }
@@ -2540,7 +2692,7 @@
       h("div", { class: "sh2-stats", "data-sh-window": "" },
         h("div", {}, h("b", {}, String(totals.scanned)), h("span", {}, "近 7 天检测")),
         h("div", {}, h("b", {}, String(totals.fixed)), h("span", {}, "自动修复")),
-        h("div", { class: pend ? "w" : "" }, h("b", {}, String(pend)), h("span", {}, "等你决定"))),
+        h("div", { class: pend ? "w" : "" }, h("b", {}, String(pend ? (data.backlogGroups ? data.backlogGroups.deploy + data.backlogGroups.fix + data.backlogGroups.uiPages : pend) : 0)), h("span", {}, "等你决定"))),
       h("div", { class: "sh2-next" },
         h("span", { "data-sh-next": "" }, next),
         pend && !running ? runBtn("sh2-link") : h("span", { class: "muted" }, "每晚自动跑")),
@@ -2629,7 +2781,8 @@
         h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›")),
       h("span", { class: "sh2-rd-l2" },
         r.status === "failed" ? h("span", { class: "sh2-round-funnel" }, r.note || "这一轮失败，没有结论")
-          : h("span", { class: "sh2-round-funnel" }, "检测 ", h("b", {}, String(r.scanned)), " 条 → 归并成 ", h("b", {}, String(r.findings)), " 个问题"),
+          : h("span", { class: "sh2-round-funnel" }, "检测 ", h("b", {}, String(r.scanned)), " 条 → 归并成 ", h("b", {}, String(r.findings)), " 个问题",
+            r.nightlyRed ? [" · 测试连红 ", h("b", {}, String(r.nightlyRed)), " 个文件"] : null),
         shLayerStrip(r, metrics, hostGuard)));
   }
 
@@ -2705,6 +2858,69 @@
     return null;
   }
 
+  /** 还在等你批方案的界面卡（一页一张）：没到「确认部署」那一步。 */
+  const shUiPlanCard = (f) => f.source === "ui" && !f.deployReady && !f.deploying && ["awaiting-human", "evaluating", "failed"].includes(f.result);
+  const SH_PRINCIPLE = { delete: "删除", group: "分组", hide: "隐藏", minimal: "精简", visual: "视觉", interaction: "交互" };
+  const SH_PRINCIPLE_KEY = { "删除": "delete", "分组": "group", "隐藏": "hide", "如无必要勿增实体": "minimal", "整体视觉风格": "visual", "交互规范": "interaction" };
+  /** 界面卡上的问题清单：新卡直接带结构化清单；老卡只有一句根因，按「原则｜元素：问题（建议：…）」拆回来。 */
+  function shUiIssues(f) {
+    if (f.uiIssues?.length) return f.uiIssues;
+    const out = [];
+    for (const seg of String(f.plan?.rootCause || "").split("；")) {
+      const m = /^(.+?)｜(.+?)：(.+?)（建议：(.*)）$/.exec(seg.trim());
+      if (m && SH_PRINCIPLE_KEY[m[1]]) out.push({ principle: SH_PRINCIPLE_KEY[m[1]], element: m[2], problem: m[3], suggestion: m[4] });
+    }
+    return out;
+  }
+  /** 界面卡标题「设置 · 3 处界面问题」：页面名取自巡检标题，取不到就用原标题。 */
+  function shUiTitle(f) {
+    const m = /^界面巡检：(.+?)\s*\d+\s*处/.exec(f.title || "");
+    const n = shUiIssues(f).length || Number(/(\d+)\s*处/.exec(f.title || "")?.[1] || 0);
+    return m && n ? `${m[1]} · ${n} 处界面问题` : f.title;
+  }
+  /** 界面卡副标题：哪几晚巡检出来的（并过几晚就写「合并了…」）+ 这个页面的访问量。 */
+  function shUiSubline(f) {
+    const days = [...new Set([...shUiIssues(f).map((i) => shDay(i.foundAt || f.createdAt)), shDay(f.createdAt)].filter(Boolean))].sort();
+    const when = days.length > 1 ? `合并了 ${days.join("、")} ${days.length} 晚巡检的结果` : days.length ? `${days[0]} 巡检` : "";
+    return [when, f.impact?.occurrences ? `近 14 天访问 ${f.impact.occurrences} 次` : ""].filter(Boolean).join(" · ");
+  }
+  function shUiIssueList(f) {
+    const issues = shUiIssues(f);
+    if (!issues.length) return null;
+    const dated = new Set(issues.map((i) => shDay(i.foundAt || f.createdAt))).size > 1;
+    return h("ul", { class: "sh2-issues", "data-sh-ui-issues": "" }, issues.map((i) => h("li", {},
+      h("span", { class: "ru2-pill" }, SH_PRINCIPLE[i.principle] || i.principle),
+      h("span", {}, `${i.element}：${i.problem}`, dated ? h("small", {}, `${shDay(i.foundAt || f.createdAt)} 发现`) : null))));
+  }
+  /** 同页更早的旧方案（已过期 / 已并入）：收在最新那张卡底部，默认收起。 */
+  function shUiExpired(f) {
+    const kids = (f.children || []).filter((k) => k.result === "no-fix").sort((a, b) => String(b.createdAt || "").localeCompare(String(a.createdAt || "")));
+    if (!kids.length) return null;
+    return h("details", { class: "sh2-fold", "data-sh-ui-expired": "" },
+      h("summary", {}, h("span", {}, `另有 ${kids.length} 条旧方案已过期`), h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›")),
+      h("p", { class: "sh2-fold-note" }, "页面之后又改过，这些方案的对比图对不上现在的页面，不需要你处理。"),
+      h("ul", { class: "sh2-rows" }, kids.map((k) => h("li", {},
+        h("span", {}, [shDay(k.createdAt), k.brief || k.title].filter(Boolean).join(" · ")),
+        h("span", {}, /已并入/.test(k.resultReason || "") ? "已并入" : "已过期")))));
+  }
+  /** 部署没成功时的说明框：原因、平台已经自动做过什么、下一步。 */
+  function shDeployFailure(f) {
+    const text = String(f.resultReason || "");
+    const reason = (/没有成功上线[：:]\s*(.+?)(?:；已自动补救|$)/.exec(text)?.[1] || "").trim();
+    return [
+      ["原因", reason || "部署没有完成，具体原因见部署日志"],
+      f.deployRetries ? ["已补救", `让修复会话改过 ${f.deployRetries} 次并重新部署，仍没过`] : null,
+      ["下一步", "先看部署日志；或点「重新部署」再试一次"],
+    ].filter(Boolean);
+  }
+  /** 修好又出现：第几次复发、上次什么时候修的。 */
+  const shRecurred = (f) => (f.recurrences || 0) > 0 && f.result !== "fixed";
+  function shLastFixText(f) {
+    const v = f.verify;
+    if (!v?.since) return "";
+    return `${shDay(v.since)} 上线${v.recurredAt ? `，${shDay(v.recurredAt)} 再次出现` : "，之后再次出现"}`;
+  }
+
   function shUiPreviewBlocked(f) {
     return f.source === "ui" && !f.deployReady && (f.uiPreview?.status !== "ready" || !f.uiPreview.comparisons?.length);
   }
@@ -2716,6 +2932,8 @@
   function shStateOf(f) {
     if (f.deploying) return ["部署中", "acc"];
     if (f.deployReady) return /没有成功上线/.test(f.resultReason || "") ? ["部署未上线", "bad"] : ["待确认部署", "warn"];
+    if (shUiPlanCard(f) && f.uiPreview?.status === "generating") return ["对比图补做中", ""];
+    if (shUiPlanCard(f) && f.result === "awaiting-human" && shUiPreviewBlocked(f)) return ["对比图待补", "bad"];
     if (f.result === "awaiting-human") return ["待确认", "warn"];
     if (f.result === "failed") return ["处理失败", "bad"];
     if (f.result === "fixed") return [(f.tasks || []).some((t) => t.type === "commit") ? "部署成功" : "已修复", "ok"];
@@ -2785,8 +3003,9 @@
     const retryButton = () => canRetry ? h("button", { type: "button", class: "btn small", [actual ? "data-sh-acceptance-retry" : "data-sh-preview-retry"]: "", disabled: !!s.shBusy, onclick: retry }, actual ? "补齐验收截图" : "重新生成对比图") : null;
     if (p?.status !== "ready") return h("div", { class: "sh2-pend", "data-sh-preview-status": generating ? "generating" : "pending", role: "status" },
       generating ? h("span", { class: "sh2-spin", "aria-hidden": "true" }) : null,
-      h("b", {}, actual ? (generating ? "正在补齐验收截图" : "实际修复验收截图待补") : (generating ? "正在生成对比图" : "对比图没生成出来")),
-      h("p", {}, generating ? (actual ? "正在对照修复前版本与实际修复提交，完成后再确认部署。" : "正在隔离预览中制作方案，完成后再审核。") : p?.error || (actual ? "补齐本次修复的 Before / After，查看后再确认部署。" : "先补齐 Before / After，再决定是否修复。")),
+      h("b", {}, actual ? (generating ? "正在补齐验收截图" : "实际修复验收截图待补") : (generating ? (p.autoRetries ? "正在自动补做对比图" : "正在生成对比图") : "对比图没生成出来")),
+      h("p", {}, generating ? (actual ? "正在对照修复前版本与实际修复提交，完成后再确认部署。" : p.autoRetries ? `第一次没生成出来${p.lastError ? `：${p.lastError}` : ""}。补好后这张卡就能批准。` : "正在隔离预览中制作方案，完成后再审核。")
+        : !actual && p?.autoRetries && !/自动补/.test(p.error || "") ? `已自动补做 ${p.autoRetries} 次仍失败${p.error ? `：${p.error}` : ""}` : p?.error || (actual ? "补齐本次修复的 Before / After，查看后再确认部署。" : "先补齐 Before / After，再决定是否修复。")),
       generating ? null : retryButton(),
       p?.sessionId ? h("a", { class: "sh-link", href: `#/rt/${encodeURIComponent(p.sessionId)}` }, actual ? "查看验收会话 ›" : "查看预览会话 ›") : null);
     const pairs = p.comparisons || [];
@@ -2823,8 +3042,8 @@
       h("div", { class: `sh2-pair${wide ? " wide" : ""}`, "data-sh-pair-view": shPairLabel(pair) }, figure("before"), figure("after")),
       h("p", { class: "sh2-compare-note" }, actual ? `实际修复对比：${p.baseCommit?.slice(0, 7)} → ${p.head?.slice(0, 7)}。` : "After 是建议修正的预览，还没有生效。", "点图放大，来回切换看差别。"),
       p.summary ? h("div", { class: "sh2-change", "data-sh-ui-change": "" }, h("b", {}, "这次改了什么"), h("p", {}, p.summary)) : null,
-      p.fixture ? h("p", { class: "muted small" }, `共用演示数据：${p.fixture}`) : null,
-      retryButton());
+      // 低频：对比图已齐时，「重新生成」和演示数据说明收进「分析过程」（展开的报告页里照常显示）
+      opts.expanded || opts.withTools ? [p.fixture ? h("p", { class: "muted small" }, `共用演示数据：${p.fixture}`) : null, retryButton()] : null);
   }
 
   /** 一条决定：状态 + 影响 + 建议 + 就地动作 + 修复会话直达；过程（分析 / 执行历史 / 任务）点开才看。 */
@@ -2843,25 +3062,37 @@
     const roi = shRoiText(f);
     const pending = f.result === "awaiting-human" || f.result === "failed" || (f.result === "evaluating" && f.uiPreview?.status === "generating");
     const working = !f.deployReady && (f.result === "fixing" || (f.result === "evaluating" && !pending));
+    // 界面方案卡（一页一张）：标题写页面和问题数，问题逐条列出；同页过期的旧方案收在卡片底部
+    const uiPlan = shUiPlanCard(f);
+    const recurred = shRecurred(f);
+    const nightly = String(f.key || "").startsWith("nightly-test|");
+    const impactText = uiPlan ? shUiSubline(f) : nightly && f.impact?.occurrences ? `每晚全部测试 · 连红 ${f.impact.occurrences} 晚` : shImpactText(f);
     return h("article", { class: `card sh2-decide${open ? " open" : ""}`, "data-sh-decision": f.id, "data-sh-result": f.result, ...(opts.expanded ? { "data-sh-report-finding": f.id, tabindex: "-1" } : {}) },
       h("div", { class: "sh2-decide-tags" },
         shPill(f.boardName || f.board, ""),
         f.source === "ui" ? shPill("UI 自愈", "acc") : null,
         shStatePill(f),
-        kids.length ? shPill(`同类 ${kids.length} 条已并入`, "") : null),
-      h("h3", { class: "sh2-decide-title" }, f.title),
-      shImpactText(f) ? h("p", { class: "sh2-decide-impact", "data-sh-impact": "" }, shImpactText(f)) : null,
-      statusReason ? h("p", { class: `sh2-decide-status ${stateTone}`, "data-sh-status": "" }, statusReason) : null,
-      advice && !f.deploying && !f.deployReady ? h("p", { class: "sh2-decide-advice" }, advice) : null,
+        recurred ? h("span", { class: "ru2-pill bad", "data-sh-recurred": "" }, `复发 · 第 ${f.recurrences + 1} 次`) : null,
+        kids.length && !uiPlan ? shPill(`同类 ${kids.length} 条已并入`, "") : null),
+      h("h3", { class: "sh2-decide-title" }, uiPlan ? shUiTitle(f) : f.title),
+      impactText ? h("p", { class: "sh2-decide-impact", "data-sh-impact": "" }, impactText) : null,
+      // 部署没成功的原因写进下面的说明框；界面方案的对比图状态在对比区就地说明——同一句话不放两处
+      statusReason && !deployFailed && !(f.deployReady && /^修复已提交，等你确认部署$/.test(statusReason)) && !(recurred && !f.deployReady && !f.deploying) && !(uiPlan && f.result !== "failed") ? h("p", { class: `sh2-decide-status ${stateTone}`, "data-sh-status": "" }, statusReason) : null,
+      uiPlan ? shUiIssueList(f) : null,
+      recurred && !f.deploying && !f.deployReady ? h("div", { class: "sh2-box", "data-sh-recur-box": "" },
+        shLastFixText(f) ? h("div", {}, h("span", {}, "上次修复"), h("span", {}, shLastFixText(f))) : null,
+        (f.plan?.proposal || []).length ? h("div", {}, h("span", {}, "建议"), h("span", {}, f.plan.proposal.join("；"))) : null) : null,
+      advice && !f.deploying && !f.deployReady && !recurred && !(uiPlan && shUiIssues(f).length) ? h("p", { class: "sh2-decide-advice" }, advice) : null,
       roi && f.result === "awaiting-human" && !f.deployReady ? h("p", { class: "sh2-decide-impact", "data-sh-roi": "" }, roi) : null,
       f.deployReady ? h("div", { class: "sh2-box", "data-sh-deploy-box": "" },
-        commit ? h("div", {}, h("span", {}, "改动"), h("span", {}, commit.label)) : null,
-        h("div", {}, h("span", {}, deployFailed ? "下一步" : "部署"), h("span", {}, deployFailed ? "先看部署日志；改好后再点重新部署" : "确认后在平台空闲时过门禁（类型检查 + 测试）再上线"))) : null,
+        deployFailed ? shDeployFailure(f).map(([k, v]) => h("div", { "data-sh-deploy-row": k }, h("span", {}, k), h("span", {}, v))) : [
+          commit ? h("div", {}, h("span", {}, "改动"), h("span", {}, commit.label)) : null,
+          h("div", {}, h("span", {}, "部署"), h("span", {}, "确认后在平台空闲时过门禁（类型检查 + 测试）再上线"))]) : null,
       f.deploying ? shDeploySteps(f.deploy || { step: 0, steps: ["排队", "过门禁", "等空闲", "上线"], detail: "已让修复会话去部署。" }) : null,
       opts.expanded && f.uiContext?.route ? h("code", { class: "sh-report-route" }, f.uiContext.route) : null,
       opts.expanded && f.plan ? h("dl", { class: "sh-report-plan" },
         [["原因分析", f.plan.rootCause], ["影响范围", f.plan.impact], ["预期收益", f.plan.benefit], ["投入与风险", [f.plan.cost, f.plan.risk].filter(Boolean).join(" · ")], ["验收要求", (f.plan.acceptance || []).join("；")]].filter(([, v]) => v).map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, v)))) : null,
-      shUiComparison(f, opts),
+      shUiComparison(f, { ...opts, withTools: open }),
       opts.expanded && f.doctors?.length ? h("div", { class: "sh-report-signatures" }, f.doctors.filter((d) => ["analysis", "triage", "routing", "review"].includes(d.stage)).map((d) => shDoctorCard(d, true))) : null,
       f.deploying ? null : working ? h("div", { class: "sh2-decide-actions" },
         h("button", { type: "button", class: "btn primary", "data-sh-working": "", disabled: true, "aria-busy": "true" }, f.result === "fixing" ? "修复中…" : "评估中…")) : f.deployReady || pending ? h("div", { class: "sh2-decide-actions" },
@@ -2871,6 +3102,7 @@
         f.deployReady ? null : h("button", { type: "button", class: "btn", "data-sh-reject": "", "aria-expanded": f.source === "ui" ? String(s.shReject?.id === f.id) : null, disabled: !!s.shBusy, onclick: () => f.source === "ui" ? shRejectToggle(f) : shDecide(f, "reject") }, "不修复"),
         f.deployReady ? null : h("button", { type: "button", class: "sh2-textbtn", "data-sh-ignore-finding": "", disabled: !!s.shBusy, onclick: () => shIgnoreFinding(f) }, "以后忽略这类")) : null,
       f.source === "ui" && pending && !f.deployReady ? shRejectPanel(f) : null,
+      uiPlan ? shUiExpired(f) : null,
       h("div", { class: "sh2-decide-links" },
         sessionTask ? h("a", { class: "sh2-textbtn", href: sessionTask.href, "data-sh-session-link": "" }, f.deploying || f.deployReady ? (deployFailed ? "查看部署日志 ›" : "查看修复会话 ›") : "查看修复会话 ›") : null,
         f.deploying && sessionTask ? h("a", { class: "sh2-textbtn muted", href: sessionTask.href }, "查看部署日志 ›") : null,
@@ -2889,16 +3121,113 @@
 
   function shDecisionBlock(items, opts = {}) {
     return h("section", { class: "sh2-decisions", "data-sh-decisions": "" },
-      h("div", { class: "sh2-sec" }, h("h2", {}, `等你决定`), h("span", {}, h("b", { class: "warn" }, `${items.length} 条`))),
+      h("div", { class: "sh2-sec" }, h("h2", {}, `等你决定`), opts.onBatch
+        ? h("span", { class: "sh2-sec-right" }, h("b", { class: "warn" }, `${items.length} 条`), h("button", { type: "button", class: "btn small sh2-sec-act", "data-sh-batch-enter": "", onclick: opts.onBatch }, "批量处理"))
+        : h("span", {}, h("b", { class: "warn" }, `${items.length} 条`))),
       opts.subtitle ? h("p", { class: "sh2-lead" }, opts.subtitle) : null,
       h("div", { class: "sh-decisions" }, items.map(shDecisionCard)));
+  }
+  /** 首页头条副标题与「等你决定」页开头共用的一句分类：只写有的那几类。 */
+  const shGroupsText = (g) => [g.deploy ? `${g.deploy} 件确认部署` : "", g.fix ? `${g.fix} 件批准修复` : "", g.uiPages ? `${g.uiPages} 个页面的界面方案` : ""].filter(Boolean).join(" · ");
+  /** 「等你决定」页的一组（确认部署 / 批准修复 / 界面方案）：没有就不出这一组。 */
+  function shDecisionGroup(id, title, count, items, lead) {
+    if (!items.length) return null;
+    return h("section", { class: "sh2-decisions sh2-dgroup", "data-sh-group": id },
+      h("div", { class: "sh2-sec" }, h("h2", {}, title), h("span", {}, count)),
+      lead || null,
+      h("div", { class: "sh-decisions" }, items.map((f) => shDecisionCard(f))));
   }
   /** 处理中（修复会话在跑 / 在部署 / 评估中）：不要你操作，但让人看得见它走到了哪一步。 */
   function shProgressBlock(items) {
     if (!items.length) return null;
-    return h("section", { class: "sh2-decisions", "data-sh-inprogress": "" },
-      h("div", { class: "sh2-sec" }, h("h2", {}, "处理中"), h("span", {}, `${items.length} 条 · 不需要你操作`)),
-      h("div", { class: "sh-decisions" }, items.map(shDecisionCard)));
+    return h("section", { class: "sh2-decisions sh2-dgroup", "data-sh-inprogress": "" },
+      h("div", { class: "sh2-sec" }, h("h2", {}, "处理中"), h("span", {}, `${items.length} 件 · 不需要你操作`)),
+      h("div", { class: "sh-decisions" }, items.map((f) => shDecisionCard(f))));
+  }
+  /** 已上线、观察中：修复上线后观察 7 天，没再出现才算已验证；不要你操作，默认收起。 */
+  function shObservingBlock(items) {
+    if (!items.length) return null;
+    return h("details", { class: "card sh2-fold sh2-observe", "data-sh-observing": "" },
+      h("summary", {}, h("span", {}, h("b", {}, "已上线，观察中"), ` ${items.length} 件`), h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›")),
+      h("ul", { class: "sh2-rows" }, items.map((o) => h("li", { "data-sh-observing-item": o.id },
+        h("span", {}, o.title, h("small", {}, `${shDay(o.since)} 上线 · 观察到 ${shDay(o.until)}`)),
+        h("span", {}, o.recurrences ? `曾复发 ${o.recurrences} 次` : "暂未再出现")))));
+  }
+
+  /* ---- 批量处理（只做「不修复」）：卡片收成一行一条，勾选后在底部一次提交 ---- */
+  // 「规范该调整」会对全站放行，只能逐条选，不放进批量
+  const SH_BATCH_REASONS = SH_REJECT_REASONS.filter(([value]) => value !== "rule-change");
+  const shBatch = () => { const s = state(); return s.shBatch || (s.shBatch = { on: false, filter: "all", picked: {}, reason: "", open: {} }); };
+  /** 能进批量的：还没修、等你决定的。修复已提交等确认部署的要逐条看过改动，不进批量。 */
+  const shBatchable = (f) => !f.deployReady && (f.result === "awaiting-human" || f.result === "failed");
+  const shWaitDays = (f) => Math.max(0, Math.floor((Date.now() - Date.parse(f.waitingSince || f.createdAt)) / 864e5));
+  /** 重绘后把焦点还给刚操作的控件，键盘连续勾选不用每次重新找位置。 */
+  const shBatchRepaint = (selector) => { renderMain(); if (selector) document.querySelector(selector)?.focus({ preventScroll: true }); };
+  async function shBatchReject(ids) {
+    const s = state(), b = shBatch();
+    if (s.shBusy || !ids.length) return;
+    s.shBusy = "batch"; s.shMessage = ""; s.shErrorFor = ""; renderMain();
+    try {
+      const r = await api("/api/self-heal/findings/decisions", { method: "POST", body: JSON.stringify({ decision: "reject", ids, ...(b.reason ? { reason: b.reason } : {}) }) });
+      const done = (r.done || []).length, failed = r.failed || [];
+      if (done) announce(`已记为不修复 ${done} 条`);
+      if (failed.length) s.shMessage = `${failed.length} 条没有记上：${failed.slice(0, 3).map((x) => `「${x.title || x.id}」${x.error}`).join("；")}${failed.length > 3 ? " 等" : ""}`;
+      b.picked = {}; b.reason = ""; b.open = {};
+    } catch (error) { s.shMessage = error?.message || "操作失败，请重试"; }
+    s.shBusy = "";
+    await refreshSelfHeal();
+  }
+  function shBatchPage(d, candidates) {
+    const s = state(), b = shBatch();
+    const stale = d.staleDays || 7;
+    const filters = [["all", "全部", () => true], ["ui", "界面", (f) => f.source === "ui"], ["old", `超过 ${stale} 天`, (f) => shWaitDays(f) >= stale]];
+    const active = filters.find(([key]) => key === b.filter) || filters[0];
+    const shown = candidates.filter(active[2]);
+    const known = new Set(candidates.map((f) => f.id));
+    for (const id of Object.keys(b.picked)) if (!known.has(id)) delete b.picked[id]; // 已经处理掉的不再算已选
+    const picked = candidates.filter((f) => b.picked[f.id]);
+    const allShown = shown.length > 0 && shown.every((f) => b.picked[f.id]);
+    const skipped = (d.findings || []).length - candidates.length;
+    const busy = s.shBusy === "batch";
+    const row = (f) => {
+      const open = !!b.open[f.id];
+      const days = shWaitDays(f), times = f.impact?.occurrences;
+      const meta = [f.boardName || f.board, days ? `等了 ${days} 天` : "今天新增", times ? `出现 ${times} 次` : ""].filter(Boolean).join(" · ");
+      return [
+        h("div", { class: "settings-row sh2-batch-row", "data-sh-batch-row": f.id },
+          h("label", { class: "sh2-batch-pick" },
+            h("input", { type: "checkbox", checked: !!b.picked[f.id], disabled: busy, "data-sh-batch-check": f.id,
+              onchange: (ev) => { if (ev.target.checked) b.picked[f.id] = true; else delete b.picked[f.id]; shBatchRepaint(`[data-sh-batch-check="${f.id}"]`); } }),
+            h("span", { class: "settings-row-text" }, h("b", {}, f.title), h("p", {}, meta))),
+          h("button", { type: "button", class: "sh2-batch-open", "data-sh-batch-open": f.id, "aria-expanded": String(open), "aria-label": `${open ? "收起" : "展开看"}完整结论：${f.title}`,
+            onclick: () => { b.open[f.id] = !open; shBatchRepaint(`[data-sh-batch-open="${f.id}"]`); } }, "›")),
+        open ? h("div", { class: "sh2-batch-detail", "data-sh-batch-detail": f.id }, shDecisionCard(f)) : null,
+      ];
+    };
+    return h("section", { class: "sh2-decisions sh2-batch", "data-sh-batch": "" },
+      h("div", { class: "sh2-sec" }, h("h2", {}, "批量处理"),
+        h("span", { class: "sh2-sec-right" }, h("button", { type: "button", class: "btn small sh2-sec-act", "data-sh-batch-done": "", disabled: busy, onclick: () => { s.shBatch = null; renderMain(); } }, "完成"))),
+      h("div", { class: "rt-chips sh2-batch-filter", role: "group", "aria-label": "筛选等你决定的结论" }, filters.map(([key, label, test]) =>
+        h("button", { type: "button", class: "filter-chip", "data-sh-batch-filter": key, "aria-pressed": String(key === active[0]),
+          onclick: () => { if (b.filter === key) return; b.filter = key; shBatchRepaint(`[data-sh-batch-filter="${key}"]`); } }, `${label} ${candidates.filter(test).length}`))),
+      h("div", { class: "sh2-batch-meta" },
+        h("span", { role: "status", "data-sh-batch-count": "" }, "已选 ", h("b", {}, String(picked.length)), " 条"),
+        shown.length ? h("button", { type: "button", class: "sh2-textbtn", "data-sh-batch-all": "", disabled: busy,
+          onclick: () => { for (const f of shown) { if (allShown) delete b.picked[f.id]; else b.picked[f.id] = true; } shBatchRepaint("[data-sh-batch-all]"); } }, allShown ? "取消全选" : `全选这 ${shown.length} 条`) : null),
+      shown.length
+        ? h("div", { class: "card settings-rows sh2-batch-list", "data-sh-batch-list": "" }, shown.flatMap(row).filter(Boolean))
+        : h("p", { class: "empty", "data-sh-batch-empty": "" }, "这个筛选下没有等你决定的结论。"),
+      skipped > 0 ? h("p", { class: "sh2-batch-note" }, `另有 ${skipped} 条修复已提交、等你确认部署，不参与批量，点「完成」回卡片逐条确认。`) : null,
+      h("div", { class: "ru2-bar sh2-batch-bar", "data-sh-batch-bar": "" },
+        h("p", { class: "sh2-reject-lead" }, "为什么可以不修？（可跳过，这一批共用一个原因）"),
+        h("div", { class: "sh2-reasons", role: "group", "aria-label": "不修复的原因" }, SH_BATCH_REASONS.map(([value, label]) =>
+          h("button", { type: "button", class: "sh2-reason", "data-sh-batch-reason": value, "aria-pressed": String(b.reason === value), disabled: busy,
+            onclick: () => { b.reason = b.reason === value ? "" : value; shBatchRepaint(`[data-sh-batch-reason="${value}"]`); } }, label))),
+        h("div", { class: "ru2-bar-btns" },
+          h("button", { type: "button", class: "btn primary", "data-sh-batch-submit": "", disabled: busy || !picked.length, "aria-busy": String(busy),
+            onclick: () => void shBatchReject(picked.map((f) => f.id)) }, busy ? "正在记录…" : `不修复 ${picked.length} 条`),
+          h("button", { type: "button", class: "btn ghost", "data-sh-batch-clear": "", disabled: busy || !picked.length,
+            onclick: () => { b.picked = {}; shBatchRepaint("[data-sh-batch-all]"); } }, "取消选择"))));
   }
 
   /** 二级「等你决定」汇总页：所有板块待处理的结论放一页里处理，不用挨个进板块找。 */
@@ -2915,19 +3244,40 @@
           h("div", { class: "settings-run-empty" }, "现在没有等你决定的结论。"),
           h("div", { class: "settings-run-actions" }, h("a", { class: "btn small", href: "#/settings/selfheal" }, "回每日体检"))),
         shProgressBlock(progress),
+        shObservingBlock(d.observing || []),
       ].filter(Boolean);
     }
-    const boards = new Set(items.map((f) => f.board).filter(Boolean)).size;
-    const deploy = items.filter((f) => f.deployReady).length;
-    const subtitle = [
-      boards > 1 ? `来自 ${boards} 个板块` : "",
-      deploy ? `${deploy} 条修复已提交，等你确认部署` : "",
-      "待确认部署排在最前，其余按影响与 ROI 从高到低。",
-    ].filter(Boolean).join(" · ");
+    const candidates = items.filter(shBatchable);
+    const batch = shBatch();
+    if (batch.on && !candidates.length) batch.on = false; // 这一批处理完了：回到卡片视图
+    if (batch.on) {
+      return [
+        s.shMessage ? h("p", { class: "settings-run-note small", role: "alert" }, s.shMessage) : null,
+        shBatchPage(d, candidates),
+      ].filter(Boolean);
+    }
+    // 按「你要做的动作」分三组：确认部署 / 批准修复 / 界面方案（一个页面一张卡）；组内沿用接口给的顺序（影响与 ROI 从高到低）
+    const deploy = items.filter((f) => f.deployReady);
+    const ui = items.filter((f) => f.source === "ui" && !f.deployReady);
+    const fix = items.filter((f) => !f.deployReady && f.source !== "ui");
+    const pages = new Set(ui.map((f) => f.uiContext?.route || f.id)).size;
+    const pause = d.uiPause;
+    const leadSum = h("p", { class: "sh2-lead sh2-lead-sum", "data-sh-pending-sum": "" }, "共 ", h("b", {}, `${deploy.length + fix.length + pages} 件事`), `：${shGroupsText({ deploy: deploy.length, fix: fix.length, uiPages: pages })}`);
     return [
       s.shMessage ? h("p", { class: "settings-run-note small", role: "alert" }, s.shMessage) : null,
-      shDecisionBlock(items, { subtitle }),
+      // 只有一条可批量结论时逐条点就够了，不放批量入口
+      candidates.length > 1
+        ? h("div", { class: "sh2-lead-bar" },
+          leadSum,
+          h("button", { type: "button", class: "btn small sh2-sec-act", "data-sh-batch-enter": "", onclick: () => { batch.on = true; shBatchRepaint("[data-sh-batch-done]"); } }, "批量处理"))
+        : leadSum,
+      h("div", { "data-sh-decisions": "" },
+        shDecisionGroup("deploy", "确认部署", `${deploy.length} 件`, deploy),
+        shDecisionGroup("fix", "批准修复", `${fix.length} 件`, fix),
+        shDecisionGroup("ui", "界面方案", `${pages} 个页面`, ui,
+          pause?.paused ? h("p", { class: "sh2-strip", role: "status", "data-sh-ui-pause": "" }, `已有 ${pause.pages} 个页面待看，暂停出新的界面方案；看到 ${pause.limit} 个以内自动恢复。`) : null)),
       shProgressBlock(progress),
+      shObservingBlock(d.observing || []),
     ].filter(Boolean);
   }
 
@@ -3724,10 +4074,22 @@
         h("span", { class: "sh2-notice-main" }, h("b", {}, "旧的「平台 / debug」待办还没迁入"), h("small", {}, "一次性：先备份、再删待办，把还能用的线索转成自愈结论。")),
         h("button", { type: "button", class: "btn small", "data-self-heal-migrate": "", disabled: !!s.shBusy, onclick: () => void shAct("migrate", () => api("/api/self-heal/migrate-debug", { method: "POST", body: "{}" }), "旧的 debug 待办已迁入自愈，原待办已删除（备份 JSON 已保存）") }, "迁入")),
       shHero(data, running),
+      shFixEffect(data.fixEffect),
       (data.metrics || data.uiReview?.todayTop) ? shMetricBoard(data.metrics, { uiReview: data.uiReview }) : null,
       shRoundList(data),
       shManage(data, tasks, boards),
     ].filter(Boolean);
+  }
+
+  /** 首页「修复效果」：近 N 天上线的修复里，多少确认没再出现、多少还在观察、多少又出现了。没有上线过修复就不放这一块。 */
+  function shFixEffect(e) {
+    if (!e || !e.shipped) return null;
+    const cell = (n, label, cls) => h("div", { class: cls || "", "data-sh-effect": label }, h("b", {}, String(n || 0)), h("span", {}, label));
+    return h("section", { class: "sh2-effect", "data-sh-fix-effect": "" },
+      h("div", { class: "sh2-sec" }, h("h2", {}, "修复效果"), h("span", {}, `近 ${e.days} 天上线的修复`)),
+      h("div", { class: "card sh2-effect-card" },
+        h("div", { class: "sh2-stats sh2-effect-stats" }, cell(e.shipped, "已上线"), cell(e.verified, "已验证"), cell(e.observing, "观察中"), cell(e.recurred, "复发", e.recurred ? "r" : "")),
+        h("p", { class: "sh2-effect-note" }, "已验证 = 上线后观察 7 天没有再出现；复发的会带着上次的修复记录自动重开。")));
   }
 
   /** 二级：板块详情。 */
@@ -3922,6 +4284,7 @@
     const layersRoute = shLayersRoute(), boardsRoute = shBoardsRoute();
     const routeKey = pendingRoute ? "pending" : roundId ? `round:${roundId}` : layersRoute ? "layers" : boardsRoute ? "boards" : board ? `board:${board.id}` : "home";
     const routeChanged = s.shRouteKey !== routeKey;
+    if (routeChanged) s.shBatch = null; // 批量模式只属于「等你决定」这一页，离开就退出
     s.shRouteKey = routeKey;
     const now = Date.now();
     // 进入或回到这一页时读一次（隔 15 秒内不重复读）
@@ -6543,6 +6906,7 @@
     designharness: designHarnessSection,
     securityharness: securityHarnessSection,
     devharness: devHarnessSection,
+    memoryharness: memoryHarnessSection,
     reply: replySection,
     memory: memorySection,
     notifications: notificationsSection,

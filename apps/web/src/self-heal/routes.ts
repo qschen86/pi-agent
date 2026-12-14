@@ -13,6 +13,7 @@
  * - GET  /api/self-heal/polish-rulings          部署前界面检查（L1）的先例（会话里的「界面检查」卡片据此标「已放行」）
  * - POST /api/self-heal/polish-rulings          会话里对一处界面检查问题判「不用修」：记成先例，之后的界面检查同页同类同元素直接放行
  * - POST /api/self-heal/findings/:id/deploy     修复已提交、等你确认部署的结论：让修复会话部署上线
+ * - POST /api/self-heal/findings/decisions      批量不修复（{ decision: "reject", ids, reason?, note? }）：逐条判、返回 done / failed；不含批准修复、等确认部署的、「规范该调整」
  * - POST /api/self-heal/findings/merge-clusters 把同一根因被指纹拆开的待审结论合并成一条（其余沉为子项）
  * - POST /api/self-heal/migrate-debug           一次性：旧「平台 / debug」待办 → 结论，然后删掉那些待办（先备份 JSON）
  * 登录、Host、Origin 校验沿用控制台已有中间件。
@@ -72,8 +73,18 @@ export function mountSelfHealRoutes(app: Hono, diagnostics: ServerDiagnostics | 
     c.header("Cache-Control", "private, no-store");
     const s = service(); if (!s) return off(c);
     const overview = s.overview() as { boards: Array<{ id: string }>; pending?: unknown };
-    // 页面入口带上「现在有没有要处理的」（只读、缓存 60 秒）；正在跑时用上次判定的快照，不增负担
-    const pending = s.isRunning() ? null : await s.pending().catch(() => null);
+    // 页面入口带上「现在有没有要处理的」（只读、缓存 60 秒）；正在跑时用上次判定的快照，不增负担；
+    // 已有 15 分钟内快照时立刻返回并在后台异步刷新（stale-while-revalidate），避免缓存超期后把首页和同进程请求堵住
+    let pending: unknown = null;
+    if (!s.isRunning()) {
+      const peek = s.peekPending?.();
+      if (peek) {
+        pending = peek.value;
+        if (peek.stale) void s.pending({ fresh: true }).catch(() => null);
+      } else {
+        pending = await s.pending().catch(() => null);
+      }
+    }
     const tasks = taskList();
     // 没归到任何一层的任务单独列出来：不硬塞进某一层，页面也不会把它丢掉。
     const unlayered = tasks.filter((t) => !t.layer).map((t) => t.id);
@@ -318,6 +329,19 @@ export function mountSelfHealRoutes(app: Hono, diagnostics: ServerDiagnostics | 
     if (reason !== undefined && !(typeof reason === "string" && reason in UI_RULING_REASON_LABEL)) return c.json({ error: "reason 不合法", code: "SELF_HEAL_DECISION_INPUT" }, 400);
     const note = typeof b["note"] === "string" ? b["note"] : undefined;
     try { return c.json({ finding: await s.decide(c.req.param("id"), b["decision"], { ...(reason ? { reason: reason as UiRulingReason } : {}), ...(note ? { note } : {}) }) }); }
+    catch (e) { return fail(c, e); }
+  });
+  app.post("/api/self-heal/findings/decisions", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const s = service(); if (!s) return off(c);
+    const b = await body(c);
+    if (b["decision"] !== "reject") return c.json({ error: "批量只支持不修复（decision: reject）", code: "SELF_HEAL_DECISION_INPUT" }, 400);
+    const ids = b["ids"];
+    if (!Array.isArray(ids) || !ids.length || ids.length > 200 || !ids.every((x) => typeof x === "string" && x)) return c.json({ error: "ids 要给 1 到 200 条结论编号", code: "SELF_HEAL_DECISION_INPUT" }, 400);
+    const reason = b["reason"];
+    if (reason !== undefined && !(typeof reason === "string" && reason in UI_RULING_REASON_LABEL)) return c.json({ error: "reason 不合法", code: "SELF_HEAL_DECISION_INPUT" }, 400);
+    const note = typeof b["note"] === "string" ? b["note"] : undefined;
+    try { return c.json(await s.rejectMany(ids as string[], { ...(reason ? { reason: reason as UiRulingReason } : {}), ...(note ? { note } : {}) })); }
     catch (e) { return fail(c, e); }
   });
   app.post("/api/self-heal/findings/:id/deploy", async (c) => {

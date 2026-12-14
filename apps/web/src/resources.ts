@@ -9,6 +9,7 @@
 import { createHash } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import { orderQoderCnWindows } from "@pi-agent/runtime-sessions";
 import type { RateLimitSnapshot, RuntimeProfile } from "@pi-agent/runtime-sessions";
 import type { WebResearchProviderId, WebResearchProviderPreference } from "@pi-agent/web-research";
 
@@ -362,7 +363,7 @@ export function runtimeQuotaServices(
         sampledAt: rl?.sampledAt ?? p.checkedAt,
         stale,
         ...(rl?.experimental ? { experimental: true } : {}),
-        windows: rl?.windows.map((w) => ({ label: w.label, usedPercent: w.usedPercent, resetsAt: w.resetsAt ?? null })) ?? [],
+        windows: (p.runtimeKind === "qodercn" ? orderQoderCnWindows(rl?.windows ?? []) : rl?.windows ?? []).map((w) => ({ label: w.label, usedPercent: w.usedPercent, resetsAt: w.resetsAt ?? null })),
         canRefresh: opts.canRefresh === true
       }
     };

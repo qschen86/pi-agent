@@ -250,6 +250,29 @@ describe("manager quick replies", () => {
     expect(canonicalizeQuickActions({ ...model, deployment: "failed" }, { worktree: true }).replies[0]!.label).toBe("重新部署");
   });
 
+  it("列表标记本轮任意非空普通推荐，任意位置的部署或归档都排除", async () => {
+    const { id, t } = await finishedTurn("请选择下一步");
+    t.finish({ status: "completed" });
+    await until(() => mgr.store.binding(id)!.status === "idle");
+    const replies = ["看方案", "看日志", "继续"].map(label => ({ label, text: label }));
+    const choice = async () => (await mgr.directory({ source: "chat", includeHistory: false })).entries.find(e => e.id === id)?.waitingChoice;
+    expect(await choice()).toBeUndefined();
+    const changed = vi.fn();
+    mgr.on("directory", changed);
+    for (const count of [1, 2]) {
+      changed.mockClear();
+      mgr.noteQuickAction(id, { state: "ready", eventKey: "codex:item:a1", replies: replies.slice(0, count) }, { persist: true });
+      expect(changed).toHaveBeenCalled();
+      expect(await choice()).toBe("replies");
+    }
+    mgr.noteQuickAction(id, { state: "unavailable", replies: [] }, { persist: true });
+    expect(await choice()).toBe("replies");
+    for (const action of [undefined, "archive", "deploy"] as const) {
+      mgr.noteQuickAction(id, { state: "ready", eventKey: "codex:item:a1", replies: [...replies.slice(0, 2), { ...replies[2]!, ...(action ? { action } : {}) }] }, { persist: true });
+      expect(await choice()).toBe(action ? undefined : "replies");
+    }
+  });
+
   it("turns an archive-intent model reply into the archive action", async () => {
     const { id, t } = await finishedTurn("要归档这个会话吗？");
     quick.mockImplementationOnce(async () => reply([{ label: "归档会话", text: "归档这个会话。" }, { label: "继续", text: "继续验证这一版。" }]));

@@ -12,7 +12,7 @@
  * 自动流程只走到「建议」：不开会话、不改代码、不部署。日志、错误文字、代码都只当数据。
  */
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
@@ -20,7 +20,7 @@ import { invokeStructured, type ModelInvocationPort, type RoleModelConfig } from
 import { deepSeekCostUsd } from "../deepseek-usage.js";
 import type { DiagnosticsStore } from "./store.js";
 import { ACTIVE, STATUS_LABEL, type Finding, type FindingStore, type Triage } from "./findings.js";
-import { describe, parseLines, type Row } from "./query.js";
+import { describe, type Row } from "./query.js";
 import { isBundleTrigger } from "./events.js";
 import { eventFingerprint } from "./redact.js";
 import { jointPrompt, validateCoveredBy, type JointIssue } from "./joint-context.js";
@@ -37,6 +37,8 @@ export const TRIAGE_CONFIG: RoleModelConfig = {
 
 /** 「拿不准」的重评冷却：同类报错天天有，每晚重新问只会得到同一个「拿不准」（线上一条指纹被问过 12 次）。 */
 export const REEVAL_COOLDOWN_MS = 7 * 86_400_000;
+/** 自动扫描的 triage_failed 连续失败上限（与用户上报对齐）：同一组证据包无新包 / 新版本时最多重试 3 次，避免永久占满夜间名额。 */
+export const MAX_SCAN_TRIAGE_FAILED_ATTEMPTS = 3;
 
 export type TriageSettings = {
   enabled: boolean; instant: boolean; maxPerNight: number; maxInputChars: number; nightlyBudgetUsd: number;
@@ -62,6 +64,29 @@ type Candidate = { fingerprint: string; bundles: Bundle[]; reason: string; prior
 
 const PRIORITY = (b: Bundle) => b["trigger"]?.kind === "manual" ? 0 : /^op_(failure|timeout)$/.test(b["trigger"]?.event_name ?? "") ? 1 : b["source"] === "server" ? 2 : 3;
 const day = (d: Date) => beijingDateKey(d);
+const WEEK_STAT_CLIENT_RE = /"event_name"\s*:\s*"(?:js_error|unhandled_rejection|resource_error|request_failed|op_failure|op_timeout)"/;
+const WEEK_STAT_SERVER_RE = /"event_name"\s*:\s*"(?:server_error|process_error)"/;
+
+interface CachedBundleSummary {
+  mtime: number;
+  bytes: number;
+  createdAt: string;
+  atMs: number;
+  full?: { bundleId: string; fingerprint: string; isManual: boolean; isNoise: boolean; priority: number };
+}
+interface DayFpStat {
+  occurrences: number;
+  sessionSet: Set<string>;
+  releaseSet: Set<string>;
+  firstSeen: string;
+  lastSeen: string;
+}
+interface CachedWeekDay {
+  mtimeMs: number;
+  size: number;
+  noiseRows: number;
+  stats: Map<string, DayFpStat>;
+}
 
 /** 本机时间字符串（日期 时间）→ 毫秒。夏令时回退那一小时里同一墙上时间出现两次，
  *  浏览器默认取较早的一次（部署记录会落到"1 小时前"，被前后 1 小时的窗口排除）；
@@ -121,19 +146,41 @@ export class DiagnosticTriage {
     try {
       if (!this.settings.enabled) { skipped = "disabled"; return { triaged, skipped, submitted }; }
       if (!this.port) { skipped = "no-model"; return { triaged, skipped, submitted }; }
-      const { candidates, through } = await this.candidates();
-      // 名额 / 预算用满都算「这一轮没做完」：水位不推进，剩下的明晚接着办。
-      // 以前名额用满不记 skipped、水位照推，第 11 条起的候选会被水位吞掉，再也不会被分析。
-      const picked = candidates.slice(0, this.settings.maxPerNight);
-      if (candidates.length > picked.length) skipped = "quota";
-      for (const c of picked) {
-        if (this.findings.spentToday(date) + cost >= this.settings.nightlyBudgetUsd) { skipped = "budget"; break; }
+      const { candidates, through, scannedAts, since } = await this.candidates();
+      // 命中同输入跳过（没调模型）不占名额；达到名额 / 预算上限时记录剩余未处理候选，水位只安全推进到最早未处理包之前。
+      let processed = 0;
+      const remaining: Candidate[] = [];
+      for (let i = 0; i < candidates.length; i++) {
+        const c = candidates[i]!;
+        if (processed >= this.settings.maxPerNight) { skipped = "quota"; remaining.push(...candidates.slice(i)); break; }
+        if (this.findings.spentToday(date) + cost >= this.settings.nightlyBudgetUsd) { skipped = "budget"; remaining.push(...candidates.slice(i)); break; }
         const r = await this.triageCandidate(c);
-        cost += r.costUsd; triaged++;
+        cost += r.costUsd;
+        if (r.skippedSameInput) continue;
+        processed++;
+        triaged++;
         if (r.submitted) submitted++;
       }
-      // 水位只在本轮候选都处理完（没因预算提前停）后推进；没处理完的明晚再看
-      if (!skipped && through) this.findings.withLock((f) => f.setWatermark(through));
+      let nextWatermark: string | null = null;
+      if (!remaining.length) {
+        nextWatermark = through;
+      } else {
+        let minRemainingAt: string | null = null;
+        for (const c of remaining) {
+          for (const b of c.bundles) {
+            const at = String(b["created_at"] ?? "");
+            if (at && Date.parse(at) > since && (!minRemainingAt || at < minRemainingAt)) minRemainingAt = at;
+          }
+        }
+        if (!minRemainingAt) {
+          nextWatermark = through;
+        } else {
+          for (const at of scannedAts) {
+            if (at < minRemainingAt && (!nextWatermark || at > nextWatermark)) nextWatermark = at;
+          }
+        }
+      }
+      if (nextWatermark) this.findings.withLock((f) => f.setWatermark(nextWatermark!));
       return { triaged, submitted, ...(skipped ? { skipped } : {}) };
     } finally {
       this.findings.withLock((f) => {
@@ -143,34 +190,121 @@ export class DiagnosticTriage {
     }
   }
 
+  /** 证据包创建后不可变：按 (mtime, bytes) 缓存轻量摘要，避免每次待处理预演同步重读几百份几十 KB 的 JSON。 */
+  private bundleSummaryCache = new Map<string, CachedBundleSummary>();
+  /** 每日周统计结果按 (file, mtimeMs, size) 缓存：历史日期不再重复扫 147 MB 事件日志。 */
+  private weekDayCache = new Map<string, CachedWeekDay>();
+
   /**
    * 读新证据包，按指纹归并成候选（V1.4 §6.1 第 1–4 步）。
    * dryRun：只算候选数、不写回（页面与启动前的「有没有新增」判定用）。
    */
-  async candidates(opts: { dryRun?: boolean } = {}): Promise<{ candidates: Candidate[]; through: string | null }> {
+  async candidates(opts: { dryRun?: boolean } = {}): Promise<{ candidates: Candidate[]; through: string | null; scannedAts: string[]; since: number }> {
     const since = Date.parse(this.findings.watermark ?? "") || this.now().getTime() - 86_400_000;
-    const fresh: Bundle[] = [];
+    const ids = this.store.listBundles();
+    const idSet = new Set(ids);
+    for (const k of this.bundleSummaryCache.keys()) if (!idSet.has(k)) this.bundleSummaryCache.delete(k);
+
+    const manualHandled = new Set<string>();
+    for (const f of this.findings.all()) for (const bid of f.bundleIds) manualHandled.add(bid);
+
+    const groups = new Map<string, Array<{ bundle?: Bundle; bundleId: string; createdAt: string; priority: number }>>();
+    const scannedAts: string[] = [];
     let through: string | null = null;
-    for (const id of this.store.listBundles()) {
-      const b = this.store.readBundle(id) as Bundle | null;
-      if (!b) continue;
-      const at = Date.parse(String(b["created_at"]));
-      if (!(at > since)) continue;
-      if (!through || b["created_at"] > through) through = b["created_at"];
-      // 兼容旧页面留在本机的手动包：尚未即时处理的也交给夜检，已处理的不重复分析。
-      if (b["trigger"]?.kind === "manual" && this.findings.all().some(f => f.bundleIds.includes(String(b["bundle_id"])))) continue;
-      if (this.isNoise(b)) continue;
-      fresh.push(b);
+    const toLoad: Array<{ id: string; meta?: { bytes: number; mtime: number; manual: boolean } }> = [];
+
+    for (const id of ids) {
+      const meta = this.store.bundleMeta?.(id);
+      const cached = meta ? this.bundleSummaryCache.get(id) : undefined;
+      const validCache = cached && meta && cached.mtime === meta.mtime && cached.bytes === meta.bytes ? cached : undefined;
+      if (validCache) {
+        if (!(validCache.atMs > since)) continue;
+        scannedAts.push(validCache.createdAt);
+        if (!through || validCache.createdAt > through) through = validCache.createdAt;
+        if (validCache.full) {
+          if (validCache.full.isManual && manualHandled.has(validCache.full.bundleId)) continue;
+          if (validCache.full.isNoise) continue;
+          if (opts.dryRun) {
+            const fp = validCache.full.fingerprint;
+            if (fp) {
+              const arr = groups.get(fp) ?? [];
+              arr.push({ bundleId: validCache.full.bundleId, createdAt: validCache.createdAt, priority: validCache.full.priority });
+              groups.set(fp, arr);
+            }
+            continue;
+          }
+        }
+      }
+      toLoad.push({ id, ...(meta ? { meta } : {}) });
     }
-    const groups = new Map<string, Bundle[]>();
-    for (const b of fresh) { const fp = String(b["trigger"]?.fingerprint ?? ""); if (fp) groups.set(fp, [...(groups.get(fp) ?? []), b]); }
-    const stats = await this.weekStats();
+
+    // 分批异步并发读未命中的证据包（每批 32 个，批间让出事件循环，既不锁死主线程又避免串行开文件慢）
+    const BATCH = 32;
+    for (let i = 0; i < toLoad.length; i += BATCH) {
+      const slice = toLoad.slice(i, i + BATCH);
+      const loaded = await Promise.all(slice.map(async ({ id, meta }) => {
+        let b: Bundle | null = null;
+        if (this.store.readBundleRawAsync) {
+          const raw = await this.store.readBundleRawAsync(id);
+          if (raw === null) return null;
+          // 先从文件前 256 字节快速筛 created_at，早于水位的老包跳过整包 JSON.parse
+          const m = /"created_at"\s*:\s*"([^"]+)"/.exec(raw.slice(0, 256));
+          if (m?.[1]) {
+            const atMs = Date.parse(m[1]);
+            if (Number.isFinite(atMs) && !(atMs > since)) {
+              if (meta) this.bundleSummaryCache.set(id, { mtime: meta.mtime, bytes: meta.bytes, createdAt: m[1], atMs });
+              return null;
+            }
+          }
+          try { b = JSON.parse(raw) as Bundle; } catch { return null; }
+        } else {
+          b = this.store.readBundle(id) as Bundle | null;
+        }
+        return b ? { id, meta, b } : null;
+      }));
+      for (const item of loaded) {
+        if (!item) continue;
+        const { id, meta, b } = item;
+        const createdAt = String(b["created_at"] ?? "");
+        const at = Date.parse(createdAt);
+        const summary: CachedBundleSummary = {
+          mtime: meta?.mtime ?? 0,
+          bytes: meta?.bytes ?? 0,
+          createdAt,
+          atMs: Number.isFinite(at) ? at : 0,
+          full: {
+            bundleId: String(b["bundle_id"] ?? ""),
+            fingerprint: String(b["trigger"]?.fingerprint ?? ""),
+            isManual: b["trigger"]?.kind === "manual",
+            isNoise: this.isNoise(b),
+            priority: PRIORITY(b),
+          },
+        };
+        if (meta) this.bundleSummaryCache.set(id, summary);
+        if (!(at > since)) continue;
+        scannedAts.push(createdAt);
+        if (!through || createdAt > through) through = createdAt;
+        // 兼容旧页面留在本机的手动包：尚未即时处理的也交给夜检，已处理的不重复分析。
+        if (summary.full!.isManual && manualHandled.has(summary.full!.bundleId)) continue;
+        if (summary.full!.isNoise) continue;
+        const fp = summary.full!.fingerprint;
+        if (fp) {
+          const arr = groups.get(fp) ?? [];
+          arr.push({ ...(opts.dryRun ? {} : { bundle: b }), bundleId: summary.full!.bundleId, createdAt, priority: summary.full!.priority });
+          groups.set(fp, arr);
+        }
+      }
+      if (i + BATCH < toLoad.length) await new Promise((r) => setImmediate(r));
+    }
+
+    const stats = groups.size > 0 ? await this.weekStats() : new Map();
     const out: Candidate[] = [];
-    for (const [fp, bundles] of groups) {
+    for (const [fp, items] of groups) {
       const latest = this.findings.latest(fp);
       const s = stats.get(fp);
-      const occurrences = s?.occurrences ?? bundles.length;
-      const newRelease = latest && s ? s.releases.some((r) => !latest.releases.includes(r)) : false;
+      const occurrences = s?.occurrences ?? items.length;
+      const newRelease = latest && s ? s.releases.some((r: string) => !latest.releases.includes(r)) : false;
+      const bundles = items.map((x) => x.bundle).filter((b): b is Bundle => !!b);
       let reason = "新问题";
       if (latest) {
         if (latest.status === "ignored" && latest.ignoredUntil && Date.parse(latest.ignoredUntil) > this.now().getTime() && occurrences < 2 * (latest.triagedOccurrences ?? latest.occurrences)) { if (!opts.dryRun) this.refresh(latest, s, bundles); continue; }
@@ -178,20 +312,30 @@ export class DiagnosticTriage {
         // 「拿不准」不按活跃处理（要能再利用新证据重评），但也不每晚重问：只在明显恶化 / 新版本，
         // 或距上次评估超过 7 天时再送来。注意这条要放在 ACTIVE 判断之前：uncertain 不在 ACTIVE 里。
         if (latest.status === "uncertain" && !worsened && this.now().getTime() - Date.parse(latest.triage?.at ?? "") < REEVAL_COOLDOWN_MS) { if (!opts.dryRun) this.refresh(latest, s, bundles); continue; }
+        // 自动扫描的 triage_failed 同一批证据包最多重试 3 次（与用户上报对齐）；有新证据包或新版本时再给一次机会
+        const hasNewBundle = items.some((x) => x.bundleId && !latest.bundleIds.includes(x.bundleId));
+        if (latest.status === "triage_failed" && (latest.triageAttempts ?? 0) >= MAX_SCAN_TRIAGE_FAILED_ATTEMPTS && !hasNewBundle && !newRelease) { if (!opts.dryRun) this.refresh(latest, s, bundles); continue; }
         if (ACTIVE.has(latest.status) && latest.status !== "triage_failed" && latest.status !== "pending_triage") { if (!opts.dryRun) this.refresh(latest, s, bundles); continue; }
         if (latest.status === "no_fix" && !worsened) { if (!opts.dryRun) this.refresh(latest, s, bundles); continue; }
         reason = latest.status === "verified" || latest.status === "note_deleted" || latest.status === "ignored" ? `${STATUS_LABEL[latest.status]}后再次出现` : worsened ? (newRelease ? "出现在新版本" : "明显恶化") : latest.status === "triage_failed" ? "上次分诊失败，重试" : "有新证据";
       }
-      out.push({ fingerprint: fp, bundles: bundles.sort((a, b) => String(b["created_at"]).localeCompare(String(a["created_at"]))), reason, priority: Math.min(...bundles.map(PRIORITY)), ...(latest ? { finding: latest } : {}) });
+      const sortedBundles = opts.dryRun
+        ? items.map((x) => ({ bundle_id: x.bundleId, created_at: x.createdAt }) as Bundle)
+        : bundles.sort((a, b) => String(b["created_at"]).localeCompare(String(a["created_at"])));
+      out.push({ fingerprint: fp, bundles: sortedBundles, reason, priority: Math.min(...items.map((x) => x.priority)), ...(latest ? { finding: latest } : {}) });
     }
     // 用户上报但还没分诊成功的（即时分诊失败或当时关闭）
     for (const f of this.findings.all()) {
       if (f.source !== "report" || !["pending_triage", "triage_failed"].includes(f.status) || (f.triageAttempts ?? 0) >= 3) continue;
-      const bundles = f.bundleIds.map((id) => this.store.readBundle(id) as Bundle | null).filter((b): b is Bundle => !!b);
-      if (bundles.length) out.push({ fingerprint: f.fingerprint, bundles, reason: "用户上报，补做分析", priority: 0, finding: f });
+      if (opts.dryRun) {
+        if (f.bundleIds.some((id) => this.store.hasBundle(id))) out.push({ fingerprint: f.fingerprint, bundles: [], reason: "用户上报，补做分析", priority: 0, finding: f });
+      } else {
+        const bundles = f.bundleIds.map((id) => this.store.readBundle(id) as Bundle | null).filter((b): b is Bundle => !!b);
+        if (bundles.length) out.push({ fingerprint: f.fingerprint, bundles, reason: "用户上报，补做分析", priority: 0, finding: f });
+      }
     }
     out.sort((a, b) => a.priority - b.priority || b.bundles.length - a.bundles.length);
-    return { candidates: out, through };
+    return { candidates: out, through, scannedAts, since };
   }
 
   /** 上一轮周统计里被当成噪音跳过的事件数（测试环境 / 离线 / 4xx / 外部脚本），写进分诊输入让人知道口径 */
@@ -213,31 +357,70 @@ export class DiagnosticTriage {
     return false;
   }
 
+  /** 单日周统计（先按报错事件名正则预筛行，再 JSON.parse；按文件 mtime+size 缓存，历史日不重复扫）。 */
+  private async weekDayStats(stream: "client" | "server", d: string): Promise<CachedWeekDay> {
+    const file = this.store.eventFile(stream, d);
+    let st: { mtimeMs: number; size: number } | null = null;
+    try { st = statSync(file); } catch { st = null; }
+    const cacheKey = `${stream}:${d}:${file}`;
+    if (st) {
+      const cached = this.weekDayCache.get(cacheKey);
+      if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached;
+    } else {
+      return { mtimeMs: 0, size: 0, noiseRows: 0, stats: new Map() };
+    }
+    const raw = await this.store.readDay(stream, d);
+    const re = stream === "client" ? WEEK_STAT_CLIENT_RE : WEEK_STAT_SERVER_RE;
+    const stats = new Map<string, DayFpStat>();
+    const seen = new Set<string>();
+    let noiseRows = 0;
+    for (const line of raw.split("\n")) {
+      if (!line || !re.test(line)) continue;
+      let r: Row;
+      try { r = JSON.parse(line) as Row; } catch { continue; }
+      const name = String(r.event_name);
+      if (stream === "server" && name !== "server_error" && name !== "process_error") continue;
+      if (stream === "client" && !/^(js_error|unhandled_rejection|resource_error|request_failed|op_failure|op_timeout)$/.test(name)) continue;
+      if (name !== "server_error" && name !== "process_error" && !isBundleTrigger(r)) { noiseRows++; continue; }
+      if (r.event_id) { if (seen.has(String(r.event_id))) continue; seen.add(String(r.event_id)); }
+      const fp = eventFingerprint(r);
+      const at = String(r["occurred_at"] ?? r.at);
+      const s = stats.get(fp) ?? { occurrences: 0, sessionSet: new Set<string>(), releaseSet: new Set<string>(), firstSeen: at, lastSeen: at };
+      s.occurrences++;
+      if (r["telemetry_session_id"]) s.sessionSet.add(String(r["telemetry_session_id"]));
+      const rel = String(r["page_release"] ?? r["server_release"] ?? "");
+      if (rel) s.releaseSet.add(rel.slice(0, 12));
+      if (at < s.firstSeen) s.firstSeen = at;
+      if (at > s.lastSeen) s.lastSeen = at;
+      stats.set(fp, s);
+    }
+    const entry: CachedWeekDay = { mtimeMs: st.mtimeMs, size: st.size, noiseRows, stats };
+    if (this.weekDayCache.size >= 24) {
+      const oldest = this.weekDayCache.keys().next().value;
+      if (oldest) this.weekDayCache.delete(oldest);
+    }
+    this.weekDayCache.set(cacheKey, entry);
+    return entry;
+  }
+
   /** 7 天内每个指纹的次数、浏览会话、release、首次 / 最近发生 */
   private async weekStats(): Promise<Map<string, { occurrences: number; sessions: number; releases: string[]; firstSeen: string; lastSeen: string }>> {
     this.noiseRows = 0;
-    const out = new Map<string, { occurrences: number; sessionSet: Set<string>; releaseSet: Set<string>; firstSeen: string; lastSeen: string }>();
+    const out = new Map<string, DayFpStat>();
     for (let i = 6; i >= 0; i--) {
       const d = day(new Date(this.now().getTime() - i * 86_400_000));
-      const rows = [...parseLines(await this.store.readDay("client", d)), ...parseLines(await this.store.readDay("server", d)).filter((r) => r.event_name === "server_error" || r.event_name === "process_error")];
-      const seen = new Set<string>();
-      for (const r of rows) {
-        const name = String(r.event_name);
-        if (!/^(js_error|unhandled_rejection|resource_error|request_failed|op_failure|op_timeout|server_error|process_error)$/.test(name)) continue;
-        // 噪音不过账：测试环境 / 离线 / 4xx / 鉴权 / 外部脚本 —— 用和「会不会打包证据包」同一条判定，
-        // 否则一个离线期间的 request_failed 能把某条结论的次数撑到上千，收益档跟着虚高
-        if (name !== "server_error" && name !== "process_error" && !isBundleTrigger(r)) { this.noiseRows++; continue; }
-        if (r.event_id) { if (seen.has(String(r.event_id))) continue; seen.add(String(r.event_id)); }
-        const fp = eventFingerprint(r);
-        const at = String(r["occurred_at"] ?? r.at);
-        const s = out.get(fp) ?? { occurrences: 0, sessionSet: new Set<string>(), releaseSet: new Set<string>(), firstSeen: at, lastSeen: at };
-        s.occurrences++;
-        if (r["telemetry_session_id"]) s.sessionSet.add(String(r["telemetry_session_id"]));
-        const rel = String(r["page_release"] ?? r["server_release"] ?? "");
-        if (rel) s.releaseSet.add(rel.slice(0, 12));
-        if (at < s.firstSeen) s.firstSeen = at;
-        if (at > s.lastSeen) s.lastSeen = at;
-        out.set(fp, s);
+      for (const stream of ["client", "server"] as const) {
+        const part = await this.weekDayStats(stream, d);
+        this.noiseRows += part.noiseRows;
+        for (const [fp, ds] of part.stats) {
+          const s = out.get(fp) ?? { occurrences: 0, sessionSet: new Set<string>(), releaseSet: new Set<string>(), firstSeen: ds.firstSeen, lastSeen: ds.lastSeen };
+          s.occurrences += ds.occurrences;
+          for (const sid of ds.sessionSet) s.sessionSet.add(sid);
+          for (const rel of ds.releaseSet) s.releaseSet.add(rel);
+          if (ds.firstSeen < s.firstSeen) s.firstSeen = ds.firstSeen;
+          if (ds.lastSeen > s.lastSeen) s.lastSeen = ds.lastSeen;
+          out.set(fp, s);
+        }
       }
     }
     return new Map([...out].map(([k, v]) => [k, { occurrences: v.occurrences, sessions: v.sessionSet.size, releases: [...v.releaseSet], firstSeen: v.firstSeen, lastSeen: v.lastSeen }]));
@@ -254,7 +437,7 @@ export class DiagnosticTriage {
 
   /* ------------------------------ 单个候选 ------------------------------ */
 
-  private async triageCandidate(c: Candidate): Promise<{ costUsd: number; submitted?: boolean }> {
+  private async triageCandidate(c: Candidate): Promise<{ costUsd: number; submitted?: boolean; skippedSameInput?: boolean }> {
     const stats = (await this.weekStats()).get(c.fingerprint);
     const first = c.bundles[0]!;
     const manual = first["trigger"]?.kind === "manual";
@@ -276,7 +459,7 @@ export class DiagnosticTriage {
     });
     const input = this.buildInput(finding, c.bundles, stats, c.reason);
     const inputHash = createHash("sha256").update(input.text).digest("hex").slice(0, 16);
-    if (finding.triage?.inputHash === inputHash) return { costUsd: 0 }; // 同一输入不重复调用
+    if (finding.triage?.inputHash === inputHash) return { costUsd: 0, skippedSameInput: true }; // 同一输入不重复调用，也不占本晚名额
     const result = await this.callModel(input);
     return this.apply(finding, result, input, inputHash, manual);
   }
@@ -428,7 +611,10 @@ export class DiagnosticTriage {
   private async callModel(input: { text: string; ids: Set<string> }): Promise<{ ok: true; value: Triage; costUsd: number; model?: string; usage: Triage["usage"] } | { ok: false; error: string; costUsd: number }> {
     if (!this.port) return { ok: false, error: "没有可用的模型", costUsd: 0 };
     const issues = this.jointIssues();
-    const result = await invokeStructured<Triage>(this.port, TRIAGE_CONFIG, { system: TRIAGE_SYSTEM, prompt: `${TRIAGE_OUTPUT}\n\n${input.text}${jointPrompt(issues)}` }, (v) => [...validateTriage(v, input.ids), ...validateCoveredBy((v as Triage)?.coveredBy, issues)]);
+    const result = await invokeStructured<Triage>(this.port, TRIAGE_CONFIG, { system: TRIAGE_SYSTEM, prompt: `${TRIAGE_OUTPUT}\n\n${input.text}${jointPrompt(issues)}` }, (v) => {
+      normalizeTriageLengths(v);
+      return [...validateTriage(v, input.ids), ...validateCoveredBy((v as Triage)?.coveredBy, issues)];
+    });
     const u = result.usage ?? { input: 0, output: 0, cacheRead: 0 };
     const costUsd = deepSeekCostUsd(TRIAGE_CONFIG.model, u, this.now());
     if (!result.ok) return { ok: false, error: (result.attempts ?? []).map((a) => a.error).filter(Boolean).join("; ").slice(0, 300) || "分诊失败", costUsd };
@@ -438,7 +624,12 @@ export class DiagnosticTriage {
 
   private async apply(finding: Finding, result: Awaited<ReturnType<DiagnosticTriage["callModel"]>>, input: { bundleIds: string[] }, inputHash: string, manual: boolean): Promise<{ costUsd: number; submitted?: boolean }> {
     if (!result.ok) {
-      this.findings.withLock((store) => { const f = store.byId(finding.id); if (!f) return; f.triageAttempts = (f.triageAttempts ?? 0) + 1; store.setStatus(f, "triage_failed", result.error); });
+      this.findings.withLock((store) => {
+        const f = store.byId(finding.id); if (!f) return;
+        f.triageAttempts = (f.triageAttempts ?? 0) + 1;
+        f.bundleIds = [...new Set([...f.bundleIds, ...input.bundleIds])].slice(-20);
+        store.setStatus(f, "triage_failed", result.error);
+      });
       return { costUsd: result.costUsd };
     }
     const t: Triage = { ...result.value, at: this.now().toISOString(), inputHash, ...(result.usage ? { usage: result.usage } : {}), ...(result.model ? { model: result.model } : {}) };
@@ -447,6 +638,7 @@ export class DiagnosticTriage {
     const fresh = this.findings.withLock((store) => {
       const f = store.byId(finding.id); if (!f) return null;
       f.triage = t; f.triagedOccurrences = f.occurrences; f.triageAttempts = (f.triageAttempts ?? 0) + 1;
+      f.bundleIds = [...new Set([...f.bundleIds, ...input.bundleIds])].slice(-20);
       f.summary = t.title;
       store.setStatus(f, verdict === "fix" ? "fix_proposed" : verdict === "no_fix" ? "no_fix" : "uncertain", `AI 分诊：${verdict}（把握 ${t.confidence}）`);
       return { ...f };
@@ -503,7 +695,15 @@ const TRIAGE_SYSTEM = [
   "读取超时、网络断开集中出现在部署记录前后（部署门禁跑测试、切换槽位）时，先说明这一点：这是部署对线上服务的影响，不是业务代码的错，方案应针对部署过程（例如门禁测试限流、切换时的请求保持），没有更多证据时用 uncertain；",
   "solution 写到具体文件 / 函数的修改步骤（只能依据给出的代码片段，看不到的代码写成「需要核实」）；benefit 写修复后对使用者的好处；risk 写修改可能带来的副作用；acceptance 写 1–5 条可检查的验收条件；title 不超过 30 个字。"
 ].join("\n");
-const TRIAGE_OUTPUT = '只输出 JSON：{"verdict":"fix|no_fix|uncertain","confidence":"high|medium|low","title":"","area":"","symptom":"","impact":"","likelyCause":"","evidence":["B1","E3"],"solution":[""],"benefit":"","risk":"","acceptance":[""],"noiseReason":""}。所有字段都要有；没有内容的数组填 []，noiseReason 可以是空字符串。area 写涉及的页面 / 接口 / 工具（如「待办列表」「browser 工具」「部署门禁」），不要写「前端」「后端」这种没用的词。';
+const TRIAGE_OUTPUT = '只输出 JSON：{"verdict":"fix|no_fix|uncertain","confidence":"high|medium|low","title":"","area":"","symptom":"","impact":"","likelyCause":"","evidence":["B1","E3"],"solution":[""],"benefit":"","risk":"","acceptance":[""],"noiseReason":""}。所有字段都要有；没有内容的数组填 []，noiseReason 可以是空字符串。title 不超过 30 字；area 不超过 20 字（最多 40 字，简短写涉及的页面 / 接口 / 工具，如「待办列表」「browser 工具」「部署门禁」），不要写「前端」「后端」这种没用的词。';
+
+/** 模型偶尔把 area / title 写得略长：超长时直接裁剪，不再因字数溢出把整次有效分析作废成 triage_failed；核心证据与方案校验照旧严格。 */
+function normalizeTriageLengths(v: unknown): void {
+  if (!v || typeof v !== "object") return;
+  const t = v as Record<string, unknown>;
+  if (typeof t["title"] === "string" && t["title"].trim().length > 30) t["title"] = t["title"].trim().slice(0, 30);
+  if (typeof t["area"] === "string" && t["area"].trim().length > 40) t["area"] = t["area"].trim().slice(0, 40);
+}
 
 export function validateTriage(v: unknown, ids: Set<string>): string[] {
   const t = v as Triage, errors: string[] = [];

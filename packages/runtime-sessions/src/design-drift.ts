@@ -45,7 +45,7 @@ export function designContextBlock(checkerAvailable = true, appsSection?: string
   return [
     `${DESIGN_CONTEXT_MARK}本仓库的界面有设计规范，改样式或前端页面时按目标应用遵守（不必复述）：`,
     ...(appsSection?.trim() ? [appsSection.trim()] : []),
-    "- 变量按应用查快照：主界面查 apps/web/.design/design-tokens.css（定义在 apps/web/public/styles.css 顶部 TOKENS 区段），子应用查各自 apps/<应用>/.design/design-tokens.css 与 design-system.md；不写死色值、px 字号、px 圆角、数字 z-index，主界面不在 TOKENS 外重定义基础 token。",
+    "- 变量按本轮目标应用的合同入口查；目标未明确时只提供通用入口，明确后再查 skills/platform/ui-design-refinement/targets.json 与该应用的 .design/，不读无关应用合同。不写死色值、px 字号、px 圆角、数字 z-index，不在 TOKENS 外重定义基础 token。",
     "- 新的业务组件、页面布局可以自由设计，只要底层用对应应用的 token；跨页公共组件先查 docs/design/components/，页面骨架照 docs/design/standard-pages.md。",
     "- 原则与模式页：docs/design/ui-principles.md、docs/design/patterns/，按需再读。",
     "- 回合结束平台会用 `node scripts/design-ratchet.mjs` 同口径检查新增违规；确有必要写 `/* ratchet-ok: 原因 */`，不要放宽 ratchet-baseline.json。",

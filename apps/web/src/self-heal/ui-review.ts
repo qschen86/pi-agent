@@ -13,7 +13,7 @@
  */
 import { invocationDoctor, type HealDoctor, type HealReportRef } from "./doctors.js";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { invokeStructured, type ModelInvocationPort } from "@pi-agent/model-port";
 import { deepSeekCostUsd } from "../deepseek-usage.js";
@@ -112,31 +112,80 @@ export function beijingDayBounds(now: Date): { date: string; startMs: number; en
   return { date, startMs, endMs: startMs + DAY_MS };
 }
 
-/** 近 N 天 page_ready / page_view 按路由计数（跳过测试环境事件和没有规则的路由）。 */
+const visitDayCache = new Map<string, { mtimeMs: number; size: number; counts: Map<string, number> }>();
+const todayFileCache = new Map<string, { mtimeMs: number; size: number; rows: Array<{ route: string; ts: number | null; eventId: string | null }> }>();
+const uiStateCache = new Map<string, { mtimeMs: number; size: number; state: UiReviewState }>();
+const pageChangeCache = new Map<string, PageChange | null | undefined>();
+
+function readVisitDayCounts(file: string): Map<string, number> {
+  let st: { mtimeMs: number; size: number };
+  try { st = statSync(file); } catch { return new Map(); }
+  const cached = visitDayCache.get(file);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.counts;
+  let text = "";
+  try { text = readFileSync(file, "utf8"); } catch { return new Map(); }
+  const counts = new Map<string, number>();
+  const seen = new Set<string>();
+  for (const line of text.split("\n")) {
+    if (!line.includes('"page_ready"') && !line.includes('"page_view"')) continue;
+    try {
+      const e = JSON.parse(line) as { event_id?: string; event_name?: string; route_template?: string; environment?: string };
+      if (!e.event_name || !PAGE_VISIT_EVENTS.has(e.event_name) || e.environment === "test" || !e.route_template || !pageRuleOf(e.route_template)) continue;
+      if (typeof e.event_id === "string" && e.event_id) {
+        if (seen.has(e.event_id)) continue;
+        seen.add(e.event_id);
+      }
+      counts.set(e.route_template, (counts.get(e.route_template) ?? 0) + 1);
+    } catch { /* 写到一半的行 */ }
+  }
+  if (visitDayCache.size >= 48) {
+    const oldest = visitDayCache.keys().next().value;
+    if (oldest) visitDayCache.delete(oldest);
+  }
+  visitDayCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, counts });
+  return counts;
+}
+
+/** 近 N 天 page_ready / page_view 按路由计数（跳过测试环境事件和没有规则的路由；按日文件 mtime+size 缓存，历史日不重复读盘）。 */
 export function pageVisits(diagnosticsDir: string, now: Date, days: number = UI_REVIEW_LIMITS.visitWindowDays): PageVisit[] {
   const eventsDir = join(diagnosticsDir, "events");
   const since = new Date(now.getTime() - days * DAY_MS).toISOString().slice(0, 10);
   const count = new Map<string, number>();
-  const seen = new Set<string>();
   let files: string[] = [];
   try { files = readdirSync(eventsDir).filter((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f) && f.slice(0, 10) >= since); } catch { return []; }
   for (const f of files) {
-    let text = "";
-    try { text = readFileSync(join(eventsDir, f), "utf8"); } catch { continue; }
-    for (const line of text.split("\n")) {
-      if (!line.includes('"page_ready"') && !line.includes('"page_view"')) continue;
-      try {
-        const e = JSON.parse(line) as { event_id?: string; event_name?: string; route_template?: string; environment?: string };
-        if (!e.event_name || !PAGE_VISIT_EVENTS.has(e.event_name) || e.environment === "test" || !e.route_template || !pageRuleOf(e.route_template)) continue;
-        if (typeof e.event_id === "string" && e.event_id) {
-          if (seen.has(e.event_id)) continue;
-          seen.add(e.event_id);
-        }
-        count.set(e.route_template, (count.get(e.route_template) ?? 0) + 1);
-      } catch { /* 写到一半的行 */ }
+    for (const [route, n] of readVisitDayCounts(join(eventsDir, f))) {
+      count.set(route, (count.get(route) ?? 0) + n);
     }
   }
   return [...count].map(([route, visits]) => ({ route, visits })).sort((a, b) => b.visits - a.visits || a.route.localeCompare(b.route));
+}
+
+function readTodayVisitRows(file: string): Array<{ route: string; ts: number | null; eventId: string | null }> {
+  let st: { mtimeMs: number; size: number };
+  try { st = statSync(file); } catch { return []; }
+  const cached = todayFileCache.get(file);
+  if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.rows;
+  let text = "";
+  try { text = readFileSync(file, "utf8"); } catch { return []; }
+  const rows: Array<{ route: string; ts: number | null; eventId: string | null }> = [];
+  for (const line of text.split("\n")) {
+    if (!line.includes('"page_ready"') && !line.includes('"page_view"')) continue;
+    try {
+      const e = JSON.parse(line) as { event_id?: string; event_name?: string; route_template?: string; environment?: string; occurred_at?: string; at?: string };
+      if (!e.event_name || !PAGE_VISIT_EVENTS.has(e.event_name) || e.environment === "test" || !e.route_template || !pageRuleOf(e.route_template)) continue;
+      const atStr = typeof e.occurred_at === "string" ? e.occurred_at : (typeof e.at === "string" ? e.at : "");
+      const ts = atStr ? Date.parse(atStr) : null;
+      if (atStr && !Number.isFinite(ts)) continue;
+      rows.push({ route: e.route_template, ts, eventId: typeof e.event_id === "string" && e.event_id ? e.event_id : null });
+    } catch { /* 写到一半的行 */ }
+  }
+  if (todayFileCache.size >= 12) {
+    const oldest = todayFileCache.keys().next().value;
+    if (oldest) todayFileCache.delete(oldest);
+  }
+  todayFileCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, rows });
+  return rows;
 }
 
 /** 北京时间今日 00:00 至今的页面访问 Top N（统计 page_ready + page_view，并入每晚 UI 夜检对象）。 */
@@ -159,27 +208,18 @@ export function todayTopPages(
   for (const d of candidateDays) {
     const file = join(eventsDir, `${d}.jsonl`);
     if (!existsSync(file)) continue;
-    let text = "";
-    try { text = readFileSync(file, "utf8"); } catch { continue; }
-    for (const line of text.split("\n")) {
-      if (!line.includes('"page_ready"') && !line.includes('"page_view"')) continue;
-      try {
-        const e = JSON.parse(line) as { event_id?: string; event_name?: string; route_template?: string; environment?: string; occurred_at?: string; at?: string };
-        if (!e.event_name || !PAGE_VISIT_EVENTS.has(e.event_name) || e.environment === "test" || !e.route_template || !pageRuleOf(e.route_template)) continue;
-        const atStr = typeof e.occurred_at === "string" ? e.occurred_at : (typeof e.at === "string" ? e.at : "");
-        if (atStr) {
-          const ts = Date.parse(atStr);
-          if (!Number.isFinite(ts) || ts < startMs || ts >= endMs) continue;
-        } else if (d !== date) {
-          continue;
-        }
-        if (typeof e.event_id === "string" && e.event_id) {
-          if (seen.has(e.event_id)) continue;
-          seen.add(e.event_id);
-        }
-        totalVisits++;
-        count.set(e.route_template, (count.get(e.route_template) ?? 0) + 1);
-      } catch { /* 写到一半的行 */ }
+    for (const row of readTodayVisitRows(file)) {
+      if (row.ts !== null) {
+        if (row.ts < startMs || row.ts >= endMs) continue;
+      } else if (d !== date) {
+        continue;
+      }
+      if (row.eventId) {
+        if (seen.has(row.eventId)) continue;
+        seen.add(row.eventId);
+      }
+      totalVisits++;
+      count.set(row.route, (count.get(row.route) ?? 0) + 1);
     }
   }
 
@@ -251,12 +291,26 @@ export interface UiReviewSnapshot {
   todayTop: TodayTopPagesSnapshot;
   /** 你点「不修复」沉淀的界面裁定（夜检评审时作为先例，命中的问题直接放行） */
   rulings?: UiRuling[];
+  /** 等你看的界面方案覆盖的页面数超过上限时暂停出新方案（由自愈服务补上，见 service.uiPause） */
+  pause?: { paused: boolean; pages: number; limit: number };
 }
 const emptyState = (): UiReviewState => ({ baselines: {}, runs: [] });
 
 export function readUiState(dir: string): UiReviewState {
-  try { const v = JSON.parse(readFileSync(join(dir, "ui-review.json"), "utf8")) as UiReviewState; return { baselines: v.baselines ?? {}, runs: v.runs ?? [] }; }
-  catch { return emptyState(); }
+  const file = join(dir, "ui-review.json");
+  try {
+    const st = statSync(file);
+    const cached = uiStateCache.get(file);
+    if (cached && cached.mtimeMs === st.mtimeMs && cached.size === st.size) return cached.state;
+    const v = JSON.parse(readFileSync(file, "utf8")) as UiReviewState;
+    const state: UiReviewState = { baselines: v.baselines ?? {}, runs: v.runs ?? [] };
+    if (uiStateCache.size >= 16) {
+      const oldest = uiStateCache.keys().next().value;
+      if (oldest) uiStateCache.delete(oldest);
+    }
+    uiStateCache.set(file, { mtimeMs: st.mtimeMs, size: st.size, state });
+    return state;
+  } catch { return emptyState(); }
 }
 
 /** 只恢复旧生成器的固定字段，并用原始巡检账与 git 双重核实；不按标题或正文相似度猜来源。 */
@@ -291,6 +345,7 @@ export function writeUiState(dir: string, state: UiReviewState): void {
   state.runs = state.runs.slice(-30);
   writeFileSync(tmp, JSON.stringify(state, null, 2), { mode: 0o600 });
   renameSync(tmp, file);
+  uiStateCache.delete(file);
 }
 
 export type GitFn = (args: string[]) => string | null;
@@ -329,9 +384,13 @@ function changeOf(git: GitFn, rule: { name: string; files: readonly string[]; mi
 }
 
 /** 今晚要巡检的对象：（近 14 天访问量前 12 ∪ 北京时间今日访问量前 10）+ 全局导航。没有任何访问记录时返回空。 */
-export function reviewTargets(diagnosticsDir: string, now: Date): PageVisit[] {
+export function reviewTargets(
+  diagnosticsDir: string,
+  now: Date,
+  precomputedToday?: { date: string; totalVisits: number; pages: PageVisit[] }
+): PageVisit[] {
   const all = pageVisits(diagnosticsDir, now, UI_REVIEW_LIMITS.visitWindowDays);
-  const today = todayTopPages(diagnosticsDir, now, UI_REVIEW_LIMITS.todayTopPages);
+  const today = precomputedToday ?? todayTopPages(diagnosticsDir, now, UI_REVIEW_LIMITS.todayTopPages);
   const allMap = new Map(all.map((p) => [p.route, p.visits]));
   const picked = new Map<string, PageVisit>();
   for (const p of all.slice(0, UI_REVIEW_LIMITS.topPages)) picked.set(p.route, p);
@@ -343,16 +402,39 @@ export function reviewTargets(diagnosticsDir: string, now: Date): PageVisit[] {
   return [...picked.values(), { route: GLOBAL_NAV_ROUTE, visits: totalVisits }];
 }
 
-/** 夜检闸门用：不调模型，只数「有界面升级待查」的页面（没建基线的不算，建基线不是待处理）。 */
-export function uiPendingPages(opts: { diagnosticsDir: string; stateDir: string; git: GitFn; now: Date }): PageChange[] {
+const FULL_SHA = /^[a-f0-9]{40}$/i;
+
+/** 夜检闸门用：不调模型，只数「有界面升级待查」的页面（没建基线的不算，建基线不是待处理）。完整 40 位提交哈希之间的 diff 不可变，按 (stateDir, route, from, to) 缓存。 */
+export function uiPendingPages(opts: {
+  diagnosticsDir: string;
+  stateDir: string;
+  git: GitFn;
+  now: Date;
+  today?: { date: string; totalVisits: number; pages: PageVisit[] };
+}): PageChange[] {
   const head = headOf(opts.git);
   if (!head) return [];
   const state = readUiState(opts.stateDir);
   const out: PageChange[] = [];
-  for (const p of reviewTargets(opts.diagnosticsDir, opts.now)) {
+  for (const p of reviewTargets(opts.diagnosticsDir, opts.now, opts.today)) {
     const base = state.baselines[p.route];
     if (!base) continue;
-    const c = pageChange(opts.git, p, base.commit, head);
+    const cacheable = FULL_SHA.test(base.commit) && FULL_SHA.test(head);
+    const cacheKey = cacheable ? `${opts.stateDir}|${p.route}|${base.commit}|${head}` : "";
+    let c: PageChange | null | undefined;
+    if (cacheable && pageChangeCache.has(cacheKey)) {
+      const hit = pageChangeCache.get(cacheKey);
+      c = hit ? { ...hit, visits: p.visits } : hit;
+    } else {
+      c = pageChange(opts.git, p, base.commit, head);
+      if (cacheable) {
+        if (pageChangeCache.size >= 256) {
+          const oldest = pageChangeCache.keys().next().value;
+          if (oldest) pageChangeCache.delete(oldest);
+        }
+        pageChangeCache.set(cacheKey, c);
+      }
+    }
     if (c) out.push(c);
   }
   return out.sort((a, b) => b.visits - a.visits);
@@ -567,7 +649,8 @@ export function normalizeUiReviewRun(run: UiReviewRun): NormalizedUiReviewRun {
 /** 只读快照：给设置 → 自愈首页和定时任务第 2 层展示当前限额、待查排队、今日 Top 10 访问页与最近巡检明细。 */
 export function uiReviewSnapshot(opts: { diagnosticsDir: string; stateDir: string; git: GitFn; now: Date; recentLimit?: number }): UiReviewSnapshot {
   const state = readUiState(opts.stateDir);
-  const pending = uiPendingPages({ diagnosticsDir: opts.diagnosticsDir, stateDir: opts.stateDir, git: opts.git, now: opts.now });
+  const today = todayTopPages(opts.diagnosticsDir, opts.now, UI_REVIEW_LIMITS.todayTopPages);
+  const pending = uiPendingPages({ diagnosticsDir: opts.diagnosticsDir, stateDir: opts.stateDir, git: opts.git, now: opts.now, today });
   const recentRuns = state.runs.slice(-(opts.recentLimit ?? 5)).reverse().map(normalizeUiReviewRun);
   const latestRun = recentRuns[0] ?? null;
   const pendingSet = new Set(pending.map((c) => c.route));
@@ -575,7 +658,6 @@ export function uiReviewSnapshot(opts: { diagnosticsDir: string; stateDir: strin
   for (const run of state.runs.map(normalizeUiReviewRun).sort((a, b) => b.at.localeCompare(a.at))) {
     for (const entry of run.reviewed) if (!latestByRoute.has(entry.route) && !["queued", "capped", "failed"].includes(entry.status)) latestByRoute.set(entry.route, { entry, run });
   }
-  const today = todayTopPages(opts.diagnosticsDir, opts.now, UI_REVIEW_LIMITS.todayTopPages);
   const todayPages: TodayTopPageEntry[] = today.pages.map((p) => {
     const base = state.baselines[p.route];
     const recent = latestByRoute.get(p.route);
