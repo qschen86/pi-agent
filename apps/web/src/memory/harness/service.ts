@@ -5,7 +5,8 @@ import { atomicWrite } from '../store.js';
 import { beijingDateKey, beijingParts, beijingRunToday, nextBeijingRunAt } from '../../platform-time.js';
 import { dailyBeijingSchedule, registerPlatformScheduledTask } from '../../platform-scheduled-tasks.js';
 import type { ServiceNoticeInput } from '../../service-notifications.js';
-import { enforcementRule, isModelRule } from '../../../../../packages/runtime-sessions/src/memory-enforcement.js';
+import { enforcementRule, isModelRule, memoryCheckResults, runNodeRules, type ActiveRule } from '../../../../../packages/runtime-sessions/src/memory-enforcement.js';
+import type { UserConfirmationFact } from '../../../../../packages/runtime-sessions/src/memory-probes.js';
 import type { ChangeEntry, Topic } from '../public/pipeline/types.js';
 import { activeRuleOf, isEnforced } from '../public/pipeline/injection.js';
 import { MemoryLedger, type CheckAction, type CheckResult, type LedgerInput, type LedgerLine, type LedgerLookupKind, type LedgerOrigin } from './ledger.js';
@@ -51,6 +52,18 @@ export interface MemoryHarnessOptions {
   turnContent?: (sessionId: string, turnNo: number) => { userPrompt: string; assistantReply: string } | null;
   /** 切换强约束规则模式（观察期 observe ⇄ 正式生效 enforce）：供人工转正与误报超阈值自动退回 */
   setRuleMode?: (input: { topicId: string; mode: 'observe' | 'enforce'; by: 'human' | 'auto'; reason?: string }) => { topicId: string; topic: string; ruleId: string; mode: 'observe' | 'enforce'; modeSince: string };
+  /** 按需层（B）条目被重提 → 自动升为常驻（第二步 2C） */
+  promoteFromRepeat?: (input: { topicId: string; changeId: string; quote?: string; sessionId?: string }) => { promoted: boolean };
+  /** 90 天久未复核条目处置：保留（重置 90 天）或降为素材（第二步 2C） */
+  reviewTopic?: (input: { topicId: string; action: 'keep' | 'demote-material'; note?: string }) => { topicId: string; topic: string; action: 'keep' | 'demote-material'; tier: string; reviewedAt?: string };
+  /** 把重提自动升常驻的条目一键退回按需（第二步 2C） */
+  revertAutoPromotedTier?: (input: { topicId: string; note?: string }) => { topicId: string; topic: string; tier: 'B' };
+  /** 人工核查重提告警并清出首页提醒（第三步 3A） */
+  acknowledgeRepeats?: (input: { topicId: string; note?: string }) => { topicId: string; topic: string; repeatReviewedAt: string };
+  /** 部署登记节点取证上下文（第三步 3B）：从平台账本读取本会话 runtime、当前轮次与最近人类确认原话 */
+  deployCheckContext?: (sessionId: string) => { runtime: string; turnNo: number; userConfirmation: UserConfirmationFact } | null;
+  /** 部署登记节点在发起会话时间线留一句轻量提示（观察期只记不拦 / 转正后拦截留痕） */
+  recordDeployCheckNotice?: (input: { sessionId: string; key: string; text: string }) => void;
   now?: () => Date;
   log?: (message: string) => void;
 }
@@ -152,6 +165,169 @@ export class MemoryHarnessService {
     }
   }
 
+  /** 90 天久未复核条目的人工处置：保留（重置计时）或降为素材（第二步 2C）。 */
+  reviewTopic(topicId: unknown, input: { action?: unknown; note?: unknown }): { topicId: string; topic: string; action: 'keep' | 'demote-material'; tier: string; reviewedAt?: string } {
+    const action = input.action;
+    if (typeof topicId !== 'string' || !topicId || (action !== 'keep' && action !== 'demote-material')) throw new MemoryHarnessError('invalid-input', '需要记忆编号和处置动作（keep / demote-material）');
+    if (!this.opts.reviewTopic) throw new MemoryHarnessError('not-found', '当前服务未启用久未复核处置');
+    const note = typeof input.note === 'string' && input.note.trim() ? input.note.trim().slice(0, 120) : undefined;
+    try {
+      const res = this.opts.reviewTopic({ topicId, action, ...(note ? { note } : {}) });
+      this.cache = undefined;
+      return res;
+    } catch (e) {
+      const msg = (e as Error).message || '复核处置失败';
+      throw new MemoryHarnessError(msg.includes('不在') ? 'not-found' : 'invalid-input', msg);
+    }
+  }
+
+  /** 把因重提自动升常驻的条目一键退回按需层（第二步 2C）。 */
+  revertAutoPromotedTier(topicId: unknown, input: { note?: unknown } = {}): { topicId: string; topic: string; tier: 'B' } {
+    if (typeof topicId !== 'string' || !topicId) throw new MemoryHarnessError('invalid-input', '需要记忆编号');
+    if (!this.opts.revertAutoPromotedTier) throw new MemoryHarnessError('not-found', '当前服务未启用退回按需');
+    const note = typeof input.note === 'string' && input.note.trim() ? input.note.trim().slice(0, 120) : undefined;
+    try {
+      const res = this.opts.revertAutoPromotedTier({ topicId, ...(note ? { note } : {}) });
+      this.cache = undefined;
+      return res;
+    } catch (e) {
+      const msg = (e as Error).message || '退回按需失败';
+      throw new MemoryHarnessError(msg.includes('不在') ? 'not-found' : 'invalid-input', msg);
+    }
+  }
+
+  /** 人工核查重提告警（第三步 3A）：写入 repeatReviewedAt，把已核查的历史重提清出首页「等你拍板」。 */
+  acknowledgeRepeats(topicId: unknown, input: { note?: unknown } = {}): { topicId: string; topic: string; repeatReviewedAt: string } {
+    if (typeof topicId !== 'string' || !topicId) throw new MemoryHarnessError('invalid-input', '需要记忆编号');
+    if (!this.opts.acknowledgeRepeats) throw new MemoryHarnessError('not-found', '当前服务未启用重提核查');
+    const note = typeof input.note === 'string' && input.note.trim() ? input.note.trim().slice(0, 120) : undefined;
+    try {
+      const res = this.opts.acknowledgeRepeats({ topicId, ...(note ? { note } : {}) });
+      this.cache = undefined;
+      return res;
+    } catch (e) {
+      const msg = (e as Error).message || '核查重提失败';
+      throw new MemoryHarnessError(msg.includes('不在') ? 'not-found' : 'invalid-input', msg);
+    }
+  }
+
+  /**
+   * 部署登记节点核对（第三步 3B，node = 'deploy-request'）：
+   * - Web 人工点部署、平台自动重试、回滚、无会话的非受管终端直接豁免放行（绝不误拦）；
+   * - 受管会话通过 CLI（scripts/deploy-gui.sh --when-idle）登记部署前，检查所有 node === 'deploy-request' 规则；
+   * - 观察期（observe）不通过只记台账并在发起会话写一句轻量提示、照常放行；
+   * - 正式生效（enforce）不通过记台账 action='block'，返回 allow=false 与原因/改法，由 CLI 拒绝入队。
+   */
+  checkDeployRequest(input: { sessionId?: unknown; sha?: unknown; ref?: unknown; source?: unknown; action?: unknown }): {
+    allow: boolean;
+    action: CheckAction | 'skipped';
+    mode?: 'observe' | 'enforce';
+    skippedReason?: string;
+    problems: string[];
+    fixes: string[];
+    rules: Array<{ topicId: string; ruleId: string; title: string; mode: 'observe' | 'enforce'; pass: boolean; problem?: string }>;
+  } {
+    const source = input.source === 'cli' || input.source === 'web-manual' || input.source === 'auto-retry' ? input.source : 'other';
+    const action = typeof input.action === 'string' ? input.action : undefined;
+    const sessionId = typeof input.sessionId === 'string' && input.sessionId.trim() ? input.sessionId.trim() : null;
+    const sha = typeof input.sha === 'string' ? input.sha.trim().slice(0, 40) : '';
+    const ref = typeof input.ref === 'string' ? input.ref.trim().slice(0, 80) : '';
+
+    if (source === 'web-manual' || source === 'auto-retry' || action === 'rollback' || !sessionId) {
+      return { allow: true, action: 'skipped', skippedReason: !sessionId ? 'no-session' : (action === 'rollback' ? 'rollback' : source), problems: [], fixes: [], rules: [] };
+    }
+    const ctx = this.opts.deployCheckContext?.(sessionId);
+    if (!ctx) return { allow: true, action: 'skipped', skippedReason: 'no-context', problems: [], fixes: [], rules: [] };
+
+    const topics = this.opts.topics().filter(t => t.tier !== 'material' && !t.pending);
+    const active: ActiveRule[] = [];
+    for (const t of topics) {
+      if (!isEnforced(t)) continue;
+      const a = activeRuleOf(t);
+      const code = enforcementRule(a.ruleId);
+      const node = code?.node ?? a.spec?.node ?? 'turn-end';
+      if (node === 'deploy-request') active.push(a);
+    }
+    // 兜底过渡：刚上线尚未完成流水线重判时，若存在匹配 deploy-user-confirmation 的待补规则条目，先以 observe 观察期试跑记账，绝不拦
+    if (!active.length) {
+      const confirmRule = enforcementRule('deploy-user-confirmation');
+      if (confirmRule) {
+        const candidate = topics.find(t => t.constraint?.level === 'needs-rule' && confirmRule.fits(t.statement));
+        if (candidate) {
+          active.push({ topicId: candidate.id, ruleId: confirmRule.id, topic: candidate.topic, statement: candidate.statement, mode: 'observe' });
+        }
+      }
+    }
+    if (!active.length) return { allow: true, action: 'none', problems: [], fixes: [], rules: [] };
+
+    const evidence = {
+      assistantText: '',
+      editInputs: [],
+      facts: {
+        'user-confirmation': ctx.userConfirmation,
+        'deploy-check-context': { source, ...(action ? { action } : {}), sessionId, ...(sha ? { sha } : {}), ...(ref ? { ref } : {}) }
+      }
+    };
+    const res = runNodeRules('deploy-request', active, evidence);
+    const enforcedFailed = res.failed.filter(f => f.rule.mode !== 'observe');
+    const observedFailed = res.failed.filter(f => f.rule.mode === 'observe');
+    const checkAction: CheckAction = enforcedFailed.length ? 'block' : observedFailed.length ? 'observe' : res.passed.length ? 'pass' : 'none';
+    const results = memoryCheckResults(active, res);
+
+    this.write({
+      t: 'check',
+      s: sessionId,
+      turn: Math.max(1, ctx.turnNo),
+      rt: ctx.runtime,
+      since: Math.max(1, ctx.turnNo),
+      attempt: 0,
+      action: checkAction,
+      node: 'deploy-request',
+      results
+    });
+
+    const ruleSummaries = active.map(a => {
+      const f = res.failed.find(x => x.rule.topicId === a.topicId && x.rule.ruleId === a.ruleId);
+      const code = enforcementRule(a.ruleId);
+      return {
+        topicId: a.topicId,
+        ruleId: a.ruleId,
+        title: code?.title ?? a.title ?? a.ruleId,
+        mode: (a.mode === 'observe' ? 'observe' : 'enforce') as 'observe' | 'enforce',
+        pass: !f,
+        ...(f ? { problem: f.problem } : {})
+      };
+    });
+
+    if (enforcedFailed.length) {
+      const problems = enforcedFailed.map(f => f.problem);
+      const fixes = enforcedFailed.map(f => f.fix);
+      try {
+        this.opts.recordDeployCheckNotice?.({
+          sessionId,
+          key: `memory-deploy-check-block-${ctx.turnNo}-${sha.slice(0, 7) || 'head'}`,
+          text: `部署登记核对未通过（已拦下 ${sha.slice(0, 7) || ref || '本次提交'}）：${problems.join('；')}`
+        });
+      } catch { /* 留痕失败不影响拦截 */ }
+      return { allow: false, action: 'block', mode: 'enforce', problems, fixes, rules: ruleSummaries };
+    }
+
+    if (observedFailed.length) {
+      const problems = observedFailed.map(f => f.problem);
+      const fixes = observedFailed.map(f => f.fix);
+      try {
+        this.opts.recordDeployCheckNotice?.({
+          sessionId,
+          key: `memory-deploy-check-observe-${ctx.turnNo}-${sha.slice(0, 7) || 'head'}`,
+          text: `部署登记核对（观察期，只记不拦）：${problems.join('；')}`
+        });
+      } catch { /* 留痕失败不影响放行 */ }
+      return { allow: true, action: 'observe', mode: 'observe', problems, fixes, rules: ruleSummaries };
+    }
+
+    return { allow: true, action: checkAction, problems: [], fixes: [], rules: ruleSummaries };
+  }
+
   /**
    * 误报偏高自动退回观察期（第二步 2B）：
    * 已转正（enforce）的规则，近 20 次不通过里被标误报 ≥ 3 次 → 自动退回 observe（只记不拦）并发通知。
@@ -194,13 +370,24 @@ export class MemoryHarnessService {
 
   /* ------------------------------ 重提 ------------------------------ */
 
-  /** 从记忆变更日志里找新的「有记忆仍被重提」，记进台账。返回新记了几条。 */
+  /** 从记忆变更日志里找新的「有记忆仍被重提」，记进台账；按需层条目自动升常驻（第二步 2C）。返回新记了几条。 */
   syncRepeats(): number {
     try {
       const state = this.opts.state();
       if (!state) return 0;
-      const found = detectRepeats({ changes: state.changes, topics: this.opts.topics(), lines: this.ledger.read() });
-      for (const r of found) this.write(r);
+      const topics = this.opts.topics();
+      const found = detectRepeats({ changes: state.changes, topics, lines: this.ledger.read() });
+      const byId = new Map(topics.map(t => [t.id, t]));
+      for (const r of found) {
+        this.write(r);
+        const t = byId.get(r.topicId);
+        if (t && t.tier === 'B' && !t.override?.tier && !t.pending && this.opts.promoteFromRepeat) {
+          try {
+            const res = this.opts.promoteFromRepeat({ topicId: r.topicId, changeId: r.changeId, ...(r.quote ? { quote: r.quote } : {}), sessionId: r.s });
+            if (res.promoted) { t.tier = 'A'; this.cache = undefined; }
+          } catch (e) { this.opts.log?.(`重提自动升常驻失败（${r.topicId}）：${(e as Error).message}`); }
+        }
+      }
       return found.length;
     } catch (e) { this.opts.log?.(`重提记录同步失败：${(e as Error).message}`); return 0; }
   }
@@ -218,7 +405,8 @@ export class MemoryHarnessService {
       const active = current === ruleId;
       const mode = active ? (t?.constraint?.mode ?? 'enforce') : 'enforce';
       const modeSince = active ? (t?.constraint?.modeSince ?? t?.constraint?.at ?? null) : null;
-      return { topic: t?.topic ?? '已不存在的记忆', title: code?.title ?? t?.constraint?.rule?.title ?? ruleId, active, mode, modeSince };
+      const node = code?.node ?? t?.constraint?.rule?.node ?? 'turn-end';
+      return { topic: t?.topic ?? '已不存在的记忆', title: code?.title ?? t?.constraint?.rule?.title ?? ruleId, active, mode, modeSince, node };
     };
   }
 
@@ -244,16 +432,17 @@ export class MemoryHarnessService {
     for (const l of lines) if (l.t === 'inject' && l.kind === 'first') (byRuntime.get(l.rt) ?? byRuntime.set(l.rt, { injected: new Set(), delivered: new Set() }).get(l.rt)!).injected.add(l.s);
     for (const l of lines) if (l.t === 'lookup' || (l.t === 'inject' && (l.kind === 'scene' || l.kind === 'supplement'))) for (const r of byRuntime.values()) if (r.injected.has(l.s)) r.delivered.add(l.s);
     const review = this.reviewState();
+    const tRows = topicRows(topics, lines, p => this.opts.resolveLookupId?.(p), nowMs);
     const value: HarnessOverview = {
       generatedAt: new Date(nowMs).toISOString(),
       since: this.ledger.since(),
       backfilledUntil: this.backfilledUntil(),
-      attention: attentionItems({ topics, lines, rules, pending: state?.pending ?? { conflicts: 0, pendingScopes: 0, newest: '' }, nowMs, samplingEnabled: this.opts.samplingEnabled?.() ?? false }),
+      attention: attentionItems({ topics, lines, rules, topicRows: tRows, pending: state?.pending ?? { conflicts: 0, pendingScopes: 0, newest: '' }, nowMs, samplingEnabled: this.opts.samplingEnabled?.() ?? false }),
       unavailable,
       metrics: { days: METRIC_DAYS, current: windowMetrics(lines, chains, curFrom, nowMs + 1), previous: windowMetrics(lines, chains, prevFrom, curFrom) },
       runtimes: [...byRuntime].map(([runtime, r]) => ({ runtime, injectedSessions: r.injected.size, deliveredSessions: r.delivered.size, deliveryRate: r.injected.size ? r.delivered.size / r.injected.size : null })).sort((a, b) => b.injectedSessions - a.injectedSessions),
       rules,
-      topics: topicRows(topics, lines, p => this.opts.resolveLookupId?.(p), nowMs),
+      topics: tRows,
       review: { lastRunAt: review.lastRunAt, nextRunAt: nextReviewAt(new Date(nowMs)).toISOString(), soft: softConstraintSignal(lines, topics, nowMs) },
       sampling: this.samplingSummary(topics, nowMs)
     };

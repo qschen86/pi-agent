@@ -26,7 +26,7 @@ async function pmArchLoadVersion(d, id) {
   const a = pmArchState(d);
   if (!id || a.versions[id] || a.versions[`#${id}`]) return;
   a.versions[`#${id}`] = true;   // 读取中占位，避免重复请求
-  try { a.versions[id] = await api(`${PM_ARCH_API}/${id}`); }
+  try { a.versions[id] = await api(`${PM_ARCH_API}/${id}`); a.error = ""; }
   catch (e) { a.error = pmMessage(e); }
   finally { delete a.versions[`#${id}`]; renderPublicMemory(); }
 }
@@ -71,7 +71,7 @@ function pmArchCard(it, diff, ghost) {
 function pmArchLayer(l, diff, baseLayers) {
   const s = diff.status(`L:${l.id}`), removedHere = diff.removed.filter(r => r.key.startsWith("I:") && (baseLayers.get(l.id) || new Set()).has(r.key.slice(2)));
   const blocks = (l.blocks || []).map((b, i) => {
-    const items = b.items.map(it => pmArchCard(it, diff, false));
+    const items = (b.items || []).map(it => pmArchCard(it, diff, false));
     if (i === 0) for (const r of removedHere) items.push(pmArchCard(r.node, diff, true));
     return h("div", {class:`pma-block pma-block-${b.layout}`}, items);
   });
@@ -81,9 +81,9 @@ function pmArchLayer(l, diff, baseLayers) {
       h("h2", {}, h("i", {}, String(l.no)), l.title, h("span", {}, l.sub), pmArchBadge(s)), ...blocks)];
 }
 function pmArchDiagram(v, diff, base) {
-  const baseLayers = new Map((base?.layers || []).map(l => [l.id, new Set(l.blocks.flatMap(b => b.items.map(i => i.id)))]));
+  const baseLayers = new Map((base?.layers || []).map(l => [l.id, new Set((l.blocks || []).flatMap(b => (b.items || []).map(i => i.id)))]));
   return h("div", {class:"pma-arch"},
-    ...v.layers.flatMap(l => pmArchLayer(l, diff, baseLayers)),
+    ...(v.layers || []).flatMap(l => pmArchLayer(l, diff, baseLayers)),
     v.aside ? pmArchCard(v.aside, diff, false) : null,
     h("div", {class:"pma-legend"}, [["m", "模型调用"], ["d", "确定性逻辑"], ["blue", "主要产出"], ["red", "强约束"], ["amber", "需人处理"]].map(([c, t]) => h("span", {class:`pma-lg pma-lg-${c}`}, t))));
 }
@@ -173,12 +173,16 @@ function pmArchSequence(seq, diff) {
 }
 
 /* ---------- 页面 ---------- */
-function pmArchToolbar(d, a, versions) {
-  const latest = a.meta.latest, older = a.meta.versions.filter(v => v.id !== latest);
+function pmArchToolbar(d, a) {
+  const list = Array.isArray(a.meta?.versions) ? a.meta.versions : [];
+  const latest = a.meta?.latest || list.at(-1)?.id || null;
+  const cur = list.find(v => v.id === latest) || list.at(-1) || null;
+  if (!latest || !cur) return null;
+  const older = list.filter(v => v.id !== latest);
   const canCompare = older.length > 0;
   const base = a.base && older.some(v => v.id === a.base) ? a.base : older.at(-1)?.id || null;
   return h("div", {class:"pma-toolbar"},
-    h("div", {class:"pma-ver"}, h("strong", {}, `当前版本 ${latest}`), h("span", {class:"muted small"}, `${a.meta.versions.at(-1).date} · ${a.meta.versions.at(-1).title}`)),
+    h("div", {class:"pma-ver"}, h("strong", {}, `当前版本 ${latest}`), h("span", {class:"muted small"}, `${cur.date || ""} · ${cur.title || ""}`)),
     h("div", {class:"pma-compare"},
       h("label", {class:"pm-switch"}, h("input", {type:"checkbox", class:"pma-compare-switch", checked:a.compare && canCompare, disabled:!canCompare, onchange: e => { a.compare = e.target.checked; if (a.compare) { a.base = base; void pmArchLoadVersion(d, base); } renderPublicMemory(); }}), " 对比模式"),
       canCompare ? (a.compare ? h("label", {class:"pma-base"}, h("span", {class:"muted small"}, "相对于"),
@@ -187,7 +191,7 @@ function pmArchToolbar(d, a, versions) {
         : h("span", {class:"muted small"}, "目前只有一个版本，记忆应用下次改动后就能对比")));
 }
 function pmArchSummary(a, diff, head, baseV) {
-  const meta = a.meta.versions.find(v => v.id === head.id);
+  const meta = (Array.isArray(a.meta?.versions) ? a.meta.versions : []).find(v => v.id === head.id);
   const c = diff.counts, none = !c.added && !c.changed && !c.removed;
   return h("section", {class:"pma-summary pm-add pm-settings-card", "aria-label":"本版改动"},
     h("div", {class:"pm-row"}, h("strong", {}, a.compare && baseV ? `${baseV.id} → ${head.id} 的改动点` : `${head.id} 说明`),
@@ -198,27 +202,32 @@ function pmArchSummary(a, diff, head, baseV) {
 function renderPmArch(d) {
   const a = pmArchState(d);
   if (!a.meta && !a.loading && !a.tried) queueMicrotask(() => void pmArchLoadMeta(d));
-  const latest = a.meta?.latest, head = latest ? a.versions[latest] : null;
-  if (latest && !head) queueMicrotask(() => void pmArchLoadVersion(d, latest));
+  const versions = Array.isArray(a.meta?.versions) ? a.meta.versions : [];
+  const empty = !!(a.meta && !versions.length);
+  const latest = empty ? null : (a.meta?.latest || versions.at(-1)?.id || null);
+  const head = latest ? a.versions[latest] : null;
+  if (latest && !head && !a.error) queueMicrotask(() => void pmArchLoadVersion(d, latest));
   if (head) pmArchMarkSeen(latest);
-  const baseId = a.compare ? (a.base && a.meta.versions.some(v => v.id === a.base && v.id !== latest) ? a.base : a.meta.versions.filter(v => v.id !== latest).at(-1)?.id) : null;
+  const baseId = a.compare && latest ? (a.base && versions.some(v => v.id === a.base && v.id !== latest) ? a.base : versions.filter(v => v.id !== latest).at(-1)?.id) : null;
   const baseV = baseId ? a.versions[baseId] : null;
-  if (baseId && !baseV) queueMicrotask(() => void pmArchLoadVersion(d, baseId));
+  if (baseId && !baseV && !a.error) queueMicrotask(() => void pmArchLoadVersion(d, baseId));
   const diff = pmArchDiff(a.compare ? head : null, a.compare ? baseV : null);
   const tabs = h("div", {class:"pm-viewbar"}, h("div", {class:"pm-tabs pm-viewtabs pma-tabs", role:"tablist", "aria-label":"架构图视图",
     onkeydown: ev => { const i = PM_ARCH_VIEWS.findIndex(x => x[0] === a.view), step = ev.key === "ArrowRight" ? 1 : ev.key === "ArrowLeft" ? -1 : 0; if (!step) return; ev.preventDefault(); a.view = PM_ARCH_VIEWS[(i + step + PM_ARCH_VIEWS.length) % PM_ARCH_VIEWS.length][0]; renderPublicMemory(); }},
     PM_ARCH_VIEWS.map(([v, label]) => h("button", {type:"button", role:"tab", "aria-selected":String(a.view === v), tabindex:a.view === v ? "0" : "-1", onclick:() => { a.view = v; renderPublicMemory(); }}, label))));
   const seq = head?.sequences?.find(s => s.id === a.view);
-  const loading = !head || (a.compare && baseId && !baseV);
+  const loading = !a.error && !empty && (!head || (a.compare && baseId && !baseV));
+  const body = a.error ? null
+    : empty ? h("p", {class:"muted small"}, "暂无架构图版本。")
+    : loading ? h("p", {class:"muted small", role:"status"}, "正在读取…")
+    : [pmArchSummary(a, diff, head, baseV), seq ? pmArchSequence(seq, diff) : pmArchDiagram(head, diff, baseV)];
   d.root.replaceChildren(h("div", {class:"pi-memory-panel pm-settings-page pma-page"},
     h("header", {class:"pi-memory-head"},
-      h("a", {class:"settings-back pm-settings-back", href:"#/memory", "aria-label":"返回平台记忆"}, "‹ 返回"),
+      h("a", {class:"settings-back pm-settings-back", href:"#/settings/memoryharness/config", "aria-label":"返回记忆配置"}, "‹ 返回"),
       h("div", {class:"pi-memory-heading"}, h("h1", {}, "记忆架构"))),
     a.error ? h("p", {role:"alert", class:"pi-memory-notice warn-text"}, a.error) : null,
-    a.meta ? pmArchToolbar(d, a) : null,
+    !empty && a.meta ? pmArchToolbar(d, a) : null,
     tabs,
-    h("div", {class:"pm-settings-body pma-body"},
-      loading ? h("p", {class:"muted small", role:"status"}, a.error ? "" : "正在读取…")
-        : [pmArchSummary(a, diff, head, baseV), seq ? pmArchSequence(seq, diff) : pmArchDiagram(head, diff, baseV)])));
+    h("div", {class:"pm-settings-body pma-body"}, body)));
 }
 window.piRouteModules?.register("memory-architecture", {});

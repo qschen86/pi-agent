@@ -169,3 +169,7 @@ export function pendingChangelogFragments(repo: string, target: string): string[
 /** 在集成工作区里把片段编号并合并进 CHANGELOG.md */
 export function compileChangelogFragments(path: string): { count: number } | { ok: false; detail: string };
 export function integratedAssetVersions(path: string, text: string): string;
+export function checkDeployGate(
+  input: { sessionId?: string | null; sha?: string; ref?: string; source?: string; action?: string },
+  opts?: { baseUrl?: string; timeoutMs?: number; fetchImpl?: typeof fetch }
+): Promise<{ allow: boolean; action: string; problems: string[]; fixes: string[] }>;

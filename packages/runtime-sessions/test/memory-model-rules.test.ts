@@ -74,13 +74,18 @@ describe("模型判定的规则", () => {
 });
 
 describe("取证项（功能事实）", () => {
-  it("目录：改动文件 / 原生 App 发布 / 线上部署；规则用到的取证项按登记的规则汇总（去重，代码规则和没声明的不算）", () => {
-    expect(PROBE_CATALOG.map((p) => p.id)).toEqual(["changed-files", "android-release", "live-deploy"]);
+  it("目录：6 项功能事实取证项；规则用到的取证项按登记的规则汇总（去重，代码规则声明的 probes 一并计入）", () => {
+    expect(PROBE_CATALOG.map((p) => p.id)).toEqual(["changed-files", "android-release", "live-deploy", "platform-screenshot", "deploy-request", "user-confirmation"]);
     expect(isProbeId("android-release")).toBe(true);
+    expect(isProbeId("platform-screenshot")).toBe(true);
+    expect(isProbeId("deploy-request")).toBe(true);
+    expect(isProbeId("user-confirmation")).toBe(true);
     expect(isProbeId("nope")).toBe(false);
     const a: ActiveRule = { ...MODEL, spec: { ...SPEC, probes: ["changed-files", "android-release"] } };
     const b: ActiveRule = { ...MODEL, topicId: "t3", ruleId: modelRuleId("t3"), spec: { ...SPEC, probes: ["android-release"] } };
+    const codeWithProbe: ActiveRule = { topicId: "t4", ruleId: "page-acceptance-screenshot", topic: "页面验收", statement: "验收用平台工具" };
     expect(probeIdsOf([a, b, CODE, MODEL])).toEqual(["changed-files", "android-release"]);
+    expect(probeIdsOf([a, codeWithProbe])).toEqual(["changed-files", "android-release", "platform-screenshot"]);
   });
   it("前后对比：有基线才下结论；没基线不给 changed", () => {
     expect(beforeAfterFact({ versionCode: 41 }, { versionCode: 42 }, true)).toEqual({ before: { versionCode: 41 }, after: { versionCode: 42 }, changed: true });
@@ -167,5 +172,81 @@ describe("取证项（功能事实）", () => {
     expect(shouldRunModelRule(apk, { ...plain, assistantText: "APK 已生成：dist/app-release.apk" })).toBe(true);
     expect(shouldRunModelRule(apk, { ...plain, assistantText: "安装包发你了" })).toBe(true);
     expect(shouldRunModelRule(apk, { ...plain, facts: { "changed-files": ["apps/android/app/build.gradle"] } })).toBe(true);
+  });
+
+  it("第三步 3A 新取证项：platform-screenshot / deploy-request / user-confirmation 提取、上下文透传与零成本预筛", async () => {
+    const probes = await import("../src/memory-probes.js");
+    expect(probes.PROBE_IDS).toEqual(expect.arrayContaining(["platform-screenshot", "deploy-request", "user-confirmation"]));
+
+    // 1. readProbeStates 透传 ProbeContext 给会话级 reader
+    let seenSession: string | undefined;
+    const states = await probes.readProbeStates(["deploy-request"], {
+      "deploy-request": async (ctx) => { seenSession = ctx?.sessionId; return { queued: [{ id: "q1", sha: "abc1234", requestedAt: "2026-12-14T00:00:00Z" }], latest: null }; }
+    }, 1000, { sessionId: "rt-s1", turnNo: 2, since: 2 });
+    expect(seenSession).toBe("rt-s1");
+    expect(states["deploy-request"]).toMatchObject({ queued: [{ id: "q1" }], latest: null });
+
+    // 2. extractPlatformScreenshotFact 检测手写脚本绕过与放行既有回归测试
+    const evBase = { seq: 1, recordedAt: "2026-12-14T01:00:00Z", parserVersion: "1", availability: "recorded" as const };
+    const psBad = probes.extractPlatformScreenshotFact({
+      text: "已完成页面验收",
+      sessionId: "rt-s1",
+      workspace: "/tmp/ws",
+      since: 1,
+      turnNo: 1,
+      events: [
+        { ...evBase, key: "t1", kind: "tool", source: "stream", turnNo: 1, tool: { name: "Bash", input: "node -e \"const {chromium}=require('playwright'); page.screenshot({path:'a.png'})\"", status: "completed" } },
+        { ...evBase, seq: 2, key: "t2", kind: "tool", source: "stream", turnNo: 1, tool: { name: "Bash", input: "npx vitest run apps/web/test/runtime-chat-browser.test.ts", status: "completed" } }
+      ]
+    });
+    expect(psBad.bannedScriptCalls).toHaveLength(1);
+    expect(psBad.bannedScriptCalls[0]).toContain("playwright");
+
+    // 3. extractUserConfirmationFact 只认 origin.kind === 'user'，排除平台自动消息与否定语境
+    const ucNeg = probes.extractUserConfirmationFact({
+      turnNo: 3,
+      turns: [
+        { turnNo: 1, origin: { kind: "user", producer: "web.user" } as never, startedAt: "2026-12-14T01:00:00Z" },
+        { turnNo: 2, origin: { kind: "platform", producer: "harness.auto" } as never, startedAt: "2026-12-14T01:05:00Z" },
+        { turnNo: 3, origin: { kind: "user", producer: "web.user" } as never, startedAt: "2026-12-14T01:10:00Z" }
+      ],
+      events: [
+        { ...evBase, seq: 1, key: "u1", kind: "message", role: "user", source: "stream", turnNo: 1, text: "先改代码，确认后再部署" },
+        { ...evBase, seq: 2, key: "u2", kind: "message", role: "user", source: "stream", turnNo: 2, text: "确认部署（平台自动消息不应算数）" },
+        { ...evBase, seq: 3, key: "u3", kind: "message", role: "user", source: "stream", turnNo: 3, text: "好的，请跑一下测试" }
+      ]
+    });
+    expect(ucNeg.hasExplicitDeployConfirm).toBe(false);
+    expect(ucNeg.recentUserMessages.map((m) => m.turnNo)).toEqual([3, 1]);
+
+    const ucOk = probes.extractUserConfirmationFact({
+      turnNo: 4,
+      turns: [{ turnNo: 4, origin: { kind: "user", producer: "web.user" } as never, startedAt: "2026-12-14T01:20:00Z" }],
+      events: [{ ...evBase, seq: 4, key: "u4", kind: "message", role: "user", source: "stream", turnNo: 4, text: "验收没问题，确认部署吧" }]
+    });
+    expect(ucOk.hasExplicitDeployConfirm).toBe(true);
+    expect(ucOk.matchedTurnNo).toBe(4);
+
+    // 4. extractRecentDeployNotice 识别部署成功/失败，遇到新的 deploy-start 截断
+    expect(probes.extractRecentDeployNotice([
+      { ...evBase, seq: 5, key: "platform:notice:deploy-1", kind: "notice", source: "platform", turnNo: 1, text: "[pi-agent 部署成功] 已上线 abc1234" }
+    ], 2)).toBe("ok");
+    expect(probes.extractRecentDeployNotice([
+      { ...evBase, seq: 6, key: "platform:notice:deploy-1", kind: "notice", source: "platform", turnNo: 1, text: "[pi-agent 部署失败] 门禁未通过" }
+    ], 2)).toBe("failed");
+
+    // 5. shouldRunModelRule 对 3 个新取证项做零成本预筛
+    const psRule: ActiveRule = { ...MODEL, topicId: "tps", ruleId: modelRuleId("tps"), spec: { ...SPEC, probes: ["platform-screenshot"] } };
+    const plain: TurnEvidence = { assistantText: "这是一个纯文字配置说明。", editInputs: [], toolCalls: ["Read：config.json"], facts: { "platform-screenshot": { receipts: [], toolCalls: 0, bannedScriptCalls: [], unverifiedMentions: [] } } };
+    expect(shouldRunModelRule(psRule, plain)).toBe(false);
+    expect(shouldRunModelRule(psRule, { ...plain, facts: { "platform-screenshot": { receipts: [], toolCalls: 0, bannedScriptCalls: ["playwright screenshot"], unverifiedMentions: [] } } })).toBe(true);
+
+    const drRule: ActiveRule = { ...MODEL, topicId: "tdr", ruleId: modelRuleId("tdr"), spec: { ...SPEC, probes: ["deploy-request"] } };
+    expect(shouldRunModelRule(drRule, { ...plain, facts: { "deploy-request": { before: null, after: null, changed: false, recentNotice: null } } })).toBe(false);
+    expect(shouldRunModelRule(drRule, { ...plain, facts: { "deploy-request": { before: null, after: null, changed: false, recentNotice: "ok" } } })).toBe(true);
+
+    const ucRule: ActiveRule = { ...MODEL, topicId: "tuc", ruleId: modelRuleId("tuc"), spec: { ...SPEC, probes: ["user-confirmation"] } };
+    expect(shouldRunModelRule(ucRule, { ...plain, facts: { "user-confirmation": { recentUserMessages: [], hasExplicitDeployConfirm: false, matchedQuote: null, matchedTurnNo: null, isAutoRetry: false } } })).toBe(false);
+    expect(shouldRunModelRule(ucRule, { ...plain, assistantText: "准备提交并部署这次改动" })).toBe(true);
   });
 });

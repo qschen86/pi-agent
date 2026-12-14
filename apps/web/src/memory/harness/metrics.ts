@@ -27,7 +27,7 @@ export interface Chain {
    * 只报问题的规则（FAIL_ONLY_RULES）另有两条：打回后再查没发现问题（记成不适用）算 corrected；
    * unrecorded = 回填出来的打回，之后有没有改正没有留痕，查不到，不计入改正率。
    */
-  end?: 'corrected' | 'exhausted' | 'interrupted' | 'open' | 'unrecorded' | 'observed';
+  end?: 'corrected' | 'exhausted' | 'interrupted' | 'open' | 'unrecorded' | 'observed' | 'blocked';
   /** 人标过「判错了」的不通过次数 */
   falsePositives: number;
   lastAt: string;
@@ -71,6 +71,7 @@ export function buildChains(lines: readonly LedgerLine[], nowMs: number): Chain[
     if (observeOnly) c.end = 'observed';
     else if (last.o === 'pass' || (failOnly && last.o === 'na')) c.end = 'corrected';
     else if (last.o === 'fail' && last.action === 'exhausted') c.end = 'exhausted';
+    else if (last.o === 'fail' && last.action === 'block') c.end = 'blocked';
     else if (last.o === 'fail' && failOnly && last.bf) c.end = 'unrecorded';
     else if (last.o === 'fail') c.end = nowMs - ms(last.at) > CHAIN_OPEN_MS ? 'interrupted' : 'open';
     else c.end = 'interrupted';
@@ -139,7 +140,7 @@ export function windowMetrics(lines: readonly LedgerLine[], chains: readonly Cha
   for (const c of chains) {
     const firstStep = c.steps.find(s => s.o === 'pass' || s.o === 'fail');
     if (firstStep && inWin(firstStep.at)) { firstChecks++; if (c.first === 'fail') firstFails++; }
-    if (c.end && c.end !== 'open' && c.end !== 'unrecorded' && c.end !== 'observed' && inWin(c.lastAt)) { closed++; if (c.end === 'corrected') corrected++; }
+    if (c.end && c.end !== 'open' && c.end !== 'unrecorded' && c.end !== 'observed' && c.end !== 'blocked' && inWin(c.lastAt)) { closed++; if (c.end === 'corrected') corrected++; }
     if (inWin(c.lastAt)) falsePositives += c.falsePositives;
   }
   return {
@@ -152,6 +153,8 @@ export function windowMetrics(lines: readonly LedgerLine[], chains: readonly Cha
 
 export interface RuleRow {
   topicId: string; ruleId: string; topic: string; title: string; by: 'code' | 'model';
+  /** 检测节点：缺省或 turn-end = 回合结束；deploy-request = 部署登记 */
+  node?: 'turn-end' | 'deploy-request';
   /** 这条规则现在还登记着（对应的记忆仍是强约束）；false = 历史上检查过，现在已不再检查 */
   active: boolean;
   /** observe = 观察期（只判定、只记账、不打回）；enforce = 正式打回 */
@@ -182,7 +185,7 @@ export const FP_THRESHOLD = 3;
 export const OBSERVE_MIN_CHECKS = 20;
 export const OBSERVE_MIN_DAYS = 7;
 
-export type RuleMeta = { topic: string; title: string; active: boolean; mode?: 'observe' | 'enforce'; modeSince?: string | null };
+export type RuleMeta = { topic: string; title: string; active: boolean; mode?: 'observe' | 'enforce'; modeSince?: string | null; node?: 'turn-end' | 'deploy-request' };
 
 export function ruleRows(chains: readonly Chain[], info: (topicId: string, ruleId: string) => RuleMeta, nowMs = Date.now(), extraActive: ReadonlyArray<{ topicId: string; ruleId: string; by: 'code' | 'model' }> = []): RuleRow[] {
   const rows = new Map<string, RuleRow & { fails: Array<{ at: string; fp: boolean }> }>();
@@ -193,7 +196,7 @@ export function ruleRows(chains: readonly Chain[], info: (topicId: string, ruleI
     const meta = info(topicId, ruleId);
     const mode = meta.mode ?? 'enforce';
     const modeSince = meta.modeSince ?? null;
-    const row = { topicId, ruleId, topic: meta.topic, title: meta.title, by, active: meta.active, mode, modeSince, observeChecks: 0, observeDays: 0, observeReady: false, pass: 0, fail: 0, firstChecks: 0, firstFails: 0, failRate: null, falsePositives: 0, recentFalsePositives: 0, corrected: 0, exhausted: 0, interrupted: 0, correctionRate: null, unrecorded: 0, skipped: 0, notApplicable: 0, lastAt: null, fails: [] };
+    const row = { topicId, ruleId, topic: meta.topic, title: meta.title, by, ...(meta.node ? { node: meta.node } : {}), active: meta.active, mode, modeSince, observeChecks: 0, observeDays: 0, observeReady: false, pass: 0, fail: 0, firstChecks: 0, firstFails: 0, failRate: null, falsePositives: 0, recentFalsePositives: 0, corrected: 0, exhausted: 0, interrupted: 0, correctionRate: null, unrecorded: 0, skipped: 0, notApplicable: 0, lastAt: null, fails: [] };
     rows.set(key, row);
     return row;
   };
@@ -234,39 +237,78 @@ export interface TopicRow {
   id: string; topic: string; statement: string; tier: 'A' | 'B'; level: string;
   /** 被常驻注入 / 场景补载送到过多少个会话 */ injectedSessions: number;
   /** 被模型按编号查到过多少次 */ lookups: number;
-  repeats: number; lastRepeatAt: string | null;
+  repeats: number;
+  /** 近 28 天且晚于 repeatReviewedAt 的未核查重提数（首页「等你拍板」同口径） */
+  recentRepeats: number;
+  lastRepeatAt: string | null;
   /** 用户最后一次提到它的时间 */ lastSaidAt: string;
+  /** 最近一次触碰时间（最后提到 / 重提 / 规则检查 / 人工复核保留取最大），用来算 90 天久未复核 */ lastTouchAt: string;
+  /** 是否因按需期重提被自动升为常驻（可在记忆详情一键退回按需） */ autoPromoted: boolean;
+  /** 最近一次人工复核保留的时间（ISO） */ reviewedAt: string | null;
+  /** 最近一次人工核查重提告警的时间（ISO） */ repeatReviewedAt: string | null;
   flags: TopicFlag[];
 }
 /** 多久没被提到、没被消费、规则也没触发，就进「久未复核」 */
 export const STALE_DAYS = 90;
+/** 重提告警进入首页「等你拍板」的滚动窗口（天）：超过此窗口的历史重提仅留在台账，不再钉在首页。 */
+export const REPEAT_ATTENTION_WINDOW_DAYS = 28;
+
+const repeatEventTime = (l: RepeatLine): string => l.saidAt || l.at;
+
+/**
+ * 过滤出应进入首页「等你拍板」的有效重提：
+ * 1. 只计近 REPEAT_ATTENTION_WINDOW_DAYS（28）天内的重提（按原话时间 saidAt 优先）；
+ * 2. 剔除人工已核查（<= topic.repeatReviewedAt）的历史重提；
+ * 3. 对强约束（hard）条目，剔除早于当前规则生效时间（modeSince / constraint.at）的旧重提，避免规则上线前的旧账被误报为漏检。
+ */
+export function effectiveRepeats(
+  topic: Pick<Topic, 'constraint' | 'repeatReviewedAt'>,
+  list: readonly RepeatLine[],
+  nowMs: number,
+  activeRule?: Pick<RuleRow, 'modeSince'> | null
+): RepeatLine[] {
+  const windowFromMs = nowMs - REPEAT_ATTENTION_WINDOW_DAYS * DAY_MS;
+  const ackMs = topic.repeatReviewedAt ? ms(topic.repeatReviewedAt) : 0;
+  const isHard = topic.constraint?.level === 'hard';
+  const ruleSinceIso = isHard ? (activeRule?.modeSince ?? topic.constraint?.modeSince ?? topic.constraint?.at ?? null) : null;
+  const ruleSinceMs = ruleSinceIso ? ms(ruleSinceIso) : 0;
+  return list.filter(l => {
+    const tMs = ms(repeatEventTime(l));
+    if (tMs < windowFromMs) return false;
+    if (ackMs > 0 && tMs <= ackMs) return false;
+    if (ruleSinceMs > 0 && tMs < ruleSinceMs) return false;
+    return true;
+  });
+}
 
 export function topicRows(topics: readonly Topic[], lines: readonly LedgerLine[], resolve: (prefix: string) => string | undefined, nowMs: number): TopicRow[] {
-  const injected = new Map<string, Set<string>>(), lookups = new Map<string, number>(), repeats = new Map<string, { n: number; last: string }>(), checked = new Map<string, string>();
+  const injected = new Map<string, Set<string>>(), lookups = new Map<string, number>(), repeats = new Map<string, RepeatLine[]>(), checked = new Map<string, string>();
   for (const l of lines) {
     if (l.t === 'inject') for (const id of l.ids) (injected.get(id) ?? injected.set(id, new Set()).get(id)!).add(l.s);
     else if (l.t === 'lookup') for (const p of (l as LookupLine).ids ?? []) { const id = resolve(p); if (id) lookups.set(id, (lookups.get(id) ?? 0) + 1); }
-    else if (l.t === 'repeat') { const cur = repeats.get(l.topicId) ?? { n: 0, last: '' }; repeats.set(l.topicId, { n: cur.n + 1, last: l.at > cur.last ? l.at : cur.last }); }
+    else if (l.t === 'repeat') (repeats.get(l.topicId) ?? repeats.set(l.topicId, []).get(l.topicId)!).push(l);
     else if (l.t === 'check') for (const r of l.results) if (r.o === 'pass' || r.o === 'fail') checked.set(r.topicId, l.at);
   }
   return topics.filter(t => t.tier !== 'material' && !t.pending).map(t => {
-    const inj = injected.get(t.id)?.size ?? 0, look = lookups.get(t.id) ?? 0, rep = repeats.get(t.id);
-    const lastTouch = [t.signals.lastAt, rep?.last ?? '', checked.get(t.id) ?? ''].sort().at(-1)!;
+    const inj = injected.get(t.id)?.size ?? 0, look = lookups.get(t.id) ?? 0, repList = repeats.get(t.id) ?? [];
+    const lastRep = repList.reduce((acc, l) => (l.at > acc ? l.at : acc), '');
+    const recent = effectiveRepeats(t, repList, nowMs).length;
+    const lastTouch = [t.signals.lastAt, lastRep, checked.get(t.id) ?? '', t.reviewedAt ?? ''].sort().at(-1)!;
     const flags: TopicFlag[] = [];
     if (inj + look === 0) flags.push('never-consumed');
-    if (rep) flags.push('repeated');
+    if (repList.length > 0) flags.push('repeated');
     if (nowMs - ms(lastTouch) > STALE_DAYS * DAY_MS && look === 0) flags.push('stale');
-    return { id: t.id, topic: t.topic, statement: t.statement, tier: t.tier as 'A' | 'B', level: t.constraint?.level ?? 'soft', injectedSessions: inj, lookups: look, repeats: rep?.n ?? 0, lastRepeatAt: rep?.last || null, lastSaidAt: t.signals.lastAt, flags };
-  }).sort((a, b) => b.repeats - a.repeats || a.topic.localeCompare(b.topic));
+    return { id: t.id, topic: t.topic, statement: t.statement, tier: t.tier as 'A' | 'B', level: t.constraint?.level ?? 'soft', injectedSessions: inj, lookups: look, repeats: repList.length, recentRepeats: recent, lastRepeatAt: lastRep || null, lastSaidAt: t.signals.lastAt, lastTouchAt: lastTouch, autoPromoted: !!t.autoPromoted, reviewedAt: t.reviewedAt ?? null, repeatReviewedAt: t.repeatReviewedAt ?? null, flags };
+  }).sort((a, b) => b.recentRepeats - a.recentRepeats || b.repeats - a.repeats || a.topic.localeCompare(b.topic));
 }
 
 /* ------------------------------ 等你拍板 ------------------------------ */
 
-export type AttentionKind = 'conflict' | 'scope' | 'uncertain' | 'needs-rule' | 'repeat' | 'false-positive' | 'observe-ready' | 'soft-sampling';
+export type AttentionKind = 'conflict' | 'scope' | 'uncertain' | 'needs-rule' | 'repeat' | 'repeat-leak' | 'repeat-suggest-rule' | 'false-positive' | 'observe-ready' | 'soft-sampling' | 'stale';
 export interface AttentionItem {
   /** 稳定的键：每周复看用它判断「这一项以前提醒过没有」 */
   key: string; kind: AttentionKind; title: string; detail: string;
-  topicId?: string; ruleId?: string; count?: number; at?: string;
+  topicId?: string; ruleId?: string; sessionId?: string; saidAt?: string; count?: number; at?: string;
 }
 
 /** 软约束是不是主要问题：近 4 周软约束条目被重提 ≥ 3 次，或至少 2 次重提里软约束占一半以上。 */
@@ -283,7 +325,7 @@ export function softConstraintSignal(lines: readonly LedgerLine[], topics: reado
   return { soft, total, hit: soft >= SOFT_REPEAT_MIN || (total >= 2 && soft * 2 >= total && soft > 0) };
 }
 
-export function attentionItems(input: { topics: readonly Topic[]; lines: readonly LedgerLine[]; rules: readonly RuleRow[]; pending: { conflicts: number; pendingScopes: number; newest: string }; nowMs: number; samplingEnabled?: boolean }): AttentionItem[] {
+export function attentionItems(input: { topics: readonly Topic[]; lines: readonly LedgerLine[]; rules: readonly RuleRow[]; pending: { conflicts: number; pendingScopes: number; newest: string }; nowMs: number; samplingEnabled?: boolean; topicRows?: readonly TopicRow[] }): AttentionItem[] {
   const out: AttentionItem[] = [];
   const { pending } = input;
   if (pending.conflicts > 0) out.push({ key: `conflict:${pending.conflicts}:${pending.newest}`, kind: 'conflict', title: `${pending.conflicts} 条记忆和已有的说法冲突`, detail: '选一边之前，新的说法不会被会话读到', count: pending.conflicts, at: pending.newest });
@@ -293,11 +335,21 @@ export function attentionItems(input: { topics: readonly Topic[]; lines: readonl
   for (const t of live) if (t.constraint?.level === 'needs-rule') out.push({ key: `needs-rule:${t.id}`, kind: 'needs-rule', title: t.topic, detail: t.constraint.reason?.trim() || '适合做强约束，但检查规则还没写出来', topicId: t.id, at: t.constraint.at });
   const byTopic = new Map<string, RepeatLine[]>();
   for (const l of input.lines) if (l.t === 'repeat') (byTopic.get(l.topicId) ?? byTopic.set(l.topicId, []).get(l.topicId)!).push(l);
-  for (const [topicId, list] of byTopic) {
+  for (const [topicId, rawList] of byTopic) {
     const t = live.find(x => x.id === topicId);
     if (!t) continue;
-    const last = list.map(l => l.at).sort().at(-1)!;
-    out.push({ key: `repeat:${topicId}:${list.length}`, kind: 'repeat', title: t.topic, detail: `已有这条记忆，仍被你在会话中途又说了 ${list.length} 次`, topicId, count: list.length, at: last });
+    const level = t.constraint?.level ?? 'soft';
+    const activeRule = level === 'hard' ? input.rules.find(r => r.topicId === topicId && r.active) : undefined;
+    const list = effectiveRepeats(t, rawList, input.nowMs, activeRule);
+    if (!list.length) continue;
+    const latest = [...list].sort((a, b) => repeatEventTime(b).localeCompare(repeatEventTime(a)))[0]!;
+    if (level === 'hard') {
+      out.push({ key: `repeat-leak:${topicId}:${list.length}`, kind: 'repeat-leak', title: t.topic, detail: `近 ${REPEAT_ATTENTION_WINDOW_DAYS} 天规则生效后仍在会话中途被重提 ${list.length} 次，规则可能漏检`, topicId, ...(activeRule ? { ruleId: activeRule.ruleId } : {}), sessionId: latest.s, saidAt: latest.saidAt, count: list.length, at: latest.at });
+    } else if (t.tier === 'A' && level === 'soft' && list.length >= 2) {
+      out.push({ key: `repeat-suggest-rule:${topicId}:${list.length}`, kind: 'repeat-suggest-rule', title: t.topic, detail: `常驻软约束近 ${REPEAT_ATTENTION_WINDOW_DAYS} 天已被重提 ${list.length} 次，建议补规则转强约束`, topicId, sessionId: latest.s, saidAt: latest.saidAt, count: list.length, at: latest.at });
+    } else {
+      out.push({ key: `repeat:${topicId}:${list.length}`, kind: 'repeat', title: t.topic, detail: `近 ${REPEAT_ATTENTION_WINDOW_DAYS} 天已有这条记忆，仍被你在会话中途又说了 ${list.length} 次`, topicId, sessionId: latest.s, saidAt: latest.saidAt, count: list.length, at: latest.at });
+    }
   }
   for (const r of input.rules) if (r.active && r.recentFalsePositives >= FP_THRESHOLD) out.push({ key: `false-positive:${r.topicId}:${r.ruleId}:${r.falsePositives}`, kind: 'false-positive', title: r.topic, detail: `最近 ${FP_RECENT} 次不通过里有 ${r.recentFalsePositives} 次被你标了「判错了」`, topicId: r.topicId, ruleId: r.ruleId, count: r.recentFalsePositives, ...(r.lastAt ? { at: r.lastAt } : {}) });
   for (const r of input.rules) if (r.observeReady) {
@@ -306,6 +358,11 @@ export function attentionItems(input: { topics: readonly Topic[]; lines: readonl
   }
   const soft = softConstraintSignal(input.lines, input.topics, input.nowMs);
   if (soft.hit && !input.samplingEnabled) out.push({ key: `soft-sampling:${soft.soft}`, kind: 'soft-sampling', title: '软约束被重提得比较多', detail: `近 ${SOFT_WINDOW_DAYS} 天 ${soft.total} 次重提里有 ${soft.soft} 次是软约束，建议开启软约束遵守度抽样`, count: soft.soft });
+  const tRows = input.topicRows ?? topicRows(input.topics, input.lines, () => undefined, input.nowMs);
+  for (const row of tRows) if (row.flags.includes('stale')) {
+    const days = Math.max(STALE_DAYS, Math.floor((input.nowMs - ms(row.lastTouchAt)) / DAY_MS));
+    out.push({ key: `stale:${row.id}`, kind: 'stale', title: row.topic, detail: `${days} 天无重提、无查阅、无触发（${row.tier === 'A' ? '常驻' : '按需'}层），可选择保留或降为素材`, topicId: row.id, count: days, at: row.lastTouchAt });
+  }
   return out;
 }
 
@@ -316,7 +373,7 @@ export type RuleTurnResult = 'all' | 'fail' | 'corrected' | 'exhausted';
 /** 一条规则在一轮里的检查结果（只列检查过的：通过 / 不通过；不适用和未检查不列）。 */
 export interface RuleTurnRow {
   sessionId: string; turn: number; at: string; runtime: string;
-  o: 'pass' | 'fail'; attempt: number; action: CheckLine['action']; note?: string;
+  o: 'pass' | 'fail'; attempt: number; action: CheckLine['action']; mode?: 'observe' | 'enforce'; note?: string;
   /** 这一轮所在补救链的结局（只有不通过的行才有） */
   end?: NonNullable<Chain['end']>;
   /** 打回后在哪一轮改正的 */
@@ -334,7 +391,7 @@ export function ruleTurnRows(lines: readonly LedgerLine[], chains: readonly Chai
     if (l.t !== 'check') continue;
     for (const r of l.results) {
       if (r.topicId !== filter.topicId || r.ruleId !== filter.ruleId || (r.o !== 'pass' && r.o !== 'fail')) continue;
-      const row: RuleTurnRow = { sessionId: l.s, turn: l.turn, at: l.at, runtime: l.rt, o: r.o, attempt: l.attempt, action: l.action, ...(r.note ? { note: r.note } : {}), falsePositive: r.o === 'fail' && fps.has(markKey(l.s, l.turn, r.topicId)), backfilled: !!l.bf };
+      const row: RuleTurnRow = { sessionId: l.s, turn: l.turn, at: l.at, runtime: l.rt, o: r.o, attempt: l.attempt, action: l.action, ...(r.mode ? { mode: r.mode } : {}), ...(r.note ? { note: r.note } : {}), falsePositive: r.o === 'fail' && fps.has(markKey(l.s, l.turn, r.topicId)), backfilled: !!l.bf };
       if (r.o === 'fail') {
         const chain = byKey.get(`${l.s}|${r.topicId}|${l.since}`);
         if (chain?.end) row.end = chain.end;

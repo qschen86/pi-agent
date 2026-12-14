@@ -35,7 +35,7 @@ export const APPS = [
     views: ['rt'],
     routeModules: ['rt-list', 'rt-transcript', 'rt-detail', 'rt-compare', 'rt-new', 'runtimes'],
     assets: ['runtime.js', 'runtime-attachments.js', 'runtime-chat.js', 'runtime-compare.js', 'runtime-compare-page.js', 'runtime-detail.js',
-      'runtime-directory.js', 'runtime-new.js', 'runtime-settings.js', 'runtime-transcript.js', 'host-stats.js', 'session-drawer.js'],
+      'runtime-directory.js', 'runtime-new.js', 'runtime-settings.js', 'runtime-transcript.js', 'rt-desk.js', 'rt-desk.css', 'host-stats.js', 'session-drawer.js'],
     sources: [], data: ['runtime/', 'session-sync/', 'runtime-updates/', 'provider-calls.jsonl'],
     softRequires: ['notes'] // rt-list 在带了笔记的构建里嵌「今日待办」卡片与上滑进待办；没带时自动省略（index.html 里是 data-route-soft-dependencies）
   },

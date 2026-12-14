@@ -6,7 +6,8 @@
      按住、悬停、焦点在条内、页面在后台时计时暂停。
    - 每条都有 ×，整条上滑超过阈值也能关掉；条里最多一个动作（撤销 / 重试 / 去处理）。
    - 场景（scene）：设置 → 通知 → toast 通知里按场景开关，只管 info / success；warn / error 是必须知道的异常，
-     关掉场景也照常显示。被静音但带动作的条缩成「只有动作和 ×」的紧凑条；没有动作就不出。偏好在 localStorage 里按场景记 false。
+     关掉场景也照常显示。被静音但带动作的条缩成「只有动作和 ×」的紧凑条；没有动作就不出（silent 场景例外：整条不出，
+     连动作入口也不保留，如归档与恢复——归档后仍可在「已归档」视图恢复）。偏好在 localStorage 里按场景记 false。
    - 读屏：出现或更新时写入 #live-status（error 写入 #live-alert），不受静音影响；调用方不用再手写 announce()。
    桌面端有会话列表栏时，容器锚定在列表栏内（宽度跟随列表），不横跨详情页；其余页面和手机端居中。 */
 (function () {
@@ -17,7 +18,7 @@
     { id: 'update', name: '页面已更新', hint: '新版本已准备好、页面已刷新' },
     { id: 'deploy', name: '部署结果', hint: '离开会话后的部署结果' },
     { id: 'image', name: '上传与拍照', hint: '图片导入失败，但页面上没有位置显示时' },
-    { id: 'archive', name: '归档与恢复', hint: '会话、群聊、产物分组的归档确认条' },
+    { id: 'archive', name: '归档与恢复', hint: '会话、群聊、产物分组的归档提示；关闭后连撤销条也不再弹出，可在「已归档」里恢复', silent: true },
     { id: 'action', name: '其他操作结果', hint: '方向锁定、产物更新、收藏失败等没有就地位置的结果' },
   ];
   const KEY = 'pi-agent.toast-scenes.v1';
@@ -31,6 +32,7 @@
   };
   let prefs = readPrefs();
   const sceneEnabled = (id) => prefs[id] !== false;
+  const sceneSilent = (id) => SCENES.some((scene) => scene.id === id && scene.silent);
   const sceneList = () => SCENES.map((scene) => ({ ...scene, enabled: sceneEnabled(scene.id) }));
   function setSceneEnabled(id, on) {
     if (!sceneIds.includes(id)) return sceneList();
@@ -161,7 +163,7 @@
   const infinite = (value) => value === Infinity || value >= 2147483647;
 
   /** piNotice.show({ key, text, note, tone, scene, action: { label, run }, ttl, say, attrs }) → { el, key, update(patch), dismiss() }
-      被静音且没有动作时返回空句柄（方法可调用、什么都不做）。 */
+      被静音且没有动作时返回空句柄（方法可调用、什么都不做）；silent 场景（归档与恢复）被静音后即使带动作也返回空句柄。 */
   function show(options) {
     const o = options || {};
     const tone = toneOf(o.tone);
@@ -171,7 +173,8 @@
     const action = o.action && o.action.label ? o.action : null;
     const muted = !!o.scene && RANK[tone] < RANK.warn && !sceneEnabled(o.scene);
     say(o.say != null ? o.say : [text, note].filter(Boolean).join('，'), tone);
-    if (muted && !action) return NOOP;
+    // 静音且整条不出：silent 场景（归档与恢复）连动作入口也不保留，其余场景有动作时留紧凑条
+    if (muted && (sceneSilent(o.scene) || !action)) return NOOP;
     // 静音：文字和说明都不出，只留动作；没有文字和说明（如归档成功只留撤销）本来就是紧凑条
     const visibleText = muted ? '' : text, visibleNote = muted ? '' : note;
     const compact = !visibleText && !visibleNote;

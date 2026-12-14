@@ -144,7 +144,9 @@ export function resolveConstraint(t: Pick<Topic, 'statement' | 'evidence'>, raw:
   const cue = topicHasHardCue(t);
   if (cue || level === 'hard' || level === 'needs-rule') {
     const by = cue ? 'cue' : 'model';
-    return ruleId ? { level: 'hard', by, ruleId, reason: cue ? CUE_REASON : (reason ?? CUE_REASON), ...base } : { level: 'needs-rule', by, reason: cue ? NO_RULE_REASON : (reason ?? NO_RULE_REASON), ...base };
+    return ruleId
+      ? { level: 'hard', by, ruleId, mode: 'observe', modeSince: now.toISOString(), reason: cue ? CUE_REASON : (reason ?? CUE_REASON), ...base }
+      : { level: 'needs-rule', by, reason: cue ? NO_RULE_REASON : (reason ?? NO_RULE_REASON), ...base };
   }
   return { level, by: 'model', ...(reason ? { reason } : {}), ...base };
 }
@@ -202,7 +204,7 @@ export function preferCodeRules(topics: readonly Topic[], now: Date): number {
     const fit = enforcementRuleCatalog().filter(r => enforcementRule(r.id)?.fits(t.statement));
     if (fit.length !== 1) continue;
     const code = fit[0]!;
-    t.constraint = { ...c, ruleId: code.id, rule: { title: code.title, node: 'turn-end', scope: code.scope, criteria: code.criteria, feedback: code.feedback }, at: now.toISOString() };
+    t.constraint = { ...c, ruleId: code.id, rule: { title: code.title, node: code.node, scope: code.scope, criteria: code.criteria, feedback: code.feedback }, at: now.toISOString() };
     n++;
   }
   return n;

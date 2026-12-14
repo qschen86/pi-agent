@@ -20,7 +20,7 @@ import { designGrantAuditNotice, designGrantPromptBlock, type DesignGrantAuditor
 import { collectDesignChanges, designModesFileOf, setDesignModeOverridesFile, type DesignChangeSet } from "./design-contract.js";
 import { designVisualLine, designVisualReminderBlock, type DesignVisualFinding, type DesignVisualReviewer } from "./design-review.js";
 import { designCandidateCard, designCandidateNotice, previewRunsOfTurn, type DesignCandidateChecker } from "./design-candidate.js";
-import { beforeAfterFact, readProbeStates, READER_PROBE_IDS, type ProbeReaders } from "./memory-probes.js";
+import { beforeAfterFact, extractPlatformScreenshotFact, extractRecentDeployNotice, extractUserConfirmationFact, readProbeStates, READER_PROBE_IDS, type ProbeContext, type ProbeReaders } from "./memory-probes.js";
 import { activeRulesOf, composeFeedback, memoryCheckResults, probeIdsOf, refreshActiveRules, type RuleResolver, ENFORCEMENT_PROMPT_MARK, enforcementRule, MAX_ENFORCEMENT_RETRIES, runModelRules, runRules, ruleTitleOf, turnEvidence, unfinishedChainStart, type ActiveRule, type MemoryCheckObservation, type ModelRuleJudge } from "./memory-enforcement.js";
 import { platformLookups, type PlatformLookupItem } from "./platform-memory-lookups.js";
 import { sessionImageIndex } from "./image-index.js";
@@ -82,8 +82,10 @@ import type { ImageAttachment, MaterializedSessionFile } from "./attachments.js"
 import type { ModelInvocationPort } from "@pi-agent/model-port";
 import { pendingSessionTitle, SessionTitleWorker } from "./session-title.js";
 import { QUOTA_RESUME_MARGIN_MS, QUOTA_RESUME_MAX_STREAK, QUOTA_RESUME_PROMPT, filterQuotaWindowsForModel, isQuotaExpiryWindow, planQuotaResume, stillExhaustedUntil } from "./quota-resume.js";
-import { AUTO_REDEPLOY_LIMIT, RETRY_REPLY, canonicalizeQuickActions, lastAssistantMessage, lastDeploymentOutcome, lastTurnEnd, quotaInterruptedReplies, QuickReplyService, withDeploymentPriority } from "./quick-replies.js";
+import { AUTO_REDEPLOY_LIMIT, RETRY_REPLY, canonicalizeQuickActions, lastAssistantMessage, lastDeploymentOutcome, lastTurnEnd, quotaInterruptedReplies, QuickReplyService, withDeploymentPriority, withPhasePlanGuard } from "./quick-replies.js";
 import type { QuickReplyResult } from "./quick-replies.js";
+import { PhasePlanService, applyDeploymentEventToPhasePlan, applyManualPhaseEdit, extractPhaseTurnContext, formatPhasePlanForPrompt, remainingPhases } from "./phase-plan.js";
+import type { ManualPhaseEdit, SessionPhasePlan } from "./phase-plan.js";
 import { DIGEST_KEEP, TURN_DIGEST_POLICY_VERSION, TurnDigestService, digestInputHash, digestRootTurn, digestTurnNos, turnDigestInput, turnDigestSource } from "./turn-digest.js";
 import type { StoredTurnDigest } from "./turn-digest.js";
 import { settleTurnGates, withTurnGate, type TurnGateInput } from "./turn-gates.js";
@@ -275,7 +277,7 @@ export interface CreateInput {
   /** 平台内部会话：不进会话列表（接口不接受这个字段，只由平台自己发起） */
   internal?: true;
   /** 内部：缓存变冷后从旧会话接续（handoffSession 设置，接口不接受）：接管旧会话的 worktree，并记下来源 */
-  handoff?: { from: NonNullable<NonNullable<SessionBinding["handoff"]>["from"]>; at: string; reason: NonNullable<SessionBinding["handoff"]>["reason"]; idleMs?: number; contextTokens?: number; adoptWorktree?: SessionBinding["worktree"] };
+  handoff?: { from: NonNullable<NonNullable<SessionBinding["handoff"]>["from"]>; at: string; reason: NonNullable<SessionBinding["handoff"]>["reason"]; idleMs?: number; contextTokens?: number; adoptWorktree?: SessionBinding["worktree"]; phasePlan?: SessionPhasePlan };
 }
 
 export interface SessionView {
@@ -673,6 +675,8 @@ export class RuntimeSessionManager extends EventEmitter {
   private readonly titleWorker?: SessionTitleWorker;
   private readonly quickReplyService?: QuickReplyService;
   private readonly turnDigestService?: TurnDigestService;
+  private readonly phasePlanService?: PhasePlanService;
+  private phasePlanFactsProvider?: (session: SessionBinding) => Promise<{ hasUndeployedCode: boolean }> | { hasUndeployedCode: boolean };
   private readonly approvalTtlMs: number;
   private readonly questionTtlMs: number;
   private readonly historyCacheMs: number;
@@ -748,6 +752,7 @@ export class RuntimeSessionManager extends EventEmitter {
     }, () => this.draining || this.shuttingDown);
     if (opts.titlePort) this.quickReplyService = new QuickReplyService(opts.titlePort, entry => this.store.audit(entry));
     if (opts.titlePort) this.turnDigestService = new TurnDigestService(opts.titlePort, entry => this.store.audit(entry));
+    if (opts.titlePort) this.phasePlanService = new PhasePlanService(opts.titlePort, entry => this.store.audit(entry));
     // Retry persisted terminal facts and cross-manager queue admission without expiring leases.
     for (const op of this.store.allOperations()) {
       const fact = op.steps.find(x => x.step === "shared-slot-terminal");
@@ -1338,6 +1343,7 @@ export class RuntimeSessionManager extends EventEmitter {
       ...(input.platformSkillsExclude?.length ? { platformSkillsExclude: [...input.platformSkillsExclude] } : {}),
       ...(input.recommendationRef ? { recommendationRef: structuredClone(input.recommendationRef) } : {}),
       ...(worktree ? { worktree } : {}),
+      ...(input.handoff?.phasePlan ? { phasePlan: structuredClone(input.handoff.phasePlan) } : {}),
       ...(input.handoff ? { handoff: { from: input.handoff.from, at: input.handoff.at, reason: input.handoff.reason, ...(input.handoff.idleMs !== undefined ? { idleMs: input.handoff.idleMs } : {}), ...(input.handoff.contextTokens !== undefined ? { contextTokens: input.handoff.contextTokens } : {}) } } : {}),
       ...(input.admissionClass ? { admissionClass: input.admissionClass } : {}),
       ...(evaluation ? { evaluation } : {}),
@@ -2810,6 +2816,23 @@ export class RuntimeSessionManager extends EventEmitter {
           } catch { /* 重注入失败不影响派发 */ }
         }
       }
+      // 上下文压缩后同步阶段进度（只在压缩重建缓存后的下一轮人发消息补一次，热续聊 0 缓存损耗）
+      if (platformPromptOn && turnNo > 1 && humanTurn && b.phasePlan && remainingPhases(b.phasePlan).length > 0) {
+        let lastCompactIdx = -1, lastPhaseReinjectIdx = -1;
+        for (let i = 0; i < priorEvents.length; i++) {
+          const e = priorEvents[i]!;
+          if ((e.kind === "compaction" && (!e.compaction || (e.compaction.phase === "end" && !e.compaction.aborted && !e.compaction.error)))
+            || (e.kind === "notice" && !e.key.startsWith("platform-memory:") && !e.key.startsWith("platform-phase-plan:") && /压缩|compact/i.test(e.text ?? ""))) {
+            lastCompactIdx = i;
+          }
+          if (e.kind === "notice" && e.key.startsWith("platform-phase-plan:reinject:")) lastPhaseReinjectIdx = i;
+        }
+        if (lastCompactIdx >= 0 && lastCompactIdx > lastPhaseReinjectIdx) {
+          const block = formatPhasePlanForPrompt(b.phasePlan, "compaction");
+          dispatchPrompt = prependPlatformPreamble(block, dispatchPrompt);
+          this.ingest(pid, { key: `platform-phase-plan:reinject:${turnNo}`, kind: "notice", text: "上下文压缩后已同步当前项目阶段进度", source: "platform", parserVersion: PROJECTION_VERSION, availability: "recorded", injection: { label: "项目阶段进度（压缩后同步）", text: block, count: remainingPhases(b.phasePlan).length } }, turnNo);
+        }
+      }
       // 按需条目主动补载（第二步 2A，受开关控制）：每轮人发消息确定性匹配未送过的按需条目（含 ui/family/deploy 场景）；
       // 开关关闭时保持原行为（首轮非界面会话后续首次进入界面任务时按 onlyScenes: ["ui"] 补载一次）。
       let proactiveHandled = false;
@@ -4043,7 +4066,7 @@ export class RuntimeSessionManager extends EventEmitter {
       const changed = await this.changedWorkspaceFiles(b, active, since);   // null = 没有基线快照（取不到）
       const evidence = turnEvidence(events, turnNo, since, changed ?? []);
       evidence.screenshotProblems=screenshotReportProblems(evidence.assistantText,pid,b.workspace,events);
-      const facts = await this.probeFacts(pid, active, since, changed);
+      const facts = await this.probeFacts(b, active, since, turnNo, changed, events, evidence.assistantText);
       if (facts) evidence.facts = facts;
       const code = runRules(active, evidence), modeled = this.modelRuleJudge ? await runModelRules(active, evidence, this.modelRuleJudge) : { failed: [], passed: [], skipped: [] };
       const failed = [...code.failed, ...modeled.failed], passed = [...code.passed, ...modeled.passed], skipped = [...code.skipped, ...modeled.skipped];
@@ -4132,32 +4155,55 @@ export class RuntimeSessionManager extends EventEmitter {
     } catch { /* 取证失败不影响派发 */ }
   }
 
-  /** 回合开始读一次取证项（发布状态、线上部署）：已登记规则用到的；首轮规则还没登记，装了读取器就全读（很轻，只读本机文件）。 */
+  /** 回合开始读一次取证项（发布状态、线上部署、部署队列）：已登记规则用到的；首轮规则还没登记，装了读取器就全读（很轻，只读本机文件）。 */
   private async markProbeBaseline(pid: string, turnNo: number): Promise<void> {
     const active = this.currentRules(pid);
     const ids = turnNo === 1 && !active.length ? READER_PROBE_IDS.filter((id) => this.evidenceReaders[id]) : probeIdsOf(active).filter((id) => this.evidenceReaders[id]);
     if (!ids.length) return;
-    const state = await readProbeStates(ids, this.evidenceReaders);
+    const b = this.store.binding(pid);
+    const ctx: ProbeContext = { sessionId: pid, turnNo, since: turnNo, ...(b?.workspace ? { workspace: b.workspace } : {}) };
+    const state = await readProbeStates(ids, this.evidenceReaders, 3000, ctx);
     const m = this.probeBaselines.get(pid) ?? new Map<number, Record<string, unknown>>();
     m.set(turnNo, { ...(m.get(turnNo) ?? {}), ...state, __read: ids });
     for (const k of [...m.keys()]) if (k < turnNo - 3) m.delete(k);
     this.probeBaselines.set(pid, m);
   }
 
-  /** 登记的模型判定规则要的功能事实：改动的文件、发布状态与线上部署（回合前后对比，基线取补救链起点那一轮）。没有规则用取证项就不取。 */
-  private async probeFacts(pid: string, active: readonly ActiveRule[], since: number, changed: string[] | null): Promise<Record<string, unknown> | undefined> {
+  /** 登记的规则（代码规则或模型规则）要的功能事实：改动的文件、发布状态、线上部署、部署队列与结果、平台截图回执与用户确认原话。没有规则用取证项就不取。 */
+  private async probeFacts(
+    b: SessionBinding,
+    active: readonly ActiveRule[],
+    since: number,
+    turnNo: number,
+    changed: string[] | null,
+    events: readonly ProjectedEvent[],
+    assistantText: string
+  ): Promise<Record<string, unknown> | undefined> {
+    const pid = b.platformSessionId;
     const ids = probeIdsOf(active);
     if (!ids.length) return undefined;
     const facts: Record<string, unknown> = {};
     if (ids.includes("changed-files")) facts["changed-files"] = changed === null ? null : changed.slice(0, 200);
     const readerIds = ids.filter((id) => this.evidenceReaders[id]);
-    const now = readerIds.length ? await readProbeStates(readerIds, this.evidenceReaders) : {};
+    const ctx: ProbeContext = { sessionId: pid, turnNo, since, workspace: b.workspace };
+    const now = readerIds.length ? await readProbeStates(readerIds, this.evidenceReaders, 3000, ctx) : {};
     const m = this.probeBaselines.get(pid);
     const first = m ? Math.min(...[...m.keys()].filter((k) => k >= since)) : Infinity;
     const base = m?.get(first);
     for (const id of readerIds) {
       const hasBaseline = !!base && Array.isArray(base["__read"]) && (base["__read"] as string[]).includes(id);
-      facts[id] = id in now ? beforeAfterFact(base?.[id], now[id], hasBaseline) : { note: "读取不到这项状态，无法核对" };
+      const fact = id in now ? beforeAfterFact(base?.[id], now[id], hasBaseline) : { note: "读取不到这项状态，无法核对" };
+      if (id === "deploy-request") fact["recentNotice"] = extractRecentDeployNotice(events, turnNo);
+      facts[id] = fact;
+    }
+    if (ids.includes("deploy-request") && !("deploy-request" in facts)) {
+      facts["deploy-request"] = { recentNotice: extractRecentDeployNotice(events, turnNo), note: "读取不到部署队列状态，仅提供会话内部署通知" };
+    }
+    if (ids.includes("platform-screenshot")) {
+      facts["platform-screenshot"] = extractPlatformScreenshotFact({ text: assistantText, sessionId: pid, workspace: b.workspace, events, since, turnNo });
+    }
+    if (ids.includes("user-confirmation")) {
+      facts["user-confirmation"] = extractUserConfirmationFact({ turns: b.turns, events, turnNo });
     }
     return facts;
   }
@@ -4279,7 +4325,7 @@ export class RuntimeSessionManager extends EventEmitter {
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const transcriptPath = join(dir, `${platformSessionId}.md`);
     writeFileSync(transcriptPath, buildTranscript(old.title, events), { mode: 0o600 });
-    const preamble = handoffPreamble({ title: old.title, platformSessionId, transcriptPath, ...(a.idleMs !== undefined ? { idleMs: a.idleMs } : {}), ...(a.contextTokens !== undefined ? { contextTokens: a.contextTokens } : {}), ...(input.relay ? { relay: { fromRuntime: old.runtimeKind, toRuntime: target } } : {}), ...(input.reason === "large-context" ? { largeContext: true } : {}), tail: handoffTail(events) });
+    const preamble = handoffPreamble({ title: old.title, platformSessionId, transcriptPath, ...(a.idleMs !== undefined ? { idleMs: a.idleMs } : {}), ...(a.contextTokens !== undefined ? { contextTokens: a.contextTokens } : {}), ...(input.relay ? { relay: { fromRuntime: old.runtimeKind, toRuntime: target } } : {}), ...(input.reason === "large-context" ? { largeContext: true } : {}), tail: handoffTail(events), ...(old.phasePlan ? { phasePlan: old.phasePlan } : {}) });
     // 接力：模型 / 推理强度 / 权限由调用方按新建会话的偏好给（没给就用 runtime 默认）；其余沿用旧会话
     const model = input.relay ? input.relay.model : old.requestedModel;
     const effort = input.relay ? (input.relay.effort || undefined) : (input.effort ?? old.requestedEffort);
@@ -4306,7 +4352,8 @@ export class RuntimeSessionManager extends EventEmitter {
       handoff: {
         from: { platformSessionId, title: old.title, transcriptPath }, at, reason: input.reason,
         ...(a.idleMs !== undefined ? { idleMs: a.idleMs } : {}), ...(a.contextTokens !== undefined ? { contextTokens: a.contextTokens } : {}),
-        ...(old.worktree && !old.worktree.removedAt ? { adoptWorktree: old.worktree } : {})
+        ...(old.worktree && !old.worktree.removedAt ? { adoptWorktree: old.worktree } : {}),
+        ...(old.phasePlan ? { phasePlan: old.phasePlan } : {})
       }
     }, actor);
     const newId = created.session.platformSessionId;
@@ -5095,7 +5142,7 @@ export class RuntimeSessionManager extends EventEmitter {
     if (deployment?.kind === "success") this.resetAutoRedeploy(platformSessionId);
     if (!last) {
       // 部署结果通知本身就是这一轮的最后一条消息（助手还没回复）：仍然给出平台优先项。
-      if (deployment) return this.rememberQuickAction(platformSessionId, withDeploymentPriority({ state: "none", eventKey: deployment.eventKey, replies: [] }, deployment));
+      if (deployment) return this.rememberQuickAction(platformSessionId, withDeploymentPriority({ state: "none", eventKey: deployment.eventKey, replies: [] }, deployment, b.phasePlan));
       // 中断 / 失败 / 用户按请求停止可能连助手回复都没有（例如额度错误直接打断、点了「停止本轮」）。
       // 这时推荐胶囊挂在轮次结束记录上，平台至少给一条「重试本轮」；额度中断给「恢复后继续 / 重试本轮」。
       const end = lastTurnEnd(events, lastTurn?.turnNo);
@@ -5110,9 +5157,68 @@ export class RuntimeSessionManager extends EventEmitter {
     const quota = lastTurn?.quotaFailure === true
       || (interrupted && QUOTA_FAILURE.test(last.text ?? ""))
       || (interrupted && this.profile(b.runtimeKind)?.lastQuotaFailure?.platformSessionId === platformSessionId);
-    if (quota) return this.rememberQuickAction(platformSessionId, withDeploymentPriority({ state: "ready", eventKey: last.key, replies: quotaInterruptedReplies() }, deployment));
-    if (!this.quickReplyService) return this.rememberQuickAction(platformSessionId, withDeploymentPriority({ state: "unavailable", eventKey: last.key, replies: [], reason: "快捷回复模型未配置" }, deployment));
-    return this.rememberQuickAction(platformSessionId, withDeploymentPriority(await this.quickReplyService.get(platformSessionId, last), deployment));
+    if (quota) return this.rememberQuickAction(platformSessionId, withDeploymentPriority({ state: "ready", eventKey: last.key, replies: quotaInterruptedReplies() }, deployment, b.phasePlan));
+    if (!this.quickReplyService) return this.rememberQuickAction(platformSessionId, withDeploymentPriority({ state: "unavailable", eventKey: last.key, replies: [], reason: "快捷回复模型未配置" }, deployment, b.phasePlan));
+    const extracted = await this.quickReplyService.get(platformSessionId, last, b.phasePlan);
+    const guarded = deployment ? withDeploymentPriority(extracted, deployment, b.phasePlan) : withPhasePlanGuard(extracted, b.phasePlan);
+    return this.rememberQuickAction(platformSessionId, guarded);
+  }
+
+  /** 提供阶段计划状态机所需的平台事实（如独立工作区是否存在未部署代码改动） */
+  setPhasePlanFactsProvider(fn: (session: SessionBinding) => Promise<{ hasUndeployedCode: boolean }> | { hasUndeployedCode: boolean }): void {
+    this.phasePlanFactsProvider = fn;
+  }
+
+  /**
+   * 建/更会话阶段计划：在回合结束后异步评估，不阻塞回复显示；
+   * 90% 无分阶段信号的普通会话经零成本预筛直接跳过，模型失败时保留原计划不变。
+   */
+  async ensurePhasePlan(platformSessionId: string): Promise<SessionPhasePlan | undefined> {
+    const b = this.store.binding(platformSessionId);
+    if (!b || b.roomRef || b.comparisonRef || b.projectRef || b.evaluation || b.archived || b.turns.at(-1)?.completionPending) return b?.phasePlan;
+    if (this.running.has(platformSessionId) || b.turns.some(t => t.status === "queued" || t.status === "running" || t.status === "waiting-input")) return b.phasePlan;
+    if (!this.phasePlanService) return b.phasePlan;
+    const events = this.store.events(platformSessionId);
+    const ctx = extractPhaseTurnContext(events, b.turns);
+    if (!ctx) return b.phasePlan;
+    if (b.phasePlan?.lastEvaluatedEventKey === ctx.eventKey) return b.phasePlan;
+    let hasUndeployedCode = false;
+    if (this.phasePlanFactsProvider) {
+      try {
+        hasUndeployedCode = !!(await this.phasePlanFactsProvider(b))?.hasUndeployedCode;
+      } catch { hasUndeployedCode = false; }
+    }
+    const prevVersion = b.phasePlan?.version ?? 0;
+    const next = await this.phasePlanService.evaluate(platformSessionId, b.phasePlan, ctx, { hasUndeployedCode });
+    if (!next) return b.phasePlan;
+    // 防止在异步评估期间用户人工修改或新轮次推进被覆盖
+    const latest = this.store.binding(platformSessionId);
+    if (!latest || (latest.phasePlan?.version ?? 0) !== prevVersion) return latest?.phasePlan;
+    const contentChanged = next.version !== prevVersion;
+    const keyChanged = latest.phasePlan?.lastEvaluatedEventKey !== next.lastEvaluatedEventKey;
+    if (!contentChanged && !keyChanged) return latest.phasePlan;
+    this.store.updateBinding(platformSessionId, (x) => { x.phasePlan = next; }, undefined, { bump: false });
+    if (contentChanged) this.emit("session", { platformSessionId });
+    return next;
+  }
+
+  /** 用户在界面手动编辑阶段计划（标记完成 / 暂缓 / 恢复 / 新增 / 删除 / 清空） */
+  editPhasePlan(platformSessionId: string, edit: ManualPhaseEdit): SessionBinding {
+    const b = this.managed(platformSessionId);
+    const nextPlan = applyManualPhaseEdit(b.phasePlan, edit, { turnNo: b.turns.at(-1)?.turnNo });
+    const updated = this.store.updateBinding(platformSessionId, (x) => {
+      if (nextPlan) x.phasePlan = nextPlan;
+      else delete x.phasePlan;
+      delete x.quickReplies;
+      delete x.quickAction;
+    }, undefined, { bump: false });
+    this.quickReplyService?.forget(platformSessionId);
+    this.emit("session", { platformSessionId });
+    this.emit("directory", {});
+    if (!this.running.has(platformSessionId) && !updated.archived) {
+      setTimeout(() => { void this.finalQuickReplies(platformSessionId).catch(() => {}); }, 50).unref();
+    }
+    return updated;
   }
 
   /** 快捷回复补完平台兜底后，用最终结果同步会话列表的推荐操作标签；persist=true 时同时存成会话的最终推荐结果。 */
@@ -5232,7 +5338,7 @@ export class RuntimeSessionManager extends EventEmitter {
     const next: StoredQuickReplies | undefined = ok
       ? {
         eventKey: result.eventKey!,
-        replies: result.replies.map(r => ({ label: r.label, text: r.text, ...(r.action ? { action: r.action } : {}) })),
+        replies: result.replies.map(r => ({ label: r.label, text: r.text, ...(r.action ? { action: r.action } : {}), ...(r.phaseId ? { phaseId: r.phaseId } : {}) })),
         ...(result.headline ? { headline: result.headline } : {}),
         ...(result.decision ? { decision: result.decision } : {}),
         ...(result.deployment ? { deployment: result.deployment } : {}),
@@ -5257,10 +5363,13 @@ export class RuntimeSessionManager extends EventEmitter {
    * 随会话详情和实时同步到手机；打开会话时已经存在的结果直接返回，不再重新调模型和读部署状态。
    */
   async finalQuickReplies(platformSessionId: string): Promise<QuickReplyResult> {
-    // 摘要回复与快捷回复同时机生成（已有同输入的结果时不再调用模型）
+    // 摘要回复与阶段计划评估同时机触发；阶段计划先结算（零成本预筛跳过 90% 普通会话）再参与推荐生成
     void this.ensureTurnDigest(platformSessionId).catch(() => {});
+    const beforePlanVer = this.store.binding(platformSessionId)?.phasePlan?.version ?? 0;
+    await this.ensurePhasePlan(platformSessionId).catch(() => undefined);
+    const afterPlanVer = this.store.binding(platformSessionId)?.phasePlan?.version ?? 0;
     const stored = this.store.binding(platformSessionId)?.quickReplies;
-    if (stored && this.quickKeyCurrent(platformSessionId, stored.eventKey)) {
+    if (stored && afterPlanVer === beforePlanVer && this.quickKeyCurrent(platformSessionId, stored.eventKey)) {
       return this.noteQuickAction(platformSessionId, {
         state: "ready",
         eventKey: stored.eventKey,
@@ -5294,7 +5403,7 @@ export class RuntimeSessionManager extends EventEmitter {
     // 模型或部署兜底可能在通知到达前开始、之后才结束：写入时以最新平台结果为准。
     const binding = this.store.binding(platformSessionId);
     const outcome = lastDeploymentOutcome(this.store.events(platformSessionId), binding?.turns.at(-1)?.turnNo);
-    const result = this.canonicalQuickActions(platformSessionId, withDeploymentPriority(raw, outcome));
+    const result = this.canonicalQuickActions(platformSessionId, withDeploymentPriority(raw, outcome, binding?.phasePlan));
     if (!result.eventKey) return result;
     this.persistTurnSummary(platformSessionId, result);
     const events = this.store.events(platformSessionId);
@@ -5477,7 +5586,7 @@ export class RuntimeSessionManager extends EventEmitter {
    * 往会话时间线写入一条平台系统通知事件（不唤醒底层模型、不消耗缓存/额度）：
    * 主要用于「部署已上线（无带红）」这类纯状态告知；按 idempotencyKey 幂等，写入后刷新快捷回复（如推荐「归档会话」）。
    */
-  recordSystemNotice(platformSessionId: string, input: { idempotencyKey: string; text: string }, actor: string, displayTurnNo?: number): { session: SessionBinding; event: ProjectedEvent; replayed: boolean } {
+  recordSystemNotice(platformSessionId: string, input: { idempotencyKey: string; text: string }, actor: string, displayTurnNo?: number, opts?: { awaitingFollowUp?: boolean }): { session: SessionBinding; event: ProjectedEvent; replayed: boolean } {
     const rawKey = String(input.idempotencyKey ?? "").trim();
     if (!/^[A-Za-z0-9_-]{8,80}$/.test(rawKey)) throw new RuntimeError("idempotencyKey 须为 8~80 位字母数字或 -_", 400, "RT_INPUT");
     const text = String(input.text ?? "").trim();
@@ -5508,7 +5617,18 @@ export class RuntimeSessionManager extends EventEmitter {
     const previousReplies = b.quickReplies;
     const updated = this.store.updateBinding(platformSessionId, (x) => {
       x.lastActivityAt = { at: now, source: "platform" };
-      if (outcome) { delete x.quickReplies; delete x.quickAction; }
+      if (outcome) {
+        delete x.quickReplies;
+        delete x.quickAction;
+        if (x.phasePlan) {
+          const applied = applyDeploymentEventToPhasePlan(x.phasePlan, outcome.kind, {
+            ...(opts?.awaitingFollowUp ? { awaitingFollowUp: true } : {}),
+            ...(lastTurnNo !== undefined ? { turnNo: lastTurnNo } : {}),
+            now
+          });
+          if (applied.changed) x.phasePlan = applied.plan;
+        }
+      }
     }, undefined, { bump: false });
     if (outcome && !this.running.has(platformSessionId) && !updated.archived) {
       // 平台优先操作同步落盘，模型不可用或后续提取失败也能立即显示正确结果。
@@ -5518,7 +5638,7 @@ export class RuntimeSessionManager extends EventEmitter {
         ...(last ? { eventKey: last.key } : {}),
         replies: [],
         ...(previousReplies && previousReplies.eventKey === last?.key ? previousReplies : {})
-      }, outcome), { persist: true });
+      }, outcome, updated.phasePlan), { persist: true });
     }
     this.store.audit({ type: "system-notice", platformSessionId, key, actor, preview: text.slice(0, 120) });
     this.emitEvent(platformSessionId);

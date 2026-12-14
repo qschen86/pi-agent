@@ -1,15 +1,149 @@
-/* 记忆 harness（settings → Harness → 记忆）。外壳、分区、指标格、行列表、筛选全部复用 dev-harness.css 的 .dvh-*；这里只有它自己多出来的几处。 */
-/* 规则详情：行标题是不换行的会话名，网格列要能收窄，否则长标题会把整页撑出屏幕 */
+/* 记忆 harness（设置 → Harness → 记忆）：概览 / 记忆库 / 配置三 Tab + 统一记忆详情 + 2C 决策与抽样卡。
+ * 外壳、分区、指标格、行列表、筛选复用 dev-harness.css 的 .dvh-* 与全局 design-tokens.css 变量。 */
+
+/* 规则与记忆详情：网格列要能收窄，防止长标题撑出屏幕 */
 .mh-app .dvh-detail { grid-template-columns: minmax(0, 1fr); }
+.mh-app [hidden] { display: none !important; }
+
+/* 页内主三 Tab（概览 / 记忆库 / 配置） */
+.mh-app .mh-primary-tabs { display: flex; flex-wrap: nowrap; width: 100%; max-width: 26rem; gap: var(--sp-1); margin-bottom: var(--sp-4); }
+.mh-app .mh-primary-tabs > button { flex: 1 1 0; min-height: var(--touch); font-size: var(--fs-base); gap: var(--sp-1); }
+.mh-app .mh-tab-count { font-size: var(--fs-sm); color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 500; }
+.mh-app .mh-primary-tabs > button[aria-selected="true"] .mh-tab-count { color: var(--accent); }
+.mh-app .mh-tab-dot { display: inline-block; width: 0.45rem; height: 0.45rem; border-radius: var(--r-pill); background: var(--unread); flex: none; }
+.mh-app .mh-tab-panel { min-width: 0; }
+
+/* 等你拍板：归属待定行内展开 + 通用行内表单 */
+.mh-app .mh-scope-wrap { min-width: 0; }
+.mh-app .mh-scope-wrap + .mh-scope-wrap,
+.mh-app .mh-scope-wrap + .dvh-row,
+.mh-app .dvh-row + .mh-scope-wrap,
+.mh-app .dvh-subhead + .mh-scope-wrap,
+.mh-app .mh-scope-wrap + .dvh-subhead { border-top: 1px solid var(--border); }
+.mh-app .mh-row-btn { width: 100%; border: 0; background: transparent; text-align: left; cursor: pointer; font: inherit; color: inherit; }
+.mh-app .mh-inline-panel { padding: var(--sp-3) var(--sp-4); border-top: 1px solid var(--border); background: var(--surface-2); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); }
+.mh-app .mh-inline-panel.card { border-top: 1px solid var(--border); margin-bottom: var(--sp-3); background: var(--surface); }
+.mh-app .mh-inline-quote { padding: var(--sp-2) var(--sp-3); border-left: 2px solid var(--accent); background: var(--surface); border-radius: var(--r-sm); font-size: var(--fs-sm); color: var(--text); overflow-wrap: anywhere; }
+.mh-app .mh-field-row { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; min-width: 0; }
+.mh-app .mh-field-label { min-width: 4.5em; color: var(--muted); font-size: var(--fs-sm); flex: none; }
+.mh-app .mh-field-row select,
+.mh-app .mh-field-row input[type="date"] { flex: 1 1 10rem; min-width: 0; min-height: var(--touch); padding: var(--sp-1) var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); color: var(--text); font: inherit; font-size: var(--fs-base); }
+.mh-app .mh-actions { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.mh-app .mh-actions .btn { min-height: var(--touch); }
+.mh-app .mh-note { margin-top: var(--sp-2); }
+
+/* 2C：集中决策卡与成效下方软约束抽样配置卡 */
+.mh-app .mh-decision-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); padding: var(--sp-4); border: 1px solid var(--accent); border-radius: var(--r-md); background: var(--surface); }
+.mh-app .mh-decision-card.is-neutral { border-color: var(--border); }
+.mh-app .mh-decision-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; }
+.mh-app .mh-decision-head b { font-size: var(--fs-base); }
+.mh-app .mh-rule-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.mh-app .mh-rule-actions .btn { min-height: var(--touch); display: inline-flex; align-items: center; }
+.mh-app .mh-switch-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); width: 100%; }
+.mh-app .mh-switch-row .btn { flex: none; align-self: center; white-space: nowrap; }
+.mh-app .mh-sampling-card { margin-top: var(--sp-3); }
+
+/* 记忆库：次级视图 + 筛选工具行 + 分组头 + 整理面板 */
+.mh-app .mh-lib-toolbar { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; margin-bottom: var(--sp-3); }
+.mh-app .mh-lib-subtabs { margin: 0; flex-wrap: nowrap; }
+.mh-app .mh-lib-subtabs > button { min-height: var(--touch); padding: 0 var(--sp-3); font-size: var(--fs-base); }
+.mh-app .mh-lib-filters { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; margin-bottom: var(--sp-3); }
+.mh-app .mh-lib-filters .rt-chips { flex: 1 1 auto; min-width: 0; }
+.mh-app .mh-lib-filters .filter-chip,
+.mh-app .mh-inline-panel .filter-chip { min-height: var(--touch); padding: 0 var(--sp-2); font-size: var(--fs-sm); gap: var(--sp-1); }
+.mh-app .mh-filter-btn { flex: none; min-height: var(--touch); display: inline-flex; align-items: center; gap: var(--sp-1); }
+.mh-app .mh-filter-btn.has-filter { color: var(--accent); }
+.mh-app .mh-filter-count { display: inline-flex; align-items: center; justify-content: center; min-width: 1.25em; padding: 0 var(--sp-1); border-radius: var(--r-pill); background: var(--accent-soft); color: var(--accent); font-size: var(--fs-sm); font-weight: 600; font-variant-numeric: tabular-nums; }
+.mh-app .mh-filter-btn svg,
+.mh-app .mh-icon-btn svg,
+.mh-app .mh-review-btn svg,
+.mh-app .mh-spec-toggle svg { width: 1rem; height: 1rem; flex: none; }
+.mh-app .mh-icon-btn { min-width: var(--touch); min-height: var(--touch); padding: 0 var(--sp-2); display: inline-flex; align-items: center; justify-content: center; gap: var(--sp-1); }
+.mh-app .mh-review-btn { min-height: var(--touch); display: inline-flex; align-items: center; gap: var(--sp-1); }
+.mh-app .mh-group-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); margin: var(--sp-4) 0 var(--sp-2); }
+.mh-app .mh-group-head:first-child { margin-top: 0; }
+.mh-app .mh-group-title { display: flex; align-items: baseline; gap: var(--sp-2); min-width: 0; }
+.mh-app .mh-group-title h3 { margin: 0; font-size: var(--fs-base); font-weight: 600; color: var(--text); }
+.mh-app .mh-group-title small { color: var(--muted); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+.mh-app .mh-mat-row { margin-top: var(--sp-3); }
+.mh-app .mh-feed-day { font-size: var(--fs-sm); color: var(--muted); font-weight: 600; margin: var(--sp-4) 0 var(--sp-2); display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; }
+.mh-app .mh-feed-day:first-child { margin-top: 0; }
+.mh-app .mh-review-card { padding: var(--sp-4); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); margin-bottom: var(--sp-3); }
+.mh-app .mh-review-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-2); }
+.mh-app .mh-review-head h3 { margin: 0; font-size: var(--fs-base); font-weight: 600; color: var(--text); }
+.mh-app .mh-review-units { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--sp-2); }
+.mh-app .mh-review-unit { display: flex; align-items: flex-start; gap: var(--sp-2); padding: var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface-2); }
+.mh-app .mh-review-unit.is-off { opacity: 0.6; }
+.mh-app .mh-review-unit input[type="checkbox"] { width: 1.15rem; height: 1.15rem; margin-top: 0.15rem; accent-color: var(--accent); flex: none; cursor: pointer; }
+.mh-app .mh-review-unit-body { flex: 1 1 auto; min-width: 0; display: grid; gap: var(--sp-1); }
+.mh-app .mh-review-unit-title { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; font-size: var(--fs-base); font-weight: 600; color: var(--text); }
+.mh-app .mh-review-unit details { font-size: var(--fs-sm); color: var(--muted); }
+.mh-app .mh-review-unit summary { cursor: pointer; }
+
+/* 配置 Tab：标准设置行卡片 + 原生 switch + 注入预览 */
+.mh-app .mh-cfg-row { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); padding: var(--sp-3) var(--sp-4); min-height: var(--touch); }
+.mh-app .mh-cfg-row + .mh-cfg-row { border-top: 1px solid var(--border); }
+.mh-app .mh-cfg-copy { flex: 1 1 auto; min-width: 0; display: grid; gap: var(--sp-1); }
+.mh-app .mh-cfg-copy strong { font-size: var(--fs-base); font-weight: 600; color: var(--text); }
+.mh-app .mh-cfg-copy p { margin: 0; font-size: var(--fs-sm); color: var(--muted); overflow-wrap: anywhere; }
+.mh-app .mh-switch { position: relative; flex: none; display: inline-flex; align-items: center; min-height: var(--touch); cursor: pointer; gap: var(--sp-2); }
+.mh-app .mh-switch input { width: 1.25rem; height: 1.25rem; margin: 0; accent-color: var(--accent); cursor: pointer; }
+.mh-app .mh-switch input:focus-visible { outline: none; box-shadow: var(--accent-ring); border-radius: var(--r-sm); }
+.mh-app .mh-preview-box { padding: var(--sp-3) var(--sp-4) var(--sp-4); border-top: 1px solid var(--border); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); }
+.mh-app .mh-preview-pre { margin: 0; padding: var(--sp-3); border-radius: var(--r-md); border: 1px solid var(--border); background: var(--surface-2); color: var(--text); font-size: var(--fs-sm); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; font-family: inherit; }
+.mh-app .mh-dot-new { display: inline-block; width: 0.5rem; height: 0.5rem; border-radius: var(--r-pill); background: var(--unread); flex: none; }
+
+/* 统一记忆详情：顶卡 + 冲突/待定卡 + 四要素折叠 + 逐轮记录 + 溯源 + 底部问询 */
+.mh-app .mh-hero-card { padding: var(--sp-4); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); }
+.mh-app .mh-hero-top { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-2); }
+.mh-app .mh-hero-statement { margin: 0; font-size: var(--fs-h2); font-weight: 650; line-height: 1.5; color: var(--text); overflow-wrap: anywhere; }
+.mh-app .mh-hero-tools { display: flex; align-items: center; gap: var(--sp-1); flex: none; }
+.mh-app .mh-hero-tags { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.mh-app .mh-pending-card { padding: var(--sp-4); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); }
+.mh-app .mh-conflict-sides { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: var(--sp-2); }
+.mh-app .mh-conflict-side { padding: var(--sp-3); border-radius: var(--r-md); border: 1px solid var(--border); background: var(--surface-2); display: grid; gap: var(--sp-1); }
+.mh-app .mh-conflict-side p { margin: 0; font-size: var(--fs-base); color: var(--text); overflow-wrap: anywhere; }
+.mh-app .mh-conflict-label { font-size: var(--fs-sm); color: var(--muted); font-weight: 600; }
+.mh-app .mh-rule-draft { padding: var(--sp-3); border-radius: var(--r-md); border: 1px solid var(--border); background: var(--surface); display: grid; gap: var(--sp-2); }
+.mh-app .mh-spec-card { margin-top: var(--sp-3); }
+.mh-app .mh-spec-toggle { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); padding: var(--sp-3) var(--sp-4); border: 0; background: transparent; color: var(--text); text-align: left; min-height: var(--touch); cursor: pointer; font: inherit; }
+.mh-app .mh-spec-toggle strong { font-size: var(--fs-base); font-weight: 600; }
+.mh-app .mh-spec-toggle small { color: var(--muted); font-size: var(--fs-sm); }
+.mh-app .mh-spec-toggle svg { color: var(--muted); transition: transform var(--dur) ease; }
+.mh-app .mh-spec-toggle[aria-expanded="true"] svg { transform: rotate(180deg); }
+.mh-app .mh-spec-body { padding: 0 var(--sp-4) var(--sp-4); display: grid; gap: var(--sp-2); border-top: 1px solid var(--border); }
+.mh-app .mh-spec-dl { margin: var(--sp-2) 0 0; display: grid; gap: var(--sp-2); }
+.mh-app .mh-spec-dl > div { display: grid; gap: var(--sp-1); }
+.mh-app .mh-spec-dl dt { font-size: var(--fs-sm); color: var(--muted); }
+.mh-app .mh-spec-dl dd { margin: 0; font-size: var(--fs-base); color: var(--text); overflow-wrap: anywhere; }
+.mh-app .mh-spec-dl p { margin: 0; }
+.mh-app .mh-spec-dl ul,
+.mh-app .mh-spec-dl ol { margin: 0; padding-left: 1.25em; }
+
 /* 逐轮记录的行标题 = 会话名 + 第几轮：会话名太长时省略，「第几轮」始终留着 */
 .mh-app .mh-turn-title { display: flex; min-width: 0; }
 .mh-app .mh-turn-title > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .mh-app .mh-turn-title > span:last-child { flex: none; white-space: pre; }
 /* 行尾的「判错了 / 撤销」：不被标题挤窄 */
 .mh-app .mh-mark { flex: none; align-self: center; white-space: nowrap; }
-/* 等你拍板下面「这里可能不全」的说明 */
-.mh-app .mh-note { margin-top: var(--sp-2); }
-/* 规则详情是二级页：桌面端也显示返回 */
+
+/* 溯源与底部问询栏 */
+.mh-app .mh-ev-card { padding: var(--sp-4); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-3); }
+.mh-app .mh-ev-item { display: grid; gap: var(--sp-1); padding-top: var(--sp-2); border-top: 1px solid var(--border); }
+.mh-app .mh-ev-item:first-child { padding-top: 0; border-top: 0; }
+.mh-app .mh-ev-quote { margin: 0; font-size: var(--fs-base); color: var(--text); overflow-wrap: anywhere; }
+.mh-app .mh-ev-meta { font-size: var(--fs-sm); color: var(--muted); display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.mh-app .mh-ev-meta a { color: var(--accent); text-decoration: none; }
+.mh-app .mh-why-rows { display: grid; gap: var(--sp-2); }
+.mh-app .mh-why-row { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-3); font-size: var(--fs-sm); }
+.mh-app .mh-why-row span:first-child { color: var(--muted); }
+.mh-app .mh-why-row strong { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.mh-app .mh-ask-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-3); flex-wrap: wrap; padding: var(--sp-3) var(--sp-4); }
+.mh-app .mh-ask-bar .btn { min-height: var(--touch); }
+.mh-app .mh-observe-bar { margin-bottom: var(--sp-3); }
+.mh-app .mh-alert { margin: 0; font-size: var(--fs-sm); color: var(--danger); }
+
+/* 记忆 / 规则详情是二级页：桌面端也显示返回 */
 @media (min-width: 761px) {
   .settings-app-head[data-memory-harness-inner="true"] .settings-back { display: grid; }
 }

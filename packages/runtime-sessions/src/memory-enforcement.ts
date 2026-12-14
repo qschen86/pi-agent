@@ -8,12 +8,15 @@
  * 规则是代码里的确定性函数（不让模型生成规则）；记忆条目只引用 ruleId。每条规则声明自己挂在哪个检测节点（现在只有 turn-end）。
  */
 import { rule as beijingTimeRule } from "./memory-rules/beijing-time.js";
+import { rule as deployUserConfirmationRule } from "./memory-rules/deploy-user-confirmation.js";
 import { rule as entryDomainRule } from "./memory-rules/entry-domain.js";
+import { rule as pageAcceptanceScreenshotRule } from "./memory-rules/page-acceptance-screenshot.js";
+import { rule as turnNextRecommendationsRule } from "./memory-rules/turn-next-recommendations.js";
 import type { ProjectedEvent } from "./types.js";
 
-/** 检测节点：第一版只有回合结束。部署门禁等节点以后加。 */
-export type EnforcementNode = "turn-end";
-export const ENFORCEMENT_NODE_LABEL: Record<EnforcementNode, string> = { "turn-end": "回合结束" };
+/** 检测节点：turn-end 回合结束；deploy-request 部署登记（第三步 3B）。 */
+export type EnforcementNode = "turn-end" | "deploy-request";
+export const ENFORCEMENT_NODE_LABEL: Record<EnforcementNode, string> = { "turn-end": "回合结束", "deploy-request": "部署登记" };
 export const MAX_ENFORCEMENT_RETRIES = 2;
 export const ENFORCEMENT_PROMPT_MARK = "【平台强约束检查未通过】";
 
@@ -56,6 +59,8 @@ export interface EnforcementRule {
   check(ev: TurnEvidence): RuleVerdict;
   /** 要不要「按结果取证」：回合开始 / 结束各拍一次工作区快照，用变化的文件补充工具事件里认出的改动（不管模型用什么命令写文件）。 */
   usesWorkspaceChanges?: boolean;
+  /** 代码规则需要的功能事实取证项（与模型规则共用 memory-probes.ts 目录）。 */
+  probes?: readonly string[];
   /** 这一轮因为 applies 为 false 被跳过时，要不要在会话里留一条「未检查」记录：返回说明就留，不返回就静默跳过（大多数规则每轮都会跳过，留痕会刷屏） */
   skipNote?(ev: TurnEvidence): string | undefined;
 }
@@ -73,8 +78,14 @@ export interface ModelRuleSpec {
    */
   trigger?: string[];
 }
-/** 登记的模型判定规则里用到的取证项（去重）。 */
-export const probeIdsOf = (active: readonly ActiveRule[]): string[] => [...new Set(active.filter(isModelRule).flatMap((a) => a.spec!.probes ?? []))];
+/** 登记的规则（模型判定规则 + 声明了 probes 的代码规则）用到的取证项（去重）。 */
+export const probeIdsOf = (active: readonly ActiveRule[]): string[] => [
+  ...new Set(active.flatMap((a) => {
+    const code = enforcementRule(a.ruleId);
+    if (code) return code.probes ?? [];
+    return a.spec?.probes ?? [];
+  }))
+];
 /** 规则运行模式：observe 观察期（只判定、只记账、不打回）；enforce 正式生效（不通过就打回，缺省值）。 */
 export type RuleEnforcementMode = "observe" | "enforce";
 /** 首轮注入时登记到会话里的一条规则。ruleId 是代码规则的 id；模型判定的规则 ruleId 形如 model:<记忆编号>，并带 title / spec。 */
@@ -199,8 +210,8 @@ const uiScreenshotTable: EnforcementRule = {
       "2. 区分是「完全没有截图」还是「有截图但没放进改前 / 改后对照表」",
       "3. 给 4 步改法：真实渲染截图（改前用未改动的代码、改后再截）→ 手机浅色 + 夜间 + 一个桌面宽度 → Markdown 表格（首列维度，后两列改前 / 改后）→ 表格外只补一两句说明"
     ].join("\n"),
-  // 记忆要求的得是「汇报时给截图 / 改前改后对照」；只是某个具体样式取值、间距、颜色之类的要求，这条规则查不了
-  fits: (statement) => /截图|对照|改前|改后/.test(statement),
+  // 记忆要求的得是「界面改动汇报时给改前/改后截图对照表」；「页面验收必须用平台浏览器工具」或具体样式取值由各自规则管，不串挂
+  fits: (statement) => !pageAcceptanceScreenshotRule.fits(statement) && /截图|对照|改前|改后/.test(statement),
   usesWorkspaceChanges: true,
   applies: (ev) => {
     const files = frontendFilesOf(ev.editInputs);
@@ -234,7 +245,15 @@ const uiScreenshotTable: EnforcementRule = {
 
 
 const screenshotProvenance:EnforcementRule={id:"platform-screenshot-provenance",title:"核验平台浏览器截图与原生工具调用来源",description:"截图必须关联真实平台浏览器工具调用与文件哈希",node:"turn-end",scope:"本轮验收汇报中声明为浏览器截图的图片链接",criteria:"图片路径、会话、真实 screenshot 工具调用及 SHA-256 一致",feedback:"使用 platform_browser 重新截图并引用工具返回的路径与 receiptId",fits:()=>false,applies:ev=>!!ev.screenshotProblems?.length,check:ev=>({pass:!ev.screenshotProblems?.length,problem:ev.screenshotProblems?.join("\n"),fix:"使用 platform_browser 重新截图，引用工具返回的路径与 receiptId；不得用本地脚本或手工图片冒充验收截图。"})};
-export const ENFORCEMENT_RULES: readonly EnforcementRule[] = [uiScreenshotTable, entryDomainRule, beijingTimeRule,screenshotProvenance];
+export const ENFORCEMENT_RULES: readonly EnforcementRule[] = [
+  uiScreenshotTable,
+  entryDomainRule,
+  beijingTimeRule,
+  pageAcceptanceScreenshotRule,
+  turnNextRecommendationsRule,
+  deployUserConfirmationRule,
+  screenshotProvenance
+];
 export const enforcementRule = (id: string): EnforcementRule | undefined => ENFORCEMENT_RULES.find((r) => r.id === id);
 /** 给入库判定和记忆页看的规则清单。 */
 export interface EnforcementRuleInfo { id: string; title: string; description: string; node: EnforcementNode; nodeLabel: string; scope: string; criteria: string; feedback: string }
@@ -313,17 +332,21 @@ export function refreshActiveRules(registered: readonly ActiveRule[], resolve: R
 }
 
 export interface RuleFailure { rule: ActiveRule; title: string; problem: string; fix: string }
-/** 对本回合跑一遍登记的规则；返回不通过的、通过的，以及被跳过且要留痕的（规则声明了 skipNote 才有）。 */
-export function runRules(active: readonly ActiveRule[], ev: TurnEvidence): { failed: RuleFailure[]; passed: ActiveRule[]; skipped: Array<{ rule: ActiveRule; note: string }> } {
+/** 按指定检测节点跑一遍登记的代码规则；返回不通过的、通过的，以及被跳过且要留痕的（规则声明了 skipNote 才有）。 */
+export function runNodeRules(node: EnforcementNode, active: readonly ActiveRule[], ev: TurnEvidence): { failed: RuleFailure[]; passed: ActiveRule[]; skipped: Array<{ rule: ActiveRule; note: string }> } {
   const failed: RuleFailure[] = [], passed: ActiveRule[] = [], skipped: Array<{ rule: ActiveRule; note: string }> = [];
   for (const a of active) {
     const rule = enforcementRule(a.ruleId);
-    if (!rule || rule.node !== "turn-end") continue;
+    if (!rule || rule.node !== node) continue;
     if (!rule.applies(ev)) { const note = rule.skipNote?.(ev); if (note) skipped.push({ rule: a, note }); continue; }
     const v = rule.check(ev);
     if (v.pass) passed.push(a); else failed.push({ rule: a, title: rule.title, problem: v.problem ?? "不符合这条记忆的要求。", fix: v.fix ?? "按这条记忆的要求重做。" });
   }
   return { failed, passed, skipped };
+}
+/** 对本回合跑一遍登记的 turn-end 规则。 */
+export function runRules(active: readonly ActiveRule[], ev: TurnEvidence): { failed: RuleFailure[]; passed: ActiveRule[]; skipped: Array<{ rule: ActiveRule; note: string }> } {
+  return runNodeRules("turn-end", active, ev);
 }
 
 /** 模型判定的结论：applies=false 表示这一轮不在规则的校验对象范围内（放行）；null = 判定模型没给出可用结论（调用失败 / 输出不合格）。 */
@@ -346,6 +369,9 @@ export const ANDROID_RELEASE_TRIGGER: readonly string[] = ["apk", "安装包", "
 /** 这段规则文字（标题 + 什么时候查）讲的是不是安卓发布：是就返回那组触发词，否则 null。 */
 export const androidReleaseTriggerFor = (ruleText: string): string[] | null => (ANDROID_RELEASE_SIGNAL.test(ruleText) ? [...ANDROID_RELEASE_TRIGGER] : null);
 const LIVE_DEPLOY_SIGNAL = /(?:部署|上线|更新源|deploy|release|发布|切槽|蓝绿|promote|slot|更新包|构建产物)/i;
+const PLATFORM_SCREENSHOT_SIGNAL = /(?:截图|screenshot|platform_browser|playwright|puppeteer|验收|改前|改后)/i;
+const DEPLOY_REQUEST_SIGNAL = /(?:部署|上线|发布|推荐下一步|推荐选项|下一步|归档|重新部署|deploy)/i;
+const USER_CONFIRM_SIGNAL = /(?:部署|上线|发布|提交|确认|deploy|commit)/i;
 
 /**
  * 规则自己在校验范围里写明的事实前提：「仅当 …（facts.<取证项>.changed = true）… 才检查」。
@@ -384,7 +410,11 @@ export function shouldRunModelRule(rule: ActiveRule, ev: TurnEvidence): boolean 
     const hay = corpus.toLowerCase();
     return words.some((w) => hay.includes(w));
   }
-  const hasDomainProbe = probes.includes("android-release") || probes.includes("live-deploy");
+  const hasDomainProbe = probes.includes("android-release")
+    || probes.includes("live-deploy")
+    || probes.includes("platform-screenshot")
+    || probes.includes("deploy-request")
+    || probes.includes("user-confirmation");
   if (hasDomainProbe) {
     if (probes.includes("android-release")) {
       const f = facts["android-release"] as { changed?: unknown } | undefined;
@@ -393,6 +423,18 @@ export function shouldRunModelRule(rule: ActiveRule, ev: TurnEvidence): boolean 
     if (probes.includes("live-deploy")) {
       const f = facts["live-deploy"] as { changed?: unknown } | undefined;
       if (f?.changed === true || LIVE_DEPLOY_SIGNAL.test(corpus)) return true;
+    }
+    if (probes.includes("platform-screenshot")) {
+      const f = facts["platform-screenshot"] as { receipts?: unknown[]; bannedScriptCalls?: unknown[]; unverifiedMentions?: unknown[] } | undefined;
+      if ((f?.receipts?.length ?? 0) > 0 || (f?.bannedScriptCalls?.length ?? 0) > 0 || (f?.unverifiedMentions?.length ?? 0) > 0 || PLATFORM_SCREENSHOT_SIGNAL.test(corpus)) return true;
+    }
+    if (probes.includes("deploy-request")) {
+      const f = facts["deploy-request"] as { changed?: unknown; recentNotice?: unknown } | undefined;
+      if (f?.changed === true || f?.recentNotice === "ok" || f?.recentNotice === "failed" || DEPLOY_REQUEST_SIGNAL.test(corpus)) return true;
+    }
+    if (probes.includes("user-confirmation")) {
+      const f = facts["user-confirmation"] as { hasExplicitDeployConfirm?: unknown } | undefined;
+      if (f?.hasExplicitDeployConfirm === true || USER_CONFIRM_SIGNAL.test(corpus)) return true;
     }
     return false;
   }

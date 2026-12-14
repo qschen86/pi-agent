@@ -7,7 +7,7 @@ import { MemoryHarnessError, type MemoryHarnessService } from './service.js';
  * 台账里有会话编号和用户原话片段，与公共记忆同口径：已登录本机，或公网需「控制」权限。
  * 历史回填不在这里：会话事件有上千个文件、合计上 GB，放进服务进程会卡住请求，走离线脚本 scripts/memory-harness-backfill.ts。
  */
-export function mountMemoryHarnessRoutes(app: Hono, service: MemoryHarnessService, ctx: { allowed: (c: Context) => boolean }): void {
+export function mountMemoryHarnessRoutes(app: Hono, service: MemoryHarnessService, ctx: { allowed: (c: Context) => boolean; localOnly?: (c: Context) => boolean }): void {
   app.use('/api/memory/harness/*', compress());
   const guard = (c: Context): Response | undefined => {
     c.header('Cache-Control', 'private, no-store');
@@ -104,6 +104,47 @@ export function mountMemoryHarnessRoutes(app: Hono, service: MemoryHarnessServic
       const force = b?.force === true;
       const limit = typeof b?.limit === 'number' && Number.isFinite(b.limit) && b.limit > 0 ? Math.floor(b.limit) : undefined;
       return c.json(await service.runSampling({ force, ...(limit ? { limit } : {}) }));
+    } catch (e) { return fail(c, e); }
+  });
+
+  /** 90 天久未复核条目处置：保留（重置 90 天）或降为素材。 */
+  app.post('/api/memory/harness/topics/:id/review', async c => {
+    const denied = guard(c); if (denied) return denied;
+    try {
+      const b = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+      if (!b || Array.isArray(b) || typeof b !== 'object') throw new MemoryHarnessError('invalid-input', '请求格式不对');
+      return c.json(service.reviewTopic(c.req.param('id'), b));
+    } catch (e) { return fail(c, e); }
+  });
+
+  /** 把因重提自动升常驻的条目一键退回按需层。 */
+  app.post('/api/memory/harness/topics/:id/revert-tier', async c => {
+    const denied = guard(c); if (denied) return denied;
+    try {
+      const b = await c.req.json().catch(() => ({})) as Record<string, unknown> | null;
+      const input = b && !Array.isArray(b) && typeof b === 'object' ? b : {};
+      return c.json(service.revertAutoPromotedTier(c.req.param('id'), input));
+    } catch (e) { return fail(c, e); }
+  });
+
+  /** 人工核查重提告警并清出首页「等你拍板」提醒（第三步 3A）。 */
+  app.post('/api/memory/harness/topics/:id/ack-repeats', async c => {
+    const denied = guard(c); if (denied) return denied;
+    try {
+      const b = await c.req.json().catch(() => ({})) as Record<string, unknown> | null;
+      const input = b && !Array.isArray(b) && typeof b === 'object' ? b : {};
+      return c.json(service.acknowledgeRepeats(c.req.param('id'), input));
+    } catch (e) { return fail(c, e); }
+  });
+
+  /** 部署登记节点核对（第三步 3B，仅限本机调用）：检查受管会话 CLI 登记部署前是否满足前置强约束。 */
+  app.post('/api/memory/harness/deploy-check', async c => {
+    c.header('Cache-Control', 'private, no-store');
+    if (ctx.localOnly ? !ctx.localOnly(c) : !ctx.allowed(c)) return c.json({ error: '仅本机可调用部署登记核对', code: 'RT_FORBIDDEN' }, 403);
+    try {
+      const b = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+      if (!b || Array.isArray(b) || typeof b !== 'object') throw new MemoryHarnessError('invalid-input', '请求格式不对');
+      return c.json(service.checkDeployRequest(b));
     } catch (e) { return fail(c, e); }
   });
 }

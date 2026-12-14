@@ -27,7 +27,7 @@ export function mountUploadRequestDiagnostics(app: Hono): void {
   });
 }
 
-const stages = new Set(["selected", "client_rejected", "request_started", "response_received", "ready", "failed", "picker_opened", "picker_result", "reencoded", "reencode_failed", "retry", "reused", "from_note", "from_note_failed"]);
+const stages = new Set(["selected", "client_rejected", "request_started", "response_received", "ready", "failed", "picker_opened", "picker_result", "reencoded", "reencode_failed", "retry", "reused", "from_note", "from_note_failed", "remodel_capture"]);
 let windowStart = 0, reports = 0;
 export async function receiveUploadDiagnostics(c: Context): Promise<Response> {
   if (Date.now() - windowStart > 60_000) { windowStart = Date.now(); reports = 0; }

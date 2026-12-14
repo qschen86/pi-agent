@@ -19,7 +19,7 @@ export function memoryPendingNotice(counts: Omit<PendingCounts, 'trigger'>): Ser
     scene: 'memory-pending',
     title: `记忆有 ${total} 条待你决策`,
     body: `${parts}。裁决之前，新的说法不会被会话读到；到「设置 · 记忆」里处理。`,
-    href: '#/settings/memory'
+    href: '#/settings/memoryharness'
   };
 }
 
@@ -35,6 +35,6 @@ export function memoryHeldNotice(held: HeldDistill): ServiceNoticeInput {
     scene: 'memory-pending',          // 也是「等你决策」，和冲突 / 归属待判定共用一个开关，不新增设置项
     title: `记忆提炼暂停：还有 ${held.sessionIds.length} 个会话等你确认`,
     body: `这次要提炼的会话比平时多很多，只处理了最近的一部分。剩下的预计 ${Math.round(held.estimatedTokens / 1000)}k token、${usd}（峰时价，谷时减半）。确认继续的话，在任意会话里说「继续提炼被挂起的记忆」。`,
-    href: '#/settings/memory'
+    href: '#/settings/memoryharness'
   };
 }

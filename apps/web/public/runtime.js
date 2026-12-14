@@ -173,23 +173,31 @@ function rtRuntimeSortRank(kind, profile, priority = rtRuntimePriorityList()) {
   return rtRuntimeQuotaExhausted(kind, profile) ? 100 + base : base;
 }
 /**
- * 「无额度」档里再细分先后（用户要求，2026-12-07）：卡片上第一行是 5 小时窗口、第二行是周窗口。
- * 1. 第二行还有额度（只有 5h 用满）的排前面——几小时后就能恢复，长窗口也用满的要等更久；
- * 2. 都只剩第一行用满时，第一行重置更早（↻ 更小）的排前面；
- * 3. 没有窗口额度（Pi 只有余额）或长窗口也用满的，回落到用户优先级。
- * 单窗口运行时（只有 5h）同样算「第二行还有额度」：它只是短窗口用满，重置就在几小时内。
+ * 「无额度」档里的实际可恢复时间（毫秒时间戳；无未来重置时间时返回 Infinity）。
+ * 1. 订阅多窗口（Codex / Claude / Antigravity 等，任一窗口用满即受限）：
+ *    取所有当前不可用窗口中最晚的未来 resetsAt（max）——只有卡住的窗口全部重置才算恢复；
+ *    只要有任一受限窗口缺未来 resetsAt（未提供或旧快照已过重置点），恢复时间未知（Infinity）。
+ * 2. 叠加池（QoderCN，任一池恢复即可用）：
+ *    取已耗尽池中最早的未来 resetsAt（min）。
+ * 3. 无窗口额度（如 Pi 余额耗尽）：没有自动重置，返回 Infinity，排在会自动重置的订阅运行时之后。
  */
-function rtQuotaRecoveryKey(kind, profile, now = Date.now()) {
+function rtQuotaRecoveryAt(kind, profile, now = Date.now()) {
   const rl = profile?.rateLimit;
   const scoped = rl?.available && Array.isArray(rl.windows) && rl.windows.length
     ? (typeof rtQuotaForModel === "function" ? rtQuotaForModel(rl, kind) : rl)
     : null;
   const windows = scoped?.windows || [];
-  if (!windows.length) return { secondRow: 1, resetAt: Infinity };
-  const rest = windows.slice(1);
-  const secondRow = rest.length && !rest.every((w) => !rtQuotaWindowUnavailable(w, now)) ? 1 : 0;
-  const resetAt = Date.parse(windows[0]?.resetsAt || "");
-  return { secondRow, resetAt: Number.isFinite(resetAt) ? resetAt : Infinity };
+  if (!windows.length) return Infinity;
+  const blocked = windows.filter((w) => rtQuotaWindowUnavailable(w, now));
+  if (!blocked.length) return Infinity;
+  const futureResetAt = (w) => {
+    const t = Date.parse(w?.resetsAt || "");
+    return Number.isFinite(t) && t > now ? t : Infinity;
+  };
+  if (kind === "qodercn") {
+    return blocked.reduce((earliest, w) => Math.min(earliest, futureResetAt(w)), Infinity);
+  }
+  return blocked.reduce((latest, w) => Math.max(latest, futureResetAt(w)), -Infinity);
 }
 function rtOrderedNewKinds(profiles) {
   const byKind = new Map((profiles || []).map((p) => [p.runtimeKind, p]));
@@ -198,15 +206,11 @@ function rtOrderedNewKinds(profiles) {
   const rank = (kind) => rtRuntimeSortRank(kind, byKind.get(kind), priority);
   return [...RT_KINDS].sort((a, b) => {
     const ra = rank(a), rb = rank(b);
-    // 档位不同（有额度 / 无额度 / 未就绪）先按档位；只有「可执行但无额度」这一档按恢复先后细分
+    // 档位不同（有额度 / 无额度 / 未就绪）先按档位；只有「可执行但无额度」这一档按实际可恢复时间细分
     if (Math.floor(ra / 100) !== Math.floor(rb / 100)) return ra - rb;
     if (Math.floor(ra / 100) === 1) {
-      const ka = rtQuotaRecoveryKey(a, byKind.get(a), now), kb = rtQuotaRecoveryKey(b, byKind.get(b), now);
-      if (ka.secondRow !== kb.secondRow) return ka.secondRow - kb.secondRow;
-      if (!ka.secondRow && ka.resetAt !== kb.resetAt) {
-        if (ka.resetAt < kb.resetAt) return -1;
-        if (ka.resetAt > kb.resetAt) return 1;
-      }
+      const ta = rtQuotaRecoveryAt(a, byKind.get(a), now), tb = rtQuotaRecoveryAt(b, byKind.get(b), now);
+      if (ta !== tb) return ta < tb ? -1 : 1;
     }
     return ra - rb;
   });
@@ -1782,11 +1786,13 @@ function rtSyncMobileHeader() {
   const selector = rtPageHeaderSelectors[ui.view];
   const next = selector ? main.querySelector(selector) : null;
   const phoneHome = document.body.classList.contains("primary-phone");
+  // 开源发布的向导 / 详情在手机上是二级页，但它仍要保留顶栏里的应用标题，所以也把页头接到顶栏。
+  const keepHeader = phoneHome || (rtPhone.matches && ui.view === "open-source-release" && document.body.dataset.appSubpage === "open-source-release");
   if (rtPageHeaderSlot) {
     const { head, anchor, view } = rtPageHeaderSlot;
     if (!anchor.isConnected || view !== ui.view || (next && next !== head)) {
       head.remove(); anchor.remove(); rtPageHeaderSlot = null;
-    } else if (!phoneHome) {
+    } else if (!keepHeader) {
       anchor.replaceWith(head); rtPageHeaderSlot = null;
     }
   }
@@ -1806,7 +1812,7 @@ function rtSyncMobileHeader() {
         actions.before(group); group.append(actions);
       } else actions.classList.add("page-navigation-actions");
     }
-    if (phoneHome) {
+    if (keepHeader) {
       const anchor = document.createComment("page navigation header");
       next.before(anchor);
       rtPageHeaderSlot = { head: next, anchor, view: ui.view };
@@ -2191,6 +2197,7 @@ function rtRenderNavStatus() {
   if (running) (nav.querySelector(".tab-label") || nav).append(h("span", { class: "rt-nav-running", "aria-hidden": "true" }, String(running)));
   nav.setAttribute("aria-label", ["会话", attention ? `${attention} 条待处理` : "", running ? `${running} 个会话运行中` : ""].filter(Boolean).join("，"));
 }
+/* rt-unread-poll:start — 未读角标轮询整段；测试按这对标记切片单独运行，改动时不要把标记删掉（见 apps/web/test/source-slice-helper.ts） */
 /** 角标跨页面保持更新：取未筛选的普通对话目录（不读历史，开销小），列表的搜索 / 筛选不影响计数 */
 const rtUnreadState={timer:null,flight:null,lastAttempt:null,failed:false,failures:0,again:false,boot:Date.now()+1500};
 /** 连续失败的补读间隔：5 秒起每次翻倍、最长 60 秒；服务重启期间不再每 5 秒固定打一次。成功、回前台、网络恢复后归零。 */
@@ -2275,6 +2282,7 @@ if (typeof window !== 'undefined' && window.addEventListener) window.addEventLis
   rtVisibleReadsChanged({ directory: true });
   if (rtPageEffects.has('quota-refresh')) void rtRefreshQuotas();
 });
+/* rt-unread-poll:end */
 
 /** 会话自身「需要注意」的状态（有计时 / 颜色强调）；空闲、已结束这类静态状态走 rtBaseStateBadge 的兜底 */
 const RT_ATTENTION = { creating: ["创建中", "accent"], running: ["运行中", "accent"], "waiting-input": ["等待你处理", "warn"], stopping: ["停止中", "warn"], interrupted: ["被中断", "bad"], failed: ["失败", "bad"] };
@@ -3060,7 +3068,6 @@ function rtQuotaWindowUnavailable(w, now = Date.now()) {
 }
 function rtQuotaShortLabel(label) {
   if (label === "Qwen 专属") return "Qwen";
-  if (label === "Bot 专属") return "Bot";
   return label === "5 小时窗口" ? "5h" : label === "周窗口" ? "周" : String(label || "").replace(/窗口$/, "").trim() || "额度";
 }
 function rtQuotaWindowName(w) { return [w.group, w.label].filter(Boolean).join(" · "); }
@@ -3122,12 +3129,13 @@ function rtQuotaModelCode(kind, model) {
   return RT_QUOTA_MODEL_CODE[rtQuotaModelShort(kind, model)] || "";
 }
 /**
- * QoderCN：专属积分包有时间限制，按到期先后排最前；加量/企业居中，套餐续订周期最长放最后。
- * 旧缓存快照还是「套餐在前」，这里统一兜底，保证展示顺序一致。
+ * QoderCN：Qwen 专属积分包有时间限制，按到期先后排最前；加量/企业居中，套餐续订周期最长放最后。
+ * Bot 专属积分没有对应的 CLI 模型，不展示也不计入额度判断（旧快照里也过滤）。
  */
 function rtOrderQoderWindows(windows) {
-  const rank = (w) => /^(qwen|bot)/i.test(w.label || "") ? 0 : w.label === "加量" ? 1 : w.label === "企业" ? 2 : w.label === "套餐" ? 3 : 2;
-  return [...windows].sort((a, b) => {
+  const usable = windows.filter(w => !/^bot\b/i.test(w.label || ""));
+  const rank = (w) => /^qwen/i.test(w.label || "") ? 0 : w.label === "加量" ? 1 : w.label === "企业" ? 2 : w.label === "套餐" ? 3 : 2;
+  return [...usable].sort((a, b) => {
     const ra = rank(a), rb = rank(b);
     if (ra !== rb) return ra - rb;
     const ta = Date.parse(a.resetsAt || ""), tb = Date.parse(b.resetsAt || "");
@@ -3151,8 +3159,7 @@ function rtQuotaForModel(rl, kind, model) {
   return { ...rl, windows: group ? [...group.windows].sort((a, b) => rank(a) - rank(b)).slice(0, 2) : [] };
 }
 /**
- * QoderCN 专属积分包（Qwen / Bot）带到期日：先用最快到期的，过期作废。
- * Bot 积分没有对应的 CLI 模型，只展示到期，不参与推荐。
+ * QoderCN 专属积分包（Qwen）带到期日：先用最快到期的，过期作废。
  */
 function rtQoderPackInfo(kind, rl) {
   if (kind !== "qodercn") return null;

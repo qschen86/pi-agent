@@ -137,6 +137,12 @@ export interface Topic {
   pending?: Pending;
   /** 约束类型；没有这个字段 = 还没判定过，按软约束处理 */
   constraint?: Constraint;
+  /** 按需层（B）在会话中途被重提后自动升为常驻（A）的记录；人点「退回按需」后清除并写入 override.tier = 'B' */
+  autoPromoted?: { from: 'B'; at: string; changeId: string };
+  /** 最近一次人工复核并确认「保留」的时间（ISO）；重置 90 天久未复核计时 */
+  reviewedAt?: string;
+  /** 最近一次人工核查重提告警的时间（ISO）；早于此时间的重提不再出现在首页「等你拍板」提醒里 */
+  repeatReviewedAt?: string;
 }
 export interface Pending { kind: 'conflict'; withTopicId: string; reason: string; at: string }
 
@@ -152,9 +158,9 @@ export interface Pending { kind: 'conflict'; withTopicId: string; reason: string
 export type ConstraintLevel = 'hard' | 'soft' | 'uncertain' | 'needs-rule';
 /** 强约束执行模式：observe = 观察期（只判定、只记账、不打回）；enforce = 正式打回（缺省）。 */
 export type ConstraintMode = 'observe' | 'enforce';
-/** 一条校验规则的四要素。node 目前只有回合结束。 */
+/** 一条校验规则的四要素。node 支持回合结束（turn-end）与部署登记（deploy-request）。 */
 export interface RuleSpec {
-  title: string; node: 'turn-end'; scope: string; criteria: string; feedback: string;
+  title: string; node: 'turn-end' | 'deploy-request'; scope: string; criteria: string; feedback: string;
   /** 判定要核对的功能事实（取证项，见 runtime-sessions/memory-probes.ts）；没有 = 规则只看回复 / 工具记录 */ probes?: string[];
   /** 触发词（v4.33）：只看回复的规则，本回合出现其中任一词才请判定模型（见 memory-enforcement.ts shouldRunModelRule） */ trigger?: string[];
 }

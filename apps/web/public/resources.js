@@ -72,11 +72,11 @@ function quotaUsedPctText(pct) {
 function quotaShortValue(w) {
   return `${quotaShortLabel(w.label)} ${quotaUsedPctText(w.usedPercent)}`;
 }
-/** QoderCN 的资源包按「先用快过期的」排序：专属包（按到期升序）→ 加量 → 企业 → 套餐。 */
+/** QoderCN 的资源包按「先用快过期的」排序：Qwen 专属（按到期升序）→ 加量 → 企业 → 套餐；Bot 专属没有对应模型，直接过滤。 */
 function resourceQuotaWindows(q) {
-  const windows = q?.windows || [];
+  const windows = (q?.windows || []).filter((w) => !/^bot\b/i.test(w.label || ""));
   if (q?.runtimeKind !== "qodercn" || windows.length < 2) return windows;
-  const rank = (w) => /^(qwen|bot)/i.test(w.label || "") ? 0 : w.label === "加量" ? 1 : w.label === "企业" ? 2 : w.label === "套餐" ? 3 : 2;
+  const rank = (w) => /^qwen/i.test(w.label || "") ? 0 : w.label === "加量" ? 1 : w.label === "企业" ? 2 : w.label === "套餐" ? 3 : 2;
   return [...windows].sort((a, b) => {
     const ra = rank(a), rb = rank(b);
     if (ra !== rb) return ra - rb;
@@ -297,7 +297,7 @@ function resourceDetailGrid(s) {
   const source = h("div", {}, h("h3", {}, q ? "额度来源" : "余额来源"),
     q
       ? [q.reason ? h("p", { class: q.available ? "muted small" : "warn-text small" }, q.reason) : null,
-        q.available && q.windows.length ? h("div", { class: "resource-quota-detail" },
+        q.available && resourceQuotaWindows(q).length ? h("div", { class: "resource-quota-detail" },
           typeof rtRateLimit === "function" ? rtRateLimit(q, true, q.runtimeKind) : rtQuotaStripNode(q)) : null,
         h("dl", { class: "kv" },
           h("dt", {}, "采样时间"), h("dd", {}, when(q.sampledAt)),
@@ -348,7 +348,7 @@ function renderResourceCard(s) {
         return [due, usage, b.stale ? h("span", { class: "warn-text small" }, b.reason ? "非实时 · 读取失败" : "非实时") : null];
       })()
     : (q
-    ? (q.available && q.windows.length
+    ? (q.available && resourceQuotaWindows(q).length
       ? [h("div", { class: "resource-quota-cell" }, rtQuotaStripNode(q, q?.runtimeKind)), q.stale ? h("span", { class: "warn-text small" }, q.reason ? "非实时 · 读取失败" : "非实时") : null]
       : h("span", { class: q.available ? "muted" : "warn-text", title: q.reason || "" }, q.available ? "尚未读取" : "无法获取"))
     : (b.status === "ok"

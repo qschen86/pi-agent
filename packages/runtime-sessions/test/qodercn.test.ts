@@ -296,9 +296,8 @@ describe("QoderCN helpers and permissions", () => {
       "Expires Jan 12, 2027"
     ].join("\n");
     const q3 = parseQoderCnQuota(dedicated, "2026-12-02T02:00:00.000Z");
-    // 专属积分包最快到期的最先：Bot（12-17）→ Qwen（01-12）→ 加量 → 套餐
+    // Bot 专属积分没有对应模型：即使到期最早，也整行丢弃、不展示
     expect(q3.windows).toEqual([
-      { label: "Bot 专属", usedPercent: 0.2, resetsAt: "2026-12-17T08:00:00.000Z" },
       { label: "Qwen 专属", usedPercent: 0, resetsAt: "2027-01-12T08:00:00.000Z" },
       { label: "加量", usedPercent: 78.5, resetsAt: null },
       { label: "套餐", usedPercent: 0, resetsAt: "2027-01-14T16:00:00.000Z" }

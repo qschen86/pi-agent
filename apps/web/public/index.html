@@ -17,20 +17,21 @@
 <link rel="stylesheet" href="/design-harness.css?v=ba5692336946">
 <link rel="stylesheet" href="/security-harness.css?v=9b2df2d3c61f">
 <link rel="stylesheet" href="/dev-harness.css?v=37e9240038f8">
-<link rel="stylesheet" href="/styles.css?v=e160a51b1901">
-<link rel="stylesheet" href="/memory-harness.css?v=5c9f85b2e499">
+<link rel="stylesheet" href="/styles.css?v=6a773f5625c3">
+<link rel="stylesheet" href="/memory-harness.css?v=233f166455e8">
 <link rel="stylesheet" href="/notes.css?v=9ca9cbbd9c76">
+<link rel="stylesheet" href="/rt-desk.css?v=f176bd785fd0">
 <script src="/theme.js?v=1a357af733ef"></script>
 <script src="/nav-mode.js?v=d7a074bf7128"></script>
 <script src="/splash.js?v=c7b3db1fc4a8"></script>
 <script src="/telemetry.js?v=b0c4c42e3013"></script>
-<script src="/toast.js?v=5c4854970a4d" defer></script>
+<script src="/toast.js?v=bc3a42fd1885" defer></script>
 <script src="/pwa.js?v=de9211511568" defer></script>
 <script src="/orientation.js?v=91332f1998b7" defer></script>
 <script src="/keyboard.js?v=11b9e20ae92a" defer></script>
 <script src="/overlay-history.js?v=6001d6008929" defer></script>
-<script src="/tab-history.js?v=c826345a41c6" defer></script>
-<script src="/seg-indicator.js?v=a386311bb79e" defer></script>
+<script src="/tab-history.js?v=1e08f48208fe" defer></script>
+<script src="/seg-indicator.js?v=93d73082d342" defer></script>
 </head>
 <body>
 <dialog id="startup-recovery" hidden aria-labelledby="startup-recovery-title" tabindex="-1">
@@ -69,27 +70,27 @@
   <main id="main" class="main"></main>
 </div>
 <template id="route-modules">
-  <script data-route-module="rt-list" data-route-soft-dependencies="notes" src="/runtime-directory.js?v=34bb65245977"></script>
+  <script data-route-module="rt-list" data-route-soft-dependencies="notes" src="/runtime-directory.js?v=16fc3d0eea2e"></script>
   <script data-route-module="rt-transcript" data-route-kind="shared" src="/runtime-transcript.js?v=e37a4451d77b"></script>
-  <script data-route-module="rt-detail" data-route-dependencies="rt-list rt-transcript" src="/runtime-detail.js?v=701de0bf7fe2"></script>
+  <script data-route-module="rt-detail" data-route-dependencies="rt-list rt-transcript" src="/runtime-detail.js?v=5279cb5ac443"></script>
   <script data-route-module="rt-compare" data-route-dependencies="rt-list rt-transcript" src="/runtime-compare-page.js?v=782b82efc2b1"></script>
-  <script data-route-dependencies="rt-list" data-route-module="rt-new" src="/runtime-new.js?v=bb266e49b307"></script>
+  <script data-route-dependencies="rt-list" data-route-module="rt-new" src="/runtime-new.js?v=e9dbb4311bcb"></script>
   <script data-route-module="runtimes" src="/runtime-settings.js?v=ff814117c0dd"></script>
   <script data-route-dependencies="rt-list" data-route-module="room" src="/room-page.js?v=351b8a0febc7"></script>
   <script data-route-module="note-relation-graph" data-route-kind="shared" src="/note-relation-graph.js?v=b426835a0fc5"></script>
   <script data-route-module="note-relations" data-route-dependencies="notes note-relation-graph" src="/note-relations.js?v=73707f84f240"></script>
   <script data-route-module="notes" src="/notes.js?v=64ccd36fb0f8"></script>
-  <script data-route-module="memory-architecture" data-route-kind="shared" src="/memory-architecture.js?v=93d0d0cd4484"></script>
-  <script data-route-module="memory" data-route-dependencies="memory-architecture" src="/memory-public.js?v=1aec953ce49b"></script>
+  <script data-route-module="memory-architecture" data-route-kind="shared" src="/memory-architecture.js?v=be17701ed5fa"></script>
+  <script data-route-module="memory" data-route-dependencies="memory-architecture" src="/memory-public.js?v=34303bc37d66"></script>
   <script data-route-module="stats" src="/stats.js?v=aea1aaf9c9b2"></script>
-  <script data-route-module="resources" src="/resources.js?v=93567a5f0039"></script>
+  <script data-route-module="resources" src="/resources.js?v=6a1dee9028aa"></script>
   <script data-route-module="share-image-renderer" data-route-kind="shared" src="/share-image-renderer.js?v=e630893d0fe0"></script>
   <script data-route-module="version-share" data-route-kind="shared" src="/version-share.js?v=2b019eea13c2"></script>
   <script data-route-module="design-harness" src="/design-harness.js?v=4c24433caf5f"></script>
   <script data-route-module="security-harness" src="/security-harness.js?v=402a25e6372d"></script>
   <script data-route-module="dev-harness" src="/dev-harness.js?v=98e859267ce2"></script>
-  <script data-route-module="memory-harness" src="/memory-harness.js?v=f2c43ce38c93"></script>
-  <script data-route-dependencies="runtimes" data-route-module="settings" src="/settings.js?v=1e456e6e46a0"></script>
+  <script data-route-module="memory-harness" src="/memory-harness.js?v=56fdd2654379"></script>
+  <script data-route-dependencies="runtimes" data-route-module="settings" src="/settings.js?v=ccc1c801072f"></script>
 </template>
 <!--
   页面骨架由 CSS 画出来就能出首帧，脚本只负责接管：全部 defer，避免手机弱网下
@@ -102,8 +103,8 @@
 <script src="/session-persistence.js?v=0588a7d79a05" defer></script>
 <script src="/local-first.js?v=752a83b5bb7b" defer></script>
 <script src="/session-sync.js?v=2e72006f389c" defer></script>
-<script src="/app.js?v=bde95db9dd14" defer></script>
-<script src="/element-remodel.js?v=da6a576d8f43" defer></script>
+<script src="/app.js?v=23f5599d3ed8" defer></script>
+<script src="/element-remodel.js?v=94efd39b8d3d" defer></script>
 <script src="/image-zoom.js?v=f0878a7d94bd" defer></script>
 <script src="/host-stats.js?v=7eff9fcec366" defer></script>
 <script src="/app-swipe.js?v=e519190f78e8" defer></script>
@@ -116,10 +117,11 @@
 <script src="/file-chips.js?v=a79cfd72ca59" defer></script>
 <script src="/diagram-preview.js?v=d720d4cbeef1" defer></script>
 <script src="/logos.js?v=45774b117695" defer></script>
-<script src="/runtime-chat.js?v=c1948ded33ce" defer></script>
+<script src="/runtime-chat.js?v=0089cdba0f0d" defer></script>
 <script src="/runtime-attachments.js?v=148fedb79a1a" defer></script>
 <script src="/notifications.js?v=95127d5cd151" defer></script>
-<script src="/runtime.js?v=bc359b164a18" defer></script>
+<script src="/runtime.js?v=fe49a75d51f7" defer></script>
+<script src="/rt-desk.js?v=31c8688b9d34" defer></script>
 <script src="/runtime-compare.js?v=d2fd38bb859d" defer></script>
 <script src="/room.js?v=32588fbb1d14" defer></script>
 <script src="/artifact-collections.js?v=da234e4fb47c" defer></script>

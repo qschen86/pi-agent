@@ -287,13 +287,136 @@
     g.restore();
   }
 
+  /** 分阶段耗时打点：复用图片上传诊断队列，服务端日志按 phase 输出 [image-upload] client_event。 */
+  function remodelDiag(phase, fields = {}) {
+    try { if (typeof window.rtImageDiag === "function") window.rtImageDiag("remodel_capture", { phase, ...fields }); } catch { /* 统计不能影响截图 */ }
+  }
+  const msSince = (start) => Math.max(0, Math.round(performance.now() - start));
+
+  const CLONE_SKIP_TAGS = new Set(["SCRIPT", "STYLE", "LINK", "META", "TEMPLATE", "NOSCRIPT"]);
+  /** 克隆进截图舞台：跳过不该进图的层，并补上 cloneNode 不会带的表单当前值 / canvas 像素。 */
+  function piRemodelCloneNode(node, skip) {
+    if (node.nodeType === Node.TEXT_NODE) return document.createTextNode(node.nodeValue || "");
+    if (node.nodeType !== Node.ELEMENT_NODE) return null;
+    const el = node;
+    if (skip?.has(el) || el.matches(SKIP_CAPTURE)) return null;
+    if (CLONE_SKIP_TAGS.has(el.tagName)) return null;
+    if (el.tagName === "DIALOG" && !el.hasAttribute("open")) return null;
+    const copy = el.cloneNode(false);
+    if (el instanceof HTMLCanvasElement) {
+      try { copy.getContext("2d")?.drawImage(el, 0, 0); } catch { /* 跨域画布复制不了就留空 */ }
+    } else if (el instanceof HTMLInputElement) {
+      if (el.type !== "file") copy.setAttribute("value", el.value);
+      if (el.checked) copy.setAttribute("checked", ""); else copy.removeAttribute("checked");
+    } else if (el instanceof HTMLTextAreaElement) {
+      copy.textContent = el.value;
+    } else if (el instanceof HTMLSelectElement) {
+      const options = copy.options;
+      for (let i = 0; i < options.length; i++) {
+        if (el.options[i]?.selected) options[i].setAttribute("selected", ""); else options[i].removeAttribute("selected");
+      }
+    }
+    for (const child of el.childNodes) {
+      const childCopy = piRemodelCloneNode(child, skip);
+      if (childCopy) copy.appendChild(childCopy);
+    }
+    return copy;
+  }
+
+  /** 贴到舞台里的节点补回祖先类名 / 自定义属性上下文，但祖先不占版面（display: contents）。 */
+  function piRemodelWithContext(host, node, original) {
+    const chain = [];
+    for (let p = original?.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) chain.unshift(p);
+    let target = host;
+    for (const anc of chain) {
+      const wrap = anc.cloneNode(false);
+      wrap.removeAttribute("id");
+      wrap.style.setProperty("display", "contents", "important");
+      wrap.style.setProperty("pointer-events", "none", "important");
+      wrap.style.setProperty("transform", "none", "important");
+      wrap.style.setProperty("filter", "none", "important");
+      wrap.style.setProperty("backdrop-filter", "none", "important");
+      wrap.style.setProperty("contain", "none", "important");
+      target.appendChild(wrap);
+      target = wrap;
+    }
+    target.appendChild(node);
+    return node;
+  }
+
   /**
-   * 截「屏幕上看到的那一页」：主图是元素所在滚动容器的整段内容，再按当前滚动位置裁出可视区；
-   * 顶栏 / 底栏 / 输入区这些固定在屏幕上的小条单独截一张贴回原位。
-   * 不往克隆上做位移，避免滚动内容被画两遍（固定容器最容易重影）。
+   * 只搭「当前屏幕这一屏」的舞台：滚动容器内容整体平移 -scroll，
+   * 固定 / 吸附的小条按当前视口位置贴进同一个舞台，html-to-image 只跑一次。
+   */
+  function piRemodelStage(box, skip) {
+    const canvasW = window.innerWidth, canvasH = window.innerHeight;
+    const scrollX = box ? box.scrollLeft : (window.scrollX || 0);
+    const scrollY = box ? box.scrollTop : (window.scrollY || 0);
+    const stage = document.createElement("div");
+    stage.setAttribute("data-pi-remodel-stage", "");
+    stage.style.cssText = `position:fixed;left:0;top:0;width:${canvasW}px;height:${canvasH}px;overflow:hidden;margin:0;padding:0;border:0;pointer-events:none;opacity:0;background:${pageBg()};`;
+    const host = document.createElement("div");
+    if (box) {
+      const rootRect = box.getBoundingClientRect();
+      const viewW = box.clientWidth, viewH = box.clientHeight;
+      host.style.cssText = `position:absolute;left:${rootRect.left}px;top:${rootRect.top}px;width:${viewW}px;height:${viewH}px;overflow:hidden;`;
+      const content = piRemodelCloneNode(box, skip);
+      if (content) {
+        content.style.setProperty("position", "static", "important");
+        content.style.setProperty("inset", "auto", "important");
+        content.style.setProperty("margin", "0", "important");
+        content.style.setProperty("width", `${box.offsetWidth || viewW}px`, "important");
+        content.style.setProperty("height", `${Math.max(box.scrollHeight, box.clientHeight)}px`, "important");
+        content.style.setProperty("max-height", "none", "important");
+        content.style.setProperty("min-height", "0", "important");
+        content.style.setProperty("overflow", "visible", "important");
+        content.style.setProperty("box-sizing", "border-box", "important");
+        content.style.setProperty("flex", "none", "important");
+        content.style.setProperty("transform", `translate(${-scrollX}px, ${-scrollY}px)`, "important");
+        piRemodelWithContext(host, content, box);
+      }
+    } else {
+      host.style.cssText = `position:absolute;left:0;top:0;width:${canvasW}px;height:${canvasH}px;overflow:hidden;`;
+      const content = document.createElement("div");
+      const bodyStyle = getComputedStyle(document.body);
+      content.style.cssText = `width:${canvasW}px;box-sizing:${bodyStyle.boxSizing};padding:${bodyStyle.padding};transform:translate(${-scrollX}px, ${-scrollY}px);`;
+      for (const child of document.body.childNodes) {
+        const childCopy = piRemodelCloneNode(child, skip);
+        if (childCopy) content.appendChild(childCopy);
+      }
+      host.appendChild(content);
+    }
+    stage.appendChild(host);
+    return stage;
+  }
+
+  /** 固定 / 吸附小条贴进舞台：按当前视口矩形绝对定位，保留原来的层级。 */
+  function piRemodelAppendChrome(stage, node) {
+    const r = node.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return;
+    const clone = piRemodelCloneNode(node, null);
+    if (!clone) return;
+    clone.style.setProperty("position", "absolute", "important");
+    clone.style.setProperty("inset", "auto", "important");
+    clone.style.setProperty("left", `${r.left}px`, "important");
+    clone.style.setProperty("top", `${r.top}px`, "important");
+    clone.style.setProperty("width", `${r.width}px`, "important");
+    clone.style.setProperty("height", `${r.height}px`, "important");
+    clone.style.setProperty("margin", "0", "important");
+    clone.style.setProperty("box-sizing", "border-box", "important");
+    clone.style.setProperty("transform", "none", "important");
+    clone.style.setProperty("pointer-events", "none", "important");
+    piRemodelWithContext(stage, clone, node);
+  }
+
+  /**
+   * 截「屏幕上看到的那一页」：只截当前这一屏。滚动内容按滚动偏移平移进视口舞台，
+   * 顶栏 / 底栏 / 输入区等固定小条一起并入同一张图，html-to-image 只渲染一次。
    */
   async function piRemodelCapture(el, options = {}) {
+    const captureStart = performance.now();
     const htmlToImage = await loadCapture();
+    const loadDone = performance.now();
     if (!el.isConnected) throw new Error("这个元素已经不在页面上了，请重新长按");
     const view = el.getBoundingClientRect();
     if (options.scroll !== false && (view.top < 8 || view.bottom > window.innerHeight - 8 || view.left < 0 || view.right > window.innerWidth)) {
@@ -303,38 +426,46 @@
     if (!el.isConnected) throw new Error("这个元素已经不在页面上了，请重新长按");
     const rect = el.getBoundingClientRect();
     if (!rect.width || !rect.height) throw new Error("这个元素现在不可见，换个地方长按试试");
+    const prepareDone = performance.now();
 
     // 手机上按物理像素截，图在相册 / 模型眼里才不糊；上限 2 倍，别把大页面撑爆
     const ratio = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
     const box = piRemodelScrollBox(el);
-    const root = box || document.documentElement;
-    // 画布就是屏幕，滚动容器只决定「从哪段内容里裁」——顶栏 / 底栏才能一起进图
     const canvasW = window.innerWidth, canvasH = window.innerHeight;
-    const viewW = box ? box.clientWidth : window.innerWidth;
-    const viewH = box ? box.clientHeight : window.innerHeight;
-    const scrollX = box ? box.scrollLeft : (window.scrollX || 0);
-    const scrollY = box ? box.scrollTop : (window.scrollY || 0);
-    const rootRect = box ? box.getBoundingClientRect() : { left: 0, top: 0 };
-    // 整段内容一次截下来再裁：html-to-image 读不到滚动位置，只能自己裁。
-    // 固定容器在图里仍以它自己的视口位置起画（top / left），裁剪起点要带上这段偏移；普通容器从 0 起画。
-    const anchored = !!box && /fixed|sticky/.test(getComputedStyle(box).position);
-    const padTop = anchored ? Math.max(0, rootRect.top) : 0;
-    const padLeft = anchored ? Math.max(0, rootRect.left) : 0;
-    const fullW = Math.max(viewW + padLeft, (root.scrollWidth || viewW) + padLeft);
-    // 只需要画到「当前滚动位置 + 一屏」，下面的内容不进图，长列表才不会把画布撑爆
-    const needH = padTop + scrollY + viewH;
-    const capH = Math.min(14000, Math.floor(16e6 / Math.max(1, fullW * ratio * ratio)));
-    const fullH = Math.max(viewH + padTop, Math.min(capH, Math.max(needH, viewH + padTop)));
-    const clipX = Math.max(0, Math.min(padLeft + scrollX, fullW - viewW));
-    const clipY = Math.max(0, Math.min(padTop + scrollY, fullH - viewH));
-    let base = null;
+
+    const scanStart = performance.now();
+    const chrome = piRemodelChrome(el);
+    const scanDone = performance.now();
+    const skip = new Set(chrome);
+
+    let base = null, stage = null, renderError = "";
+    const buildStart = performance.now();
+    let buildDone = buildStart, renderDone = buildStart;
     try {
-      base = await htmlToImage.toCanvas(root, {
-        width: fullW, height: fullH, pixelRatio: ratio, skipFonts: true, fontEmbedCSS: "", skipAutoScale: true,
+      stage = piRemodelStage(box, skip);
+      for (const node of chrome) piRemodelAppendChrome(stage, node);
+      buildDone = performance.now();
+      document.body.append(stage);
+      const renderStart = performance.now();
+      base = await htmlToImage.toCanvas(stage, {
+        width: canvasW, height: canvasH, pixelRatio: ratio, skipFonts: true, fontEmbedCSS: "", skipAutoScale: true,
         backgroundColor: pageBg(),
-        filter: (n) => !(n instanceof Element && n.matches(SKIP_CAPTURE))
+        style: { opacity: "1", position: "relative", left: "0px", top: "0px", margin: "0px", zIndex: "auto" }
       });
-    } catch { base = null; }
+      renderDone = performance.now();
+    } catch (error) {
+      base = null;
+      renderDone = performance.now();
+      renderError = String(error?.message || "截图失败").slice(0, 120);
+    } finally {
+      stage?.remove();
+    }
+    remodelDiag("load_capture", { durationMs: Math.round(loadDone - captureStart) });
+    remodelDiag("prepare", { durationMs: Math.round(prepareDone - loadDone) });
+    remodelDiag("chrome_scan", { durationMs: Math.round(scanDone - scanStart), count: chrome.length });
+    remodelDiag("stage_build", { durationMs: Math.round(buildDone - buildStart), count: chrome.length, width: canvasW, height: canvasH });
+    if (renderError) remodelDiag("render_failed", { durationMs: Math.round(renderDone - buildDone), reason: renderError });
+    else remodelDiag("render", { durationMs: Math.round(renderDone - buildDone), width: base?.width || 0, height: base?.height || 0 });
 
     const canvas = document.createElement("canvas");
     const g = canvas.getContext("2d");
@@ -345,25 +476,20 @@
       w: Math.min(rect.width, canvasW - Math.max(0, rect.left)),
       h: Math.min(rect.height, canvasH - Math.max(0, rect.top))
     };
+    const composeStart = performance.now();
     if (base && base.width && base.height) {
-      const bs = base.width / fullW;
       canvas.width = Math.round(canvasW * ratio); canvas.height = Math.round(canvasH * ratio);
       g.fillStyle = "#ffffff"; g.fillRect(0, 0, canvas.width, canvas.height);
       g.fillStyle = pageBg(); g.fillRect(0, 0, canvas.width, canvas.height);
-      g.drawImage(base, clipX * bs, clipY * bs, viewW * bs, viewH * bs,
-        Math.round(rootRect.left * ratio), Math.round(rootRect.top * ratio), viewW * ratio, viewH * ratio);
-      for (const node of piRemodelChrome(el)) {
-        try {
-          const r = node.getBoundingClientRect();
-          const shot = await htmlToImage.toCanvas(node, { pixelRatio: ratio, skipFonts: true, fontEmbedCSS: "", skipAutoScale: true });
-          if (shot?.width && shot?.height) g.drawImage(shot, r.left * ratio, r.top * ratio, r.width * ratio, r.height * ratio);
-        } catch { /* 贴不上就少这一条，不挡主流程 */ }
-      }
+      g.drawImage(base, 0, 0, canvas.width, canvas.height);
       if (options.mask !== false) piRemodelHighlight(g, canvas, { x: hole.x * ratio, y: hole.y * ratio, w: hole.w * ratio, h: hole.h * ratio });
+      remodelDiag("compose", { durationMs: msSince(composeStart), width: canvas.width, height: canvas.height });
+      remodelDiag("capture_total", { durationMs: msSince(captureStart), width: canvas.width, height: canvas.height, count: chrome.length });
       return { canvas, hole, scale: ratio };
     }
 
     // 降级：这个页面截不了整屏（跨域图 / 画布 / 超长 DOM），就只把元素本身放到页面底色上
+    remodelDiag("fallback", { durationMs: msSince(composeStart), reason: renderError || "empty_base" });
     const only = await htmlToImage.toCanvas(el, { pixelRatio: 1, skipFonts: true, fontEmbedCSS: "", skipAutoScale: true, backgroundColor: pageBg() });
     if (!only || !only.width || !only.height) throw new Error("这个页面暂时截不了图，请稍后再试");
     const pad = 24, maxW = 900, scale = Math.min(1, (maxW - pad * 2) / only.width);
@@ -373,6 +499,7 @@
     g.fillStyle = pageBg(); g.fillRect(0, 0, canvas.width, canvas.height);
     g.drawImage(only, pad, pad, w, hgt);
     piRemodelHighlight(g, canvas, { x: pad, y: pad, w, h: hgt });
+    remodelDiag("capture_total", { durationMs: msSince(captureStart), width: canvas.width, height: canvas.height, reason: "degraded" });
     return { canvas, hole: { x: pad, y: pad, w, h: hgt }, scale: 1, degraded: true };
   }
 
@@ -382,7 +509,8 @@
     const root = piRemodelScrollBox(el) || document.documentElement;
     const found = [];
     for (const node of document.querySelectorAll("body *")) {
-      if (node === el || node.contains(el) || el.contains(node)) continue;
+      if (node.closest(SKIP_CAPTURE)) continue;
+      if (found.some((item) => item.node.contains(node))) continue;
       const style = getComputedStyle(node);
       const fixed = style.position === "fixed";
       const sticky = style.position === "sticky";
@@ -392,12 +520,13 @@
         const scroller = sticky ? piRemodelScrollBox(node) : null;
         if (scroller && scroller !== root) continue;
       } else {
-        // 普通小块：已经在主图里、或者是主图的祖先（画了会整页重影）都跳过
+        // 普通小块：已经在主图里、或者是主图的祖先（画了会整页重影）都跳过；
+        // 固定条里的子元素会随固定条整条克隆，不再单独重复贴一遍。
+        if (node === el || node.contains(el) || el.contains(node)) continue;
         if (root.contains(node) || node.contains(root)) continue;
         if (piRemodelScrollBox(node)) continue;
       }
       if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) continue;
-      if (node.closest(SKIP_CAPTURE)) continue;
       const r = node.getBoundingClientRect();
       if (r.width < 8 || r.height < 8) continue;
       if (r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) continue;
@@ -851,15 +980,26 @@
       if (confirming || closing) return;
       confirming = true;
       confirmButton.disabled = true;
+      const confirmStart = performance.now();
       const busy = piRemodelBusyOpen();
       try {
         commitNote();
         let base = null;
-        try { base = await withTimeout(piRemodelCapture(el, { mask: false, scroll: false }), CAPTURE_TIMEOUT_MS); }
-        catch (error) { base = null; }
+        const captureStart = performance.now();
+        try {
+          base = await withTimeout(piRemodelCapture(el, { mask: false, scroll: false }), CAPTURE_TIMEOUT_MS);
+          remodelDiag("confirm_capture", { durationMs: msSince(captureStart) });
+        } catch (error) {
+          remodelDiag("confirm_capture", { durationMs: msSince(captureStart), reason: String(error?.message || "截图失败").slice(0, 120) });
+          base = null;
+        }
         if (closing) { busy.close(); return; } // 截图期间用户已经取消
+        const composeStart = performance.now();
         const out = compose(base);
+        remodelDiag("confirm_compose", { durationMs: msSince(composeStart), width: out.width, height: out.height });
+        const encodeStart = performance.now();
         const blob = await new Promise((resolve) => out.toBlob(resolve, "image/png"));
+        remodelDiag("confirm_encode_png", { durationMs: msSince(encodeStart), bytes: blob?.size || 0, width: out.width, height: out.height });
         if (!blob) throw new Error("生成图片失败，请重试");
         const file = new File([blob], `改造-${renameFile(label)}.png`, { type: "image/png" });
         const context = `改造对象：${page} · ${label}`;
@@ -867,9 +1007,13 @@
         if (typeof rtStartNewSession !== "function") throw new Error("会话页还没就绪，请稍后再试");
         close();
         rtStartNewSession(context);
+        const attachStart = performance.now();
         if (typeof rtAddImages === "function") await rtAddImages("new", [file]);
         else if (typeof announce === "function") announce("附件组件还没就绪，请手动把截图加进来");
+        remodelDiag("confirm_attach", { durationMs: msSince(attachStart), bytes: blob.size, width: out.width, height: out.height });
+        remodelDiag("confirm_total", { durationMs: msSince(confirmStart), bytes: blob.size, width: out.width, height: out.height });
       } catch (error) {
+        remodelDiag("confirm_failed", { durationMs: msSince(confirmStart), reason: String(error?.message || "生成图片失败").slice(0, 120) });
         busy.close();
         if (typeof announce === "function") announce(error?.message || "生成图片失败，请重试");
         if (!closing) { confirming = false; confirmButton.disabled = false; }

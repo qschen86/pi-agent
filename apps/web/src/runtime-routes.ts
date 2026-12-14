@@ -32,12 +32,13 @@ import { readFileSync } from "node:fs";
 import { revealInFileManager } from "./reveal.js";
 import { compressImage, compressedImageHeaders, imageSizeParam } from "./image-compress.js";
 import { inlineHtmlAssets, resolveSessionAsset, resolveSessionFile, SESSION_FILE_CSP, SESSION_HTML_INTERACTIVE_CSP, staticHtmlForThumb } from "./runtime-files.js";
-import { resumeDeploymentTask } from "./deploy-follow-up.js";
+import { resumeDeploymentTask, willResumeDeploymentTask } from "./deploy-follow-up.js";
 import { DeployConflictError, DeployPreflightRedError, DeployTypecheckError, type DeployInfo, type PreparationPhase, type DeployQueue } from "./deploy-queue.js";
 import { createDeployPrerun } from "./deploy-prerun.js";
 import { readDeployHistory } from "./deploy-history.js";
 import { createDeployAutoResolver } from "./deploy-auto-resolve.js";
 import { needsDeployInfo, withReplyFallback } from "./quick-reply-deploy.js";
+import { isPhaseStatus, sessionWorktreeStatus, type ManualPhaseEdit } from "@pi-agent/runtime-sessions";
 import { receiveUploadDiagnostics, uploadLog } from "./upload-diagnostics.js";
 import {syncWindow, type SessionSyncJournal} from './session-sync.js';
 import {sessionRestore} from './session-restore.js';
@@ -1319,8 +1320,10 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     const localResult = !ctx.isPublic(c) && idempotencyKey.startsWith("deploy-when-idle-");
     const round = localResult ? mgr.store.binding(id)?.deployRounds?.find(d => "deploy-when-idle-" + d.requestId === idempotencyKey) : undefined;
     const display = round && mgr.store.events(id).find(e => e.key === "platform:notice:deploy-start-" + round.requestId)?.displayTurnNo;
-    const result = mgr.recordSystemNotice(id, { idempotencyKey, text: String(b["text"] ?? "") }, ctx.actor(c), display);
-    if (round && !result.replayed) await resumeDeploymentTask(mgr, result, ctx.deployQueue?.lastDeploy(id));
+    const lastDeploy = round ? ctx.deployQueue?.lastDeploy(id) : undefined;
+    const awaitingFollowUp = !!round && willResumeDeploymentTask(mgr, id, idempotencyKey, lastDeploy);
+    const result = mgr.recordSystemNotice(id, { idempotencyKey, text: String(b["text"] ?? "") }, ctx.actor(c), display, { awaitingFollowUp });
+    if (round && !result.replayed) await resumeDeploymentTask(mgr, result, lastDeploy);
     return result;
   }, 201));
   /*
@@ -1420,6 +1423,40 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     }
     return { result: withReplyFallback(result, { completed: turnStatus === "completed", ...(turnStatus ? { turnStatus } : {}), deploy }), cacheable };
   });
+  if (typeof mgr.setPhasePlanFactsProvider === "function") mgr.setPhasePlanFactsProvider(async (s) => {
+    if (!s.worktree || s.worktree.removedAt) return { hasUndeployedCode: false };
+    try {
+      const st = await sessionWorktreeStatus(s.worktree.repoRoot, s.worktree.path, s.worktree.baseRef);
+      return { hasUndeployedCode: st.changes.length > 0 || st.ahead > 0 };
+    } catch {
+      return { hasUndeployedCode: false };
+    }
+  });
+  app.patch("/api/runtime-sessions/:id/phase-plan", guard("control"), (c) => run(c, async () => {
+    const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+    const action = b["action"];
+    let edit: ManualPhaseEdit;
+    if (action === "clear") {
+      edit = { action: "clear" };
+    } else if (action === "remove") {
+      const phaseId = typeof b["phaseId"] === "string" ? b["phaseId"].trim() : "";
+      if (!phaseId) throw new RuntimeError("缺少 phaseId", 400, "RT_INPUT");
+      edit = { action: "remove", phaseId };
+    } else if (action === "set-status") {
+      const phaseId = typeof b["phaseId"] === "string" ? b["phaseId"].trim() : "";
+      if (!phaseId || !isPhaseStatus(b["status"])) throw new RuntimeError("缺少合法的 phaseId 或 status", 400, "RT_INPUT");
+      edit = { action: "set-status", phaseId, status: b["status"] };
+    } else if (action === "add") {
+      const title = typeof b["title"] === "string" ? b["title"].trim() : "";
+      if (!title) throw new RuntimeError("缺少阶段标题 title", 400, "RT_INPUT");
+      const note = typeof b["note"] === "string" && b["note"].trim() ? b["note"].trim() : undefined;
+      const parentId = typeof b["parentId"] === "string" && b["parentId"].trim() ? b["parentId"].trim() : undefined;
+      edit = { action: "add", title, ...(note ? { note } : {}), ...(parentId ? { parentId } : {}) };
+    } else {
+      throw new RuntimeError("不支持的 phase-plan 操作", 400, "RT_INPUT");
+    }
+    return { session: mgr.editPhasePlan(param(c, "id"), edit) };
+  }));
   app.post("/api/runtime-sessions/:id/quick-replies", guard("control"), (c) => run(c, () => mgr.finalQuickReplies(param(c, "id"))));
   // 摘要回复：补生成某一轮的摘要（新一轮结束时平台已自动生成；这里给还没有摘要的历史轮次按需补）
   app.post("/api/runtime-sessions/:id/turn-digests/:turnNo", guard("control"), (c) => run(c, async () => {

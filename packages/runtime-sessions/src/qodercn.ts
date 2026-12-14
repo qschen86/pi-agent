@@ -1066,11 +1066,11 @@ function parseCreditFraction(text: string, pattern: RegExp): { used: number; tot
 }
 
 /**
- * QoderCN 额度窗口的展示顺序：专属积分包按到期先后排最前（有时间限制，先用），
+ * QoderCN 额度窗口的展示顺序：Qwen 专属积分包按到期先后排最前（有时间限制，先用），
  * 加量/企业在中间，套餐续订周期最长放最后。
  */
 export function orderQoderCnWindows<T extends { label: string; resetsAt?: string | null }>(windows: T[]): T[] {
-  const rank = (w: T) => /^(qwen|bot)/i.test(w.label) ? 0 : w.label === "加量" ? 1 : w.label === "企业" ? 2 : w.label === "套餐" ? 3 : 2;
+  const rank = (w: T) => /^qwen/i.test(w.label) ? 0 : w.label === "加量" ? 1 : w.label === "企业" ? 2 : w.label === "套餐" ? 3 : 2;
   return [...windows].sort((a, b) => {
     const ra = rank(a), rb = rank(b);
     if (ra !== rb) return ra - rb;
@@ -1079,7 +1079,10 @@ export function orderQoderCnWindows<T extends { label: string; resetsAt?: string
   });
 }
 
-/** `Dedicated Resource Packages` 段：Qoder Bot / Qwen 等专属积分包，带到期日（GMT-8 当天 0 点）。 */
+/**
+ * `Dedicated Resource Packages` 段：Qwen 等专属积分包，带到期日（GMT-8 当天 0 点）。
+ * Qoder Bot 积分在 CLI 模型列表里没有对应模型，平台不展示、不计入额度，直接跳过。
+ */
 function parseQoderCnDedicatedPacks(text: string): Array<{ label: string; usedPercent: number; resetsAt: string | null }> {
   const section = text.split(/Dedicated\s+Resource\s+Packages/i)[1] || "";
   const lines = section.split("\n").map((line) => line.replace(/\s+/g, " ").trim()).filter(Boolean);
@@ -1096,8 +1099,8 @@ function parseQoderCnDedicatedPacks(text: string): Array<{ label: string; usedPe
       if (/Exclusive Credits\s+[\d,]/i.test(next)) break;
     }
     const name = m[1]!.trim();
-    const label = /^qoder\s*bot$/i.test(name) ? "Bot 专属" : `${name} 专属`;
-    windows.push({ label, usedPercent: Math.max(0, Math.min(100, (used / total) * 100)), resetsAt });
+    if (/^(?:qoder\s+)?bot$/i.test(name)) continue;
+    windows.push({ label: `${name} 专属`, usedPercent: Math.max(0, Math.min(100, (used / total) * 100)), resetsAt });
   }
   return windows;
 }

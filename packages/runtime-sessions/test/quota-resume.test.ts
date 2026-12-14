@@ -41,6 +41,14 @@ describe("planQuotaResume", () => {
     expect(stillExhaustedUntil({ windows: [pack, plan] }, NOW)).toBe(NOW + 3 * H);
   });
 
+  it("QoderCN 的 Bot 专属积分不展示、也不计入额度：旧快照里也直接过滤", () => {
+    const windows = [
+      { label: "Bot 专属", usedPercent: 0, resetsAt: at(72 * H) },
+      { label: "套餐", usedPercent: 100, resetsAt: at(3 * H) }
+    ];
+    expect(filterQuotaWindowsForModel({ windows }).map((w) => w.label)).toEqual(["套餐"]);
+  });
+
   it("stillExhaustedUntil reports only unreset exhausted windows", () => {
     expect(stillExhaustedUntil({ windows: [{ label: "a", usedPercent: 100, resetsAt: at(H) }, { label: "b", usedPercent: 10, resetsAt: at(5 * H) }] }, NOW)).toBe(NOW + H);
     expect(stillExhaustedUntil({ windows: [{ label: "a", usedPercent: 100, resetsAt: at(-H) }] }, NOW)).toBeUndefined();

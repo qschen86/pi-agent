@@ -1105,7 +1105,7 @@ function rtMessageNoteChip(note, noteId) {
       ? rtMiniIcon(RT_MINI_PATHS.link, { className: "rt-note-chip-link", size: 15 })
       : h("span", { class: "rt-note-chip-link", "aria-hidden": "true" }, "🔗");
     return h("button", { type: "button", class: "rt-note-chip rt-memory-chip rt-note-chip-action", title: note.block, "aria-label": `查看记忆：${note.label}`,
-      onclick: () => { location.hash = `#/memory/t/${note.topicId}`; } }, memoryIcon, h("span", { class: "rt-note-chip-label" }, `记忆：${note.label}`));
+      onclick: () => { location.hash = `#/settings/memoryharness/t-${encodeURIComponent(note.topicId)}`; } }, memoryIcon, h("span", { class: "rt-note-chip-label" }, `记忆：${note.label}`));
   }
   const icon = typeof rtMiniIcon === "function"
     ? rtMiniIcon(RT_MINI_PATHS.link, { className: "rt-note-chip-link", size: 15 })

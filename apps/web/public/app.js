@@ -884,11 +884,14 @@ function route() {
     const managementAlias = { skills: "enhancement/skills", runtimeupdates: "upgrades", appversion: "upgrades/app", version: "upgrades/frontend" }[raw];
     if (managementAlias && !extra) { location.replace(`#/settings/${managementAlias}`); return; }
     if (raw === "version" && extra === "installs") { location.replace("#/settings/appversion/installs"); return; }
+    // 老的「设置 → 记忆」与「提炼与注入」已合并进「Harness → 记忆」的「记忆库 / 配置」Tab。
+    if (raw === "memory" && extra === "pipeline") { location.replace("#/settings/memoryharness/config"); return; }
+    if (raw === "memory") { location.replace("#/settings/memoryharness/library"); return; }
     // 平台设置（三组）与应用设置（每个应用一页）；extra 只对运行时详情、安装历史、部署历史和具体应用放行。
-    const extraOk = !extra || (raw === "memory" && extra === "pipeline") || (raw === "enhancement" && (extra === "skills" || /^account-[A-Za-z0-9_-]+$/.test(extra) || /^connect-[a-z0-9-]+$/.test(extra))) || (raw === "upgrades" && ["runtime", "app", "frontend"].includes(extra)) || (raw === "version" && extra === "all") || (raw === "appversion" && extra === "installs") || (raw === "runtimeupdates" && ["pi", "claude-code", "codex", "antigravity", "qodercn"].includes(extra)) || raw === "selfheal" || (raw === "designharness" && (/^(layer|file|quote)-\d+(-from-\d+)?$/.test(extra) || /^(rules|records|todos|app-[a-z][a-z0-9-]*|approve-[a-z][a-z0-9-]*-r\d{4,})$/.test(extra))) || (raw === "securityharness" && /^file-\d+$/.test(extra)) || (raw === "devharness" && /^c-[A-Za-z0-9_-]{1,80}$/.test(extra)) || (raw === "memoryharness" && /^r-[A-Za-z0-9-]{1,80}__[A-Za-z0-9_-]{1,80}$/.test(extra)) || (raw === "application" && /^[a-z][a-z0-9-]*$/.test(extra));
+    const extraOk = !extra || (raw === "enhancement" && (extra === "skills" || /^account-[A-Za-z0-9_-]+$/.test(extra) || /^connect-[a-z0-9-]+$/.test(extra))) || (raw === "upgrades" && ["runtime", "app", "frontend"].includes(extra)) || (raw === "version" && extra === "all") || (raw === "appversion" && extra === "installs") || (raw === "runtimeupdates" && ["pi", "claude-code", "codex", "antigravity", "qodercn"].includes(extra)) || raw === "selfheal" || (raw === "designharness" && (/^(layer|file|quote)-\d+(-from-\d+)?$/.test(extra) || /^(rules|records|todos|app-[a-z][a-z0-9-]*|approve-[a-z][a-z0-9-]*-r\d{4,})$/.test(extra))) || (raw === "securityharness" && /^file-\d+$/.test(extra)) || (raw === "devharness" && /^c-[A-Za-z0-9_-]{1,80}$/.test(extra)) || (raw === "memoryharness" && /^(?:library|config|t-[A-Za-z0-9_-]{1,80}|r-[A-Za-z0-9-]{1,80}__[A-Za-z0-9_-]{1,80})$/.test(extra)) || (raw === "application" && /^[a-z][a-z0-9-]*$/.test(extra));
     // 旧的「MCP 服务」子页已经并入服务连接；跳到旧地址时回到服务连接页，而不是空白路由。
     if (raw === "enhancement" && extra === "mcp") { location.replace("#/settings/enhancement"); return; }
-    if (!["home", "enhancement", "upgrades", "reply", "notifications", "permissions", "login", "connectionaudit", "memory", "collections", "apps", "runtimes", "skills", "resources", "remote", "theme", "stats", "selfheal", "designharness", "securityharness", "devharness", "memoryharness", "scheduled", "runtimeupdates", "version", "appversion", "application", "pages"].includes(raw) || !extraOk) { location.replace("#/settings"); return; }
+    if (!["home", "enhancement", "upgrades", "reply", "notifications", "permissions", "login", "connectionaudit", "collections", "apps", "runtimes", "skills", "resources", "remote", "theme", "stats", "selfheal", "designharness", "securityharness", "devharness", "memoryharness", "scheduled", "runtimeupdates", "version", "appversion", "application", "pages"].includes(raw) || !extraOk) { location.replace("#/settings"); return; }
     const wanted = raw;
     if (previousView !== "settings") {
       ui.settings.returnHash = previousHash || "#/rt";
@@ -930,9 +933,10 @@ function route() {
   else if (hash === "#/footprints" && window.piRouteModules?.has("footprints")) { ui.view = "footprints"; }
   else if (/^#\/web-x(?:\/(?:settings|records))?$/.test(hash)) { ui.view = "web-x"; }
   else if (artifactEval) { ui.view = "artifacts"; ui.artifactGame = null; ui.artifactEval = { suite: artifactEval[1], case: artifactEval[2], compare: artifactEval[3] ? artifactEval[3].split("+") : null }; }
-  // 记忆设置已合并进设置页（#/settings/memory）：旧地址转过去。#/memory 本身保留，会话里的记忆出处链接和架构页还用它。
-  else if (hash === "#/memory/settings") { location.replace("#/settings/memory"); return; }
-  else if (hash === "#/memory" || hash === "#/memory/architecture" || /^#\/memory\/t\/[\w-]+$/.test(hash)) { ui.view = "memory"; }
+  // 记忆设置与单条详情已合并进「Harness → 记忆」（#/settings/memoryharness）：旧地址转过去；架构页 #/memory/architecture 保留。
+  else if (hash === "#/memory/settings") { location.replace("#/settings/memoryharness/config"); return; }
+  else if (/^#\/memory\/t\/([\w-]+)$/.test(hash)) { location.replace(`#/settings/memoryharness/t-${encodeURIComponent(hash.slice(11))}`); return; }
+  else if (hash === "#/memory" || hash === "#/memory/architecture") { ui.view = "memory"; }
   else if (artifact) { ui.view = "artifacts"; ui.artifactEval = null; ui.artifactGame = artifact[1] && artifact[1] !== "evals" ? { category: artifact[1], id: artifact[2] } : null; }
   else if (relationRoute) { try { ui.relationRootKey=decodeURIComponent(relationRoute[1]); } catch { location.replace("#/notes"); return; } ui.view="note-relations"; }
   else if (hash === "#/notes" || /^#\/notes\/widget\/\d{4}-\d{2}-\d{2}(?:\/n-[A-Za-z0-9_-]+)?$/.test(hash) || notesManagement) { ui.view = "notes"; }

@@ -502,13 +502,15 @@ function pmTopicDrawer(d, t) {
           pmRemoveIcon(d, t)),
         pmScopeEditor(d, t),
         pmRemoveCard(d, t),
-        pmConstraintCard(d, t),
+        pmHarnessDecisionCard(d, t, dialog),
+        pmConstraintCard(d, t, dialog),
         t.pending ? pmConflictCard(d, t, dialog) : null,
         t.pending ? null
           : h("section", {class:"pm-topic-why", "aria-label":"为什么在这里"},
               h("h3", {}, "为什么是「" + (PM_TIER[t.tier] || t.tier) + "」"),
+              t.autoPromoted && t.tier === "A" ? h("div", {class:"pm-topic-why-row"}, h("span", {}, "自动升级来源"), h("span", {class:"pm-topic-why-v pm-wrap"}, "按需期间被重提，自动升为常驻")) : null,
               ...parts.map(([k, v]) => h("div", {class:"pm-topic-why-row"}, h("span", {}, k), h("span", {class:"pm-topic-why-v"}, v))),
-              h("p", {class:"muted small"}, t.override?.tier ? `消费方式由你指定为${PM_TIER[t.tier]}，不随评分自动调整。` : `合计 ${t.score} 分：≥ 6 常驻，≥ 4 按需，低于 4 只留在素材层。`),
+              h("p", {class:"muted small"}, t.override?.tier ? `消费方式由你指定为${PM_TIER[t.tier]}，不随评分自动调整。` : t.autoPromoted && t.tier === "A" ? "按需期间在会话中途被重提，已自动升为常驻；可在上方一键退回按需。" : `合计 ${t.score} 分：≥ 6 常驻，≥ 4 按需，低于 4 只留在素材层。`),
               pmIsGoal(t) && t.tier === "A" ? h("p", {class:"muted small"}, "目标：每个新会话都带上它，拿来判断新需求是否符合大方向；这里不记进展——进展以 git 为准，当前状态以代码为准。") : null),
         h("section", {class:"pm-topic-evidence", "aria-label":"依据"},
           h("h3", {}, `依据（${t.evidence.length}${t.memberIds?.length > t.evidence.length ? ` / ${t.memberIds.length}` : ""}）`),
@@ -734,7 +736,7 @@ async function pmDecideConstraint(d, t, level) {
   catch (e) { st.error = pmMessage(e); }
   st.resolving = ""; renderPublicMemory();
 }
-function pmConstraintCard(d, t) {
+function pmConstraintCard(d, t, dialog) {
   if (t.pending) return null;
   const st = pmTopicState(d), c = t.constraint, lv = pmConstraintLevel(t), busy = st.resolving === t.id;
   const stat = st.enforce?.[t.id];
@@ -754,19 +756,90 @@ function pmConstraintCard(d, t) {
   if (lv !== "hard") return null;
   const by = c?.by === "human" ? "你指定的" : c?.by === "cue" ? "原话里有「必须 / 一定」这类强制措辞，默认强约束" : "判定模型认为需要强约束";
   const rule = pmRuleOf(st, t);
+  const mode = c?.mode === "observe" ? "observe" : "enforce";
+  const hRule = (st.harness?.rules || []).find(r => r.topicId === t.id && r.active);
+  const activeRuleId = hRule?.ruleId || rule?.id || (rule ? `model:${t.id}` : "");
+  const ruleHref = activeRuleId ? `#/settings/memoryharness/r-${encodeURIComponent(t.id)}__${encodeURIComponent(String(activeRuleId).replace(/^model:/, "model_"))}` : "";
   return h("section", {class:"pm-topic-why pm-constraint-why", "aria-label":"强约束说明"},
     h("h3", {}, "强约束"),
+    h("div", {class:"pm-topic-why-row"}, h("span", {}, "运行模式"), h("span", {class:"pm-topic-why-v pm-wrap"}, mode === "observe" ? (hRule?.observeReady ? "观察期（只记不拦 · 已满可转正）" : "观察期（只记不拦）") : "正式生效（会打回）")),
     h("div", {class:"pm-topic-why-row"}, h("span", {}, "来源"), h("span", {class:"pm-topic-why-v"}, by)),
     h("div", {class:"pm-topic-why-row"}, h("span", {}, "校验规则"), h("span", {class:"pm-topic-why-v pm-wrap"}, rule?.title || "—")),
     h("div", {class:"pm-topic-why-row"}, h("span", {}, "判定方式"), h("span", {class:"pm-topic-why-v pm-wrap"}, rule?.by === "code" ? "代码判定（确定、不额外耗模型）" : "回合结束由判定模型按下面四条核对；拿不准一律放行")),
     pmRuleSpec(rule),
     h("div", {class:"pm-topic-why-row"}, h("span", {}, "检查结果"), h("span", {class:"pm-topic-why-v"}, stat ? `通过 ${stat.pass} 次 · 未通过 ${stat.fail} 次` : "还没有会话被检查过")),
-    h("p", {class:"muted small"}, "新会话开头会带上它，按上面的节点自动检查；没做到会被要求补齐，最多提醒 2 次。"));
+    ruleHref ? h("a", {class:"pm-harness-link", href:ruleHref, onclick:() => dialog?.close?.()}, "查看逐轮记录 ›") : null,
+    h("p", {class:"muted small"}, mode === "observe" ? "当前处于观察期，只记录不打回；转正后未做到才会被要求补齐，最多提醒 2 次。" : "新会话开头会带上它，按上面的节点自动检查；没做到会被要求补齐，最多提醒 2 次。"));
 }
 async function pmLoadEnforcement(d) {
   const st = pmTopicState(d);
   try { st.enforce = (await api(`${PM_API}/enforcement`)).stats || {}; } catch { st.enforce = {}; }
   if (pmPage === d) renderPublicMemory();
+}
+async function pmLoadHarness(d) {
+  const st = pmTopicState(d);
+  try { st.harness = await api("/api/memory/harness/overview"); } catch { st.harness = { rules: [], topics: [], attention: [] }; }
+  if (pmPage === d) renderPublicMemory();
+}
+async function pmHarnessAct(d, t, req, okText, closeDialog) {
+  const st = pmTopicState(d);
+  if (st.resolving) return;
+  st.resolving = t.id; st.error = ""; renderPublicMemory();
+  try {
+    await api(req.url, { method: "POST", body: JSON.stringify(req.body || {}) });
+    st.state = "idle"; st.feed.state = "idle"; st.harness = undefined;
+    if (closeDialog) { st.entry = null; closeDialog.close?.(); }
+    window.piNotice?.show({ key: "pm-harness-act", tone: "ok", text: okText });
+  } catch (e) { st.error = pmMessage(e); }
+  st.resolving = ""; renderPublicMemory();
+}
+/** 方案 B 记忆详情顶部集中决策卡：观察期转正、重提自动升常驻退回按需、90 天久未复核（保留 / 降为素材）、常驻软约束重提建议补规则。 */
+function pmHarnessDecisionCard(d, t, dialog) {
+  if (t.pending || t.tier === "material") return null;
+  const st = pmTopicState(d);
+  if (st.harness === undefined) { st.harness = null; void pmLoadHarness(d); }
+  const hRule = (st.harness?.rules || []).find(r => r.topicId === t.id && r.active);
+  const hTopic = (st.harness?.topics || []).find(x => x.id === t.id);
+  const suggest = (st.harness?.attention || []).find(a => a.kind === "repeat-suggest-rule" && a.topicId === t.id);
+  const isObserve = pmConstraintLevel(t) === "hard" && t.constraint?.mode === "observe";
+  const canRevert = !!t.autoPromoted && t.tier === "A";
+  const isStale = !!hTopic?.flags?.includes("stale");
+  if (!isObserve && !canRevert && !isStale && !suggest) return null;
+  const busy = st.resolving === t.id;
+  const notes = [];
+  const actions = [];
+  let badgeText = "待你拍板", badgeTone = "accent";
+  if (isObserve) {
+    const pctText = hRule && hRule.failRate !== null ? `未通过率 ${Math.round(hRule.failRate * 100)}%，判错 ${hRule.falsePositives} 次` : "当前只记不拦";
+    notes.push(hRule?.observeReady
+      ? `规则已观察满 ${hRule.observeChecks} 次（${hRule.observeDays} 天），${pctText}，可转正开始打回。`
+      : `规则正在观察期（${hRule ? `适用 ${hRule.observeChecks}/20 次 · 已观察 ${hRule.observeDays}/7 天` : "只记不拦"}）。`);
+    badgeText = hRule?.observeReady ? "观察期 · 可转正" : "观察期";
+    actions.push(h("button", { type: "button", class: `btn small${hRule?.observeReady ? " primary" : ""}`, disabled: busy, onclick: () => void pmHarnessAct(d, t, { url: "/api/memory/harness/rules/mode", body: { topicId: t.id, mode: "enforce" } }, "已转正：后续不通过将要求补齐重做") }, busy ? "处理中…" : (hRule?.observeReady ? "转正开始打回" : "提前转正")));
+  }
+  if (canRevert) {
+    notes.push("本条目曾因会话中途被重提，自动从按需升为常驻。");
+    if (!isObserve) { badgeText = "自动升常驻"; badgeTone = "warn"; }
+    actions.push(h("button", { type: "button", class: "btn small", disabled: busy, onclick: () => void pmHarnessAct(d, t, { url: `/api/memory/harness/topics/${encodeURIComponent(t.id)}/revert-tier`, body: {} }, "已退回按需层，后续不再自动升级") }, busy ? "处理中…" : "退回按需"));
+  }
+  if (suggest) {
+    notes.push(`常驻软约束已累计被重提 ${suggest.count || 2} 次，建议补规则转强约束。`);
+    if (!isObserve && !canRevert) { badgeText = "建议补规则"; badgeTone = "warn"; }
+    actions.push(h("button", { type: "button", class: "btn small primary", disabled: busy, onclick: () => pmOpenHardEditor(d, t) }, "生成校验规则"));
+  }
+  if (isStale) {
+    const days = Math.max(90, Math.floor((Date.now() - Date.parse(hTopic.lastTouchAt || hTopic.lastSaidAt || "")) / 86_400_000) || 90);
+    notes.push(`已 ${days} 天无重提、无查阅、无规则触发（${t.tier === "A" ? "常驻" : "按需"}层），请选择保留或降为素材。`);
+    if (!isObserve && !canRevert && !suggest) { badgeText = "久未复核"; badgeTone = ""; }
+    actions.push(
+      h("button", { type: "button", class: "btn small primary", disabled: busy, onclick: () => void pmHarnessAct(d, t, { url: `/api/memory/harness/topics/${encodeURIComponent(t.id)}/review`, body: { action: "keep" } }, "已保留，90 天复核期已重置") }, busy ? "处理中…" : "保留（重置 90 天）"),
+      h("button", { type: "button", class: "btn small", disabled: busy, onclick: () => void pmHarnessAct(d, t, { url: `/api/memory/harness/topics/${encodeURIComponent(t.id)}/review`, body: { action: "demote-material" } }, "已降为素材，不再注入会话", dialog) }, busy ? "处理中…" : "降为素材"));
+  }
+  return h("section", { class: "pm-harness-decision", "aria-label": "这条记忆的可拍板项" },
+    h("div", { class: "pm-harness-decision-head" }, h("b", {}, "这条记忆有可拍板项"), h("span", { class: `badge${badgeTone ? ` ${badgeTone}` : ""}` }, badgeText)),
+    h("p", {}, notes.join(" ")),
+    st.error ? h("p", { role: "alert", class: "warn-text" }, st.error) : null,
+    h("div", { class: "pm-harness-decision-actions" }, ...actions));
 }
 /** 归类旁边的小铅笔：点它展开「改归类」（归属 / 子类）。待裁决冲突没有这个入口。 */
 function pmScopeEditorIcon(d, t) {

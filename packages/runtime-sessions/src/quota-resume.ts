@@ -16,7 +16,7 @@ export const QUOTA_RESUME_MAX_STREAK = 8;
 const EXHAUSTED = 99;
 
 /**
- * 专属积分包（QoderCN 的 Qwen / Bot 等）的 resetsAt 是「到期作废」，不是周期重置：
+ * 专属积分包（QoderCN 的 Qwen 等）的 resetsAt 是「到期作废」，不是周期重置：
  * 过期后额度不会回来，不能拿它来排「等到下个周期再继续」。
  */
 export function isQuotaExpiryWindow(w: { label: string }): boolean {
@@ -58,7 +58,8 @@ export function filterQuotaWindowsForModel(
   snapshot: Pick<RateLimitSnapshot, "windows"> | undefined,
   filter?: QuotaModelFilter
 ): RateLimitWindow[] {
-  const windows = snapshot?.windows ?? [];
+  // QoderCN 的 Bot 专属积分在 CLI 里没有对应模型：旧快照里也直接忽略，不参与任何额度判断
+  const windows = (snapshot?.windows ?? []).filter((w) => !/^bot\b/i.test(w.label));
   if (!windows.length || !windows.some((w) => w.group)) return windows;
   if (filter?.runtimeKind && filter.runtimeKind !== "antigravity") return windows;
   const raw = filter?.model?.trim();

@@ -152,8 +152,10 @@ function rtPatchTurnSummaryState() {
   const digest = typeof rtDigestActive === "function" && rtDigestActive(id);
   const digestKeys = digest && s?.turnDigests ? Object.keys(s.turnDigests).sort().map(k => [k, s.turnDigests[k]?.state || "", s.turnDigests[k]?.inputHash || ""]) : null;
   const turnsSig = digest ? (s?.turns || []).map(t => [t.turnNo, t.status, !!t.completionPending]) : null;
-  const signature = JSON.stringify([summaryMode, minimal, digest, digestKeys, turnsSig, id, lastKey, curSig, srvSig, summaryKeys, deploySig, busy, !!ui.rt.busy, !!ui.rt.access?.control, !!rtRecoveryState(), imagePending, s?.status, s?.bindingRevision, !!s?.archived]);
+  const phaseSig = s?.phasePlan ? [s.phasePlan.version || 0, s.phasePlan.updatedAt || ""] : null;
+  const signature = JSON.stringify([summaryMode, minimal, digest, digestKeys, turnsSig, phaseSig, id, lastKey, curSig, srvSig, summaryKeys, deploySig, busy, !!ui.rt.busy, !!ui.rt.access?.control, !!rtRecoveryState(), imagePending, s?.status, s?.bindingRevision, !!s?.archived]);
   if (box.rtTurnSummarySignature === signature) return;
+  box.closest?.(".rt-tx-wrap")?.querySelector?.(".rt-round-nav")?.rtSyncPhase?.();
   const hadCard = !!box.querySelector?.(".rt-turn-card:not(.is-recovery)");
   box.rtTurnSummarySignature = signature;
   const wantsCard = summaryMode && (!!(id && lastKey && typeof rtTurnCardOwnsQuickReplies === "function" && rtTurnCardOwnsQuickReplies(id, lastKey, ui.rt.events))
@@ -867,7 +869,7 @@ function rtHeadActions(s, a, managed, busy, entry) {
   if (!managed || !a || !a.control) return null;
   return h("div", { class: "rt-head-acts" },
     rtDesktopDeployMore(s),
-    !busy ? h("button", { type: "button", class: "btn small", title: s.archived ? "恢复到列表，不会恢复已删除的 worktree" : s.worktree ? "归档并删除 worktree，未提交、未合并改动将丢弃" : "归档", disabled: rtArchivePending.has(s.platformSessionId), onclick: (ev) => void rtArchive(entry, !entry.archived, ev.currentTarget) }, s.archived ? "恢复" : "归档") : null);
+    !busy ? h("button", { type: "button", class: "btn small", title: s.archived ? "恢复到列表，不会恢复已删除的 worktree" : s.worktree ? "归档并删除 worktree，未提交、未合并改动将丢弃" : "归档", disabled: rtArchivePending.has(s.platformSessionId), onclick: (ev) => void rtRequestArchive(entry, !entry.archived, ev.currentTarget) }, s.archived ? "恢复" : "归档") : null);
 }
 
 /**
@@ -1066,7 +1068,7 @@ function rtHead(v) {
     // 「⋮」里放部署、归档与受管单聊的消息展示模式；只读会话不弹出空菜单
     const moreActions = [
       deployCtrl ? h("div", { class: "rt-more-deploy" }, deployCtrl) : null,
-      canArchive ? h("button", { type: "button", role: "menuitem", class: "rt-more-item", onclick: (ev) => { rtToggleMore(false); void rtArchive(entry, !entry.archived, ev.currentTarget); } }, h("span", { class: "rt-more-label" }, entry.archived ? "恢复" : "归档")) : null,
+      canArchive ? h("button", { type: "button", role: "menuitem", class: "rt-more-item", onclick: (ev) => { rtToggleMore(false); void rtRequestArchive(entry, !entry.archived, ev.currentTarget); } }, h("span", { class: "rt-more-label" }, entry.archived ? "恢复" : "归档")) : null,
       singleChat ? rtMessageModeMenuItem({ menuRow: true, onToggle: () => rtToggleMore(false) }) : null,
     ].filter(Boolean);
     if (!moreActions.length) ui.rt.moreOpen = false;
@@ -2791,7 +2793,7 @@ function rtRenderQuickReplyGroup(id, key, revision, cur, send, disabled, { inCar
     const node = r.action === "deploy" ? rtQuickDeployChip(id, key, revision, r, send, disabled, qd, busy)
       : r.action === "archive" ? rtQuickArchiveChip(id, key, revision, r, disabled, busy)
       : rtQuickReplyButton({
-        type: "button", class: "chip rt-quick-reply", disabled, title: r.text, "aria-label": `发送：${r.text}`, "aria-busy": busy ? "true" : null,
+        type: "button", class: r.phaseId ? "chip rt-quick-reply rt-qr-phase" : "chip rt-quick-reply", disabled, title: r.text, "aria-label": `发送：${r.text}`, "aria-busy": busy ? "true" : null,
         // 发送时立即收起；失败后恢复，可再点或改为手动输入
         onclick: () => void rtQuickReplyClick(id, key, revision, r.text, send)
       }, rtQuickBusyMark(busy), rtQuickLabel(r.label));
@@ -2838,10 +2840,14 @@ function rtDeployNext(e, deployment, id) {
   const ok = deployment.tone === "ok";
   const srv = rtResolveQuickReplies(id, key, { fetch: !ok });
   const current = !srv?.stale && srv?.deployment === (ok ? "success" : "failed") ? srv : null;
-  const first = ok ? { label: "归档会话", text: "归档这个会话。", action: "archive" }
+  const nextPhase = ok ? rtPhaseNext(ui.rt.view.session.phasePlan) : null;
+  const archiveOrRedeploy = ok ? { label: "归档会话", text: "归档这个会话。", action: "archive" }
     : { label: "重新部署", text: "请重新部署这个会话的改动。", action: "deploy" };
-  const more = current?.replies.filter(r => !r.action && r.label !== first.label && r.label !== "继续处理") || [];
-  const replies = [first, { label: "继续处理", text: ok ? "请核对本次部署后的待办，继续已确认的后续任务，汇报结果。" : "请检查这次部署失败的原因和下一步。" }, ...more.slice(0, 1)];
+  const lead = nextPhase
+    ? [{ label: `继续下一阶段：${nextPhase.title}`, text: rtPhaseContinuePrompt(nextPhase), phaseId: nextPhase.id }, archiveOrRedeploy]
+    : [archiveOrRedeploy];
+  const more = current?.replies.filter(r => !r.action && !lead.some(l => l.label === r.label || (l.phaseId && l.phaseId === r.phaseId)) && r.label !== "继续处理") || [];
+  const replies = [...lead, { label: "继续处理", text: ok ? "请核对本次部署后的待办，继续已确认的后续任务，汇报结果。" : "请检查这次部署失败的原因和下一步。" }, ...more].slice(0, 3);
   const send = text => rtComposer(ui.rt.view, text, { quickReply: true });
   return h("div", { class: "rt-tc-ask is-next" }, h("div", { class: "rt-tc-ask-k" }, "下一步"),
     rtRenderQuickReplyGroup(id, key, ui.rt.view.session.bindingRevision, { ...current, state: "ready", replies }, send,
@@ -2951,7 +2957,7 @@ async function rtQuickReplyArchive(id, key, revision, text) {
       announce(ui.rt.statusConfirmed === false ? "会话状态核对失败，快捷回复未归档" : "会话已有更新，快捷回复未归档");
       return;
     }
-    await rtArchive({ id, title: s.title, archived: false, runtimeKind: s.runtimeKind }, true);
+    await rtRequestArchive({ id, title: s.title, archived: false, runtimeKind: s.runtimeKind }, true);
     // rtArchive 自己会显示失败原因；失败时留在会话里，推荐胶囊还在，可以重试。
     // 归档成功后 rtArchive 已经按端离开了这个会话（手机回列表 / PC 打开列表最新一条）
   } finally {
@@ -3733,12 +3739,274 @@ function rtDetailCenter() {
  * - 点胶囊里的「第 N 轮」展开轮次目录：每轮一行（轮次号 + 用户消息），部署结果是缀在所属那一轮下面的状态行（不新增轮次、不占轮次号），点哪行去哪；
  * - 胶囊最右一直有一个只有图标的「回到本轮顶部」，定位到当前这一轮的用户消息；收起原始回复走这一轮摘要卡上的收起入口。
  */
+const RT_PHASE_STATUS_LABEL = {
+  pending: "待做",
+  in_progress: "进行中",
+  ready_to_deploy: "待部署",
+  done: "已完成",
+  deferred: "已暂缓",
+  skipped: "已跳过",
+  handed_off: "已转新会话"
+};
+function rtPhaseLeaves(plan) {
+  if (!plan || !Array.isArray(plan.phases)) return [];
+  const out = [];
+  for (const p of plan.phases) {
+    if (Array.isArray(p.children) && p.children.length) out.push(...p.children);
+    else out.push(p);
+  }
+  return out;
+}
+function rtPhaseRemaining(plan) {
+  return rtPhaseLeaves(plan).filter(p => p.status === "pending" || p.status === "in_progress" || p.status === "ready_to_deploy");
+}
+function rtPhaseNext(plan) {
+  const leaves = rtPhaseLeaves(plan);
+  return leaves.find(p => p.status === "in_progress") || leaves.find(p => p.status === "pending") || null;
+}
+function rtPhaseStats(plan) {
+  const leaves = rtPhaseLeaves(plan);
+  let done = 0, remaining = 0;
+  for (const p of leaves) {
+    if (p.status === "done") done++;
+    else if (p.status === "pending" || p.status === "in_progress" || p.status === "ready_to_deploy") remaining++;
+  }
+  const activeScope = done + remaining;
+  const denom = Math.max(activeScope, leaves.length, 1);
+  return { total: leaves.length, done, remaining, activeScope, pct: Math.round((done / denom) * 100) };
+}
+function rtPhaseContinuePrompt(phase) {
+  const note = phase.note ? `（${phase.note}）` : "";
+  return phase.status === "in_progress"
+    ? `按原计划继续推进当前阶段「${phase.title}」${note}，已完成的部分不用重做。`
+    : `按原计划开始下一阶段「${phase.title}」${note}。`;
+}
+function rtPhaseStatusTone(status) {
+  if (status === "done") return "ok";
+  if (status === "in_progress" || status === "ready_to_deploy") return "accent";
+  return "";
+}
+function rtAttachLightDismiss(dialog) {
+  if ("closedBy" in HTMLDialogElement.prototype) return;
+  dialog.addEventListener("click", (ev) => {
+    if (ev.target !== dialog) return;
+    const rect = dialog.getBoundingClientRect();
+    const inside = rect.top <= ev.clientY && ev.clientY <= rect.top + rect.height
+      && rect.left <= ev.clientX && ev.clientX <= rect.left + rect.width;
+    if (!inside) dialog.close();
+  });
+}
+function rtOpenModalDialog(dialog) {
+  document.body.append(dialog);
+  rtAttachLightDismiss(dialog);
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  if (typeof dialog.showModal === "function") dialog.showModal();
+  else dialog.setAttribute("open", "");
+}
+
+async function rtApplyPhaseEdit(sessionId, edit) {
+  const res = await api(`/api/runtime-sessions/${encodeURIComponent(sessionId)}/phase-plan`, {
+    method: "PATCH",
+    body: JSON.stringify(edit)
+  });
+  if (res && res.session && ui.rt.view?.session?.platformSessionId === sessionId) {
+    ui.rt.view.session = res.session;
+    document.querySelector(".rt-round-nav")?.rtSyncPhase?.();
+    if (document.querySelector(".rt-center") && typeof rtRenderSoft === "function") rtRenderSoft();
+  }
+  return res?.session || null;
+}
+
+/** 方案 B 底部实色抽屉：查看全部阶段与 2A/2B/2C 子阶段，一键继续或手动修正状态。 */
+function rtOpenPhasePlanSheet(sessionId) {
+  const s = ui.rt.view?.session;
+  if (!s || s.platformSessionId !== sessionId || !s.phasePlan) return;
+  const titleId = `rt-phase-sheet-title-${sessionId}`;
+  const dialog = h("dialog", { class: "rt-phase-dialog", closedby: "any", "aria-labelledby": titleId });
+  let busy = false;
+  const canControl = !!ui.rt.access?.control && !s.archived && s.sourceMode === "platform-managed";
+
+  const renderContent = () => {
+    const cur = ui.rt.view?.session;
+    const plan = cur?.platformSessionId === sessionId ? cur.phasePlan : null;
+    if (!plan || !plan.phases?.length) { dialog.close(); return; }
+    const stats = rtPhaseStats(plan);
+    const next = rtPhaseNext(plan);
+    const runEdit = async (edit, msg) => {
+      if (busy) return;
+      busy = true; renderContent();
+      try {
+        await rtApplyPhaseEdit(sessionId, edit);
+        if (msg) announce(msg);
+      } catch (err) {
+        announce(err?.message || "阶段状态更新失败");
+      } finally {
+        busy = false;
+        if (dialog.isConnected) renderContent();
+      }
+    };
+    const sendPhase = (phase) => {
+      dialog.close();
+      if (typeof rtComposer === "function" && ui.rt.view) {
+        void rtComposer(ui.rt.view, rtPhaseContinuePrompt(phase), { quickReply: true });
+      }
+    };
+    const renderLeafActions = (p) => {
+      if (!canControl) return null;
+      const actionable = p.status === "pending" || p.status === "in_progress" || p.status === "ready_to_deploy";
+      const isNext = next && next.id === p.id;
+      if (actionable) {
+        return h("div", { class: "rt-phase-actions" },
+          h("button", { type: "button", class: isNext ? "rt-phase-btn primary" : "rt-phase-btn", disabled: busy, onclick: () => sendPhase(p) }, isNext ? "继续此阶段" : "提前开始"),
+          h("button", { type: "button", class: "rt-phase-btn", disabled: busy, onclick: () => void runEdit({ action: "set-status", phaseId: p.id, status: "done" }, `已将「${p.title}」标为已完成`) }, "标完成"),
+          h("button", { type: "button", class: "rt-phase-btn", disabled: busy, onclick: () => void runEdit({ action: "set-status", phaseId: p.id, status: "deferred" }, `已将「${p.title}」标为暂不做`) }, "暂不做"));
+      }
+      return h("div", { class: "rt-phase-actions" },
+        h("button", { type: "button", class: "rt-phase-btn", disabled: busy, onclick: () => void runEdit({ action: "set-status", phaseId: p.id, status: "pending" }, `已恢复「${p.title}」为待做`) }, "恢复待做"));
+    };
+
+    const items = plan.phases.map(p => {
+      const hasKids = Array.isArray(p.children) && p.children.length > 0;
+      const isNext = !hasKids && next && next.id === p.id;
+      const muted = p.status === "deferred" || p.status === "skipped" || p.status === "handed_off";
+      const tone = isNext ? "accent" : rtPhaseStatusTone(p.status);
+      const badgeText = isNext && p.status === "pending" ? "下一阶段" : (RT_PHASE_STATUS_LABEL[p.status] || p.status);
+      return h("li", { class: `rt-phase-item${isNext ? " is-active" : ""}${muted ? " is-muted" : ""}`, "data-phase-id": p.id },
+        h("div", { class: "rt-phase-row" },
+          h("span", { class: `rt-phase-dot${tone ? ` ${tone}` : ""}`, "aria-hidden": "true" }),
+          h("span", { class: "rt-phase-name" }, p.title),
+          h("span", { class: `rt-phase-badge${tone ? ` ${tone}` : ""}` }, badgeText)),
+        p.note ? h("div", { class: "rt-phase-note" }, p.note) : null,
+        hasKids ? h("ul", { class: "rt-phase-children" }, ...p.children.map(c => {
+          const cNext = next && next.id === c.id;
+          const cTone = cNext ? "accent" : rtPhaseStatusTone(c.status);
+          const cLabel = cNext && c.status === "pending" ? "下一阶段" : (RT_PHASE_STATUS_LABEL[c.status] || c.status);
+          return h("li", { class: "rt-phase-child", "data-phase-id": c.id },
+            h("div", { class: "rt-phase-child-main" },
+              h("span", { class: `rt-phase-dot${cTone ? ` ${cTone}` : ""}`, "aria-hidden": "true" }),
+              h("span", { class: "rt-phase-child-name" }, c.title),
+              h("span", { class: `rt-phase-badge${cTone ? ` ${cTone}` : ""}` }, cLabel)),
+            renderLeafActions(c));
+        })) : renderLeafActions(p));
+    });
+
+    dialog.replaceChildren(
+      h("div", { class: "rt-phase-sheet" },
+        h("div", { class: "rt-phase-sheet-head" },
+          h("div", {},
+            h("h2", { class: "rt-phase-sheet-title", id: titleId }, `阶段进度 · ${stats.done}/${Math.max(stats.activeScope, stats.total)}`),
+            plan.goal ? h("div", { class: "rt-phase-sub" }, plan.goal) : null),
+          h("button", { type: "button", class: "rt-phase-close", "aria-label": "关闭阶段清单", onclick: () => dialog.close() }, "×")),
+        h("ul", { class: "rt-phase-list" }, ...items)));
+  };
+
+  renderContent();
+  rtOpenModalDialog(dialog);
+}
+
+/** 方案 B 归档前抽屉：有未完成阶段时，支持逐项勾选需要转入待办的剩余阶段再归档。 */
+function rtOpenArchivePhaseSheet(session, entry, btn) {
+  const remaining = rtPhaseRemaining(session.phasePlan);
+  if (!remaining.length) return rtArchive(entry, true, btn);
+  const titleId = `rt-archive-phase-title-${session.platformSessionId}`;
+  const dialog = h("dialog", { class: "rt-phase-dialog", closedby: "any", "aria-labelledby": titleId });
+  const selectedIds = new Set(remaining.map(p => p.id));
+  let submitting = false;
+
+  const renderContent = () => {
+    const rows = remaining.map(p => {
+      const checked = selectedIds.has(p.id);
+      const tone = p.status === "in_progress" || p.status === "ready_to_deploy" ? "accent" : "";
+      const cb = h("input", { type: "checkbox", checked, disabled: submitting, onchange: () => {
+        if (cb.checked) selectedIds.add(p.id); else selectedIds.delete(p.id);
+        renderContent();
+      } });
+      return h("label", { class: "rt-phase-check-row" },
+        cb,
+        h("span", { class: "rt-phase-name" }, p.title),
+        h("span", { class: `rt-phase-badge${tone ? ` ${tone}` : ""}` }, RT_PHASE_STATUS_LABEL[p.status] || p.status));
+    });
+    const count = selectedIds.size;
+    const transferAndArchive = async () => {
+      if (submitting) return;
+      submitting = true; renderContent();
+      const chosen = remaining.filter(p => selectedIds.has(p.id));
+      let created = 0;
+      const prefix = session.phasePlan?.goal || session.title || "多阶段任务";
+      try {
+        for (const p of chosen) {
+          const text = `${prefix}：${p.title}${p.note ? `（${p.note}）` : ""}`;
+          await api("/api/notes", { method: "POST", body: JSON.stringify({ kind: "todo", text }) });
+          created++;
+        }
+        if (created > 0) announce(`已将 ${created} 个未完成阶段转入待办`);
+        dialog.close();
+        await rtArchive(entry, true, btn);
+      } catch (err) {
+        submitting = false;
+        announce(err?.message || "转入待办失败，未归档");
+        if (dialog.isConnected) renderContent();
+      }
+    };
+    dialog.replaceChildren(
+      h("div", { class: "rt-phase-sheet" },
+        h("div", { class: "rt-phase-sheet-head" },
+          h("h2", { class: "rt-phase-sheet-title", id: titleId }, "归档前确认剩余阶段"),
+          h("button", { type: "button", class: "rt-phase-close", "aria-label": "取消归档", disabled: submitting, onclick: () => dialog.close() }, "×")),
+        h("p", { class: "rt-phase-sub rt-phase-desc" }, "勾选需要保留到待办的未完成阶段（默认全选）："),
+        h("div", { class: "rt-phase-list" }, ...rows),
+        h("div", { class: "rt-phase-foot" },
+          h("button", { type: "button", class: "rt-phase-foot-btn primary", disabled: submitting || count === 0, onclick: () => void transferAndArchive() },
+            submitting ? "正在转入待办…" : `转入待办并归档（${count} 项）`),
+          h("div", { class: "rt-phase-foot-row" },
+            h("button", { type: "button", class: "rt-phase-foot-btn", disabled: submitting, onclick: () => { dialog.close(); void rtArchive(entry, true, btn); } }, "仅归档不转"),
+            h("button", { type: "button", class: "rt-phase-foot-btn", disabled: submitting, onclick: () => dialog.close() }, "先不归档")))));
+  };
+
+  renderContent();
+  rtOpenModalDialog(dialog);
+}
+
+/** 详情页归档入口：有未完成阶段时先弹出勾选抽屉防烂尾；其余情况直接归档。 */
+function rtRequestArchive(entry, archived, btn) {
+  const s = ui.rt.view?.session;
+  if (archived && s && s.platformSessionId === entry.id && rtPhaseRemaining(s.phasePlan).length > 0) {
+    rtOpenArchivePhaseSheet(s, entry, btn);
+    return;
+  }
+  return rtArchive(entry, archived, btn);
+}
+
 const rtDetailCleanups = new Set();
 function rtDisposeMessageNavigators() {
   for (const dispose of [...rtDetailCleanups]) dispose();
 }
-/** 多轮时胶囊盖在消息区上沿：被定位到的用户消息要停在胶囊下面（单轮「回到开头」不用让位）。 */
-const RT_ROUND_NAV_GAP = 56;
+/** 浮层竖向胶囊不占据消息区顶部，定位用户消息时只留轻量上边距。 */
+const RT_ROUND_NAV_GAP = 16;
+const RT_ROUND_NAV_POS_KEY = "pi-agent:rt-round-nav-pos:v1";
+const RT_ROUND_NAV_DRAG_PX = 6;
+let rtRoundNavPosMem = null;
+function rtReadRoundNavPos() {
+  try {
+    const raw = localStorage.getItem(RT_ROUND_NAV_POS_KEY);
+    if (!raw) return { side: "right", yRatio: 0.5 };
+    const parsed = JSON.parse(raw);
+    return {
+      side: parsed?.side === "left" ? "left" : "right",
+      yRatio: Number.isFinite(parsed?.yRatio) ? Math.min(1, Math.max(0, parsed.yRatio)) : 0.5
+    };
+  } catch {
+    return rtRoundNavPosMem ? { ...rtRoundNavPosMem } : { side: "right", yRatio: 0.5 };
+  }
+}
+function rtWriteRoundNavPos(pos) {
+  const next = {
+    side: pos.side === "left" ? "left" : "right",
+    yRatio: Math.round(Math.min(1, Math.max(0, pos.yRatio)) * 1000) / 1000
+  };
+  rtRoundNavPosMem = next;
+  try { localStorage.setItem(RT_ROUND_NAV_POS_KEY, JSON.stringify(next)); } catch {}
+}
 /**
  * 全量轮次索引按会话记在模块里：整页重绘（往上翻自动续读更早记录、状态刷新等）会重建胶囊，
  * 新胶囊直接沿用上次的索引，不再按「当前窗口里那几十条」从 1 重新数，胶囊不会从第 5 轮闪成第 2 轮再跳回来。
@@ -3750,38 +4018,257 @@ function rtRoundNav(box) {
   const id = rtId(), gen = ui.rt.gen;
   const cached = rtRoundIndexCache.get(id);
   let index = cached?.items || [], items = [], rounds = [], signature = "", selected = null, frame = 0, jump = 0;
-  let firstSeq = cached?.firstSeq, lastSeq = cached?.lastSeq, loading = false, pending = null, flight = false, reserved = false;
-  // 索引就绪（或读取失败、只能按已加载消息编号）之前，窗口前面还有没加载的历史时轮次号不可信：先不显示胶囊
+  let firstSeq = cached?.firstSeq, lastSeq = cached?.lastSeq, loading = false, pending = null, flight = false;
+  let railExpanded = false;
+  let dockPos = rtReadRoundNavPos();
+  let drag = null, snapTimer = 0, snapEndHandler = null, suppressClick = false, observedWrap = null;
+  // 索引就绪（或读取失败、只能按已加载消息编号）之前，窗口前面还有没加载的历史时轮次号不可信：先不显示轮次格
   let indexSettled = !!cached;
   const status = h("span", { class: "sr-only", role: "status" });
+  const navStatus = h("span", { class: "sr-only", role: "status", "aria-live": "polite" });
   const list = h("div", { class: "rt-round-dir-list", id: `rt-round-dir-${id}` });
   const panel = h("div", { class: "rt-round-dir", hidden: true, role: "group", "aria-label": "轮次目录" },
     h("div", { class: "rt-round-dir-title" }, "轮次目录"), list, status);
-  const prev = h("button", { type: "button", class: "rt-round-nav-step", "aria-label": "上一轮", onclick: () => step(-1) }, "‹");
-  const next = h("button", { type: "button", class: "rt-round-nav-step", "aria-label": "下一轮", onclick: () => step(1) }, "›");
-  const labelText = h("span", {});
-  const label = h("button", { type: "button", class: "rt-round-nav-label", "aria-haspopup": "true", "aria-expanded": "false", "aria-controls": list.id,
-    onclick: () => open(panel.hidden) }, labelText, h("span", { class: "rt-round-nav-caret", "aria-hidden": "true" }, "▾"));
-  const plain = h("span", { class: "rt-round-nav-plain", hidden: true });
-  // 回到本轮顶部：只有图标（顶线 + 向上箭头），单轮多轮都在；要收起原始回复，先回到这一轮再点摘要卡上的收起
-  const top = h("button", { type: "button", class: "rt-round-nav-top", "aria-label": "回到本轮顶部", title: "回到本轮顶部", onclick: () => {
+  // 方案 B：阶段进度格（无 phasePlan 自动隐藏）
+  const planNum = h("span", { class: "rt-vnav-plan-num" }, "0/0");
+  const planFill = h("span", { class: "rt-vnav-plan-fill" });
+  const planBtn = h("button", {
+    type: "button", class: "rt-round-nav-plan", hidden: true, "aria-haspopup": "dialog",
+    onclick: () => rtOpenPhasePlanSheet(id)
+  }, planNum, h("span", { class: "rt-vnav-plan-bar", "aria-hidden": "true" }, planFill));
+  const planSep = h("span", { class: "rt-vnav-sep", role: "separator", "aria-orientation": "horizontal", hidden: true });
+  // 可收折上半组：上一轮 + 轮次开始
+  const prev = h("button", { type: "button", class: "rt-round-nav-step", "aria-label": "上一轮", title: "上一轮", onclick: () => step(-1) },
+    rtMiniIcon(["m6 15 6-6 6 6"], { size: 16 }));
+  const top = h("button", { type: "button", class: "rt-round-nav-top", "aria-label": "轮次开始", title: "回到本轮开始", onclick: () => {
     const round = rounds.find(r => r.key === selected) || rounds[0];
     if (round) choose(round);
   } }, rtMiniIcon(["M6 4h12", "M12 20V9", "m7 13 5-5 5 5"], { size: 16 }));
-  const bar = h("div", { class: "rt-round-nav-bar", role: "toolbar", "aria-label": "轮次导航" }, prev, label, plain, next, top);
-  const nav = h("div", { class: "rt-round-nav", hidden: true }, bar, panel);
+  const topGroup = h("div", { class: "rt-vnav-group", hidden: true }, prev, top);
+  // 中间 N 轮主格：收起态点按展开 6 项竖向导轨，展开态点按开关轮次目录
+  const labelText = h("span", {});
+  const label = h("button", {
+    type: "button", class: "rt-round-nav-label", "aria-haspopup": "true", "aria-expanded": "false", "aria-controls": list.id,
+    onclick: () => {
+      if (!railExpanded) { setRailExpanded(true); return; }
+      if (rounds.length > 1) open(panel.hidden);
+      else setRailExpanded(false);
+    }
+  }, labelText);
+  // 可收折下半组：轮次末尾 + 下一轮
+  const bottom = h("button", { type: "button", class: "rt-round-nav-bottom", "aria-label": "轮次末尾", title: "跳到本轮末尾", onclick: () => jumpRoundEnd() },
+    rtMiniIcon(["M6 20h12", "M12 4v11", "m7 11 5 5 5-5"], { size: 16 }));
+  const next = h("button", { type: "button", class: "rt-round-nav-step", "aria-label": "下一轮", title: "下一轮", onclick: () => step(1) },
+    rtMiniIcon(["m6 9 6 6 6-6"], { size: 16 }));
+  const botGroup = h("div", { class: "rt-vnav-group", hidden: true }, bottom, next);
+
+  const bar = h("div", { class: "rt-round-nav-bar", role: "toolbar", "aria-orientation": "vertical", "aria-label": "阶段进度与轮次导航，可拖动或按 Alt 加方向键移动位置" },
+    planBtn, planSep, topGroup, label, botGroup);
+  const nav = h("div", { class: "rt-round-nav", hidden: true, "data-dock": dockPos.side }, bar, panel, navStatus);
   const current = () => !disposed && box.isConnected && rtId() === id && ui.rt.gen === gen;
   const rowFor = key => box.querySelector(`.rt-row[data-ev-key="${CSS.escape(key)}"]`);
-  const gap = () => (rounds.length > 1 ? RT_ROUND_NAV_GAP : 16);
-  const onOutside = ev => { if (!nav.contains(ev.target)) open(false); };
+  const gap = () => RT_ROUND_NAV_GAP;
+  const clamp = (v, min, max) => Math.min(Math.max(v, min), Math.max(min, max));
+  const readInsetPx = (prop, fallbackProp) => {
+    const v = parseFloat(getComputedStyle(nav).getPropertyValue(prop));
+    if (Number.isFinite(v)) return v;
+    const fb = parseFloat(getComputedStyle(document.documentElement).getPropertyValue(fallbackProp));
+    return Number.isFinite(fb) ? fb : 8;
+  };
+  const metrics = () => {
+    const wrap = nav.parentElement;
+    if (!wrap || nav.hidden) return null;
+    const wr = wrap.getBoundingClientRect();
+    const bw = bar.offsetWidth || nav.offsetWidth;
+    const bh = bar.offsetHeight || nav.offsetHeight;
+    if (!wr.width || !wr.height || !bw || !bh) return null;
+    const insetL = readInsetPx("--rt-nav-inset-l", "--sp-2");
+    const insetR = readInsetPx("--rt-nav-inset-r", "--sp-2");
+    const insetY = readInsetPx("--rt-nav-inset-y", "--sp-2");
+    const minX = insetL;
+    const maxX = Math.max(minX, wr.width - insetR - bw);
+    const minY = insetY;
+    const maxY = Math.max(minY, wr.height - insetY - bh);
+    return { wrap, wr, bw, bh, insetL, insetR, insetY, minX, maxX, minY, maxY };
+  };
+  const cancelSnap = () => {
+    if (snapTimer) { clearTimeout(snapTimer); snapTimer = 0; }
+    if (snapEndHandler) { nav.removeEventListener("transitionend", snapEndHandler); snapEndHandler = null; }
+    nav.classList.remove("is-snapping");
+  };
+  const positionDir = (m, navTop) => {
+    if (panel.hidden || !m) return;
+    const dirGap = readInsetPx("--rt-nav-inset-y", "--sp-2");
+    const maxH = Math.max(120, Math.min(420, Math.floor(m.wr.height - m.insetY * 2)));
+    panel.style.maxHeight = `${maxH}px`;
+    const navLeftInViewport = dockPos.side === "left"
+      ? m.wr.left + m.insetL
+      : m.wr.right - m.insetR - m.bw;
+    const navRightInViewport = navLeftInViewport + m.bw;
+    const availW = dockPos.side === "left"
+      ? Math.min(m.wr.right, window.innerWidth) - navRightInViewport - dirGap - m.insetL
+      : navLeftInViewport - dirGap - Math.max(m.insetL, m.wr.left);
+    panel.style.maxWidth = `${Math.max(160, Math.min(320, Math.floor(availW)))}px`;
+    const ph = panel.offsetHeight;
+    const desiredTop = clamp(navTop + m.bh / 2 - ph / 2, m.insetY, Math.max(m.insetY, m.wr.height - m.insetY - ph));
+    panel.style.setProperty("--rt-dir-top", `${Math.round(desiredTop - navTop)}px`);
+    panel.classList.add("is-placed");
+  };
+  const commitDocked = (m, top) => {
+    cancelSnap();
+    nav.dataset.dock = dockPos.side;
+    nav.classList.remove("is-dragging");
+    nav.classList.add("is-placed");
+    nav.style.setProperty("--rt-nav-top", `${Math.round(top)}px`);
+    nav.style.removeProperty("--rt-nav-x");
+    nav.style.removeProperty("--rt-nav-y");
+    positionDir(m, top);
+  };
+  const applyPosition = () => {
+    if (disposed || drag?.dragging) return;
+    nav.dataset.dock = dockPos.side;
+    const m = metrics();
+    if (!m) return;
+    const top = m.minY + dockPos.yRatio * (m.maxY - m.minY);
+    commitDocked(m, top);
+  };
+  const onOutside = ev => {
+    if (nav.contains(ev.target)) return;
+    open(false);
+    setRailExpanded(false);
+  };
+  const syncOutsideListener = () => {
+    if (!panel.hidden || railExpanded) document.addEventListener("pointerdown", onOutside, true);
+    else document.removeEventListener("pointerdown", onOutside, true);
+  };
+  const setRailExpanded = value => {
+    const nextVal = !!value && rounds.length > 0;
+    if (nextVal === railExpanded) return;
+    railExpanded = nextVal;
+    topGroup.hidden = !railExpanded;
+    botGroup.hidden = !railExpanded;
+    nav.classList.toggle("is-expanded", railExpanded);
+    label.classList.toggle("is-active", railExpanded);
+    if (!railExpanded) open(false);
+    applyPosition();
+    syncOutsideListener();
+  };
   const open = value => {
     if (!value === panel.hidden) return;
     panel.hidden = !value;
     label.setAttribute("aria-expanded", String(value));
     nav.classList.toggle("is-open", value);
-    if (value) { reveal(); document.addEventListener("pointerdown", onOutside, true); }
-    else document.removeEventListener("pointerdown", onOutside, true);
+    if (value) {
+      const m = metrics();
+      if (m) positionDir(m, m.minY + dockPos.yRatio * (m.maxY - m.minY));
+      reveal();
+    }
+    syncOutsideListener();
   };
+  const clearDragListeners = () => {
+    window.removeEventListener("pointermove", onPointerMove, true);
+    window.removeEventListener("pointerup", onPointerUp, true);
+    window.removeEventListener("pointercancel", onPointerCancel, true);
+  };
+  const snapToEdge = (x, y) => {
+    const m = metrics();
+    if (!m) { nav.classList.remove("is-dragging"); return; }
+    const clampedY = clamp(y, m.minY, m.maxY);
+    const centerX = x + m.bw / 2;
+    const nextSide = centerX < m.wr.width / 2 ? "left" : "right";
+    const targetX = nextSide === "left" ? m.minX : m.maxX;
+    const nextRatio = m.maxY > m.minY ? (clampedY - m.minY) / (m.maxY - m.minY) : 0.5;
+    const prevSide = dockPos.side;
+    dockPos = { side: nextSide, yRatio: nextRatio };
+    rtWriteRoundNavPos(dockPos);
+    nav.dataset.dock = nextSide;
+    navStatus.textContent = nextSide !== prevSide
+      ? (nextSide === "left" ? "导航胶囊已停靠左侧" : "导航胶囊已停靠右侧")
+      : "已调整导航胶囊位置";
+    nav.classList.remove("is-dragging");
+    const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
+    if (reduced || Math.hypot(targetX - x, clampedY - y) < 1) {
+      commitDocked(m, clampedY);
+      return;
+    }
+    cancelSnap();
+    nav.classList.add("is-snapping");
+    nav.style.setProperty("--rt-nav-x", `${Math.round(x)}px`);
+    nav.style.setProperty("--rt-nav-y", `${Math.round(y)}px`);
+    void nav.offsetWidth;
+    nav.style.setProperty("--rt-nav-x", `${Math.round(targetX)}px`);
+    nav.style.setProperty("--rt-nav-y", `${Math.round(clampedY)}px`);
+    const finishSnap = () => {
+      if (disposed || drag?.dragging) return;
+      const latest = metrics();
+      if (latest) commitDocked(latest, latest.minY + dockPos.yRatio * (latest.maxY - latest.minY));
+      else cancelSnap();
+    };
+    snapEndHandler = ev => {
+      if (ev.target !== nav || ev.propertyName !== "transform") return;
+      finishSnap();
+    };
+    nav.addEventListener("transitionend", snapEndHandler);
+    snapTimer = setTimeout(finishSnap, 260);
+  };
+  const onPointerDown = ev => {
+    if (ev.button !== 0 || !ev.isPrimary) return;
+    if (window.piOtherTouchDown?.(ev)) return;
+    const m = metrics();
+    if (!m) return;
+    cancelSnap();
+    const nr = nav.getBoundingClientRect();
+    const originX = nr.left - m.wr.left;
+    const originY = nr.top - m.wr.top;
+    drag = { id: ev.pointerId, startX: ev.clientX, startY: ev.clientY, originX, originY, x: originX, y: originY, dragging: false };
+    window.addEventListener("pointermove", onPointerMove, true);
+    window.addEventListener("pointerup", onPointerUp, true);
+    window.addEventListener("pointercancel", onPointerCancel, true);
+  };
+  const onPointerMove = ev => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    const dx = ev.clientX - drag.startX;
+    const dy = ev.clientY - drag.startY;
+    if (!drag.dragging) {
+      if (Math.hypot(dx, dy) < RT_ROUND_NAV_DRAG_PX) return;
+      drag.dragging = true;
+      open(false);
+      nav.classList.add("is-dragging");
+      try { bar.setPointerCapture?.(ev.pointerId); } catch {}
+    }
+    const m = metrics();
+    if (!m) return;
+    drag.x = clamp(drag.originX + dx, m.minX, m.maxX);
+    drag.y = clamp(drag.originY + dy, m.minY, m.maxY);
+    nav.style.setProperty("--rt-nav-x", `${Math.round(drag.x)}px`);
+    nav.style.setProperty("--rt-nav-y", `${Math.round(drag.y)}px`);
+  };
+  const finishPointer = (ev, cancelled) => {
+    if (!drag || ev.pointerId !== drag.id) return;
+    const currentDrag = drag;
+    drag = null;
+    clearDragListeners();
+    try { if (bar.hasPointerCapture?.(ev.pointerId)) bar.releasePointerCapture(ev.pointerId); } catch {}
+    if (!currentDrag.dragging) return;
+    suppressClick = true;
+    setTimeout(() => { suppressClick = false; }, 0);
+    if (cancelled) {
+      nav.classList.remove("is-dragging");
+      applyPosition();
+      return;
+    }
+    snapToEdge(currentDrag.x, currentDrag.y);
+  };
+  const onPointerUp = ev => finishPointer(ev, false);
+  const onPointerCancel = ev => finishPointer(ev, true);
+  bar.addEventListener("pointerdown", onPointerDown);
+  nav.addEventListener("click", ev => {
+    if (suppressClick && ev.detail !== 0) {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      suppressClick = false;
+    }
+  }, true);
   const reveal = () => {
     const entry = [...list.children].find(n => n.dataset.key === selected);
     if (!entry) return;
@@ -3814,6 +4301,31 @@ function rtRoundNav(box) {
     const target = rounds[i + dir];
     if (target) choose(target);
   };
+  const jumpRoundEnd = () => {
+    open(false);
+    const i = rounds.findIndex(r => r.key === selected);
+    if (i < 0) return;
+    const nextRound = rounds[i + 1];
+    if (!nextRound) {
+      box.scrollTop = box.scrollHeight;
+      ui.rt.atBottom = true;
+      ui.rt.reading = sessionReadingCapture(box, true);
+      rtPatchNewCount();
+      return;
+    }
+    const rows = [...box.querySelectorAll("[data-ev-seq]")].filter(r => Number(r.dataset.evSeq || 0) < nextRound.seq);
+    const endRow = rows.at(-1);
+    if (endRow) {
+      ui.rt.atBottom = false;
+      const boxRect = box.getBoundingClientRect();
+      const rowRect = endRow.getBoundingClientRect();
+      box.scrollTop += (rowRect.bottom - boxRect.bottom) + RT_ROUND_NAV_GAP;
+      ui.rt.reading = sessionReadingCapture(box, false);
+      rtPatchNewCount();
+    } else {
+      choose(nextRound);
+    }
+  };
   const locate = async (item, request) => {
     mark(item.key);
     box.rtNavigating = true;
@@ -3845,34 +4357,47 @@ function rtRoundNav(box) {
       if (request === jump) { loading = false; box.rtNavigating = false; }
     }
   };
-  /** 胶囊本身的显示与文字：按轮数、当前轮、首条消息是否还在首屏、摘要是否展开来定。 */
+  /** 胶囊本身的显示与文字：同步阶段进度与轮次双格状态。 */
   const paint = () => {
+    const plan = ui.rt.view?.session?.platformSessionId === id ? ui.rt.view.session.phasePlan : null;
+    const stats = rtPhaseStats(plan);
+    const hasPlan = stats.total > 0;
+    planBtn.hidden = !hasPlan;
+    if (hasPlan) {
+      const denom = Math.max(stats.activeScope, stats.total);
+      const ratio = `${stats.done}/${denom}`;
+      planNum.textContent = ratio;
+      planFill.style.width = `${stats.pct}%`;
+      const nextP = rtPhaseNext(plan);
+      planBtn.title = nextP ? `阶段进度 ${ratio} · 下一阶段：${nextP.title}` : `阶段进度 ${ratio}（已全部完成）`;
+      planBtn.setAttribute("aria-label", `阶段进度 ${ratio}，点击展开阶段清单`);
+    }
     const i = rounds.findIndex(r => r.key === selected);
     const round = rounds[i] || rounds[0];
     const many = rounds.length > 1;
-    let show = false;
-    if (!indexSettled && ui.rt.hasMoreBefore) show = false;
-    else if (many) show = true;
+    let showRounds = false;
+    if (!indexSettled && ui.rt.hasMoreBefore) showRounds = false;
+    else if (many) showRounds = true;
     else if (rounds.length === 1) {
-      // 只有一轮：首条消息滚出首屏才出现
       const row = rowFor(rounds[0].key);
-      show = !row || row.getBoundingClientRect().bottom < box.getBoundingClientRect().top + 4;
+      showRounds = !row || row.getBoundingClientRect().bottom < box.getBoundingClientRect().top + 4;
     }
+    const show = hasPlan || showRounds;
     nav.hidden = !show;
-    if (!show) { open(false); }
-    // 多轮时给胶囊让出顶部空间，避免盖住第一条消息；开启当下补偿滚动位置，画面不跳
-    if (many !== reserved) {
-      reserved = many;
-      box.classList.toggle("has-round-nav", many);
-      if (many && box.scrollTop > 0) box.scrollTop += RT_ROUND_NAV_GAP - 18;
+    label.hidden = !showRounds;
+    planSep.hidden = !(hasPlan && showRounds);
+    if (!showRounds) { setRailExpanded(false); open(false); }
+    if (showRounds && round) {
+      const n = numberOf.get(round.key);
+      labelText.textContent = `${n}轮`;
+      label.setAttribute("aria-label", `第 ${n} 轮，${railExpanded ? "点按展开轮次目录" : "点按展开轮次导轨"}`);
+      prev.hidden = next.hidden = !many;
+      prev.disabled = i <= 0;
+      next.disabled = i < 0 || i >= rounds.length - 1;
     }
-    if (!show || !round) return;
-    const text = `第 ${numberOf.get(round.key)} 轮`;
-    labelText.textContent = text; plain.textContent = text;
-    label.hidden = !many; prev.hidden = next.hidden = !many; plain.hidden = many;
-    label.setAttribute("aria-label", `${text}，点按展开轮次目录`);
-    prev.disabled = i <= 0; next.disabled = i < 0 || i >= rounds.length - 1;
+    if (show) applyPosition();
   };
+  nav.rtSyncPhase = paint;
   const refresh = () => {
     frame = 0;
     if (!current()) { dispose(); return; }
@@ -3886,21 +4411,19 @@ function rtRoundNav(box) {
       }
       const deployment = rtDeploymentNotice(e);
       if (!deployment && (e.kind !== "message" || e.role !== "user")) continue;
-      if (!deployment && rtEnforcementNotice(e)) continue;      // 平台自动反馈不是用户消息，不进目录
+      if (!deployment && rtEnforcementNotice(e)) continue;
       map.set(e.key, { key: e.key, seq: e.seq,
         ...(deployment ? { type: "deployment" } : {}),
         summary: (deployment ? rtDeploymentIndexSummary(deployment) : e.text || "").replace(/\s+/g, " ").trim().slice(0, 120) || (e.attachments?.length ? "图片 / 附件消息" : "用户消息") });
     }
-    // 部署结果同一件事常有「系统通知 + 唤醒模型的消息」两条：紧挨着、摘要相同的只留一条
     items = [...map.values()].sort((a, b) => a.seq - b.seq)
       .filter((item, i, all) => !(item.type === "deployment" && i > 0 && all[i - 1].type === "deployment" && all[i - 1].summary === item.summary));
     rounds = items.filter(item => item.type !== "deployment");
-    // 手动部署开始独立占号，同一请求的结果作为状态行，不重复编号
     numberOf.clear();
     rounds.forEach((r, i) => numberOf.set(r.key, i + 1));
-    const next = JSON.stringify(items.map(({ key, seq, summary, type }) => [key, seq, summary, type, numberOf.get(key) ?? null]));
-    if (signature !== next) {
-      signature = next;
+    const nextSig = JSON.stringify(items.map(({ key, seq, summary, type }) => [key, seq, summary, type, numberOf.get(key) ?? null]));
+    if (signature !== nextSig) {
+      signature = nextSig;
       list.replaceChildren(...items.map(item => {
         const deployment = item.type === "deployment";
         const tone = deployment ? ({ "部署成功": "ok", "已在线上": "ok", "部署失败": "bad", "部署超时": "warn", "未部署": "warn" }[item.summary.split(" · ")[0]] || "") : "";
@@ -3910,30 +4433,47 @@ function rtRoundNav(box) {
       }));
     }
     if (loading) { paint(); return; }
-    // 当前轮：屏幕上第一条没被胶囊遮住的消息所在的那一轮（目录里的部署结果算它前面那一轮）
-    const top = box.getBoundingClientRect().top + RT_ROUND_NAV_GAP;
+    const anchorTop = box.getBoundingClientRect().top + RT_ROUND_NAV_GAP;
     const rows = [...box.querySelectorAll("[data-ev-seq]")];
-    const anchor = rows.find(row => row.getBoundingClientRect().bottom > top) || rows.at(-1);
+    const anchor = rows.find(row => row.getBoundingClientRect().bottom > anchorTop) || rows.at(-1);
     const seq = Number(anchor?.dataset.evSeq || ui.rt.events[0]?.seq || 0);
     const round = rounds.filter(r => r.seq <= seq).at(-1) || rounds[0];
     mark(round?.key ?? null);
   };
   const schedule = () => { if (!disposed && !frame) frame = requestAnimationFrame(refresh); };
   const mutations = new MutationObserver(schedule), resize = new ResizeObserver(schedule);
+  const layoutResize = new ResizeObserver(applyPosition);
   const dispose = () => {
-    disposed = true; mutations.disconnect(); resize.disconnect();
+    disposed = true; mutations.disconnect(); resize.disconnect(); layoutResize.disconnect();
+    clearDragListeners(); cancelSnap();
     document.removeEventListener("pointerdown", onOutside, true);
+    window.visualViewport?.removeEventListener("resize", applyPosition);
     if (frame) cancelAnimationFrame(frame); frame = 0;
     rtDetailCleanups.delete(dispose);
   };
   rtDetailCleanups.add(dispose);
   mutations.observe(box, { childList: true, subtree: true, characterData: true });
   resize.observe(box);
+  layoutResize.observe(bar);
+  window.visualViewport?.addEventListener("resize", applyPosition);
   box.addEventListener("scroll", schedule, { passive: true });
   box.addEventListener("load", schedule, true);
   box.addEventListener("toggle", schedule, true);
   nav.addEventListener("keydown", ev => {
-    if (ev.key === "Escape" && !panel.hidden) { open(false); label.focus(); ev.preventDefault(); return; }
+    if (ev.key === "Escape") {
+      if (!panel.hidden) { open(false); label.focus(); ev.preventDefault(); return; }
+      if (railExpanded) { setRailExpanded(false); label.focus(); ev.preventDefault(); return; }
+    }
+    if (panel.hidden && ev.altKey && ["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown"].includes(ev.key)) {
+      ev.preventDefault();
+      if (ev.key === "ArrowLeft") { dockPos = { ...dockPos, side: "left" }; navStatus.textContent = "导航胶囊已停靠左侧"; }
+      else if (ev.key === "ArrowRight") { dockPos = { ...dockPos, side: "right" }; navStatus.textContent = "导航胶囊已停靠右侧"; }
+      else if (ev.key === "ArrowUp") { dockPos = { ...dockPos, yRatio: Math.max(0, dockPos.yRatio - 0.1) }; navStatus.textContent = "导航胶囊已上移"; }
+      else if (ev.key === "ArrowDown") { dockPos = { ...dockPos, yRatio: Math.min(1, dockPos.yRatio + 0.1) }; navStatus.textContent = "导航胶囊已下移"; }
+      rtWriteRoundNavPos(dockPos);
+      applyPosition();
+      return;
+    }
     if (panel.hidden || !["ArrowUp", "ArrowDown", "Home", "End"].includes(ev.key)) return;
     const buttons = [...list.children];
     if (!buttons.length) return;
@@ -3944,6 +4484,10 @@ function rtRoundNav(box) {
   });
   requestAnimationFrame(() => {
     if (!current()) return;
+    if (nav.parentElement && nav.parentElement !== observedWrap) {
+      observedWrap = nav.parentElement;
+      layoutResize.observe(observedWrap);
+    }
     refresh();
     void api(`/api/runtime-sessions/${encodeURIComponent(id)}/message-index`).then(result => {
       if (!current() || !Array.isArray(result.items)) return;
@@ -3953,7 +4497,6 @@ function rtRoundNav(box) {
       if (rtRoundIndexCache.size > RT_ROUND_INDEX_CACHE_MAX) rtRoundIndexCache.delete(rtRoundIndexCache.keys().next().value);
       schedule();
     }).catch(() => {
-      // Loaded messages remain navigable when the index is temporarily unavailable.
       if (current()) { indexSettled = true; schedule(); }
     });
   });

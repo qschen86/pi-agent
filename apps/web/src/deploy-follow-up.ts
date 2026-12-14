@@ -18,6 +18,29 @@ export function hasDeploymentTask(user: string, reply: string): boolean {
   return actionable(user, false) || actionable(reply, true);
 }
 
+export function willResumeDeploymentTask(
+  mgr: RuntimeSessionManager,
+  sessionId: string,
+  idempotencyKey: string,
+  last: DeployHistoryEntry | undefined
+): boolean {
+  const s = mgr.store.binding(sessionId);
+  if (!s) return false;
+  const round = s.deployRounds?.at(-1);
+  if (!round || !last || last.outcome !== "ok" || last.sessionId !== s.platformSessionId ||
+      last.requestId !== round.requestId || !round.sha.startsWith(last.sha) ||
+      idempotencyKey !== "deploy-when-idle-" + round.requestId ||
+      s.status !== "idle" || s.archived || s.conflict || s.outbox?.length || s.turns.at(-1)?.status !== "completed") return false;
+  const events = mgr.store.events(s.platformSessionId);
+  const start = events.find(e => e.key === "platform:notice:deploy-start-" + round.requestId);
+  if (!start || start.turnNo !== s.turns.at(-1)?.turnNo || events.some(e => e.seq > start.seq && e.kind === "message")) return false;
+  const messages = events.filter(e => e.turnNo === start.turnNo && e.kind === "message" && !e.partial && !e.subagent);
+  const user = messages.find(e => e.role === "user");
+  const reply = messages.filter(e => e.role === "assistant").at(-1);
+  const direct = user?.origin?.verified && user.origin.producer === "user.send" ? user.text : "";
+  return hasDeploymentTask(direct || "", reply?.text || "");
+}
+
 export async function resumeDeploymentTask(mgr: RuntimeSessionManager, result: ReturnType<RuntimeSessionManager["recordSystemNotice"]>, last: DeployHistoryEntry | undefined) {
   const { session: s, event } = result;
   const round = s.deployRounds?.at(-1);

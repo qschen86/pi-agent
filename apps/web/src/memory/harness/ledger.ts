@@ -17,8 +17,8 @@ import { join } from 'node:path';
  */
 export type LedgerLookupKind = 'map' | 'catalog' | 'details' | 'api';
 export type CheckOutcome = 'pass' | 'fail' | 'skip' | 'na';
-/** 检查之后平台做了什么：pass = 全部通过放行；feedback = 把问题发回模型；exhausted = 提醒次数用完，停下；observe = 仅观察期规则不通过（只记不拦）；none = 没有适用的规则 */
-export type CheckAction = 'pass' | 'feedback' | 'exhausted' | 'none' | 'observe';
+/** 检查之后平台做了什么：pass = 全部通过放行；feedback = 把问题发回模型；exhausted = 提醒次数用完，停下；observe = 仅观察期规则不通过（只记不拦）；block = 部署登记节点拒绝入队；none = 没有适用的规则 */
+export type CheckAction = 'pass' | 'feedback' | 'exhausted' | 'none' | 'observe' | 'block';
 export interface CheckResult { topicId: string; ruleId: string; by: 'code' | 'model'; o: CheckOutcome; note?: string; mode?: 'observe' | 'enforce' }
 /** 这一轮是谁发起的：人发的，还是平台续发的（部署回传 / 冲突解决 / 强约束打回 / 额度恢复 / 其他自动） */
 export type LedgerOrigin = 'human' | 'deploy' | 'conflict' | 'enforcement' | 'quota' | 'auto';
@@ -26,7 +26,7 @@ export type LedgerOrigin = 'human' | 'deploy' | 'conflict' | 'enforcement' | 'qu
 interface Base { at: string; s: string; /** 历史回填的行（不是当时写的） */ bf?: true }
 export interface InjectLine extends Base { t: 'inject'; turn: number; rt: string; kind: 'first' | 'scene' | 'supplement' | 'reinject'; ids: string[]; onDemand?: number; rules?: string[] }
 export interface LookupLine extends Base { t: 'lookup'; turn?: number; rt: string; kinds: LedgerLookupKind[]; ids?: string[]; query?: string }
-export interface CheckLine extends Base { t: 'check'; turn: number; rt: string; /** 补救链起点的轮次 */ since: number; attempt: number; action: CheckAction; results: CheckResult[] }
+export interface CheckLine extends Base { t: 'check'; turn: number; rt: string; /** 补救链起点的轮次 */ since: number; attempt: number; action: CheckAction; /** 检测节点：缺省为 turn-end（回合结束）；deploy-request = 部署登记节点 */ node?: 'turn-end' | 'deploy-request'; results: CheckResult[] }
 export interface TurnLine extends Base { t: 'turn'; turn: number; rt: string; status: string; origin: LedgerOrigin }
 export interface MarkLine extends Base { t: 'mark'; turn: number; topicId: string; fp: boolean }
 export interface RepeatLine extends Base { t: 'repeat'; topicId: string; changeId: string; quote: string; /** 这条记忆当时是怎么到这个会话的：常驻注入 / 只有按需指针 */ delivered: 'resident' | 'on-demand'; /** 用户那句话的时间 */ saidAt: string }

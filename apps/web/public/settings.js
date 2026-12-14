@@ -75,7 +75,6 @@
   // 真状态（未开启 / 待登录 / 待确认 / 有新版本 / 已连接 / 跟随系统）走右侧徽标，见 navState()。
   const SECTIONS = [
     { id: "reply", group: "orb", label: "会话及回复", desc: "会话列表、消息展示与缓存" },
-    { id: "memory", group: "orb", label: "记忆", desc: "公共记忆、提炼与注入" },
     { id: "enhancement", group: "orb", label: "能力增强", desc: "服务连接与技能" },
     // 推送、通知服务会话、页面内提示合在一页；系统通知权限也并进推送总开关那一行。
     { id: "notifications", group: "orb", label: "通知", desc: "推送、通知会话与页面内提示" },
@@ -93,12 +92,12 @@
     { id: "designharness", group: "harness", label: "设计", desc: "基础规范、Loop 与核心文件" },
     { id: "devharness", group: "harness", label: "研发", desc: "改动进度、卡点与返工" },
     { id: "securityharness", group: "harness", label: "安全", desc: "可逆脱敏、规则词库与防护链路" },
-    { id: "memoryharness", group: "harness", label: "记忆", desc: "待拍板事项、成效与强约束规则" },
+    { id: "memoryharness", group: "harness", label: "记忆", desc: "公共记忆、待拍板、成效与配置" },
     { id: "stats", group: "harness", label: "统计", desc: "消耗、会话、部署的趋势与拆解", href: "#/stats", external: true },
     { id: "selfheal", group: "harness", label: "自愈", desc: "夜间检查、分层与待处理" },
   ];
   // 旧分组 ID 兼容映射（除了 app.js 路由重定向，也保护直接设置 ui.settings.section 的场景）。
-  const SECTION_ALIAS = { scheduled: "selfheal", cache: "reply", navmode: "reply", sessionlist: "reply", auth: "login", capabilities: "notifications", noticeservice: "notifications" };
+  const SECTION_ALIAS = { memory: "memoryharness", scheduled: "selfheal", cache: "reply", navmode: "reply", sessionlist: "reply", auth: "login", capabilities: "notifications", noticeservice: "notifications" };
   // 二级页：不在目录里出现，只能从父页进入（返回也回到父页）。
   const SUBS = {
     connectionaudit: { parent: "enhancement", label: "使用记录" },
@@ -1154,19 +1153,16 @@
     const shLayers2 = shLayersRoute();
     const shBoards2 = shBoardsRoute();
     const shRoundData = shRoundId && state().shRound && state().shRound.round?.runId === shRoundId ? state().shRound.round : null;
-    const memPipe = section() === "memory" && state().extra === "pipeline";
     const connSub = section() === "connections" && (connectionsState.view !== "home" || !!enhancementAccountRoute() || !!enhancementConnectRoute());
     const connAccount = connSub && connectionsState.accountId ? connectionsState.connections.find((x) => x.id === connectionsState.accountId) : null;
-    // 二级页（安装历史、runtime 详情、自愈板块/待决定/轮次、使用记录、服务连接子页、应用设置、记忆提炼与注入）的返回回到直接父页，其余回到目录。
+    // 二级页（安装历史、runtime 详情、自愈板块/待决定/轮次、使用记录、服务连接子页、应用设置）的返回回到直接父页，其余回到目录。
     // 板块详情返回板块列表；其余自愈二级页回自愈首页
-    const backTarget = harness?.backHref || (memPipe ? "#/settings/memory" : connSub ? "#/settings/enhancement" : subRoute ? "#/settings/upgrades/app" : ru ? "#/settings/upgrades" : sh ? "#/settings/selfheal/boards" : (shRoundId || shPending || shLayers2 || shBoards2) ? "#/settings/selfheal" : sub ? `#/settings/${sub.parent}` : detail ? (scope === "apps" ? "#/settings/application" : "#/settings") : backHref());
-    const backLabel = harness?.backLabel || (memPipe ? "返回记忆" : connSub ? "返回能力增强" : subRoute ? "返回迭代升级" : ru ? "返回迭代升级" : sh ? "返回板块列表" : (shRoundId || shPending || shLayers2 || shBoards2) ? "返回自愈" : sub ? `返回${SECTIONS.find((x) => x.id === sub.parent)?.label || "上一页"}` : scope === "apps" ? "返回应用设置" : "返回设置");
+    const backTarget = harness?.backHref || (connSub ? "#/settings/enhancement" : subRoute ? "#/settings/upgrades/app" : ru ? "#/settings/upgrades" : sh ? "#/settings/selfheal/boards" : (shRoundId || shPending || shLayers2 || shBoards2) ? "#/settings/selfheal" : sub ? `#/settings/${sub.parent}` : detail ? (scope === "apps" ? "#/settings/application" : "#/settings") : backHref());
+    const backLabel = harness?.backLabel || (connSub ? "返回能力增强" : subRoute ? "返回迭代升级" : ru ? "返回迭代升级" : sh ? "返回板块列表" : (shRoundId || shPending || shLayers2 || shBoards2) ? "返回自愈" : sub ? `返回${SECTIONS.find((x) => x.id === sub.parent)?.label || "上一页"}` : scope === "apps" ? "返回应用设置" : "返回设置");
     const connTitle = connectionsState.view === "wizard" ? `连接 ${connectionLabel(connectionsState.provider)}` : (connAccount?.label || (connectionsState.loaded ? `${connectionLabel(connectionsState.provider)} 账号` : "账号详情"));
-    const title = harness ? harness.title : memPipe ? "提炼与注入" : connSub ? connTitle : subRoute ? "安装历史" : ru ? ru.label.replace(/（.*?）/g, "") : shPending ? "等你决定" : shLayers2 ? "六层与定时任务" : shBoards2 ? "板块与检查策略" : sh ? sh.name : shRoundId ? (shRoundData ? `${shDay(shRoundData.startedAt)} 体检报告` : "体检报告") : appId ? (app?.name || "应用设置") : !root ? (sub?.label || item?.label || "设置") : scope === "apps" ? "应用设置" : "设置";
-    // 顶栏右侧操作：记忆手机端「⋯」/ 自愈架构图 / 能力增强「使用记录」或「取消」 / 使用记录「刷新」
-    const headAction = phone.matches && section() === "memory" && !memPipe && typeof window.piMemoryHeaderMenu === "function"
-      ? window.piMemoryHeaderMenu()
-      : section() === "selfheal" && !state().extra && !sh && !shRoundId && !shPending && !shLayers2 && !shBoards2 && !subRoute
+    const title = harness ? harness.title : connSub ? connTitle : subRoute ? "安装历史" : ru ? ru.label.replace(/（.*?）/g, "") : shPending ? "等你决定" : shLayers2 ? "六层与定时任务" : shBoards2 ? "板块与检查策略" : sh ? sh.name : shRoundId ? (shRoundData ? `${shDay(shRoundData.startedAt)} 体检报告` : "体检报告") : appId ? (app?.name || "应用设置") : !root ? (sub?.label || item?.label || "设置") : scope === "apps" ? "应用设置" : "设置";
+    // 顶栏右侧操作：自愈架构图 / 能力增强「使用记录」/ 使用记录「刷新」
+    const headAction = section() === "selfheal" && !state().extra && !sh && !shRoundId && !shPending && !shLayers2 && !shBoards2 && !subRoute
       ? h("button", { type: "button", class: "settings-head-action", "data-self-heal-arch": "", "aria-haspopup": "dialog", "aria-label": "自愈架构图：六个层与层里的板块、执行", title: "架构图", onclick: () => openSelfHealArch() },
         shArchIcon(), h("span", { class: "settings-head-action-text" }, "架构"))
       : section() === "connections" && connectionsState.view !== "wizard"
@@ -6908,7 +6904,7 @@
     devharness: devHarnessSection,
     memoryharness: memoryHarnessSection,
     reply: replySection,
-    memory: memorySection,
+    memory: memoryHarnessSection,
     notifications: notificationsSection,
     permissions: permissionsSection,
     login: loginSection,

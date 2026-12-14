@@ -54,7 +54,11 @@ export const ruleTitleOfTopic = (t: Topic): string => {
   const c = t.constraint, code = c?.ruleId ? enforcementRule(c.ruleId) : undefined;
   return (code && (c!.by === 'human' || code.fits(t.statement)) ? code.title : c?.rule?.title) ?? code?.title ?? '校验规则';
 };
-const enforcedLine = (t: Topic): string => `${topicLine(t)}（平台每轮结束后会检查：${ruleTitleOfTopic(t)}）`;
+const ruleNodeOfTopic = (t: Topic): 'turn-end' | 'deploy-request' => {
+  const c = t.constraint, code = c?.ruleId ? enforcementRule(c.ruleId) : undefined;
+  return (code && (c!.by === 'human' || code.fits(t.statement)) ? code.node : c?.rule?.node) ?? 'turn-end';
+};
+const enforcedLine = (t: Topic): string => `${topicLine(t)}（平台${ruleNodeOfTopic(t) === 'deploy-request' ? '部署登记时' : '每轮结束后'}会检查：${ruleTitleOfTopic(t)}）`;
 /** 登记到会话的规则：能用代码规则的用代码（确定性），否则带上四要素交给判定模型；观察期规则带 mode:'observe'。 */
 export const activeRuleOf = (t: Topic): ActiveRule => {
   const c = t.constraint!, code = c.ruleId ? enforcementRule(c.ruleId) : undefined;

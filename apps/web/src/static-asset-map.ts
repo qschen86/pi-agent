@@ -32,6 +32,8 @@ export const STATIC: Record<string, string> = {
   "/image-intake-store.js": "image-intake-store.js",
   "/notes.js": "notes.js",
   "/notes.css": "notes.css",
+  "/rt-desk.js": "rt-desk.js",
+  "/rt-desk.css": "rt-desk.css",
   "/note-relations.js": "note-relations.js",
   "/note-relation-graph.js": "note-relation-graph.js",
   "/ledger.js": "ledger.js",

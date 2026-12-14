@@ -214,7 +214,14 @@ export async function runPipeline(prev: PipelineState, opts: PipelineRunOptions)
     for (const t of toConstrain) {
       if (judged.splits.has(t.id)) continue;
       const c = judged.results.get(t.id);
-      if (c) t.constraint = c;
+      if (!c) continue;
+      const prev = t.constraint;
+      // 规则清单升级重判时，同一条已生效的代码规则保持原有运行模式（不把已转正的 enforce 意外退回 observe）
+      if (c.level === 'hard' && prev?.level === 'hard' && c.ruleId && prev.ruleId === c.ruleId) {
+        t.constraint = { ...c, ...(prev.mode ? { mode: prev.mode } : { mode: 'enforce' }), ...(prev.modeSince ? { modeSince: prev.modeSince } : {}) };
+      } else {
+        t.constraint = c;
+      }
     }
     if (judged.splits.size) applyConstraintSplits(topics, judged.splits, now, state);
   }

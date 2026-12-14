@@ -289,12 +289,12 @@ export function rebuildTopic(id: string, prev: Topic | undefined, members: reado
   const history = prev && statement !== prev.statement ? [...prev.history, { at: now.toISOString(), statement: prev.statement }].slice(-HISTORY_KEEP) : prev?.history ?? [];
   return {
     id, domain, project, ...(domain === 'project' && module ? { module } : {}), ...(sub ? { sub } : {}), topic: text?.topic ?? prev?.topic ?? sorted[0]!.topic, statement,
-    // 目标不按分数分层：它是后续判断“这个需求符不符合大目标”的尺子，每个新会话都要带上（人定的层优先）
-    tier: prev?.override?.tier ?? (isGoal ? 'A' : tierOf(score)), score, signals, sessionIds: sessionIds.slice(-SESSIONS_KEEP),
+    // 目标与重提自动升常驻条目保底常驻（人定的 override.tier 始终优先）
+    tier: prev?.override?.tier ?? (isGoal || prev?.autoPromoted ? 'A' : tierOf(score)), score, signals, sessionIds: sessionIds.slice(-SESSIONS_KEEP),
     evidence: evidence.slice(0, EVIDENCE_KEEP),
     ...(prev?.mergedFrom ? { mergedFrom: prev.mergedFrom } : {}),
     history, asOf: signals.lastAt, memberIds: members.map(o => o.id).sort(), basis: memberBasis(members),
-    ...(prev?.origin ? { origin: prev.origin } : {}), ...(prev?.condition ? { condition: prev.condition } : {}), ...(prev?.override ? { override: prev.override } : {}), ...(prev?.imported ? { imported: prev.imported } : {}), ...(prev?.pending ? { pending: prev.pending } : {}), ...(prev?.constraint ? { constraint: prev.constraint } : {})
+    ...(prev?.origin ? { origin: prev.origin } : {}), ...(prev?.condition ? { condition: prev.condition } : {}), ...(prev?.override ? { override: prev.override } : {}), ...(prev?.imported ? { imported: prev.imported } : {}), ...(prev?.pending ? { pending: prev.pending } : {}), ...(prev?.constraint ? { constraint: prev.constraint } : {}), ...(prev?.autoPromoted ? { autoPromoted: prev.autoPromoted } : {}), ...(prev?.reviewedAt ? { reviewedAt: prev.reviewedAt } : {}), ...(prev?.repeatReviewedAt ? { repeatReviewedAt: prev.repeatReviewedAt } : {})
   };
 }
 

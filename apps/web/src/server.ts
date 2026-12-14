@@ -36,6 +36,7 @@ import { mountPipelineRoutes } from './memory/public/pipeline/routes.js';
 import { gitTitleResolver } from './memory/public/pipeline/git-title.js';
 import { createRuleJudge } from './memory/public/pipeline/rule-judge.js';
 import { evidenceReaders } from './memory/public/pipeline/evidence-readers.js';
+import { extractUserConfirmationFact } from '../../../packages/runtime-sessions/src/memory-probes.js';
 import { RoomService } from "./room-service.js";
 import { mountRoomRoutes } from "./room-routes.js";
 /**
@@ -1144,6 +1145,12 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
       ...(options.memoryTitlePort?{samplingPort:options.memoryTitlePort}:{}),
       turnContent:(sessionId,turnNo)=>{try{const evs=runtime.store.events(sessionId).filter(e=>e.turnNo===turnNo&&e.kind==='message'&&!e.partial&&e.text);const userPrompt=evs.filter(e=>e.role==='user').map(e=>e.text!).join('\n');const assistantReply=evs.filter(e=>e.role==='assistant').map(e=>e.text!).join('\n\n');return assistantReply?{userPrompt,assistantReply}:null;}catch{return null;}},
       setRuleMode:input=>{if(!instantPipeline)throw new Error('流水线服务未启动');return instantPipeline.setRuleMode(input.topicId,{mode:input.mode,by:input.by,...(input.reason?{reason:input.reason}:{})});},
+      promoteFromRepeat:input=>{if(!instantPipeline)return{promoted:false};return instantPipeline.promoteFromRepeat(input.topicId,{changeId:input.changeId,...(input.quote?{quote:input.quote}:{}),...(input.sessionId?{sessionId:input.sessionId}:{})});},
+      reviewTopic:input=>{if(!instantPipeline)throw new Error('流水线服务未启动');return instantPipeline.reviewStaleTopic(input.topicId,{action:input.action,...(input.note?{note:input.note}:{})});},
+      revertAutoPromotedTier:input=>{if(!instantPipeline)throw new Error('流水线服务未启动');return instantPipeline.revertAutoPromotedTier(input.topicId,{...(input.note?{note:input.note}:{})});},
+      acknowledgeRepeats:input=>{if(!instantPipeline)throw new Error('流水线服务未启动');return instantPipeline.acknowledgeRepeats(input.topicId,{...(input.note?{note:input.note}:{})});},
+      deployCheckContext:sessionId=>{try{const b=runtime.store.binding(sessionId);if(!b)return null;const events=runtime.store.events(sessionId);const turnNo=b.turns.at(-1)?.turnNo??1;const lastOrigin=b.turns.at(-1)?.origin;const isAutoRetry=!!(lastOrigin&&lastOrigin.kind!=='user');return{runtime:b.runtimeKind,turnNo,userConfirmation:extractUserConfirmationFact({turns:b.turns,events,turnNo,isAutoRetry})};}catch{return null;}},
+      recordDeployCheckNotice:input=>{try{runtime.recordSystemNotice(input.sessionId,{idempotencyKey:input.key.replace(/[^A-Za-z0-9_-]/g,'-').slice(0,80),text:input.text},'platform');}catch{/* 会话不在了就不提示 */}},
       log:m=>console.warn(`[memory-harness] ${m}`)
     });
     if(typeof runtime.setPublicMemoryObserver==='function')runtime.setPublicMemoryObserver({
@@ -1159,7 +1166,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     options.shutdownSignal?.addEventListener('abort',stopPublicMemory,{once:true});runtime.on('shutdown',stopPublicMemory);
     mountPublicMemoryRoutes(app,publicMemoryService,{allowed:c=>!isPublic(c)||runtime.settings().publicControl});
     mountArchitectureRoutes(app,{allowed:c=>!isPublic(c)||runtime.settings().publicControl});
-    mountMemoryHarnessRoutes(app,memoryHarness,{allowed:c=>!isPublic(c)||runtime.settings().publicControl});
+    mountMemoryHarnessRoutes(app,memoryHarness,{allowed:c=>!isPublic(c)||runtime.settings().publicControl,localOnly:c=>!isPublic(c)});
     const stopMemoryHarness=memoryHarness.startScheduler();
     options.shutdownSignal?.addEventListener('abort',stopMemoryHarness,{once:true});runtime.on('shutdown',stopMemoryHarness);
     // v2 流水线：直接从平台会话账本提炼（独立于各 runtime 的私有记忆）；每日定时运行默认关，手动触发随时可用

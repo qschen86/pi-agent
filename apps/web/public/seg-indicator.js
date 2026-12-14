@@ -78,6 +78,7 @@
   if (window.piTabSwipe) return;
   const specs = [
     ['.dh-primary-tabs', '.dh-app', '.dh-content'],
+    ['.mh-primary-tabs', '.mh-app', '.mh-tab-panel'],
     ['.dh-subnav', '.dh-content', '#section-panel'],
     ['.fp-city-tabs', '.fp-cities', ':scope > [role="tabpanel"]:not([hidden])'],
     ['.com-tabs', '.communications', ':scope > :not(.com-heading):not(.com-tabs)'],

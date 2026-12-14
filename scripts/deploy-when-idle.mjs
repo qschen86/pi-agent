@@ -1208,6 +1208,44 @@ export function enqueue(input) {
 
 /* ------------------------------ request ------------------------------ */
 
+/**
+ * 部署登记节点核对（记忆 harness 第三步 3B）：
+ * 受管会话通过命令行登记部署前，询问本机 Web 服务的 /api/memory/harness/deploy-check。
+ * - 观察期（observe）：返回 allow=true 并附带提示，照常入队；
+ * - 转正后（enforce）且未通过：返回 allow=false，拒绝入队并把原因回给会话；
+ * - 服务不可达 / 超时 / 非受管终端：安全放行，不卡死紧急发布。
+ */
+export async function checkDeployGate(input, opts = {}) {
+  const sessionId = typeof input?.sessionId === "string" && input.sessionId.trim() ? input.sessionId.trim() : null;
+  if (!sessionId) return { allow: true, action: "skipped", problems: [], fixes: [] };
+  const baseUrl = opts.baseUrl ?? BASE;
+  const timeoutMs = opts.timeoutMs ?? 3000;
+  const fetchImpl = opts.fetchImpl ?? fetch;
+  try {
+    const r = await fetchImpl(`${baseUrl}/api/memory/harness/deploy-check`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: baseUrl },
+      body: JSON.stringify({
+        sessionId,
+        sha: input.sha ?? "",
+        ref: input.ref ?? "",
+        source: input.source ?? "cli",
+        ...(input.action ? { action: input.action } : {})
+      }),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    if (!r.ok) return { allow: true, action: "unavailable", problems: [], fixes: [] };
+    const body = await r.json().catch(() => null);
+    if (!body || typeof body !== "object") return { allow: true, action: "unavailable", problems: [], fixes: [] };
+    const problems = Array.isArray(body.problems) ? body.problems.map(String).filter(Boolean) : [];
+    const fixes = Array.isArray(body.fixes) ? body.fixes.map(String).filter(Boolean) : [];
+    if (body.allow === false) return { allow: false, action: String(body.action || "block"), problems, fixes };
+    return { allow: true, action: String(body.action || "pass"), problems, fixes };
+  } catch {
+    return { allow: true, action: "unavailable", problems: [], fixes: [] };
+  }
+}
+
 function arg(argv, name) { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; }
 
 async function request(argv) {
@@ -1227,6 +1265,15 @@ async function request(argv) {
   const designEvidenceBypass = evidenceBypassIdx >= 0 ? String(argv[evidenceBypassIdx + 1] ?? "").trim() : undefined;
   if (designEvidenceBypass !== undefined && designEvidenceBypass.length < 6) { console.error("--design-evidence-bypass 必须写原因（至少 6 个字），例如：--design-evidence-bypass \"线上故障热修，来不及补界面证据\""); process.exit(2); }
   if (designPolishBypass !== undefined && designPolishBypass.length < 6) { console.error("--design-polish-bypass 必须写原因（至少 6 个字），例如：--design-polish-bypass \"线上故障热修，界面检查环境不可用\""); process.exit(2); }
+  const gate = await checkDeployGate({ sessionId: who.id ?? null, sha, ref, source: "cli" });
+  if (!gate.allow) {
+    console.error(`部署登记被拦截（deploy-request）：${gate.problems.join("；") || "未满足部署前置强约束"}`);
+    if (gate.fixes.length) console.error(gate.fixes.join("\n"));
+    process.exit(2);
+  }
+  if (gate.action === "observe" && gate.problems.length) {
+    console.log(`ℹ 部署登记核对（观察期，只记不拦）：${gate.problems.join("；")}`);
+  }
   let r;
   try { r = enqueue({ repo, sha, ref, notifySession: who.id ?? null, hours, ...(designPolishBypass ? { designPolishBypass } : {}), ...(designEvidenceBypass ? { designEvidenceBypass } : {}) }); }
   catch (e) { console.error(e.message); process.exit(2); }

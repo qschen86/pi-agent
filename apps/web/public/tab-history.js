@@ -29,6 +29,7 @@
     ".stats-domains", // 统计：模块（地址跟着变）
     ".stats-metrics", // 统计：指标（地址跟着变）
     ".com-tabs", // 通讯录：总览 / 联系人 / 同步与权限
+    ".mh-primary-tabs", // 记忆 harness：概览 / 记忆库 / 配置（地址跟着变）
     ".pm-viewtabs", // 记忆 / 记忆架构：分类 / 动态
     ".rt-memory-tabs", // 会话详情：记录类型
     ".rt-tabs", // 会话详情 / 对比：页签

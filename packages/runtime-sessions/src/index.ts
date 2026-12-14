@@ -45,8 +45,10 @@ export { PiRpcClient } from "./pi-client.js";
 
 export * from "./execution-budget.js";
 export { withHostMutex } from "./host-mutex.js";
-export { QUICK_REPLY_CONFIG, QUICK_REPLY_POLICY_VERSION, MAX_REPLIES, AUTO_REDEPLOY_LIMIT, QUICK_ACTION_LABELS, RETRY_REPLY, canonicalizeQuickActions, quickActionLabel, QuickReplyService, lastAssistantMessage, lastTurnEnd, quickReplyPrompt, validateQuickReplies } from "./quick-replies.js";
+export { QUICK_REPLY_CONFIG, QUICK_REPLY_POLICY_VERSION, MAX_REPLIES, AUTO_REDEPLOY_LIMIT, QUICK_ACTION_LABELS, RETRY_REPLY, canonicalizeQuickActions, quickActionLabel, QuickReplyService, lastAssistantMessage, lastTurnEnd, quickReplyPrompt, validateQuickReplies, withDeploymentPriority, withPhasePlanGuard, nextPhaseQuickReply } from "./quick-replies.js";
 export type { QuickReply, QuickReplyResult } from "./quick-replies.js";
+export { PHASE_PLAN_CONFIG, PHASE_PLAN_POLICY_VERSION, PHASE_STATUS_LABELS, PHASE_STATUS_VALUES, PhasePlanService, applyDeploymentEventToPhasePlan, applyManualPhaseEdit, applyPhasePlanPatches, extractPhaseTurnContext, flattenLeafPhases, formatPhasePlanForPrompt, isActionablePhaseStatus, isPhaseStatus, isTerminalPhaseStatus, nextActivePhase, nextPendingPhase, phaseCreatePrompt, phasePatchPrompt, phasePlanQuickReplyContext, phasePlanStats, readyToDeployPhases, remainingPhases, rollupParentStatuses, shouldAttemptPhasePlanCreate, validatePhaseCreate, validatePhasePatch } from "./phase-plan.js";
+export type { ManualPhaseEdit, PhaseCreateResult, PhaseHandoffRef, PhaseItem, PhasePatchContext, PhasePlanPatch, PhasePlanStats, PhaseStatus, PhaseTurnContext, SessionPhasePlan } from "./phase-plan.js";
 export { DIGEST_ARTIFACT_EXTS, TURN_DIGEST_CONFIG, TURN_DIGEST_POLICY_VERSION, TurnDigestService, isAllowedDigestArtifactRef, turnDigestPrompt, turnDigestSource, validateTurnDigest } from "./turn-digest.js";
 export type { StoredTurnDigest, TurnDigest, TurnDigestArtifact } from "./turn-digest.js";
 export { PlatformSkillSwitches, PlatformSkillSwitchError, type PlatformSkillSwitchesView } from "./platform-skill-switches.js";

@@ -225,6 +225,8 @@ export interface SessionBinding {
   turnSummaries?: Record<string, StoredTurnSummary>;
   /** 摘要回复：用户轮次号 → 本轮回复的结构化摘要（deepseek-flash 生成，见 turn-digest.ts） */
   turnDigests?: Record<string, import("./turn-digest.js").StoredTurnDigest>;
+  /** 会话阶段计划：大项目拆分多阶段时的进度账本（仅平台元数据，跨接续继承，不改 bindingRevision） */
+  phasePlan?: import("./phase-plan.js").SessionPhasePlan;
   /** 本会话已自动触发「重新部署」的次数：服务端累计，最多 AUTO_REDEPLOY_LIMIT 次；手动点击不计入。 */
   autoRedeployCount?: number;
   observation: ObservationStatus;
@@ -862,7 +864,7 @@ export interface DirectoryEntry {
 
 export interface StoredQuickReplies {
   eventKey: string;
-  replies: Array<{ label: string; text: string; action?: "deploy" | "archive" }>;
+  replies: Array<{ label: string; text: string; action?: "deploy" | "archive"; phaseId?: string }>;
   /** 本轮一句话结论（deepseek-flash 异步生成，前端卡片标明「摘要」） */
   headline?: string;
   /** 仅当助手明确提出待拍板/确认事项时存在（宁漏勿误） */

@@ -20,7 +20,7 @@ import { appendChanges, diffChanges } from './changes.js';
 import { applyReviewUnits, prepareManualReview, type ReviewSummary } from './manual-review.js';
 import type { HeldDistill, PipelineState } from './types.js';
 import { rebuildTopic, topicIdFor } from './topics.js';
-import { HUMAN_SCOPE_KEEP, PERSONAL_SUBS, PROGRESS_SUB, trimRuns, type ChangeEntry, type RuleSpec, type Domain, type HumanScopeLabel, type Observation, type PendingObservation, type PersonalSub, type RunRecord, type Shipped, type Topic } from './types.js';
+import { HUMAN_SCOPE_KEEP, PERSONAL_SUBS, PROGRESS_SUB, trimRuns, type ChangeEntry, type RuleSpec, type Domain, type HumanScopeLabel, type Observation, type PendingObservation, type PersonalSub, type RunRecord, type Shipped, type Tier, type Topic } from './types.js';
 
 export const FEED_UNREAD_DEFAULT_DAYS = 7;
 /** 不计入未读的变更来源：用户自己的裁决 */
@@ -587,6 +587,142 @@ export class PipelineService {
       this.store.write(st);
       try { this.opts.onChange?.(); } catch { /* 索引下次读取时会重新生成 */ }
       return { topicId: t.id, topic: t.topic, ruleId, mode: input.mode, modeSince: at };
+    } finally { release(); }
+  }
+
+  /**
+   * 按需层（B）条目在会话中途仍被重提 → 自动升为常驻（A）并记变更（第二步 2C）。
+   * 若用户已显式设定 override.tier（例如曾一键退回按需），尊重人工决定不再自动升级。
+   */
+  promoteFromRepeat(topicId: string, input: { changeId: string; quote?: string; sessionId?: string }): { promoted: boolean; change?: ChangeEntry } {
+    if (this.running) return { promoted: false };
+    const release = this.store.acquire(this.now().getTime());
+    if (!release) return { promoted: false };
+    try {
+      const st = this.store.read();
+      const t = st.topics[topicId];
+      if (!t || t.pending || t.tier !== 'B' || t.override?.tier) return { promoted: false };
+      const at = this.now().toISOString();
+      t.tier = 'A';
+      t.autoPromoted = { from: 'B', at, changeId: input.changeId };
+      const change: ChangeEntry = {
+        id: createHash('sha256').update(`${at}|auto-promote|${t.id}|${input.changeId}`).digest('hex').slice(0, 12),
+        at, kind: 'promoted', topicId: t.id, topic: t.topic, statement: t.statement,
+        tier: 'A', domain: t.domain, project: t.project, trigger: 'schedule',
+        ...(input.quote ? { quote: input.quote } : {}),
+        ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+        note: '按需条目在会话中途被重提，已自动升为常驻（可在记忆详情一键退回按需）'
+      };
+      appendChanges(st, [change]);
+      this.store.write(st);
+      try { this.opts.onChange?.(); } catch { /* 索引下次读取时会重新生成 */ }
+      return { promoted: true, change };
+    } finally { release(); }
+  }
+
+  /**
+   * 人把「重提自动升常驻」的条目一键退回按需（第二步 2C）：
+   * 清除 autoPromoted 并写 override.tier = 'B'，之后流水线与重提自动处置均不再升回常驻。
+   */
+  revertAutoPromotedTier(topicId: string, input: { note?: unknown } = {}): { topicId: string; topic: string; tier: 'B'; change: ChangeEntry } {
+    if (this.running) throw new PipelineError('busy', '流水线正在运行，稍后再试');
+    const note = typeof input.note === 'string' && input.note.trim() ? input.note.trim().slice(0, 120) : undefined;
+    const release = this.store.acquire(this.now().getTime());
+    if (!release) throw new PipelineError('busy', '别的进程正在运行流水线，稍后再试');
+    try {
+      const st = this.store.read();
+      const t = st.topics[topicId];
+      if (!t || t.pending) throw new PipelineError('not-found', '这条记忆不在了（可能已被合并或移除）');
+      if (t.tier !== 'A') throw new PipelineError('invalid-input', '这条记忆当前不是常驻层，无需退回按需');
+      const at = this.now().toISOString();
+      t.tier = 'B';
+      delete t.autoPromoted;
+      t.override = { ...(t.override ?? {}), tier: 'B', reason: note || '你把自动升常驻的记忆退回按需', at };
+      const change: ChangeEntry = {
+        id: createHash('sha256').update(`${at}|human|revert-tier|${t.id}`).digest('hex').slice(0, 12),
+        at, kind: 'demoted', topicId: t.id, topic: t.topic, statement: t.statement,
+        tier: 'B', domain: t.domain, project: t.project, trigger: 'human',
+        note: `你把记忆退回按需层${note ? `（${note}）` : ''}`
+      };
+      appendChanges(st, [change]);
+      this.store.write(st);
+      try { this.opts.onChange?.(); } catch { /* 索引下次读取时会重新生成 */ }
+      return { topicId: t.id, topic: t.topic, tier: 'B', change };
+    } finally { release(); }
+  }
+
+  /**
+   * 90 天久未复核条目的人工处置（第二步 2C）：
+   * - keep：写入 reviewedAt 重置 90 天复核期；
+   * - demote-material：降为素材层（不再注入、不再进按需索引，清除自动升常驻与层级锁定）。
+   */
+  reviewStaleTopic(topicId: string, input: { action: 'keep' | 'demote-material'; note?: unknown }): { topicId: string; topic: string; action: 'keep' | 'demote-material'; tier: Tier; reviewedAt?: string; change: ChangeEntry } {
+    if (input.action !== 'keep' && input.action !== 'demote-material') throw new PipelineError('invalid-input', 'action 必须是 keep 或 demote-material');
+    if (this.running) throw new PipelineError('busy', '流水线正在运行，稍后再试');
+    const note = typeof input.note === 'string' && input.note.trim() ? input.note.trim().slice(0, 120) : undefined;
+    const release = this.store.acquire(this.now().getTime());
+    if (!release) throw new PipelineError('busy', '别的进程正在运行流水线，稍后再试');
+    try {
+      const st = this.store.read();
+      const t = st.topics[topicId];
+      if (!t || t.pending) throw new PipelineError('not-found', '这条记忆不在了（可能已被合并或移除）');
+      if (t.tier === 'material') throw new PipelineError('invalid-input', '这条记忆已经在素材层');
+      const at = this.now().toISOString();
+      let change: ChangeEntry;
+      if (input.action === 'keep') {
+        t.reviewedAt = at;
+        change = {
+          id: createHash('sha256').update(`${at}|human|review-keep|${t.id}`).digest('hex').slice(0, 12),
+          at, kind: 'updated', topicId: t.id, topic: t.topic, statement: t.statement,
+          tier: t.tier, domain: t.domain, project: t.project, trigger: 'human',
+          note: `你复核后选择保留（90 天复核期重置）${note ? `：${note}` : ''}`
+        };
+      } else {
+        t.tier = 'material';
+        delete t.autoPromoted;
+        if (t.override) {
+          const { tier: _dropTier, ...rest } = t.override;
+          if (rest.statement || rest.scope) t.override = rest;
+          else delete t.override;
+        }
+        change = {
+          id: createHash('sha256').update(`${at}|human|review-demote|${t.id}`).digest('hex').slice(0, 12),
+          at, kind: 'demoted', topicId: t.id, topic: t.topic, statement: t.statement,
+          tier: 'material', domain: t.domain, project: t.project, trigger: 'human',
+          note: `久未复核，你决定降为素材${note ? `：${note}` : ''}`
+        };
+      }
+      appendChanges(st, [change]);
+      this.store.write(st);
+      try { this.opts.onChange?.(); } catch { /* 索引下次读取时会重新生成 */ }
+      return { topicId: t.id, topic: t.topic, action: input.action, tier: t.tier, ...(t.reviewedAt ? { reviewedAt: t.reviewedAt } : {}), change };
+    } finally { release(); }
+  }
+
+  /**
+   * 人工核查重提告警（第三步 3A）：写入 repeatReviewedAt，把已核查的历史重提清出首页「等你拍板」提醒，不影响台账留痕。
+   */
+  acknowledgeRepeats(topicId: string, input: { note?: unknown } = {}): { topicId: string; topic: string; repeatReviewedAt: string; change: ChangeEntry } {
+    if (this.running) throw new PipelineError('busy', '流水线正在运行，稍后再试');
+    const note = typeof input.note === 'string' && input.note.trim() ? input.note.trim().slice(0, 120) : undefined;
+    const release = this.store.acquire(this.now().getTime());
+    if (!release) throw new PipelineError('busy', '别的进程正在运行流水线，稍后再试');
+    try {
+      const st = this.store.read();
+      const t = st.topics[topicId];
+      if (!t || t.pending) throw new PipelineError('not-found', '这条记忆不在了（可能已被合并或移除）');
+      if (t.tier === 'material') throw new PipelineError('invalid-input', '素材层条目无需核查重提');
+      const at = this.now().toISOString();
+      t.repeatReviewedAt = at;
+      const change: ChangeEntry = {
+        id: createHash('sha256').update(`${at}|human|ack-repeats|${t.id}`).digest('hex').slice(0, 12),
+        at, kind: 'updated', topicId: t.id, topic: t.topic, statement: t.statement,
+        tier: t.tier, domain: t.domain, project: t.project, trigger: 'human',
+        note: `已核查历史重提并清出首页提醒${note ? `：${note}` : ''}`
+      };
+      appendChanges(st, [change]);
+      this.store.write(st);
+      return { topicId: t.id, topic: t.topic, repeatReviewedAt: at, change };
     } finally { release(); }
   }
 

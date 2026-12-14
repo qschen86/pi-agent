@@ -69,7 +69,16 @@ export function withDeployFallback(
   if (looksLikeChoice(result.replies)) return result;
   // 共享目录会话不知道自己改了什么，混着别的会话的未提交改动：不去挤模型的建议
   if (result.replies.length && input.deploy.mode !== "worktree") return result;
-  return { ...result, replies: [deployReply(input.deploy), ...result.replies].slice(0, MAX_REPLIES) };
+  const prepended = [deployReply(input.deploy), ...result.replies];
+  if (prepended.length <= MAX_REPLIES) return { ...result, replies: prepended };
+  // 若被挤掉的尾部项是阶段计划保底项（带 phaseId），优先裁掉前面的非阶段项以保留主线入口
+  const dropped = prepended.slice(MAX_REPLIES);
+  const kept = prepended.slice(0, MAX_REPLIES);
+  const droppedPhase = dropped.find((r) => r.phaseId);
+  if (droppedPhase && !kept.some((r) => r.phaseId)) {
+    kept[MAX_REPLIES - 1] = droppedPhase;
+  }
+  return { ...result, replies: kept };
 }
 
 /**
