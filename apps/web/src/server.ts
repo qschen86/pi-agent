@@ -283,6 +283,8 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
   policyBookPort?: ModelInvocationPort;
   /** 可选应用开关（设置里启用 / 关闭）：edition 'full' 是完整实例（默认全开，保持现状）；'homebrew' 是公开版（默认只开基础）。不传按完整实例。 */
   openSourceRelease?: ReleaseService;
+  /** 开源发布 → 官网 heji.pro 同步（只在维护实例里有） */
+  hejiSiteSync?: Pick<import('./heji-site-sync.js').HejiSiteSync, 'status' | 'sync'>;
   appSwitches?: { edition: 'full' | 'homebrew' };
   /** 产物智能打标：点「加入产物」时按内容选标签；不传则接口返回 503。 */
   artifactTagPort?: ModelInvocationPort;
@@ -338,7 +340,8 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     options.shutdownSignal?.addEventListener("abort", () => { if (timer) clearTimeout(timer); clearInterval(tick); }, { once: true });
   }
   let recordAuth:RuntimeRecordAuth|undefined;
-  if(options.runtime?.setRecordAccessProvider){recordAuth=new RuntimeRecordAuth(stableRecordRoot(),`http://127.0.0.1:${options.proxyPort??options.port??8780}`);options.runtime.setRecordAccessProvider((binding,turn)=>recordAuth!.issue(binding.platformSessionId,turn));options.runtime.on('session',({platformSessionId}:{platformSessionId:string})=>{const binding=options.runtime!.store.binding(platformSessionId);recordAuth?.retain(platformSessionId,binding&&!binding.archived?binding.turns.filter(t=>t.status==='running'||t.status==='waiting-input').map(t=>t.clientMessageId):[]);});options.runtime.on("archived",({platformSessionId}:{platformSessionId:string})=>recordAuth?.revoke(platformSessionId));options.shutdownSignal?.addEventListener("abort",()=>recordAuth?.dispose(),{once:true});}
+  if(options.runtime?.setRecordAccessProvider){recordAuth=new RuntimeRecordAuth(stableRecordRoot(),`http://127.0.0.1:${options.proxyPort??options.port??8780}`);// 记录入口写的是笔记 / 待办 / 日程：笔记应用关闭时不再把入口交给模型，免得它去写一个已关闭的应用。
+    options.runtime.setRecordAccessProvider((binding,turn)=>appSwitches&&!appSwitches.enabled('notes')?undefined:recordAuth!.issue(binding.platformSessionId,turn));options.runtime.on('session',({platformSessionId}:{platformSessionId:string})=>{const binding=options.runtime!.store.binding(platformSessionId);recordAuth?.retain(platformSessionId,binding&&!binding.archived?binding.turns.filter(t=>t.status==='running'||t.status==='waiting-input').map(t=>t.clientMessageId):[]);});options.runtime.on("archived",({platformSessionId}:{platformSessionId:string})=>recordAuth?.revoke(platformSessionId));options.shutdownSignal?.addEventListener("abort",()=>recordAuth?.dispose(),{once:true});}
   const staticEncodings=new StaticEncodings(options.staticEncodingDir??join(PUBLIC_DIR,".precompressed"),options.staticCompression??process.env["PI_WEB_STATIC_COMPRESSION"]!=="0");
   const verifyService = options.verifyService;
 
@@ -675,6 +678,12 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
   });
   mountDiagnosticsRoutes(app, diagnostics);
   mountSelfHealRoutes(app, diagnostics);
+  // harness 成绩单（docs/requirements/harness-scorecard）：只读——状态、最近 7 天滚动预览、上一份发出的周成绩单
+  app.get("/api/harness-scorecard", (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const s = diagnostics?.harnessScorecard;
+    return s ? c.json(s.snapshot()) : c.json({ error: "harness 成绩单没有接上", code: "HARNESS_SCORECARD_OFF" }, 404);
+  });
   app.get("/api/diagnostics/cache-alerts/:id", (c) => {
     c.header("Cache-Control", "private, no-store");
     if (!options.cacheAlerts) return c.json({ error: "缓存异常监控未开启", code: "CACHE_ALERTS_OFF" }, 404);
@@ -770,6 +779,11 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
       const body = await c.req.json<{ id?: string }>();
       return openSourceRelease.retry(body.id);
     }));
+    const siteSync = options.hejiSiteSync;
+    if (siteSync) {
+      app.get('/api/open-source-release/site', c => releaseRequest(c, () => siteSync.status()));
+      app.post('/api/open-source-release/site/sync', c => releaseRequest(c, () => siteSync.sync()));
+    }
   }
 
   // 小游戏里的「小马伙伴」：固定 DeepSeek Flash、关闭推理；人设与儿童安全边界都在服务端。
@@ -1149,6 +1163,12 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
       reviewTopic:input=>{if(!instantPipeline)throw new Error('流水线服务未启动');return instantPipeline.reviewStaleTopic(input.topicId,{action:input.action,...(input.note?{note:input.note}:{})});},
       revertAutoPromotedTier:input=>{if(!instantPipeline)throw new Error('流水线服务未启动');return instantPipeline.revertAutoPromotedTier(input.topicId,{...(input.note?{note:input.note}:{})});},
       acknowledgeRepeats:input=>{if(!instantPipeline)throw new Error('流水线服务未启动');return instantPipeline.acknowledgeRepeats(input.topicId,{...(input.note?{note:input.note}:{})});},
+      // 第三步 3C：分流与移交（归属 / 注入方式 / 移交通道 / 存量审计）
+      setOwnership:input=>{if(!instantPipeline)throw new Error('流水线服务未启动');return instantPipeline.setOwnership(input.topicId,{area:input.area});},
+      setInjectMode:input=>{if(!instantPipeline)throw new Error('流水线服务未启动');return instantPipeline.setInjectMode(input.topicId,{mode:input.mode});},
+      handoffAction:input=>{if(!instantPipeline)throw new Error('流水线服务未启动');const{topicId,...rest}=input;return instantPipeline.handoffAction(topicId,rest);},
+      ownershipAuditEstimate:()=>{if(!instantPipeline)throw new Error('流水线服务未启动');return instantPipeline.ownershipAuditEstimate();},
+      auditOwnership:()=>{if(!instantPipeline)throw new Error('流水线服务未启动');return instantPipeline.auditOwnership();},
       deployCheckContext:sessionId=>{try{const b=runtime.store.binding(sessionId);if(!b)return null;const events=runtime.store.events(sessionId);const turnNo=b.turns.at(-1)?.turnNo??1;const lastOrigin=b.turns.at(-1)?.origin;const isAutoRetry=!!(lastOrigin&&lastOrigin.kind!=='user');return{runtime:b.runtimeKind,turnNo,userConfirmation:extractUserConfirmationFact({turns:b.turns,events,turnNo,isAutoRetry})};}catch{return null;}},
       recordDeployCheckNotice:input=>{try{runtime.recordSystemNotice(input.sessionId,{idempotencyKey:input.key.replace(/[^A-Za-z0-9_-]/g,'-').slice(0,80),text:input.text},'platform');}catch{/* 会话不在了就不提示 */}},
       log:m=>console.warn(`[memory-harness] ${m}`)
@@ -1177,7 +1197,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
         if (!notice) return;
         try { svc.serviceNotifications.publish(notice); } catch (e) { console.warn(`[memory-pipeline] 待决策通知写入失败：${(e as Error).message}`); }
       };
-      const pipeline=new PipelineService({dataDir:ledgerDir,root:pipelineRoot(ledgerDir),port:options.memoryTitlePort,enabled:()=>publicMemoryService?.settings().pipelineEnabled===true,log:m=>console.warn(`[memory-pipeline] ${m}`),
+      const pipeline=new PipelineService({dataDir:ledgerDir,root:pipelineRoot(ledgerDir),port:options.memoryTitlePort,repoRoot:resolveRepoRoot(fileURLToPath(new URL("../../../", import.meta.url))),enabled:()=>publicMemoryService?.settings().pipelineEnabled===true,log:m=>console.warn(`[memory-pipeline] ${m}`),
         onChange:()=>{try{publicMemoryService?.ensureIndex();}catch{/* 接口兜底 */}},
         onSettled:counts=>publishMemoryPending(counts),
         // 每日提炼被闸门挂起（待提炼的太多）：记一条通知，请人确认后再继续（v4.33）
@@ -1459,7 +1479,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     const diagnostic = diagnostics?.noteDecoration(note.id);
     return { ...note, ...(links?.length ? { sessions: links } : {}), ...(diagnostic ? { diagnostic } : {}) };
   }));
-  app.post("/api/runtime-sessions/:id/records",c=>handle(c,async()=>{
+  app.post("/api/runtime-sessions/:id/records",c=>appSwitches&&!appSwitches.enabled('notes')?c.json({error:'这个应用没有启用，可以在设置 → 应用里打开',code:'APP_DISABLED'},404):handle(c,async()=>{
     if(!recordAuth||!options.runtime)throw new RelationError("记录能力不可用",503);
     const id=c.req.param("id"),proof=recordAuth.verify(id,c.req.header("x-pi-record-capability"));
     const binding=options.runtime.store.binding(id);if(!binding||binding.archived)throw new RelationError("会话已归档或删除",403);

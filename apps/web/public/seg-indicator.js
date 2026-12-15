@@ -78,7 +78,6 @@
   if (window.piTabSwipe) return;
   const specs = [
     ['.dh-primary-tabs', '.dh-app', '.dh-content'],
-    ['.mh-primary-tabs', '.mh-app', '.mh-tab-panel'],
     ['.dh-subnav', '.dh-content', '#section-panel'],
     ['.fp-city-tabs', '.fp-cities', ':scope > [role="tabpanel"]:not([hidden])'],
     ['.com-tabs', '.communications', ':scope > :not(.com-heading):not(.com-tabs)'],
@@ -91,7 +90,8 @@
     ['.rt-config-nav', '.rt-config', ':scope > .rt-config-pane[data-rt-pane-active="true"]'],
     ['.rtc-lane-tabs', '.rtc-side, .room-round', '.rtc-cards, .room-round-cards'],
     ['.rt-tabs', '.rtc-page, .rt-center, .room-round', ':scope > :not(:has(.rt-tabs)):not(.rt-tabs)'],
-    ['.sh2-metric-tabs', '.sh2-metrics', '.sh2-metric-panel:not([hidden])']
+    ['.sh2-metric-tabs', '.sh2-metrics', '.sh2-metric-panel:not([hidden])'],
+    ['.settings-remote-tabs', '.settings-app', '[data-remote-tab-panel]']
     // 产物库的分类已经改成页面上的分区（不再是切一部分内容的 tab），这里没有可仲裁的组。
   ];
   const active = el => el.matches('.active, [aria-selected=true], [aria-pressed=true]');

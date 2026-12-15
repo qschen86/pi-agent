@@ -723,7 +723,7 @@ function md(v){return shDate(v,{dateStyle:'short'}).slice(5);}
 function hhmm(v){return shDate(v,{hour:'2-digit',minute:'2-digit',hour12:false});}
 // 应用名要等汇总读到才知道：读到后就地补上设置顶栏的标题与返回（同 dev-harness 的做法）。
 function syncHeader(){const head=shell?.closest('.settings-app')?.querySelector('.settings-app-head');if(!head)return;const nav=navigation();const h1=head.querySelector('.settings-app-title h1');if(h1&&(window.matchMedia('(max-width: 760px)').matches||nav.internal))h1.textContent=nav.title;const back=head.querySelector('.settings-back');if(back){back.setAttribute('href',nav.backHref);back.setAttribute('aria-label',nav.backLabel);}}
-function paintPage(){syncHeader();const r=routeInfo();if(r.kind==='home')paintHome();else if(r.kind==='records')paintRecords();else if(r.kind==='todos')paintTodos();else if(r.kind==='app')paintApp(r.appId);else if(r.kind==='approve')paintApprove(r);else return;window.piSegSync?.();}
+function paintPage(){syncHeader();const r=routeInfo();if(r.kind!=='home')app?.classList.remove('is-harness-home');if(r.kind==='home')paintHome();else if(r.kind==='records')paintRecords();else if(r.kind==='todos')paintTodos();else if(r.kind==='app')paintApp(r.appId);else if(r.kind==='approve')paintApprove(r);else return;window.piSegSync?.();}
 function repaintPage(kinds){const k=routeInfo().kind;if(kinds.includes(k)&&shell?.isConnected)paintPage();}
 async function loadOverview(){
  if(ovLoading)return;ovLoading=true;ovError='';
@@ -738,8 +738,6 @@ function ovGate(){
  if(!ovLoading)void loadOverview();
  return '<div class="dh-home-skel" role="status" aria-label="正在读取"><div class="skeleton dh-skel-card"></div><div class="skeleton dh-skel-line"></div><div class="skeleton dh-skel-line dh-skel-short"></div></div>';
 }
-const STATUS_ICON={ok:'<path d="M5 12l5 5L20 7"/>',warn:'<path d="M12 8v5M12 16.5v.5"/><circle cx="12" cy="12" r="9"/>',bad:'<path d="M12 3l9.5 17h-19z"/><path d="M12 10v4M12 17v.5"/>'};
-function statusIcon(tone){return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${STATUS_ICON[tone]||STATUS_ICON.ok}</svg>`;}
 const ISSUE_VIEW=(f)=>`${f.viewport==='pc'?'电脑':f.viewport==='phone'?'手机':''}${f.theme==='dark'?'夜间':f.theme==='light'?'浅色':''}`;
 function issueRow(x,acts,parked){
  const seen=parked?(x.judgedAt?`${md(x.judgedAt)} 放着`:'先放着'):x.regressed?'修好后又出现':x.fresh?'这次新发现':x.seen>1?`第 ${x.seen} 次看到`:'';
@@ -749,6 +747,22 @@ function issueRow(x,acts,parked){
 // 「先放着」的问题：收在一行里，点开能重新处理。重画页面时保留展开状态（parkedOpen）。
 function parkedRows(list,action){return list.map((x,k)=>issueRow(x,`<button type="button" class="btn small ghost" data-action="${action(k)}" aria-label="重新处理：${esc(x.message)}">重新处理</button>`,true)).join('');}
 function parkedBlock(key,list,action){return list.length?`<details class="dh-parked" data-parked="${esc(key)}"${parkedOpen.has(key)?' open':''}><summary>先放着的 ${list.length} 条</summary><ul class="dh-issues">${parkedRows(list,action)}</ul></details>`:'';}
+// 「谁」：会话按运行时出图标（Codex / Claude / Antigravity / QoderCN；Pi 按所用模型系列），看图模型按模型系列出图标。
+// 图标与名字复用会话列表那一套（logos.js / runtime.js / runtime-chat.js），读不到就只写名字。
+const WHO_RUNTIME_LOGO={codex:'codexmark','claude-code':'claude',antigravity:'gemini',qodercn:'qoderapp'};
+const WHO_RUNTIME_NAME={codex:'Codex','claude-code':'Claude',pi:'Pi',antigravity:'Antigravity',qodercn:'QoderCN'};
+function whoFamily(model){return model&&typeof rtFamily==='function'?rtFamily(String(model)):null;}
+function runtimeWho(j){
+ const kind=j?.runtimeKind;if(!kind)return null;
+ return {name:WHO_RUNTIME_NAME[kind]||kind,logo:WHO_RUNTIME_LOGO[kind]||(kind==='pi'?whoFamily(j.model)?.id:'')||''};
+}
+function modelWho(model){
+ const fam=whoFamily(model),short=String(model).split('/').pop(),parts=short.split('-');
+ const name=fam&&parts[0].toLowerCase()===fam.id?[fam.label,...parts.slice(1).map(w=>w.charAt(0).toUpperCase()+w.slice(1))].join(' '):short;
+ return {name,logo:fam?.id||''};
+}
+function whoLogo(w){return w?.logo&&typeof piLogoSrc==='function'?`<img class="dh-who-logo" src="${esc(piLogoSrc(w.logo))}" alt="" width="16" height="16" decoding="async">`:'';}
+function whoTag(w,tail){return `<span class="dh-who">${whoLogo(w)}${esc(w.name)}${tail?` ${esc(tail)}`:''}</span>`;}
 function decisionCard(d,i,first){
  const a=ovApp(d.appId),who=a?esc(a.name):'平台';
  if(d.kind==='contract'){const no=revNo(d.revision);return `<article class="card dh-todo"><div class="dh-todo-head">${appIcon(a,'dh-appicon is-sm')}<span class="muted">${who} · 风格变更</span><span class="badge accent">待批准</span></div><h3>${esc(d.title)} · ${esc(no)}</h3><p class="muted">${esc(d.detail)}</p><div class="dh-todo-actions"><button type="button" class="btn${first?' primary':''}" data-action="openApprove('${esc(d.appId)}-${esc(d.revision)}')">看对比并批准</button>${d.aiJob&&!d.aiJob.gone?`<a class="btn ghost" href="#/rt/${esc(encodeURIComponent(d.aiJob.sessionId))}">打开会话</a>`:''}<button type="button" class="btn ghost" data-action="dismissDecision(${i})">先不改</button></div></article>`;}
@@ -756,41 +770,50 @@ function decisionCard(d,i,first){
   // 有问题清单的页面逐条判定（先放着 / 不是问题），剩下的一页一个会话一起修；还没按清单评过的页面只能整张卡处理。
   const j=d.aiJob,starting=fixing[d.id],byIssue=Array.isArray(d.issues),list=byIssue?d.issues:(d.findings||[]),n=list.length||1,parked=d.parked||[];
   // 让 AI 修的进度：正在修 / 这轮停了还没有新评审 / 修过一次复查还有问题
-  const state=starting?{badge:'正在交给 AI',text:'正在新建会话…'}:!j||j.gone?null:j.busy?{badge:'AI 正在修',text:'AI 在独立工作区改这一页，改完平台会自动检查并重新评审。'}:Date.parse(j.createdAt)>Date.parse(d.at)?{badge:'等复查',text:'AI 这轮停下了，还没有新的评审结果。打开会话看它改了什么，或者再让它修一次。'}:{badge:'复查仍有问题',text:`AI 修过一次，重新评审还有 ${n} 个问题。`};
+  // 写清是谁：修的是哪个运行时的会话、评审是哪个看图模型（不笼统写 AI）
+  const fixer=runtimeWho(j),rev=d.reviewer?modelWho(d.reviewer):null,fx=fixer?.name||'AI',rv=rev?`由 ${rev.name} `:'';
+  const state=starting?{badge:'正在交给 AI',text:'正在新建会话…'}:!j||j.gone?null:j.busy?{badge:`${fx} 正在修`,who:fixer,text:`${fx} 在独立工作区改这一页，改完平台会自动检查并${rv}重新评审。`}:Date.parse(j.createdAt)>Date.parse(d.at)?{badge:'等复查',who:fixer,text:`${fx} 这轮停下了，还没有新的评审结果。打开会话看它改了什么，或者再让它修一次。`}:{badge:'复查仍有问题',who:fixer,text:`${fx} 修过一次，${rv}重新评审还有 ${n} 个问题。`};
   const busy=starting||j?.busy;
   const rows=list.map((x,k)=>issueRow(x,byIssue&&!busy?`<button type="button" class="btn small ghost" data-action="issueLater(${i*1000+k})" aria-label="先放着：${esc(x.message)}">先放着</button><button type="button" class="btn small ghost" data-action="issueNotIssue(${i*1000+k})" aria-label="不是问题：${esc(x.message)}">不是问题</button>`:'')).join('');
   const fixBtn=busy?'':`<button type="button" class="btn${first?' primary':''}" data-action="fixReview(${i})">${j&&!j.gone?'再让 AI 修':'让 AI 修'}${byIssue?`这 ${n} 条`:''}</button>`;
   const open=j&&!j.gone?`<a class="btn${j.busy?(first?' primary':''):' ghost'}" href="#/rt/${esc(encodeURIComponent(j.sessionId))}">打开会话</a>`:'';
   const whole=byIssue?'':`<button type="button" class="btn ghost" data-action="dismissDecision(${i})" aria-label="稍后再说：下次评审再报这一页时重新提醒">稍后再说</button><button type="button" class="btn ghost" data-action="dismissNotIssue(${i})" aria-label="不是问题：之后评审不再报同一个问题">不是问题</button>`;
   const acts=fixBtn+open+whole;
-  return `<article class="card dh-todo"><div class="dh-todo-head">${appIcon(a,'dh-appicon is-sm')}<span class="muted">${who} · ${esc(d.route||'')} · 视觉评审</span><span class="badge ${state?'accent':'warn'}">${esc(state?.badge||(!byIssue&&d.occurrences>1?`已出现 ${d.occurrences} 次`:`${n} 个问题`))}</span></div>${state?`<p class="muted dh-todo-ai" role="status">${esc(state.text)}</p>`:''}${shots?`<div class="dh-todo-shots">${shots}</div>`:''}${rows?`<ul class="dh-issues">${rows}</ul>`:`<h3>${esc(d.title)}</h3>`}<div class="dh-todo-foot">${acts?`<div class="dh-todo-actions">${acts}</div>`:''}${parkedBlock(d.id,parked,k=>`issueReopen(${i*1000+k})`)}</div></article>`;}
+  return `<article class="card dh-todo"><div class="dh-todo-head">${appIcon(a,'dh-appicon is-sm')}<span class="muted dh-todo-src"><span class="dh-todo-where">${who} · ${esc(d.route||'')} ·</span>${rev?whoTag(rev,'评审'):'<span>视觉评审</span>'}</span><span class="badge ${state?'accent':'warn'}${state?.who?.logo?' dh-who-badge':''}">${state?.who?whoLogo(state.who):''}${esc(state?.badge||(!byIssue&&d.occurrences>1?`已出现 ${d.occurrences} 次`:`${n} 个问题`))}</span></div>${state?`<p class="muted dh-todo-ai" role="status">${esc(state.text)}</p>`:''}${shots?`<div class="dh-todo-shots">${shots}</div>`:''}${rows?`<ul class="dh-issues">${rows}</ul>`:`<h3>${esc(d.title)}</h3>`}<div class="dh-todo-foot">${acts?`<div class="dh-todo-actions">${acts}</div>`:''}${parkedBlock(d.id,parked,k=>`issueReopen(${i*1000+k})`)}</div></article>`;}
  if(d.kind==='baseline'){const shots=(d.baselineShots||[]).map((s,k)=>`<button type="button" class="dh-todo-shot" data-action="decisionZoom(${i*10+k})" aria-label="放大看 ${esc(s.route)} ${s.viewport==='pc'?'电脑':'手机'}${s.theme==='dark'?'夜间':'浅色'}"><img src="${esc(blUrl('compare',s.compareId,s.name))}" alt="" loading="lazy" decoding="async"></button>`).join('');
   return `<article class="card dh-todo"><div class="dh-todo-head">${appIcon(a,'dh-appicon is-sm')}<span class="muted">${who} · 视觉基准</span><span class="badge warn">待确认</span></div><h3>${esc(d.title)}</h3><p class="muted">${esc(d.detail)}</p>${shots?`<div class="dh-todo-shots">${shots}</div>`:''}<div class="dh-todo-actions"><button type="button" class="btn${first?' primary':''}" data-action="openBaselines()">去确认</button></div></article>`;}
  return `<article class="card dh-todo is-bad"><div class="dh-todo-head">${a?appIcon(a,'dh-appicon is-sm'):''}<span class="muted">${md(d.at)} ${esc(hhmm(d.at))} · 上线记录</span><span class="badge bad">紧急绕过</span></div><h3>${esc(d.title)}</h3><p class="muted">${esc(d.detail)}</p><div class="dh-todo-actions"><button type="button" class="btn${first?' primary':''}" data-action="dismissDecision(${i})">知道了</button><button type="button" class="btn ghost" data-action="openRecords('bypassed')">看上线记录</button></div></article>`;
 }
 function appRow(a){const draft=a.draftRevision?'<span class="badge accent">有草稿</span>':'',issue=a.issues?`<span class="badge warn">${esc(a.issues)} 个问题</span>`:'';
  return `<button type="button" class="settings-row settings-row-link dh-app-row" data-action="openApp('${esc(a.appId)}')">${appIcon(a)}<span class="settings-row-text"><b>${esc(a.name)}</b><p>${a.activeRevision?`风格${esc(revNo(a.activeRevision))}`:'还没有生效的风格版本'}</p></span>${issue||draft}<span class="settings-row-chev" aria-hidden="true">›</span></button>`;}
+// 首页和其他 harness 同一套骨架（app.js piHarness）：待你处理（入口卡，逐件处理在 todos 二级页）→ 概况 → 我的应用 → 了解更多。
+const KIND_TONE={bypass:'bad',contract:'accent',review:'warn',baseline:'warn'};
+function htmlNodes(html){const t=document.createElement('template');t.innerHTML=html;return t.content;}
 function paintHome(){
- const gate=ovGate();if(gate){app.innerHTML=gate;return;}
- const s=ov.status,sum=ov.summary,ds=ov.decisions||[];
- const mark=`<span class="dh-status-mark">${statusIcon(s.tone)}</span>`;
- // 有待办时状态卡就是「等你拍板」的入口：按类型报数，点进二级页逐件处理；首页不再平铺卡片。
- const status=ds.length?`<a class="card dh-status dh-status-link is-${esc(s.tone)}" href="${ROOT}/todos" data-action="openTodos()">${mark}<span class="dh-status-text"><h2>${esc(s.title)}</h2><p class="muted">${esc(s.detail)}</p><span class="dh-kinds">${decisionKinds(ds).map(([k,label,n])=>`<span class="dh-kind is-${k}">${label} <b>${n}</b></span>`).join('')}</span><span class="dh-status-go">去处理（${ds.length} 件）<span class="settings-row-chev" aria-hidden="true">›</span></span></span></a>`:`<section class="card dh-status is-${esc(s.tone)}" role="status">${mark}<div><h2>${esc(s.title)}</h2><p class="muted">${esc(s.detail)}</p></div></section>`;
- const unav=ov.unavailable?.length?`<p class="dh-unavail muted" role="note">这次没读到：${esc(ov.unavailable.join('、'))}。下面的数字不含这部分，不代表没有。</p>`:'';
- const stats=`<div class="dh-stats" role="group" aria-label="最近 ${esc(ov.days)} 天"><button type="button" data-action="openRecords('all')"><b>${esc(sum.checks)}</b><span>次自动检查</span></button><button type="button" data-action="openRecords('all')"><b>${esc(sum.reworks)}</b><span>次自动返工</span></button><button type="button" data-action="openRecords('blocked')"><b>${esc(sum.blocks)}</b><span>次拦下上线</span></button></div>${statsNote()}`;
+ const gate=ovGate();if(gate){app.classList.remove('is-harness-home');app.innerHTML=gate;return;}
+ const s=ov.status,sum=ov.summary,ds=ov.decisions||[],H=window.piHarness;
+ const todo=H.todo({id:'dh-todo',count:ds.length,href:`${ROOT}/todos`,attrs:{'data-action':'openTodos()'},detail:s.detail,
+  kinds:decisionKinds(ds).map(([k,label,n])=>[label,n,KIND_TONE[k]||'']),okTitle:s.title,okText:s.detail,okTone:s.tone});
+ const unav=ov.unavailable?.length?h('p',{class:'dh-unavail muted',role:'note'},`这次没读到：${ov.unavailable.join('、')}。下面的数字不含这部分，不代表没有。`):null;
+ const stats=H.section('dh-overview','概况',`最近 ${ov.days} 天`,unav,...H.stats([
+  ['自动检查',`${sum.checks} 次`],['自动返工',`${sum.reworks} 次`],['拦下上线',`${sum.blocks} 次`]],htmlNodes(statsNote()).firstElementChild));
  const sorted=[...ov.apps].sort((x,y)=>(y.issues+(y.draftRevision?1:0))-(x.issues+(x.draftRevision?1:0)));
  const shown=showAllApps?sorted:sorted.slice(0,4),rest=sorted.length-shown.length;
- const apps=`<div class="section-head dh-home-h"><h2>我的应用 <small>${sorted.length} 个</small></h2></div><section class="card settings-rows dh-rows">${shown.map(appRow).join('')}${rest>0?`<button type="button" class="settings-row dh-more-row" data-action="toggleApps()">展开其余 ${rest} 个</button>`:''}</section><div class="dh-quick"><button type="button" class="btn" data-action="requestOpen()">改应用风格</button><button type="button" class="btn" data-action="requestOpen('new')">新建应用</button></div>`;
- const more=`<div class="section-head dh-home-h"><h2>了解更多</h2></div><section class="card settings-rows dh-rows"><button type="button" class="settings-row settings-row-link" data-action="openRecords('all')"><span class="settings-row-text"><b>检查与上线记录</b><p>每次自动检查、返工、拦截的明细</p></span><span class="settings-row-chev" aria-hidden="true">›</span></button><button type="button" class="settings-row settings-row-link" data-action="openRules()"><span class="settings-row-text"><b>规则与原理</b><p>设计原则、规范原文、设计资产、变更日志</p></span><span class="settings-row-chev" aria-hidden="true">›</span></button></section>`;
- app.innerHTML=`<div class="dh-home"><div class="dh-home-main">${status}${unav}${stats}</div><div class="dh-home-side">${apps}${more}</div></div>`;
+ const apps=H.section('dh-apps','我的应用',`${sorted.length} 个`,htmlNodes(`<section class="card settings-rows dh-rows">${shown.map(appRow).join('')}${rest>0?`<button type="button" class="settings-row dh-more-row" data-action="toggleApps()">展开其余 ${rest} 个</button>`:''}</section><div class="dh-quick"><button type="button" class="btn" data-action="requestOpen()">改应用风格</button><button type="button" class="btn" data-action="requestOpen('new')">新建应用</button></div>`));
+ const more=H.section('dh-more','了解更多','',H.rows([
+  {title:'检查与上线记录',desc:'每次自动检查、返工、拦截的明细',attrs:{'data-action':"openRecords('all')"}},
+  {title:'规则与原理',desc:'设计原则、规范原文、设计资产、变更日志',attrs:{'data-action':'openRules()'}}]));
+ app.classList.add('is-harness-home');
+ app.replaceChildren(h('div',{class:'dvh-app'},h('div',{class:'dvh-home'},todo,stats,apps,more)));
 }
 // 评审质量并进说明行，不另起卡片：平均每次新报几条、人认可多少（已判不足 5 条时后端不给百分比）。
 function statsNote(){
- const sum=ov.summary,q=ov.reviewQuality,base=`最近 ${esc(ov.days)} 天${sum.rechecks?`，另有 ${esc(sum.rechecks)} 次门禁没过但合并后自动补检通过`:''}`;
+ const sum=ov.summary,q=ov.reviewQuality,base=sum.rechecks?`另有 ${esc(sum.rechecks)} 次门禁没过但合并后自动补检通过`:'';
  const avg=q&&q.avgNew!=null?String(Math.round(q.avgNew*10)/10):'',rate=q&&q.rate!=null?`${Math.round(q.rate*100)}%`:'';
  const text=avg?`视觉评审平均每次新报 ${avg} 条${rate?`，你认可其中 ${rate}`:''}`:rate?`视觉评审报的问题你认可 ${rate}`:'';
- return text?`<button type="button" class="dh-stats-note muted" data-action="openRecords('all')">${base} · ${esc(text)}</button>`:`<p class="dh-stats-note muted">${base}</p>`;
+ return text?`<button type="button" class="dvh-stats-note" data-action="openRecords('all')">${[base,esc(text)].filter(Boolean).join(' · ')}</button>`:base?`<p class="dvh-stats-note">${base}</p>`:'';
 }
+
 function toggleApps(){showAllApps=true;paintHome();}
 const DECISION_KINDS=[['bypass','紧急绕过'],['contract','风格变更'],['review','视觉评审'],['baseline','视觉基准']];
 function decisionKinds(ds){return DECISION_KINDS.map(([k,label])=>[k,label,ds.filter(d=>d.kind===k).length]).filter(x=>x[2]);}

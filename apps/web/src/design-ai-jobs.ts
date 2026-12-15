@@ -36,12 +36,15 @@ export interface DesignAiJob {
   route?: string;
   reviewId?: string;
 }
-/** 页面看到的样子：会话是否还在忙、是否还在。 */
-export interface DesignAiJobView extends DesignAiJob { busy: boolean; gone: boolean }
+/** 页面看到的样子：会话是否还在忙、是否还在；是哪个运行时、用的什么模型（页面据此显示「谁在修」，不笼统写 AI）。 */
+export interface DesignAiJobView extends DesignAiJob { busy: boolean; gone: boolean; runtimeKind?: string; model?: string }
 
 /** 平台会话记录里这里用到的部分（RuntimeManager.store.binding）。 */
 export interface AiJobSession {
   archived?: boolean;
+  runtimeKind?: string;
+  requestedModel?: string;
+  effectiveModel?: string;
   status?: string;
   workspace: string;
   worktree?: { path: string; removedAt?: string };
@@ -162,7 +165,8 @@ export function reconcileAiJobs(opts: { storeRoot: string; sessions: AiJobSessio
 export function aiJobViews(storeRoot: string, sessions: AiJobSessions | null): DesignAiJobView[] {
   return readAiJobs(storeRoot).map((j) => {
     const b = sessions?.binding(j.sessionId);
-    return { ...j, busy: !!b && !b.archived && sessionBusy(b), gone: !b || !!b.archived };
+    const model = b?.effectiveModel || b?.requestedModel;
+    return { ...j, busy: !!b && !b.archived && sessionBusy(b), gone: !b || !!b.archived, ...(b?.runtimeKind ? { runtimeKind: b.runtimeKind } : {}), ...(model ? { model } : {}) };
   });
 }
 

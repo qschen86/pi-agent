@@ -256,7 +256,7 @@
       failure(error, '');
     } finally { if (!downloaded(candidate)) nativePrep = ''; settleView(); }
   }
-  // 下一次「刷新这个前端模块」的机会：切换路由或从后台回到前台。有草稿 / 提交中就先不动。
+  // 下一次「刷新这个前端模块」的机会：向前进入一个页面（返回不算），或从后台回到前台。有草稿 / 提交中就先不动。
   function applyOnNextModule() {
     if (!silent || applying || !candidate || !downloaded(candidate)) return false;
     const blocked = protection();
@@ -709,7 +709,13 @@
     window.addEventListener('pi-native-resume', () => { if (native) void recoverConnection(); else { void check(true); applyOnNextModule(); } });
     window.addEventListener('pi-network-change', () => { if (native) void recoverConnection(); });
     // 「下次刷新对应的前端模块」就是切路由：那一下直接用新版本重新载入，位置和草稿都还在。
-    window.addEventListener('hashchange', () => { applyOnNextModule(); });
+    // 只认向前进入页面：系统返回 / 退栈也会换地址，但人刚退回上一页就整页重载，看到的是「返回后页面又刷新了一遍」。
+    // 返回那一下不动，留给下一次向前进入、回到前台或冷启动。
+    let traversedAt = -Infinity;
+    try { window.navigation?.addEventListener?.('navigate', e => { if (e.navigationType === 'traverse') traversedAt = performance.now(); }); } catch {}
+    // 没有 Navigation API 的浏览器：回退落到的是访问过的条目，state 里有路由栈的记号；新压的条目 state 为空。
+    window.addEventListener('popstate', e => { if (e.state) traversedAt = performance.now(); });
+    window.addEventListener('hashchange', () => { if (performance.now() - traversedAt < 1000) return; applyOnNextModule(); });
     window.addEventListener('focus', () => void check()); document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { void check(); applyOnNextModule(); } });
     document.addEventListener('compositionstart', () => { composing = true; render(); }); document.addEventListener('compositionend', () => { composing = false; render(); });
     const edited = () => { render(); if (recovering && recoveryPhase === 'blocked' && !protection()) retryRecovery(); };

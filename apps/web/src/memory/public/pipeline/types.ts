@@ -143,8 +143,54 @@ export interface Topic {
   reviewedAt?: string;
   /** 最近一次人工核查重提告警的时间（ISO）；早于此时间的重提不再出现在首页「等你拍板」提醒里 */
   repeatReviewedAt?: string;
+  /** 领域归属（第三步 3C）：personal 留在记忆，design / dev / security 可移交对应专业 harness；by='human' 永不被自动覆盖 */
+  ownership?: TopicOwnership;
+  /** 正文注入方式（第三步 3C）：full（缺省）正常注入；rule-only = 正文已在 AGENTS.md 等处，跳过正文注入但强约束校验照常登记生效 */
+  injectMode?: InjectMode;
+  /** 移交通道状态机（第三步 3C）：completed 时变为指针态跳过正文注入，未完成前照常注入 */
+  handoff?: TopicHandoff;
 }
 export interface Pending { kind: 'conflict'; withTopicId: string; reason: string; at: string }
+
+/** 领域归属：personal（留在记忆 harness）或专业 harness（设计 / 研发 / 安全） */
+export type OwnershipArea = 'personal' | 'design' | 'dev' | 'security';
+export type ProfessionalHarness = Exclude<OwnershipArea, 'personal'>;
+export const OWNERSHIP_AREAS = ['personal', 'design', 'dev', 'security'] as const;
+export interface TopicOwnership {
+  area: OwnershipArea;
+  by: 'model' | 'human';
+  reason?: string;
+  at: string;
+  v?: string;
+  /** 存量审计对照专业 harness 现有载体的结论（narrower-keep = 记忆更细，保留且不再自动提议移交） */
+  coverage?: HandoffCoverage;
+  /** 审计对照到的载体名 */
+  carrier?: string;
+}
+/** 正文注入方式：full（缺省）注入正文；rule-only 不重复注入正文，但强约束校验照常登记生效 */
+export type InjectMode = 'full' | 'rule-only';
+/** 存量审计判定的与专业 harness 现有载体的覆盖关系 */
+export type HandoffCoverage = 'covered' | 'narrower-keep' | 'conflict' | 'gap';
+/** 移交通道状态机：proposed（提议）→ approved（已批待落地，照常注入）→ completed（已落地切指针，跳过注入）；rejected（驳回，30天内不重复提议） */
+export type HandoffStatus = 'proposed' | 'approved' | 'completed' | 'rejected';
+export interface TopicHandoff {
+  status: HandoffStatus;
+  targetHarness: ProfessionalHarness;
+  carrier: string;
+  reason: string;
+  coverage?: HandoffCoverage;
+  /** 指针目标（如「设计 harness · docs/design/patterns/PT-01.md」）；completed 时展示 */
+  pointer?: string;
+  /** 批准移交后开启的标准受管 worktree 研发会话编号 */
+  sessionId?: string;
+  proposedAt: string;
+  updatedAt: string;
+  approvedAt?: string;
+  completedAt?: string;
+  rejectedAt?: string;
+  /** 驳回后冷静期截止时间（ISO，默认 30 天内不再自动提议） */
+  rejectedUntil?: string;
+}
 
 /**
  * 约束类型（与常驻 / 按需同级的一个维度）：hard=强约束（必须绑定一条校验规则，会话回合结束时平台会检查，不通过要重做）；

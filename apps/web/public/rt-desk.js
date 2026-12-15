@@ -1,7 +1,8 @@
 "use strict";
 /*
  * PC 端会话快捷栏右侧工作台（日程周/月、待办/笔记置顶时间轴与右侧文件式预览）。
- * 仅在桌面端（>760px）的会话工作台内生效，不改变手机端或独立 #/notes 页的行为。
+ * 仅在桌面端（>760px）的会话工作台内生效，不改变手机端的行为。
+ * PC 上 Dock 的待办图标与 #/notes 链接经 show() 转到这里（app.js 路由）；手机端仍走独立 #/notes 页。
  */
 (function () {
   if (window.piRtDesk) return;
@@ -33,6 +34,8 @@
     dragTodoId: "",
     dragEventId: "",
     loadSeq: 0,
+    needsLoad: false, // show() 时工作台还没挂上：等 mount() 再读数据
+    arriving: false, // show() 正在把地址换到会话页：这一次 hashchange 不当作离开
   };
 
   let deskEl = null;
@@ -1401,8 +1404,8 @@
     }
     const layout = document.querySelector(".rt-layout");
     if (!layout) {
-      window.piNavMode?.openQuick?.(kind);
-      return false;
+      // PC 上不在会话工作台（如新建会话页）：换到会话页再打开，大类不丢；留着历史，返回能回到原页。
+      return show(kind, window.piNotesDeskHash?.() || "#/rt", (dest) => { location.hash = dest; });
     }
     state.kind = kind;
     state.openMoreId = "";
@@ -1432,12 +1435,36 @@
     }
   }
 
+  /**
+   * 从会话页以外的地方打开工作台（Dock 待办图标、#/notes 链接）：先记下大类，
+   * 地址换到会话页（target）后由 renderRtWorkbench → mount() 挂上并读数据。已在会话页时直接打开。
+   * navigate：怎么换地址（Dock 点击走路由栈的 tab 切换）；不给就 replace——#/notes 链接这一条不留在历史里。
+   */
+  function show(kind, target = "#/rt", navigate = null) {
+    if (PHONE_MQ.matches) return false;
+    if (location.hash === target && document.querySelector(".rt-layout")) return open(kind), true;
+    state.kind = kind;
+    state.openMoreId = "";
+    state.error = "";
+    state.needsLoad = true;
+    state.arriving = true;
+    closeDrawer();
+    if (typeof navigate === "function") navigate(target);
+    else location.replace(target);
+    return true;
+  }
+
   function mount(layout) {
+    state.arriving = false;
     if (!state.kind || PHONE_MQ.matches || !layout) return null;
     layout.classList.add("rt-desk-open");
     const el = ensureDeskElement();
     layout.append(el);
     render();
+    if (state.needsLoad) {
+      state.needsLoad = false;
+      void loadData(false);
+    }
     return el;
   }
 
@@ -1467,11 +1494,14 @@
   });
 
   window.addEventListener("hashchange", () => {
+    if (state.arriving && location.hash.startsWith("#/rt")) return;
+    state.arriving = false;
     if (state.kind && !location.hash.startsWith("#/rt")) close(false);
   });
 
   window.piRtDesk = {
     open,
+    show,
     toggle,
     close,
     mount,

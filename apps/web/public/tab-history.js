@@ -17,6 +17,9 @@
  *   - 从别的页面返回这一页时，恢复离开时停的那一项。
  *
  * 和浮层的关系：浮层压在 tab 层之上，返回先关浮层，再回最左 tab，再离开页面。
+ *
+ * 这一层只属于压它的那一条历史：走到别的页面（哪怕路由第一段相同，如会话 A → 会话 B、设置首页 → 设置子页）
+ * 就不再认它。否则之后在别的页面按返回，会被当成「退掉了 tab 层」，要么多退一步跳过中间页，要么把页签乱复位。
  */
 (function () {
   if (window.piTabHistory) return;
@@ -26,10 +29,10 @@
     ".notes-kind-tabs", // 待办：笔记 / 待办 / 日程
     ".notes-today-switch", // 今天的卡片：人 / Agent
     ".settings-scope-tabs", // 设置：平台 / 应用设置（地址跟着变）
+    ".settings-management-tabs", // 设置二级页：运行时 / 模型资源、服务连接 / 技能、迭代升级三项（地址跟着变）；网络及设备三项
     ".stats-domains", // 统计：模块（地址跟着变）
     ".stats-metrics", // 统计：指标（地址跟着变）
     ".com-tabs", // 通讯录：总览 / 联系人 / 同步与权限
-    ".mh-primary-tabs", // 记忆 harness：概览 / 记忆库 / 配置（地址跟着变）
     ".pm-viewtabs", // 记忆 / 记忆架构：分类 / 动态
     ".rt-memory-tabs", // 会话详情：记录类型
     ".rt-tabs", // 会话详情 / 对比：页签
@@ -41,9 +44,12 @@
   const ACTIVE = ".active, .on, .selected, [aria-selected='true'], [aria-pressed='true'], [aria-checked='true']";
   const ITEM = "button, a, [role='tab'], [role='radio']";
   const KEY = "piTabLayer";
+  /** 压层前在原来那一条历史上留的记号（和这一层成对）：返回落到带同一个记号的条目，才是「退掉了这一层」。
+   *  浏览器给 <a href> / location.hash 新压的条目也会派发 popstate（state 为空），那是往前走，不能当成退层。 */
+  const BASE = "piTabBase";
   /** 压 tab 层时要摘掉的其他层标记：页面自己的历史层（待办日历 / 分类筛选）不能被复制到这一层，
    *  否则返回退掉 tab 层时页面会以为自己的层还在、把日历重新打开。 */
-  const FOREIGN = ["piOverlayDepth", KEY, "notesCalendarView", "notesCategoryFilter"];
+  const FOREIGN = ["piOverlayDepth", KEY, BASE, "notesCalendarView", "notesCategoryFilter"];
 
   const object = (v) => (v && typeof v === "object" ? v : {});
   const state = () => object(history.state);
@@ -52,6 +58,12 @@
   function pageKey() {
     const rest = String(location.hash || "").replace(/^#\/?/, "");
     return "#/" + (rest.split(/[/?]/)[0] || "");
+  }
+
+  /** 当前历史条目是路由栈里的第几页（没有路由栈 / 还没登记时为空）。本模块自己压层、换地址都不会改它。 */
+  function entryId() {
+    const nav = object(state().piNav);
+    return typeof nav.gen === "string" && Number.isInteger(nav.idx) ? `${nav.gen}:${nav.idx}` : "";
   }
 
   function layerOf(st) {
@@ -93,7 +105,8 @@
 
   const keyOf = (g) => `${g.sel}|${g.label}`;
 
-  let active = null; // { page, groups: [{ sel, label, cur, home }] }
+  let active = null; // { page, base, groups: [{ sel, label, cur, home }] }
+  let lastEntry = ""; // 上一次核对时所在的路由栈条目
   const seen = new Map(); // key -> 上一次看到的选中下标
   let restoring = false;
   let queued = 0;
@@ -129,6 +142,8 @@
 
   function pushLayer() {
     try {
+      active.base = Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      history.replaceState({ ...state(), [BASE]: active.base }, "", location.href);
       history.pushState({ ...cleanState(), [KEY]: active }, "", location.href);
     } catch {
       /* 历史不可用：退化成没有这一层，返回照旧离开本页 */
@@ -150,8 +165,19 @@
   function sync() {
     if (restoring) return;
     const key = pageKey();
-    if (key !== lastPage) {
+    const entry = entryId();
+    // 手里的这一层已经不在当前历史条目上了（同一条目被换成了另一页）：放下它，按新页面重新记起点
+    if (active && key === lastPage && !layerOf(state())) {
+      active = null;
+      wantCurrent = null;
+      if (entry) lastEntry = entry;
+      seed();
+      return;
+    }
+    // 换了页面：路由第一段变了，或者走到了路由栈里的另一条（会话 A → 会话 B、设置首页 → 设置子页）
+    if (key !== lastPage || (entry && lastEntry && entry !== lastEntry)) {
       lastPage = key;
+      lastEntry = entry;
       active = layerOf(state());
       seed();
       if (active && wantCurrent) {
@@ -161,6 +187,7 @@
       }
       return;
     }
+    if (entry) lastEntry = entry;
     const list = found();
     let changed = false;
     const snap = list.map((g) => {
@@ -285,17 +312,26 @@
   );
 
   window.addEventListener("popstate", (ev) => {
+    // 路由栈自己在连跳（整段退出 / 离开小程序）：中间经过的条目不处理，落到目标页那一下才算
+    if (window.piRouter?.traversing?.()) { active = null; wantCurrent = null; return; }
     const key = pageKey();
     const layer = layerOf(ev.state);
     if (layer) {
       // 回到这一页的 tab 层：恢复离开时停的那一项
       lastPage = key;
+      lastEntry = entryId() || lastEntry;
       active = layer;
       if (found().length) restore(layer.groups, "cur");
       else wantCurrent = layer.groups.slice();
       return;
     }
     if (active && active.page === key) {
+      // 落点不是压层前的那一条（新压的条目、同一路由段里的别的页面）：这不是退层，放下这一层就行
+      if (!active.base || object(ev.state)[BASE] !== active.base) {
+        active = null;
+        wantCurrent = null;
+        return;
+      }
       // 退掉了 tab 层：先回到进入时的 tab，再按一次才离开本页
       const records = active.groups.slice();
       const dormant = atHome(active);
@@ -328,6 +364,8 @@
   };
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start, { once: true });
   else start();
+  // 换了历史条目但页面没重绘出新节点时（同一页面骨架换数据）也要核对一次这一层还在不在
+  window.addEventListener("hashchange", schedule);
 
   /** An embedded page can start a new entry within the same top-level route.
    * Clear only this entry's copied tab snapshot; older history remains intact. */
@@ -335,6 +373,7 @@
     active = null;
     wantCurrent = null;
     lastPage = pageKey();
+    lastEntry = entryId() || lastEntry;
     const next = { ...state() };
     delete next[KEY];
     try { history.replaceState(next, "", location.href); } catch { /* history unavailable */ }

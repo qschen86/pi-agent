@@ -72,6 +72,7 @@ export const PRODUCERS = {
   "harness.deploy-auto-resolve": harness("部署冲突自动解决", { channels: ["in-process", "internal"], legacyActors: ["deploy-auto-resolve"] }),
   "harness.self-heal": harness("会话自愈", { legacyActors: ["self-heal"] }),
   "harness.runtime-upgrade": harness("运行时自动升级", { legacyActors: ["runtime-updates"] }),
+  "harness.heji-site-sync": harness("官网同步"),
   "harness.handoff": harness("会话接续说明"),
   "harness.room-delivery": harness("群聊投递说明"),
   "harness.recommendation": harness("推荐任务说明"),

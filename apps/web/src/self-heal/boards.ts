@@ -88,6 +88,7 @@ const TASK_BOARDS: Record<string, BoardId> = {
   "metric-self-heal": "self-heal",
   "error-stats-nightly": "self-heal",
   "diagnostics-triage": "self-heal",
+  "harness-scorecard": "self-heal",
   "nightly-regression": "ci-deploy",
   "nightly-regression-check": "ci-deploy",
   "deploy-review": "ci-deploy",

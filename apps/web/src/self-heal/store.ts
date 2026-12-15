@@ -16,6 +16,9 @@ import type { InboundItem, IntakeItem, ReplayEntry } from "./intake.js";
 import type { Plan } from "./policy.js";
 import type { UiContext, UiPreview, UiAcceptance } from "./ui-preview.js";
 import type { RoiEntry } from "./roi.js";
+import type { Lane } from "./autonomy.js";
+import type { BudgetLedgerDay, BudgetSettings } from "./budget.js";
+import type { DailyReport } from "./daily-report.js";
 
 /** 结果状态：每次检查最终都要落到其中一个。 */
 export type Result = "fixed" | "no-fix" | "awaiting-human" | "fixing" | "evaluating" | "failed";
@@ -103,8 +106,47 @@ export interface Finding {
   recurrences?: number;
   /** 部署失败后平台已经自动补救过几次（每条结论最多 MAX_DEPLOY_RETRIES 次，人点「确认部署」后清零） */
   deployRetries?: number;
+  /** 自治处置：走哪个通道、AI 评审放行了什么（见 autonomy.ts） */
+  autonomy?: Autonomy;
+  /** 提交后被退回修复会话返工的记录（补测试 / 反向验证没证明）：每条结论最多 MAX_REWORKS 次 */
+  reworks?: Array<{ at: string; head: string; reason: string }>;
+  /** 自动上线后的兜底：24 小时内出现和改动有关的新报错就自动撤回 */
+  guard?: FixGuard;
   createdAt: string;
   updatedAt: string;
+}
+
+/** 自治处置的记录：通道、AI 评审结论与放行项。 */
+export interface Autonomy {
+  lane: Lane;
+  reason: string;
+  /** 谁放行的：AI 评审一致认可 / 人批准 */
+  approvedBy?: "ai" | "human";
+  /** 界面 / 流程类评审通过：可以改用户看得到的文件，可不带回归测试（截图验收代替） */
+  allowVisible?: boolean;
+  /** 大改评审通过：不卡文件数和核心路径 */
+  allowLarge?: boolean;
+  /** 界面方案 AI 评审：go 认可 / no 交人 */
+  review?: "go" | "no";
+  /** 实际修复截图 AI 验收：go 自动上线 / no 交人 */
+  acceptance?: "go" | "no";
+  /** 实际修复验收截图缺了已经自动补做过一次 */
+  acceptanceRetried?: boolean;
+  /** 这次上线没经人确认（自动上线后才有 24 小时兜底） */
+  autoDeployed?: boolean;
+}
+
+/** 自动上线后的兜底监护。 */
+export interface FixGuard {
+  status: "watching" | "cleared" | "reverting" | "reverted" | "revert-failed";
+  since: string;
+  until: string;
+  base?: string;
+  head?: string;
+  files: string[];
+  /** 触发撤回的依据（给人看） */
+  reason?: string;
+  at?: string;
 }
 
 /** 修复上线后观察多久没再出现才算「已验证」。 */
@@ -224,7 +266,7 @@ export interface UiRuling {
   appId?: string;
 }
 export const UI_RULINGS_MAX = 200;
-export interface Settings { boards: Partial<Record<BoardId, BoardSettings>>; ignore: IgnoreRule[]; uiRulings?: UiRuling[] }
+export interface Settings { boards: Partial<Record<BoardId, BoardSettings>>; ignore: IgnoreRule[]; uiRulings?: UiRuling[]; /** 每日预算（缺省按 DEFAULT_BUDGET） */ budget?: Partial<BudgetSettings> }
 
 /** 每晚全部测试（nightly-regression.json）的只读状态摘要。 */
 export interface NightlyRegressionStatus {
@@ -282,6 +324,16 @@ export interface State {
   weeklyDecisionDigest?: WeeklyDecisionDigest;
   /** 最近一次已发出「每晚定时自愈汇总」的北京时间日期 YYYY-MM-DD，用于去重 */
   lastDigestDate?: string;
+  /** 每晚夜检收尾的摘要（全部测试结果、采集告警）：不再单独发通知，并进第二天早上的日报 */
+  lastNightly?: { date: string; at: string; tests?: string; coverageAlerts?: string[] };
+  /** 每日预算：夜检之外的零散花费与「预算用完排到明天」的计数（按北京日期） */
+  budgetLedger?: BudgetLedgerDay[];
+  /** 发出过的日报（最近 30 份） */
+  dailyReports?: DailyReport[];
+  /** 自治规则（2026-12-15）上线后第一晚把旧积压按新规则重新处理过的时刻 */
+  autonomyMigratedAt?: string;
+  /** 最近一次日报的北京日期：一天只发一份 */
+  lastDailyReportDate?: string;
 }
 
 const KEEP_CHECK_DAYS = 90;
@@ -316,7 +368,7 @@ export class SelfHealStore {
       this.mtime = statSync(this.file).mtimeMs;
       const s = JSON.parse(readFileSync(this.file, "utf8")) as State;
       if (!s || s.version !== 1) return empty();
-      return { ...empty(), ...s, settings: { boards: s.settings?.boards ?? {}, ignore: s.settings?.ignore ?? [], uiRulings: s.settings?.uiRulings ?? [] } };
+      return { ...empty(), ...s, settings: { boards: s.settings?.boards ?? {}, ignore: s.settings?.ignore ?? [], uiRulings: s.settings?.uiRulings ?? [], ...(s.settings?.budget ? { budget: s.settings.budget } : {}) } };
     } catch { return empty(); }
   }
 

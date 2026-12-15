@@ -278,7 +278,7 @@ try {
 const RT_SIDE_STORAGE = "pi-agent-session-info-collapsed";
 try { ui.rt.sideCollapsed = localStorage.getItem(RT_SIDE_STORAGE) === "true"; } catch { /* in-memory preference */ }
 /** 右侧会话信息面板的收起入口：贴在内容区右缘、垂直居中；收起后停在窗口右缘。 */
-function rtSideHandle({ collapsed = ui.rt.sideCollapsed, label = "会话信息", controls = "rt-session-info", className = "", onclick = rtToggleSide } = {}) {
+function rtSideHandle({ collapsed = rtInfoOverlay.matches ? !ui.rt.infoOpen : ui.rt.sideCollapsed, label = "会话信息", controls = "rt-session-info", className = "", onclick = rtToggleSide } = {}) {
   return h("button", {
     type: "button", class: `rt-side-handle${className ? ` ${className}` : ""}`, "aria-controls": controls,
     "aria-expanded": String(!collapsed), title: `${collapsed ? "展开" : "收起"}${label}`, onclick
@@ -287,7 +287,8 @@ function rtSideHandle({ collapsed = ui.rt.sideCollapsed, label = "会话信息",
     h("span", { class: "rt-side-handle-label" }, label));
 }
 function rtToggleSide() {
-  if (rtPhone.matches) { rtSetInfoOpen(!ui.rt.infoOpen); return; }
+  // 手机和窄 PC（≤1100）上会话信息是盖在正文上的抽屉，开合是临时状态，不改宽屏的常驻偏好
+  if (rtInfoOverlay.matches) { rtSetInfoOpen(!ui.rt.infoOpen); return; }
   ui.rt.sideCollapsed = !ui.rt.sideCollapsed;
   try { localStorage.setItem(RT_SIDE_STORAGE, String(ui.rt.sideCollapsed)); } catch { /* in-memory preference */ }
   const layout = document.querySelector(".rt-layout:not(.rt-layout-new)");
@@ -307,9 +308,9 @@ function rtToggleSide() {
 }
 
 /** 手机消息区左滑拉出右侧详情，面板右滑关闭；桌面保留原触屏交互。 */
-function rtInfoPanelOpen() { return rtPhone.matches ? !!ui.rt.infoOpen : !ui.rt.sideCollapsed; }
+function rtInfoPanelOpen() { return rtInfoOverlay.matches ? !!ui.rt.infoOpen : !ui.rt.sideCollapsed; }
 function rtSetInfoPanelOpen(open) {
-  if (rtPhone.matches) { if (ui.rt.infoOpen !== open) rtSetInfoOpen(open); return; }
+  if (rtInfoOverlay.matches) { if (ui.rt.infoOpen !== open) rtSetInfoOpen(open); return; }
   if (ui.rt.sideCollapsed === open) rtToggleSide();
 }
 function rtInstallInfoSwipe(layout) {
@@ -377,7 +378,7 @@ function rtInstallPhoneInfoSwipe(layout) {
     layout.style.removeProperty("--rt-info-offset");
     layout.style.removeProperty("--rt-info-opacity");
     const side = layout.querySelector(".rt-side");
-    if (side) side.inert = rtPhone.matches && !ui.rt.infoOpen;
+    if (side?.id === "rt-session-info") side.inert = rtInfoOverlay.matches && !ui.rt.infoOpen;
   };
   layout.rtCancelInfoSwipe = reset;
   const preview = (offset, width) => {
@@ -1713,6 +1714,8 @@ function rtAccessNote() {
 }
 
 const rtPhone = window.matchMedia("(max-width: 760px)");
+/** 会话信息栏是否以抽屉形式盖在正文上：手机和窄 PC（≤1100）都是；更宽时是常驻右栏。 */
+const rtInfoOverlay = window.matchMedia("(max-width: 1100px)");
 // 宽度变化后重算标题是否被截断，决定展开的详情里要不要补显示完整标题
 window.addEventListener("resize", () => {
   if (ui.view === "rt" || ui.view === "rt-room") rtSyncSubTitle();
@@ -1870,6 +1873,8 @@ function rtEnterCreated(hash) {
   if (rtPhone.matches && (ui.view === "rt-new" || ui.view === "rt-room-new")) history.replaceState(null, "", "#/rt");
   location.hash = hash;
 }
+// 跨 1100px：会话信息在常驻右栏和抽屉之间切换，抽屉先收起，按新形态重新摆好把手与面板
+rtInfoOverlay.addEventListener("change", () => { if (ui.rt.infoOpen) rtSetInfoOpen(false, false); else rtSyncInfo(document.querySelector(".rt-layout")); });
 rtPhone.addEventListener("change", () => {
   rtSyncChrome();
   // 跨 760px 断点时重算导航选中态，避免手机会话列表残留 artifacts 激活态到 PC 竖栏
@@ -1891,14 +1896,25 @@ function rtSyncPhoneControls() {
 
 function rtSyncInfo(layout) {
   if (!layout) return;
-  const open = rtPhone.matches && ui.rt.infoOpen && (ui.view === "rt-new" ? !!ui.rt.launch : !!ui.rt.view);
+  const overlay = rtInfoOverlay.matches;
+  const open = overlay && ui.rt.infoOpen && (ui.view === "rt-new" ? !!ui.rt.launch : !!ui.rt.view);
   const listing = rtPhone.matches && (ui.rt.listOpen || rtListPage());
   layout.classList.toggle("info-open", open);
   for (const el of layout.querySelectorAll(".rt-center, .rt-list")) el.inert = open || (listing && el.classList.contains("rt-center"));
   const side = layout.querySelector(".rt-side");
-  if (side) side.hidden = !rtPhone.matches && ui.rt.sideCollapsed;
+  const info = side?.id === "rt-session-info";
+  if (side) side.hidden = info ? !overlay && ui.rt.sideCollapsed : !rtPhone.matches && ui.rt.sideCollapsed;
   if (open) requestAnimationFrame(()=>side?.querySelector('.rt-memory-card')?.rtMemoryMeasure?.());
-  if (side?.id === "rt-session-info") side.inert = rtPhone.matches && !open;
+  if (info) side.inert = overlay && !open;
+  // 窄 PC 抽屉的开关是右缘的「会话信息」把手：箭头和展开状态跟着抽屉走
+  const handle = info ? layout.querySelector(":scope > .rt-side-handle") : null;
+  if (handle) {
+    const expanded = overlay ? open : !ui.rt.sideCollapsed;
+    handle.setAttribute("aria-expanded", String(expanded));
+    handle.title = `${expanded ? "收起" : "展开"}会话信息`;
+    const chevron = handle.querySelector(".rt-side-handle-chevron");
+    if (chevron) chevron.textContent = expanded ? "›" : "‹";
+  }
   side?.setAttribute("role", open ? "dialog" : "complementary");
   if (open) side?.setAttribute("aria-modal", "true");
   else side?.removeAttribute("aria-modal");
@@ -1915,7 +1931,8 @@ function rtSetInfoOpen(open, focus = true) {
     // 手机上「更多」在没有任何操作（不是平台管理 / 归档中）时不显示，焦点回到标题上的运行时信息开关
     const target = open
       ? layout?.querySelector(".rt-info-close")
-      : layout?.querySelector(rtPhone.matches ? ".rt-more-btn" : ".rt-info-toggle") || layout?.querySelector(rtPhone.matches ? ".rt-title-toggle" : ".rt-info-toggle");
+      : rtPhone.matches ? layout?.querySelector(".rt-more-btn") || layout?.querySelector(".rt-title-toggle")
+        : layout?.querySelector(":scope > .rt-side-handle") || layout?.querySelector(".rt-info-toggle");
     target?.focus();
   }
 }
@@ -1933,7 +1950,7 @@ function rtToggleMore(open) {
 }
 
 function rtInfoKeydown(ev) {
-  if (!rtPhone.matches || !ui.rt.infoOpen) return;
+  if (!rtInfoOverlay.matches || !ui.rt.infoOpen) return;
   if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); rtSetInfoOpen(false); }
   if (ev.key === "Tab") {
     const buttons = [...ev.currentTarget.querySelectorAll('button:not(:disabled), a[href], [tabindex="0"]')].filter((el) => el.getClientRects().length);
@@ -3434,6 +3451,16 @@ function rtBalanceMain(b) {
   const nonzero = amounts.filter((a) => a.value !== 0);
   return nonzero.length ? nonzero : amounts.slice(0, 1);
 }
+/** Pi 的模型 ID 带服务商前缀（deepseek/deepseek-flash）：取出所选模型对应的模型服务 */
+function rtModelProvider(model) {
+  const id = String(model || ""), at = id.indexOf("/");
+  return at > 0 ? id.slice(0, at) : "";
+}
+/** 输入区账户胶囊只显示当前所选模型的服务商余额（选了 DeepSeek 就不把 OpenRouter 的钱挤在旁边）；不知道服务商时照旧全显示 */
+function rtBalancesForModel(balances, model) {
+  const provider = rtModelProvider(model);
+  return provider ? (balances || []).filter((x) => x && x.provider === provider) : (balances || []);
+}
 /* ------------------------------ DeepSeek 计费时段（高峰 / 低峰） ------------------------------ */
 // 消耗卡片上的 DeepSeek 加一枚「高峰 / 低峰」标记：高峰全价，低峰是高峰的 5 折，同一件事换个时段跑差一倍。
 // 规则与 apps/web/src/deepseek-peak.ts 一致（峰时按 UTC、周末与中国法定节假日全天低峰）：
@@ -3652,11 +3679,14 @@ function rtComposeBalanceStrip(balances) {
 /** onOpen：点胶囊做什么；默认在手机上打开会话详情（新建页没有会话详情，改成打开换运行时菜单） */
 function rtComposeAccount(v, onOpen = () => { if (rtPhone.matches) rtSetInfoOpen(true); }) {
   const data = rtComposeAccountData(v);
-  if (!data.cached) rtRememberAccount(data.kind, data.rateLimit, data.balances);
+  const model = v?.session?.effectiveModel || v?.session?.requestedModel || "";
+  // 余额只留当前所选模型的服务商：DeepSeek 会话旁边不挂 OpenRouter 账户，选了 OpenRouter 才出现
+  const own = data.balances ? rtBalancesForModel(data.balances, model) : null;
+  if (!data.cached) rtRememberAccount(data.kind, data.rateLimit, own);
   const note = data.cached ? "上次数值，正在刷新" : "";
-  if (data.balances && data.balances.length) {
+  if (own && own.length) {
     // 上次数值按「非实时」画淡：还是同一条信息，只是可能已经不是最新的
-    const balances = data.cached ? data.balances.map((x) => ({ ...x, balance: { ...x.balance, stale: true } })) : data.balances;
+    const balances = data.cached ? own.map((x) => ({ ...x, balance: { ...x.balance, stale: true } })) : own;
     const shown = balances.slice(0, 2);
     const spoken = balances.map(({ provider, balance: b }) => {
       const eta = provider === "deepseek" ? rtDeepseekEta(rtDeepseekNextSwitch(), true) : "";

@@ -22,42 +22,11 @@
 .sh-app small { font-size: var(--fs-sm); }
 
 .sh-app .sh-desktop-title { display: none; font-size: var(--fs-h1); font-weight: 650; margin-bottom: var(--page-subtabs-gap); }
-.sh-app .sh-section-nav { margin: 0; padding: 0; background: transparent; }
-.sh-app .sh-primary-tabs { display: flex; width: 100%; max-width: 540px; gap: var(--sp-1); padding: 0; background: transparent; }
-.sh-app .sh-primary-tabs button {
-  flex: 1;
-  min-width: 0;
-  min-height: var(--touch);
-  height: var(--touch);
-  white-space: nowrap;
-  padding: 0 var(--sp-2);
-  border: 0;
-  border-radius: var(--r-pill);
-  background: transparent;
-  color: var(--muted);
-  font-size: var(--fs-md);
-}
-.sh-app .sh-primary-tabs button[aria-selected="true"] { color: var(--accent); font-weight: 650; }
-.sh-app .sh-content { min-width: 0; padding: var(--sp-5) 0 var(--sp-6); }
-.sh-app .sh-purpose { margin-bottom: var(--sp-4); font-size: var(--fs-md); }
+.sh-app .sh-content { min-width: 0; padding: var(--sp-3) 0 var(--sp-6); }
 .sh-app .sh-section-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2) var(--sp-3); flex-wrap: wrap; margin: var(--sp-5) 0 var(--sp-3); }
 .sh-app .sh-section-head:first-child { margin-top: 0; }
 .sh-app .sh-section-head h2 { white-space: nowrap; }
 .sh-app .sh-section-head small { min-width: 0; }
-
-/* 顶部三格防护概览（对齐设计 harness 统计卡） */
-.sh-app .sh-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--sp-2); margin: 0 0 var(--sp-4); }
-.sh-app .sh-stats > div {
-  border: 1px solid var(--border);
-  border-radius: var(--r-md);
-  background: var(--surface);
-  padding: var(--sp-3);
-  min-width: 0;
-}
-.sh-app .sh-stats dt { color: var(--muted); font-size: var(--fs-sm); }
-.sh-app .sh-stats dd { margin: var(--sp-1) 0 0; font-size: var(--fs-lg); font-weight: 650; overflow-wrap: anywhere; }
-.sh-app .sh-stats dd.ok { color: var(--ok); }
-.sh-app .sh-stats dd.warn { color: var(--warn); }
 
 /* 卡片容器 */
 .sh-app .sh-card {
@@ -435,11 +404,8 @@
   .sh-app .sh-add-row .sh-term-select { grid-column: 1; grid-row: 2; }
   .sh-app .sh-add-row .sh-term-label { grid-column: 2 / 4; grid-row: 2; }
   .sh-app .sh-savebar { padding: var(--sp-2) var(--sp-3); gap: var(--sp-2); }
-  .sh-app .sh-stats dd { font-size: var(--fs-md); }
 }
 
 @media (max-width: 359px) {
-  .sh-app .sh-primary-tabs { gap: 0; }
-  .sh-app .sh-primary-tabs button { font-size: var(--fs-sm); padding: 0 var(--sp-1); }
   .sh-app .sh-directory, .sh-app .sh-file-list { padding: 0 var(--sp-3); }
 }

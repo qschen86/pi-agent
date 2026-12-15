@@ -269,6 +269,14 @@ export class RouteMetricStore {
   }
 }
 
+/**
+ * 单个上报窗口里「每个请求平均首字节耗时」的可信上限。超过它的窗口不是网络慢，而是请求在后台标签/
+ * 休眠的移动浏览器里被冻结、恢复时才补记（实测一个请求记成 3,401,776 ms ≈ 57 分钟，把 2500 个正常请求
+ * 的真实均值 ~140 ms 拉成 1509 ms 而误报）。该窗口的首字节耗时与请求数一并不计入均值；上限远大于
+ * 前端任何读请求的超时，真实慢接口不会被它吞掉。
+ */
+export const WEB_HEADERS_MS_PER_REQUEST_CAP = 60_000;
+
 export interface WebDomainSseWindow {
   windowCount: number;
   sseReconnects: number;
@@ -276,6 +284,10 @@ export interface WebDomainSseWindow {
   sseOpens: number;
   apiFinished: number;
   headersMsSum: number;
+  /** 参与首字节均值的请求数（排除被冻结标签补记的离群窗口）；缺省视为 apiFinished */
+  headersApiFinished?: number;
+  /** 因首字节耗时离群而被排除出均值的窗口数 */
+  headersOutlierWindows?: number;
   pages: number;
   entries: Record<string, number>;
   lastAt: string | null;
@@ -378,6 +390,8 @@ export function readWebDomainSseWindow(diagnosticsDir: string, now: Date, window
   let sseOpens = 0;
   let apiFinished = 0;
   let headersMsSum = 0;
+  let headersApiFinished = 0;
+  let headersOutlierWindows = 0;
   let lastAt: string | null = null;
 
   for (const day of daySet) {
@@ -393,7 +407,12 @@ export function readWebDomainSseWindow(diagnosticsDir: string, now: Date, window
       sseErrors += row.errs;
       sseOpens += row.opens;
       apiFinished += row.apiDone;
-      headersMsSum += row.hMs;
+      if (row.hMs > 0 && row.apiDone > 0 && row.hMs / row.apiDone > WEB_HEADERS_MS_PER_REQUEST_CAP) {
+        headersOutlierWindows++;
+      } else {
+        headersMsSum += row.hMs;
+        headersApiFinished += row.apiDone;
+      }
       if (row.pageId) pageIds.add(row.pageId);
       if (row.reconn > 0) entries[row.entryTag] = (entries[row.entryTag] ?? 0) + row.reconn;
       if (!lastAt || row.atStr > lastAt) lastAt = row.atStr;
@@ -407,6 +426,8 @@ export function readWebDomainSseWindow(diagnosticsDir: string, now: Date, window
     sseOpens,
     apiFinished,
     headersMsSum,
+    headersApiFinished,
+    headersOutlierWindows,
     pages: pageIds.size,
     entries,
     lastAt,
@@ -541,12 +562,13 @@ export function evaluateRouteMetrics(opts: EvaluateRouteMetricsOptions): RouteMe
   if (web.windowCount > 0 || web.sseReconnects > 0) {
     const th = ROUTE_ENV_THRESHOLDS.web_domain;
     const disconnectStatus: MetricStatus = web.sseReconnects > th.maxDisconnects ? "alert" : "ok";
-    const avgHeadersMs = web.apiFinished > 0 && web.headersMsSum > 0
-      ? Math.round(web.headersMsSum / web.apiFinished)
+    const headerSamples = web.headersApiFinished ?? web.apiFinished;
+    const avgHeadersMs = headerSamples > 0 && web.headersMsSum > 0
+      ? Math.round(web.headersMsSum / headerSamples)
       : null;
     const rttStatus: MetricStatus = avgHeadersMs === null
       ? "no-data"
-      : web.apiFinished < th.minRttSamples
+      : headerSamples < th.minRttSamples
         ? "insufficient"
         : avgHeadersMs > th.maxP50RttMs
           ? "alert"
@@ -571,7 +593,7 @@ export function evaluateRouteMetrics(opts: EvaluateRouteMetricsOptions): RouteMe
       avgKbps: null,
       minKbps: null,
       speedStatus: "no-data",
-      rttSampleCount: web.apiFinished,
+      rttSampleCount: headerSamples,
       p50RttMs: avgHeadersMs,
       rttStatus,
       status,

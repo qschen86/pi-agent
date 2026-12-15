@@ -95,3 +95,17 @@ export class PreviewOpenSourceRelease implements ReleaseService {
     return structuredClone(this.job);
   }
 }
+
+/** UI 演示用的官网同步：固定「等你确认」，点同步只在内存里切状态，不碰 heji.pro、GitHub 或会话。 */
+export class PreviewHejiSiteSync {
+  private state: 'waiting' | 'behind' = 'waiting';
+  constructor(private readonly mode: PreviewReleaseMode) {}
+  async status() {
+    if (this.mode === 'empty') return { state: 'current' as const, online: '0.1.19', latest: '0.1.19' };
+    return this.state === 'waiting'
+      ? { state: 'waiting' as const, online: '0.1.15', latest: '0.1.19', mode: 'content' as const, session: 'preview-site-session',
+        reasons: ['新增「设计规范一键导出」，官网功能介绍可补一句', '界面改版后工作台截图需要重拍'] }
+      : { state: 'behind' as const, online: '0.1.15', latest: '0.1.19' };
+  }
+  async sync() { this.state = 'waiting'; return this.status(); }
+}

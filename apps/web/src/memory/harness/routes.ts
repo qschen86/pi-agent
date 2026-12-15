@@ -137,6 +137,40 @@ export function mountMemoryHarnessRoutes(app: Hono, service: MemoryHarnessServic
     } catch (e) { return fail(c, e); }
   });
 
+  const body = async (c: Context): Promise<Record<string, unknown>> => {
+    const b = await c.req.json().catch(() => null) as Record<string, unknown> | null;
+    if (!b || Array.isArray(b) || typeof b !== 'object') throw new MemoryHarnessError('invalid-input', '请求格式不对');
+    return b;
+  };
+
+  /** 人工指定领域归属（第三步 3C）：personal / design / dev / security。 */
+  app.post('/api/memory/harness/topics/:id/ownership', async c => {
+    const denied = guard(c); if (denied) return denied;
+    try { const b = await body(c); return c.json(service.setOwnership(c.req.param('id'), { area: b.area })); } catch (e) { return fail(c, e); }
+  });
+
+  /** 正文注入方式（第三步 3C）：full / rule-only。 */
+  app.post('/api/memory/harness/topics/:id/inject-mode', async c => {
+    const denied = guard(c); if (denied) return denied;
+    try { const b = await body(c); return c.json(service.setInjectMode(c.req.param('id'), { mode: b.mode })); } catch (e) { return fail(c, e); }
+  });
+
+  /** 移交通道（第三步 3C）：propose / approve / complete / reject / restore。 */
+  app.post('/api/memory/harness/topics/:id/handoff', async c => {
+    const denied = guard(c); if (denied) return denied;
+    try { return c.json(service.handoffAction(c.req.param('id'), await body(c))); } catch (e) { return fail(c, e); }
+  });
+
+  /** 存量归属审计（第三步 3C）：GET 先看预估，POST 执行。 */
+  app.get('/api/memory/harness/ownership/audit', c => {
+    const denied = guard(c); if (denied) return denied;
+    try { return c.json(service.ownershipAuditEstimate()); } catch (e) { return fail(c, e); }
+  });
+  app.post('/api/memory/harness/ownership/audit', async c => {
+    const denied = guard(c); if (denied) return denied;
+    try { return c.json(await service.auditOwnership()); } catch (e) { return fail(c, e); }
+  });
+
   /** 部署登记节点核对（第三步 3B，仅限本机调用）：检查受管会话 CLI 登记部署前是否满足前置强约束。 */
   app.post('/api/memory/harness/deploy-check', async c => {
     c.header('Cache-Control', 'private, no-store');

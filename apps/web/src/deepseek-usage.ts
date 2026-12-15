@@ -53,6 +53,7 @@ const ROLE_CHANNELS: Record<string, DeepSeekChannel> = {
   diagnosticTriage: { app: "平台", feature: "故障分诊" },
   errorStatsMerge: { app: "平台", feature: "错误归并" },
   errorStatsAssess: { app: "平台", feature: "错误评估" },
+  harnessEscape: { app: "平台", feature: "harness 漏网识别" },
   runtimeUpdateAnalysis: { app: "平台", feature: "运行时更新分析" }
 };
 
@@ -68,6 +69,7 @@ const MEMORY_STAGES: ReadonlyArray<[prefix: string, feature: string]> = [
   ["memory-constraint", "强约束规则"],
   ["memory-soft-sample", "软约束抽样"],
   ["memory-scope", "归属复判"],
+  ["memory-ownership-audit", "归属审计"],
   ["memory-attach", "主题整理"],
   ["memory-statement", "主题整理"],
   ["memory-topic-review", "主题复核"],

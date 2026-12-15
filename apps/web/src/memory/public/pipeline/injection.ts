@@ -3,6 +3,7 @@ import { DESIGN_UI_INTENT } from '../../../../../../packages/runtime-sessions/sr
 import { enforcementRule, modelRuleId, type ActiveRule } from '../../../../../../packages/runtime-sessions/src/memory-enforcement.js';
 import { indexFileNames } from '../index-files.js';
 import { isGoalModule, moduleById } from './modules.js';
+import { skipsBody } from './handoff.js';
 import { hasUsableRule } from './rule-draft.js';
 import { BACKGROUND_SUB, PROGRESS_SUB, type Topic } from './types.js';
 
@@ -193,7 +194,7 @@ export function buildSupplement(
   const promptLower = prompt.toLowerCase();
 
   const visible = all.filter(t => t.tier !== 'material' && !t.pending && t.sub !== PROGRESS_SUB
-    && !isBlockingEnforced(t) && !excluded.has(t.id)
+    && !isBlockingEnforced(t) && !skipsBody(t) && !excluded.has(t.id)
     && (t.domain === 'personal' || (project !== null && t.project === project)));
 
   const scored: Array<{ topic: Topic; matchScore: number }> = [];
@@ -265,9 +266,10 @@ export function buildReinjection(
 ): ReinjectionPreview {
   const visible = all.filter(t => t.tier !== 'material' && !t.pending && t.sub !== PROGRESS_SUB
     && (t.domain === 'personal' || (project !== null && t.project === project)));
-  const enforced = visible.filter(isBlockingEnforced).sort(rankDesc);
+  // 指针态 / rule-only 的条目不重注入正文（规则仍按会话登记时的检查）
+  const enforced = visible.filter(t => isBlockingEnforced(t) && !skipsBody(t)).sort(rankDesc);
   const wanted = new Set(opts.topicIds ?? []);
-  const topics = visible.filter(t => !isBlockingEnforced(t) && wanted.has(t.id)).sort(rankDesc);
+  const topics = visible.filter(t => !isBlockingEnforced(t) && !skipsBody(t) && wanted.has(t.id)).sort(rankDesc);
   if (!enforced.length && !topics.length) return { text: '', chars: 0, estTokens: 0, enforced: [], topics: [], count: 0, topicIds: [] };
   const lines: string[] = ['【平台公共记忆（压缩后重注入）】上下文已压缩，重新载入强约束与本会话已命中的长期要求（与本轮明确要求冲突时以本轮为准，不必复述）：'];
   if (enforced.length) lines.push('强约束（每轮结束后平台会自动检查，没做到会被要求补齐重做）：', ...enforced.map(enforcedLine));
@@ -294,9 +296,11 @@ export function buildInjection(
   const visible = all.filter(t => t.tier !== 'material' && !t.pending && t.sub !== PROGRESS_SUB && (t.domain === 'personal' || (project !== null && t.project === project)));
   // 正式生效的强约束：与常驻 / 按需无关，一律常驻（模型要事先知道会被检查），也不占各桶预算；
   // 观察期（mode === 'observe'）留在普通 A/B 位置不写「会打回」，但规则照常登记到 rules 里做只记不拦检查。
-  const enforced = visible.filter(isBlockingEnforced).sort(rankDesc);
+  // 第三步 3C：指针态（已移交）与 rule-only 的条目不注入正文，但强约束规则照常登记（allEnforced / observed 进 rules）
+  const allEnforced = visible.filter(isBlockingEnforced).sort(rankDesc);
+  const enforced = allEnforced.filter(t => !skipsBody(t));
   const observed = visible.filter(isObserved).sort(rankDesc);
-  const plain = visible.filter(t => !isBlockingEnforced(t));
+  const plain = visible.filter(t => !isBlockingEnforced(t) && !skipsBody(t));
   const a = plain.filter(t => t.tier === 'A').sort(rankDesc);
 
   // 中途转场场景补载：只取指定场景的普通 A 层条目
@@ -338,7 +342,7 @@ export function buildInjection(
     lines.push(`按需查阅（另有 ${onDemand.length} 条未列在上面）：先读 ${join(dir, names.map)}（目录，很短），再在同目录 grep -n "#模块或关键词" ${stem}.catalog.md 找条目、grep -n -A8 "### 编号" ${stem}.details.md 看详情；读不到文件就 curl -s '${base}/api/memory/public/index${q}'`);
   }
   const text = lines.join('\n'), chars = len(text);
-  const rules: ActiveRule[] = [...enforced, ...observed].map(activeRuleOf);
+  const rules: ActiveRule[] = [...allEnforced, ...observed].map(activeRuleOf);
   return {
     text, chars, estTokens: Math.round(chars * 1.4), personal: p.kept, project: j.kept, goal: g.kept, enforced, rules, overflow, onDemand,
     ...(filterScenes ? { scenes: [...filterScenes], deferredCount: deferred.length } : {})

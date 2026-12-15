@@ -48,7 +48,9 @@ export interface DesignDecision {
   /** 视觉评审：最近 7 天这一页有几次评审报了重要问题（评审结果有噪声，同一问题时有时无，按页面累计）。 */
   occurrences?: number;
   /** 交给 AI 的活（第 2 批）：落地会话 / 「让 AI 修」的会话现在怎样。 */
-  aiJob?: { kind: 'land' | 'fix'; sessionId: string; createdAt: string; busy: boolean; gone: boolean; revision?: string; draftRevision?: string; error?: string };
+  aiJob?: { kind: 'land' | 'fix'; sessionId: string; createdAt: string; busy: boolean; gone: boolean; runtimeKind?: string; model?: string; revision?: string; draftRevision?: string; error?: string };
+  /** 视觉评审：这次评审用的看图模型（评审记录里的 model），页面显示「谁评的」。 */
+  reviewer?: string;
   /** 视觉基准待确认的截图（compareId + 文件名，走 /api/design-harness/baselines/compare/…）。 */
   baselineShots?: Array<{ compareId: string; name: string; route: string; viewport: string; theme: string }>;
 }
@@ -389,7 +391,7 @@ function approvalEvents(contracts: readonly ContractApp[], since: number): Desig
   return out;
 }
 
-interface ReviewRow { id: string; at: string; status: string; apps: string[]; routes: string[]; shots?: Array<{ name: string; appId: string; route: string; viewport: string; theme: string }>; findings?: Array<{ severity: string; appId?: string; route?: string; message?: string; where?: string; fix?: string; viewport?: string; theme?: string }> }
+interface ReviewRow { id: string; at: string; status: string; apps: string[]; routes: string[]; shots?: Array<{ name: string; appId: string; route: string; viewport: string; theme: string }>; findings?: Array<{ severity: string; appId?: string; route?: string; message?: string; where?: string; fix?: string; viewport?: string; theme?: string }>; model?: string }
 function readReviews(diag: string): ReviewRow[] {
   return cached(join(diag, 'design-review', 'reviews.jsonl'), (t) => jsonLines(t).slice(-300) as unknown as ReviewRow[], [] as ReviewRow[]);
 }
@@ -405,6 +407,7 @@ function reviewEvents(reviews: readonly ReviewRow[], apps: readonly RegistryApp[
 
 const jobBrief = (j: DesignAiJobView): NonNullable<DesignDecision['aiJob']> => ({
   kind: j.kind, sessionId: j.sessionId, createdAt: j.createdAt, busy: j.busy, gone: j.gone,
+  ...(j.runtimeKind ? { runtimeKind: j.runtimeKind } : {}), ...(j.model ? { model: j.model } : {}),
   ...(j.revision ? { revision: j.revision } : {}), ...(j.draftRevision ? { draftRevision: j.draftRevision } : {}), ...(j.error ? { error: j.error } : {}),
 });
 
@@ -502,7 +505,7 @@ function reviewDecisions(reviews: readonly ReviewRow[], dismissed: Record<string
       id: `review:${appId}:${route}`, kind: 'review', appId, at: r.at, reviewId: r.id, route,
       title: major.map((f) => str(f.message).split(/[。；]/)[0]).filter(Boolean).slice(0, 2).join('；') || `${major.length} 个重要问题`,
       detail: `${route} · 视觉评审发现 ${major.length} 个重要问题${hits.length > 1 ? `（最近 ${SUMMARY_DAYS} 天已出现 ${hits.length} 次）` : ''}`,
-      occurrences: hits.length,
+      occurrences: hits.length, ...(str(r.model) ? { reviewer: str(r.model) } : {}),
       shots: (r.shots ?? []).filter((s) => s.appId === appId && s.route === route).slice(0, 4).map((s) => ({ name: s.name, viewport: s.viewport, theme: s.theme })),
       findings: major.slice(0, 5).map((f) => ({ severity: f.severity, message: str(f.message), ...(str(f.where) ? { where: str(f.where) } : {}), ...(str(f.fix) ? { fix: str(f.fix) } : {}), ...(str(f.viewport) ? { viewport: str(f.viewport) } : {}), ...(str(f.theme) ? { theme: str(f.theme) } : {}) })),
       ...(fix ? { aiJob: jobBrief(fix) } : {}),
@@ -518,13 +521,15 @@ function reviewDecisions(reviews: readonly ReviewRow[], dismissed: Record<string
     if (atMs(latest) <= (laterOf.get(`${appId}\0${route}`) ?? 0)) continue; // 整页收起之后评审没有再确认或新报
     const occurrences = Math.max(...open.map((i) => i.seen));
     const shotReview = reviews.find((r) => r.id === page.reviewId);
+    // 谁评的：优先这一页清单对应的那次评审，旧清单对不上时取最近一次评过这一页的
+    const reviewer = str(shotReview?.model) || str([...reviews].sort((a, b) => atMs(a.at) - atMs(b.at)).filter((r) => r.status === 'ok' && r.apps?.includes(appId) && r.routes?.includes(route)).at(-1)?.model);
     const fix = jobs.find((j) => j.kind === 'fix' && j.appId === appId && j.route === route);
     const view = (i: ReviewIssue): DesignIssueView => issueView(i, page.reviewId);
     out.push({
       id: `review:${appId}:${route}`, kind: 'review', appId, at: latest, ...(page.reviewId ? { reviewId: page.reviewId } : {}), route,
       title: open.map((i) => str(i.message).split(/[。；]/)[0]).filter(Boolean).slice(0, 2).join('；') || `${open.length} 个重要问题`,
       detail: `${route} · 视觉评审有 ${open.length} 个重要问题还没解决${occurrences > 1 ? `（最多的已被看到 ${occurrences} 次）` : ''}`,
-      occurrences,
+      occurrences, ...(reviewer ? { reviewer } : {}),
       shots: (shotReview?.shots ?? []).filter((s) => s.appId === appId && s.route === route).slice(0, 4).map((s) => ({ name: s.name, viewport: s.viewport, theme: s.theme })),
       findings: open.slice(0, 5).map((i) => ({ severity: 'major', message: str(i.message), ...(str(i.where) ? { where: str(i.where) } : {}), ...(str(i.fix) ? { fix: str(i.fix) } : {}), ...(str(i.viewport) ? { viewport: str(i.viewport) } : {}), ...(str(i.theme) ? { theme: str(i.theme) } : {}) })),
       issues: open.map(view), ...(parked.length ? { parked: parked.map(view) } : {}),

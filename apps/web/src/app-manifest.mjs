@@ -87,7 +87,7 @@ export const APPS = [
   },
   {
     id: 'deploy-ops', name: '部署队列、诊断与错误统计', tier: 'core',
-    api: ['diagnostics', 'error-stats', 'self-heal', 'verify'], pages: [], views: [], routeModules: [], assets: [], sources: [],
+    api: ['diagnostics', 'error-stats', 'harness-scorecard', 'self-heal', 'verify'], pages: [], views: [], routeModules: [], assets: [], sources: [],
     data: ['diagnostics/', 'repair-backups', 'v34-repair-backups'],
     dataReads: ['runtime-sessions:runtime']
   },

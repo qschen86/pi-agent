@@ -1,4 +1,4 @@
-import type { ChangeEntry, Topic } from '../public/pipeline/types.js';
+import type { ChangeEntry, HandoffStatus, OwnershipArea, ProfessionalHarness, Topic } from '../public/pipeline/types.js';
 import type { CheckLine, CheckResult, InjectLine, LedgerInput, LedgerLine, LookupLine, MarkLine, RepeatLine } from './ledger.js';
 
 /**
@@ -246,6 +246,9 @@ export interface TopicRow {
   /** 是否因按需期重提被自动升为常驻（可在记忆详情一键退回按需） */ autoPromoted: boolean;
   /** 最近一次人工复核保留的时间（ISO） */ reviewedAt: string | null;
   /** 最近一次人工核查重提告警的时间（ISO） */ repeatReviewedAt: string | null;
+  /** 领域归属（第三步 3C）；还没判过为 null */ ownership: OwnershipArea | null;
+  /** 移交状态（第三步 3C）；没有移交记录为 null */ handoff: HandoffStatus | null;
+  /** 正文注入方式（第三步 3C） */ injectMode: 'full' | 'rule-only';
   flags: TopicFlag[];
 }
 /** 多久没被提到、没被消费、规则也没触发，就进「久未复核」 */
@@ -298,13 +301,15 @@ export function topicRows(topics: readonly Topic[], lines: readonly LedgerLine[]
     if (inj + look === 0) flags.push('never-consumed');
     if (repList.length > 0) flags.push('repeated');
     if (nowMs - ms(lastTouch) > STALE_DAYS * DAY_MS && look === 0) flags.push('stale');
-    return { id: t.id, topic: t.topic, statement: t.statement, tier: t.tier as 'A' | 'B', level: t.constraint?.level ?? 'soft', injectedSessions: inj, lookups: look, repeats: repList.length, recentRepeats: recent, lastRepeatAt: lastRep || null, lastSaidAt: t.signals.lastAt, lastTouchAt: lastTouch, autoPromoted: !!t.autoPromoted, reviewedAt: t.reviewedAt ?? null, repeatReviewedAt: t.repeatReviewedAt ?? null, flags };
+    return { id: t.id, topic: t.topic, statement: t.statement, tier: t.tier as 'A' | 'B', level: t.constraint?.level ?? 'soft', injectedSessions: inj, lookups: look, repeats: repList.length, recentRepeats: recent, lastRepeatAt: lastRep || null, lastSaidAt: t.signals.lastAt, lastTouchAt: lastTouch, autoPromoted: !!t.autoPromoted, reviewedAt: t.reviewedAt ?? null, repeatReviewedAt: t.repeatReviewedAt ?? null, ownership: t.ownership?.area ?? null, handoff: t.handoff?.status ?? null, injectMode: t.injectMode === 'rule-only' ? 'rule-only' as const : 'full' as const, flags };
   }).sort((a, b) => b.recentRepeats - a.recentRepeats || b.repeats - a.repeats || a.topic.localeCompare(b.topic));
 }
 
 /* ------------------------------ 等你拍板 ------------------------------ */
 
-export type AttentionKind = 'conflict' | 'scope' | 'uncertain' | 'needs-rule' | 'repeat' | 'repeat-leak' | 'repeat-suggest-rule' | 'false-positive' | 'observe-ready' | 'soft-sampling' | 'stale';
+const HARNESS_NAME: Record<ProfessionalHarness, string> = { design: '设计 harness', dev: '研发 harness', security: '安全 harness' };
+
+export type AttentionKind = 'conflict' | 'scope' | 'uncertain' | 'needs-rule' | 'repeat' | 'repeat-leak' | 'repeat-suggest-rule' | 'false-positive' | 'observe-ready' | 'soft-sampling' | 'stale' | 'handoff' | 'handoff-conflict' | 'handoff-approved';
 export interface AttentionItem {
   /** 稳定的键：每周复看用它判断「这一项以前提醒过没有」 */
   key: string; kind: AttentionKind; title: string; detail: string;
@@ -331,8 +336,19 @@ export function attentionItems(input: { topics: readonly Topic[]; lines: readonl
   if (pending.conflicts > 0) out.push({ key: `conflict:${pending.conflicts}:${pending.newest}`, kind: 'conflict', title: `${pending.conflicts} 条记忆和已有的说法冲突`, detail: '选一边之前，新的说法不会被会话读到', count: pending.conflicts, at: pending.newest });
   if (pending.pendingScopes > 0) out.push({ key: `scope:${pending.pendingScopes}:${pending.newest}`, kind: 'scope', title: `${pending.pendingScopes} 条记忆等你定归属`, detail: '定了给谁用之后才会入库', count: pending.pendingScopes, at: pending.newest });
   const live = input.topics.filter(t => t.tier !== 'material' && !t.pending);
-  for (const t of live) if (t.constraint?.level === 'uncertain') out.push({ key: `uncertain:${t.id}`, kind: 'uncertain', title: t.topic, detail: '强约束还是软约束，判定模型拿不准', topicId: t.id, at: t.constraint.at });
-  for (const t of live) if (t.constraint?.level === 'needs-rule') out.push({ key: `needs-rule:${t.id}`, kind: 'needs-rule', title: t.topic, detail: t.constraint.reason?.trim() || '适合做强约束，但检查规则还没写出来', topicId: t.id, at: t.constraint.at });
+  // 已移交（指针态）的条目由专业 harness 持有：不再催「约束待定 / 待补规则」
+  const owned = (t: Topic): boolean => t.handoff?.status === 'completed';
+  for (const t of live) if (t.constraint?.level === 'uncertain' && !owned(t)) out.push({ key: `uncertain:${t.id}`, kind: 'uncertain', title: t.topic, detail: '强约束还是软约束，判定模型拿不准', topicId: t.id, at: t.constraint.at });
+  for (const t of live) if (t.constraint?.level === 'needs-rule' && !owned(t)) out.push({ key: `needs-rule:${t.id}`, kind: 'needs-rule', title: t.topic, detail: t.constraint.reason?.trim() || '适合做强约束，但检查规则还没写出来', topicId: t.id, at: t.constraint.at });
+  // 第三步 3C：移交提议（已被覆盖 → 可直接切指针；与规范矛盾 → 等你拍板；需补载体 → 批准后开研发会话）与已批准待落地
+  for (const t of live) {
+    const h = t.handoff;
+    if (!h || (h.status !== 'proposed' && h.status !== 'approved')) continue;
+    const target = `${HARNESS_NAME[h.targetHarness]} · ${h.carrier}`;
+    if (h.status === 'approved') out.push({ key: `handoff-approved:${t.id}`, kind: 'handoff-approved', title: t.topic, detail: `已批准移交${target}；研发会话落地并上线前照常注入，上线后确认切为指针`, topicId: t.id, at: h.approvedAt ?? h.updatedAt });
+    else if (h.coverage === 'conflict') out.push({ key: `handoff-conflict:${t.id}`, kind: 'handoff-conflict', title: t.topic, detail: `和${target}的说法相反，选以哪边为准`, topicId: t.id, at: h.updatedAt });
+    else out.push({ key: `handoff:${t.id}`, kind: 'handoff', title: t.topic, detail: h.coverage === 'covered' ? `${target}已覆盖这条，可直接切为指针` : `建议移交${target}：${h.reason}`, topicId: t.id, at: h.updatedAt });
+  }
   const byTopic = new Map<string, RepeatLine[]>();
   for (const l of input.lines) if (l.t === 'repeat') (byTopic.get(l.topicId) ?? byTopic.set(l.topicId, []).get(l.topicId)!).push(l);
   for (const [topicId, rawList] of byTopic) {

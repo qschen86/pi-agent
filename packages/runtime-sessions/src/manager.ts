@@ -534,8 +534,8 @@ export class RuntimeSessionManager extends EventEmitter {
   /** 会话级 HTTP 端点：一个会话一个地址 + 稳定令牌，能进子进程 env；回合身份由 setTurn 切换。 */
   private capabilityHttp = new Map<string, SessionCapabilityMcp>();
   setCapabilityGateway(gateway:CapabilityGateway|(()=>CapabilityGateway)):void {this.capabilityGateway=typeof gateway==='function'?gateway:()=>gateway;}
-  private recordAccessProvider?: (binding: SessionBinding, turnId: string) => {contextFile:string;clientPath:string};
-  setRecordAccessProvider(provider: (binding:SessionBinding,turnId:string)=>{contextFile:string;clientPath:string}): void {this.recordAccessProvider=provider;}
+  private recordAccessProvider?: (binding: SessionBinding, turnId: string) => {contextFile:string;clientPath:string}|undefined;
+  setRecordAccessProvider(provider: (binding:SessionBinding,turnId:string)=>{contextFile:string;clientPath:string}|undefined): void {this.recordAccessProvider=provider;}
   private acceptanceAuthProvider?: AcceptanceAuthProvider;
   /** 验收浏览器登录：宿主进程内签发短期令牌，只写进平台浏览器的 Cookie，不经过模型。 */
   setAcceptanceAuthProvider(provider: AcceptanceAuthProvider): void {this.acceptanceAuthProvider=provider;}
@@ -5338,7 +5338,7 @@ export class RuntimeSessionManager extends EventEmitter {
     const next: StoredQuickReplies | undefined = ok
       ? {
         eventKey: result.eventKey!,
-        replies: result.replies.map(r => ({ label: r.label, text: r.text, ...(r.action ? { action: r.action } : {}), ...(r.phaseId ? { phaseId: r.phaseId } : {}) })),
+        replies: result.replies.map(r => ({ label: r.label, text: r.text, ...(r.detail ? { detail: r.detail } : {}), ...(r.action ? { action: r.action } : {}), ...(r.phaseId ? { phaseId: r.phaseId } : {}) })),
         ...(result.headline ? { headline: result.headline } : {}),
         ...(result.decision ? { decision: result.decision } : {}),
         ...(result.deployment ? { deployment: result.deployment } : {}),

@@ -32,6 +32,8 @@ const ROLE_LABEL = { executor: "执行 Agent", planner: "填充 Agent", acceptan
 // 设置页里的「外部资源」：它不再是一级导航页，渲染与重绘都由设置页的 content 触发。
 const resourcesEmbedded = () => ui.view === "settings" && ui.settings?.section === "resources";
 const resourcesVisible = () => ui.view === "resources" || resourcesEmbedded();
+/** 拆分后的三个设置页也会承载资源面板；阅读结果后要在当前设置页重绘。 */
+const resourcesHostVisible = () => resourcesVisible() || (ui.view === "settings" && ["runtimes", "enhancement", "remote"].includes(ui.settings?.section));
 
 async function loadResources({force = true} = {}) {
   const context = pageContext();
@@ -41,7 +43,7 @@ async function loadResources({force = true} = {}) {
   void Promise.all([rtLoadProfiles(), rtLoadSettings(), rtLoadAccess()]).then(() => { if (resourcesVisible() && contextCurrent(context)) renderMain(); }).catch(() => {});
   try { const value = await readResource("/api/resources", {force}); if (contextCurrent(context)) ui.resources = value; }
   catch (e) { if (contextCurrent(context)) ui.resourcesError = e.message; }
-  finally { if (contextCurrent(context)) { ui.resourcesLoading = false; if (resourcesVisible()) { renderMain(); refreshResourceDrawer(); } } }
+  finally { if (contextCurrent(context)) { ui.resourcesLoading = false; if (resourcesHostVisible()) { renderMain(); refreshResourceDrawer(); } } }
 }
 
 function when(iso) { return iso ? iso.replace("T", " ").slice(0, 19) : "—"; }
@@ -265,14 +267,14 @@ async function saveInfraDue(value) {
   if (ui.infraSaving) return;
   const context = pageContext();
   ui.infraSaving = true; ui.resourceMsg = "";
-  if (resourcesVisible()) renderMain();
+  if (resourcesHostVisible()) renderMain();
   try {
     await api("/api/resources/bandwagon/next-due", { method: "POST", body: JSON.stringify({ date: value || undefined }) });
     await loadResources();
   } catch (e) { ui.resourceMsg = `到期日：${e.message}`; }
   finally {
     ui.infraSaving = false;
-    if (contextCurrent(context)) { if (resourcesVisible()) renderMain(); refreshResourceDrawer(); }
+    if (contextCurrent(context)) { if (resourcesHostVisible()) renderMain(); refreshResourceDrawer(); }
   }
 }
 
@@ -774,7 +776,7 @@ function renderRuntimeCapabilities() {
           row.models && ui.rt.defaultsDraft ? renderDefaultsEditorRow() : null)))));
   scheduleCapabilitySticky(block);
   const root = h("div", { class: "resource-runtime-capabilities" },
-    h("h3", {}, "运行时能力对比"),
+    h("h2", {}, "运行时能力对比"),
     h("p", { class: "muted small" }, "资源页未绑定具体会话，以下为机制与工具说明，不代表当前会话实际可用。"),
     h("p", { class: "muted small resource-capability-hint", id: "runtime-capability-scroll-hint" }, "左右滑动查看三个运行时，左侧能力名称固定。"),
     h("p", { class: "muted small resource-capability-detail-hint" }, "每行先列三者共有的基础能力，再分列各自的特色能力；点按「详情」查看指令、接口与模型清单，再点一次、点浮层外或点「关闭」收起。"),
@@ -891,12 +893,11 @@ if (typeof document !== "undefined" && !globalThis.__capabilityPopBound) {
   });
 }
 
+// 原先的「本机用户级配置」清单已删除（c753c7f），这一节只剩能力对比：
+// 由能力对比自己的标题当节标题，不再在它上面留一个没有内容的「运行时配置」空壳标题。
 function renderRuntimeConfigs(rc) {
   if (!rc) return null;
-  return h("section", { class: "resource-section resource-runtimes", "aria-label": "运行时配置" },
-    h("div", { class: "resource-provider-title" },
-      h("h2", {}, "运行时配置"),
-      h("span", { class: "muted small" }, rc.scope || "本机用户级配置")),
+  return h("section", { class: "resource-section resource-runtimes", "aria-label": "运行时能力对比" },
     renderRuntimeCapabilities());
 }
 
@@ -1068,6 +1069,322 @@ function renderWebResearch(w, r, filter = "all") {
   })].filter(Boolean);
 }
 
+
+/* ------------------------------ 拆分后的三个设置页区块 ------------------------------ */
+// 设置 → 运行时接入 → 模型资源；能力增强 → 模型搜索增强；网络及设备 → 网络资源。
+// 原来的完整资源页仍然保留在 #/resources（兼容旧链接），这里只取各类服务各自的读数与操作。
+
+const MODEL_NAME_BY_SERVICE = { "model:deepseek": "DeepSeek", "model:openrouter": "OpenRouter" };
+const QUOTA_KIND_COPY = {
+  codex: { name: "OpenAI", sub: "ChatGPT 订阅" },
+  "claude-code": { name: "Claude", sub: "Claude 订阅" },
+  antigravity: { name: "Google", sub: "AI Pro 订阅" },
+  qodercn: { name: "QoderCN", sub: "订阅" },
+};
+const SEARCH_MARKS = { brave: "BS", firecrawl: "FC", "deepseek-search": "DS", "deepseek-fetch": "DS" };
+
+function resourceTime(iso) {
+  if (!iso) return "";
+  const date = new Date(String(iso).replace(" ", "T"));
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" });
+}
+/** 相对今天的短时间：今天 12:40 / 昨日 12:40 / 其它日期沿用 MM-DD HH:mm。 */
+function resourceWhenDay(iso) {
+  if (!iso) return "";
+  const date = new Date(String(iso).replace(" ", "T"));
+  if (Number.isNaN(date.getTime())) return String(iso);
+  const today = new Date();
+  const dayStart = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((dayStart(today) - dayStart(date)) / 86400000);
+  if (days === 0) return `今天 ${resourceTime(iso)}`;
+  if (days === 1) return `昨日 ${resourceTime(iso)}`;
+  return whenShort(iso);
+}
+function modelResourceName(s) {
+  if (MODEL_NAME_BY_SERVICE[s.service]) return MODEL_NAME_BY_SERVICE[s.service];
+  const quotaName = s.quota && QUOTA_KIND_COPY[s.quota.runtimeKind]?.name;
+  if (quotaName) return quotaName;
+  return String(s.label || s.service).replace(/（.*?）/g, "").replace(/^model:/, "").trim();
+}
+/** 模型行状态徽标：把「余额过期 / 凭据未验证」说清楚；额度可读的订阅行不重复放徽标。 */
+function modelResourceBadge(s) {
+  if (s.quota) {
+    if (s.state === "quota-ok") return null;
+    if (s.state === "quota-stale") return ["额度快照过期", "warn"];
+    return ["额度不可用", "bad"];
+  }
+  if (s.state === "not-configured") return ["未配置", "bad"];
+  if (s.state === "configured-unverified") return ["凭据未验证", "warn"];
+  if (s.state === "stale") return ["余额过期", "warn"];
+  if (s.state === "last-failed") return ["余额读取失败", "bad"];
+  return RES_STATE[s.state] || [s.state, ""];
+}
+function modelResourceMetric(s) {
+  const q = s.quota, b = s.balance || {};
+  if (q) {
+    const windows = resourceQuotaWindows(q);
+    if (!q.available || !windows.length) return { label: "已用", empty: q.available ? "尚未读取" : "无法获取", muted: true };
+    return { label: "已用", chips: windows.map((w) => ({
+      label: quotaShortLabel(w.label), text: quotaUsedPctText(w.usedPercent),
+      warn: Number(w.usedPercent) >= 80
+    })) };
+  }
+  if (b.status === "ok" && Array.isArray(b.amounts) && b.amounts.length) {
+    const main = b.amounts.find((a) => a.value !== 0) ?? b.amounts[0];
+    return { label: "余额", amount: `${main.value.toLocaleString()} ${main.unit}` };
+  }
+  return { label: "余额", amount: b.status === "not-refreshed" ? "尚未读取" : "无法获取", muted: true };
+}
+function renderModelResourceRow(s) {
+  const q = s.quota, b = s.balance || {}, c = s.credential || {}, usage = s.usage || {};
+  const badgeInfo = modelResourceBadge(s);
+  const metric = modelResourceMetric(s);
+  const name = modelResourceName(s);
+  let sub = "";
+  if (q) {
+    const parts = [];
+    const kind = QUOTA_KIND_COPY[q.runtimeKind];
+    let kindText = kind?.sub || "订阅";
+    if (q.runtimeKind === "qodercn" && q.plan) kindText = `${q.plan} 订阅`;
+    parts.push(kindText);
+    if (q.plan && q.runtimeKind !== "qodercn" && !kindText.toLowerCase().includes(String(q.plan).toLowerCase())) parts.push(`计划 ${q.plan}`);
+    const windows = resourceQuotaWindows(q);
+    if (q.available && windows.length > 2) parts.push(`另有 ${windows.length - 2} 个额度窗口`);
+    if (!q.available) parts.push(q.reason || "额度不可用");
+    parts.push(q.sampledAt ? `采样 ${resourceTime(q.sampledAt)}` : "尚未采样");
+    sub = parts.filter(Boolean).join(" · ");
+  } else {
+    const parts = [];
+    if (b.fetchedAt) parts.push(`${resourceWhenDay(b.fetchedAt)} 读取`);
+    else if (b.status === "not-refreshed") parts.push("余额尚未读取");
+    else if (!c.configured) parts.push("凭据未配置");
+    else if (s.state === "configured-unverified") parts.push("凭据未验证");
+    parts.push(s.last ? `最近调用 ${whenShort(s.last.at)}` : "还没有调用记录");
+    sub = parts.filter(Boolean).join(" · ");
+  }
+  const chips = metric.chips
+    ? h("span", { class: "model-chips" }, metric.chips.map((chip) => h("span", { class: `model-chip${chip.warn ? " is-warn" : ""}` }, `${chip.label} `, h("b", {}, chip.text))))
+    : h("span", { class: `model-amount${metric.muted ? " muted" : ""}` }, metric.empty || metric.amount);
+  const metaParts = [];
+  if (q) metaParts.push(q.runtimeKind === "qodercn" ? "额度按账户资源包分别计算，数字为已用比例" : "额度按账户窗口计算，数字为已用比例");
+  else {
+    metaParts.push(`${Number(usage.calls || 0).toLocaleString()} 次调用`);
+    if (usage.tokens != null) metaParts.push(`${compactNumber(usage.tokens)} token`);
+    if (usage.failures) metaParts.push(`失败 ${usage.failures}`);
+  }
+  const refreshing = ui.resourceRefreshing === s.service;
+  const canRefresh = q ? q.canRefresh : (b.source && c.configured);
+  const warnRefresh = badgeInfo && badgeInfo[1] !== "ok";
+  const actions = [];
+  if (canRefresh && !q) actions.push(h("button", {
+    type: "button", class: `model-action${warnRefresh ? " is-warn" : ""}`, disabled: !!ui.resourceRefreshing,
+    "aria-label": `刷新 ${name} 余额`, onclick: () => refreshResource(s)
+  }, refreshing ? "正在读取…" : "刷新余额"));
+  actions.push(h("button", {
+    type: "button", class: "model-action", "aria-haspopup": "dialog",
+    "aria-label": `查看 ${s.label} 详情`, onclick: (event) => openResourceDrawer(s.service, event.currentTarget)
+  }, "详情"));
+  return h("article", { class: "model-row", "data-resource-service": s.service },
+    h("div", { class: "model-row-top" },
+      h("div", { class: "model-id" },
+        h("div", { class: "model-name-line" },
+          h("span", { class: "model-name" }, name),
+          badgeInfo ? badge(badgeInfo[0], badgeInfo[1]) : null),
+        h("p", { class: "model-sub" }, sub)),
+      h("div", { class: "model-metric" },
+        h("span", { class: "model-amount-label" }, metric.label),
+        chips)),
+    h("div", { class: "model-row-foot" },
+      h("span", { class: "model-meta" }, metaParts.join(" · ")),
+      h("span", { class: "model-actions" }, ...actions)));
+}
+
+function renderModelResourcesPanel() {
+  const r = ui.resources;
+  const models = (r?.services || []).filter((s) => s.kind === "model" && s.service !== "model:zhipu");
+  const head = h("div", { class: "settings-group-head" },
+    h("h2", { class: "settings-group-label" }, "模型资源"),
+    h("span", { class: "connection-group-meta" }, `${models.length} 项 · 余额与订阅额度`));
+  const note = h("p", { class: "model-tab-note" }, "原「账户资源」里的模型账户移到这个页签；余额只在点「刷新余额」时读取，订阅额度按账户窗口显示已用比例。");
+  const error = ui.resourcesError ? h("div", { class: "error", role: "alert" }, ui.resourcesError) : null;
+  const message = ui.resourceMsg ? h("p", { class: "warn-text small", role: "status" }, ui.resourceMsg) : null;
+  if (!r) {
+    return h("section", { class: "resource-model-panel", "aria-label": "模型资源" }, head, note, error, message,
+      h("section", { class: "card settings-rows model-list", "aria-label": "模型账户" },
+        h("div", { class: "settings-row" },
+          h("p", { class: "muted small", role: "status", "aria-busy": ui.resourcesLoading ? "true" : null }, ui.resourcesLoading ? "正在读取模型资源…" : "还没有模型账户数据。"))));
+  }
+  const loadingNote = ui.resourcesLoading
+    ? h("p", { class: "muted small", role: "status", "aria-busy": "true" }, "正在读取本机状态…")
+    : null;
+  const foot = h("div", { class: "model-foot" },
+    h("span", { class: "model-foot-meta" }, `更新于 ${resourceTime(r.generatedAt) || when(r.generatedAt)} · 余额与额度为最近一次读取结果`),
+    h("button", { type: "button", class: "btn small", disabled: !!ui.resourcesLoading, onclick: () => loadResources() }, "重新读取本机状态"));
+  return h("section", { class: "resource-model-panel", "aria-label": "模型资源" },
+    head, note, error, message,
+    h("section", { class: "card settings-rows model-list", "aria-label": "模型账户" },
+      models.length ? models.map(renderModelResourceRow) : h("div", { class: "settings-row" }, h("p", { class: "muted small" }, "还没有模型账户。"))),
+    foot, loadingNote);
+}
+
+/* ---------- 能力增强 → 模型搜索增强 ---------- */
+function searchResourceBadge(s) {
+  const b = s.balance || {};
+  if (s.state === "not-configured") return ["未配置", "bad"];
+  if (s.state === "configured-unverified") return ["未验证", "warn"];
+  if (s.state === "last-failed") return ["最近调用失败", "bad"];
+  if (s.state === "stale") return b.status === "ok" ? ["已配置", "ok"] : ["需处理", "warn"];
+  if (s.state === "last-ok") return ["已配置", "ok"];
+  return RES_STATE[s.state] || [s.state, ""];
+}
+function searchResourceSub(s) {
+  const b = s.balance || {}, c = s.credential || {};
+  const parts = ["API 接入"];
+  if (b.status === "ok" && b.stale) parts.push("余额非实时");
+  if (!c.configured) parts.push("凭据未配置");
+  else if (s.state === "configured-unverified") parts.push("凭据未验证");
+  if (s.last) parts.push(`最近调用 ${whenShort(s.last.at)}`);
+  else if (c.configured && s.state !== "configured-unverified") parts.push("暂无调用");
+  return parts.join(" · ");
+}
+function searchResourceBalance(s) {
+  const b = s.balance || {}, c = s.credential || {};
+  if (!c.configured) return { text: "无法获取", warn: true };
+  if (b.status === "ok" && Array.isArray(b.amounts) && b.amounts.length) {
+    const main = b.amounts.find((a) => a.value !== 0) ?? b.amounts[0];
+    return { text: `${main.value.toLocaleString()} ${main.unit}`, warn: false };
+  }
+  if (b.status === "not-refreshed") return { text: "尚未读取", warn: false };
+  if (/共用/.test(b.reason || "")) return { text: "不确定", warn: false };
+  return { text: "无法获取", warn: true };
+}
+function searchResourceExpires(s) {
+  const value = s.expiresAt || s.balance?.expiresAt || s.credential?.expiresAt || s.quota?.expiresAt;
+  if (!value) return "未登记";
+  const date = new Date(String(value).replace(" ", "T"));
+  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleDateString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit" });
+}
+function renderSearchResourceRow(s) {
+  const badgeInfo = searchResourceBadge(s);
+  const credit = searchResourceBalance(s);
+  const mark = SEARCH_MARKS[s.service] || String(s.label || s.service).replace(/\s+/g, "").slice(0, 2).toUpperCase();
+  return h("button", {
+    type: "button", class: "settings-row settings-row-link hifi-svc-row", "data-resource-service": s.service,
+    onclick: (event) => openResourceDrawer(s.service, event.currentTarget)
+  },
+    h("span", { class: "hifi-mark-api", "aria-hidden": "true" }, mark),
+    h("div", { class: "settings-row-text" },
+      h("div", { class: "connection-title-line" }, h("b", {}, s.label), badge(badgeInfo[0], badgeInfo[1])),
+      h("p", {}, searchResourceSub(s)),
+      h("div", { class: "svc-credit-line" },
+        h("span", { class: "svc-credit-item" },
+          h("span", { class: "svc-credit-label" }, "余额"),
+          h("span", { class: `svc-credit-value${credit.warn ? " is-warn" : ""}` }, credit.text)),
+        h("span", { class: "svc-credit-item" },
+          h("span", { class: "svc-credit-label" }, "过期时间"),
+          h("span", { class: "svc-credit-value" }, searchResourceExpires(s))))),
+    h("div", { class: "connection-row-tail" }, h("span", { class: "settings-row-chev", "aria-hidden": "true" }, "›")));
+}
+function renderSearchEnhancementGroup() {
+  const r = ui.resources;
+  const w = r?.webResearch;
+  const list = (r?.services || []).filter((s) => s.kind === "search" || s.kind === "fetch");
+  const choices = [
+    { id: "auto", label: "自动" },
+    { id: "brave", label: "Brave" },
+    { id: "deepseek", label: "DeepSeek" }
+  ];
+  const preference = w?.preference || "auto";
+  const switchButtons = choices.map((choice) => {
+    const option = w?.options?.find((o) => o.id === choice.id);
+    const disabled = !w || !!ui.resourceSwitching || (choice.id !== "auto" && !option?.ready);
+    const title = choice.id === "auto" ? "按可用凭据自动选择" : `固定使用 ${option?.label || choice.label}`;
+    return h("button", {
+      type: "button", class: "filter-chip resource-quick" + (preference === choice.id ? " active" : ""),
+      "aria-pressed": String(preference === choice.id), disabled, title,
+      onclick: () => switchWebProvider(choice.id)
+    }, choice.label);
+  });
+  const rows = list.length
+    ? list.map(renderSearchResourceRow)
+    : h("div", { class: "settings-row" },
+        h("p", { class: "muted small", role: "status", "aria-busy": ui.resourcesLoading ? "true" : null }, ui.resourcesLoading ? "正在读取搜索与抓取服务…" : "还没有搜索或抓取服务。"));
+  return h("div", { class: "svc-group", "data-settings-search-enhancement": "" },
+    h("div", { class: "settings-group-head" },
+      h("h2", { class: "settings-group-label" }, "模型搜索增强"),
+      h("span", { class: "connection-group-meta" }, `API 接入 · ${list.length} 项`)),
+    ui.resourcesError ? h("div", { class: "error", role: "alert" }, ui.resourcesError) : null,
+    ui.resourceMsg ? h("p", { class: "warn-text small", role: "status" }, ui.resourceMsg) : null,
+    h("section", { class: "card settings-rows", "aria-label": "模型搜索增强服务" },
+      h("div", { class: "settings-row default-service-row" },
+        h("div", { class: "settings-row-text default-service-copy" },
+          h("b", {}, "默认服务"),
+          h("p", {}, "新会话联网检索默认调用")),
+        h("div", { class: "default-service-switch resource-quick-switch", role: "group", "aria-label": "默认服务" }, ...switchButtons)),
+      ...(Array.isArray(rows) ? rows : [rows])));
+}
+
+/* ---------- 网络及设备 → 网络资源 ---------- */
+function networkDueMeta(dateStr) {
+  if (!dateStr) return "到期日待登记";
+  const due = new Date(`${dateStr}T00:00:00`);
+  if (Number.isNaN(due.getTime())) return "";
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const days = Math.round((due.getTime() - today.getTime()) / 86400000);
+  if (days < 0) return `已过期 ${Math.abs(days)} 天`;
+  if (days === 0) return "今天到期";
+  return `${days} 天后`;
+}
+function renderNetworkResourceRow(s) {
+  const infra = s.infra || {}, b = s.balance || {}, c = s.credential || {};
+  const stateInfo = RES_STATE_INFRA[s.state] || [s.state, ""];
+  const badgeInfo = infra.nextDueUnverified ? ["到期日待核对", "warn"] : (s.state === "not-configured" ? ["未配置", "bad"] : stateInfo);
+  const traffic = b.status === "ok" && b.amounts?.length
+    ? b.amounts.map((a) => `${a.value.toLocaleString()} ${a.unit}`).join(" / ")
+    : "流量尚未读取";
+  const sub = ["VPS", traffic, b.fetchedAt ? `${whenShort(b.fetchedAt)} 读取` : "尚未读取"].join(" · ");
+  const due = infra.nextDue || "";
+  const open = (event) => openResourceDrawer(s.service, event.currentTarget);
+  return h("article", { class: "settings-row network-row", "data-resource-service": s.service },
+    h("div", { class: "settings-row-text" },
+      h("div", { class: "connection-title-line" }, h("b", {}, s.label), badge(badgeInfo[0], badgeInfo[1])),
+      h("p", {}, sub),
+      h("div", { class: "network-actions" },
+        h("button", { type: "button", class: `model-action${infra.nextDueUnverified ? " is-warn" : ""}`, onclick: open }, "核对到期日"),
+        h("button", { type: "button", class: "model-action", onclick: open }, "查看详情"))),
+    h("div", { class: "model-metric" },
+      h("span", { class: "model-amount-label" }, "到期"),
+      h("span", { class: "model-amount" }, due || "未登记"),
+      h("span", { class: "network-due" }, networkDueMeta(due))));
+}
+function renderNetworkResourcesPanel() {
+  const r = ui.resources;
+  const vpsList = (r?.services || []).filter((s) => s.kind === "infra");
+  const slots = [
+    ["IP", "留位 · 还没有登记公网 IP 或绑定关系"],
+    ["域名", "留位 · 还没有登记域名与到期日"],
+    ["Relay", "留位 · 还没有登记中继入口与在线状态"]
+  ];
+  const head = h("div", { class: "settings-group-head" },
+    h("h2", { class: "settings-group-label" }, "网络资源"),
+    h("span", { class: "connection-group-meta" }, `VPS ${vpsList.length} 项 · 其他先留位`));
+  const note = h("p", { class: "model-tab-note" }, "原「账户资源」里的基础设施移到这里；IP、域名、Relay 先留位，之后再接入数据来源。");
+  const rows = [];
+  if (vpsList.length) rows.push(...vpsList.map(renderNetworkResourceRow));
+  else rows.push(h("div", { class: "settings-row" },
+    h("p", { class: "muted small", role: "status", "aria-busy": ui.resourcesLoading ? "true" : null }, r ? "还没有登记 VPS。" : ui.resourcesLoading ? "正在读取网络资源…" : "还没有网络资源数据。")));
+  rows.push(...slots.map(([name, desc]) => h("div", { class: "settings-row network-slot" },
+    h("div", { class: "settings-row-text" }, h("b", {}, name), h("p", {}, desc)),
+    h("span", { class: "badge" }, "待接入"))));
+  return h("section", { class: "network-section", "aria-label": "网络资源" },
+    head, note,
+    ui.resourcesError ? h("div", { class: "error", role: "alert" }, ui.resourcesError) : null,
+    ui.resourceMsg ? h("p", { class: "warn-text small", role: "status" }, ui.resourceMsg) : null,
+    h("div", { class: "card settings-rows", "aria-label": "网络资源" }, ...rows));
+}
+
 function renderResources(embedded = false) {
   // 重绘时收起旧浮层：它挂在 body 上，格子被替换后不能再指向旧节点
   if (capabilityPopOwner) closeCapabilityPop();
@@ -1120,6 +1437,6 @@ function renderResources(embedded = false) {
 }
 
 // Standalone embedders retain their existing entry points.
-Object.assign(window, { renderResources, loadResources });
+Object.assign(window, { renderResources, loadResources, piResourcePanels: { models: renderModelResourcesPanel, search: renderSearchEnhancementGroup, network: renderNetworkResourcesPanel } });
 window.piRouteModules?.register("resources", { render: () => renderResources() });
 })();

@@ -86,7 +86,6 @@
     { id: "remote", group: "general", label: "网络及设备", desc: "扫码配对手机，端到端加密访问" },
     { id: "login", group: "general", label: "登录会话", desc: "查看登录设备，管理登录会话" },
     { id: "runtimes", group: "runtime", label: "运行时接入", desc: "连接检查与模型" },
-    { id: "resources", group: "runtime", label: "账户资源", desc: "模型、搜索、抓取的凭据与余额" },
     { id: "upgrades", group: "runtime", label: "迭代升级", desc: "新稳定版检测与更新记录" },
     // Harness 组：组名已说明是 harness，条目不再重复后缀。统计会跳出设置页，名字后带 ↗。
     { id: "designharness", group: "harness", label: "设计", desc: "基础规范、Loop 与核心文件" },
@@ -122,13 +121,6 @@
         if (!Array.isArray(profiles) || !profiles.length) return null;
         const login = profiles.filter((p) => p && p.state === "needs-login").length;
         return login ? { label: `${login} 个待登录`, tone: "warn" } : null;
-      }
-      case "resources": {
-        let data = null;
-        try { data = typeof ui === "undefined" ? null : ui.resources; } catch { data = null; }
-        if (!data || !Array.isArray(data.services)) return null;
-        const pending = data.services.filter((s) => ["not-configured", "configured-unverified", "last-failed", "quota-unavailable"].includes(s.state)).length;
-        return pending ? { label: `${pending} 项待确认`, tone: "warn" } : null;
       }
       case "remote": {
         const r = state().remote;
@@ -353,7 +345,7 @@
   // 所以这里先给入口和说明；应用以后把自己的设置面板注册进来时，把入口换成面板即可。
   const APP_SETTINGS = {
     notes: [
-      { label: "日历来源与设置", hint: "待办页的日历 → 更多 → 日历来源与设置（Google / iCloud）", href: "#/notes" },
+      { label: "日历来源与设置", hint: "待办页的日历 → 更多 → 日历来源与设置（Google / iCloud）", href: "#/notes", standalone: true },
       { label: "笔记分类", hint: "新建、改名、合并笔记分类，已归档的笔记跟着走", href: "#/notes/categories" },
     ],
     communications: [{ label: "同步与权限", hint: "通讯录页的「同步与权限」：逐项授权、采集范围、立即同步", href: "#/communications" }],
@@ -462,7 +454,7 @@
       entries.length
         ? h("section", { class: "card settings-card", "data-app-settings-list": app.id },
           h("h2", {}, "设置"),
-          ...entries.map((entry) => h("a", { class: "settings-app-setting-row", href: entry.href },
+          ...entries.map((entry) => h("a", { class: "settings-app-setting-row", href: entry.href, onclick: entry.standalone ? () => { ui.notesStandaloneOnce = true; } : null },
             h("span", {}, h("strong", {}, entry.label), h("span", { class: "muted small" }, entry.hint)),
             h("span", { class: "settings-nav-arrow", "aria-hidden": "true" }, "›"))))
         : h("section", { class: "card settings-card", "data-app-settings-none": app.id },
@@ -942,12 +934,15 @@
     if (installsRoute() || ruDetailRoute() || shBoardRoute() || shPendingRoute() || shRoundRoute() || shLayersRoute() || shBoardsRoute() || section() === "connectionaudit" || (section() === "connections" && connectionsState.view !== "home")) return null;
     const groups = {
       enhancement: [["connections", "服务连接", "enhancement"], ["skills", "技能", "enhancement/skills"]],
+      runtimes: [["runtimes", "运行时", "runtimes"], ["models", "模型资源", "runtimes/models"]],
       upgrades: [["runtimeupdates", "运行时", "upgrades"], ["appversion", "APP", "upgrades/app"], ["version", "平台前端", "upgrades/frontend"]],
     };
+    const activeId = menuSection() === "runtimes" && state().extra === "models" ? "models" : section();
     const items = groups[menuSection()];
     if (!items) return null;
-    return h("nav", { class: "inpage-tabs settings-management-tabs", "aria-label": "管理分类" },
-      items.map(([id, label, path]) => h("a", { href: sectionHref(path), class: id === section() ? "active" : "", "aria-current": id === section() ? "page" : null }, label)));
+    const aria = menuSection() === "runtimes" ? "运行时接入分类" : "管理分类";
+    return h("nav", { class: "inpage-tabs settings-management-tabs", "aria-label": aria },
+      items.map(([id, label, path]) => h("a", { href: sectionHref(path), class: id === activeId ? "active" : "", "aria-current": id === activeId ? "page" : null }, label)));
   }
   function backHref() {
     const target = state().returnHash;
@@ -1101,6 +1096,10 @@
     const m = /^round-([a-z0-9]+)$/.exec(state().extra);
     return m ? m[1] : null;
   }
+  /** #/settings/selfheal/daily：自愈日报（二级）。 */
+  function shDailyRoute() {
+    return state().section === "selfheal" && state().extra === "daily";
+  }
   /** #/settings/selfheal/layers：六层与定时任务（二级）。 */
   function shLayersRoute() {
     return state().section === "selfheal" && state().extra === "layers";
@@ -1111,7 +1110,7 @@
   }
   /** #/settings/selfheal/<板块>：自愈的板块详情二级页。板块清单没读到之前先按地址里的 id 显示。 */
   function shBoardRoute() {
-    if (state().section !== "selfheal" || !state().extra || shRoundRoute() || shPendingRoute() || shLayersRoute() || shBoardsRoute()) return null;
+    if (state().section !== "selfheal" || !state().extra || shRoundRoute() || shPendingRoute() || shLayersRoute() || shBoardsRoute() || shDailyRoute()) return null;
     const known = (state().shOverview?.boards || []).find((b) => b.id === state().extra);
     return known || { id: state().extra, name: "板块" };
   }
@@ -1152,17 +1151,18 @@
     const shRoundId = shRoundRoute();
     const shLayers2 = shLayersRoute();
     const shBoards2 = shBoardsRoute();
+    const shDaily2 = shDailyRoute();
     const shRoundData = shRoundId && state().shRound && state().shRound.round?.runId === shRoundId ? state().shRound.round : null;
     const connSub = section() === "connections" && (connectionsState.view !== "home" || !!enhancementAccountRoute() || !!enhancementConnectRoute());
     const connAccount = connSub && connectionsState.accountId ? connectionsState.connections.find((x) => x.id === connectionsState.accountId) : null;
     // 二级页（安装历史、runtime 详情、自愈板块/待决定/轮次、使用记录、服务连接子页、应用设置）的返回回到直接父页，其余回到目录。
     // 板块详情返回板块列表；其余自愈二级页回自愈首页
-    const backTarget = harness?.backHref || (connSub ? "#/settings/enhancement" : subRoute ? "#/settings/upgrades/app" : ru ? "#/settings/upgrades" : sh ? "#/settings/selfheal/boards" : (shRoundId || shPending || shLayers2 || shBoards2) ? "#/settings/selfheal" : sub ? `#/settings/${sub.parent}` : detail ? (scope === "apps" ? "#/settings/application" : "#/settings") : backHref());
-    const backLabel = harness?.backLabel || (connSub ? "返回能力增强" : subRoute ? "返回迭代升级" : ru ? "返回迭代升级" : sh ? "返回板块列表" : (shRoundId || shPending || shLayers2 || shBoards2) ? "返回自愈" : sub ? `返回${SECTIONS.find((x) => x.id === sub.parent)?.label || "上一页"}` : scope === "apps" ? "返回应用设置" : "返回设置");
+    const backTarget = harness?.backHref || (connSub ? "#/settings/enhancement" : subRoute ? "#/settings/upgrades/app" : ru ? "#/settings/upgrades" : sh ? "#/settings/selfheal/boards" : (shRoundId || shPending || shLayers2 || shBoards2 || shDaily2) ? "#/settings/selfheal" : sub ? `#/settings/${sub.parent}` : detail ? (scope === "apps" ? "#/settings/application" : "#/settings") : backHref());
+    const backLabel = harness?.backLabel || (connSub ? "返回能力增强" : subRoute ? "返回迭代升级" : ru ? "返回迭代升级" : sh ? "返回板块列表" : (shRoundId || shPending || shLayers2 || shBoards2 || shDaily2) ? "返回自愈" : sub ? `返回${SECTIONS.find((x) => x.id === sub.parent)?.label || "上一页"}` : scope === "apps" ? "返回应用设置" : "返回设置");
     const connTitle = connectionsState.view === "wizard" ? `连接 ${connectionLabel(connectionsState.provider)}` : (connAccount?.label || (connectionsState.loaded ? `${connectionLabel(connectionsState.provider)} 账号` : "账号详情"));
-    const title = harness ? harness.title : connSub ? connTitle : subRoute ? "安装历史" : ru ? ru.label.replace(/（.*?）/g, "") : shPending ? "等你决定" : shLayers2 ? "六层与定时任务" : shBoards2 ? "板块与检查策略" : sh ? sh.name : shRoundId ? (shRoundData ? `${shDay(shRoundData.startedAt)} 体检报告` : "体检报告") : appId ? (app?.name || "应用设置") : !root ? (sub?.label || item?.label || "设置") : scope === "apps" ? "应用设置" : "设置";
+    const title = harness ? harness.title : connSub ? connTitle : subRoute ? "安装历史" : ru ? ru.label.replace(/（.*?）/g, "") : shPending ? "等你决定" : shDaily2 ? "自愈日报" : shLayers2 ? "六层与定时任务" : shBoards2 ? "板块与检查策略" : sh ? sh.name : shRoundId ? (shRoundData ? `${shDay(shRoundData.startedAt)} 体检报告` : "体检报告") : appId ? (app?.name || "应用设置") : !root ? (sub?.label || item?.label || "设置") : scope === "apps" ? "应用设置" : "设置";
     // 顶栏右侧操作：自愈架构图 / 能力增强「使用记录」/ 使用记录「刷新」
-    const headAction = section() === "selfheal" && !state().extra && !sh && !shRoundId && !shPending && !shLayers2 && !shBoards2 && !subRoute
+    const headAction = section() === "selfheal" && !state().extra && !sh && !shRoundId && !shPending && !shLayers2 && !shBoards2 && !shDaily2 && !subRoute
       ? h("button", { type: "button", class: "settings-head-action", "data-self-heal-arch": "", "aria-haspopup": "dialog", "aria-label": "自愈架构图：六个层与层里的板块、执行", title: "架构图", onclick: () => openSelfHealArch() },
         shArchIcon(), h("span", { class: "settings-head-action-text" }, "架构"))
       : section() === "connections" && connectionsState.view !== "wizard"
@@ -1189,7 +1189,9 @@
         // 目录页（平台 / 应用设置首页）的返回和「关闭」去的是同一个地方：只留关闭胶囊。
         rootSection() ? null : h("a", nav.backAttrs, backIcon()),
         h("div", { class: "settings-app-title" }, h("h1", {}, nav.title)),
-        h("a", { class: "nav-pill settings-close", href: backHref(), "aria-label": "关闭设置" }, closeIcon, h("span", {}, "关闭"))));
+        // 关闭 = 整段退出设置：路由栈退回进入设置之前的那一页（data-router-exit），不往前再压一条；
+        // href 只是栈里没有来路（直接打开设置地址）时的落点。
+        h("a", { class: "nav-pill settings-close", href: backHref(), "data-router-exit": "#/settings", "aria-label": "关闭设置" }, closeIcon, h("span", {}, "关闭"))));
   }
 
   function settingsBreadcrumb(nav) {
@@ -1576,13 +1578,45 @@
 
   // 运行时配置（连接检查、模型可选、工作目录与历史授权、用量、本机历史）：
   // 原来在会话列表右上角「更多」里，现在作为系统设置的一行；内容与 #/runtimes 是同一份。
+  // 拆分后三个设置页都复用资源模块（模型资源 / 搜索增强 / 网络资源）：按需装上脚本并读一次读数。
+  function resourcesPanelReady() {
+    const s = state();
+    if (typeof window.piResourcePanels !== "object" || !window.piResourcePanels) {
+      if (!s.resourcesModuleLoading) {
+        s.resourcesModuleLoading = true;
+        const loading = ensureSectionModule("resources");
+        if (!loading) s.resourcesModuleLoading = false;
+        else void loading.finally(() => {
+          s.resourcesModuleLoading = false;
+          if (ui.view === "settings" && ["runtimes", "enhancement", "remote"].includes(state().section)) renderMain();
+        });
+      }
+      return false;
+    }
+    if (!s.resourcesLoaded) {
+      s.resourcesLoaded = true;
+      void Promise.resolve()
+        .then(() => window.loadResources({ force: !ui.resources }))
+        .catch(() => {})
+        .finally(() => { if (ui.view === "settings" && ["runtimes", "enhancement", "remote"].includes(state().section)) renderMain(); });
+    }
+    return true;
+  }
+  function resourcePanelPlaceholder(label) {
+    return modulePlaceholder(label, !!state().resourcesModuleLoading);
+  }
+
   function runtimesSection() {
+    const s = state();
+    if (s.extra === "models") {
+      if (!resourcesPanelReady()) return [resourcePanelPlaceholder("模型资源")];
+      return [window.piResourcePanels.models()];
+    }
     if (typeof window.rtRuntimesPanel !== "function") {
       return h("section", { class: "card settings-card" },
         h("h2", {}, "运行时配置"),
         h("p", { class: "muted small" }, "运行时配置还没有加载。刷新页面后再试。"));
     }
-    const s = state();
     if (!s.rtLoaded && !s.rtLoading) void loadRuntimeConfig();
     return window.rtRuntimesPanel();
   }
@@ -1649,11 +1683,16 @@
     const todo = [];
     if (pendingNotifications().length) todo.push({ label: "push 通知未开启", note: "收到消息不会有提醒", href: "#/settings/notifications" });
     if (pendingPermissions().length) todo.push({ label: "设备权限未开启", note: "截图与相册用不了", href: "#/settings/permissions" });
-    if (services?.pending) todo.push({ label: `账户资源 ${services.pending} 项待确认`, note: "凭据或额度没读到", href: "#/settings/resources" });
+    if (services?.pending) {
+      const pendingServices = (ui.resources?.services || []).filter((s) => ["not-configured", "configured-unverified", "last-failed", "quota-unavailable"].includes(s.state));
+      const firstKind = pendingServices[0]?.kind;
+      const pendingHref = ["search", "fetch", "voice"].includes(firstKind) ? "#/settings/enhancement" : firstKind === "infra" ? "#/settings/remote" : "#/settings/runtimes/models";
+      todo.push({ label: `资源 ${services.pending} 项待确认`, note: "凭据或额度没读到", href: pendingHref });
+    }
     if (profiles?.login) todo.push({ label: `运行时 ${profiles.login} 个待登录`, note: "登不上就跑不了", href: "#/settings/runtimes" });
     const readings = [
       { label: "运行时", value: profiles ? `${profiles.ready}/${profiles.total}` : "—", note: profiles ? "可执行" : "还没读到" },
-      { label: "账户资源", value: services ? String(services.total) : "—", note: services ? (services.pending ? `${services.pending} 项待确认` : "状态正常") : "还没读到" },
+      { label: "资源状态", value: services ? String(services.total) : "—", note: services ? (services.pending ? `${services.pending} 项待确认` : "状态正常") : "还没读到" },
       { label: "通知场景", value: scenes ? `${scenes.on}/${scenes.total}` : "—", note: scenes ? (pendingNotifications().length ? "push 未开启" : "push 已开启") : "还没读到" },
       { label: "迭代升级", value: String(statusUpgrades()), note: "个新版本" },
     ];
@@ -1743,28 +1782,6 @@
       else void loading.finally(() => { s.memoryHarnessLoading = false; if (ui.view === "settings" && section() === "memoryharness") renderMain(); });
     }
     return modulePlaceholder("记忆 harness", !!s.memoryHarnessLoading);
-  }
-
-  // 外部资源：主导航里的「资源」搬进设置，内容和 #/resources 是同一份（嵌入模式去掉它自己的页头）。
-  function resourcesSection() {
-    const s = state();
-    if (typeof window.renderResources !== "function") {
-      if (!s.resourcesModuleLoading) {
-        s.resourcesModuleLoading = true;
-        const loading = ensureSectionModule("resources");
-        if (!loading) s.resourcesModuleLoading = false;
-        else void loading.finally(() => { s.resourcesModuleLoading = false; if (ui.view === "settings" && section() === "resources") renderMain(); });
-      }
-      return [modulePlaceholder("资源面板", !!s.resourcesModuleLoading)];
-    }
-    if (!s.resourcesLoaded) {
-      s.resourcesLoaded = true;
-      void Promise.resolve()
-        .then(() => window.loadResources({ force: !ui.resources }))
-        .catch(() => {})
-        .finally(() => { if (ui.view === "settings" && section() === "resources") renderMain(); });
-    }
-    return [h("div", { class: "settings-embedded settings-embedded-resources", "data-settings-embed": "resources" }, window.renderResources(true))];
   }
 
   // 平台记忆：设置 → 记忆首屏直接显示记忆列表（原型 A）；「提炼与注入」收进右上角「⋯」进入独立二级页（#/settings/memory/pipeline）。
@@ -2445,6 +2462,18 @@
     s.shPendingLoadedAt = Date.now();
     if (ui.view === "settings" && section() === "selfheal") renderMain();
   }
+  /** 二级「自愈日报」：最近 30 份日报 + 今天的预算用量。 */
+  async function loadSelfHealDaily() {
+    const s = state();
+    if (s.shDailyLoading) return;
+    s.shDailyLoading = true;
+    s.shDailyLoadedAt = Date.now();
+    try { s.shDaily = await api("/api/self-heal/daily-reports"); s.shDailyError = ""; }
+    catch (error) { s.shDailyError = error?.message || "读取自愈日报失败"; }
+    s.shDailyLoading = false;
+    s.shDailyLoadedAt = Date.now();
+    if (ui.view === "settings" && section() === "selfheal") renderMain();
+  }
   /** 二级「这一轮」：结论与决定一次读全（含每条的分析过程 / 执行历史 / 关联任务）。 */
   async function loadSelfHealRound(runId) {
     const s = state();
@@ -2474,10 +2503,11 @@
     s.shBoardLoadedAt = {};
     s.shRoundLoadedAt = {};
     s.shPendingLoadedAt = 0;
+    s.shDailyLoadedAt = 0;
     const roundId = shRoundRoute();
     await Promise.all([
       loadSelfHeal(),
-      shPendingRoute() ? loadSelfHealPending() : roundId ? loadSelfHealRound(roundId) : shBoardRoute() ? loadSelfHealBoard(s.extra) : null,
+      shPendingRoute() ? loadSelfHealPending() : shDailyRoute() ? loadSelfHealDaily() : roundId ? loadSelfHealRound(roundId) : shBoardRoute() ? loadSelfHealBoard(s.extra) : null,
     ]);
   }
   /**
@@ -2672,6 +2702,7 @@
       if (totals.busy) sub += ` · ${totals.busy} 条在处理`;
     }
     const next = running ? "检查进行中…" : data.nextRunAt ? `下次夜检 ${beijing(data.nextRunAt)}` : "下次时间还在读";
+    const budget = shBudgetLine(data.budget);
     const checking = running || s.shBusy === "metric-check";
     const runBtn = (cls) => h("button", { type: "button", class: cls, "data-self-heal-run": "", disabled: checking, "aria-busy": String(checking), onclick: () => void runCheckAll() }, checking ? "检查中…" : "立即检查");
     const cta = pend && !running
@@ -2692,6 +2723,7 @@
       h("div", { class: "sh2-next" },
         h("span", { "data-sh-next": "" }, next),
         pend && !running ? runBtn("sh2-link") : h("span", { class: "muted" }, "每晚自动跑")),
+      budget ? h("a", { class: "sh2-budget-line", href: "#/settings/selfheal/daily", "data-sh-budget-line": "" }, h("span", {}, `预算 ${budget}`), h("span", { "aria-hidden": "true" }, "›")) : null,
       s.shForce ? h("div", { class: "sh2-force" },
         h("button", { type: "button", class: "btn small", "data-self-heal-force": "", disabled: running, onclick: () => void runSelfHeal(true) }, "仍然重跑"),
         h("button", { type: "button", class: "btn small", "data-self-heal-force-cancel": "", onclick: () => { const st = state(); st.shForce = false; st.shMessage = ""; renderMain(); } }, "取消")) : null,
@@ -3141,6 +3173,15 @@
       h("div", { class: "sh-decisions" }, items.map((f) => shDecisionCard(f))));
   }
   /** 已上线、观察中：修复上线后观察 7 天，没再出现才算已验证；不要你操作，默认收起。 */
+  /** 排到明天的（预算 / 名额用完、评审模型暂时不可用）：不要你操作，平台明天自动接着处理。 */
+  function shQueuedBlock(items) {
+    if (!items.length) return null;
+    return h("details", { class: "card sh2-fold sh2-observe", "data-sh-queued": "" },
+      h("summary", {}, h("span", {}, h("b", {}, "排到明天自动处理"), ` ${items.length} 件`), h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›")),
+      h("ul", { class: "sh2-rows" }, items.map((q) => h("li", { "data-sh-queued-item": q.id },
+        h("span", {}, q.title, h("small", {}, q.reason)),
+        h("span", {}, q.boardName)))));
+  }
   function shObservingBlock(items) {
     if (!items.length) return null;
     return h("details", { class: "card sh2-fold sh2-observe", "data-sh-observing": "" },
@@ -3240,6 +3281,7 @@
           h("div", { class: "settings-run-empty" }, "现在没有等你决定的结论。"),
           h("div", { class: "settings-run-actions" }, h("a", { class: "btn small", href: "#/settings/selfheal" }, "回每日体检"))),
         shProgressBlock(progress),
+        shQueuedBlock(d.queued || []),
         shObservingBlock(d.observing || []),
       ].filter(Boolean);
     }
@@ -3273,6 +3315,7 @@
         shDecisionGroup("ui", "界面方案", `${pages} 个页面`, ui,
           pause?.paused ? h("p", { class: "sh2-strip", role: "status", "data-sh-ui-pause": "" }, `已有 ${pause.pages} 个页面待看，暂停出新的界面方案；看到 ${pause.limit} 个以内自动恢复。`) : null)),
       shProgressBlock(progress),
+      shQueuedBlock(d.queued || []),
       shObservingBlock(d.observing || []),
     ].filter(Boolean);
   }
@@ -4070,11 +4113,119 @@
         h("span", { class: "sh2-notice-main" }, h("b", {}, "旧的「平台 / debug」待办还没迁入"), h("small", {}, "一次性：先备份、再删待办，把还能用的线索转成自愈结论。")),
         h("button", { type: "button", class: "btn small", "data-self-heal-migrate": "", disabled: !!s.shBusy, onclick: () => void shAct("migrate", () => api("/api/self-heal/migrate-debug", { method: "POST", body: "{}" }), "旧的 debug 待办已迁入自愈，原待办已删除（备份 JSON 已保存）") }, "迁入")),
       shHero(data, running),
+      shDailyEntry(data),
       shFixEffect(data.fixEffect),
       (data.metrics || data.uiReview?.todayTop) ? shMetricBoard(data.metrics, { uiReview: data.uiReview }) : null,
       shRoundList(data),
       shManage(data, tasks, boards),
     ].filter(Boolean);
+  }
+
+  /* ------------------------------ 自愈日报与每日预算 ------------------------------ */
+  /** 「今日 $0.12 / $1 · 会话 2 / 6」：首页状态头条和日报页共用。 */
+  function shBudgetLine(b) {
+    if (!b?.usd || !b?.sessions) return "";
+    return `今日 $${Number(b.usd.spent || 0).toFixed(2)} / $${b.usd.limit} · 会话 ${b.sessions.used} / ${b.sessions.limit}`;
+  }
+  /** 首页：最近一份日报的一句话，点进日报页。 */
+  function shDailyEntry(data) {
+    const r = data.dailyReport;
+    return h("section", { class: "card sh2-entries sh2-daily-entry", "data-sh-daily-entry": "" },
+      h("a", { class: "sh2-entry", href: "#/settings/selfheal/daily" },
+        shIcon('<svg viewBox="0 0 24 24"><rect x="5" y="4" width="14" height="16" rx="2"/><path d="M9 9h6M9 13h6M9 17h3"/></svg>'),
+        h("span", { class: "sh2-entry-main" }, h("b", {}, "自愈日报"),
+          h("small", {}, r ? `${shDay(`${r.date}T09:00:00+08:00`)}：${r.headline}` : "每天早上 9 点发一份：修好了什么、哪些要你拍板")),
+        h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›")));
+  }
+  const SH_DAILY_KINDS = [
+    ["decide", "要你拍板"],
+    ["reverted", "上线后出了问题，已自动撤回"],
+    ["recurred", "修过又出现，正在换办法"],
+    ["fixed", "修好了"]
+  ];
+  function shDailyPage() {
+    const s = state();
+    const d = s.shDaily;
+    if (!d) return [s.shDailyError ? h("div", { class: "settings-run-empty", role: "status" }, s.shDailyError) : skeletonRows(4, "正在读取自愈日报…")];
+    const reports = d.reports || [];
+    const pick = reports.find((r) => r.date === s.shDailyPick) || reports[0];
+    return [
+      s.shMessage ? h("p", { class: "settings-run-note small", role: "alert" }, s.shMessage) : null,
+      pick ? shDailyReport(pick, reports) : h("section", { class: "card settings-card", "data-sh-daily-empty": "" },
+        h("div", { class: "settings-run-empty" }, "还没有日报。每天北京时间 9 点发一份，告诉你修好了什么、哪些要你拍板。")),
+      shBudgetCard(d.budget),
+    ].filter(Boolean);
+  }
+  function shDailyReport(r, reports) {
+    const count = (kind) => r.items.filter((i) => i.kind === kind).length + (r.more?.[kind] || 0);
+    const decide = count("decide"), reverted = count("reverted");
+    const tone = reverted ? "bad" : decide ? "warn" : "ok";
+    const span = `${shDayFmt.format(new Date(r.from))} 到 ${shDayFmt.format(new Date(r.to))}`;
+    const cell = (n, label, cls) => h("div", { class: cls || "", "data-sh-daily-stat": label }, h("b", {}, String(n || 0)), h("span", {}, label));
+    const picker = reports.length > 1 ? h("label", { class: "sh-field sh2-daily-pick" }, h("span", {}, "看哪天的"),
+      h("select", { "aria-label": "选择日报日期", "data-sh-daily-pick": "", onchange: (ev) => { state().shDailyPick = ev.target.value; renderMain(); } },
+        reports.map((x) => h("option", { value: x.date, selected: x.date === r.date }, `${x.date.slice(5).replace("-", " 月 ")} 日`)))) : null;
+    const sections = SH_DAILY_KINDS.map(([kind, label]) => {
+      const items = r.items.filter((i) => i.kind === kind);
+      if (!items.length) return null;
+      const more = r.more?.[kind] || 0;
+      return h("section", { class: "sh2-daily-group", "data-sh-daily-kind": kind },
+        h("div", { class: "sh2-sec" }, h("h2", {}, label),
+          kind === "decide" ? h("a", { class: "sh2-daily-go", href: "#/settings/selfheal/pending" }, `${items.length + more} 件 · 去决定 ›`) : h("span", {}, `${items.length + more} 件`)),
+        h("ul", { class: "card sh2-daily-list" }, items.map((i) => h("li", { "data-sh-daily-item": i.findingId },
+          h("div", { class: "sh2-daily-head" }, h("b", {}, i.title), h("span", { class: "sh2-tags" }, i.fresh ? h("span", { class: "sh2-tag acc" }, "新") : null, h("span", { class: "sh2-tag" }, i.area))),
+          h("p", {}, i.text))),
+          more ? h("li", { class: "sh2-daily-more" }, h("p", {}, `还有 ${more} 件没列出来`)) : null));
+    });
+    const notes = [
+      r.weekly ? `这周还有 ${r.weekly.total} 件等你决定${r.weekly.stale ? `，其中 ${r.weekly.stale} 件等了超过 7 天` : ""}。` : "",
+      r.dropped ? `另外 ${r.dropped} 件 AI 判断不用修或这次先放下了（次数翻倍或再出现会重新看）。` : "",
+      r.tests || "",
+      r.budget ? `${shDay(`${r.budget.date}T12:00:00+08:00`)} 花了 $${Number(r.budget.spent).toFixed(2)}（预算 $${r.budget.limit}），开了 ${r.budget.sessions} / ${r.budget.sessionLimit} 个修复会话${r.budget.deferred ? `，${r.budget.deferred} 件排到了第二天` : ""}。` : "",
+    ].filter(Boolean);
+    return [
+      h("section", { class: "card sh2-hero", "data-sh-daily": r.date },
+        h("div", { class: "sh2-hero-main" },
+          h("div", {},
+            h("h2", { class: "sh2-hero-title" }, h("span", { class: `sh2-dot ${tone}`, "aria-hidden": "true" }), r.headline),
+            h("p", { class: "sh2-hero-sub" }, `说的是 ${span}（北京时间）`)),
+          picker),
+        h("div", { class: "sh2-stats" }, cell(count("fixed"), "修好"), cell(decide, "要你拍板", decide ? "w" : ""), cell(r.inProgress, "正在修"), cell(r.queued, "排到明天"))),
+      ...sections,
+      notes.length ? h("ul", { class: "sh2-daily-notes", "data-sh-daily-notes": "" }, notes.map((t) => h("li", {}, t))) : null,
+    ].filter(Boolean);
+  }
+  /** 每日预算：今天用了多少；点「调整」就地改三个数。超出的事排到第二天，不会交给你。 */
+  function shBudgetCard(b) {
+    const s = state();
+    const set = b?.settings || { usdPerDay: 1, sessionsPerDay: 6, quotaReservePct: 40 };
+    const draft = s.shBudgetDraft;
+    const field = (key, label, hint, attrs) => h("label", { class: "sh-field" }, h("span", {}, label),
+      h("input", { type: "number", inputmode: "decimal", "data-sh-budget": key, value: String(draft[key]), ...attrs, oninput: (ev) => { draft[key] = ev.target.value; } }),
+      h("small", { class: "muted" }, hint));
+    const save = () => {
+      const body = { usdPerDay: Number(draft.usdPerDay), sessionsPerDay: Number(draft.sessionsPerDay), quotaReservePct: Number(draft.quotaReservePct) };
+      if (Object.values(body).some((v) => !Number.isFinite(v))) { s.shMessage = "预算要填数字"; renderMain(); return; }
+      void shAct("budget", async () => { await api("/api/self-heal/budget", { method: "PUT", body: JSON.stringify(body) }); s.shBudgetDraft = null; }, "每日预算已保存");
+    };
+    return h("section", { class: "card settings-card", "data-sh-budget-card": "" },
+      h("div", { class: "settings-card-head" },
+        h("div", {}, h("h2", {}, "每日预算"), h("p", { class: "muted small" }, "北京时间 0 点重置。用完了，剩下的问题排到第二天自动处理，不会交给你；当天只提醒一次。"))),
+      h("dl", { class: "sh-facts" },
+        h("dt", {}, "今天"), h("dd", { "data-sh-budget-today": "" }, shBudgetLine(b) || "还在读"),
+        h("dt", {}, "模型调用费"), h("dd", {}, `每天最多 $${set.usdPerDay}`),
+        h("dt", {}, "修复会话"), h("dd", {}, `每天最多 ${set.sessionsPerDay} 个`),
+        h("dt", {}, "订阅额度"), h("dd", {}, `Claude / Codex 等用到 ${100 - set.quotaReservePct}% 就停，给你留 ${set.quotaReservePct}%`)),
+      draft ? null : h("div", { class: "settings-run-actions" },
+        h("button", { type: "button", class: "btn small", "data-sh-budget-edit": "", disabled: !!s.shBusy, onclick: () => { s.shBudgetDraft = { ...set }; renderMain(); } }, "调整预算")),
+      draft ? h("div", { class: "sh2-budget-form" },
+        h("div", { class: "sh-fields" },
+          field("usdPerDay", "每天模型调用费（美元）", "0.1 到 20", { min: "0.1", max: "20", step: "0.1" }),
+          field("sessionsPerDay", "每天修复会话（个）", "0 到 30，0 = 暂停自动修", { min: "0", max: "30", step: "1", inputmode: "numeric" }),
+          field("quotaReservePct", "订阅额度给你留（%）", "0 到 90", { min: "0", max: "90", step: "5", inputmode: "numeric" })),
+        h("div", { class: "settings-run-actions" },
+          h("button", { type: "button", class: "btn small", "data-sh-budget-cancel": "", onclick: () => { s.shBudgetDraft = null; renderMain(); } }, "取消"),
+          h("button", { type: "button", class: "btn small primary", "data-sh-budget-save": "", disabled: !!s.shBusy, onclick: save }, s.shBusy === "budget" ? "保存中…" : "保存"))) : null);
   }
 
   /** 首页「修复效果」：近 N 天上线的修复里，多少确认没再出现、多少还在观察、多少又出现了。没有上线过修复就不放这一块。 */
@@ -4097,7 +4248,7 @@
     const rows = [
       ["覆盖范围", b.collector ? "程序化采集上次检查至今该板块的全部报错；跑一段时间后，可以屏蔽无关紧要的报错类型或规则。" : "这个板块的报错采集还没有接入（二期补埋点），暂时没有检查记录。"],
       ["执行频率", `每天北京时间 ${s.shOverview?.scheduleHour ?? 3}:${String(s.shOverview?.scheduleMinute ?? 0).padStart(2, "0")}`],
-      ["自检策略", "无感知小修：直接安排修复，通过门禁后自动部署，完成后发服务通知。无感知大改：多个模型分别评估风险收益，合适就做并通知，不合适交给你。有感知改动：只出方案，通知你审核。"],
+      ["自检策略", "用户看不到的修复：自动修，按实际改动核对后自动上线，上线后 24 小时内出现相关新报错就自动撤回。界面 / 流程改动：几个 AI 评审一致认可就自动做，意见不一致才交给你。登录与权限、密钥、门禁与基线这类安全红线：一律交给你。每天有预算上限，超出的排到第二天。"],
     ];
     return h("section", { class: "card settings-card", "data-sh-strategy": b.id },
       h("div", { class: "settings-card-head" }, h("div", {}, h("h2", {}, "检查策略"), h("p", { class: "muted small" }, b.description))),
@@ -4277,8 +4428,8 @@
     const pendingRoute = shPendingRoute();
     const roundId = shRoundRoute();
     const board = shBoardRoute();
-    const layersRoute = shLayersRoute(), boardsRoute = shBoardsRoute();
-    const routeKey = pendingRoute ? "pending" : roundId ? `round:${roundId}` : layersRoute ? "layers" : boardsRoute ? "boards" : board ? `board:${board.id}` : "home";
+    const layersRoute = shLayersRoute(), boardsRoute = shBoardsRoute(), dailyRoute = shDailyRoute();
+    const routeKey = pendingRoute ? "pending" : dailyRoute ? "daily" : roundId ? `round:${roundId}` : layersRoute ? "layers" : boardsRoute ? "boards" : board ? `board:${board.id}` : "home";
     const routeChanged = s.shRouteKey !== routeKey;
     if (routeChanged) s.shBatch = null; // 批量模式只属于「等你决定」这一页，离开就退出
     s.shRouteKey = routeKey;
@@ -4293,12 +4444,14 @@
     // 二级页自己的数据按地址读：每次进入该二级页或超过 15 秒自动在后台拉最新，已有缓存先展示不闪烁。
     if (pendingRoute) {
       if (!s.shPending || routeChanged || now - (s.shPendingLoadedAt || 0) > 15_000) void loadSelfHealPending();
+    } else if (dailyRoute) {
+      if (!s.shDaily || routeChanged || now - (s.shDailyLoadedAt || 0) > 15_000) void loadSelfHealDaily();
     } else if (roundId) {
       if (s.shRound?.round?.runId !== roundId || routeChanged || now - (s.shRoundLoadedAt?.[roundId] || 0) > 15_000) void loadSelfHealRound(roundId);
     } else if (board) {
       if (!s.shBoards?.[board.id] || routeChanged || now - (s.shBoardLoadedAt?.[board.id] || 0) > 15_000) void loadSelfHealBoard(board.id);
     }
-    const body = pendingRoute ? shPendingPage() : roundId ? shRoundPage(roundId) : layersRoute ? shLayersPage() : boardsRoute ? shBoardsPage() : board ? selfHealBoard(board.id) : selfHealHome();
+    const body = pendingRoute ? shPendingPage() : dailyRoute ? shDailyPage() : roundId ? shRoundPage(roundId) : layersRoute ? shLayersPage() : boardsRoute ? shBoardsPage() : board ? selfHealBoard(board.id) : selfHealHome();
     // 修复会话独立于夜检运行；决定页持续同步，外部启动或结束会话也能及时反映。
     if (!s.shPoll && (s.shOverview?.running || pendingRoute || roundId || board)) {
       s.shPoll = setTimeout(() => {
@@ -5570,6 +5723,7 @@
   let addedRouteTimer = 0;
   function markAddedRoute(routeId) {
     addedRouteId = routeId || null;
+    state().remoteTab = "routes";
     if (addedRouteTimer) clearTimeout(addedRouteTimer);
     addedRouteTimer = setTimeout(() => {
       addedRouteId = null; addedRouteTimer = 0;
@@ -5590,6 +5744,7 @@
   function markFocusRoute(routeId) {
     if (!routeId) return;
     focusRouteId = routeId;
+    state().remoteTab = "routes";
     if (focusRouteTimer) clearTimeout(focusRouteTimer);
     focusRouteTimer = setTimeout(() => {
       focusRouteId = null; focusRouteTimer = 0;
@@ -5947,37 +6102,80 @@
                   h("span", { class: "link-saved-route-name" }, r.name === routeHost(r.url) ? r.name : `${r.name} · ${routeHost(r.url)}`),
                   h("button", { type: "button", class: "btn small", disabled: busy, onclick: () => removeLinkRoute(r) }, "移除"))))))));
 
-    if (isAndroidApp) {
-      const hostSummaryMeta = !data
-        ? "读取中…"
-        : `${data.connectionLabel}${devices.length ? ` · ${devices.length} 台设备` : ""}`;
-      const autoOpenHost = data?.activePairing?.status === "awaiting_approval" || (s.devicePairs || []).length > 0;
-      return [
-        nativeConnectionCard(data),
-        h("details", {
-          class: "card settings-card settings-remote-host-panel",
-          "data-remote-host-panel": "",
-          open: Boolean(s.remoteHostPanelOpen || autoOpenHost),
-          ontoggle: (ev) => { s.remoteHostPanelOpen = ev.target.open; },
-        },
-          h("summary", { class: "settings-remote-host-summary" },
-            h("div", { class: "settings-remote-host-summary-text" },
-              h("span", { class: "settings-remote-host-title" }, "管理电脑端远程服务"),
-              h("span", { class: "muted small" }, autoOpenHost ? "有新的配对请求等待批准" : hostSummaryMeta)),
-            h("span", { class: "settings-remote-host-chevron", "aria-hidden": "true" }, "›")),
-          h("div", { class: "settings-remote-host-body" },
-            hostConnectCard,
-            hostAdvancedCard)),
-      ];
-    }
+    // 3 个页头二级标签：连接线路（这台设备怎么连出去）/ 链接设备（别的设备怎么连进来）/ 基础资源（网络资源与高级设置）。
+    // 桌面端没有线路卡，只留后两个标签；手机端有待批准的配对请求时自动落到链接设备。
+    const autoOpenHost = data?.activePairing?.status === "awaiting_approval" || (s.devicePairs || []).length > 0;
+    const tabs = isAndroidApp ? REMOTE_TABS : REMOTE_TABS.filter(([id]) => id !== "routes");
+    const tabIds = tabs.map(([id]) => id);
+    const activeTab = tabIds.includes(s.remoteTab) ? s.remoteTab : (autoOpenHost ? "devices" : tabIds[0]);
+    const panel = activeTab === "routes"
+      ? [nativeConnectionCard(data)]
+      : activeTab === "devices"
+        ? [hostConnectCard]
+        : [...networkGroup(), hostAdvancedCard];
+    return [
+      remoteTabs(tabs, activeTab),
+      h("div", {
+        class: "settings-remote-panel",
+        role: "tabpanel",
+        id: `settings-remote-panel-${activeTab}`,
+        "aria-labelledby": `settings-remote-tab-${activeTab}`,
+        "data-remote-tab-panel": activeTab,
+        tabindex: "0",
+      }, ...panel),
+    ];
+  }
 
-    return [hostConnectCard, hostAdvancedCard];
+  /** 网络及设备页头二级标签：连接线路 / 链接设备 / 基础资源（扁平底，仅选中项走公共玻璃指示器）。 */
+  const REMOTE_TABS = [["routes", "连接线路"], ["devices", "链接设备"], ["resources", "基础资源"]];
+  function remoteTabs(tabs, active) {
+    return h("div", {
+      class: "inpage-tabs settings-management-tabs settings-remote-tabs",
+      role: "tablist",
+      "aria-label": "网络及设备分类",
+      onkeydown: (event) => {
+        const order = tabs.map(([id]) => id);
+        const from = order.indexOf(active);
+        const next = event.key === "ArrowRight" ? (from + 1) % order.length
+          : event.key === "ArrowLeft" ? (from + order.length - 1) % order.length
+            : event.key === "Home" ? 0
+              : event.key === "End" ? order.length - 1
+                : -1;
+        if (next < 0) return;
+        event.preventDefault();
+        selectRemoteTab(order[next]);
+      },
+    }, ...tabs.map(([id, label]) => h("button", {
+      type: "button",
+      role: "tab",
+      id: `settings-remote-tab-${id}`,
+      class: id === active ? "active" : "",
+      "aria-selected": String(id === active),
+      tabindex: id === active ? "0" : "-1",
+      "data-remote-tab": id,
+      onclick: () => selectRemoteTab(id),
+    }, label)));
+  }
+  function selectRemoteTab(id) {
+    const s = state();
+    if (s.remoteTab === id) return;
+    s.remoteTab = id;
+    renderMain();
+    requestAnimationFrame(() => {
+      const button = document.querySelector(`[data-remote-tab="${id}"]`);
+      if (button && document.activeElement !== button) button.focus({ preventScroll: true });
+    });
+  }
+  /** 只有切到电脑端远程服务页签才读网络资源，避免停在连接线路时空跑占位。 */
+  function networkGroup() {
+    if (!resourcesPanelReady()) return [resourcePanelPlaceholder("网络资源")];
+    return [window.piResourcePanels.network()];
   }
 
   // 每个设置页的渲染器；目录（home）在 PC 上就是导航页，手机上只显示组目录。
   // 能力增强（方案 A · 原生清单流）：服务连接与技能；统一术语为「服务 / 账号 / 权限 / 使用记录」。
   // 凭据只在内存里停留到验证完成，之后由宿主存进 Vault；接口不回显。
-  const connectionsState = {loaded:false,loading:false,cliLoading:false,busy:false,error:"",notice:"",connections:[],services:[],cli:[],legacy:[],catalog:[],policies:[],sessions:[],audit:[],filterConnection:"",filterSession:"",view:"home",provider:"github",mode:"api",accountId:"",step:1,draft:null,available:null,availableBusy:false,availableAttempted:false,manualOpen:false,showAddMore:false,successId:"",auditLoaded:false};
+  const connectionsState = {loaded:false,loading:false,cliLoading:false,busy:false,error:"",notice:"",connections:[],services:[],cli:[],legacy:[],catalog:[],policies:[],sessions:[],audit:[],filterConnection:"",filterSession:"",view:"home",provider:"github",mode:"api",accountId:"",step:1,draft:null,available:null,availableBusy:false,availableAttempted:false,manualOpen:false,showAddMore:{},successId:"",auditLoaded:false};
   const connectionBadge = (c) => {
     if (c.expired || c.status === "needs_reauth") return { text: "需重新授权", cls: "warn" };
     if (c.status === "pending") return { text: "待确认", cls: "warn" };
@@ -6034,6 +6232,35 @@
     { id: "aliyun", name: "阿里云", description: "查看 ECS、轻量服务器与域名到期时间", modes: [{ kind: "cli", label: "阿里云 CLI", available: true }] },
   ];
   const connectionServices = () => connectionsState.services?.length ? connectionsState.services : connectionFallbackServices;
+  // 外部增强服务按用途分四类：邮件 / 日历 / 云服务器 / Git。
+  // Google 账号同时提供邮件与日历，所以两个类别各出现一次：邮件走平台 OAuth（api），日历走本机命令行（cli）。
+  const CONNECTION_CATEGORIES = [
+    { id: "mail", label: "邮件", desc: "读取、起草与发送邮件" },
+    { id: "calendar", label: "日历", desc: "查看日程安排" },
+    { id: "cloud", label: "云服务器", desc: "实例、域名解析与部署" },
+    { id: "git", label: "Git", desc: "仓库、Issue、PR 与版本发布" },
+  ];
+  const CONNECTION_CATEGORY_SERVICES = {
+    mail: [{ id: "google", mode: "api", description: "读取与起草邮件，需要时逐次确认后发信" }],
+    calendar: [{ id: "google", mode: "cli", description: "查看日历日程（只读）" }],
+    cloud: [{ id: "aliyun" }, { id: "cloudflare" }],
+    git: [{ id: "github" }],
+  };
+  /** 一条已连接账号属于哪些类别：Google 按资源与连接方式分到邮件 / 日历，可能同时属于两组。 */
+  const connectionCategoriesOf = (c) => {
+    if (c.provider === "github") return ["git"];
+    if (c.provider === "aliyun" || c.provider === "cloudflare") return ["cloud"];
+    if (c.provider === "google") {
+      const resources = Array.isArray(c.resources) ? c.resources : [];
+      const list = [];
+      const mail = resources.some((r) => r.startsWith("mailbox:")) || c.mode === "api" || c.driverId === "google-oauth";
+      const calendar = resources.some((r) => r.startsWith("calendar:")) || c.mode === "cli" || c.driverId === "gwscli";
+      if (mail) list.push("mail");
+      if (calendar) list.push("calendar");
+      return list.length ? list : ["mail"];
+    }
+    return [];
+  };
   const connectionCliOf = (provider) => provider === "github" ? "gh" : provider === "cloudflare" ? "cf" : provider === "google" ? "gwscli" : provider === "aliyun" ? "aliyun" : "";
   const connectionGoogleAuth = () => connectionsState.provider === "google" && connectionsState.mode === "api";
   const GOOGLE_SCOPE_OPTIONS = [
@@ -6160,7 +6387,7 @@
   }
   function resetConnectionsHomeState() {
     connectionSecret = "";
-    Object.assign(connectionsState, { view: "home", draft: null, error: "", successId: "", accountId: "", lastCreated: null, available: null, availableBusy: false, availableAttempted: false, manualOpen: false });
+    Object.assign(connectionsState, { view: "home", draft: null, error: "", successId: "", accountId: "", lastCreated: null, available: null, availableBusy: false, availableAttempted: false, manualOpen: false, showAddMore: {} });
   }
   function connectionApplyRoute(hash, { replace = false } = {}) {
     if (window.piRouter) {
@@ -6222,7 +6449,7 @@
     const googleAuthDraft = provider === "google" && resolvedMode === "api";
     Object.assign(s, {
       view: "wizard", provider, mode: resolvedMode, step: 1, error: "", notice: "",
-      available: null, availableBusy: false, availableAttempted: false, manualOpen: false, showAddMore: false,
+      available: null, availableBusy: false, availableAttempted: false, manualOpen: false, showAddMore: {},
       draft: {
         profile: edit?.cliProfile || connectionCli(provider)?.profiles?.find((p) => p.name === "pi-agent")?.name || connectionCli(provider)?.profiles?.[0]?.name || "pi-agent",
         region: "",
@@ -6761,23 +6988,58 @@
     if (s.view === "wizard") return connectionWizard();
     if (s.view === "manage" || s.view === "success") return connectionManage();
     const services = connectionServices();
-    const connectedProviders = new Set(s.connections.map((c) => c.provider));
-    const availableServices = services.filter((svc) => !connectedProviders.has(svc.id));
-    const existingServices = services.filter((svc) => connectedProviders.has(svc.id));
     const connectedLegacy = s.legacy.filter((x) => x.connected);
     const attention = s.connections.find(connectionNeedsAttention);
-    const serviceRow = (service) => {
+    const serviceRow = (service, categoryId, entry) => {
       const id = service.id, p = connectionProviders[id] || { name: service.name, mark: service.name.slice(0, 2), description: service.description };
       const cli = connectionCli(id);
-      return h("div", { class: "settings-row", "data-connection-service": id },
+      // 只有本机命令行方式的入口才提示「本机已登录」；Google 邮件走 OAuth，不看 gwscli 的登录状态。
+      const cliReady = !!cli?.detected && (!entry?.mode || entry.mode === "cli");
+      return h("div", { class: "settings-row", "data-connection-service": id, "data-connection-category": categoryId, "data-connection-mode": entry?.mode || null },
         h("span", { class: `connection-svc-mark ${id}`, "aria-hidden": "true" }, p.mark),
         h("div", { class: "settings-row-text" },
           h("div", { class: "connection-title-line" },
-            h("b", {}, service.name),
-            cli?.detected ? h("span", { class: "connection-ready-hint" }, "本机已登录") : null),
-          h("p", {}, p.description || service.description)),
-        h("button", { class: `btn small${cli?.detected ? " connection-btn-soft" : ""}`, type: "button", disabled: s.busy || !s.loaded || s.loading, onclick: () => connectionStart(id) }, "连接"));
+            h("b", {}, p.name || service.name),
+            cliReady ? h("span", { class: "connection-ready-hint" }, "本机已登录") : null),
+          h("p", {}, entry?.description || p.description || service.description)),
+        h("button", { class: `btn small${cliReady ? " connection-btn-soft" : ""}`, type: "button", disabled: s.busy || !s.loaded || s.loading, onclick: () => connectionStart(id, null, entry?.mode) }, "连接"));
     };
+    const accountRow = (c) => {
+      const badge = connectionBadge(c);
+      return h("button", { type: "button", class: "settings-row settings-row-link connection-acct-row", "data-connection-id": c.id, onclick: () => connectionOpenAccount(c) },
+        h("span", { class: `connection-svc-mark ${c.provider}`, "aria-hidden": "true" }, connectionProviders[c.provider]?.mark || c.provider.slice(0, 2)),
+        h("div", { class: "settings-row-text" },
+          h("b", {}, c.label),
+          h("p", {}, connectionAccountSubtitle(c))),
+        h("div", { class: "connection-row-tail" },
+          h("span", { class: `badge ${badge.cls}` }, badge.text),
+          h("span", { class: "settings-row-chev", "aria-hidden": "true" }, "›")));
+    };
+    const categoryGroups = s.loaded ? CONNECTION_CATEGORIES.map((cat) => {
+      const accounts = s.connections.filter((c) => connectionCategoriesOf(c).includes(cat.id));
+      const entries = (CONNECTION_CATEGORY_SERVICES[cat.id] || [])
+        .map((entry) => ({ entry, service: services.find((svc) => svc.id === entry.id) }))
+        .filter((x) => x.service);
+      const connectedProviders = new Set(accounts.map((c) => c.provider));
+      const available = entries.filter(({ entry }) => !connectedProviders.has(entry.id));
+      const existing = entries.filter(({ entry }) => connectedProviders.has(entry.id));
+      const open = !!s.showAddMore?.[cat.id];
+      const rows = accounts.map(accountRow);
+      rows.push(...available.map(({ service, entry }) => serviceRow(service, cat.id, entry)));
+      if (existing.length) {
+        if (open) {
+          rows.push(...existing.map(({ service, entry }) => serviceRow(service, cat.id, entry)));
+          rows.push(h("button", { type: "button", class: "connection-add-more-row", onclick: () => { s.showAddMore = { ...s.showAddMore, [cat.id]: false }; connectionRerender(); } }, "收起"));
+        } else {
+          rows.push(h("button", { type: "button", class: "connection-add-more-row", onclick: () => { s.showAddMore = { ...s.showAddMore, [cat.id]: true }; connectionRerender(); } }, "＋ 为已连接的服务添加其他账号"));
+        }
+      }
+      return h("div", { class: "svc-group", "data-connection-category": cat.id },
+        h("div", { class: "settings-group-head" },
+          h("h2", { class: "settings-group-label" }, cat.label),
+          h("span", { class: "connection-group-meta" }, accounts.length ? `${accounts.length} 个账号` : cat.desc)),
+        h("section", { class: "card settings-rows connection-service-list", "aria-label": `${cat.label}服务` }, ...rows));
+    }) : [];
     return h("div", { class: "connections-view" },
       s.error ? h("div", { role: "alert", class: "connection-banner is-bad" },
         h("div", { class: "connection-banner-text" }, h("strong", {}, s.error)),
@@ -6790,38 +7052,16 @@
           h("span", {}, attention.status === "pending" ? "有一条候选连接等待确认上线。" : "凭据已过期或失效，重新授权后即可恢复使用。")),
         h("button", { class: "btn primary small", type: "button", onclick: () => { if (attention.status === "pending") connectionOpenAccount(attention); else connectionStart(attention.provider, attention, attention.mode); } }, attention.status === "pending" ? "去处理" : "重新授权")) : null,
       !s.loaded && s.loading ? h("section", { class: "card settings-rows" }, skeletonRows(3, "正在读取服务连接…")) : null,
-      s.loaded && s.connections.length ? [
-        h("div", { class: "settings-group-head" },
-          h("h2", { class: "settings-group-label" }, `已连接（${s.connections.length}）`),
-          h("span", { class: "connection-group-meta" }, "点按管理资源与权限")),
-        h("section", { class: "card settings-rows", "aria-label": "已连接的服务" }, s.connections.map((c) => {
-          const badge = connectionBadge(c);
-          return h("button", { type: "button", class: "settings-row settings-row-link connection-acct-row", "data-connection-id": c.id, onclick: () => connectionOpenAccount(c) },
-            h("span", { class: `connection-svc-mark ${c.provider}`, "aria-hidden": "true" }, connectionProviders[c.provider]?.mark || c.provider.slice(0, 2)),
-            h("div", { class: "settings-row-text" },
-              h("b", {}, c.label),
-              h("p", {}, connectionAccountSubtitle(c))),
-            h("div", { class: "connection-row-tail" },
-              h("span", { class: `badge ${badge.cls}` }, badge.text),
-              h("span", { class: "settings-row-chev", "aria-hidden": "true" }, "›")));
-        })),
-      ] : null,
-      s.loaded ? [
-        h("div", { class: "settings-group-head" },
-          h("h2", { class: "settings-group-label" }, availableServices.length ? "可添加服务" : "添加其他账号"),
-          h("span", { class: "connection-group-meta" }, "连接后可在新会话直接使用")),
-        h("section", { class: "card settings-rows connection-service-list", "aria-label": "可添加的服务" },
-          ...availableServices.map(serviceRow),
-          existingServices.length ? (s.showAddMore
-            ? [...existingServices.map(serviceRow), h("button", { type: "button", class: "connection-add-more-row", onclick: () => { s.showAddMore = false; connectionRerender(); } }, "收起")]
-            : h("button", { type: "button", class: "connection-add-more-row", onclick: () => { s.showAddMore = true; connectionRerender(); } }, "＋ 为已连接的服务添加其他账号")) : null),
-      ] : null,
-      s.loaded && connectedLegacy.length ? [
+      ...categoryGroups,
+      (() => {
+        if (!resourcesPanelReady()) return h("div", { class: "svc-group" }, resourcePanelPlaceholder("模型搜索增强"));
+        return window.piResourcePanels.search();
+      })(),
+      s.loaded && connectedLegacy.length ? h("div", { class: "svc-group" },
         h("div", { class: "settings-group-head" }, h("h2", { class: "settings-group-label" }, "其他已有接入")),
         h("section", { class: "card settings-rows" }, connectedLegacy.map((x) => h("div", { class: "settings-row" },
           h("div", { class: "settings-row-text" }, h("b", {}, x.name), h("p", {}, x.detail)),
-          h("span", { class: "badge ok" }, "已连接")))),
-      ] : null);
+          h("span", { class: "badge ok" }, "已连接"))))) : null);
   }
   async function loadConnectionAudit() {
     const s = connectionsState; s.auditLoaded = true;
@@ -6913,7 +7153,6 @@
     runtimes: runtimesSection,
     skills: skillsSection,
     connections: connectionsSection,
-    resources: resourcesSection,
     remote: remoteSection,
     theme: themeSection,
     selfheal: selfHealSection,

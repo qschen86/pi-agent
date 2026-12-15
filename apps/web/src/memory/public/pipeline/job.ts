@@ -6,6 +6,7 @@ import { adoptLegacyMark, applyFuse, applyRedistill, earlierOf, heldOf, lastFull
 import { SCOPE_JUDGE_VERSION, judgeScopes } from './scope-judge.js';
 import { resolveModule } from './modules.js';
 import { applyConstraintSplits, bindRules, fillTriggers, judgeConstraints, needsConstraintJudge, preferCodeRules, settleConstraint } from './constraint.js';
+import { proposeStableHandoffs } from './handoff.js';
 import { RepetitionIndex } from './repetition.js';
 import { buildProgress } from './progress.js';
 import { appendChanges, diffChanges, type RelationDecision } from './changes.js';
@@ -213,6 +214,8 @@ export async function runPipeline(prev: PipelineState, opts: PipelineRunOptions)
     run.constraintCalls = (run.constraintCalls ?? 0) + judged.calls; run.modelFailures += judged.failures;
     for (const t of toConstrain) {
       if (judged.splits.has(t.id)) continue;
+      const ow = judged.ownerships.get(t.id);
+      if (ow && t.ownership?.by !== 'human') t.ownership = ow;
       const c = judged.results.get(t.id);
       if (!c) continue;
       const prev = t.constraint;
@@ -235,6 +238,8 @@ export async function runPipeline(prev: PipelineState, opts: PipelineRunOptions)
   run.constraintCalls = (run.constraintCalls ?? 0) + triggered.calls; run.modelFailures += triggered.failures;
   // 兜底：没有可用规则的强约束（旧数据、代码规则被删）落到「待补规则」，含人指定过的
   for (const t of topics) settleConstraint(t);
+  // 第三步 3C：判为专业领域、常驻且近 30 天没冲突的条目出「移交提议」（不调模型；批准、落地都要人来）
+  proposeStableHandoffs(topics, state.changes ?? [], now);
 
   // 即时采集不增加复核延迟；定时和手动运行也会处理既有主题，无需新观察。
   state.topics = Object.fromEntries(topics.map(t => [t.id, t]));

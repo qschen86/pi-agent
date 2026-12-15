@@ -15,11 +15,11 @@ function fileReference(raw, explicit=false, decodeLink=false) {
  if(!fileHasExtension(path))return null;
  return {path,line};
 }
-/** 行内代码里只写了图片文件名（没有目录）：也当作文件引用，点开时服务端会在工作目录内按文件名找 */
+/** 行内代码里只写了图片或 Office 文件名（没有目录）：也当作文件引用，点开时服务端会在工作目录内按文件名找 */
 function fileInlineCodeReference(value){
  const ref=fileReference(value);if(ref)return ref;
  const name=String(value||'').trim();
- return /^[\w\-.一-龥]+\.(?:png|jpe?g|gif|webp)$/i.test(name)?{path:name}:null;
+ return /^[\w\-.一-龥]+\.(?:png|jpe?g|gif|webp|pptx?|docx?|xlsx?)$/i.test(name)?{path:name}:null;
 }
 /** 消息里另外写过的目录（行内代码或链接里带「/」的片段；结尾是「/」就是目录本身，否则取文件所在目录），最近的在前。省略了目录的相对路径读取时先按这些目录拼（与 image-index.ts 的 directoryHints 同规则） */
 function fileDirectoryHints(text){
@@ -360,6 +360,7 @@ const FILE_PREVIEW_GLYPHS={
  markOff:'M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M9 15l6-6',
  compare:'M5 5h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM12 5v14',
  add:'M4 7h16v12H4zM12 10v6M9 13h6M7 4h10',
+ remove:'M4 7h16v12H4zM9 13h6M7 4h10',
  close:'M6 6l12 12M18 6L6 18',
  annotate:'M4 20h4L18.5 9.5a2.1 2.1 0 0 0-4-4L4 16v4zM13.5 6.5l4 4',
  check:'M5 12.5l4.5 4.5L19 7.5',
@@ -516,6 +517,192 @@ async function filePreviewAnnotCompose(shot,entries,probe){
   return new File([out],`标注-${entries[0].n}.${type==='image/webp'?'webp':type==='image/jpeg'?'jpg':'png'}`,{type});
  }finally{bmp.close?.();}
 }
+// Office shares the existing drawer, history, focus restoration and source permissions.
+function officeButton(label,onclick,content=label){
+ return h('button',{type:'button','aria-label':label,onclick},content);
+}
+function officeSwipe(node,move){
+ let start;
+ node.addEventListener('touchstart',e=>{start=e.touches.length===1?e.touches[0]:null;},{passive:true});
+ node.addEventListener('touchend',e=>{
+  if(!start)return;
+  const dx=e.changedTouches[0].clientX-start.clientX,dy=e.changedTouches[0].clientY-start.clientY;
+  if(Math.abs(dx)>48&&Math.abs(dx)>Math.abs(dy)*1.5)move(dx<0?1:-1);
+  start=null;
+ },{passive:true});
+}
+function officeColumn(index){
+ let s='';
+ for(let n=index+1;n;n=Math.floor((n-1)/26))s=String.fromCharCode(65+(n-1)%26)+s;
+ return s;
+}
+function officeSheets(body,sheets){
+ const tabs=h('nav',{class:'office-tabs','aria-label':'工作表'});
+ const value=h('output',{class:'office-cell','aria-label':'单元格内容'});
+ const scroll=h('div',{class:'office-grid',role:'region',tabindex:0,'aria-label':'表格内容'});
+ body.append(tabs,value,scroll);
+ let current=0;
+ function selectSheet(index){
+  if(!sheets[index])return;
+  current=index;
+  Array.from(tabs.children).forEach((b,i)=>b.setAttribute('aria-pressed',String(i===index)));
+  tabs.children[index].scrollIntoView({block:'nearest',inline:'nearest'});
+  const {rows,name}=sheets[index];
+  const columns=rows.reduce((max,row)=>Math.max(max,row.length),0);
+  scroll.onscroll=null;value.replaceChildren();scroll.replaceChildren();scroll.scrollTo(0,0);
+  if(!columns){scroll.append(h('p',{class:'file-preview-empty'},'此工作表为空'));return;}
+  const table=h('table',{'aria-label':name}),thead=h('thead',{}),tbody=h('tbody',{});
+  table.append(thead,tbody);scroll.append(table);
+  let active=null,loaded=0;
+  function selectCell(cell){
+   active?.removeAttribute('aria-pressed');
+   active?.closest('tr').classList.remove('office-row');
+   thead.querySelector('.office-col')?.classList.remove('office-col');
+   active=cell;
+   const td=cell.parentNode,tr=td.parentNode,x=td.cellIndex,y=tr.rowIndex;
+   cell.setAttribute('aria-pressed','true');tr.classList.add('office-row');
+   thead.rows[0].cells[x].classList.add('office-col');
+   value.replaceChildren(h('b',{},officeColumn(x)+(y+1)),
+    h('span',{},[y?rows[y][0]:'',x?rows[0][x]:''].filter(Boolean).join(' · ')),
+    h('strong',{},rows[y][x]||'空白'));
+   value.scrollTop=0;
+  }
+  function appendRows(){
+   const end=Math.min(rows.length,loaded+Math.max(1,Math.min(100,Math.floor(3000/columns))));
+   for(;loaded<end;loaded++){
+    const tr=h('tr',{});
+    // Avoid expanding sparse sheets into millions of blank buttons.
+    const width=loaded===0?columns:Math.max(1,rows[loaded].length);
+    for(let col=0;col<width;col++){
+     const text=rows[loaded][col]??'';
+     const button=h('button',{type:'button',title:text,'aria-label':officeColumn(col)+(loaded+1)+' '+text},text);
+     const cell=loaded===0||col===0?h('th',{scope:loaded===0?'col':'row'},button):h('td',{},button);
+     tr.append(cell);
+    }
+    (loaded?tbody:thead).append(tr);
+   }
+  }
+  appendRows();
+  table.addEventListener('click',e=>{const cell=e.target.closest('button');if(cell)selectCell(cell);});
+  function fillViewport(){
+   if(!table.isConnected||loaded>=rows.length||scroll.scrollHeight-scroll.scrollTop-scroll.clientHeight>=400)return;
+   appendRows();requestAnimationFrame(fillViewport);
+  }
+  scroll.onscroll=fillViewport;
+  requestAnimationFrame(fillViewport);
+  const first=tbody.rows[0]||thead.rows[0];
+  selectCell((first.cells[1]||first.cells[0]).firstChild);
+ }
+ sheets.forEach((s,i)=>tabs.append(officeButton(s.name,()=>selectSheet(i))));
+ officeSwipe(tabs,step=>selectSheet(current+step));
+ selectSheet(0);
+}
+function officePages(body,doc,url,reload){
+ const slides=doc.kind==='slides';
+ const reader=h('div',{class:slides?'office-slide':'office-pages',tabindex:0,role:'region','aria-label':slides?'幻灯片':'文档页面'});
+ body.append(reader);
+ function page(n){
+  const item=h('div',{class:'office-page'});
+  const img=h('img',{alt:'第 '+n+' 页',decoding:'async'});
+  img.addEventListener('error',()=>{
+   if(!item.isConnected)return;
+   item.replaceChildren(h('p',{role:'alert'},'第 '+n+' 页加载失败'),officeButton('重新加载',reload));
+  });
+  // Rendering a page can take a moment on first open; reuse the drawer's light loading hint.
+  const loading=h('span',{class:'file-preview-loading',role:'status'},h('span',{class:'rt-spinner','aria-hidden':'true'}),'加载中');
+  img.addEventListener('load',()=>{item.classList.add('is-ready');loading.hidden=true;});
+  item.append(img,loading);
+  img.src=url+'&page='+n+'&version='+encodeURIComponent(doc.version);
+  return item;
+ }
+ if(!slides){
+  // Keep the number of simultaneous raster jobs below the converter's concurrency limit.
+  let next=1;
+  const more=h('div',{class:'office-sentinel'});
+  reader.append(more);
+  const observer=new IntersectionObserver(entries=>{
+   if(!entries.some(e=>e.isIntersecting)||!reader.isConnected)return;
+   observer.unobserve(more);
+   const node=page(next++),image=node.firstChild;
+   more.before(node);
+   const done=()=>{if(next<=doc.pages&&reader.isConnected)observer.observe(more);};
+   image.addEventListener('load',done,{once:true});image.addEventListener('error',done,{once:true});
+  },{root:reader,rootMargin:'600px'});
+  observer.observe(more);
+  return ()=>observer.disconnect();
+ }
+ let current=1;
+ const prev=officeButton('上一页',()=>show(current-1),filePreviewGlyph('back'));
+ const next=officeButton('下一页',()=>show(current+1),filePreviewGlyph('chevron'));
+ const numbers=h('div',{class:'office-numbers'});
+ const nav=h('nav',{class:'office-pager','aria-label':'幻灯片翻页'},prev,numbers,next);
+ body.append(nav);
+ function show(n){
+  if(n<1||n>doc.pages)return;
+  current=n;prev.disabled=n===1;next.disabled=n===doc.pages;
+  const start=Math.max(1,Math.min(n-1,doc.pages-2));
+  numbers.replaceChildren();
+  for(let i=start;i<=Math.min(doc.pages,start+2);i++){
+   const b=officeButton('第 '+i+' 页',()=>show(i),String(i));
+   b.setAttribute('aria-pressed',String(i===n));numbers.append(b);
+  }
+  reader.replaceChildren(page(n));reader.scrollTo(0,0);
+ }
+ officeSwipe(reader,step=>{if(reader.scrollWidth<=reader.clientWidth)show(current+step);});
+ reader.onkeydown=e=>{if(['ArrowLeft','ArrowRight'].includes(e.key)){e.preventDefault();show(current+(e.key==='ArrowRight'?1:-1));}};
+ show(1);
+}
+function officeReader(dialog,head,body,url,name,copyBtn){
+ dialog.classList.add('is-office');
+ const tools=head.querySelector('.file-preview-tools'),close=tools.querySelector('.file-preview-close');
+ close.replaceChildren(filePreviewGlyph('close'));
+ const status=h('span',{class:'office-status',role:'status'},'只读');
+ const download=h('a',{href:url+'&download=1',download:name},'下载原件');
+ const menu=h('div',{class:'office-menu',popover:'auto',id:'office-file-tools'},h('strong',{},name));
+ const label=h('span',{},'100%');
+ const toggle=h('button',{type:'button',popovertarget:menu.id,'aria-label':'缩放与文件操作'},label,filePreviewGlyph('chevron'));
+ const levels=h('div',{class:'office-levels'});
+ for(const percent of [75,100,125,150,200]){
+  const b=officeButton(percent+'%',()=>{
+   label.textContent=percent+'%';body.style.setProperty('--office-scale',String(percent/100));
+   for(const choice of levels.children)choice.setAttribute('aria-pressed',String(choice===b));
+   menu.hidePopover();
+   body.querySelector('.office-grid')?.dispatchEvent(new Event('scroll'));
+  });
+  b.setAttribute('aria-pressed',String(percent===100));levels.append(b);
+ }
+ menu.append(levels,download);
+ if(copyBtn)menu.append(copyBtn);
+ const details=head.querySelector('.file-preview-meta');
+ if(details?.textContent)menu.append(h('small',{class:'muted'},details.textContent));
+ tools.replaceChildren(status,toggle,close);dialog.append(menu);
+ menu.addEventListener('toggle',()=>{
+  if(menu.matches(':popover-open')){
+   const rect=toggle.getBoundingClientRect();
+   menu.style.top=(rect.bottom+8)+'px';menu.style.right=Math.max(12,innerWidth-rect.right)+'px';
+  }
+ });
+ let dispose,epoch=0;
+ async function read(){
+  const id=++epoch;dispose?.();
+  status.replaceChildren(h('span',{class:'rt-spinner','aria-label':'正在读取'}));
+  body.replaceChildren(h('div',{class:'office-skeleton','aria-hidden':'true'}));
+  try{
+   const doc=await api(url,{readTimeoutMs:65000});
+   if(id!==epoch||!dialog.isConnected)return;
+   body.replaceChildren();
+   if(doc.kind==='sheet'&&doc.sheets?.length)officeSheets(body,doc.sheets);
+   else if(['document','slides'].includes(doc.kind)&&Number.isInteger(doc.pages)&&doc.pages>0&&doc.version)
+    dispose=officePages(body,doc,url,read);
+   else throw Error('暂时无法预览');
+  }catch(error){
+   if(id!==epoch||!dialog.isConnected)return;
+   body.replaceChildren(h('div',{class:'file-preview-empty'},h('p',{role:'alert'},error.message||'读取失败'),officeButton('重试',read),download.cloneNode(true)));
+  }finally{if(id===epoch)status.textContent='只读';}
+ }
+ return {read,dispose(){epoch++;dispose?.();}};
+}
+
 /** 平台统一的文件 / Markdown 预览器：会话、产物、待办文档附件、设计规范等所有入口共用同一浮层与排版引擎。 */
 async function openUnifiedPreview(spec,trigger){
  // 预览里的 Markdown 链接点开新文件时替换当前面板，焦点仍回到最初的消息
@@ -551,10 +738,12 @@ async function openUnifiedPreview(spec,trigger){
  const bridgeGroups=new Set(['dir-seg','screen-seg','vp-seg','theme-btn','marks-btn','cmp-btn']);
  let bridgeFrame=null,bridgeToken='',bridgeSection=null,bridgeView=null,previewMenuToggle=null,directionToggle=null,recentButton=null,compareTool=null,bridgeCompare=false,bridgeMarksApplied=false,bridgeCompareName='上一版';
  let menuMain=null,menuSub=null,navRow=null,planSlot=null,infoLink=null,infoText=null;
- const preferenceKey='pi-agent:preview-marks:v1',recentKey='pi-agent:preview-recent:v1';
+ const preferenceKey='pi-agent:preview-marks:v1',recentKey='pi-agent:preview-recent:v2';
  const readPreference=key=>{try{return localStorage.getItem(key);}catch{return null;}};
  const writePreference=(key,value)=>{try{localStorage.setItem(key,value);}catch{}};
- let recentAction=readPreference(recentKey)||'compare';
+ // v1 里的「加入」多半来自胶囊默认推荐的误触，升级时不带过来；对比 / 标注照旧保留。
+ const legacyRecent=readPreference('pi-agent:preview-recent:v1');
+ let recentAction=readPreference(recentKey)||(legacyRecent&&legacyRecent!=='collect'?legacyRecent:'')||'compare';
  // 标注：只有平台接管了设计稿、稿件外壳支持标注、而且知道发给哪个会话时才出现。
  const annotTarget=spec.annotate||(immersive&&artifactSource?.sessionId?{sessionId:artifactSource.sessionId,path:pathText||artifactSource.path||''}:null);
  const annotStoreKey=annotTarget?`${annotTarget.sessionId}\n${annotTarget.path}`:'';
@@ -562,16 +751,17 @@ async function openUnifiedPreview(spec,trigger){
  const canAnnotate=()=>!!annotTarget&&annotSupported&&!!bridgeFrame;
  function refreshRecent(){
   if(!recentButton)return;
-  // 胶囊里的「最近操作」：上次用过、现在可用的那个；否则按 对比 → 加入 → 标注 取第一个可用的。
+  // 胶囊里的「最近操作」：上次用过、现在可用的那个；否则按 对比 → 标注 取第一个可用的。
+  // 「加入产物」一点就入库，只有用户自己用过才放上胶囊，不当默认推荐（误触后用户根本不知道加了东西）。
   const avail={compare:bridgeCompare,collect:canCollect,annotate:canAnnotate()};
-  const action=avail[recentAction]?recentAction:['compare','collect','annotate'].find(a=>avail[a]);
+  const action=avail[recentAction]?recentAction:['compare','annotate'].find(a=>avail[a]);
   if(annotTool)annotTool.hidden=!avail.annotate;
   recentButton.hidden=!action;
   if(!action)return;
   recentButton.dataset.action=action;
   if(action==='compare'){recentButton.textContent='对比';recentButton.setAttribute('aria-label',`长按对比${bridgeCompareName}`);recentButton.disabled=false;}
   else if(action==='annotate'){recentButton.textContent='标注';recentButton.setAttribute('aria-label','标注问题，发给会话');recentButton.disabled=false;}
-  else{const main=control?.querySelector('.artifact-collect-main');recentButton.setAttribute('aria-label',main?.getAttribute('aria-label')||'加入产物');recentButton.disabled=!!main?.disabled;recentButton.textContent=main?.classList.contains('is-added')?'已加入':'加入';}
+  else{const main=control?.querySelector('.artifact-collect-main');recentButton.setAttribute('aria-label',main?.getAttribute('aria-label')||'加入产物');recentButton.disabled=!!main?.disabled;recentButton.textContent=main?.classList.contains('is-added')?'移出':'加入';}
  }
  function rememberAction(action){recentAction=action;writePreference(recentKey,action);refreshRecent();}
  function bindComparison(button){
@@ -844,7 +1034,7 @@ async function openUnifiedPreview(spec,trigger){
   if(immersive&&document.activeElement?.matches('iframe.file-preview-html'))previewMenu?.hidePopover?.();
  }
  const close=(restoreFocus=true,reason='user')=>{
-  if(closed)return;closed=true;
+  if(closed)return;closed=true;office?.dispose();
   if(generation===filePreviewGeneration)filePreviewGeneration++;
   try{dialog.close();}catch{}
   disposeFloatingTools?.();collectObserver?.disconnect();comparisonDisposers.forEach(dispose=>dispose());
@@ -863,13 +1053,25 @@ async function openUnifiedPreview(spec,trigger){
   h('div',{class:'file-preview-tools'},viewBtn,wrapBtn,openLink,downloadLink,copyBtn,h('button',{type:'button',class:'btn small ghost file-preview-close','aria-label':'关闭',onclick:()=>close(true,'close-button')},'关闭')),
   pathEl,meta);
  const panel=h('div',{class:'file-preview-panel'},head,body);
- let mediaNode=null;
+ let mediaNode=null,office=null;
  const control=canCollect&&typeof window.piArtifactCollect?.control==='function'?window.piArtifactCollect.control({
   kind:artifactKind,title:name,source:artifactSource,variant:'light',
   ...(artifactKind==='image'?{capture:()=>window.piArtifactCollect.captureImageElement(mediaNode)}:{}),
   ...(artifactKind==='document'?{excerpt:()=>state.data?.mode==='text'?state.data.text:''}:{}),
   actions:fromArtifact?[{label:'回到会话',onClick:()=>{close(false,'return-to-session');void window.piArtifactCollect.returnToSession(artifactSource);}}]:[],
+  onDone:(data,item)=>{if(immersive)noticeCollect(data,item);},
  }):null;
+ /* 全屏稿件里产物控件收在菜单深处，加入 / 移出后画面几乎没变化：用统一通知条明确告诉用户，并给撤销。 */
+ function noticeCollect(data,item){
+  const notice=globalThis.piNotice;if(!notice||!control)return;
+  const main=()=>control.querySelector('.artifact-collect-main');
+  if(item&&Array.isArray(data?.tags)){
+   const names=data.tags.map(tag=>tag.secondary||tag.primary).filter(Boolean);
+   notice.show({key:'file-preview-collect',tone:'success',scene:'action',text:'已加入产物',note:names.length?`分类：${names.join('、')}`:'',action:{label:'撤销',run:()=>{const b=main();if(b?.classList.contains('is-added'))b.click();}}});
+  }else if(!item){
+   notice.show({key:'file-preview-collect',tone:'success',scene:'action',text:'已移出产物',action:{label:'撤销',run:()=>{control.querySelector('.artifact-collect-undo-btn')?.click();}}});
+  }
+ }
  const dialog=h('dialog',{
   class:`file-preview-dialog${spec.dialogClass?` ${spec.dialogClass}`:''}`,
   closedby:'any',
@@ -916,7 +1118,8 @@ async function openUnifiedPreview(spec,trigger){
   comparisonDisposers.push(bindComparison(recentButton));
   control?.addEventListener('click',e=>{if(e.target.closest('.artifact-collect-main'))rememberAction('collect');});
   const collectMain=control?.querySelector('.artifact-collect-main');
-  if(collectMain){collectObserver=new MutationObserver(()=>{refreshRecent();collectTool.disabled=collectMain.disabled;collectTool.lastChild.textContent=collectMain.classList.contains('is-added')?'已加入':collectMain.classList.contains('is-busy')?'打标中':collectMain.classList.contains('is-error')?'重试':'加入产物';collectTool.setAttribute('aria-label',collectMain.getAttribute('aria-label')||'加入产物');});collectObserver.observe(collectMain,{attributes:true,childList:true,subtree:true});}
+  // 已加入时直接写动作「移出产物」，不写状态「已加入」：状态词看不出还能点。
+  if(collectMain){collectObserver=new MutationObserver(()=>{refreshRecent();const added=collectMain.classList.contains('is-added');collectTool.disabled=collectMain.disabled;collectTool.firstChild.replaceWith(filePreviewGlyph(added?'remove':'add'));collectTool.lastChild.textContent=added?'移出产物':collectMain.classList.contains('is-busy')?'打标中':collectMain.classList.contains('is-error')?'重试':'加入产物';collectTool.setAttribute('aria-label',added?'移出产物':collectMain.getAttribute('aria-label')||'加入产物');});collectObserver.observe(collectMain,{attributes:true,childList:true,subtree:true});}
   refreshRecent();
   frameLoading=h('span',{class:'file-preview-loading',role:'status'},h('span',{class:'rt-spinner','aria-hidden':'true'}),'加载中');
   const capsule=capsuleEl=h('div',{class:'file-preview-capsule',role:'group','aria-label':'预览操作区','aria-busy':'true'},frameLoading,directionToggle,recentButton,menuBtn);
@@ -991,6 +1194,10 @@ async function openUnifiedPreview(spec,trigger){
    meta.textContent=info||spec.initialMeta||'当前内容';
    body.replaceChildren();
    if(data.mode==='text')render();
+   else if(data.mode==='office'&&spec.mediaUrlFor){
+    office=officeReader(dialog,head,body,spec.mediaUrlFor(data).url,name,copyBtn);
+    await office.read();
+   }
    else if(['image','pdf','audio','video'].includes(data.mode)&&spec.mediaUrlFor){
     const {url,mediaUrl}=spec.mediaUrlFor(data);
     const node=data.mode==='image'?h('img',{src:url,alt:data.name||name}):data.mode==='pdf'?h('iframe',{src:url,title:data.name||name,class:'file-preview-pdf'}):data.mode==='video'?h('video',{src:mediaUrl,controls:true,preload:'none',playsinline:''}):h(data.mode,{src:url,controls:true,preload:'metadata'});

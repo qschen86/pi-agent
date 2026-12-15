@@ -154,7 +154,8 @@
     if (s.runtime) q.set("rt", s.runtime);
     const hash = `#/stats/${s.domain}${q.toString() ? `?${q}` : ""}`;
     s.hash = hash;
-    history.replaceState(null, "", hash);
+    // 带着原来的 state 改地址：里面有路由栈的条目记号和页内 tab 层，抹掉的话返回就认不出这一条了
+    history.replaceState(history.state, "", hash);
   }
   const defOf = () => DOMAINS[state().domain];
   const metricOf = () => { const s = state(), def = defOf(); return def.metrics.find((m) => m.id === s.metric[s.domain]) || def.metrics[0]; };

@@ -218,6 +218,9 @@ function rtSummaryStart(kind) {
  * 额度数值与新建页同源（rtQuotaStrip / rtBalanceStrip），进度条在这里不画。
  */
 function rtRuntimesCards(data) {
+  // 没有读数的卡不再只写一条「—」：目录和 runtime 配置都还没回来时写「读取中…」，回来了仍没有就写「未读到额度」。
+  // 两行读数的高度照旧留着，读数到达时整块不跳。
+  const loading = !ui.rt.dir && !(ui.rt.profiles || []).length;
   const cards = rtOrderedNewKinds([...data.values()]).map((kind) => {
     const d = data.get(kind);
     const profile = { state: d.state, rateLimit: d.rateLimit, balances: d.balances };
@@ -233,7 +236,7 @@ function rtRuntimesCards(data) {
         h("span", { class: `rt-sum-card-icon ${kind}`, "aria-hidden": "true" }, rtRuntimeBrandIcon(kind)),
         h("span", { class: "rt-sum-card-name" }, RT_SHORT[kind]),
         status ? badge(status, tone) : null),
-      body || (unavailable ? null : h("span", { class: "rt-quota-strip rt-sum-card-empty" }, "—")));
+      body || (unavailable ? null : h("span", { class: "rt-quota-strip rt-sum-card-empty", "aria-busy": loading ? "true" : null }, loading ? "读取中…" : "未读到额度")));
   });
   return h("div", { class: "rt-runtimes-summary rt-sum-cards", role: "group", "aria-label": "用哪个 runtime 新建会话（附账户额度与余额）" },
     h("div", { class: "rt-rt-sum-grid", "data-keep-scroll-x": "rt-runtimes-summary" }, cards));
@@ -256,7 +259,7 @@ function rtRuntimesSummary({ top = false } = {}) {
     const unavailable = !!d.state && d.state !== "executable";
     const lines = unavailable
       ? [h("span", { class: "rt-rt-sum-item", "data-tone": "bad" }, h("span", { class: "rt-rt-sum-value" }, "不可用"))]
-      : d.balances ? rtSummaryBalanceNodes(d.balances) : d.rateLimit ? rtSummaryQuotaNodes(d.rateLimit, kind) : [h("span", { class: "rt-rt-sum-item rt-rt-sum-empty" }, "—")];
+      : d.balances ? rtSummaryBalanceNodes(d.balances) : d.rateLimit ? rtSummaryQuotaNodes(d.rateLimit, kind) : [h("span", { class: "rt-rt-sum-item rt-rt-sum-empty" }, "未读到额度")];
     // 默认按最差项着色；Qoder 的余额池可接续使用，全部耗尽才整卡标红。
     const tones = unavailable ? ["bad"] : d.balances ? d.balances.slice(0, 2).map(({ balance: b }) => rtBalanceText(b).empty ? "bad" : b.status === "ok" ? "ok" : "")
       : d.rateLimit ? rtQuotaForModel(d.rateLimit, kind).windows.map((w) => rtSummaryTone(w.usedPercent)) : [""];
@@ -321,7 +324,8 @@ function rtSummaryWatch(node) {
 }
 
 /**
- * 会话列表最底下弱化的一行「最近 待办 · 股票 · 笔记」：按最近访问时间倒序取未隐藏的应用 / 小游戏（不过滤置顶），最多 3 个。
+ * 会话列表最底下弱化的一行「最近 待办 · 股票 · 笔记」：按最近访问时间倒序取未隐藏的应用 / 小游戏（不过滤置顶），最多 3 个；
+ * PC 上待办由列表头快捷栏承接，不进这一行。
  * 设置 → 会话列表里可关（本机键 pi.rt.recentHidden，默认显示）；一行放不下的靠样式藏到第二行之外，不换行也不横滑。
  * 开关的读写与广播（pi-rt-recent-change）同样在设置页里有一份，不靠模块先后加载。
  */
@@ -405,7 +409,9 @@ if (!window.piRtQuickBound) {
 }
 function rtRecentAppsSegment() {
   if (rtRecentHidden()) return null;
-  const visits = window.piNav?.recentVisits?.(3) || [];
+  // PC：待办已在列表头的快捷栏里（打开右侧工作台），「最近」不再重复放它，空出的位置给下一个应用。
+  const deskOwnsNotes = !rtPhone.matches && window.piNavMode?.quickNavVisible?.() === true;
+  const visits = (window.piNav?.recentVisits?.(4) || []).filter((v) => !(deskOwnsNotes && v.kind === "app" && v.id === "notes")).slice(0, 3);
   if (!visits.length) return null;
   // 外层管位置（手机上固底、铺通栏实底），里层放内容（单独出现时画上沿细线）
   return h("nav", { class: "rt-recent-apps", "aria-label": "最近访问的应用", "data-key": "rt-recent-apps" },

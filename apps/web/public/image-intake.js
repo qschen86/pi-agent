@@ -180,7 +180,7 @@
         if (ui.notesBusy) throw new Error('待办正在保存，请稍后重试');
         ui.notesDraft = ui.notesDraft?.trim() ? ui.notesDraft + '\n\n' + text : text;
         ui.notesDraftKind = 'todo'; ui.notesDraftRevision = (ui.notesDraftRevision || 0) + 1;
-        ui.notesComposerOpen = true; location.hash = '#/notes';
+        ui.notesComposerOpen = true; ui.notesStandaloneOnce = true; location.hash = '#/notes';
       }
       if (typeof route === 'function') route();
       if (target === 'notes') { if (typeof notePatchComposer === 'function') notePatchComposer(); noteOpenComposer(); }
@@ -251,7 +251,8 @@
       if (window.piRouteModules?.has('notes')) await window.piRouteModules.ensure('notes');
       if (epoch !== generation) return;
       if (!appendConfirmed && (String(ui.notesDraft || '').trim() || ui.notesImages?.length)) { item.append = true; return; }
-      location.hash = '#/notes';
+      // 图片要进独立页的输入区：PC 上不转会话工作台（见 app.js notesDeskRedirect）
+      ui.notesStandaloneOnce = true; location.hash = '#/notes';
       if (typeof route === 'function') route();
       if (typeof noteImportImage !== 'function') throw new Error('待办编辑器尚未就绪，请重试');
       if (typeof ui !== 'undefined' && ui.view !== 'notes') throw new Error('请先打开待办，再重试导入');

@@ -676,6 +676,15 @@ export class LocalPrivacyProxy {
     return `${base.origin}${basePath}${dedupForward}`;
   }
 
+  /** 请求体没能脱敏时的拒绝响应：按协议给出客户端认得的错误格式；用 400 免得客户端反复重试。不回显任何请求内容。 */
+  private rejectUnsanitized(res: ServerResponse, protocol: LlmWireProtocol, message: string): void {
+    const body = protocol === "anthropic"
+      ? { type: "error", error: { type: "invalid_request_error", message } }
+      : { error: { type: "invalid_request_error", code: "privacy_guard_unsanitized", message } };
+    res.writeHead(400, { "content-type": "application/json" });
+    res.end(JSON.stringify(body));
+  }
+
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const resolved = this.resolveRoute(req);
     if (!resolved) {
@@ -712,30 +721,40 @@ export class LocalPrivacyProxy {
     let detectedProtocol: "anthropic" | "openai-responses" | "openai-chat" =
       route.protocol === "anthropic" ? "anthropic" : "openai-chat";
 
-    const contentType = String(req.headers["content-type"] ?? "");
-    if (bodyBuf && bodyBuf.length > 0 && contentType.toLowerCase().includes("application/json")) {
+    // 有请求体就必须先脱敏成功才能出网：非 JSON、解析失败、脱敏抛错都拒绝，绝不把原文转发给上游（失败关闭）。
+    if (bodyBuf && bodyBuf.length > 0) {
+      const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
+      const encoding = String(req.headers["content-encoding"] ?? "identity").toLowerCase();
+      let parsed: unknown;
       try {
-        const parsed = JSON.parse(bodyBuf.toString("utf8")) as unknown;
-        if (isRecord(parsed)) {
-          const pathname = new URL(targetUrl).pathname;
-          detectedProtocol = detectProtocol(route.protocol, pathname, parsed);
-          const sanitized = await anonymizeLlmRequestBody(parsed, detectedProtocol, this.options.engine, route);
-          outgoingBody = Buffer.from(JSON.stringify(sanitized), "utf8");
-          if (this.trace.active()) {
-            this.trace.record({
-              sessionId: route.sessionId,
-              ...(route.trackerKey ? { trackerKey: route.trackerKey } : {}),
-              requestIndex: route.requestCount,
-              path: new URL(targetUrl).pathname,
-              protocol: detectedProtocol,
-              incomingBodySha: bodySha(bodyBuf),
-              outgoingBodySha: bodySha(outgoingBody),
-              body: sanitized
-            });
-          }
-        }
+        parsed = contentType.includes("application/json") && encoding === "identity" ? JSON.parse(bodyBuf.toString("utf8")) : undefined;
       } catch {
-        // 非法 JSON 原样透传
+        parsed = undefined;
+      }
+      if (!isRecord(parsed)) {
+        this.rejectUnsanitized(res, route.protocol, "隐私代理只转发能脱敏的 JSON 请求体，这个请求无法解析，已拦下未发出");
+        return;
+      }
+      let sanitized: Record<string, unknown>;
+      try {
+        detectedProtocol = detectProtocol(route.protocol, new URL(targetUrl).pathname, parsed);
+        sanitized = await anonymizeLlmRequestBody(parsed, detectedProtocol, this.options.engine, route);
+        outgoingBody = Buffer.from(JSON.stringify(sanitized), "utf8");
+      } catch {
+        this.rejectUnsanitized(res, route.protocol, "隐私代理脱敏失败，请求已拦下未发出");
+        return;
+      }
+      if (this.trace.active()) {
+        this.trace.record({
+          sessionId: route.sessionId,
+          ...(route.trackerKey ? { trackerKey: route.trackerKey } : {}),
+          requestIndex: route.requestCount,
+          path: new URL(targetUrl).pathname,
+          protocol: detectedProtocol,
+          incomingBodySha: bodySha(bodyBuf),
+          outgoingBodySha: bodySha(outgoingBody),
+          body: sanitized
+        });
       }
     }
 

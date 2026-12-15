@@ -64,18 +64,26 @@
   };
 
   let stack = null, seq = 0;
+  /* 模态对话框（全屏稿件预览、半屏面板）打开时，框外内容被浏览器设成惰性、压在下面：
+     通知条挂进最上层的模态框里才看得见、点得到撤销；框关掉后下一条回到 body。 */
+  const host = () => {
+    const open = [...document.querySelectorAll('dialog[open]')].filter((dialog) => { try { return dialog.matches(':modal'); } catch { return false; } });
+    return open[open.length - 1] || document.body;
+  };
   const ensure = () => {
-    if (stack && stack.isConnected) return stack;
+    const parent = host();
+    if (stack && stack.isConnected) { if (stack.parentElement !== parent) parent.append(stack); return stack; }
     stack = document.createElement('div');
     stack.className = 'notice-stack';
     stack.id = 'notice-stack';
-    document.body.append(stack);
+    parent.append(stack);
     return stack;
   };
   const items = () => (stack && stack.isConnected ? [...stack.children] : []);
   /** 桌面端把容器对齐到会话列表栏标题下方（不挡「会话」与操作按钮）；没有列表栏 / 手机端时回到居中。 */
   function layout() {
     if (!stack || !stack.isConnected) return;
+    if (stack.parentElement !== document.body) { stack.classList.remove('in-list'); return; } // 在模态框里：列表栏被遮住，回到居中
     const list = window.matchMedia('(min-width: 761px)').matches ? document.querySelector('.rt-list') : null;
     const box = list && list.getBoundingClientRect();
     if (!box || !box.width) { stack.classList.remove('in-list'); return; }

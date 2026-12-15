@@ -1,15 +1,11 @@
-/* 记忆 harness（设置 → Harness → 记忆）：概览 / 记忆库 / 配置三 Tab + 统一记忆详情 + 2C 决策与抽样卡。
+/* 记忆 harness（设置 → Harness → 记忆）：首页 + 待你处理 / 规则与问题条目 / 记忆库 / 配置二级页 + 统一记忆详情 + 2C 决策与抽样卡。
  * 外壳、分区、指标格、行列表、筛选复用 dev-harness.css 的 .dvh-* 与全局 design-tokens.css 变量。 */
 
 /* 规则与记忆详情：网格列要能收窄，防止长标题撑出屏幕 */
 .mh-app .dvh-detail { grid-template-columns: minmax(0, 1fr); }
 .mh-app [hidden] { display: none !important; }
 
-/* 页内主三 Tab（概览 / 记忆库 / 配置） */
-.mh-app .mh-primary-tabs { display: flex; flex-wrap: nowrap; width: 100%; max-width: 26rem; gap: var(--sp-1); margin-bottom: var(--sp-4); }
-.mh-app .mh-primary-tabs > button { flex: 1 1 0; min-height: var(--touch); font-size: var(--fs-base); gap: var(--sp-1); }
-.mh-app .mh-tab-count { font-size: var(--fs-sm); color: var(--muted); font-variant-numeric: tabular-nums; font-weight: 500; }
-.mh-app .mh-primary-tabs > button[aria-selected="true"] .mh-tab-count { color: var(--accent); }
+/* 记忆库「动态」未读点 */
 .mh-app .mh-tab-dot { display: inline-block; width: 0.45rem; height: 0.45rem; border-radius: var(--r-pill); background: var(--unread); flex: none; }
 .mh-app .mh-tab-panel { min-width: 0; }
 
@@ -33,8 +29,8 @@
 .mh-app .mh-note { margin-top: var(--sp-2); }
 
 /* 2C：集中决策卡与成效下方软约束抽样配置卡 */
-.mh-app .mh-decision-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); padding: var(--sp-4); border: 1px solid var(--accent); border-radius: var(--r-md); background: var(--surface); }
-.mh-app .mh-decision-card.is-neutral { border-color: var(--border); }
+.mh-app .mh-decision-card, .mh-app .mh-handoff-card { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--sp-2); padding: var(--sp-4); border: 1px solid var(--accent); border-radius: var(--r-md); background: var(--surface); }
+.mh-app .mh-decision-card.is-neutral, .mh-app .mh-handoff-card.is-neutral { border-color: var(--border); }
 .mh-app .mh-decision-head { display: flex; align-items: center; justify-content: space-between; gap: var(--sp-2); flex-wrap: wrap; }
 .mh-app .mh-decision-head b { font-size: var(--fs-base); }
 .mh-app .mh-rule-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }

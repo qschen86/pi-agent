@@ -4,7 +4,7 @@ import { androidReleaseTriggerFor, ENFORCEMENT_RULES_VERSION, enforcementRule, e
 import { STATEMENT_MAX, TOPIC_MAX } from './distill.js';
 import { draftRule, draftTrigger, hasUsableRule, RULE_DRAFT_VERSION, RULE_TRIGGER_VERSION } from './rule-draft.js';
 import { rebuildTopic } from './topics.js';
-import { PROGRESS_SUB, type Constraint, type Observation, type PipelineState, type Topic } from './types.js';
+import { OWNERSHIP_AREAS, PROGRESS_SUB, type Constraint, type Observation, type OwnershipArea, type PipelineState, type Topic, type TopicOwnership } from './types.js';
 
 /**
  * 约束类型判定（docs/requirements/memory-hard-constraint）：每条公共记忆入库后判定一次是强约束还是软约束。
@@ -16,7 +16,7 @@ import { PROGRESS_SUB, type Constraint, type Observation, type PipelineState, ty
  */
 export const CONSTRAINT_CONFIG: RoleModelConfig = {
   role: 'memoryCandidate', provider: 'deepseek', model: 'deepseek-flash', thinking: 'off',
-  promptVersion: 'memory-constraint@4', schemaVersion: 'memory-constraint@1', timeoutMs: 90_000, maxAttempts: 2
+  promptVersion: 'memory-constraint@5', schemaVersion: 'memory-constraint@1', timeoutMs: 90_000, maxAttempts: 2
 };
 /** 判定版本 = 提示词版本 + 规则清单：加了新规则，非人工判定的记忆会重判一次，看有没有能挂的。 */
 export const CONSTRAINT_JUDGE_VERSION = `${CONSTRAINT_CONFIG.promptVersion}/${ENFORCEMENT_RULES_VERSION}`;
@@ -41,16 +41,30 @@ const SYSTEM = [
   '- soft（软约束）：偏好、风格、沟通方式、做事思路这类靠判断力遵循的要求，没法机械检查；用户语气是「最好 / 尽量 / 希望」。',
   '- uncertain：两种都说得通、信息不足时给，并在 reason 里写一句为什么拿不准。不要为了省事而滥用 uncertain。',
   'rules 是平台已有的代码检测规则（id、说明）。只有记忆要求的恰好就是某条规则能检查的内容时，才给 ruleId（给了就直接用这条代码规则，不再另写）：规则检查的是什么，记忆要求的就得是什么（比如规则检查「汇报里有截图对照表」，记忆就得是要求这样汇报；记忆只是要求某个具体样式取值、间距、颜色、文案，规则查不了，给 null）。没有合适的规则就给 null（hard 照给，平台会另写规则）——不要硬凑。ruleId 必须是 rules 里的 id。',
-  '一条记忆一个要求：如果某条记忆把两个及以上可分开遵守的要求揉在了一起（特别是其中一条可事后检查作 hard、另一条是软约束或需不同节点检查，例如「改动前先确认需求和方案；原生 App 部署包含发布、不要直接交 APK」），在对应项里附加 split 数组拆成 2–3 条原子条目，每项包含 {topic,statement,level,ruleId,reason}，强约束只标在能检查的那一条上；单要求条目不要给 split。',
-  '只返回 JSON：{"items":[{"id":"…","level":"hard|soft|uncertain|needs-rule","ruleId":"…或null","reason":"≤40 字","split":[{"topic":"2–16字","statement":"一句话规则","level":"…","ruleId":"…或null","reason":"≤40 字"}]}]}，每个 id 恰好一项（不需要拆分时省略 split）。'
+  '一条记忆一个要求：如果某条记忆把两个及以上可分开遵守的要求揉在了一起（特别是其中一条可事后检查作 hard、另一条是软约束或需不同节点检查，例如「改动前先确认需求和方案；原生 App 部署包含发布、不要直接交 APK」），在对应项里附加 split 数组拆成 2–3 条原子条目，每项包含 {topic,statement,level,ruleId,reason,ownership,ownershipReason}，强约束只标在能检查的那一条上；单要求条目不要给 split。',
+  '同时为每条记忆判定领域归属 ownership（personal | design | dev | security），按顺序问三件事：①换一个用户/项目是否仍成立（成立倾向专业 harness）；②专业 harness 有无现成载体（设计：token/棘轮/模式页/界面检查；研发：门禁/回归测试/AGENTS.md 硬约束；安全：权限/脱敏/凭据扫描）；③判定要看产物（代码/渲染结果 → 专业 harness）还是会话证据（回复/工具调用/部署交互或个人偏好 → personal）。',
+  '- personal：只对该用户或本会话协作方式成立的个性化偏好、沟通习惯、背景事实、或需看会话证据的要求；',
+  '- design：通用界面美学、组件规范、排版/导航/响应式/深色模式/可访问性等设计体系规则；',
+  '- dev：代码质量、架构边界、测试/门禁、部署工程流程、接口与后端可靠性等研发工程规范；',
+  '- security：凭据保护、权限控制、隐私脱敏、注入防护等安全底线。',
+  '只返回 JSON：{"items":[{"id":"…","level":"hard|soft|uncertain|needs-rule","ruleId":"…或null","reason":"≤40 字","ownership":"personal|design|dev|security","ownershipReason":"≤40 字","split":[{"topic":"2–16字","statement":"一句话规则","level":"…","ruleId":"…或null","reason":"≤40 字","ownership":"personal|design|dev|security","ownershipReason":"≤40 字"}]}]}，每个 id 恰好一项（不需要拆分时省略 split）。'
 ].join('\n');
 
-interface RawSplit { topic?: unknown; statement?: unknown; level?: unknown; ruleId?: unknown; reason?: unknown }
-interface Raw { id?: unknown; level?: unknown; ruleId?: unknown; reason?: unknown; split?: unknown }
-export interface ConstraintSplitPart { topic: string; statement: string; constraint: Constraint }
+interface RawSplit { topic?: unknown; statement?: unknown; level?: unknown; ruleId?: unknown; reason?: unknown; ownership?: unknown; ownershipReason?: unknown }
+interface Raw { id?: unknown; level?: unknown; ruleId?: unknown; reason?: unknown; ownership?: unknown; ownershipReason?: unknown; split?: unknown }
+export interface ConstraintSplitPart { topic: string; statement: string; constraint: Constraint; ownership?: TopicOwnership }
 const clip = (s: unknown): string | undefined => (typeof s === 'string' && s.trim() ? s.trim().slice(0, 80) : undefined);
 const normText = (s: string): string => s.replace(/\s+/g, '');
 const splitHash = (seed: string): string => createHash('sha256').update(seed).digest('hex').slice(0, 10);
+const isOwnershipArea = (v: unknown): v is OwnershipArea => typeof v === 'string' && (OWNERSHIP_AREAS as readonly string[]).includes(v);
+
+/** 解析模型给出的归属判断；人工指定（by='human'）永远不被覆盖，非法值返回 null。纯函数，便于测试。 */
+export function resolveOwnership(t: Pick<Topic, 'ownership'>, raw: { ownership?: unknown; ownershipReason?: unknown } | undefined, now: Date): TopicOwnership | null {
+  if (t.ownership?.by === 'human') return null;
+  if (!raw || !isOwnershipArea(raw.ownership)) return null;
+  const reason = clip(raw.ownershipReason);
+  return { area: raw.ownership, by: 'model', ...(reason ? { reason } : {}), at: now.toISOString(), v: CONSTRAINT_JUDGE_VERSION };
+}
 
 /**
  * 解析约束判定给出的复合要求拆分：至少 2 条合法原子条目才生效（每条各自独立判约束，避免某半句的强制措辞污染另一半句）。
@@ -72,8 +86,9 @@ export function resolveConstraintSplit(t: Pick<Topic, 'override' | 'origin' | 'c
     // 只看拆出来这一半自己的陈述，不把复合原话里另一半的强制措辞带进来
     const constraint = resolveConstraint({ statement, evidence: [] }, item, now);
     if (!constraint) continue;
+    const ownership = resolveOwnership({}, item, now) ?? undefined;
     seen.add(key);
-    parts.push({ topic, statement, constraint });
+    parts.push({ topic, statement, constraint, ...(ownership ? { ownership } : {}) });
   }
   return parts.length >= 2 ? parts : null;
 }
@@ -100,6 +115,7 @@ export function applyConstraintSplits(
     t.topic = first!.topic;
     t.statement = first!.statement;
     t.constraint = first!.constraint;
+    if (first!.ownership && t.ownership?.by !== 'human') t.ownership = first!.ownership;
     const baseObs: Observation | undefined = state ? t.memberIds.map(id => state.observations[id]).find((o): o is Observation => !!o) : undefined;
     for (const part of rest) {
       const obsId = splitHash(`${t.id}\u0000obs\u0000${normText(part.statement)}`);
@@ -123,6 +139,7 @@ export function applyConstraintSplits(
       const created = rebuildTopic(newTid, undefined, [derivedObs], { topic: part.topic, statement: part.statement }, now);
       created.tier = t.tier;
       created.constraint = part.constraint;
+      if (part.ownership) created.ownership = part.ownership;
       topics.push(created);
       added.push(created);
     }
@@ -240,15 +257,16 @@ export async function fillTriggers(port: ModelInvocationPort, topics: readonly T
   return { calls, failures, filled };
 }
 
-export async function judgeConstraints(port: ModelInvocationPort, topics: readonly Topic[], now: Date): Promise<{ results: Map<string, Constraint>; splits: Map<string, ConstraintSplitPart[]>; calls: number; failures: number }> {
+export async function judgeConstraints(port: ModelInvocationPort, topics: readonly Topic[], now: Date): Promise<{ results: Map<string, Constraint>; splits: Map<string, ConstraintSplitPart[]>; ownerships: Map<string, TopicOwnership>; calls: number; failures: number }> {
   const results = new Map<string, Constraint>();
   const splits = new Map<string, ConstraintSplitPart[]>();
+  const ownerships = new Map<string, TopicOwnership>();
   let calls = 0, failures = 0;
   const rules = enforcementRuleCatalog().map(r => ({ id: r.id, description: r.description }));
   for (let i = 0; i < topics.length; i += BATCH) {
     const batch = topics.slice(i, i + BATCH), ids = new Set(batch.map(t => t.id));
     calls++;
-    const payload = { rules, items: batch.map(t => ({ id: t.id, statement: t.statement, quotes: t.evidence.slice(0, 2).map(e => e.quote.slice(0, 160)) })) };
+    const payload = { rules, items: batch.map(t => ({ id: t.id, domain: t.domain, ...(t.sub ? { sub: t.sub } : {}), ...(t.module ? { module: t.module } : {}), statement: t.statement, quotes: t.evidence.slice(0, 2).map(e => e.quote.slice(0, 160)) })) };
     const r = await invokeStructured<{ items: Raw[] }>(port, CONSTRAINT_CONFIG, { system: SYSTEM, prompt: JSON.stringify(payload) },
       v => (Array.isArray((v as { items?: unknown } | null)?.items) ? [] : ['items must be an array']));
     failures += !r.ok || !r.value ? 1 : 0;
@@ -258,11 +276,18 @@ export async function judgeConstraints(port: ModelInvocationPort, topics: readon
     for (const t of batch) {
       const rawItem = byId.get(t.id);
       const sp = resolveConstraintSplit(t, rawItem, now);
-      if (sp) { splits.set(t.id, sp); results.set(t.id, sp[0]!.constraint); continue; }
+      if (sp) {
+        splits.set(t.id, sp);
+        results.set(t.id, sp[0]!.constraint);
+        if (sp[0]!.ownership && t.ownership?.by !== 'human') ownerships.set(t.id, sp[0]!.ownership);
+        continue;
+      }
       const c = resolveConstraint(t, rawItem, now);
       if (c) results.set(t.id, c);
+      const ow = resolveOwnership(t, rawItem, now);
+      if (ow) ownerships.set(t.id, ow);
       if (r.ok && r.value && (!c || !c.v)) failures++;
     }
   }
-  return { results, splits, calls, failures };
+  return { results, splits, ownerships, calls, failures };
 }

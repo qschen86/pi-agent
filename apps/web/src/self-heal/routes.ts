@@ -16,6 +16,8 @@
  * - POST /api/self-heal/findings/decisions      批量不修复（{ decision: "reject", ids, reason?, note? }）：逐条判、返回 done / failed；不含批准修复、等确认部署的、「规范该调整」
  * - POST /api/self-heal/findings/merge-clusters 把同一根因被指纹拆开的待审结论合并成一条（其余沉为子项）
  * - POST /api/self-heal/migrate-debug           一次性：旧「平台 / debug」待办 → 结论，然后删掉那些待办（先备份 JSON）
+ * - GET  /api/self-heal/daily-reports           自愈日报（最近 30 份，最新在前）+ 今天的预算用量
+ * - GET/PUT /api/self-heal/budget               每日预算：模型调用费、修复会话数、订阅额度给你留多少
  * 登录、Host、Origin 校验沿用控制台已有中间件。
  */
 import type { Context, Hono } from "hono";
@@ -100,9 +102,32 @@ export function mountSelfHealRoutes(app: Hono, diagnostics: ServerDiagnostics | 
   app.get("/api/self-heal/pending", async (c) => {
     c.header("Cache-Control", "private, no-store");
     const s = service(); if (!s) return off(c);
-    await s.reconcile();
+    await s.reconcile({ light: true });
     await s.refreshDeploy();
     return c.json(s.pendingDecisions());
+  });
+  app.get("/api/self-heal/daily-reports", (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const s = service(); if (!s) return off(c);
+    return c.json({ reports: s.dailyReports(), budget: s.budget() });
+  });
+  app.get("/api/self-heal/budget", (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const s = service(); if (!s) return off(c);
+    return c.json({ budget: s.budget() });
+  });
+  app.put("/api/self-heal/budget", async (c) => {
+    const s = service(); if (!s) return off(c);
+    const b = await body(c);
+    const patch: Record<string, number> = {};
+    for (const k of ["usdPerDay", "sessionsPerDay", "quotaReservePct"] as const) {
+      if (b[k] === undefined) continue;
+      const v = Number(b[k]);
+      if (!Number.isFinite(v)) return c.json({ error: `${k} 必须是数字`, code: "BAD_BUDGET" }, 400);
+      patch[k] = v;
+    }
+    s.setBudgetSettings(patch);
+    return c.json({ budget: s.budget() });
   });
   app.get("/api/self-heal/host-guard", (c) => {
     c.header("Cache-Control", "private, no-store");
@@ -144,7 +169,7 @@ export function mountSelfHealRoutes(app: Hono, diagnostics: ServerDiagnostics | 
   app.get("/api/self-heal/rounds/:runId", async (c) => {
     c.header("Cache-Control", "private, no-store");
     const s = service(); if (!s) return off(c);
-    try { await s.reconcile(); await s.refreshDeploy(); return c.json(s.roundDetail(c.req.param("runId"))); }
+    try { await s.reconcile({ light: true }); await s.refreshDeploy(); return c.json(s.roundDetail(c.req.param("runId"))); }
     catch (e) { return fail(c, e); }
   });
   app.get("/api/self-heal/boards/:id", async (c) => {
@@ -152,7 +177,7 @@ export function mountSelfHealRoutes(app: Hono, diagnostics: ServerDiagnostics | 
     const s = service(); if (!s) return off(c);
     const id = c.req.param("id");
     if (!isBoardId(id)) return c.json({ error: "没有这个板块", code: "BOARD_NOT_FOUND" }, 404);
-    await s.reconcile();
+    await s.reconcile({ light: true });
     await s.refreshDeploy();
     return c.json({ ...s.boardDetail(id), running: s.isRunning(), tasks: tasksOfBoard(id) });
   });

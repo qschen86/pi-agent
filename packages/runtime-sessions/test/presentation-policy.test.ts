@@ -13,6 +13,18 @@ describe("平台表达规范：页面区块排布用 wireframe", () => {
     expect(PRESENTATION_POLICY).toContain("底部导航用「- 」列表行或一行「[按钮] [按钮]」画，不用 tabs");
   });
 
+  it("Markdown 文档也按规范画图，不手画 ASCII 框线；放 GitHub 的只用 mermaid", () => {
+    expect(PRESENTATION_POLICY).not.toContain("不影响写进文件的内容");
+    expect(PRESENTATION_POLICY).toContain("写给人看的 Markdown 文档（需求、方案、调研、报告、README 等）同样按本规范画图");
+    expect(PRESENTATION_POLICY).toContain("不用 ```text 代码块手画框线图或矩阵");
+    expect(PRESENTATION_POLICY).toContain("给程序或模型读的文件（AGENTS.md、CLAUDE.md、SKILL.md、代码注释、配置）不画图");
+    expect(PRESENTATION_POLICY).toContain("要放到 GitHub 等平台外的文档只用 ```mermaid 和表格，不用平台自有的 ```layers、```flow、```wireframe");
+  });
+
+  it("规范正文里的三个反引号不放行首", () => {
+    for (const line of PRESENTATION_POLICY.split("\n")) expect(line.startsWith("```")).toBe(false);
+  });
+
   it("界面打磨技能的汇报要求附 wireframe 页面结构图", () => {
     const skill = readFileSync(new URL("../../../skills/platform/ui-design-refinement/SKILL.md", import.meta.url), "utf8");
     expect(skill).toContain("```wireframe");

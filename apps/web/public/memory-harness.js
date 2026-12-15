@@ -1,5 +1,6 @@
 "use strict";
-// Settings → Harness → 记忆（三 Tab：概览 / 记忆库 / 配置 + 统一记忆详情 + 2C 重提处置/90天复核/观察期决策）。
+// Settings → Harness → 记忆（首页 + 二级页：待你处理 / 规则与问题条目 / 记忆库 / 配置 + 统一记忆详情 + 2C 重提处置/90天复核/观察期决策）。
+// 首页和其他 harness 同一套骨架（app.js piHarness）：待你处理（入口卡）→ 概况 → 记忆 → 了解更多，不再用页内 tab。
 // 合并原「设置 → 记忆」「提炼与注入」与「记忆 harness」：入口合一、详情合一、卡片语言统一。
 (() => {
   const ROOT = "#/settings/memoryharness";
@@ -7,21 +8,22 @@
   const ARCH_API = "/api/memory/architecture";
   const ARCH_SEEN_KEY = "pm-arch-seen";
   const PAGE = 30;
-  const ATTENTION_FOLD = 5;
   const OBSERVE_MIN_CHECKS = 20;
   const OBSERVE_MIN_DAYS = 7;
   const PLATFORM_BROWSER = "platform-browser";
   const TZ = "Asia/Shanghai";
 
   const RUNTIME = { pi: "Pi", codex: "Codex", "claude-code": "Claude", antigravity: "Antigravity", qodercn: "QoderCN" };
-  const TABS = [["overview", "概览", ROOT], ["library", "记忆库", `${ROOT}/library`], ["config", "配置", `${ROOT}/config`]];
+  // 首页与二级页（kind 仍叫 tab：详情页返回时回到进来的那一页）
+  const TABS = [["overview", "记忆 harness", ROOT], ["todos", "待你处理", `${ROOT}/todos`], ["rules", "规则与问题条目", `${ROOT}/rules`], ["library", "记忆库", `${ROOT}/library`], ["config", "配置", `${ROOT}/config`]];
   const VIEWS = [["rules", "规则"], ["never-consumed", "从未被消费"], ["repeated", "被重提"], ["stale", "久未复核"]];
   const RESULTS = [["all", "全部"], ["fail", "不通过"], ["corrected", "打回后改正"], ["exhausted", "提醒用完"]];
   const VIEW_EMPTY = { rules: "还没有强约束规则的检查记录。", "never-consumed": "每条记忆都被送到过会话或被查到过。", repeated: "没有被重提的记忆。", stale: "没有久未复核的记忆。" };
   const RESULT_EMPTY = { all: "这条规则还没有检查记录。", fail: "没有不通过的记录。", corrected: "没有打回后改正的记录。", exhausted: "没有提醒用完的记录。" };
   // 等你拍板（2C 分两段）：第一段「规则与重提」，第二段「例行复核与待定」；软约束抽样独立成成效下方配置卡
-  const ATTENTION_PRIMARY = ["conflict", "scope", "repeat-leak", "false-positive", "observe-ready", "repeat-suggest-rule", "repeat"];
-  const ATTENTION_ROUTINE = ["stale", "needs-rule", "uncertain"];
+  // 3C：移交提议（矛盾优先）紧跟冲突与归属；已批准待落地放进例行段
+  const ATTENTION_PRIMARY = ["conflict", "scope", "handoff-conflict", "handoff", "repeat-leak", "false-positive", "observe-ready", "repeat-suggest-rule", "repeat"];
+  const ATTENTION_ROUTINE = ["handoff-approved", "stale", "needs-rule", "uncertain"];
   const ATTENTION_ORDER = [...ATTENTION_PRIMARY, ...ATTENTION_ROUTINE];
   const LEVEL = { hard: "强约束", "needs-rule": "待补规则", uncertain: "约束待定", soft: "软约束" };
   const TIER = { A: "常驻", B: "按需", material: "素材" };
@@ -35,6 +37,9 @@
     "user-confirmation": "用户最近确认原话"
   };
   const NODE_LABEL = { "turn-end": "回合结束", "deploy-request": "部署登记" };
+  // 第三步 3C：领域归属与移交
+  const OWNERSHIP = { personal: "个性化", design: "设计", dev: "研发", security: "安全" };
+  const HARNESS = { design: "设计 harness", dev: "研发 harness", security: "安全 harness" };
   const FEED_KIND = { added: "新增", merged: "合并", updated: "更新", superseded: "取代", conflict: "冲突待确认", resolved: "已裁决", promoted: "升级", demoted: "降级", removed: "移除" };
   const FEED_TRIGGER = { instant: "实时 · 你说了「记住」", schedule: "每晚梳理", manual: "手动运行", human: "你的裁决" };
   const FEED_SOURCE = { schedule: "每晚梳理", manual: "手动运行", instant: "实时", human: "你的裁决" };
@@ -46,7 +51,7 @@
   const st = {
     lastTab: "overview",
     loading: false, error: "", data: null, stale: false,
-    view: "rules", attentionAll: false, samplingBusy: false,
+    view: "rules", samplingBusy: false,
     scopeInline: { openId: "", draft: null, busyId: "", error: "" },
     lib: {
       state: "idle", items: [], scopes: [], status: null, error: "", material: false, loadedAt: 0,
@@ -60,7 +65,8 @@
       data: null, loading: false, busy: false, error: "", versionConflict: false,
       pipe: { status: null, state: "idle", error: "", poll: 0, loadedAt: 0 },
       preview: null,
-      arch: { meta: null, loading: false, tried: false }
+      arch: { meta: null, loading: false, tried: false },
+      audit: { est: null, state: "idle", error: "" }
     },
     detail: {
       key: "", kind: "", topicId: "", ruleId: "", result: "all", rule: null, items: null, total: 0,
@@ -101,6 +107,8 @@
   const topicHref = (topicId) => `${ROOT}/t-${encodeURIComponent(topicId)}`;
   const ruleHref = (topicId, ruleId) => `${ROOT}/r-${topicId}__${String(ruleId).replace(/^model:/, "model_")}`;
   const tabHref = (tab) => (TABS.find((x) => x[0] === tab) || TABS[0])[2];
+  const tabLabel = (tab) => (TABS.find((x) => x[0] === tab) || TABS[0])[1];
+  const backLabelOf = (tab) => `返回${tabLabel(tab)}`;
 
   function goHash(href, replace = false) {
     if (location.hash === href) { ensureDataForRoute(routeInfo()); paint(); return; }
@@ -136,7 +144,7 @@
     if (!hash.startsWith(ROOT)) return { kind: "tab", tab: "overview" };
     const token = hash.startsWith(ROOT + "/") ? hash.slice(ROOT.length + 1) : "";
     if (!token) return { kind: "tab", tab: "overview" };
-    if (token === "library" || token === "config") return { kind: "tab", tab: token };
+    if (TABS.some((x) => x[0] === token)) return { kind: "tab", tab: token };
     const tm = /^t-([A-Za-z0-9_-]{1,80})$/.exec(token);
     if (tm) return { kind: "topic", topicId: decodeURIComponent(tm[1]), key: token };
     const rm = /^r-([A-Za-z0-9-]{1,80})__([A-Za-z0-9_-]{1,80})$/.exec(token);
@@ -161,13 +169,14 @@
       const t = findTopic(r.topicId);
       const ov = findOverviewTopic(r.topicId);
       const title = t?.topic || ov?.topic || (t?.statement ? clip(t.statement, 14) : "记忆详情");
-      return { internal: true, title, backHref: tabHref(st.lastTab), backLabel: "返回记忆" };
+      return { internal: true, title, backHref: tabHref(st.lastTab), backLabel: backLabelOf(st.lastTab) };
     }
     if (r.kind === "rule") {
       const rule = st.detail.key === r.key ? st.detail.rule : (st.data?.rules || []).find((x) => x.topicId === r.topicId && x.ruleId === r.ruleId);
-      return { internal: true, title: rule?.topic || "规则详情", backHref: tabHref(st.lastTab), backLabel: "返回记忆" };
+      return { internal: true, title: rule?.topic || "规则详情", backHref: tabHref(st.lastTab), backLabel: backLabelOf(st.lastTab) };
     }
-    return { internal: false, title: "记忆", backHref: "#/settings", backLabel: "返回设置" };
+    if (r.kind === "tab" && r.tab !== "overview") return { internal: true, title: tabLabel(r.tab), backHref: ROOT, backLabel: "返回记忆 harness" };
+    return { internal: false, title: "记忆 harness", backHref: "#/settings", backLabel: "返回设置" };
   }
 
   /* ------------------------------ 记忆字段辅助 ------------------------------ */
@@ -494,6 +503,32 @@
     } catch (e) {
       c.error = errMsg(e);
       paint();
+    }
+  }
+
+  /** 第三步 3C 存量归属审计：先读预估（条数 / 调用 / token），人点了才跑。 */
+  async function loadAuditEstimate() {
+    const a = st.cfg.audit;
+    a.state = "loading"; a.error = "";
+    try { a.est = await api("/api/memory/harness/ownership/audit"); a.state = "ready"; }
+    catch (e) { a.state = "error"; a.error = errMsg(e, "读不到审计预估"); }
+    finally { if (onConfigTab()) paint(); }
+  }
+
+  async function runAudit() {
+    const a = st.cfg.audit;
+    if (a.state === "running") return;
+    a.state = "running"; a.error = "";
+    paint();
+    try {
+      const r = await api("/api/memory/harness/ownership/audit", { method: "POST", body: "{}" });
+      window.piNotice?.show({ key: "mh-audit", tone: r.failures ? "warn" : "ok", text: `已审计 ${r.audited} 条，新增 ${r.proposed} 条移交提议${r.failures ? `；${r.failures} 批没审成，可再跑一次` : ""}` });
+      st.stale = true;
+      await Promise.all([loadOverview(true), loadLibrary()]);
+    } catch (e) {
+      a.error = errMsg(e, "审计失败");
+    } finally {
+      await loadAuditEstimate();
     }
   }
 
@@ -894,37 +929,7 @@
         h("button", { type: "button", class: "filter-chip", "aria-pressed": String(current === v), onclick: () => { if (current !== v) pick(v); } }, text)))));
   }
 
-  function primaryTabs(activeTab) {
-    const pubCount = st.lib.state === "ready"
-      ? st.lib.items.filter((t) => t.tier !== "material").length
-      : (st.data?.topics?.length || 0);
-    const onKey = (ev) => {
-      const idx = TABS.findIndex((x) => x[0] === activeTab);
-      let next = -1;
-      if (ev.key === "ArrowRight") next = (idx + 1) % TABS.length;
-      else if (ev.key === "ArrowLeft") next = (idx - 1 + TABS.length) % TABS.length;
-      else if (ev.key === "Home") next = 0;
-      else if (ev.key === "End") next = TABS.length - 1;
-      if (next < 0) return;
-      ev.preventDefault();
-      goHash(TABS[next][2], true);
-      queueMicrotask(() => shell?.querySelector('.mh-primary-tabs [aria-selected="true"]')?.focus());
-    };
-    return h("div", { class: "inpage-tabs mh-primary-tabs", role: "tablist", "aria-label": "记忆 harness 分区", onkeydown: onKey },
-      ...TABS.map(([id, label, href]) => {
-        const selected = activeTab === id;
-        return h("button", {
-          type: "button", role: "tab", id: `mh-tab-${id}`, "aria-selected": String(selected),
-          tabindex: selected ? "0" : "-1",
-          onclick: () => { if (!selected) goHash(href, true); }
-        },
-          label,
-          id === "library" && pubCount ? h("span", { class: "mh-tab-count" }, String(pubCount)) : null,
-          id === "config" && archUnseen() ? h("span", { class: "mh-tab-dot", "aria-label": "架构图有更新" }) : null);
-      }));
-  }
-
-  /* ------------------------------ Tab 1：概览 ------------------------------ */
+  /* ------------------------------ 待你处理（二级页）与首页入口 ------------------------------ */
 
   const ATTENTION_BADGE = {
     conflict: () => ["bad", "有冲突"],
@@ -935,6 +940,9 @@
     "repeat-suggest-rule": () => ["warn", "建议补规则"],
     repeat: (a) => ["warn", `被重提 ${a.count} 次`],
     stale: () => ["", "久未复核"],
+    handoff: () => ["accent", "移交提议"],
+    "handoff-conflict": () => ["bad", "与规范矛盾"],
+    "handoff-approved": () => ["", "移交落地中"],
     "needs-rule": () => ["", "待补规则"],
     uncertain: () => ["", "约束待定"]
   };
@@ -952,6 +960,7 @@
     if (a.kind === "observe-ready") return `${base}点进决定是否转正。`;
     if (a.kind === "repeat-suggest-rule") return `${base}点进统一详情确认是否生成规则草稿。`;
     if (a.kind === "stale") return base;
+    if (a.kind === "handoff" || a.kind === "handoff-conflict") return `${base}点进决定。`;
     if (a.kind !== "repeat") return base;
     const level = findOverviewTopic(a.topicId)?.level;
     if (level === "hard") return `${base}强约束已在检查，可能漏检。`;
@@ -1028,7 +1037,7 @@
     return href ? h("a", { class: "settings-row settings-row-link dvh-row", href }, body, chev()) : h("div", { class: "settings-row dvh-row" }, body);
   }
 
-  function attentionSection() {
+  function attentionEntries() {
     const o = st.data;
     const orderOf = (k) => { const i = ATTENTION_ORDER.indexOf(k); return i === -1 ? 99 : i; };
     const raw = o
@@ -1054,7 +1063,13 @@
       }
       entries.push({ type: "attention", kind: a.kind, a });
     }
-    const shown = st.attentionAll ? entries : entries.slice(0, ATTENTION_FOLD);
+    return entries;
+  }
+
+  function todosPage() {
+    const o = st.data;
+    const entries = o ? attentionEntries() : [];
+    const shown = entries;
     const primary = shown.filter((e) => ATTENTION_PRIMARY.includes(e.kind));
     const routine = shown.filter((e) => !ATTENTION_PRIMARY.includes(e.kind));
     const split = primary.length > 0 && routine.length > 0;
@@ -1067,14 +1082,26 @@
         ]
       : shown.map(renderAttentionEntry);
     const missing = (o?.unavailable || []).filter((x) => x !== "记忆条目");
-    return h("section", { class: "dvh-section", "aria-labelledby": "mh-attention" },
-      h("div", { class: "dvh-section-head" }, h("h2", { id: "mh-attention" }, "等你拍板"), h("small", {}, entries.length ? `${entries.length} 项` : "")),
-      !o ? skeleton(3, "正在读取等你拍板的事项…")
-        : !entries.length ? h("p", { class: "empty dvh-empty" }, "现在没有等你拍板的事。")
+    return h("div", { class: "dvh-home dvh-sub", "data-mh-todos": "" },
+      o && entries.length ? h("p", { class: "dvh-sub-intro" }, `${entries.length} 项，点进去逐条决定`) : null,
+      !o ? skeleton(3, "正在读取待你处理的事项…")
+        : !entries.length ? h("p", { class: "empty dvh-empty" }, "现在没有要你处理的事。")
         : h("div", { class: "card settings-rows dvh-rows" }, ...rows),
-      entries.length > ATTENTION_FOLD ? h("div", { class: "dvh-more" },
-        h("button", { type: "button", class: "btn", "aria-expanded": String(st.attentionAll), onclick: () => { st.attentionAll = !st.attentionAll; paint(); } }, st.attentionAll ? "收起" : `查看全部 ${entries.length} 项`)) : null,
       missing.length ? h("p", { class: "dvh-muted mh-note" }, `暂时读不到「${missing.join("」「")}」，这里可能不全。`) : null);
+  }
+
+  function todoSection() {
+    const o = st.data;
+    if (!o) return piHarness.section("mh-todo", "待你处理", "", skeleton(1, "正在读取待你处理的事项…"));
+    const entries = attentionEntries();
+    const primary = entries.filter((e) => ATTENTION_PRIMARY.includes(e.kind)).length;
+    const labels = [...new Set(entries.map((e) => e.kind === "scope" ? "归属待定" : (ATTENTION_BADGE[e.kind] || (() => ["", "待处理"]))(e.a)[1]))];
+    return piHarness.todo({
+      id: "mh-todo", count: entries.length, href: `${ROOT}/todos`,
+      detail: labels.slice(0, 3).join("、") + (labels.length > 3 ? "等" : ""),
+      kinds: [primary ? ["规则与重提", primary, "warn"] : null, entries.length - primary ? ["例行复核与待定", entries.length - primary, ""] : null].filter(Boolean),
+      okText: "没有要你拍板的规则和记忆"
+    });
   }
 
   function samplingCard() {
@@ -1098,17 +1125,42 @@
           }, st.samplingBusy ? "保存中…" : (s.enabled ? "已开启" : "已关闭")))));
   }
 
-  function metricsSection() {
+  function overviewSection() {
     const m = st.data?.metrics;
-    const cell = (label, value, prev) => h("div", {}, h("dt", {}, label), h("dd", {}, value), h("small", {}, `前 ${m.days} 天 ${prev}`));
-    return h("section", { class: "dvh-section", "aria-labelledby": "mh-metrics" },
-      h("div", { class: "dvh-section-head" }, h("h2", { id: "mh-metrics" }, "成效"), h("small", {}, m ? `近 ${m.days} 天，对比前 ${m.days} 天` : "")),
-      !m ? skeleton(2, "正在读取成效…") : h("dl", { class: "dvh-stats" },
-        cell("注入会话", String(m.current.injectedSessions), String(m.previous.injectedSessions)),
-        cell("按需送达率", pct(m.current.deliveryRate), pct(m.previous.deliveryRate)),
-        cell("强约束不通过率", pct(m.current.failRate), pct(m.previous.failRate)),
-        cell("打回改正率", pct(m.current.correctionRate), pct(m.previous.correctionRate))),
-      samplingCard());
+    const prev = (v) => `前 ${m.days} 天 ${v}`;
+    return piHarness.section("mh-metrics", "概况", m ? `近 ${m.days} 天，对比前 ${m.days} 天` : "",
+      ...(!m ? [skeleton(1, "正在读取概况…")] : piHarness.stats([
+        ["注入会话", String(m.current.injectedSessions), prev(String(m.previous.injectedSessions))],
+        ["按需送达率", pct(m.current.deliveryRate), prev(pct(m.previous.deliveryRate))],
+        ["强约束不通过率", pct(m.current.failRate), prev(pct(m.previous.failRate))]
+      ], `打回后改正 ${pct(m.current.correctionRate)}（前 ${m.days} 天 ${pct(m.previous.correctionRate)}）`)));
+  }
+
+  function ownSection() {
+    const pubCount = st.lib.state === "ready"
+      ? st.lib.items.filter((t) => t.tier !== "material").length
+      : (st.data?.topics?.length || 0);
+    const rules = st.data?.rules || [];
+    return piHarness.section("mh-own", "记忆", "", piHarness.rows([
+      { title: "记忆库", desc: "公共记忆，按个人 / 项目分组；动态里看最近变动", right: `${pubCount} 条`, href: `${ROOT}/library`, attrs: { "data-mh-entry": "library" } },
+      { title: "规则与问题条目", desc: "强约束的观察期、生效、停检，以及从未被消费、被重提、久未复核的记忆", right: st.data ? `${rules.length} 条规则` : null, href: `${ROOT}/rules`, attrs: { "data-mh-entry": "rules" } }
+    ]));
+  }
+
+  function moreSection() {
+    const archMeta = st.cfg.arch.meta, unseen = archUnseen();
+    const arch = h("a", { class: "settings-row settings-row-link dvh-row pm-arch-entry", href: "#/memory/architecture" },
+      h("span", { class: "settings-row-text" },
+        h("span", { class: "dvh-row-title" },
+          h("b", {}, "记忆架构"),
+          unseen ? h("span", { class: "mh-dot-new", "aria-label": "有更新" }) : null,
+          archMeta?.latest ? badge("", unseen ? `${archMeta.latest} · 有更新` : archMeta.latest) : null),
+        h("p", { class: "dvh-reason" }, "记忆从哪来、怎么送到会话；能和历史版本对比改动")),
+      chev());
+    return piHarness.section("mh-more", "了解更多", "", piHarness.rows([
+      { title: "配置", desc: "提炼与注入、软约束抽样、分流与移交", href: `${ROOT}/config`, attrs: { "data-mh-entry": "config" } },
+      arch
+    ]));
   }
 
   function ruleStatusBadge(r) {
@@ -1163,12 +1215,12 @@
         chev())));
   }
 
-  function listSection() {
+  function rulesPage() {
     const o = st.data;
     const isRules = st.view === "rules";
     const rows = !o ? [] : isRules ? o.rules : o.topics.filter((t) => t.flags.includes(st.view));
-    return h("section", { class: "dvh-section", "aria-labelledby": "mh-all" },
-      h("div", { class: "dvh-section-head" }, h("h2", { id: "mh-all" }, "规则与问题条目"), h("small", { "aria-live": "polite" }, o ? `${rows.length} 条${isRules ? "规则" : "记忆"}` : "")),
+    return h("div", { class: "dvh-home dvh-sub", "data-mh-rules": "" },
+      h("p", { class: "dvh-sub-intro", "aria-live": "polite" }, o ? `${rows.length} 条${isRules ? "规则" : "记忆"}` : ""),
       chips("查看", "mh-f-view", VIEWS, st.view, (v) => { st.view = v; paint(); }),
       h("div", { class: "dvh-list" },
         !o ? skeleton(4, "正在读取规则与条目…")
@@ -1186,8 +1238,8 @@
 
   function overviewPanel() {
     if (st.error && !st.data) return errorState("暂时读不到记忆 harness 的数据", st.error, () => void loadOverview(true));
-    return h("div", { class: "dvh-home mh-tab-panel", role: "tabpanel", "aria-labelledby": "mh-tab-overview" },
-      attentionSection(), metricsSection(), listSection(), overviewFoot());
+    return h("div", { class: "dvh-home" },
+      todoSection(), overviewSection(), ownSection(), moreSection(), overviewFoot());
   }
 
   /* ------------------------------ Tab 2：记忆库 ------------------------------ */
@@ -1261,6 +1313,7 @@
 
   function libRowBadge(t) {
     if (t.pending) return badge("bad", "待确认");
+    if (t.handoff?.status === "completed") return badge("", "已移交");
     const lv = constraintLevel(t);
     if (lv === "hard") return t.constraint?.mode === "observe" ? badge("", "观察期") : badge("ok", "强约束");
     if (lv === "needs-rule") return badge("warn", "待补规则");
@@ -1274,7 +1327,8 @@
       t.domain === "personal" ? (t.sub || "流程") : null,
       t.pending ? "冲突待确认" : (t.tier === "A" && t.autoPromoted ? "常驻（自动升）" : (TIER[t.tier] || t.tier)),
       `${t.signals?.sessions || 0} 个会话`,
-      `最近 ${shortDay(t.signals?.lastAt)}`
+      `最近 ${shortDay(t.signals?.lastAt)}`,
+      t.injectMode === "rule-only" && constraintLevel(t) === "hard" && t.handoff?.status !== "completed" ? "只检查" : null
     ].filter(Boolean).join(" · ");
     return h("a", { class: "settings-row settings-row-link dvh-row", href: topicHref(t.id), "data-id": t.id },
       h("span", { class: "settings-row-text" },
@@ -1503,7 +1557,7 @@
       switchView(isFeed ? "catalog" : "feed");
       queueMicrotask(() => shell?.querySelector('.mh-lib-subtabs [aria-selected="true"]')?.focus());
     };
-    return h("div", { class: "mh-tab-panel", role: "tabpanel", "aria-labelledby": "mh-tab-library" },
+    return h("div", { class: "mh-tab-panel" },
       h("div", { class: "mh-lib-toolbar" },
         h("div", { class: "inpage-tabs mh-lib-subtabs", role: "tablist", "aria-label": "记忆库视图", onkeydown: subKey },
           h("button", { type: "button", role: "tab", "aria-selected": String(!isFeed), tabindex: !isFeed ? "0" : "-1", onclick: () => switchView("catalog") }, "分类"),
@@ -1525,6 +1579,28 @@
 
   /* ------------------------------ Tab 3：配置 ------------------------------ */
 
+  function samplingSection() {
+    const card = samplingCard();
+    return card ? h("section", { class: "dvh-section", "aria-labelledby": "mh-cfg-sampling" },
+      h("div", { class: "dvh-section-head" }, h("h2", { id: "mh-cfg-sampling" }, "软约束抽样")), card) : null;
+  }
+
+  function auditSection() {
+    const a = st.cfg.audit, est = a.est, last = est?.last;
+    const running = a.state === "running" || !!est?.running;
+    const desc = !est ? (a.state === "error" ? a.error : "正在读取预估…")
+      : `公共层 ${est.items} 条，约 ${est.calls} 次模型调用、${est.estTokens} token。对照设计规范与 AGENTS.md 判归属，专业领域的出移交提议；人指定的归属不改。`;
+    return h("section", { class: "dvh-section", "aria-labelledby": "mh-cfg-handoff" },
+      h("div", { class: "dvh-section-head" }, h("h2", { id: "mh-cfg-handoff" }, "分流与移交")),
+      h("div", { class: "card" },
+        h("div", { class: "mh-cfg-row" },
+          h("div", { class: "mh-cfg-copy" },
+            h("strong", {}, "存量归属审计"),
+            h("p", { role: "status" }, desc, last ? ` 上次 ${shortDayTime(last.at)}：审计 ${last.audited} 条，新增提议 ${last.proposed} 条。` : "")),
+          h("button", { type: "button", class: "btn small ghost", disabled: running || !est, onclick: () => void runAudit() }, running ? "审计中…" : "开始审计")),
+        a.error && est ? h("p", { class: "mh-alert", role: "alert" }, a.error) : null));
+  }
+
   function configPanel() {
     const c = st.cfg, data = c.data, pipe = c.pipe, ps = pipe.status, lastRun = ps?.lastRun;
     const projects = [...new Set(data?.projects || [])].toSorted();
@@ -1534,7 +1610,6 @@
       : lastRun ? `上次运行 ${shortDayTime(lastRun.at)} · ${lastRun.sessions} 个会话${lastRun.error ? ` · 失败：${lastRun.error}` : ""}`
       : "还没有运行过";
     const pipeNext = !ps ? "" : !ps.enabled ? "定时已关" : ps.nextRunAt ? `下次 ${shortDayTime(ps.nextRunAt)}` : "";
-    const archMeta = c.arch.meta, unseen = archUnseen();
 
     const toggleRow = (key, cls, title, onDesc, offDesc) => {
       const checked = !!data?.settings?.[key];
@@ -1570,7 +1645,7 @@
             h("pre", { class: "mh-preview-pre" }, c.preview.result.block.text)
           ]) : null;
 
-    return h("div", { class: "dvh-home mh-tab-panel", role: "tabpanel", "aria-labelledby": "mh-tab-config", "data-pm-settings": "" },
+    return h("div", { class: "dvh-home mh-tab-panel", "data-pm-settings": "" },
       c.error ? h("p", { class: "mh-alert", role: "alert" }, c.error) : null,
       c.versionConflict ? h("div", { class: "mh-actions" }, h("button", { type: "button", class: "btn small", onclick: () => void loadConfigSettings() }, "读取最新版本")) : null,
       h("section", { class: "dvh-section", "aria-labelledby": "mh-cfg-main" },
@@ -1606,17 +1681,8 @@
                   }
                 }, c.preview ? "收起预览" : "预览")),
               previewBox)),
-      h("section", { class: "dvh-section", "aria-labelledby": "mh-cfg-arch" },
-        h("div", { class: "dvh-section-head" }, h("h2", { id: "mh-cfg-arch" }, "系统与架构")),
-        h("div", { class: "card settings-rows dvh-rows" },
-          h("a", { class: "settings-row settings-row-link dvh-row pm-arch-entry", href: "#/memory/architecture" },
-            h("span", { class: "settings-row-text" },
-              h("span", { class: "dvh-row-title" },
-                h("b", {}, "记忆架构图"),
-                unseen ? h("span", { class: "mh-dot-new", "aria-label": "有更新" }) : null,
-                archMeta?.latest ? badge("", unseen ? `${archMeta.latest} · 有更新` : archMeta.latest) : null),
-              h("p", { class: "dvh-reason" }, "查看当前版本的提炼、注入、强约束与台账链路，支持与历史版本对比改动。")),
-            chev()))));
+      samplingSection(),
+      auditSection());
   }
 
   /* ------------------------------ 逐轮记录（统一详情与内置规则详情共用） ------------------------------ */
@@ -1843,6 +1909,97 @@
       h("div", { class: "mh-rule-actions" }, ...actions));
   }
 
+  /* 第三步 3C：领域归属与移交（归属切换 / 移交审批 / 指针态恢复 / 只保留检查） */
+
+  function handoffPrompt(t) {
+    const hf = t.handoff || {};
+    return [
+      `【记忆移交】把公共记忆「${t.topic}」（编号 ${t.id}）落地到${HARNESS[hf.targetHarness] || "专业 harness"}。`,
+      "",
+      `> 记忆原文：${t.statement}`,
+      `> 建议载体：${hf.carrier || "由你确认方案时定"}`,
+      hf.reason ? `> 理由：${hf.reason}` : null,
+      t.evidence?.[0] ? `> 用户原话：“${clip(t.evidence[0].quote, 120)}”` : null,
+      "",
+      "按正常研发流程：先确认方案（落到哪一页 / 哪条检查或测试），再改、补测试、部署；不放宽任何基线。",
+      "上线后回到「记忆 harness」这条记忆的详情，点「已上线，切为指针」；落地前这条记忆照常注入。"
+    ].filter((x) => x !== null).join("\n");
+  }
+
+  function openHandoffSession(t) {
+    if (typeof rtStartNewSession !== "function") {
+      if (typeof announce === "function") announce("请到「会话」页新建会话");
+      return;
+    }
+    rtStartNewSession(handoffPrompt(t), null);
+  }
+
+  async function approveHandoff(t) {
+    const d = st.detail;
+    await runTopicDecision(`/api/memory/harness/topics/${encodeURIComponent(t.id)}/handoff`, { action: "approve" }, "已批准移交，打开研发会话去落地");
+    if (d === st.detail && !d.actionError) openHandoffSession(t);
+  }
+
+  function handoffCard(t, showError) {
+    if (t.pending || t.tier === "material") return null;
+    const d = st.detail, busy = d.actionBusy || d.modeBusy;
+    const own = t.ownership || null, area = own?.area || "", hf = t.handoff || null, status = hf?.status || "";
+    const url = (p) => `/api/memory/harness/topics/${encodeURIComponent(t.id)}/${p}`;
+    const step = (action, okText) => () => void runTopicDecision(url("handoff"), { action }, okText);
+    const btn = (label, onclick, primary) => h("button", { type: "button", class: `btn small${primary ? " primary" : ""}`, disabled: busy, onclick }, d.actionBusy ? "处理中…" : label);
+    const target = hf ? `${HARNESS[hf.targetHarness] || hf.targetHarness} · ${hf.carrier}` : "";
+    const notes = [], actions = [];
+    let tag = null;
+    if (own?.coverage === "narrower-keep") notes.push(`审计结论：记忆比${own.carrier ? `「${own.carrier}」` : "现有规范"}更细，留在记忆里。`);
+    if (status === "proposed" && hf.coverage === "conflict") {
+      tag = badge("bad", "与规范矛盾");
+      notes.push(`和${target}的说法相反。以规范为准就切为指针（记忆不再注入）；以记忆为准就保留，并另开会话修正规范。`);
+      actions.push(btn("以规范为准，切为指针", step("complete", "已切为指针，正文不再注入"), true), btn("以记忆为准", step("reject", "已保留在记忆里，30 天内不再提议")));
+    } else if (status === "proposed" && hf.coverage === "covered") {
+      tag = badge("accent", "移交提议");
+      notes.push(`${target}已覆盖这条。${sentence(hf.reason)}`);
+      actions.push(btn("确认已覆盖，切为指针", step("complete", "已切为指针，正文不再注入"), true), btn("驳回", step("reject", "已驳回，30 天内不再提议")));
+    } else if (status === "proposed") {
+      tag = badge("accent", "移交提议");
+      notes.push(`建议移交${target}。${sentence(hf.reason)}批准后开研发会话落地，上线前照常注入。`);
+      actions.push(btn("批准移交并开研发会话", () => void approveHandoff(t), true), btn("驳回", step("reject", "已驳回，30 天内不再提议")));
+    } else if (status === "approved") {
+      tag = badge("", "移交落地中");
+      notes.push(`已批准移交${target}。研发会话落地并上线前，这条记忆照常注入。`);
+      actions.push(btn("已上线，切为指针", step("complete", "已切为指针，正文不再注入"), true),
+        h("button", { type: "button", class: "btn small", disabled: busy, onclick: () => openHandoffSession(t) }, "重开研发会话"),
+        btn("撤回", step("reject", "已撤回移交，30 天内不再提议")));
+    } else if (status === "completed") {
+      tag = badge("ok", "已移交");
+      notes.push(`已移交：${hf.pointer || target}。正文不再注入，也不进按需索引${constraintLevel(t) === "hard" ? "；强约束检查照常" : ""}。`);
+      actions.push(btn("恢复注入", step("restore", "已恢复注入正文")));
+    } else if (area && area !== "personal") {
+      if (status === "rejected" && hf.rejectedUntil) notes.push(`你驳回过移交，${day(hf.rejectedUntil)} 前不再自动提议。`);
+      actions.push(btn("发起移交", step("propose", "已发起移交提议")));
+    }
+    if (constraintLevel(t) === "hard" && status !== "completed") {
+      const on = t.injectMode === "rule-only";
+      if (on) notes.push("正文已在 AGENTS.md 等处：不再注入正文，强约束检查照常。");
+      actions.push(h("button", {
+        type: "button", class: "btn small ghost", disabled: busy,
+        onclick: () => void runTopicDecision(url("inject-mode"), { mode: on ? "full" : "rule-only" }, on ? "已恢复注入正文" : "已改为只保留检查，不再注入正文")
+      }, on ? "恢复注入正文" : "只保留检查"));
+    }
+    const ownText = !area ? "还没判定领域归属，下次提炼或存量审计时会判。"
+      : `${OWNERSHIP[area] || area}${own.by === "human" ? "（你指定的）" : "（模型判定）"}${own.reason ? `：${own.reason}` : ""}`;
+    return h("section", { class: `mh-handoff-card${tag && status !== "completed" ? "" : " is-neutral"}`, "aria-label": "领域归属与移交" },
+      h("div", { class: "mh-decision-head" }, h("b", {}, "领域归属与移交"), tag),
+      h("p", { class: "dvh-muted" }, sentence(ownText)),
+      h("div", { class: "rt-chips", role: "group", "aria-label": "改领域归属" }, ...Object.entries(OWNERSHIP).map(([v, label]) =>
+        h("button", {
+          type: "button", class: "filter-chip", "aria-pressed": String(area === v), disabled: busy,
+          onclick: () => { if (area !== v || own?.by !== "human") void runTopicDecision(url("ownership"), { area: v }, `归属已改为${label}`); }
+        }, label))),
+      notes.length ? h("p", { class: "dvh-muted" }, notes.join(" ")) : null,
+      showError && d.actionError ? h("p", { class: "mh-alert", role: "alert" }, d.actionError) : null,
+      actions.length ? h("div", { class: "mh-rule-actions" }, ...actions) : null);
+  }
+
   function topicDetailView(r) {
     const d = st.detail;
     const t = findTopic(r.topicId);
@@ -1889,6 +2046,7 @@
         heroStatusBadge,
         spec ? h("span", { class: "badge" }, spec.by === "code" ? "代码规则" : "模型判定") : null,
         h("span", { class: "badge" }, `${scopeLabel(topicScopeKey(t))} · ${topicKindLabel(t)}`),
+        t.handoff?.status === "completed" ? badge("", "已移交 · 指针") : null,
         h("span", { class: "badge" }, t.pending ? "待确认" : `${TIER[t.tier] || t.tier} · ${t.score} 分`)),
       subMeta ? h("p", { class: "dvh-muted" }, sentence(subMeta)) : null,
       topicEditPanel(t),
@@ -1901,6 +2059,7 @@
 
     // 2C 集中决策卡（观察期转正 / 退回按需 / 重提建议补规则 / 90 天复核）
     const decisionCard = topicDecisionCard(t, ruleSummaryRow);
+    const handoffSection = handoffCard(t, !decisionCard);
 
     // 待处理卡片：冲突 / 约束待定 / 待补规则
     let pendingCard = null;
@@ -1916,6 +2075,8 @@
         h("div", { class: "mh-actions" },
           h("button", { type: "button", class: "btn small primary", disabled: d.actionBusy || !old, onclick: () => void resolveConflict(t, "adopt") }, d.actionBusy ? "处理中…" : "采用新的"),
           h("button", { type: "button", class: "btn small ghost", disabled: d.actionBusy, onclick: () => void resolveConflict(t, "keep") }, "保留旧的")));
+    } else if (t.handoff?.status === "completed" && (lv === "uncertain" || lv === "needs-rule")) {
+      pendingCard = null;   // 已移交：由专业 harness 持有，记忆侧不再催约束类型 / 补规则
     } else if (lv === "uncertain") {
       pendingCard = h("section", { class: "card mh-pending-card", "aria-label": "判定约束类型" },
         h("p", { class: "dvh-reason" }, "这条要不要强约束？判定模型拿不准。你决定之前，它按软约束处理。"),
@@ -1992,7 +2153,9 @@
       h("span", { class: "dvh-muted" }, "带着这条记忆的背景新建会话，继续追问或修订"),
       h("button", { type: "button", class: "btn small primary", onclick: () => askTopic(t) }, "问询这条记忆"));
 
-    return h("div", { class: "dvh-detail" }, heroCard, decisionCard, pendingCard, ...ruleSection, provenanceSection, askBar);
+    // 在途的移交（提议 / 落地中）是待拍板项，紧跟决策卡；其余（归属、指针态、只保留检查）放在规则成效之后
+    const handoffPending = t.handoff?.status === "proposed" || t.handoff?.status === "approved";
+    return h("div", { class: "dvh-detail" }, heroCard, decisionCard, handoffPending ? handoffSection : null, pendingCard, ...ruleSection, handoffPending ? null : handoffSection, provenanceSection, askBar);
   }
 
   /* ------------------------------ 内置 / 历史规则精简详情 ------------------------------ */
@@ -2044,7 +2207,7 @@
     if (r.kind === "tab") {
       st.lastTab = r.tab;
       if (!st.loading && ((!st.data && !st.error) || st.stale)) void loadOverview(st.stale);
-      if (r.tab === "overview" && st.lib.state === "idle") void loadLibrary();
+      if ((r.tab === "overview" || r.tab === "todos") && st.lib.state === "idle") void loadLibrary();
       if (r.tab === "library") {
         if (st.lib.state === "idle" || (st.lib.state === "ready" && Date.now() - (st.lib.loadedAt || 0) > 10000)) void loadLibrary();
         if (st.lib.view === "feed" && st.lib.feed.state === "idle") void loadFeed(false);
@@ -2052,11 +2215,12 @@
       if (r.tab === "config") {
         if (!st.cfg.data && !st.cfg.loading) void loadConfigSettings();
         if (st.cfg.pipe.state !== "loading" && Date.now() - (st.cfg.pipe.loadedAt || 0) > 15000) void loadPipeStatus();
+        if (st.cfg.audit.state === "idle") void loadAuditEstimate();
         void loadArchMeta();
       } else {
         clearTimeout(st.cfg.pipe.poll);
       }
-      if (!st.cfg.arch.tried) void loadArchMeta();
+      if (r.tab === "overview" || !st.cfg.arch.tried) void loadArchMeta();
     } else {
       clearTimeout(st.cfg.pipe.poll);
     }
@@ -2066,10 +2230,11 @@
     if (!shell || !contentEl) return;
     const r = routeInfo();
     const isDetail = r.kind === "topic" || r.kind === "rule";
-    shell.querySelector(".dvh-desktop-title").hidden = isDetail;
+    const isHome = r.kind === "tab" && r.tab === "overview";
+    shell.querySelector(".dvh-desktop-title").hidden = !isHome;
     const header = shell.closest(".settings-app")?.querySelector(".settings-app-head");
     if (header) {
-      if (isDetail) header.setAttribute("data-memory-harness-inner", "true");
+      if (!isHome) header.setAttribute("data-memory-harness-inner", "true");
       else header.removeAttribute("data-memory-harness-inner");
       const nav = navigation();
       const h1 = header.querySelector(".settings-app-title h1");
@@ -2081,8 +2246,8 @@
       if (st.detail.key !== r.key) { void loadDetail(r); return; }
       contentEl.replaceChildren(r.kind === "topic" ? topicDetailView(r) : ruleDetailView());
     } else {
-      const panel = r.tab === "library" ? libraryPanel() : r.tab === "config" ? configPanel() : overviewPanel();
-      contentEl.replaceChildren(primaryTabs(r.tab), panel);
+      const panel = r.tab === "library" ? libraryPanel() : r.tab === "config" ? configPanel() : r.tab === "todos" ? todosPage() : r.tab === "rules" ? rulesPage() : overviewPanel();
+      contentEl.replaceChildren(panel);
     }
     window.piSegSync?.();
     window.piTabSwipeSync?.();
@@ -2091,7 +2256,7 @@
   function render() {
     if (!shell) {
       contentEl = h("div", { class: "dvh-content" });
-      shell = h("section", { class: "dvh-app mh-app", "aria-label": "记忆 harness" }, h("div", { class: "dvh-desktop-title" }, "记忆"), contentEl);
+      shell = h("section", { class: "dvh-app mh-app", "aria-label": "记忆 harness" }, h("div", { class: "dvh-desktop-title" }, "记忆 harness"), contentEl);
     }
     ensureDataForRoute(routeInfo());
     paint();

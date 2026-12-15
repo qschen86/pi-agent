@@ -81,6 +81,62 @@ function piMark(kind = "check", text) {
   return text == null ? icon : [icon, h("span", { class: "pi-mark-text" }, text)];
 }
 
+/**
+ * Harness 首页共用骨架（设计 / 研发 / 安全 / 记忆四个页面同一套，见 docs/design/standard-pages.md「Harness 首页」）：
+ * 待你处理（一张入口卡）→ 概况（三格指标 + 一行灰字）→ 管着的（行列表）→ 了解更多（二级页入口）。
+ * 外层包一层 .dvh-app，样式在 dev-harness.css 的 .dvh-* 里；各页只填数据，不各自造长相。
+ */
+const piHarness = {
+  chev: () => h("span", { class: "settings-row-chev", "aria-hidden": "true" }, "›"),
+  badge: (tone, label) => h("span", { class: `badge dvh-stage${tone ? ` ${tone}` : ""}` }, label),
+  section(id, title, note, ...body) {
+    return h("section", { class: "dvh-section", "aria-labelledby": id },
+      h("div", { class: "dvh-section-head" }, h("h2", { id }, title), note ? h("small", {}, note) : null), ...body);
+  },
+  /** 一行：有 href 是链接，有 onclick 是按钮，都没有是静态行。attrs 透传（data-action 等）。 */
+  row({ title, desc, badge, right, href, onclick, attrs = {}, lead }) {
+    const text = h("span", { class: "settings-row-text" },
+      h("span", { class: "dvh-row-title" }, h("b", {}, title), badge ? piHarness.badge(badge[0], badge[1]) : null),
+      desc ? h("p", { class: "dvh-reason" }, desc) : null);
+    const tail = [right != null ? h("span", { class: "dvh-count" }, right) : null];
+    if (href) return h("a", { ...attrs, class: "settings-row settings-row-link dvh-row", href, onclick }, lead, text, ...tail, piHarness.chev());
+    if (onclick || attrs["data-action"]) return h("button", { ...attrs, type: "button", class: "settings-row settings-row-link dvh-row", onclick }, lead, text, ...tail, piHarness.chev());
+    return h("div", { ...attrs, class: "settings-row dvh-row" }, lead, text, ...tail);
+  },
+  rows: (items) => h("div", { class: "card settings-rows dvh-rows" }, ...items.filter(Boolean).map((x) => x instanceof Node ? x : piHarness.row(x))),
+  /**
+   * 待你处理：有待办时是一张入口卡（件数 + 类别标签 + 去处理），逐条处理在二级页；没有时只占一行「一切正常」。
+   * kinds: [[标签, 件数, tone]]；okTitle / okText 是没有待办时的那一行。
+   */
+  todo({ id = "dvh-todo", count, href, onclick, attrs = {}, detail, kinds = [], okTitle = "一切正常", okText = "", okTone = "ok", okBadge = "正常" }) {
+    const body = count > 0
+      ? h("div", { class: "card settings-rows dvh-rows" },
+          h(href ? "a" : "button", { ...attrs, ...(href ? { href } : { type: "button" }), class: "settings-row settings-row-link dvh-row dvh-todo-entry", onclick },
+            h("span", { class: "settings-row-text" },
+              h("span", { class: "dvh-row-title" }, h("b", {}, `有 ${count} 件事等你处理`)),
+              detail ? h("p", { class: "dvh-reason" }, detail) : null,
+              kinds.length ? h("span", { class: "dvh-tags" }, ...kinds.map(([label, n, tone]) => piHarness.badge(tone, `${label} ${n}`))) : null),
+            h("span", { class: "dvh-count" }, "去处理"), piHarness.chev()))
+      : h("div", { class: "card settings-rows dvh-rows" },
+          h("div", { class: "settings-row dvh-row dvh-todo-ok", role: "status" },
+            h("span", { class: "settings-row-text" },
+              h("span", { class: "dvh-row-title" }, h("b", {}, okTitle), okBadge ? piHarness.badge(okTone, okBadge) : null),
+              okText ? h("p", { class: "dvh-reason" }, okText) : null)));
+    return piHarness.section(id, "待你处理", "", body);
+  },
+  /** 概况：固定三格（标签 / 数字 / 对比），下面最多一行灰字补充；note 可以是节点（如可点的说明行）。 */
+  stats(cells, note) {
+    return [
+      h("dl", { class: "dvh-stats dvh-stats-3" }, ...cells.map(([label, value, sub]) =>
+        h("div", {}, h("dt", {}, label), h("dd", {}, value), sub ? h("small", {}, sub) : null))),
+      note ? (note instanceof Node ? note : h("p", { class: "dvh-stats-note" }, note)) : null
+    ];
+  },
+  skeleton: (n, label) => h("div", { class: "card settings-rows dvh-skeleton", role: "status", "aria-label": label },
+    ...Array.from({ length: n }, () => h("div", { class: "settings-row" }, h("span", { class: "settings-row-text" }, h("i", { class: "settings-skeleton-line main" }), h("i", { class: "settings-skeleton-line sub" })))))
+};
+window.piHarness = piHarness;
+
 async function api(path, options = {}) {
   if ((!options.method || options.method === "GET") && typeof shareRead === "function") return shareRead(path, () => requestJson(path, options));
   let result = await requestJson(path, options);
@@ -797,7 +853,7 @@ function routeRemember(hidden) {
  * 会话 / 待办 / 产物等一级入口各记一个根地址；设置、统计等不是 tab 的页面不覆盖它。
  */
 const TAB_RESTORE_KEY = 'pi-agent:last-tab:v1';
-// 记忆 / 资源已经搬进设置（#/settings/memory、#/settings/resources），不再是可恢复的一级 tab。
+// 记忆 / 资源已经搬进设置（#/settings/memoryharness、#/settings/runtimes/models），不再是可恢复的一级 tab。
 const TAB_RESTORE_VIEWS = ['rt', 'notes', 'artifacts', 'ledger', 'communications', 'web-x', 'position-guard', 'footprints'];
 function tabRemember(tab) {
   if (!TAB_RESTORE_VIEWS.includes(tab)) return;
@@ -835,6 +891,8 @@ function route() {
   const hash = location.hash;
   const relationRoute = hash.match(/^#\/notes\/relations\/(.+)$/);
   const previousHash = ui.currentHash && ui.currentHash !== hash ? ui.currentHash : null;
+  // 这次换页是历史回退（系统返回、页头返回、关闭）落过来的，不是向前进入
+  const arrivedByBack = window.piRouter?.lastMove?.() === "pop";
   const previousNotesManagement = ui.notesManagement;
   const previousView = ui.view;
   if (previousView === "note-relations" && typeof noteRelationsDispose === "function") noteRelationsDispose();
@@ -881,20 +939,22 @@ function route() {
     // 安装历史挪到「平台 APP 版本」下面。
     const alias = { errorstats: "selfheal", codexreset: "selfheal", scheduled: "selfheal", cache: "reply", navmode: "reply", sessionlist: "reply", noticeservice: "notifications", capabilities: "notifications", connections: "enhancement", mcp: "enhancement", auth: "login" }[raw];
     if (alias) { location.replace(`#/settings/${alias}`); return; }
-    const managementAlias = { skills: "enhancement/skills", runtimeupdates: "upgrades", appversion: "upgrades/app", version: "upgrades/frontend" }[raw];
+    const managementAlias = { skills: "enhancement/skills", resources: "runtimes/models", runtimeupdates: "upgrades", appversion: "upgrades/app", version: "upgrades/frontend" }[raw];
     if (managementAlias && !extra) { location.replace(`#/settings/${managementAlias}`); return; }
     if (raw === "version" && extra === "installs") { location.replace("#/settings/appversion/installs"); return; }
     // 老的「设置 → 记忆」与「提炼与注入」已合并进「Harness → 记忆」的「记忆库 / 配置」Tab。
     if (raw === "memory" && extra === "pipeline") { location.replace("#/settings/memoryharness/config"); return; }
     if (raw === "memory") { location.replace("#/settings/memoryharness/library"); return; }
     // 平台设置（三组）与应用设置（每个应用一页）；extra 只对运行时详情、安装历史、部署历史和具体应用放行。
-    const extraOk = !extra || (raw === "enhancement" && (extra === "skills" || /^account-[A-Za-z0-9_-]+$/.test(extra) || /^connect-[a-z0-9-]+$/.test(extra))) || (raw === "upgrades" && ["runtime", "app", "frontend"].includes(extra)) || (raw === "version" && extra === "all") || (raw === "appversion" && extra === "installs") || (raw === "runtimeupdates" && ["pi", "claude-code", "codex", "antigravity", "qodercn"].includes(extra)) || raw === "selfheal" || (raw === "designharness" && (/^(layer|file|quote)-\d+(-from-\d+)?$/.test(extra) || /^(rules|records|todos|app-[a-z][a-z0-9-]*|approve-[a-z][a-z0-9-]*-r\d{4,})$/.test(extra))) || (raw === "securityharness" && /^file-\d+$/.test(extra)) || (raw === "devharness" && /^c-[A-Za-z0-9_-]{1,80}$/.test(extra)) || (raw === "memoryharness" && /^(?:library|config|t-[A-Za-z0-9_-]{1,80}|r-[A-Za-z0-9-]{1,80}__[A-Za-z0-9_-]{1,80})$/.test(extra)) || (raw === "application" && /^[a-z][a-z0-9-]*$/.test(extra));
+    const extraOk = !extra || (raw === "runtimes" && extra === "models") || (raw === "enhancement" && (extra === "skills" || /^account-[A-Za-z0-9_-]+$/.test(extra) || /^connect-[a-z0-9-]+$/.test(extra))) || (raw === "upgrades" && ["runtime", "app", "frontend"].includes(extra)) || (raw === "version" && extra === "all") || (raw === "appversion" && extra === "installs") || (raw === "runtimeupdates" && ["pi", "claude-code", "codex", "antigravity", "qodercn"].includes(extra)) || raw === "selfheal" || (raw === "designharness" && (/^(layer|file|quote)-\d+(-from-\d+)?$/.test(extra) || /^(rules|records|todos|app-[a-z][a-z0-9-]*|approve-[a-z][a-z0-9-]*-r\d{4,})$/.test(extra))) || (raw === "securityharness" && /^(?:file-\d+|switches|lexicon|allowlist|rules|pipeline)$/.test(extra)) || (raw === "devharness" && /^(?:stuck|trend|rework|quality|all|c-[A-Za-z0-9_-]{1,80})$/.test(extra)) || (raw === "memoryharness" && /^(?:library|config|todos|rules|t-[A-Za-z0-9_-]{1,80}|r-[A-Za-z0-9-]{1,80}__[A-Za-z0-9_-]{1,80})$/.test(extra)) || (raw === "application" && /^[a-z][a-z0-9-]*$/.test(extra));
     // 旧的「MCP 服务」子页已经并入服务连接；跳到旧地址时回到服务连接页，而不是空白路由。
     if (raw === "enhancement" && extra === "mcp") { location.replace("#/settings/enhancement"); return; }
-    if (!["home", "enhancement", "upgrades", "reply", "notifications", "permissions", "login", "connectionaudit", "collections", "apps", "runtimes", "skills", "resources", "remote", "theme", "stats", "selfheal", "designharness", "securityharness", "devharness", "memoryharness", "scheduled", "runtimeupdates", "version", "appversion", "application", "pages"].includes(raw) || !extraOk) { location.replace("#/settings"); return; }
+    if (!["home", "enhancement", "upgrades", "reply", "notifications", "permissions", "login", "connectionaudit", "collections", "apps", "runtimes", "skills", "remote", "theme", "stats", "selfheal", "designharness", "securityharness", "devharness", "memoryharness", "scheduled", "runtimeupdates", "version", "appversion", "application", "pages"].includes(raw) || !extraOk) { location.replace("#/settings"); return; }
     const wanted = raw;
     if (previousView !== "settings") {
-      ui.settings.returnHash = previousHash || "#/rt";
+      // 来路只在「向前进入设置」时记。从设置里点出去的页面（如新建会话）按返回退回设置时不改它，
+      // 否则「关闭」的落点会变成刚离开的那一页，关闭 → 那一页 → 返回 → 设置，来回弹。
+      if (!arrivedByBack) ui.settings.returnHash = previousHash || "#/rt";
       // 每次从其它页面回到设置都重新读一次部署历史：先显示本机存的上次快照，再后台同步最新，避免空白等待。
       ui.settings.authLoaded = false;
       ui.settings.rtLoaded = false;
@@ -917,13 +977,13 @@ function route() {
     ui.settings.extra = extra;
     ui.settings.shReportFocus = raw === "selfheal" && extra?.startsWith("round-") ? new URLSearchParams(hash.split("?")[1] || "").get("focus") : null;
   }
-  // 外部资源主要入口已接进设置（#/settings/resources）；旧的 #/resources 仍然能直接打开同一个页面。
+  // 资源已按归属拆进设置；旧的 #/resources 仍然能直接打开完整资源页（兼容旧链接）。
   else if (hash === "#/resources") { ui.view = "resources"; }
   // 统计应用：#/stats、#/stats/<cost|sessions|deploys>?m=&focus=；返回键回到进来之前的页面
   else if (/^#\/stats(?:\/(?:cost|sessions|deploys))?(?:\?[\w=&%.-]*)?$/.test(hash)) {
     ui.view = "stats";
     ui.stats ||= {};
-    if (previousView !== "stats" && previousHash) ui.stats.returnHash = previousHash;
+    if (previousView !== "stats" && previousHash && !arrivedByBack) ui.stats.returnHash = previousHash;
   }
   else if (/^#\/communications(?:\/contact\/[^/]+)?$/.test(hash)) { ui.view = "communications"; }
   else if (hash === "#/artifacts/apps/position-guard") { location.replace("#/position-guard"); return; }
@@ -939,6 +999,7 @@ function route() {
   else if (hash === "#/memory" || hash === "#/memory/architecture") { ui.view = "memory"; }
   else if (artifact) { ui.view = "artifacts"; ui.artifactEval = null; ui.artifactGame = artifact[1] && artifact[1] !== "evals" ? { category: artifact[1], id: artifact[2] } : null; }
   else if (relationRoute) { try { ui.relationRootKey=decodeURIComponent(relationRoute[1]); } catch { location.replace("#/notes"); return; } ui.view="note-relations"; }
+  else if (hash === "#/notes" && notesDeskRedirect(previousNotesManagement)) return;
   else if (hash === "#/notes" || /^#\/notes\/widget\/\d{4}-\d{2}-\d{2}(?:\/n-[A-Za-z0-9_-]+)?$/.test(hash) || notesManagement) { ui.view = "notes"; }
   else { location.replace(HOME_ROUTE); return; }
   // 可选应用被关闭（设置 → 应用）：它的页面不再可达，直接回到首页，不留空白页。
@@ -1496,9 +1557,44 @@ function connect() {
   open();
 }
 
+/** PC 上回会话页落到哪：上次看的会话，没有就会话列表。 */
+function rtDesktopHash() {
+  return ui.rt?.lastChatHash || (ui.rt && ui.rt.id ? `#/rt/${ui.rt.id}` : "#/rt");
+}
+/** 工作台只挂在会话页（#/rt 或某个会话）上：上次停在新建页 / 群聊 / 对比页时落回会话列表或当前会话。 */
+function notesDeskHash() {
+  const last = ui.rt?.lastChatHash;
+  if (typeof last === "string" && /^#\/rt(?:\/r[tx]-[a-z0-9]+)?$/.test(last)) return last;
+  return ui.rt && ui.rt.id && /^r[tx]-[a-z0-9]+$/.test(ui.rt.id) ? `#/rt/${ui.rt.id}` : "#/rt";
+}
+/**
+ * PC 上的 #/notes 改由会话页右侧工作台承接（默认「待办」），手机端仍是独立页。
+ * 只有带着工作台接不住的意图进来时留在独立页：定位某条记录、图片 / 分享入站、推荐任务、
+ * 从分类管理返回、独立页里有没写完的草稿、设置里点「日历来源与设置」（ui.notesStandaloneOnce）。
+ */
+window.piNotesDeskHash = notesDeskHash;
+/** 与 rt-desk.js 的 PHONE_MQ 同口径；不借 runtime.js 的 rtPhone（只加载 app.js 的页面里没有它）。 */
+function notesDeskPhone() { return window.matchMedia("(max-width: 760px)").matches; }
+function notesDeskRedirect(previousNotesManagement) {
+  const standalone = ui.notesStandaloneOnce;
+  ui.notesStandaloneOnce = false;
+  if (notesDeskPhone() || typeof window.piRtDesk?.show !== "function") return false;
+  // 独立页里还有没写完的草稿 / 图片 / 正在编辑的记录：回到独立页接着写，不把人带走。
+  const unfinished = String(ui.notesDraft || "").trim() || ui.notesImages?.length || ui.notesEdit;
+  if (standalone || unfinished || previousNotesManagement || ui.notesFocusNote || ui.notesComposerOpen || ui.notesFocusInput ||
+      ui.notesFocusIteration) return false;
+  const params = new URLSearchParams(location.search);
+  if (params.has("shareId") || params.has("shareError")) return false;
+  return window.piRtDesk.show("todo", notesDeskHash());
+}
+
 document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => {
   const view = t.dataset.view;
   if (!view) return;
+  if (view === "notes" && window.piRtDesk?.show && !notesDeskPhone()) {
+    const go = window.piRouter ? (dest) => window.piRouter.navigate(dest, { tab: true }) : (dest) => { location.hash = dest; };
+    if (window.piRtDesk.show("todo", notesDeskHash(), go)) return;
+  }
   if (view === "rt" && typeof rtMarkDetailEntry === "function") rtMarkDetailEntry("nav");
   if (window.piRouter) {
     // tab: true = 底栏点击 / 手机一级页横滑。应用之间来回切折叠成一条历史，返回只退一层（见 router-stack.js enterTabNode）
@@ -1506,15 +1602,11 @@ document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () 
       window.piRouter.openMiniApp(view, { tab: true });
       return;
     }
-    const dest = view === "rt" && !rtPhone.matches
-      ? (ui.rt?.lastChatHash || (ui.rt && ui.rt.id ? `#/rt/${ui.rt.id}` : "#/rt"))
-      : `#/${view}`;
+    const dest = view === "rt" && !rtPhone.matches ? rtDesktopHash() : `#/${view}`;
     window.piRouter.navigate(dest, { tab: true });
     return;
   }
-  location.hash = view === "rt" && !rtPhone.matches
-    ? (ui.rt?.lastChatHash || (ui.rt && ui.rt.id ? `#/rt/${ui.rt.id}` : "#/rt"))
-    : `#/${view}`;
+  location.hash = view === "rt" && !rtPhone.matches ? rtDesktopHash() : `#/${view}`;
 }));
 window.route = route;
 // 「更多」：默认收起；收起时若当前页在里面，按钮本身高亮，让人知道在哪

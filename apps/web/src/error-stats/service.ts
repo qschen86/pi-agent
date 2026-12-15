@@ -134,8 +134,12 @@ export class ErrorStatsService {
    * 开始一次统计：立即返回运行 id，统计在后台跑（手动入口不用等）。
    * 定时 / 补跑：20 小时内已经完整跑过就跳过（两个进程同时在线、重启补跑都靠这个去重）；手动 force=true 不受限。
    */
-  start(trigger: RunTrigger = "schedule", force = false): { id: string; done: Promise<RunRecord> } | { skipped: "already-running" | "done-recently" } {
+  /** 这一轮的评估花费上限（自愈按当天剩余预算传进来；不传用 options.assessBudgetUsd） */
+  private runBudgetUsd: number | undefined;
+
+  start(trigger: RunTrigger = "schedule", force = false, opts: { assessBudgetUsd?: number } = {}): { id: string; done: Promise<RunRecord> } | { skipped: "already-running" | "done-recently" } {
     if (this.running) return { skipped: "already-running" };
+    this.runBudgetUsd = opts.assessBudgetUsd;
     const last = [...this.store.state.runs].reverse().find((r) => r.status === "ok" || r.status === "failed");
     if (!force && last?.status === "ok" && this.now().getTime() - Date.parse(last.startedAt) < 20 * 3_600_000) return { skipped: "done-recently" };
     const now = this.now();
@@ -277,7 +281,7 @@ export class ErrorStatsService {
     const stats = store.stats();
     const recent = store.stats({ days: GATE_FLAKY_WINDOW_DAYS });
     const guiRoot = options.guiRoot ?? process.env["PI_AGENT_GUI_ROOT"] ?? join(homedir(), ".pi-agent-gui");
-    const budget = options.assessBudgetUsd ?? ASSESS_BUDGET_USD;
+    const budget = Math.min(options.assessBudgetUsd ?? ASSESS_BUDGET_USD, this.runBudgetUsd ?? Infinity);
     let spent = 0;
     const addNote = (text: string) => { const next = run.note ? `${run.note}；${clip(text, 160)}` : clip(text, 160); run.note = clip(next, 400); };
     /** 取这个错误的评估：够新就复用；需要就调一次模型（受单晚个数 / 花费上限限制）；拿不到返回 null。 */

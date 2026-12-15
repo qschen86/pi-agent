@@ -1,12 +1,16 @@
 "use strict";
 // Settings → 基础 → 安全 harness：可逆隐私脱敏配置、规则与在线试测、核心防护链路与源码只读查阅。
+// 首页和其他 harness 同一套骨架（app.js piHarness）：待你处理 → 概况（当前状态）→ 防护设置 → 了解更多；
+// 开关与档位 / 敏感词库 / 白名单 / 规则与试测 / 链路与源码都是二级页，不再用页内 tab。
 (() => {
   const ROOT = "#/settings/securityharness";
-  const SECTIONS = [
-    ["config", "配置与词库"],
-    ["rules", "规则与试测"],
-    ["pipeline", "链路与源码"]
-  ];
+  const SUBPAGES = {
+    switches: "开关与档位",
+    lexicon: "自定义敏感词库",
+    allowlist: "豁免白名单",
+    rules: "规则与试测",
+    pipeline: "链路与源码"
+  };
 
   const PROFILES = [
     ["balanced", "平衡（密钥 + 强校验 PII + 词库）"],
@@ -263,8 +267,6 @@
 
   let shell = null;
   let contentEl = null;
-  let navEl = null;
-  let activeTab = "config";
   let flowIndex = 0;
   let compareOpen = false;
   let compareNotesOpen = false;
@@ -288,6 +290,7 @@
     const token = location.hash.startsWith(ROOT + "/") ? location.hash.slice(ROOT.length + 1) : "";
     const m = /^file-(\d+)$/.exec(token);
     if (m) return { kind: "file", id: m[1] };
+    if (Object.hasOwn(SUBPAGES, token)) return { kind: "sub", sub: token };
     return { kind: "root" };
   }
 
@@ -303,10 +306,11 @@
       return {
         internal: true,
         title: f?.name || "源码查阅",
-        backHref: ROOT,
-        backLabel: "返回安全 harness"
+        backHref: `${ROOT}/pipeline`,
+        backLabel: "返回链路与源码"
       };
     }
+    if (r.kind === "sub") return { internal: true, title: SUBPAGES[r.sub], backHref: ROOT, backLabel: "返回安全 harness" };
     return {
       internal: false,
       title: "安全 harness",
@@ -488,32 +492,58 @@
     return TERM_TYPES.find(([k]) => k === t)?.[1] || t;
   }
 
-  function renderTabs() {
-    if (!navEl) return;
-    const isRoot = routeInfo().kind === "root";
-    navEl.hidden = !isRoot;
-    if (!isRoot) return;
-    navEl.replaceChildren(
-      h("div", { class: "inpage-tabs sh-primary-tabs", "data-tab-nav": "security-harness", role: "tablist", "aria-label": "安全 harness 分区" },
-        SECTIONS.map(([id, label]) =>
-          h("button", {
-            type: "button",
-            role: "tab",
-            id: `sh-tab-${id}`,
-            "aria-selected": String(activeTab === id),
-            tabindex: activeTab === id ? "0" : "-1",
-            onclick: () => {
-              if (activeTab === id) return;
-              activeTab = id;
-              paint();
-              window.piTabHistory?.sync?.();
-            }
-          }, label)))
-    );
-    window.piSegSync?.();
+  /* ------------------------------ 首页 ------------------------------ */
+
+  function homeView() {
+    if (loadError && !snapshot) {
+      return h("div", {},
+        h("div", { class: "sh-error", role: "alert" }, loadError),
+        h("button", { type: "button", class: "btn small", onclick: () => void loadSnapshot(true) }, "重试"));
+    }
+    const c = snapshot?.config;
+    if (!c) {
+      return h("div", { class: "dvh-app" }, h("div", { class: "dvh-home" },
+        piHarness.section("sh-todo", "待你处理", "", piHarness.skeleton(1, "正在读取安全状态…")),
+        piHarness.section("sh-stats", "概况", "当前状态", piHarness.skeleton(1, "正在读取安全状态…"))));
+    }
+    const os = snapshot.openSource, piHealth = snapshot.piRuntimeHealth;
+    const lexCount = (c.lexicon || []).length, allowCount = (c.allowlist || []).length;
+    const ossFail = os?.available && ossResult && !ossResult.passed;
+    // 待你处理：脱敏被关、开源预检有命中、Pi 运行时代理没就绪才算；平时一行「一切正常」
+    const issues = [
+      !c.enabled ? ["脱敏已关闭", 1, "warn", `${ROOT}/switches`] : null,
+      ossFail ? ["开源预检命中", ossResult.totalFindings, "bad", `${ROOT}/rules`] : null,
+      piHealth && !piHealth.ready ? ["Pi 运行时没接上脱敏", 1, "warn", `${ROOT}/switches`] : null
+    ].filter(Boolean);
+    const detail = [!c.enabled ? "发往外部模型的内容现在不脱敏" : "", ossFail ? `开源发布预检发现 ${ossResult.totalFindings} 处敏感内容` : "", piHealth && !piHealth.ready ? piHealth.detail : ""].filter(Boolean).join("；");
+    const ossState = !os?.available ? ["只读", "公开版不带门禁"]
+      : ossResult ? [`${os.ruleCount} 类`, ossResult.passed ? "上次预检通过" : `上次预检 ${ossResult.totalFindings} 处`]
+      : [`${os.ruleCount} 类`, "规则就绪"];
+    return h("div", { class: "dvh-app" }, h("div", { class: "dvh-home" },
+      piHarness.todo({
+        id: "sh-todo", count: issues.length, href: issues[0]?.[3], detail,
+        kinds: issues.map(([label, n, tone]) => [label, n, tone]),
+        okText: `出站脱敏已开启，${ossResult ? `上次开源预检 ${ossResult.totalFindings} 处问题` : "开源发布门禁就绪"}`
+      }),
+      piHarness.section("sh-stats", "概况", "当前状态", ...piHarness.stats([
+        ["LLM 出站脱敏", c.enabled ? "已开启" : "已关闭", c.enabled ? `${profileShort(c.defaultProfile)}档` : "不脱敏"],
+        ["开源发布门禁", ossState[0], ossState[1]],
+        ["共享词库", `${lexCount} 个`, `白名单 ${allowCount} 条`]
+      ], "守住两条出站口：发往外部模型前脱敏并无感还原，开源发布前按同一份词库硬阻断；词库与映射表只存在本机。")),
+      piHarness.section("sh-own", "防护设置", "", piHarness.rows([
+        { title: "开关与档位", desc: "可逆脱敏、内网 IP、默认档位，保存后立即生效", right: c.enabled ? profileShort(c.defaultProfile) : "已关闭", href: `${ROOT}/switches` },
+        { title: "自定义敏感词库", desc: "同时保护 LLM 出站与开源发布出站", right: `${lexCount} 个`, href: `${ROOT}/lexicon` },
+        { title: "豁免白名单", desc: "命中时不脱敏", right: `${allowCount} 条`, href: `${ROOT}/allowlist` }
+      ])),
+      piHarness.section("sh-more", "了解更多", "", piHarness.rows([
+        { title: "规则与试测", desc: "在线试测、开源发布隐私预检", href: `${ROOT}/rules` },
+        { title: "链路与源码", desc: "五层防线、防护链路、核心实现文件", href: `${ROOT}/pipeline` }
+      ]))));
   }
 
-  function renderConfigTab() {
+  /* ------------------------------ 配置二级页（共用一份草稿和保存条） ------------------------------ */
+
+  function renderConfigPart(part) {
     if (loadError && !snapshot) {
       return h("div", {},
         h("div", { class: "sh-error", role: "alert" }, loadError),
@@ -529,20 +559,12 @@
 
     const piHealth = snapshot?.piRuntimeHealth;
 
-    return h("div", { role: "tabpanel", "aria-labelledby": "sh-tab-config" },
-      h("p", { class: "sh-purpose muted" }, "统一守住两条数据出站口：发往外部模型前静默脱敏并无感还原，开源发布前共享同一份敏感词库与强校验规则执行硬阻断；词库与映射表仅存宿主机。"),
-      h("dl", { class: "sh-stats" },
-        h("div", {}, h("dt", {}, "LLM 出站脱敏"), h("dd", { class: d.enabled ? "ok" : "warn" }, d.enabled ? `已开启 · ${profileShort(d.defaultProfile)}` : "已关闭")),
-        h("div", {}, h("dt", {}, "开源发布门禁"), h("dd", { class: snapshot?.openSource?.available ? (ossResult && !ossResult.passed ? "warn" : "ok") : "" },
-          snapshot?.openSource?.available
-            ? (ossResult ? (ossResult.passed ? "预检通过 · 0 命中" : `发现 ${ossResult.totalFindings} 处`) : `${snapshot.openSource.ruleCount} 类规则就绪`)
-            : "公开版只读")),
-        h("div", {}, h("dt", {}, "共享词库 / 白名单"), h("dd", {}, `${lexCount} / ${allowCount}`))),
-      piHealth && !piHealth.ready ? h("div", { class: "sh-error", role: "alert" }, piHealth.detail) : null,
+    return h("div", { class: "sh-config-page", "data-sh-part": part },
+      part === "switches" && piHealth && !piHealth.ready ? h("div", { class: "sh-error", role: "alert" }, piHealth.detail) : null,
       formError ? h("div", { class: "sh-error", role: "alert" }, formError) : null,
       !editable ? h("div", { class: "sh-notice" }, "当前入口为只读态；在本机入口（127.0.0.1）或开启「对外控制」后可直接编辑。") : null,
 
-      h("section", { class: "sh-card" },
+      part === "switches" && h("section", { class: "sh-card" },
         h("div", { class: "sh-card-head" },
           h("h3", {}, "基础开关与档位"),
           h("span", { class: "sh-card-sub" }, editable ? "保存后立即热生效" : "只读")),
@@ -573,7 +595,7 @@
                 }, PROFILES.map(([k, label]) => h("option", { value: k, selected: d.defaultProfile === k }, label)))
               : h("span", { class: "muted" }, profileLabel(d.defaultProfile))))),
 
-      h("section", { class: "sh-card" },
+      part === "lexicon" && h("section", { class: "sh-card" },
         h("div", { class: "sh-card-head" },
           h("h3", {}, `自定义敏感词库（${lexCount}）`),
           h("span", { class: "sh-card-sub" }, "同时保护 LLM 出站与开源发布出站")),
@@ -624,7 +646,7 @@
                     : null)))
           : h("p", { class: "muted small" }, "尚未添加自定义敏感词（内置密钥、身份证、手机号、银行卡、保单号规则已自动生效）。")),
 
-      h("section", { class: "sh-card" },
+      part === "allowlist" && h("section", { class: "sh-card" },
         h("div", { class: "sh-card-head" },
           h("h3", {}, "豁免白名单"),
           h("span", { class: "sh-card-sub" }, "每行一个词条，命中时不脱敏")),
@@ -664,7 +686,7 @@
       paint();
     };
 
-    return h("div", { role: "tabpanel", "aria-labelledby": "sh-tab-rules" },
+    return h("div", { class: "sh-rules-page" },
       h("section", { class: "sh-card" },
         h("div", { class: "sh-card-head" },
           h("h3", {}, "在线试测（纯本机 · 不发外网）"),
@@ -806,7 +828,7 @@
               h("div", { class: "sh-fold-item" },
                 h("strong", {}, item.title),
                 item.lines.map((line) => h("p", {}, line))))))));
-    return h("div", { role: "tabpanel", "aria-labelledby": "sh-tab-pipeline" },
+    return h("div", { class: "sh-pipeline-page" },
       cmpCard,
       h("div", { class: "sh-flow-tabs", role: "group", "aria-label": "防护链路切换" },
         FLOWS.map((f, i) =>
@@ -863,10 +885,9 @@
     const r = routeInfo();
     const titleEl = shell.querySelector(".sh-desktop-title");
     if (titleEl) titleEl.hidden = r.kind !== "root";
-    renderTabs();
     const header = shell.closest(".settings-app")?.querySelector(".settings-app-head");
     if (header) {
-      if (r.kind === "file") header.setAttribute("data-security-harness-inner", "true");
+      if (r.kind !== "root") header.setAttribute("data-security-harness-inner", "true");
       else header.removeAttribute("data-security-harness-inner");
       const h1 = header.querySelector(".settings-app-title h1");
       const nav = navigation();
@@ -879,22 +900,22 @@
     }
     if (r.kind === "file") {
       contentEl.replaceChildren(renderFileView(r.id));
-    } else if (activeTab === "rules") {
+    } else if (r.kind === "sub" && r.sub === "rules") {
       contentEl.replaceChildren(renderRulesTab());
-    } else if (activeTab === "pipeline") {
+    } else if (r.kind === "sub" && r.sub === "pipeline") {
       contentEl.replaceChildren(renderPipelineTab());
+    } else if (r.kind === "sub") {
+      contentEl.replaceChildren(renderConfigPart(r.sub));
     } else {
-      contentEl.replaceChildren(renderConfigTab());
+      contentEl.replaceChildren(homeView());
     }
   }
 
   function render() {
     if (!shell) {
-      navEl = h("nav", { class: "sh-section-nav", "aria-label": "安全 harness 分区" });
       contentEl = h("div", { class: "sh-content" });
       shell = h("section", { class: "sh-app", "aria-label": "安全 harness" },
         h("div", { class: "sh-desktop-title" }, "安全 harness"),
-        navEl,
         contentEl);
     }
     if (!snapshot && !loading && !loadError) void loadSnapshot();

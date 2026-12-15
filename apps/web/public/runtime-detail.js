@@ -70,7 +70,8 @@ function rtDetailRenderSoft() {
       // 否则浏览器会丢弃这次 click；仍更新 handler，避免发送闭包持有旧会话状态。
       if (bar && nextBar && bar.outerHTML === nextBar.outerHTML) {
         const buttons = bar.querySelectorAll("button"), nextButtons = nextBar.querySelectorAll("button");
-        buttons.forEach((button, i) => { button.onclick = nextButtons[i].onclick; });
+        // 详情数据（说明、点击后）不在 HTML 里，跟着 handler 一起换成最新的
+        buttons.forEach((button, i) => { button.onclick = nextButtons[i].onclick; button.rtQr = nextButtons[i].rtQr; });
         for (const child of [...old.childNodes]) if (child !== bar) child.remove();
         let before = true;
         for (const child of [...el.childNodes]) {
@@ -2762,6 +2763,207 @@ function rtQuickReplyButton(attrs, ...children) {
   return button;
 }
 
+/* ---------- 推荐选项详情：说明 + 将发送的消息（部署 / 归档写「点击后」） ----------
+ * 手机：卡内选项右侧 ⓘ 弹底部抽屉；输入框上方胶囊长按弹同一个抽屉（点按仍直接发送）。
+ * PC：卡内选项标题下多一行说明摘要；悬停约 0.3 秒弹顶层浮层（下方放不下翻到上方），点 ⓘ 固定，Esc / 点外面关闭。 */
+const RT_QR_HOVER_MS = 300;
+const RT_QR_HOLD_MS = 500;
+function rtQuickDetailPc() {
+  return typeof matchMedia === "function" && matchMedia("(min-width: 761px) and (hover: hover) and (pointer: fine)").matches;
+}
+const RT_QR_INFO_PATH = [["circle", { cx: "12", cy: "12", r: "9" }], ["path", { d: "M12 11v5M12 8v.01" }]];
+function rtQuickInfoIcon() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  for (const [k, v] of Object.entries({ viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "1.8", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) svg.setAttribute(k, v);
+  for (const [tag, attrs] of RT_QR_INFO_PATH) {
+    const el = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+    svg.append(el);
+  }
+  return svg;
+}
+/** 详情两段：说明（有才显示）+ 将发送的消息；直接执行类（after 非空）第二段写「点击后」 */
+function rtQuickDetailSections(r, after) {
+  const sec = (k, body) => h("div", { class: "rt-qr-sec" }, h("p", { class: "rt-qr-k" }, k), body);
+  return [
+    r.detail ? sec("说明", h("p", { class: "rt-qr-p" }, r.detail)) : null,
+    after ? sec("点击后", h("p", { class: "rt-qr-p" }, after)) : sec("将发送的消息", h("blockquote", { class: "rt-qr-quote" }, r.text))
+  ];
+}
+/** 直接执行类按钮（部署 / 归档）的说明原本写在 title 里：挪进详情的「点击后」；禁用时保留 title 说明原因 */
+function rtQuickTakeTitle(btn, action) {
+  const after = action ? (btn.getAttribute("title") || "") : "";
+  if (!btn.disabled) btn.removeAttribute("title");
+  return after;
+}
+
+let rtQrPop = null;
+function rtQuickPopHide() {
+  const p = rtQrPop;
+  if (!p) return;
+  rtQrPop = null;
+  clearTimeout(p.timer);
+  p.anchor?.querySelector?.(".rt-qr-info")?.setAttribute("aria-expanded", "false");
+  p.anchor?.classList?.remove("is-pop");
+  document.removeEventListener("pointerdown", p.outside, true);
+  document.removeEventListener("keydown", p.esc, true);
+  window.removeEventListener("scroll", p.scroll, true);
+  window.removeEventListener("resize", p.scroll);
+  try { p.el.hidePopover?.(); } catch { /* 已关闭 */ }
+  p.el.remove();
+}
+/** 浮层贴着选项：优先放下方，下方放不下翻到上方；水平按锚点对齐并夹在视口内 */
+function rtQuickPopPlace(el, anchor, align) {
+  const r = anchor.getBoundingClientRect();
+  const gap = 6, vw = document.documentElement.clientWidth, vh = window.innerHeight;
+  const w = el.offsetWidth, ht = el.offsetHeight;
+  const below = r.bottom + gap + ht <= vh - gap || r.top - gap - ht < gap;
+  const top = below ? Math.min(r.bottom + gap, vh - gap - ht) : r.top - gap - ht;
+  const left = Math.max(gap, Math.min(align === "end" ? r.right - w : r.left, vw - gap - w));
+  el.style.top = `${Math.max(gap, top)}px`;
+  el.style.left = `${left}px`;
+}
+function rtQuickPopShow(anchor, r, after, { pinned = false, align = "end", hint = "" } = {}) {
+  if (rtQrPop && rtQrPop.anchor === anchor) {
+    if (pinned) rtQrPop.pinned = true;
+    clearTimeout(rtQrPop.timer);
+    return;
+  }
+  rtQuickPopHide();
+  const el = h("div", { class: "rt-qr-pop", role: "tooltip", popover: "manual" }, ...rtQuickDetailSections(r, after), hint ? h("p", { class: "rt-qr-pop-hint" }, hint) : null);
+  const p = { el, anchor, pinned, timer: 0 };
+  p.outside = (ev) => { if (!el.contains(ev.target) && !anchor.contains(ev.target)) rtQuickPopHide(); };
+  p.esc = (ev) => { if (ev.key === "Escape") { ev.stopPropagation(); rtQuickPopHide(); } };
+  // 消息区滚动或重绘后锚点位置变了：关掉，不留一个指向空处的浮层
+  p.scroll = () => rtQuickPopHide();
+  el.addEventListener("mouseenter", () => clearTimeout(p.timer));
+  el.addEventListener("mouseleave", () => rtQuickPopLeave(anchor));
+  document.body.append(el);
+  try { el.showPopover?.(); } catch { /* 不支持 popover 时按 fixed 定位显示 */ }
+  rtQuickPopPlace(el, anchor, align);
+  rtQrPop = p;
+  anchor.classList.add("is-pop");
+  anchor.querySelector(".rt-qr-info")?.setAttribute("aria-expanded", "true");
+  document.addEventListener("pointerdown", p.outside, true);
+  document.addEventListener("keydown", p.esc, true);
+  window.addEventListener("scroll", p.scroll, true);
+  window.addEventListener("resize", p.scroll);
+}
+function rtQuickPopLeave(anchor) {
+  const p = rtQrPop;
+  if (!p || p.anchor !== anchor || p.pinned) return;
+  clearTimeout(p.timer);
+  p.timer = setTimeout(() => { if (rtQrPop === p && !p.pinned) rtQuickPopHide(); }, 160);
+}
+/** PC 悬停：停留 0.3 秒才弹，划过不打扰；点选项发送时立刻收起 */
+function rtQuickHoverDetail(anchor, get, opts) {
+  let timer = 0;
+  anchor.addEventListener("mouseenter", () => {
+    if (!rtQuickDetailPc()) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => { const d = get(); if (d && anchor.isConnected) rtQuickPopShow(anchor, d.r, d.after, opts); }, RT_QR_HOVER_MS);
+  });
+  anchor.addEventListener("mouseleave", () => { clearTimeout(timer); rtQuickPopLeave(anchor); });
+  anchor.addEventListener("click", (ev) => { if (!ev.target.closest?.(".rt-qr-info")) { clearTimeout(timer); if (rtQrPop?.anchor === anchor) rtQuickPopHide(); } });
+}
+
+/** 手机：底部抽屉（公共 .pi-sheet）。act 为空时只读，不带执行按钮 */
+function rtQuickDetailSheet(r, after, { act = null, actLabel = "", disabled = false, primary = false } = {}) {
+  rtQuickPopHide();
+  const dialog = h("dialog", { class: "pi-sheet rt-qr-sheet", "aria-label": `${r.label} 的详细说明`, closedby: "any", onclose: () => dialog.remove() },
+    h("div", { class: "pi-sheet-handle", "aria-hidden": "true" }),
+    h("div", { class: "pi-sheet-head" },
+      h("strong", {}, r.label, primary ? h("span", { class: "badge rt-tc-recommend accent" }, "推荐") : null),
+      h("button", { type: "button", class: "btn small", onclick: () => dialog.close() }, "关闭")),
+    h("div", { class: "pi-sheet-body" }, ...rtQuickDetailSections(r, after)),
+    act ? h("div", { class: "pi-sheet-foot" },
+      h("button", { type: "button", class: "btn primary", disabled, onclick: () => { dialog.close(); act(); } }, actLabel)) : null);
+  document.body.append(dialog);
+  dialog.showModal();
+  return dialog;
+}
+
+/** 打开某个选项的详情：PC 固定浮层，手机底部抽屉 */
+function rtQuickOpenDetail(anchor, d, { pinnedHint, readOnly = false } = {}) {
+  if (rtQuickDetailPc()) {
+    if (rtQrPop?.anchor === anchor && rtQrPop.pinned) { rtQuickPopHide(); return; }
+    rtQuickPopShow(anchor, d.r, d.after, { pinned: true, align: "end", hint: pinnedHint });
+    return;
+  }
+  const btn = d.button;
+  rtQuickDetailSheet(d.r, d.after, readOnly || !btn ? { primary: !!d.primary } : {
+    act: () => btn.click(), actLabel: d.r.action === "archive" ? "归档会话" : d.r.action === "deploy" && d.after ? (btn.querySelector(".rt-qr-label")?.textContent || "部署") : "发送这个选项",
+    disabled: btn.disabled, primary: !!d.primary
+  });
+}
+
+const RT_QR_CARD_HINT = "点选项直接发送 · 点 ⓘ 固定浮层 · Esc 关闭";
+/** 卡内选项：整行（发送）+ 右侧 ⓘ（详情）两段；PC 标题下多一行说明摘要 */
+function rtQuickCardItem(node, r, { primary = false } = {}) {
+  const after = rtQuickTakeTitle(node, r.action);
+  const label = node.querySelector(".rt-qr-label");
+  if (label) {
+    const text = h("span", { class: "rt-qr-text" });
+    label.before(text);
+    text.append(label, ...(r.detail ? [h("span", { class: "rt-qr-desc" }, r.detail)] : []));
+  }
+  const item = h("div", { class: `rt-qr-item${primary ? " is-primary" : ""}` }, node);
+  const d = { r, after, button: node, primary };
+  item.rtQr = d;
+  item.append(h("button", {
+    type: "button", class: "rt-qr-info", "aria-label": `查看「${r.label}」的详细说明`, "aria-haspopup": "dialog", "aria-expanded": "false",
+    onclick: () => rtQuickOpenDetail(item, item.rtQr, { pinnedHint: RT_QR_CARD_HINT }),
+    onfocus: (ev) => { if (rtQuickDetailPc() && ev.currentTarget.matches(":focus-visible")) rtQuickPopShow(item, item.rtQr.r, item.rtQr.after, { hint: RT_QR_CARD_HINT }); },
+    onblur: () => rtQuickPopLeave(item)
+  }, rtQuickInfoIcon()));
+  rtQuickHoverDetail(item, () => item.rtQr, { hint: RT_QR_CARD_HINT });
+  return item;
+}
+
+/** 输入框上方胶囊：PC 悬停出浮层；手机长按出抽屉，长按后松手那次点击不发送 */
+function rtQuickChipDetail(node, r) {
+  const after = rtQuickTakeTitle(node, r.action);
+  node.rtQr = { r, after, button: node };
+  rtQuickHoverDetail(node, () => node.rtQr, { align: "start", hint: "点胶囊直接发送 · 移开鼠标或 Esc 关闭" });
+  let hold = 0, start = null;
+  const cancel = () => { clearTimeout(hold); hold = 0; start = null; };
+  node.addEventListener("pointerdown", (ev) => {
+    // 有的浏览器长按后不补发 click：上一次长按的标记在下一次按下时清掉
+    node.rtQrHeld = false;
+    if (ev.pointerType === "mouse") return;
+    start = { x: ev.clientX, y: ev.clientY };
+    hold = setTimeout(() => {
+      hold = 0;
+      node.rtQrHeld = true;
+      navigator.vibrate?.(10);
+      rtQuickDetailSheet(node.rtQr.r, node.rtQr.after, { act: () => { node.rtQrHeld = false; node.click(); }, actLabel: r.action === "archive" ? "归档会话" : r.action === "deploy" && node.rtQr.after ? (node.querySelector(".rt-qr-label")?.textContent || "部署") : "发送这个选项", disabled: node.disabled });
+    }, RT_QR_HOLD_MS);
+  });
+  node.addEventListener("pointermove", (ev) => { if (start && Math.hypot(ev.clientX - start.x, ev.clientY - start.y) > 10) cancel(); });
+  node.addEventListener("pointerup", cancel);
+  node.addEventListener("pointercancel", cancel);
+  node.addEventListener("contextmenu", (ev) => { if (node.rtQrHeld || hold) ev.preventDefault(); });
+  // 同一元素上捕获阶段的监听先于 onclick 执行：吞掉长按后松手的那次点击
+  node.addEventListener("click", (ev) => {
+    if (!node.rtQrHeld) return;
+    node.rtQrHeld = false;
+    ev.preventDefault(); ev.stopImmediatePropagation();
+  }, true);
+  return node;
+}
+
+/** 已过去轮次的只读选项：只能看详情，不带发送 */
+function rtQuickMutedOption(r, idx) {
+  const opt = h("span", { class: "rt-tc-opt", role: "listitem" }, rtQuickLabel(r.label));
+  const d = { r, after: "", primary: idx === 0 };
+  opt.append(h("button", {
+    type: "button", class: "rt-qr-info is-inline", "aria-label": `查看「${r.label}」的详细说明`, "aria-haspopup": "dialog", "aria-expanded": "false",
+    onclick: () => rtQuickOpenDetail(opt, d, { pinnedHint: "上一轮的选项，已不能直接点选", readOnly: true })
+  }, rtQuickInfoIcon()));
+  return opt;
+}
+
 function rtResolveQuickReplies(id, key, { fetch = true } = {}) {
   if (!id || !key) return null;
   let cur = ui.rt.quickReplies[id];
@@ -2793,12 +2995,13 @@ function rtRenderQuickReplyGroup(id, key, revision, cur, send, disabled, { inCar
     const node = r.action === "deploy" ? rtQuickDeployChip(id, key, revision, r, send, disabled, qd, busy)
       : r.action === "archive" ? rtQuickArchiveChip(id, key, revision, r, disabled, busy)
       : rtQuickReplyButton({
-        type: "button", class: r.phaseId ? "chip rt-quick-reply rt-qr-phase" : "chip rt-quick-reply", disabled, title: r.text, "aria-label": `发送：${r.text}`, "aria-busy": busy ? "true" : null,
+        type: "button", class: r.phaseId ? "chip rt-quick-reply rt-qr-phase" : "chip rt-quick-reply", disabled, "aria-label": `发送：${r.text}`, "aria-busy": busy ? "true" : null,
         // 发送时立即收起；失败后恢复，可再点或改为手动输入
         onclick: () => void rtQuickReplyClick(id, key, revision, r.text, send)
       }, rtQuickBusyMark(busy), rtQuickLabel(r.label));
-    if (inCard && idx === 0) node.classList.add("is-primary");
-    return node;
+    if (!inCard) return rtQuickChipDetail(node, r);
+    if (idx === 0) node.classList.add("is-primary");
+    return rtQuickCardItem(node, r, { primary: idx === 0 });
   }));
 }
 
@@ -2824,7 +3027,7 @@ function rtTurnCardQuickReplies(id, key) {
     const old = rtResolveQuickReplies(id, key, { fetch: false });
     if (!old || old.state !== "ready" || !old.replies.length) return null;
     return h("div", { class: "rt-tc-btns is-muted", role: "list", "aria-label": "上一轮推荐的选项（已不能直接点选）" },
-      ...old.replies.map((r) => h("span", { class: "rt-tc-opt", role: "listitem", title: r.text }, rtQuickLabel(r.label))));
+      ...old.replies.map((r, i) => rtQuickMutedOption(r, i)));
   }
   const cur = rtResolveQuickReplies(id, key, { fetch: true });
   if (!cur || cur.state !== "ready" || !cur.replies.length) return null;
@@ -2993,8 +3196,8 @@ async function rtQuickReplyClick(id, key, revision, text, send) {
 
 function rtSide() {
   const v = ui.rt.view;
-  if (!v) return h("aside", { class: "rt-side", id: "rt-session-info", hidden: ui.rt.sideCollapsed });
-  return h("aside", { class: "rt-side", id: "rt-session-info", hidden: !rtPhone.matches && ui.rt.sideCollapsed, "aria-label": "会话信息", onkeydown: rtInfoKeydown },
+  if (!v) return h("aside", { class: "rt-side", id: "rt-session-info", hidden: !rtInfoOverlay.matches && ui.rt.sideCollapsed });
+  return h("aside", { class: "rt-side", id: "rt-session-info", hidden: !rtInfoOverlay.matches && ui.rt.sideCollapsed, "aria-label": "会话信息", onkeydown: rtInfoKeydown },
     h("div", { class: "rt-info-head" }, h("strong", {}, "会话详情"), h("button", { type: "button", class: "btn small rt-info-close", "aria-label": "关闭会话详情", onclick: () => rtSetInfoOpen(false) }, "关闭")), rtInfo(v));
 }
 
@@ -3010,6 +3213,24 @@ function rtIdRow(id, label) {
   return h("span", { class: "rt-id" },
     h("span", { class: "rt-id-text mono small", title: text }, rtShortId(text)),
     rtCopyButton(text, "复制", { class: "rt-id-copy", title: `复制${label}`, ariaLabel: `复制${label}`, announce: `已复制${label}` }));
+}
+
+/** 一行路径：前段省略、末段目录尽量完整（中间省略），整段放 title，旁边紧凑复制按钮 */
+function rtPathRow(path, label) {
+  const text = String(path ?? "");
+  const cut = text.replace(/\/+$/, "").lastIndexOf("/");
+  const head = cut > 0 ? text.slice(0, cut + 1) : "";
+  const tail = cut > 0 ? text.slice(cut + 1) : text;
+  return h("span", { class: "rt-id rt-path" },
+    h("span", { class: "rt-path-text mono small", title: text },
+      head ? h("span", { class: "rt-path-head" }, head) : null,
+      h("span", { class: "rt-path-tail" }, tail)),
+    rtCopyButton(text, "复制", { class: "rt-id-copy", title: `复制${label}`, ariaLabel: `复制${label}`, announce: `已复制${label}` }));
+}
+
+/** 时间 + 来源：时间整体不断行，来源作为次要说明可整体换到下一行 */
+function rtTimeWithSource(iso, source) {
+  return [h("span", { class: "rt-kv-nowrap" }, rtTime(iso)), source ? h("span", { class: "rt-kv-nowrap muted small" }, `（${source}）`) : null];
 }
 
 /** 会话提示里的关联待办：展示那次发起对话引用的记录，并可就地标记完成、跳转查看。 */
@@ -3503,13 +3724,13 @@ function rtInfo(v) {
       h("dt", {}, "权限模式"), h("dd", {}, s.permissionLabel),
       s.runtimeKind === "pi" ? h("dt", {}, "浏览器配置") : null,
       s.runtimeKind === "pi" ? h("dd", {}, ((ui.rt.profiles || []).find(p => p.runtimeKind === "pi")?.browserProfiles || []).find(p => p.id === s.browserProfileId)?.label || s.browserProfileId || "临时隔离") : null,
-      h("dt", {}, "工作目录"), h("dd", { class: "mono small" }, rtShownWorkspace(s)),
+      h("dt", {}, "工作目录"), h("dd", {}, rtShownWorkspace(s) ? rtPathRow(rtShownWorkspace(s), "工作目录") : h("span", { class: "muted small" }, "未知")),
       s.worktree ? h("dt", {}, "改动位置") : null,
       s.worktree ? h("dd", {}, `独立 worktree ${s.worktree.branch}（会话专属，可在会话页「提交并在空闲时部署」）`) : null,
       h("dt", {}, "原生会话 ID"), h("dd", {}, s.nativeSessionId ? rtIdRow(s.nativeSessionId, "原生会话 ID") : h("span", { class: "mono small" }, "尚未获得")),
       h("dt", {}, "平台 ID"), h("dd", {}, rtIdRow(s.platformSessionId, "平台 ID")),
       h("dt", {}, "观察"), h("dd", {}, RT_OBS[s.observation] || s.observation, ` · 覆盖 ${({ complete: "完整", partial: "部分", unknown: "未知" })[s.coverage] || s.coverage}`),
-      h("dt", {}, "最后活动"), h("dd", {}, `${rtTime(s.lastActivityAt.at)}（${s.lastActivityAt.source === "runtime" ? "runtime 记录" : s.lastActivityAt.source === "history-file" ? "历史文件" : "平台记录"}）`)),
+      h("dt", {}, "最后活动"), h("dd", {}, rtTimeWithSource(s.lastActivityAt.at, s.lastActivityAt.source === "runtime" ? "runtime 记录" : s.lastActivityAt.source === "history-file" ? "历史文件" : "平台记录"))),
     v.notes && v.notes.length ? h("p", { class: "muted small" }, v.notes.join("；")) : null,
     rtSourceDetails(v));
   // 用量的查看频率高于会话元数据：排第二张卡
@@ -3561,7 +3782,7 @@ function rtSourceDetails(v) {
       h("dt", {}, "宿主机 ID"), h("dd", { class: "mono small" }, s.hostId),
       s.worktree ? [h("dt", {}, "worktree"), h("dd", { class: "small" }, h("span", { class: "mono" }, s.worktree.branch), s.worktree.baseRef && s.worktree.baseCommit ? ` · 从 ${s.worktree.baseRef} ${s.worktree.baseCommit.slice(0, 7)} 切出` : "", s.worktree.removedAt ? "（已在归档时删除）" : "")] : null,
       s.nativeParentSessionId ? [h("dt", {}, "父会话"), h("dd", { class: "mono small" }, s.nativeParentSessionId)] : null,
-      h("dt", {}, "创建时间"), h("dd", {}, s.createdAt ? `${rtTime(s.createdAt.at)}（${s.createdAt.source === "platform" ? "平台记录" : s.createdAt.source}）` : "未知"),
+      h("dt", {}, "创建时间"), h("dd", {}, s.createdAt ? rtTimeWithSource(s.createdAt.at, s.createdAt.source === "platform" ? "平台记录" : s.createdAt.source) : "未知"),
       h("dt", {}, "绑定版本"), h("dd", {}, String(s.bindingRevision)),
       s.nativeFingerprint ? [h("dt", {}, "原生核对"), h("dd", { class: "small" }, `${s.nativeFingerprint.value} · ${rtTime(s.nativeFingerprint.checkedAt)}`)] : null),
     s.sourceMode === "platform-managed" && ui.rt.access && ui.rt.access.control ? h("div", { class: "rt-actions" },

@@ -1,6 +1,7 @@
 "use strict";
 // Settings → 基础 → 研发 harness（docs/requirements/development-harness §P1b）：只读。
-// 五块：现在卡着的、指标与按周趋势、返工来源、上线后质量、全部改动（点进去看一项改动的时间线）。
+// 首页和其他 harness 同一套骨架（app.js piHarness）：待你处理（入口卡）→ 概况 → 改动（最近 3 项）→ 了解更多。
+// 二级页：待你处理（卡着的改动）、每周趋势、返工来源、上线后质量、全部改动（点进去看一项改动的时间线）。
 // 数据来自 /api/development-harness/*（服务端从会话、部署历史、自愈 / 诊断记录现算，缓存 60 秒）。
 (() => {
   const ROOT = "#/settings/devharness";
@@ -13,10 +14,11 @@
   // 卡住的用红，还在路上的用橙，已上线用绿；状态同时有文字，不只靠颜色
   const TONE = { gate_failed: "bad", design_gate: "bad", conflict: "bad", rejected: "bad", recurred: "bad", committed: "warn", queued: "warn", developing: "", cancelled: "", expired: "", delivered: "ok", observing: "ok", verified: "ok" };
 
+  const SUBPAGES = { stuck: "待你处理", trend: "每周趋势", rework: "返工来源", quality: "上线后质量", all: "全部改动" };
   let shell = null, contentEl = null;
   const st = {
-    loading: false, error: "", generatedAt: "",
-    attention: null, all: null, week: null, month: null,
+    loading: false, error: "", generatedAt: "", lastSub: "",
+    attention: null, all: null, week: null, month: null, recent: null,
     filter: { phase: "", source: "", runtime: "" },
     list: null, listTotal: 0, listLoading: false, listError: "", listGen: 0,
     detail: { id: null, data: null, error: "", loading: false, gen: 0 }
@@ -42,6 +44,7 @@
 
   function routeInfo() {
     const token = location.hash.startsWith(ROOT + "/") ? location.hash.slice(ROOT.length + 1) : "";
+    if (Object.hasOwn(SUBPAGES, token)) return { kind: "sub", sub: token };
     const m = /^c-([A-Za-z0-9_-]{1,80})$/.exec(token);
     return m ? { kind: "change", id: m[1] } : { kind: "root" };
   }
@@ -50,8 +53,10 @@
     const r = routeInfo();
     if (r.kind === "change") {
       const c = st.detail.id === r.id ? st.detail.data?.change : null;
-      return { internal: true, title: c?.title || "改动详情", backHref: ROOT, backLabel: "返回研发 harness" };
+      const from = st.lastSub && SUBPAGES[st.lastSub] ? st.lastSub : "";
+      return { internal: true, title: c?.title || "改动详情", backHref: from ? `${ROOT}/${from}` : ROOT, backLabel: from ? `返回${SUBPAGES[from]}` : "返回研发 harness" };
     }
+    if (r.kind === "sub") return { internal: true, title: SUBPAGES[r.sub], backHref: ROOT, backLabel: "返回研发 harness" };
     return { internal: false, title: "研发 harness", backHref: "#/settings", backLabel: "返回设置" };
   }
 
@@ -62,19 +67,19 @@
     st.loading = true; st.error = ""; paint();
     const now = Date.now();
     try {
-      const [attention, all, week, month] = await Promise.all([
+      const [attention, all, week, month, recent] = await Promise.all([
         api("/api/development-harness/changes?attention=1&limit=50"),
         api("/api/development-harness/baseline"),
         api(`/api/development-harness/baseline?since=${isoDay(now - 7 * 864e5)}`),
-        api(`/api/development-harness/baseline?since=${isoDay(now - 30 * 864e5)}`)
+        api(`/api/development-harness/baseline?since=${isoDay(now - 30 * 864e5)}`),
+        api("/api/development-harness/changes?limit=3").catch(() => null)
       ]);
-      Object.assign(st, { attention, all, week, month, generatedAt: attention.generatedAt });
+      Object.assign(st, { attention, all, week, month, recent, generatedAt: attention.generatedAt });
     } catch (e) {
       st.error = e?.message || "暂时读不到研发记录";
     } finally {
       st.loading = false; paint();
     }
-    if (!st.error && !st.list) void loadList(false);
   }
 
   async function loadList(more) {
@@ -124,10 +129,71 @@
 
   // 平台内部会话（自愈 / 诊断的修复会话）不进会话列表：标出来，免得看不到就以为已经归档了
   const internalLabel = (c) => !c.internal ? "" : `${c.source === "self-heal" ? "自愈修复会话" : c.source === "diagnostics" ? "诊断修复会话" : "平台内部会话"}，不在会话列表`;
-  function stuckSection() {
+  const subPage = (intro, ...body) => h("div", { class: "dvh-home dvh-sub" }, intro ? h("p", { class: "dvh-sub-intro" }, intro) : null, ...body);
+  const changeRow = (c) => h("a", { class: "settings-row settings-row-link dvh-row", href: `${ROOT}/c-${encodeURIComponent(c.id)}` },
+    h("span", { class: "settings-row-text" },
+      h("span", { class: "dvh-row-title" }, h("b", {}, c.title || c.id), badge(c.stage, c.stageLabel), c.abandoned ? h("span", { class: "badge" }, "已归档") : null),
+      h("p", {}, [runtimeLabel(c.runtime), internalLabel(c) || SOURCE[c.source] || c.source, day(c.createdAt), c.leadTimeMs !== undefined ? `交付 ${duration(c.leadTimeMs)}` : null].filter(Boolean).join(" · "))),
+    h("span", { class: "settings-row-chev", "aria-hidden": "true" }, "›"));
+
+  /* ---------- 首页：待你处理 → 概况 → 改动 → 了解更多 ---------- */
+
+  function todoSection() {
+    if (!st.attention) return piHarness.section("dvh-todo", "待你处理", "", skeleton(1, "正在读取卡着的改动…"));
+    const list = st.attention.changes || [];
+    const kinds = new Map();
+    for (const c of list) {
+      const k = kinds.get(c.stageLabel) || [c.stageLabel, 0, TONE[c.stage] || ""];
+      k[1] += 1; kinds.set(c.stageLabel, k);
+    }
+    return piHarness.todo({
+      count: list.length, href: `${ROOT}/stuck`, detail: "卡着的改动，点进去逐个进会话处理",
+      kinds: [...kinds.values()],
+      okText: "门禁、冲突、界面检查都过了，也没有提交了没部署的。"
+    });
+  }
+
+  function overviewSection() {
+    const w = st.week?.totals, a = st.all?.totals;
+    return piHarness.section("dvh-metrics", "概况", "近 7 天创建的改动，对比全部记录",
+      ...(!w || !a ? [skeleton(1, "正在读取概况…")] : piHarness.stats([
+        ["交付周期中位", duration(w.leadTimeMs.median), `全部 ${duration(a.leadTimeMs.median)}`],
+        ["上线前返工", pct(w.reworkShare), `全部 ${pct(a.reworkShare)}`],
+        ["平台自动轮次", pct(w.autoTurnShare), `全部 ${pct(a.autoTurnShare)}`]
+      ], `人工介入平均 ${num(w.humanFollowUps.mean)} 轮（全部 ${num(a.humanFollowUps.mean)} 轮）`)));
+  }
+
+  function recentSection() {
+    const r = st.recent;
+    const list = r?.changes || [];
+    return piHarness.section("dvh-recent", "改动", r ? `${r.total} 项` : "",
+      !r ? skeleton(3, "正在读取最近的改动…")
+        : !list.length ? h("p", { class: "empty dvh-empty" }, "还没有改动记录。")
+        : h("div", { class: "card settings-rows dvh-rows" }, ...list.slice(0, 3).map(changeRow)),
+      h("div", { class: "dvh-more" }, h("a", { class: "btn", href: `${ROOT}/all` }, "全部改动（可按阶段、来源、Runtime 筛选）")));
+  }
+
+  function moreSection() {
+    const r = st.month?.rework, p = st.week?.postRelease;
+    return piHarness.section("dvh-more", "了解更多", "", piHarness.rows([
+      { title: "每周趋势", desc: "按周看改动数、交付周期、返工、自动轮次", href: `${ROOT}/trend` },
+      { title: "返工来源", desc: "近 30 天：门禁没过、集成冲突、界面检查没过", right: r ? `${r.gateFailures + r.conflicts + r.designGate} 次` : null, href: `${ROOT}/rework` },
+      { title: "上线后质量", desc: "48 小时返修、反向验证、返修最多的文件", right: p?.releases ? `返修 ${pct(p.reworkRate)}` : null, href: `${ROOT}/quality` }
+    ]));
+  }
+
+  function homeView() {
+    if (st.error && !st.all) return errorState("暂时读不到研发记录", st.error, () => void loadOverview());
+    return h("div", { class: "dvh-home" },
+      todoSection(), overviewSection(), recentSection(), moreSection(),
+      st.generatedAt ? h("p", { class: "dvh-foot" }, `数据更新于 ${when(Date.parse(st.generatedAt))}，每分钟最多重算一次。一项改动 = 一个有提交或部署记录的独立工作区会话。`) : null);
+  }
+
+  /* ---------- 二级页 ---------- */
+
+  function stuckPage() {
     const list = st.attention?.changes || [];
-    return h("section", { class: "dvh-section", "aria-labelledby": "dvh-stuck" },
-      h("div", { class: "dvh-section-head" }, h("h2", { id: "dvh-stuck" }, "现在卡着的"), h("small", {}, list.length ? `${list.length} 项，点一下进会话处理` : "")),
+    return subPage(list.length ? `${list.length} 项，点一下进会话处理` : "",
       !st.attention ? skeleton(2, "正在读取卡着的改动…")
         : !list.length ? h("p", { class: "empty dvh-empty" }, "没有卡着的改动：门禁、冲突、界面检查都过了，也没有提交了没部署的。")
         : h("div", { class: "card settings-rows dvh-rows" }, ...list.map((c) =>
@@ -142,11 +208,10 @@
   function metric(label, value, base) {
     return h("div", {}, h("dt", {}, label), h("dd", {}, value), h("small", {}, `全部 ${base}`));
   }
-  function metricsSection() {
+  function trendPage() {
     const w = st.week?.totals, a = st.all?.totals;
     const weeks = (st.all?.byWeek || []).slice(-8).reverse();
-    return h("section", { class: "dvh-section", "aria-labelledby": "dvh-metrics" },
-      h("div", { class: "dvh-section-head" }, h("h2", { id: "dvh-metrics" }, "指标"), h("small", {}, "近 7 天创建的改动，对比全部记录")),
+    return subPage("近 7 天创建的改动，对比全部记录",
       !w || !a ? skeleton(2, "正在读取指标…") : h("dl", { class: "dvh-stats" },
         metric("交付周期中位", duration(w.leadTimeMs.median), duration(a.leadTimeMs.median)),
         metric("上线前返工", pct(w.reworkShare), pct(a.reworkShare)),
@@ -161,12 +226,11 @@
             h("td", {}, pct(g.reworkShare)), h("td", {}, pct(g.autoTurnShare))))))) : null);
   }
 
-  function reworkSection() {
+  function reworkPage() {
     const m = st.month;
     const r = m?.rework;
     const hot = (m?.conflictHotspots || []).slice(0, 5);
-    return h("section", { class: "dvh-section", "aria-labelledby": "dvh-rework" },
-      h("div", { class: "dvh-section-head" }, h("h2", { id: "dvh-rework" }, "返工来源"), h("small", {}, "近 30 天，第一次上线之前")),
+    return subPage("近 30 天，第一次上线之前",
       !r ? skeleton(2, "正在读取返工来源…") : [
         h("dl", { class: "dvh-stats dvh-stats-3" },
           h("div", {}, h("dt", {}, "门禁没过"), h("dd", {}, `${r.gateFailures} 次`), h("small", {}, `涉及 ${r.changesWithGate} 项`)),
@@ -184,7 +248,7 @@
   }
 
   /** 上线后质量：和上面的「返工来源」成对，一个讲上线前、一个讲上线后。数据来自基线接口的 postRelease / reverseCheck。 */
-  function postSection() {
+  function qualityPage() {
     const w = st.week;
     const p = w?.postRelease, rc = w?.reverseCheck;
     const proven = rc?.byVerdict?.proven || 0;
@@ -197,8 +261,8 @@
         ? h("a", { class: "settings-row settings-row-link dvh-row", href: `${ROOT}/c-${encodeURIComponent(r.changeId)}` }, text, h("span", { class: "settings-row-chev", "aria-hidden": "true" }, "›"))
         : h("div", { class: "settings-row dvh-row" }, text);
     };
-    return h("section", { class: "dvh-section", "aria-labelledby": "dvh-post", "data-dvh-post": "" },
-      h("div", { class: "dvh-section-head" }, h("h2", { id: "dvh-post" }, "上线后质量"), h("small", {}, "近 7 天上线的改动")),
+    return h("div", { class: "dvh-home dvh-sub", "data-dvh-post": "" },
+      h("p", { class: "dvh-sub-intro" }, "近 7 天上线的改动"),
       !w ? skeleton(2, "正在读取上线后质量…")
         : !p ? h("p", { class: "empty dvh-empty" }, "暂时读不到上线后的返修记录。")
         : [
@@ -241,32 +305,25 @@
     if (!st.list.length) { listHost.replaceChildren(h("p", { class: "empty dvh-empty" }, "这个筛选下没有改动。")); return; }
     const more = st.list.length < st.listTotal;
     listHost.replaceChildren(...[
-      h("div", { class: "card settings-rows dvh-rows" }, ...st.list.map((c) =>
-        h("a", { class: "settings-row settings-row-link dvh-row", href: `${ROOT}/c-${encodeURIComponent(c.id)}` },
-          h("span", { class: "settings-row-text" },
-            h("span", { class: "dvh-row-title" }, h("b", {}, c.title || c.id), badge(c.stage, c.stageLabel), c.abandoned ? h("span", { class: "badge" }, "已归档") : null),
-            h("p", {}, [runtimeLabel(c.runtime), internalLabel(c) || SOURCE[c.source] || c.source, day(c.createdAt), c.leadTimeMs !== undefined ? `交付 ${duration(c.leadTimeMs)}` : null].filter(Boolean).join(" · "))),
-          h("span", { class: "settings-row-chev", "aria-hidden": "true" }, "›")))),
+      h("div", { class: "card settings-rows dvh-rows" }, ...st.list.map(changeRow)),
       more || st.listError ? h("div", { class: "dvh-more" },
         st.listError ? h("small", { class: "dvh-more-error", role: "alert" }, st.listError) : null,
         h("button", { type: "button", class: "btn ghost", disabled: st.listLoading, onclick: () => void loadList(true) }, st.listLoading ? "正在读取…" : `再看 ${Math.min(PAGE, st.listTotal - st.list.length)} 项`)) : null].filter(Boolean));
   }
-  function listSection() {
+  function allPage() {
     filterHost = h("div", { class: "dvh-filters" });
     listHost = h("div", { class: "dvh-list" });
-    countEl = h("small", { "aria-live": "polite" }, "");
-    const sec = h("section", { class: "dvh-section", "aria-labelledby": "dvh-all" },
-      h("div", { class: "dvh-section-head" }, h("h2", { id: "dvh-all" }, "全部改动"), countEl),
-      filterHost, listHost);
+    countEl = h("small", { class: "dvh-sub-intro", "aria-live": "polite" }, "");
+    const page = h("div", { class: "dvh-home dvh-sub", "data-dvh-all": "" }, countEl, filterHost, listHost);
     paintFilters(); paintList();
-    return sec;
+    if (!st.list && !st.listLoading && st.all) void loadList(false);
+    return page;
   }
 
-  function homeView() {
+  const SUB_VIEWS = { stuck: stuckPage, trend: trendPage, rework: reworkPage, quality: qualityPage, all: allPage };
+  function subView(sub) {
     if (st.error && !st.all) return errorState("暂时读不到研发记录", st.error, () => void loadOverview());
-    return h("div", { class: "dvh-home" },
-      stuckSection(), metricsSection(), reworkSection(), postSection(), listSection(),
-      st.generatedAt ? h("p", { class: "dvh-foot" }, `数据更新于 ${when(Date.parse(st.generatedAt))}，每分钟最多重算一次。一项改动 = 一个有提交或部署记录的独立工作区会话。`) : null);
+    return SUB_VIEWS[sub]();
   }
 
   /* ------------------------------ 详情 ------------------------------ */
@@ -317,9 +374,11 @@
     if (!shell || !contentEl) return;
     const r = routeInfo();
     shell.querySelector(".dvh-desktop-title").hidden = r.kind !== "root";
+    if (r.kind === "sub") st.lastSub = r.sub;
+    else if (r.kind === "root") st.lastSub = "";
     const header = shell.closest(".settings-app")?.querySelector(".settings-app-head");
     if (header) {
-      if (r.kind === "change") header.setAttribute("data-dev-harness-inner", "true");
+      if (r.kind !== "root") header.setAttribute("data-dev-harness-inner", "true");
       else header.removeAttribute("data-dev-harness-inner");
       const nav = navigation();
       const h1 = header.querySelector(".settings-app-title h1");
@@ -330,6 +389,8 @@
     if (r.kind === "change") {
       if (st.detail.id !== r.id) { void loadDetail(r.id); return; }
       contentEl.replaceChildren(detailView(r.id));
+    } else if (r.kind === "sub") {
+      contentEl.replaceChildren(subView(r.sub));
     } else {
       contentEl.replaceChildren(homeView());
     }

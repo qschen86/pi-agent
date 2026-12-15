@@ -20,12 +20,22 @@
  *    · 右上角「圆点 ◉」离开按钮（任意页展示）：挂起离开当前小程序，退回发起该小程序的入口页；
  *    · 挂起 ≠ 关闭：离开后保留页面状态与内部路径栈（iframe 留在保活舞台不销毁、不重载）；
  *      下次未指定具体页面打开时直接恢复上次离开的状态，直到后台被杀 / 页面重载后才默认进小程序主页。
+ *
+ * 三条让「返回」不乱的约束（2026-12 系统返回整体梳理）：
+ * · 时间线跟着标签页活过整页重载（sessionStorage）：重载前压的历史条目，重载后仍然知道各是哪一页；
+ * · 退到一条不认识的历史条目（别的世代留下的）= 以它为新的根，绝不当成「又往前打开了一页」；
+ * · 「关闭设置」这类整段退出走 exitSection 退栈，不往前再压一条。
  */
 (function () {
   if (window.piRouter) return;
 
   const MAIN_HOME = "#/rt";
-  const GEN = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 7);
+  const newGen = () => Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 7);
+  let GEN = newGen();
+  const STORE_KEY = "pi-router-timeline:v1";
+  const STORE_MAX = 400; // 条目再多就不存了：重载后退化成「不认识的条目 = 新的根」
+  /** 新页面条目不继承上一页的层标记（浮层层数、页内 tab 层、待办日历 / 分类筛选层）。 */
+  const LAYER_KEYS = ["piOverlayDepth", "piTabLayer", "piTabBase", "notesCalendarView", "notesCategoryFilter"];
 
   const BUILTIN_MINIAPPS = new Set([
     "notes",
@@ -108,9 +118,59 @@
   /** 独立 iframe 小程序的 DOM 保活池（绝不移动或摘除 iframe 节点，避免重载丢状态） */
   const iframePool = new Map();
 
-  let pendingTraversal = null; // { kind: 'leave' | 'internal' | 'home' | 'to-index', targetIdx, resolve?, onDone? }
+  let pendingTraversal = null; // { kind: 'leave' | 'internal' | 'home' | 'to-index', targetIdx, hops, onDone? }
   let pendingTimer = 0;
-  let routeSuppressDepth = 0;
+  /** 最近一次换页是怎么来的："push" 向前进入 / "pop" 历史回退（系统返回、退栈、整段退出）。 */
+  let lastMove = "push";
+  const TRAVERSE_HOPS_MAX = 8; // 一次程序化回退最多补跳几次（中间夹着页内 tab 层 / 页面自管的层时落点会偏）
+
+  /* ------------------------------ 跨重载保留 ------------------------------ */
+  let persistQueued = false;
+  function persistNow() {
+    persistQueued = false;
+    try {
+      if (cursor < 0) return; // 这次加载还没建时间线（启动早期就重载）：上一份留着，下次还能接上
+      if (timeline.length > STORE_MAX) { sessionStorage.removeItem(STORE_KEY); return; }
+      sessionStorage.setItem(STORE_KEY, JSON.stringify({ gen: GEN, cursor, timeline }));
+    } catch { /* 存储不可用：重载后按「不认识的条目」处理 */ }
+  }
+  function persistSoon() {
+    if (persistQueued) return;
+    persistQueued = true;
+    queueMicrotask(persistNow);
+  }
+  /**
+   * 整页重载（应用新版本、手动刷新、WebView 回收后恢复）后接上重载前的时间线：
+   * 当前历史条目带着上一世代的 piNav，且存下来的时间线里那一条正好是当前地址，才认；否则从头建。
+   * 小程序的保活状态（iframe、内部状态）重载后本来就没了，这里只恢复「历史里每一条是哪一页」。
+   */
+  function restoreTimeline(rawHash) {
+    try {
+      const nav = history.state && typeof history.state === "object" ? history.state.piNav : null;
+      if (!nav || typeof nav.gen !== "string" || !Number.isInteger(nav.idx)) return false;
+      const saved = JSON.parse(sessionStorage.getItem(STORE_KEY) || "null");
+      if (!saved || saved.gen !== nav.gen || !Array.isArray(saved.timeline)) return false;
+      const node = saved.timeline[nav.idx];
+      if (!node || node.hash !== classify(rawHash).hash) return false;
+      if (!saved.timeline.every((n, i) => n && n.idx === i && n.gen === saved.gen && typeof n.hash === "string")) return false;
+      GEN = saved.gen;
+      timeline = saved.timeline;
+      cursor = nav.idx;
+      return true;
+    } catch { return false; }
+  }
+  /** 当前节点在小程序里却没有会话（重载后 / 换根后）：按时间线里连续的那一段补一个，胶囊与内部返回才有依据。 */
+  function ensureSessionForCurrent() {
+    const cur = currentNode();
+    if (!cur || cur.space !== "miniapp" || miniApps.has(cur.miniAppId)) return;
+    const session = getOrCreateSession(cur.miniAppId, cur.kind, homeHashFor(cur.miniAppId));
+    const firstIdx = cur.entryIdx >= 0 ? cur.entryIdx + 1 : 0;
+    const seg = timeline.slice(firstIdx, cursor + 1).filter((n) => n.miniAppId === cur.miniAppId).map((n) => n.hash);
+    session.stack = cur.kind === "iframe" ? [session.homeHash] : (seg.length ? seg : [cur.hash]);
+    session.iframeDepth = cur.kind === "iframe" ? (cur.iframeDepth || 0) : 0;
+    session.entryIdx = cur.entryIdx;
+    session.entryHash = timeline[cur.entryIdx]?.hash || MAIN_HOME;
+  }
 
   function clearPending() {
     pendingTraversal = null;
@@ -127,10 +187,14 @@
     return nav && nav.gen === GEN && Number.isInteger(nav.idx) ? nav : null;
   }
 
-  function cloneBaseState(extra) {
+  /**
+   * fresh = 这是一条新页面（新压的条目，或当前条目被换成另一页）：上一页的层标记一个都不带过去。
+   * 否则只清浮层层数——同一页就地改写地址（页内带地址的 tab、别名重定向）时，页内 tab 层要留着。
+   */
+  function cloneBaseState(extra, fresh = false) {
     const base = history.state && typeof history.state === "object" ? { ...history.state } : {};
-    // 清理浮层标记，避免把上一页的浮层深度带到新页面
-    delete base.piOverlayDepth;
+    if (fresh) for (const k of LAYER_KEYS) delete base[k];
+    else delete base.piOverlayDepth;
     return { ...base, ...extra };
   }
 
@@ -206,12 +270,13 @@
     if (typeof window.route === "function") window.route();
   }
 
-  function triggerRouteAfterPop(prevHash, nextHash) {
+  function triggerRouteAfterPop(prevHash, nextHash, expected = 1) {
     triggerRoute();
-    // 浏览器在 popstate 之后会紧接着派发同地址的 hashchange：标记一次待吞并的 hashchange，
+    // 浏览器在 popstate 之后会紧接着派发同地址的 hashchange：标记待吞并的 hashchange，
     // 避免 app.js 的 route() 重复执行并掐断刚发出的同会话读取请求。
+    // 补跳过的回退每一跳都可能欠着一个 hashchange，落地后才一起到（expected > 1），都要吞掉，否则落地页会被再画一遍。
     if (prevHash && nextHash && prevHash !== nextHash) {
-      const entry = { hash: nextHash, idx: cursor, timer: null };
+      const entry = { hash: nextHash, idx: cursor, left: Math.max(1, expected), timer: null };
       entry.timer = setTimeout(() => { if (pendingPopRoute === entry) pendingPopRoute = null; }, 120);
       pendingPopRoute = entry;
     }
@@ -381,10 +446,24 @@
 
     if (!inIframeMini) hideAllIframes();
     window.piCloseCapsule?.sync?.();
+    persistSoon();
   }
 
   /* ------------------------- 核心栈操作 ------------------------- */
   function initTimeline(rawHash) {
+    if (restoreTimeline(rawHash)) {
+      ensureSessionForCurrent();
+      const cur = currentNode();
+      // iframe 小程序的内部层重载后已经不在了：把多出来的那几条历史退掉，免得返回要空按几下
+      if (cur.kind === "iframe" && (cur.iframeDepth || 0) > 0) {
+        const base = Math.max(0, cursor - cur.iframeDepth);
+        const session = miniApps.get(cur.miniAppId);
+        if (session) session.iframeDepth = 0;
+        setTimeout(() => { if (!pendingTraversal && currentNode() === cur) goToIndex(base, "internal"); }, 0);
+      }
+      syncChrome();
+      return;
+    }
     const info = classify(rawHash);
     const node = makeNode(0, info, { iframeDepth: 0, entryIdx: -1 });
     timeline = [node];
@@ -410,15 +489,18 @@
     const node = makeNode(cursor + 1, info, { iframeDepth, entryIdx, viaTab });
     timeline.push(node);
     cursor = node.idx;
+    lastMove = "push";
+    persistSoon();
     if (pushHistory) {
       try {
-        history.pushState(cloneBaseState({ piNav: node }), "", info.hash);
+        history.pushState(cloneBaseState({ piNav: node }, true), "", info.hash);
       } catch { /* 忽略 */ }
     } else {
       try {
         history.replaceState(cloneBaseState({ piNav: node }), "", info.hash);
       } catch { /* 忽略 */ }
     }
+    markSynced();
     return node;
   }
 
@@ -434,8 +516,10 @@
     if (tabFoldIndex() >= 0) {
       const node = makeNode(cursor, info, { iframeDepth, entryIdx, viaTab: true });
       timeline[cursor] = node;
+      lastMove = "push";
+      persistSoon();
       try {
-        history.replaceState(cloneBaseState({ piNav: node }), "", info.hash);
+        history.replaceState(cloneBaseState({ piNav: node }, true), "", info.hash);
       } catch { /* 历史不可用时只维护内存栈 */ }
       return node;
     }
@@ -508,6 +592,7 @@
       return;
     }
     if (cursor < 0) initTimeline(location.hash);
+    clearPending(); // 回退途中又发起了新的导航：以这次为准
 
     const cur = currentNode();
     // 已经在同一个小程序里且没有指定新页面：不做重复压栈
@@ -600,6 +685,7 @@
   /** 主应用或小程序内部的常规前向导航 / 替换导航 */
   function navigate(rawHash, { replace = false, specified = false, tab = false } = {}) {
     clearPendingBack(); // 已经有人接管导航：不要再把待核对的返回退回去
+    clearPending();     // 同理：回退途中又发起了新的导航，兜底定时器不能再把时间线拉回旧目标
     if (cursor < 0) initTimeline(location.hash);
     const target = classify(rawHash);
     const cur = currentNode();
@@ -626,8 +712,9 @@
         if (session.stack.length) session.stack[session.stack.length - 1] = target.hash;
         else session.stack = [target.hash];
       }
+      lastMove = "push";
       try {
-        history.replaceState(cloneBaseState({ piNav: nextNode }), "", target.hash);
+        history.replaceState(cloneBaseState({ piNav: nextNode }, true), "", target.hash);
       } catch { /* 忽略 */ }
       syncChrome();
       triggerRoute();
@@ -719,21 +806,8 @@
       return;
     }
     clearPending();
-    pendingTraversal = { kind, targetIdx, onDone };
-    pendingTimer = setTimeout(() => {
-      // 兜底：若浏览器未触发 popstate（如历史受限环境）
-      const p = pendingTraversal;
-      clearPending();
-      if (!p) return;
-      cursor = Math.max(0, Math.min(timeline.length - 1, p.targetIdx));
-      const landed = currentNode();
-      if (landed && location.hash !== landed.hash) {
-        try { history.replaceState(cloneBaseState({ piNav: landed }), "", landed.hash); } catch { /* 忽略 */ }
-      }
-      if (p.onDone) p.onDone();
-      syncChrome();
-      triggerRoute();
-    }, 600);
+    pendingTraversal = { kind, targetIdx, onDone, hops: 0 };
+    armTraversalTimeout();
     try {
       history.go(delta);
     } catch {
@@ -743,6 +817,101 @@
       syncChrome();
       triggerRoute();
     }
+  }
+
+  /** 程序化回退的兜底：浏览器没按预期落地（历史受限 / 条目对不上）就按时间线就地落到目标页。 */
+  function armTraversalTimeout() {
+    clearTimeout(pendingTimer);
+    pendingTimer = setTimeout(() => {
+      const p = pendingTraversal;
+      clearPending();
+      if (!p) return;
+      const from = cursor;
+      cursor = Math.max(0, Math.min(timeline.length - 1, p.targetIdx));
+      const landed = currentNode();
+      lastMove = "pop";
+      if (landed && (location.hash !== landed.hash || readStateNav(history.state)?.idx !== landed.idx)) {
+        try { history.replaceState(cloneBaseState({ piNav: landed }, true), "", landed.hash); } catch { /* 忽略 */ }
+        reportNav("nav-traverse-timeout", { kind: p.kind, from, to: p.targetIdx, hops: p.hops || 0 });
+      }
+      if (p.onDone) p.onDone();
+      syncChrome();
+      triggerRoute();
+    }, 600);
+  }
+
+  /** 导航异常留一条现场（只带形状，不带会话 id）；同一种情况每次页面加载最多报 3 条。 */
+  const navReported = new Map();
+  function reportNav(reason, extra) {
+    try {
+      const used = navReported.get(reason) || 0;
+      if (used >= 3) return;
+      navReported.set(reason, used + 1);
+      window.piTelemetry?.incident?.("op_failure", {
+        component_id: "navigation",
+        result: "failure",
+        error_type: "unknown",
+        reason,
+        error_detail: `${reason}（栈深 ${cursor + 1} / ${timeline.length}）`,
+        extra: { ...extra, depth: cursor + 1, entries: timeline.length },
+      });
+    } catch { /* 诊断本身出错不影响导航 */ }
+  }
+
+  /** 页面段：hash 是不是 prefix 这一段里的页面（#/settings、#/settings/…、#/settings?…）。 */
+  function inSection(hash, prefix) {
+    return hash === prefix || hash.startsWith(prefix + "/") || hash.startsWith(prefix + "?");
+  }
+
+  /**
+   * 整段退出（「关闭设置」）：从当前页往回找到第一条不属于 prefix 这一段的页面，退栈回到那里。
+   * 不往前压新条目——否则历史里留着设置那一段，之后在会话列表按返回会掉回设置。
+   * 冷启动直达这一段（栈里没有来路）时就地换成 fallbackHash。
+   */
+  function exitSection(prefix, fallbackHash) {
+    if (cursor < 0) initTimeline(location.hash);
+    clearPendingBack();
+    alignToLocation();
+    const base = classify(prefix).hash;
+    let i = cursor;
+    while (i >= 0 && timeline[i] && inSection(timeline[i].hash, base)) i--;
+    if (i >= 0 && i < cursor) { goToIndex(i, "to-index"); return; }
+    if (i === cursor) return; // 当前页本来就不在这一段里
+    replace(fallbackHash || MAIN_HOME);
+  }
+
+  /**
+   * 退到了一条不认识的历史条目（别的世代留下的、时间线里已经没有的）：以它为新的根重建时间线。
+   * 只有带 piNav 的条目才会走到这里——那一定是以前访问过的页面，是「退回去」，不是新打开。
+   * 换一个世代号，剩下那些旧条目之后再碰到也按同样的规则处理，不会和新编号撞车。
+   */
+  function rerootAt(rawHash) {
+    const prev = currentNode();
+    if (prev && prev.space === "miniapp") {
+      const prevSession = miniApps.get(prev.miniAppId);
+      if (prevSession) { prevSession.suspended = true; prevSession.alive = true; }
+      if (prev.kind === "iframe") hideAllIframes();
+    }
+    for (const session of miniApps.values()) session.entryIdx = -1; // 旧下标全部作废，离开小程序时按 entryHash 兜底
+    clearPending();
+    clearPendingBack();
+    GEN = newGen();
+    const info = classify(rawHash);
+    const node = makeNode(0, info, { iframeDepth: 0, entryIdx: -1 });
+    timeline = [node];
+    cursor = 0;
+    lastMove = "pop";
+    if (info.space === "miniapp") {
+      const session = getOrCreateSession(info.id, info.kind, info.homeHash);
+      session.stack = [info.hash];
+      session.iframeDepth = 0;
+      session.suspended = false;
+      session.alive = true;
+    }
+    try { history.replaceState(cloneBaseState({ piNav: node }, true), "", info.hash); } catch { /* 忽略 */ }
+    reportNav("nav-unknown-entry", { from: prev ? prev.kind : "", to: info.kind });
+    syncChrome();
+    return prev;
   }
 
   /** 右上角圆点 ◉：挂起离开当前小程序，退回发起入口（不销毁小程序状态） */
@@ -838,6 +1007,28 @@
   let pendingBack = null;
 
   const stateKey = (st) => { try { return JSON.stringify(st ?? null); } catch { return String(st); } };
+
+  /**
+   * 最近这次历史移动是往回退吗：只有浏览器给得出历史下标（Navigation API）时才下结论，给不出就当不知道。
+   * currententrychange 先于 popstate 派发，这里记下「从第几条来的」。
+   */
+  let navFromIndex = -1;
+  try {
+    window.navigation?.addEventListener?.("currententrychange", (ev) => {
+      const i = ev?.from?.index;
+      navFromIndex = Number.isInteger(i) ? i : -1;
+    });
+  } catch { /* 没有 Navigation API */ }
+  function navIndexNow() {
+    try { const i = window.navigation?.currentEntry?.index; return Number.isInteger(i) ? i : -1; } catch { return -1; }
+  }
+  function traversedBack() {
+    const now = navIndexNow();
+    return now >= 0 && navFromIndex >= 0 && now < navFromIndex;
+  }
+  /** 上一次时间线和浏览器对齐时，浏览器停在第几条历史：用来认出「地址变了但没有新压条目」的就地改写。 */
+  let syncedNavIndex = -1;
+  const markSynced = () => { syncedNavIndex = navIndexNow(); };
 
   /** 栈内最近的、地址与当前不同的节点：强退时落在这里，保证地址真的变了。 */
   function nearestDistinctHash(hash) {
@@ -948,6 +1139,12 @@
    * 自动恢复到上次离开的页面状态。返回 true 表示已重定向并触发了新的 route()，当前这次可跳过。
    */
   function syncBeforeRoute(rawHash) {
+    const handled = syncTimelineBeforeRoute(rawHash);
+    markSynced();
+    return handled;
+  }
+
+  function syncTimelineBeforeRoute(rawHash) {
     const hash = normalizeHash(rawHash);
     if (cursor < 0) {
       initTimeline(hash);
@@ -956,10 +1153,20 @@
     const cur = currentNode();
     const stateNav = readStateNav(history.state);
 
+    if (pendingTraversal) {
+      // 程序化回退还在路上（补跳中）：中间落到的栈内页面不渲染，落到目标页那一下由 popstate 统一渲染
+      if (stateNav && timeline[stateNav.idx] && stateNav.idx !== pendingTraversal.targetIdx) {
+        pendingTraversal.skipped = (pendingTraversal.skipped || 0) + 1;
+        return true;
+      }
+      // 回退途中用户又点进了别的页面（浏览器压了一条新条目）：以用户为准，不再把时间线拉回目标页
+      if (!stateNav) clearPending();
+    }
+
     // 已经对齐到当前时间线节点（由 piRouter 自己或 popstate 更新好）
     if (stateNav && cur && stateNav.idx === cursor && cur.hash === hash) {
       if (pendingPopRoute && pendingPopRoute.idx === cursor && pendingPopRoute.hash === hash) {
-        clearPendingPopRoute();
+        if (--pendingPopRoute.left <= 0) clearPendingPopRoute();
         syncChrome();
         return true;
       }
@@ -986,6 +1193,24 @@
     // 浏览器执行了前进/后退，但 hashchange 先于 popstate 到达：交给下面的对齐逻辑
     if (stateNav && timeline[stateNav.idx] && timeline[stateNav.idx].hash === hash) {
       cursor = stateNav.idx;
+      syncChrome();
+      return false;
+    }
+
+    // 当前条目被页面自己 replaceState 改写、顺手把记号抹掉了（没有新压条目）：原地更新当前节点。
+    // 当成新页面压进时间线的话，时间线会比真实历史多出一截，之后按下标回退就会退过头。
+    if (!stateNav && cur && syncedNavIndex >= 0 && navIndexNow() === syncedNavIndex) {
+      const replaced = classify(hash);
+      if (replaced.hash !== cur.hash) {
+        const nextNode = makeNode(cursor, replaced, { iframeDepth: 0, entryIdx: cur.entryIdx, viaTab: cur.viaTab });
+        timeline[cursor] = nextNode;
+        if (replaced.space === "miniapp") {
+          const session = getOrCreateSession(replaced.id, replaced.kind, replaced.homeHash);
+          if (session.stack.length) session.stack[session.stack.length - 1] = replaced.hash;
+          else session.stack = [replaced.hash];
+        }
+      }
+      try { history.replaceState(cloneBaseState({ piNav: timeline[cursor] }), "", replaced.hash); } catch { /* 忽略 */ }
       syncChrome();
       return false;
     }
@@ -1066,13 +1291,19 @@
 
   /* ---------------------- 系统返回（popstate） ---------------------- */
   window.addEventListener("popstate", (ev) => {
+    // 没有 piNav 的条目是浏览器刚为 <a href> / location.hash 压的新条目（部分浏览器此时也会派发 popstate）：
+    // 那是向前进入，交给 syncBeforeRoute 记节点。
+    const rawNav = ev.state && typeof ev.state === "object" ? ev.state.piNav : null;
+    if (!rawNav || typeof rawNav !== "object") { lastMove = "push"; return; }
+    lastMove = "pop";
+    if (cursor < 0) return; // 时间线还没建：第一次 route() 会按当前条目恢复 / 新建
+    markSynced();
     const stateNav = readStateNav(ev.state);
-    if (!stateNav) return;
 
-    // 1. 若有正在进行的程序化回退（离开小程序 / 回到小程序主页 / 回退内部层）
+    // 1. 若有正在进行的程序化回退（离开小程序 / 回到小程序主页 / 回退内部层 / 整段退出）
     if (pendingTraversal) {
       const p = pendingTraversal;
-      if (stateNav.idx === p.targetIdx) {
+      if (stateNav && stateNav.idx === p.targetIdx) {
         clearPending();
         const prev = currentNode();
         cursor = stateNav.idx;
@@ -1081,18 +1312,38 @@
         syncChrome();
         // 离开小程序 / 回到 SPA 主页时渲染落地页；iframe 内部退层不重绘宿主
         if (p.kind !== "internal" && (!prev || prev.hash !== landed?.hash || prev.kind === "iframe")) {
-          triggerRouteAfterPop(prev?.hash, landed?.hash);
+          // 每一跳最多欠一个 hashchange；途中已经到了的（被 syncBeforeRoute 跳过的）不再算
+          triggerRouteAfterPop(prev?.hash, landed?.hash, (p.hops || 0) + 1 - (p.skipped || 0));
         }
+        return;
+      }
+      // 落点偏了：中间夹着时间线不知道的同址条目（页内 tab 层、待办日历层），一次 history.go 数不准。
+      // 还在栈里就按差值补跳，直到落在目标页；补不动的交给兜底定时器就地落地。
+      if (stateNav && timeline[stateNav.idx] && p.hops < TRAVERSE_HOPS_MAX) {
+        p.hops++;
+        armTraversalTimeout();
+        try { history.go(p.targetIdx - stateNav.idx); } catch { /* 交给兜底定时器 */ }
       }
       return;
     }
 
-    // 2. 浮层历史回退（piNav.idx 没变，仅 piOverlayDepth 变了）：交给 overlay-history.js 处理
+    // 2. 不认识的条目（别的世代 / 时间线里已经没有）：以它为新的根，不当成新打开的页面
+    if (!stateNav || !timeline[stateNav.idx]) {
+      const hash = normalizeHash(location.hash);
+      const prev = currentNode();
+      const sameHash = !!prev && prev.hash === hash;
+      rerootAt(hash);
+      // 地址没变 = 这一下在用户看来什么都没发生：是「退」过来的就再退一步（到头了浏览器自己不动）
+      if (sameHash) { if (traversedBack()) { try { history.back(); } catch { /* 忽略 */ } } return; }
+      triggerRouteAfterPop(prev?.hash, hash);
+      return;
+    }
+
+    // 3. 浮层 / 页内层历史回退（piNav.idx 没变，仅层标记变了）：交给 overlay-history.js / tab-history.js 处理
     if (stateNav.idx === cursor) return;
 
     const prev = currentNode();
     const nextIdx = stateNav.idx;
-    if (!timeline[nextIdx]) return;
     cursor = nextIdx;
     const next = timeline[cursor];
 
@@ -1137,8 +1388,9 @@
       }
     }
 
-    // 6. 落入某个小程序（例如浏览器前进回到小程序）
+    // 6. 落入某个小程序（例如浏览器前进回到小程序；重载后退回小程序页时会话要按时间线补出来）
     if (next.space === "miniapp") {
+      ensureSessionForCurrent();
       const nextSession = miniApps.get(next.miniAppId);
       if (nextSession) nextSession.suspended = false;
     }
@@ -1196,10 +1448,17 @@
   // 统一把「返回」类 <a> 链接转为退栈，避免往前 push 制造系统返回死循环
   document.addEventListener("click", (ev) => {
     if (ev.defaultPrevented) return;
-    const a = ev.target instanceof Element ? ev.target.closest("a.settings-back, a.stats-back, a.rt-origin, a[data-router-back]") : null;
+    const a = ev.target instanceof Element ? ev.target.closest("a.settings-back, a.stats-back, a.rt-origin, a[data-router-back], a[data-router-exit]") : null;
     if (!a || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
     const href = a.getAttribute("href") || "";
     if (!href.startsWith("#/")) return;
+    // 「关闭」这一整段（data-router-exit="#/settings"）：退栈回到进入这一段之前的页面，href 只是没有来路时的落点
+    const section = a.getAttribute("data-router-exit");
+    if (section) {
+      ev.preventDefault();
+      exitSection(section, href);
+      return;
+    }
     // 如果目标正好是上一跳（或者本身是返回按钮），走退栈
     const cur = currentNode();
     const prev = cursor > 0 ? timeline[cursor - 1] : null;
@@ -1225,6 +1484,8 @@
     }
   }
 
+  window.addEventListener("pagehide", persistNow);
+
   window.piRouter = {
     MAIN_HOME,
     BUILTIN_MINIAPPS,
@@ -1236,6 +1497,11 @@
     resetBack,
     back,
     backTo,
+    exitSection,
+    /** 最近一次换页的方向："push" 向前进入 / "pop" 历史回退。记来路（设置 / 统计的返回目标）只认向前进入。 */
+    lastMove: () => lastMove,
+    /** 程序化回退还没落地：中间经过的条目别的历史模块不要处理。 */
+    traversing: () => !!pendingTraversal,
     leaveMiniApp,
     miniAppHome,
     syncBeforeRoute,

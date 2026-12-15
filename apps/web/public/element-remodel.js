@@ -299,7 +299,17 @@
     if (node.nodeType === Node.TEXT_NODE) return document.createTextNode(node.nodeValue || "");
     if (node.nodeType !== Node.ELEMENT_NODE) return null;
     const el = node;
-    if (skip?.has(el) || el.matches(SKIP_CAPTURE)) return null;
+    if (skip?.has(el)) {
+      // 吸附条（sticky）本身占正常流：整条摘走会让后面的内容在舞台里整体上移一截，
+      // 高亮框 / 划线还按实时坐标画，标记就全歪了。克隆里留一个等尺寸的隐形占位。
+      if (getComputedStyle(el).position !== "sticky") return null;
+      const placeholder = piRemodelCloneNode(el, null);
+      if (!placeholder) return null;
+      placeholder.style.setProperty("visibility", "hidden", "important");
+      placeholder.style.setProperty("pointer-events", "none", "important");
+      return placeholder;
+    }
+    if (el.matches(SKIP_CAPTURE)) return null;
     if (CLONE_SKIP_TAGS.has(el.tagName)) return null;
     if (el.tagName === "DIALOG" && !el.hasAttribute("open")) return null;
     const copy = el.cloneNode(false);

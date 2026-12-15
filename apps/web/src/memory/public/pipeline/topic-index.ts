@@ -1,6 +1,7 @@
 import { indexFileNames, slugOf } from '../index-files.js';
 import { isEnforced } from './injection.js';
 import { CROSS_MODULE, GOAL_MODULE, isGoalModule, moduleFromQuery, moduleName } from './modules.js';
+import { isHandedOff } from './handoff.js';
 import type { Topic } from './types.js';
 
 /**
@@ -30,7 +31,8 @@ export const tagOf = (t: Topic): string => (t.domain === 'personal' ? `#个人�
 
 /** 某项目的会话能看到的条目：个人偏好 + 该项目的，素材层不进索引。 */
 export function topicsFor(all: readonly Topic[], project: string | null): Topic[] {
-  return all.filter(t => t.tier !== 'material' && !t.pending && (t.domain === 'personal' || (project !== null && t.project === project)))
+  // 已移交（指针态）的条目由专业 harness 持有，不再进按需索引（第三步 3C）
+  return all.filter(t => t.tier !== 'material' && !t.pending && !isHandedOff(t) && (t.domain === 'personal' || (project !== null && t.project === project)))
     .sort((a, b) => (a.tier === b.tier ? 0 : a.tier === 'A' ? -1 : 1) || b.score - a.score || a.id.localeCompare(b.id));
 }
 

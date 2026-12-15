@@ -15,6 +15,7 @@ import type { DiagnosticTriage } from "./triage.js";
 import type { RepairSessions } from "./repair.js";
 import type { ErrorStatsService } from "../error-stats/service.js";
 import type { SelfHealService } from "../self-heal/service.js";
+import type { HarnessScorecardService } from "../harness-scorecard/service.js";
 import type { FixVerifier } from "./verify.js";
 import { eventFingerprint, fingerprint, redactStack, redactText, shapePath, boundedJson } from "./redact.js";
 import { isBundleTrigger, isSuccessClass, normalizeClientEvent, routeTemplate } from "./events.js";
@@ -56,6 +57,8 @@ export class ServerDiagnostics {
   reverseCheck: ReverseCheckService | undefined;
   /** 修复类提交登记部署时自动做的反向验证（只记录、不拦） */
   autoReverse?: AutoReverseCheck | undefined;
+  /** harness 成绩单（main.ts 接上）：每晚识别用户纠正里的漏网，每周一发上周成绩单 */
+  harnessScorecard?: HarnessScorecardService | undefined;
 
   private manifest: () => ReleaseIdentity | undefined;
 

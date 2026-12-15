@@ -294,7 +294,7 @@ export function rebuildTopic(id: string, prev: Topic | undefined, members: reado
     evidence: evidence.slice(0, EVIDENCE_KEEP),
     ...(prev?.mergedFrom ? { mergedFrom: prev.mergedFrom } : {}),
     history, asOf: signals.lastAt, memberIds: members.map(o => o.id).sort(), basis: memberBasis(members),
-    ...(prev?.origin ? { origin: prev.origin } : {}), ...(prev?.condition ? { condition: prev.condition } : {}), ...(prev?.override ? { override: prev.override } : {}), ...(prev?.imported ? { imported: prev.imported } : {}), ...(prev?.pending ? { pending: prev.pending } : {}), ...(prev?.constraint ? { constraint: prev.constraint } : {}), ...(prev?.autoPromoted ? { autoPromoted: prev.autoPromoted } : {}), ...(prev?.reviewedAt ? { reviewedAt: prev.reviewedAt } : {}), ...(prev?.repeatReviewedAt ? { repeatReviewedAt: prev.repeatReviewedAt } : {})
+    ...(prev?.origin ? { origin: prev.origin } : {}), ...(prev?.condition ? { condition: prev.condition } : {}), ...(prev?.override ? { override: prev.override } : {}), ...(prev?.imported ? { imported: prev.imported } : {}), ...(prev?.pending ? { pending: prev.pending } : {}), ...(prev?.constraint ? { constraint: prev.constraint } : {}), ...(prev?.autoPromoted ? { autoPromoted: prev.autoPromoted } : {}), ...(prev?.reviewedAt ? { reviewedAt: prev.reviewedAt } : {}), ...(prev?.repeatReviewedAt ? { repeatReviewedAt: prev.repeatReviewedAt } : {}), ...(prev?.ownership ? { ownership: prev.ownership } : {}), ...(prev?.injectMode ? { injectMode: prev.injectMode } : {}), ...(prev?.handoff ? { handoff: prev.handoff } : {})
   };
 }
 

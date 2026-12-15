@@ -1,4 +1,5 @@
-/* 研发 harness（settings → 基础）：只读。外壳与行列表复用 .card / .settings-rows / .badge / .rt-chips + .filter-chip / .error-state / .empty。 */
+/* 研发 harness（settings → 基础）：只读。外壳与行列表复用 .card / .settings-rows / .badge / .rt-chips + .filter-chip / .error-state / .empty。
+ * .dvh-app 下的 .dvh-* 同时是四个 harness 首页共用的骨架样式（app.js piHarness）：设计 / 安全 / 记忆首页外层也包 .dvh-app。 */
 .dvh-app { min-width: 0; width: 100%; overflow-x: clip; color: var(--text); font-size: var(--fs-base); line-height: 1.6; padding-bottom: var(--safe-area-inset-bottom); }
 .dvh-app [hidden] { display: none !important; }
 .dvh-app :is(h1, h2, h3, p) { margin: 0; }
@@ -25,6 +26,15 @@
 .dvh-app .dvh-subhead b { font-size: var(--fs-base); }
 .dvh-app .dvh-file { overflow-wrap: anywhere; }
 .dvh-app .dvh-count { flex: none; color: var(--muted); font-size: var(--fs-sm); font-variant-numeric: tabular-nums; }
+
+/* 首页共用：待你处理入口卡的类别标签、概况下的一行灰字、行首图标、二级页说明 */
+.dvh-app .dvh-tags { display: flex; flex-wrap: wrap; gap: var(--sp-1); margin-top: var(--sp-1); }
+.dvh-app .dvh-stats-note { margin-top: var(--sp-2); color: var(--muted); font-size: var(--fs-sm); overflow-wrap: anywhere; }
+.dvh-app button.dvh-stats-note { position: relative; display: block; width: 100%; padding: 0; border: 0; background: none; font: inherit; font-size: var(--fs-sm); text-align: start; cursor: pointer; }
+.dvh-app button.dvh-stats-note::after { content: ""; position: absolute; inset: calc(var(--sp-3) * -1) 0; }
+.dvh-app button.dvh-row { color: inherit; text-align: start; }
+.dvh-app .dvh-lead { flex: none; }
+.dvh-app .dvh-sub-intro { margin-bottom: var(--sp-3); color: var(--muted); font-size: var(--fs-sm); }
 
 /* 指标格：手机两列，桌面四列；返工三格一行 */
 .dvh-app .dvh-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-2); margin: 0; }

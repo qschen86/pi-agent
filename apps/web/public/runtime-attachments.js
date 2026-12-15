@@ -424,7 +424,16 @@ function rtAttachmentUrl(i, session, thumbnail = false, download = false) {
   if (download) params.push("download=1");
   return `/api/runtime-attachments/${encodeURIComponent(i.attachmentId)}${params.length ? "?" + params.join("&") : ""}`;
 }
-function rtOpenFileAttachment(i, session) {
+function rtOfficeAttachment(i) {
+  return /\.(doc|xls|ppt)x?$/i.test(i.originalName||"") && typeof openUnifiedPreview === "function";
+}
+function rtOpenFileAttachment(i, session, trigger) {
+  if(rtOfficeAttachment(i)){
+    const address = rtAttachmentUrl(i, session);
+    const url = address + (address.includes("?") ? "&" : "?") + "office=1";
+    return openUnifiedPreview({name:i.originalName,copyMode:"none",sourceKind:"attachment",
+      load:async()=>({mode:"office"}),mediaUrlFor:()=>({url})},trigger||document.activeElement);
+  }
   const spec = rtMatchFileSpec(i?.mimeType, i?.originalName);
   const url = rtAttachmentUrl(i, session, false, !spec?.inlinePreview);
   if (spec?.inlinePreview) {
@@ -466,8 +475,12 @@ function rtAttachmentHistory(images, session) {
       return h("a", {
         class: "rt-attachment-card rt-attachment-file-card",
         href: url,
+        ...(rtOfficeAttachment(i) ? {onclick:ev=>{
+          if(ev.metaKey||ev.ctrlKey||ev.shiftKey||ev.altKey)return;
+          ev.preventDefault();void rtOpenFileAttachment(i,session,ev.currentTarget);
+        }} : {}),
         ...(spec?.inlinePreview ? { target: "_blank", rel: "noopener" } : { download: i.originalName || "file", rel: "noopener" }),
-        "aria-label": `${spec?.inlinePreview ? "打开" : "下载"}文件 ${i.originalName}`
+        "aria-label": `${rtOfficeAttachment(i) ? "预览" : spec?.inlinePreview ? "打开" : "下载"}文件 ${i.originalName}`
       },
         h("span", { class: "rt-file-badge" }, label),
         h("span", { class: "rt-attachment-name" }, i.originalName),

@@ -1,5 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
+import { gzipSync } from "node:zlib";
 import { afterEach, describe, expect, it } from "vitest";
 import { LocalPrivacyProxy, PrivacyGuardEngine } from "../src/index.js";
 
@@ -253,6 +254,64 @@ describe("LocalPrivacyProxy", () => {
     route.dispose();
     const denied = await fetch(`${route.proxyBaseUrl}/v1/chat/completions`, { method: "POST" });
     expect(denied.status).toBe(401);
+  });
+
+  it("fails closed: never forwards a raw body when anonymization throws or the body cannot be parsed", async () => {
+    const secret = "联系 zhang.san@example.com 讨论报价";
+    const upstream = await startMockUpstream((_req, _body, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    cleanups.push(() => upstream.close());
+
+    const engine = new PrivacyGuardEngine();
+    engine.anonymize = async () => {
+      throw new Error("vault unavailable");
+    };
+    const proxy = new LocalPrivacyProxy({ engine });
+    await proxy.start();
+    cleanups.push(() => proxy.close());
+    const anthropic = proxy.registerRoute({ sessionId: "sess-fail-closed-a", upstreamBaseUrl: upstream.url, protocol: "anthropic" });
+    const openai = proxy.registerRoute({ sessionId: "sess-fail-closed-o", upstreamBaseUrl: upstream.url, protocol: "openai" });
+
+    // 1) 脱敏抛错
+    const thrown = await fetch(`${anthropic.proxyBaseUrl}/v1/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "claude-test", messages: [{ role: "user", content: secret }] })
+    });
+    expect(thrown.status).toBe(400);
+    const thrownJson = (await thrown.json()) as { type: string; error: { message: string } };
+    expect(thrownJson.type).toBe("error");
+    expect(JSON.stringify(thrownJson)).not.toContain("zhang.san");
+
+    // 2) 声明 JSON 但解析不了
+    const malformed = await fetch(`${openai.proxyBaseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: `{"messages":[{"role":"user","content":"${secret}"}`
+    });
+    expect(malformed.status).toBe(400);
+
+    // 3) 非 JSON 请求体
+    const plain = await fetch(`${openai.proxyBaseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body: secret
+    });
+    expect(plain.status).toBe(400);
+    const plainJson = (await plain.json()) as { error: { code: string } };
+    expect(plainJson.error.code).toBe("privacy_guard_unsanitized");
+
+    // 4) 压缩过的 JSON（代理读不到明文就不能脱敏）
+    const gz = await fetch(`${openai.proxyBaseUrl}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "content-encoding": "gzip" },
+      body: new Uint8Array(gzipSync(JSON.stringify({ messages: [{ role: "user", content: secret }] })))
+    });
+    expect(gz.status).toBe(400);
+
+    expect(upstream.requests).toHaveLength(0);
   });
 
   it("sanitizes OpenAI Responses API SSE output_text and function_call_arguments", async () => {

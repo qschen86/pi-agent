@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelInvocationPort, ModelResponse, RoleModelConfig } from "@pi-agent/model-port";
 import { RuntimeSessionManager } from "../src/manager.js";
-import { MAX_REPLIES, QUICK_REPLY_CONFIG, RETRY_REPLY, deploymentQuickReply, lastAssistantMessage, lastDeploymentOutcome, canonicalizeQuickActions, quickReplyPrompt, validateQuickReplies, withDeploymentPriority } from "../src/quick-replies.js";
+import { MAX_REPLIES, QUICK_REPLY_CONFIG, RETRY_REPLY, deploymentQuickReply, lastAssistantMessage, lastDeploymentOutcome, canonicalizeQuickActions, quickReplyPrompt, quotaInterruptedReplies, validateQuickReplies, withDeploymentPriority } from "../src/quick-replies.js";
 import type { ProjectedEvent } from "../src/types.js";
 import { FakeDriver, ev, until, tick } from "./fake-driver.js";
 
@@ -36,6 +36,8 @@ async function finishedTurn(text = "有两个方案：A（推荐）复用标题�
   t.sink.event(ev("codex:item:a1", text));
   return { id, t };
 }
+const ARCHIVE_REPLY = deploymentQuickReply({ kind: "success", eventKey: "", headline: "" });
+const REDEPLOY_REPLY = deploymentQuickReply({ kind: "failed", eventKey: "", headline: "" });
 const quickCalls = () => port.complete.mock.calls.filter(([c]) => (c as RoleModelConfig).role === "quickReply");
 
 describe("quick reply contract", () => {
@@ -54,6 +56,34 @@ describe("quick reply contract", () => {
     expect(validateQuickReplies({ replies: [{ label: "", text: "x" }] })).not.toEqual([]);
     expect(validateQuickReplies({ options: [] })).not.toEqual([]);
     expect(validateQuickReplies([])).not.toEqual([]);
+  });
+
+  it("keeps an optional detail per reply, clamped, and drops blank / non-string / text-duplicate details", () => {
+    const long = "说明".repeat(200);
+    const value = { replies: [
+      { label: "采用方案 A", text: "用方案 A", detail: "  只改前端，改动最小；旧数据不显示说明。  " },
+      { label: "方案 B", text: "用方案 B", detail: long },
+      { label: "先不改", text: "先不改", detail: "" },
+      { label: "继续", text: "继续。", detail: ["x"] }
+    ] } as { replies: Array<Record<string, unknown>> };
+    expect(validateQuickReplies(value)).toEqual([]);
+    expect(value.replies[0]).toEqual({ label: "采用方案 A", text: "用方案 A", detail: "只改前端，改动最小；旧数据不显示说明。" });
+    expect(Array.from(value.replies[1]!.detail as string).length).toBeLessThanOrEqual(160);
+    expect(value.replies[2]).not.toHaveProperty("detail");
+    expect(validateQuickReplies({ replies: [{ label: "继续", text: "继续。", detail: ["x"] }] })).toEqual([]);
+    const dup = { replies: [{ label: "继续", text: "继续完善细节。", detail: "继续完善细节。" }] } as { replies: Array<Record<string, unknown>> };
+    validateQuickReplies(dup);
+    expect(dup.replies[0]).not.toHaveProperty("detail");
+    const p = quickReplyPrompt("A 还是 B？");
+    expect(p).toContain("- detail：");
+    expect(p).toContain('"detail":"…"');
+    expect(QUICK_REPLY_CONFIG.promptVersion).toBe("quick-reply@7");
+  });
+
+  it("gives every platform-built reply a fixed detail", () => {
+    expect(RETRY_REPLY.detail).toBeTruthy();
+    expect(deploymentQuickReply({ kind: "success", eventKey: "ok", headline: "" }).detail).toContain("归档");
+    expect(deploymentQuickReply({ kind: "failed", eventKey: "bad", headline: "" }).detail).toContain("部署");
   });
 
   it("keeps deploy / archive actions and drops unknown actions", () => {
@@ -147,12 +177,12 @@ describe("quick reply contract", () => {
     expect(lastDeploymentOutcome([e("rej", "user", "[pi-agent 自动部署通知] 没有部署 abcdef1：线上是 1234567，它不在这个提交的历史里。", 6)], 6)?.sha).toBeUndefined();
     expect(lastDeploymentOutcome([e("skip", "user", "[pi-agent 自动部署通知] 等空闲超时，放弃部署 abcdef1；线上仍是 1234567。", 5)], 5)?.kind).toBe("failed");
 
-    expect(deploymentQuickReply({ kind: "success", eventKey: "ok", headline: "" })).toEqual({ label: "归档会话", text: "归档这个会话。", action: "archive" });
-    expect(deploymentQuickReply({ kind: "failed", eventKey: "bad", headline: "" })).toEqual({ label: "重新部署", text: "请重新部署这个会话的改动。", action: "deploy" });
+    expect(deploymentQuickReply({ kind: "success", eventKey: "ok", headline: "" })).toMatchObject({ label: "归档会话", text: "归档这个会话。", action: "archive" });
+    expect(deploymentQuickReply({ kind: "failed", eventKey: "bad", headline: "" })).toMatchObject({ label: "重新部署", text: "请重新部署这个会话的改动。", action: "deploy" });
     const model = { state: "ready" as const, eventKey: "a1", replies: [{ label: "验证", text: "继续验证。" }, { label: "部署", text: "再部署一次。", action: "deploy" as const }] };
     expect(withDeploymentPriority(model, { kind: "success", eventKey: "ok", headline: "" })).toEqual({
       state: "ready", eventKey: "a1", deployment: "success", replies: [
-        { label: "归档会话", text: "归档这个会话。", action: "archive" },
+        ARCHIVE_REPLY,
         { label: "验证", text: "继续验证。" }
       ]
     });
@@ -184,8 +214,7 @@ describe("manager quick replies", () => {
     await until(() => mgr.store.binding(id)!.status === "interrupted");
     expect(mgr.store.binding(id)!.turns.at(-1)!.quotaFailure).toBe(true);
     expect(await mgr.quickReplies(id)).toEqual({ state: "ready", eventKey: "codex:item:a1", replies: [
-      { label: "恢复后继续", text: "额度已恢复，请从刚才中断的地方继续，已经完成的部分不用重做。" },
-      { label: "重试本轮", text: "请重试刚才因额度中断的这一步，已经完成的部分不用重做。" }
+      ...quotaInterruptedReplies()
     ] });
     expect(quickCalls()).toHaveLength(0);
   });
@@ -222,8 +251,7 @@ describe("manager quick replies", () => {
     driver.turns[0]!.finish({ status: "interrupted", reason: "You've hit your session limit · resets 3am" });
     await until(() => mgr.store.binding(id)!.status === "interrupted");
     expect(await mgr.quickReplies(id)).toEqual({ state: "ready", eventKey: "turn:turn-1", replies: [
-      { label: "恢复后继续", text: "额度已恢复，请从刚才中断的地方继续，已经完成的部分不用重做。" },
-      { label: "重试本轮", text: "请重试刚才因额度中断的这一步，已经完成的部分不用重做。" }
+      ...quotaInterruptedReplies()
     ] });
     expect(quickCalls()).toHaveLength(0);
   });
@@ -333,7 +361,7 @@ describe("manager quick replies", () => {
       result: { ...raw, state: "ready" as const, replies: [{ label: "部署上线", text: "可以，空闲时部署。", action: "deploy" as const }, ...raw.replies] }, cacheable: true
     }));
     mgr.setQuickReplyFinalizer(finalizer);
-    quick.mockImplementationOnce(async () => reply([{ label: "采用方案 A", text: "用方案 A" }]));
+    quick.mockImplementationOnce(async () => reply([{ label: "采用方案 A", text: "用方案 A", detail: "复用标题模型端口，改动最小。" }]));
     const sessionEvents: string[] = [];
     mgr.on("session", (u: { platformSessionId: string }) => sessionEvents.push(u.platformSessionId));
     t.finish({ status: "completed" });
@@ -342,7 +370,7 @@ describe("manager quick replies", () => {
     // 不需要有人请求：一轮结束后服务端自己算好并存下来
     await until(() => !!mgr.store.binding(id)!.quickReplies);
     const stored = mgr.store.binding(id)!.quickReplies!;
-    expect(stored).toMatchObject({ eventKey: "codex:item:a1", replies: [{ label: "部署", action: "deploy" }, { label: "采用方案 A", text: "用方案 A" }] });
+    expect(stored).toMatchObject({ eventKey: "codex:item:a1", replies: [{ label: "部署", action: "deploy" }, { label: "采用方案 A", text: "用方案 A", detail: "复用标题模型端口，改动最小。" }] });
     expect(mgr.store.binding(id)!.bindingRevision).toBe(revision);
     // 随会话详情带出，并推了一次会话更新
     expect((await mgr.view(id)).session.quickReplies?.eventKey).toBe("codex:item:a1");
@@ -447,7 +475,7 @@ describe("manager quick replies", () => {
     expect(result.state).toBe("ready");
     expect(result.eventKey).toBe("codex:item:a2");
     expect(result.replies).toEqual([
-      { label: "归档会话", text: "归档这个会话。", action: "archive" },
+      ARCHIVE_REPLY,
       { label: "继续验证", text: "我继续验证这一版。" },
       { label: "总结", text: "总结这一轮改动。" }
     ]);
@@ -464,7 +492,7 @@ describe("manager quick replies", () => {
     driver.turns[1]!.sink.event(ev("codex:item:a2", "部署失败，要我看日志吗？"));
     driver.turns[1]!.finish({ status: "completed" });
     await until(() => quickCalls().length === 2);
-    expect((await mgr.quickReplies(id)).replies[0]).toEqual({ label: "重新部署", text: "请重新部署这个会话的改动。", action: "deploy" });
+    expect((await mgr.quickReplies(id)).replies[0]).toEqual(REDEPLOY_REPLY);
     expect((await mgr.directory({ source: "chat", includeHistory: false })).entries.find(e => e.id === id)?.quickAction)
       .toEqual({ action: "deploy", label: "重新部署", eventKey: "codex:item:a2" });
   });
@@ -482,7 +510,7 @@ describe("manager quick replies", () => {
     const result = await mgr.quickReplies(id);
     expect(result.state).toBe("ready");
     expect(result.eventKey).toMatch(/^user:/);
-    expect(result.replies).toEqual([{ label: "归档会话", text: "归档这个会话。", action: "archive" }]);
+    expect(result.replies).toMatchObject([{ label: "归档会话", text: "归档这个会话。", action: "archive" }]);
     expect(quickCalls()).toHaveLength(before);
     expect(mgr.store.binding(id)!.quickAction).toEqual({ action: "archive", label: "归档会话", eventKey: result.eventKey });
   });
@@ -506,7 +534,7 @@ describe("manager quick replies", () => {
     // 快捷回复自动切到「归档会话」
     const qr = await mgr.quickReplies(id);
     expect(qr.deployment).toBe("success");
-    expect(qr.replies[0]).toEqual({ label: "归档会话", text: "归档这个会话。", action: "archive" });
+    expect(qr.replies[0]).toEqual(ARCHIVE_REPLY);
     // 消息导航索引包含该部署地标
     const nav = await mgr.messageIndex(id);
     expect(nav.items.some((item) => item.key === r1.event.key && item.type === "deployment" && item.summary === "部署成功 · 16d904a")).toBe(true);

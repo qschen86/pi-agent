@@ -3,7 +3,7 @@ import type { QuickReply, QuickReplyResult } from "@pi-agent/runtime-sessions";
 import type { DeployInfo } from "./deploy-queue.js";
 
 /** 模型仍返回空数组时的最后兜底：保证每一轮结束后输入框上方都有可点的下一步。 */
-export const CONTINUE_REPLY = { label: "继续", text: "继续。" } as const;
+export const CONTINUE_REPLY = { label: "继续", text: "继续。", detail: "让助手按刚才的思路接着做下去。" } as const;
 export const RETRY_REPLY = PLATFORM_RETRY_REPLY;
 
 type DeployState = Pick<DeployInfo, "eligible" | "mode" | "worktree"> | null | undefined;
@@ -21,6 +21,7 @@ function deployReply(deploy: NonNullable<DeployState>): QuickReply {
   return {
     label: worktree ? "提交并部署" : "部署",
     text: worktree ? "可以，提交并在空闲时部署。" : "可以，空闲时部署。",
+    detail: worktree ? "提交这个会话的改动，等平台空闲时部署上线，结果会发回这个会话。" : "等平台空闲时部署上线，结果会发回这个会话。",
     action: "deploy"
   };
 }

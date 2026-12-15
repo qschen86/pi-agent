@@ -13,6 +13,7 @@ import { activeRuleOf, isEnforced } from './injection.js';
 import { draftRule, validateDraft, type RuleDraft } from './rule-draft.js';
 import { enforcementRule, enforcementRuleCatalog, type EnforcementRuleInfo } from '../../../../../../packages/runtime-sessions/src/memory-enforcement.js';
 import { runPipeline } from './job.js';
+import { applyAuditItem, applyHandoffAction, auditEstimate, harnessCarrierCatalog, HARNESS_LABEL, runOwnershipAudit, setInjectMode, setOwnership, type HandoffAction, type HandoffActionInput } from './handoff.js';
 import { applyRedistill, parseScope, scopeLabel, summarize, workOf, type DistillEstimate, type RedistillScope } from './incremental.js';
 import { CROSS_MODULE, moduleFromQuery, moduleIds, moduleName, resolveModule } from './modules.js';
 import { PipelineStore } from './store.js';
@@ -20,7 +21,7 @@ import { appendChanges, diffChanges } from './changes.js';
 import { applyReviewUnits, prepareManualReview, type ReviewSummary } from './manual-review.js';
 import type { HeldDistill, PipelineState } from './types.js';
 import { rebuildTopic, topicIdFor } from './topics.js';
-import { HUMAN_SCOPE_KEEP, PERSONAL_SUBS, PROGRESS_SUB, trimRuns, type ChangeEntry, type RuleSpec, type Domain, type HumanScopeLabel, type Observation, type PendingObservation, type PersonalSub, type RunRecord, type Shipped, type Tier, type Topic } from './types.js';
+import { HUMAN_SCOPE_KEEP, PERSONAL_SUBS, PROGRESS_SUB, trimRuns, type ChangeEntry, type RuleSpec, type Domain, type HumanScopeLabel, type Observation, type PendingObservation, type PersonalSub, type RunRecord, type Shipped, type Tier, type Topic, type TopicHandoff, type TopicOwnership } from './types.js';
 
 export const FEED_UNREAD_DEFAULT_DAYS = 7;
 /** 不计入未读的变更来源：用户自己的裁决 */
@@ -93,7 +94,12 @@ export interface PipelineServiceOptions {
   onHeld?: (held: HeldDistill) => void;
   /** 测试用：覆盖闸门上限 */
   fuse?: { sessions: number; tokens: number };
+  /** 仓库根目录：存量归属审计从这里读专业 harness 载体目录（docs/design、AGENTS.md）；不给就只用内置的研发 / 安全底线 */
+  repoRoot?: string;
 }
+
+/** 存量归属审计的结果（第三步 3C） */
+export interface OwnershipAuditResult { at: string; audited: number; proposed: number; updated: number; failures: number; calls: number }
 
 /** 手动重新提炼的预估（v4.33）：先给人看，带 token 回来确认才执行。 */
 export interface RedistillPlan { token: string; scope: RedistillScope; label: string; estimate: DistillEstimate; sessionIds: number; expiresAt: string }
@@ -724,6 +730,109 @@ export class PipelineService {
       this.store.write(st);
       return { topicId: t.id, topic: t.topic, repeatReviewedAt: at, change };
     } finally { release(); }
+  }
+
+  /**
+   * 第三步 3C 的人工动作共用：锁住状态 → 改一条公共层条目 → 记一条变更 → 落盘并刷新索引。
+   * fn 抛出的普通错误当作输入不合法（invalid-input）。
+   */
+  private mutateTopic<R>(topicId: string, kind: string, fn: (t: Topic, now: Date) => { note: string; result: R }): R & { topicId: string; topic: string; change: ChangeEntry } {
+    if (this.running) throw new PipelineError('busy', '流水线正在运行，稍后再试');
+    const release = this.store.acquire(this.now().getTime());
+    if (!release) throw new PipelineError('busy', '别的进程正在运行流水线，稍后再试');
+    try {
+      const st = this.store.read();
+      const t = st.topics[topicId];
+      if (!t || t.pending) throw new PipelineError('not-found', '这条记忆不在了（可能已被合并或移除）');
+      if (t.tier === 'material') throw new PipelineError('invalid-input', '素材层条目不参与分流与移交');
+      const now = this.now();
+      let out: { note: string; result: R };
+      try { out = fn(t, now); } catch (e) { throw e instanceof PipelineError ? e : new PipelineError('invalid-input', (e as Error).message || '操作失败'); }
+      const at = now.toISOString();
+      const change: ChangeEntry = {
+        id: createHash('sha256').update(`${at}|human|${kind}|${t.id}|${out.note}`).digest('hex').slice(0, 12),
+        at, kind: 'updated', topicId: t.id, topic: t.topic, statement: t.statement,
+        tier: t.tier, domain: t.domain, project: t.project, trigger: 'human', note: out.note
+      };
+      appendChanges(st, [change]);
+      this.store.write(st);
+      try { this.opts.onChange?.(); } catch { /* 索引下次读取时会重新生成 */ }
+      return { ...out.result, topicId: t.id, topic: t.topic, change };
+    } finally { release(); }
+  }
+
+  /** 人工指定领域归属（第三步 3C）：by='human'，之后自动判定与审计都不再改。 */
+  setOwnership(topicId: string, input: { area?: unknown }): { topicId: string; topic: string; ownership: TopicOwnership; handoff: TopicHandoff | null; change: ChangeEntry } {
+    return this.mutateTopic(topicId, 'ownership', t => {
+      const note = setOwnership(t, input.area, this.now());
+      return { note, result: { ownership: t.ownership!, handoff: t.handoff ?? null } };
+    });
+  }
+
+  /** 正文注入方式（第三步 3C）：rule-only = 正文已在 AGENTS.md 等处，不重复注入正文，强约束检查照常。 */
+  setInjectMode(topicId: string, input: { mode?: unknown }): { topicId: string; topic: string; injectMode: 'full' | 'rule-only'; change: ChangeEntry } {
+    return this.mutateTopic(topicId, 'inject-mode', t => {
+      const note = setInjectMode(t, input.mode);
+      return { note, result: { injectMode: t.injectMode ?? 'full' } };
+    });
+  }
+
+  /** 移交通道的一步（第三步 3C）：提议 / 批准 / 切指针 / 驳回 / 恢复注入。 */
+  handoffAction(topicId: string, input: HandoffActionInput): { topicId: string; topic: string; action: HandoffAction; handoff: TopicHandoff | null; change: ChangeEntry } {
+    return this.mutateTopic(topicId, 'handoff', (t, now) => {
+      const r = applyHandoffAction(t, input, now);
+      return { note: r.note, result: { action: r.action, handoff: t.handoff ?? null } };
+    });
+  }
+
+  private lastAudit: OwnershipAuditResult | null = null;
+  private auditing = false;
+
+  /** 存量归属审计的预估（先给人看：多少条、几次调用、大约多少 token）。 */
+  ownershipAuditEstimate(): { items: number; calls: number; estTokens: number; running: boolean; last: OwnershipAuditResult | null } {
+    const st = this.store.read();
+    return { ...auditEstimate(Object.values(st.topics), harnessCarrierCatalog(this.opts.repoRoot)), running: this.auditing, last: this.lastAudit };
+  }
+
+  /**
+   * 存量归属审计（第三步 3C，人手动发起，一次性）：对照专业 harness 现有载体逐条给归属与覆盖关系，专业领域的出「移交提议」。
+   * 模型调用期间不持锁；回来后重新读状态，只写还在的条目，人指定的归属不改。
+   */
+  async auditOwnership(): Promise<OwnershipAuditResult> {
+    if (this.auditing) throw new PipelineError('busy', '归属审计正在进行，稍后再看结果');
+    if (this.running) throw new PipelineError('busy', '流水线正在运行，稍后再试');
+    this.auditing = true;
+    try {
+      const snapshot = Object.values(this.store.read().topics);
+      const r = await runOwnershipAudit(this.opts.port, snapshot, harnessCarrierCatalog(this.opts.repoRoot));
+      const release = this.store.acquire(this.now().getTime());
+      if (!release) throw new PipelineError('busy', '别的进程正在运行流水线，稍后再试');
+      let proposed = 0, updated = 0, audited = 0;
+      const now = this.now(), at = now.toISOString();
+      try {
+        const st = this.store.read();
+        const changes: ChangeEntry[] = [];
+        for (const item of r.items) {
+          const t = st.topics[item.id];
+          if (!t || t.pending || t.tier === 'material') continue;
+          audited++;
+          const res = applyAuditItem(t, item, now);
+          if (res === 'proposed') {
+            proposed++;
+            changes.push({
+              id: createHash('sha256').update(`${at}|audit|${t.id}`).digest('hex').slice(0, 12),
+              at, kind: 'updated', topicId: t.id, topic: t.topic, statement: t.statement, tier: t.tier, domain: t.domain, project: t.project, trigger: 'manual',
+              note: `归属审计：建议移交${t.handoff ? `${HARNESS_LABEL[t.handoff.targetHarness]} · ${t.handoff.carrier}` : ''}`
+            });
+          } else if (res === 'updated') updated++;
+        }
+        if (changes.length) appendChanges(st, changes);
+        this.store.write(st);
+      } finally { release(); }
+      try { this.opts.onChange?.(); } catch { /* 索引下次读取时会重新生成 */ }
+      this.lastAudit = { at, audited, proposed, updated, failures: r.failures, calls: r.calls };
+      return this.lastAudit;
+    } finally { this.auditing = false; }
   }
 
   /** 确认强约束时带上来的规则：四要素必须齐全、合格（和 DeepSeek 写出来时的校验一样）。 */

@@ -225,7 +225,7 @@ function rtRecoveryRow(e, sid, time, flags) {
 /* ------------------------------ 回合收束卡片（方案 A · 结论头条） ------------------------------ */
 
 const RT_EDIT_TOOL_RE = /^(?:edit|write|multiedit|notebookedit|edit_file|write_file|apply_patch|replace_file_content|multi_replace_file_content)$/i;
-const RT_CARD_FILE_EXT_RE = /\.(md|html?|pdf|svg)$/i;
+const RT_CARD_FILE_EXT_RE = /\.(md|html?|pdf|svg|docx?|pptx?|xlsx?)$/i;
 
 /** 从一轮的工具调用中确定性统计改过的文件数（去重路径，绝不靠模型猜）。 */
 function rtTurnEditedFiles(turnEvents) {
@@ -480,8 +480,23 @@ function rtInspectionRuleBlocks(c) {
     ...groups.map(g => h("div", { class: "rt-insp-rulegroup" }, h("span", { class: "rt-insp-rulename" }, `${g.name} ${g.items.length}`),
       h("span", { class: "rt-insp-blocks" }, ...g.items.map(r => h("i", { class: `rt-insp-block is-${r.s}`, title: `${r.id} ${r.title}：${RT_INSPECTION_CELL[r.s]?.[1] || r.s}`, "aria-label": `${r.id} ${r.title}：${RT_INSPECTION_CELL[r.s]?.[1] || r.s}` }))))));
 }
+/** 体检卡来自云端 / 本地缓存的事件，字段可能缺（旧版本卡、半截事件）：渲染前把数组 / 计数字段补齐，缺什么都不抛错 */
+function rtInspectionSafe(c) {
+  const o = c && typeof c === "object" ? c : {};
+  const list = v => Array.isArray(v) ? v : [];
+  const num = v => Number.isFinite(v) ? v : 0;
+  const menu = o.scope?.menu;
+  const r = o.result && typeof o.result === "object" ? o.result : null;
+  return {
+    ...o, routes: list(o.routes), excluded: list(o.excluded), scenes: list(o.scenes), ruleItems: list(o.ruleItems), scenarios: num(o.scenarios),
+    scope: o.scope && typeof o.scope === "object" ? { ...o.scope, menu: menu && typeof menu === "object" ? { ...menu, routes: list(menu.routes), viewports: list(menu.viewports), themes: list(menu.themes), states: list(menu.states), unavailable: list(menu.unavailable) } : menu } : o.scope,
+    result: r ? { ...r, findings: { Critical: num(r.findings?.Critical), Major: num(r.findings?.Major), Minor: num(r.findings?.Minor), Suggestion: num(r.findings?.Suggestion) }, top: list(r.top),
+      scenesPassed: num(r.scenesPassed), scenesTotal: num(r.scenesTotal), rulesPassed: num(r.rulesPassed), rulesFailed: num(r.rulesFailed), rulesTotal: num(r.rulesTotal) } : o.result
+  };
+}
 /** 结果区：三个数、没查到的、问题清单（全部要点在面板，流内只列前 3 个） */
 function rtInspectionResult(c, sid, { all = false } = {}) {
+  c = rtInspectionSafe(c);
   const r = c.result;
   const issues = r.findings.Critical + r.findings.Major + r.findings.Minor + r.findings.Suggestion;
   const n = rtInspectionCounts(c);
@@ -611,8 +626,8 @@ function rtInspectionScopeCard(e, sid, ctx) {
   return h("div", { "data-ev-key": e.key, "data-ev-seq": String(e.seq), class: "rt-row assistant has-turn-card" }, section, ctx.flags, h("div", { class: "rt-row-meta" }, ctx.time, ctx.meta));
 }
 function rtInspectionCard(e, sid, ctx) {
-  const c = e.inspection;
-  if (c.phase === "scoping" && c.scope) return rtInspectionScopeCard(e, sid, ctx);
+  const c = rtInspectionSafe(e.inspection);
+  if (c.phase === "scoping" && c.scope?.menu) return rtInspectionScopeCard({ ...e, inspection: c }, sid, ctx);
   const done = c.phase === "done" && c.result;
   const [tone, glyph, title] = done ? c.result.stopReason ? ["warn", "!", "体检未完成"] : RT_INSPECTION_VERDICT[c.result.verdict] || RT_INSPECTION_VERDICT.partial : ["run", "…", "体检进行中"];
   const n = rtInspectionCounts(c);
@@ -1623,7 +1638,8 @@ function rtDigestCard(d, sid = rtId()) {
   if (preferred) {
     const name = preferred.getAttribute("aria-label");
     if (name) preferred.setAttribute("aria-label", `${name}，推荐`);
-    preferred.append(h("span", { class: `badge rt-tc-recommend${d.isLatest ? " accent" : ""}` }, "推荐"));
+    // 只读选项末尾有 ⓘ：推荐标记放在它前面
+    preferred.insertBefore(h("span", { class: `badge rt-tc-recommend${d.isLatest ? " accent" : ""}` }, "推荐"), preferred.querySelector(":scope > .rt-qr-info"));
   }
   const ask = !pending && !d.deployed && (data.decision || actions) ? h("div", { class: `rt-tc-ask${data.decision ? " has-decision" : " is-next"}` },
     h("div", { class: "rt-tc-ask-k" }, data.decision ? h("span", { class: "rt-dg-dot", "aria-hidden": "true" }) : null, data.decision ? "需要你决定" : "下一步"),

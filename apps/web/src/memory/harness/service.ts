@@ -7,7 +7,9 @@ import { dailyBeijingSchedule, registerPlatformScheduledTask } from '../../platf
 import type { ServiceNoticeInput } from '../../service-notifications.js';
 import { enforcementRule, isModelRule, memoryCheckResults, runNodeRules, type ActiveRule } from '../../../../../packages/runtime-sessions/src/memory-enforcement.js';
 import type { UserConfirmationFact } from '../../../../../packages/runtime-sessions/src/memory-probes.js';
-import type { ChangeEntry, Topic } from '../public/pipeline/types.js';
+import type { ChangeEntry, Topic, TopicHandoff, TopicOwnership } from '../public/pipeline/types.js';
+import type { HandoffActionInput } from '../public/pipeline/handoff.js';
+import type { OwnershipAuditResult } from '../public/pipeline/service.js';
 import { activeRuleOf, isEnforced } from '../public/pipeline/injection.js';
 import { MemoryLedger, type CheckAction, type CheckResult, type LedgerInput, type LedgerLine, type LedgerLookupKind, type LedgerOrigin } from './ledger.js';
 import { attentionItems, buildChains, detectRepeats, FP_RECENT, FP_THRESHOLD, ruleRows, ruleTurnRows, softConstraintSignal, topicRows, turnRecords, windowMetrics, type AttentionItem, type RuleMeta, type RuleRow, type RuleTurnResult, type RuleTurnRow, type TopicRow, type TurnRecord, type WindowMetrics } from './metrics.js';
@@ -60,6 +62,15 @@ export interface MemoryHarnessOptions {
   revertAutoPromotedTier?: (input: { topicId: string; note?: string }) => { topicId: string; topic: string; tier: 'B' };
   /** 人工核查重提告警并清出首页提醒（第三步 3A） */
   acknowledgeRepeats?: (input: { topicId: string; note?: string }) => { topicId: string; topic: string; repeatReviewedAt: string };
+  /** 人工指定领域归属（第三步 3C） */
+  setOwnership?: (input: { topicId: string; area: unknown }) => { topicId: string; topic: string; ownership: TopicOwnership; handoff: TopicHandoff | null };
+  /** 正文注入方式 full / rule-only（第三步 3C） */
+  setInjectMode?: (input: { topicId: string; mode: unknown }) => { topicId: string; topic: string; injectMode: 'full' | 'rule-only' };
+  /** 移交通道的一步（第三步 3C） */
+  handoffAction?: (input: { topicId: string } & HandoffActionInput) => { topicId: string; topic: string; action: string; handoff: TopicHandoff | null };
+  /** 存量归属审计：预估与执行（第三步 3C） */
+  ownershipAuditEstimate?: () => { items: number; calls: number; estTokens: number; running: boolean; last: OwnershipAuditResult | null };
+  auditOwnership?: () => Promise<OwnershipAuditResult>;
   /** 部署登记节点取证上下文（第三步 3B）：从平台账本读取本会话 runtime、当前轮次与最近人类确认原话 */
   deployCheckContext?: (sessionId: string) => { runtime: string; turnNo: number; userConfirmation: UserConfirmationFact } | null;
   /** 部署登记节点在发起会话时间线留一句轻量提示（观察期只记不拦 / 转正后拦截留痕） */
@@ -208,6 +219,57 @@ export class MemoryHarnessService {
     } catch (e) {
       const msg = (e as Error).message || '核查重提失败';
       throw new MemoryHarnessError(msg.includes('不在') ? 'not-found' : 'invalid-input', msg);
+    }
+  }
+
+  /** 第三步 3C 的人工动作统一包一层：缺能力 → not-found；下游报「不在」→ not-found，其余 → invalid-input；成功后清首页缓存。 */
+  private topicAction<R>(topicId: unknown, missing: string, fn: ((id: string) => R) | undefined): R {
+    if (typeof topicId !== 'string' || !topicId) throw new MemoryHarnessError('invalid-input', '需要记忆编号');
+    if (!fn) throw new MemoryHarnessError('not-found', missing);
+    try {
+      const res = fn(topicId);
+      this.cache = undefined;
+      return res;
+    } catch (e) {
+      const msg = (e as Error).message || '操作失败';
+      throw new MemoryHarnessError(msg.includes('不在') ? 'not-found' : 'invalid-input', msg);
+    }
+  }
+
+  /** 人工指定领域归属（第三步 3C）。 */
+  setOwnership(topicId: unknown, input: { area?: unknown }): { topicId: string; topic: string; ownership: TopicOwnership; handoff: TopicHandoff | null } {
+    const f = this.opts.setOwnership;
+    return this.topicAction(topicId, '当前服务未启用归属调整', f ? id => f({ topicId: id, area: input.area }) : undefined);
+  }
+
+  /** 正文注入方式 full / rule-only（第三步 3C）。 */
+  setInjectMode(topicId: unknown, input: { mode?: unknown }): { topicId: string; topic: string; injectMode: 'full' | 'rule-only' } {
+    const f = this.opts.setInjectMode;
+    return this.topicAction(topicId, '当前服务未启用注入方式调整', f ? id => f({ topicId: id, mode: input.mode }) : undefined);
+  }
+
+  /** 移交通道的一步（第三步 3C）：propose / approve / complete / reject / restore。 */
+  handoffAction(topicId: unknown, input: HandoffActionInput): { topicId: string; topic: string; action: string; handoff: TopicHandoff | null } {
+    const f = this.opts.handoffAction;
+    const pick: HandoffActionInput = { action: input.action, targetHarness: input.targetHarness, carrier: input.carrier, reason: input.reason, pointer: input.pointer, sessionId: input.sessionId };
+    return this.topicAction(topicId, '当前服务未启用移交通道', f ? id => f({ topicId: id, ...pick }) : undefined);
+  }
+
+  /** 存量归属审计预估（第三步 3C）。 */
+  ownershipAuditEstimate(): { items: number; calls: number; estTokens: number; running: boolean; last: OwnershipAuditResult | null } {
+    if (!this.opts.ownershipAuditEstimate) throw new MemoryHarnessError('not-found', '当前服务未启用归属审计');
+    return this.opts.ownershipAuditEstimate();
+  }
+
+  /** 执行存量归属审计（第三步 3C）：模型调用在后台跑完再返回。 */
+  async auditOwnership(): Promise<OwnershipAuditResult> {
+    if (!this.opts.auditOwnership) throw new MemoryHarnessError('not-found', '当前服务未启用归属审计');
+    try {
+      const r = await this.opts.auditOwnership();
+      this.cache = undefined;
+      return r;
+    } catch (e) {
+      throw new MemoryHarnessError('invalid-input', (e as Error).message || '归属审计失败');
     }
   }
 

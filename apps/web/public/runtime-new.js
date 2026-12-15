@@ -377,7 +377,7 @@ function rtLaunchSide(launch) {
   const p = (ui.rt.profiles || []).find((x) => x.runtimeKind === f.runtimeKind);
   const permission = (p?.permissionOptions || []).find((x) => x.id === f.permissionMode);
   const pending = () => h("span", { class: "muted" }, launch.error ? "未创建" : launch.createdId ? "已创建" : "创建后显示");
-  return h("aside", { class: "rt-side", id: "rt-session-info", hidden: !rtPhone.matches && ui.rt.sideCollapsed, "aria-label": "会话信息", onkeydown: rtInfoKeydown },
+  return h("aside", { class: "rt-side", id: "rt-session-info", hidden: !rtInfoOverlay.matches && ui.rt.sideCollapsed, "aria-label": "会话信息", onkeydown: rtInfoKeydown },
     h("div", { class: "rt-info-head" }, h("strong", {}, "会话详情"), h("button", { type: "button", class: "btn small rt-info-close", "aria-label": "关闭会话详情", onclick: () => rtSetInfoOpen(false) }, "关闭")),
     h("div", { class: "rt-info" },
       h("section", { class: "card rt-card rt-usage-card" },
@@ -625,7 +625,7 @@ function renderRtNew(opts = {}) {
               h("span", { class: "rt-new-ctx-txt rt-ctx-model-full" }, modelLabel),
               compactEffort ? h("span", { class: "rt-new-ctx-effort" }, compactEffort) : null)),
           // 聚焦态（手机）：当前运行时额度挪到输入区，和会话详情输入区同一位置；点它打开换运行时菜单
-          focusMode && p ? rtComposeAccount({ session: { runtimeKind: f.runtimeKind, identityScopeId: p.rateLimit?.identityScopeId }, rateLimit: p.rateLimit, balances: p.balances }, () => rtNewSetRtMenu(!ui.rt.newRtMenuOpen)) : null,
+          focusMode && p ? rtComposeAccount({ session: { runtimeKind: f.runtimeKind, identityScopeId: p.rateLimit?.identityScopeId, effectiveModel: f.model || mo?.id || "" }, rateLimit: p.rateLimit, balances: p.balances }, () => rtNewSetRtMenu(!ui.rt.newRtMenuOpen)) : null,
           rtNewOptions(
             "全部选项",
             rtWorkspacePicker(f, roots, a),

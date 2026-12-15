@@ -212,6 +212,9 @@ function initNavSettings() {
     // 宽屏时菜单入口可能尚未挂入 DOM；重新展示时读取当前连接状态。
     connection.querySelector('.nav-connection-status').textContent = conn?.querySelector('.conn-text')?.textContent || '连接中…';
     const pinned = id => saved.find(x => x.id === id)?.position === 'main';
+    // PC：待办已在会话列表快捷栏（日程 / 待办 / 笔记，打开会话页工作台），Dock 不再重复放这一格；
+    // 快捷栏在设置里被关掉时没有别的入口，照常显示。手机不受影响。
+    const deskOwnsNotes = !isPhone() && window.piNavMode?.quickNavVisible?.() === true;
     const shown = [];
     for (const item of saved) {
       const e = entries.find(e => e.id === item.id), name = item.label || e.name;
@@ -221,7 +224,7 @@ function initNavSettings() {
       // 手机上隐藏底栏，会话列表与产物区由 session-drawer.js 的下拉 / 上滑切换。
       if (item.id === 'rt') { e.el.hidden = false; e.el.toggleAttribute('data-drawer', bottom); continue; }
       const isRecent = bottom && e.app && !pinned(item.id) && item.position !== 'hidden' && recent?.kind === 'app' && item.id === recent.id;
-      const show = e.available && (item.id === 'artifacts' || (e.app && (pinned(item.id) || isRecent)));
+      const show = e.available && !(item.id === 'notes' && deskOwnsNotes) && (item.id === 'artifacts' || (e.app && (pinned(item.id) || isRecent)));
       e.el.hidden = !show;
       e.el.toggleAttribute('data-recent', isRecent);
       if (show) shown.push(e.el); else hiddenBox.append(e.el);
@@ -722,6 +725,8 @@ function initNavSettings() {
     if (isPhone() && event.key === 'Escape' && !more.hidden) { closeMore(); moreBtn.focus(); }
   });
   phone.addEventListener('change', () => { closeMore(); apply(); });
+  // 快捷栏开关决定 PC Dock 里要不要待办这一格；等 nav-mode.js 先记下新状态再排。
+  window.addEventListener('pi-quick-nav-change', () => setTimeout(apply));
   // 夜间模式按钮可能在 DOMContentLoaded 时才挂载。
   window.syncNavLayout = () => { navScrollReset(); apply(); };
   let layoutFrame = 0;

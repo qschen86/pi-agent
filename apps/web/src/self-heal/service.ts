@@ -30,8 +30,12 @@ import { HOST_GUARD_THRESHOLDS, type HostGuardSnapshot } from "./host-guard.js";
 import type { MetricAlertBundle, MetricSelfHealSnapshot, MetricSuppression } from "./metrics.js";
 import { PRINCIPLE_LABEL, routeNameOf, uiIssuesOf, type NormalizedUiReviewRun, type UiReviewSnapshot } from "./ui-review.js";
 import { statsItem, type IntakeItem, type IntakeQueue } from "./intake.js";
-import { classify, evaluateRisk, judgeDiff, type Plan, type RiskEvaluationPlan } from "./policy.js";
-import { deployPrompt, fixPrompt, uiPreviewPrompt, uiAcceptancePrompt, type FixMode } from "./prompt.js";
+import { classify, evaluateRisk, judgeDiff, type Plan, type ReviewKind, type RiskEvaluationPlan, type RiskVerdict } from "./policy.js";
+import { deployPrompt, fixPrompt, reworkPrompt, revertPrompt, uiPreviewPrompt, uiAcceptancePrompt, type FixMode } from "./prompt.js";
+import { laneOf, redlineFiles, stricter, LANE_LABEL, type LaneVerdict } from "./autonomy.js";
+import { addToLedger, budgetLine, budgetStatus, normalizeBudget, QUOTA_RESERVE_MARK, type BudgetSettings, type BudgetStatus } from "./budget.js";
+import { GUARD_MS, regressionSignals } from "./guard.js";
+import { buildDailyReport, DAILY_REPORT_HOUR, DAILY_REPORT_MAX_WINDOW_MS, keepReports, reportNotice, rewritePlain, type DailyReport } from "./daily-report.js";
 import { classifyFailure, isTransient, KIND_LABEL } from "./failure.js";
 import { isNightlyRunFailedInbound, isNightlyTestKey } from "./nightly-tests.js";
 import { benefitCrossedThreshold, benefitOf, costTierOf, judgeLoss, LOSS_LABEL, roiOf, roiStale, roiText, ROI_MIN_BENEFIT, ROI_TOP_INPUT, type CostTier, type RoiEntry } from "./roi.js";
@@ -59,8 +63,15 @@ const REGRESSION_MAX_ATTEMPTS = 3;
 const DIGEST_FALLBACK_WAIT_MS = 4 * 3_600_000;
 /** 通知里「需要你审核」的落点：跨板块「等你决定」汇总页 */
 const PENDING_HREF = "#/settings/selfheal/pending";
-/** 一晚最多自动开几个修复会话（额度、门禁和部署队列都是共享的）。试运行期只开 1 个，12-01 走通「修复 → 部署 → 合入 main → 记为已修复」后加到 2。 */
+/**
+ * 一晚最多自动开几个修复会话的旧上限。2026-12-15 起改由每日预算决定（budget.ts 的 sessionsPerDay，默认 6）；
+ * 这个常量只在没有预算信息时兜底，页面上的「每晚名额」显示预算剩余。
+ */
 export const MAX_AUTO_FIX_PER_RUN = 2;
+/** 提交后被退回返工（补测试 / 反向验证没证明）最多几次；再不行就放下这次修复（分支保留）。 */
+export const MAX_REWORKS = 1;
+/** 一晚最多接着处理几条排队 / 旧积压（预算另外卡钱和会话数）。 */
+export const CARRY_OVER_MAX = 20;
 /** 文档类经验升级每晚最多自动开几个起草会话（不占上面的修复名额；多出来的照常等人批准）。 */
 export const MAX_AUTO_DOC_PROMOTE_PER_RUN = 1;
 /** 文档类升级的会话只许改这些：研发入口、文档目录、各处的 Markdown。 */
@@ -90,8 +101,18 @@ export const DEPLOYING_LABEL = "修复会话（改动检查通过，自动部署
 export const waitingSince = (f: Finding): string => { let at = f.updatedAt; for (let i = f.history.length - 1; i >= 0 && f.history[i]!.result === "awaiting-human"; i--) at = f.history[i]!.at; return at; };
 export const awaitingDeploy = (f: Finding): boolean =>
   f.result === "awaiting-human" && /等你确认部署|没有成功上线/.test(f.resultReason) && f.tasks.some((t) => t.type === "commit");
-/** 等你决定的积压：待人审核 / 处理失败 / 正在补对比图的母条（首页计数与「等你决定」页同一口径）。 */
-const inBacklog = (f: Finding): boolean => !f.parentId && (f.result === "awaiting-human" || f.result === "failed" || f.uiPreview?.status === "generating");
+/** 排到下一轮自动接着处理的（名额 / 预算用完、评审模型暂不可用）：不是等人决定。 */
+export const isQueued = (f: Finding): boolean => f.result === "awaiting-human" && f.resultReason.startsWith(QUEUE_PREFIX);
+/**
+ * 真正需要人决定的（2026-12-15 起的自治口径）：待人审核里去掉「排到下一轮」的；
+ * 处理失败只有安全红线的才算（其余的失败平台会自己重试或放下，不等人）。
+ */
+/** AI 放行的界面修复已提交、正等 AI 看实际截图验收（验收通过就自动上线）：还轮不到人。 */
+export const aiDeciding = (f: Finding): boolean =>
+  f.source === "ui" && f.autonomy?.approvedBy === "ai" && !f.autonomy.acceptance && f.notifyOrigin !== "human" && awaitingDeploy(f);
+export const needsHuman = (f: Finding): boolean => !f.parentId && ((f.result === "awaiting-human" && !isQueued(f) && !aiDeciding(f)) || (f.result === "failed" && f.autonomy?.lane === "redline"));
+/** 等你决定的积压：真正等人的 + 正在补对比图的母条（首页计数与「等你决定」页同一口径）。 */
+const inBacklog = (f: Finding): boolean => needsHuman(f) || (!f.parentId && f.uiPreview?.status === "generating");
 /** 并入母条的子项在页面上的样子：标题、结果，加上「哪天的、为什么收起来」（界面方案过期的旧卡靠它列在新卡下面）。 */
 export const childView = (x: Finding): { id: string; title: string; key: string; result: Result; updatedAt: string; createdAt: string; resultReason: string; brief?: string } => {
   const issues = x.source === "ui" ? x.uiIssues ?? [] : [];
@@ -141,7 +162,7 @@ const DEPLOY_NOTICE = "让会话部署";
 const deployNotices = (f: Finding) => f.tasks.filter((t) => t.type === "notice" && t.label.startsWith(DEPLOY_NOTICE));
 const DEPLOY_GRACE_MS = 2 * 60_000;
 /** 部署失败后平台自动补救几次（把原因回给修复会话，让它修好或重新登记）；用完才交给人。 */
-export const MAX_DEPLOY_RETRIES = 1;
+export const MAX_DEPLOY_RETRIES = 2;
 const DEPLOY_RETRY_NOTICE = "部署失败自动补救";
 /** 对比图没生成出来后自动补做几次（带上失败原因另开一个预览会话，每条结论一共 1 次）；用完才显示「待补」交给人。 */
 export const MAX_PREVIEW_AUTO_RETRIES = 1;
@@ -181,11 +202,17 @@ const PENDING_TTL_MS = 60_000;
 const HOUR_MS = 3_600_000;
 
 /** 排队等下一轮的原因前缀：这些不是「等人决定」，下一轮夜检要自动接上（名额用满 / 没排上分析）。 */
-const QUEUE_PREFIX = "排队等下一轮：";
+export const QUEUE_PREFIX = "排队等下一轮：";
+/** 放下这次自动修复的原因前缀（分支保留；次数翻倍、满 14 天或复发会再评）。 */
+export const ABANDON_PREFIX = "放下这次自动修复：";
+/** 自动撤回会话的任务标签（带「自动部署」：对账按部署中处理）。 */
+export const REVERT_LABEL = "撤回会话（自动部署）";
 /** 一轮里给新候选取「判收益」的预算（已有分析账的直接参与排序，不占名额）。 */
 interface RunBudget { analyses: number }
 /** 需要开会话的请求：先收集，等全部算完 ROI 再按名额排名分配。 */
 interface LaunchRequest { finding: Finding; plan: Plan; mode: FixMode; why: string; check: Check; /** 文档类经验升级：不参与 ROI 排名，每晚名额另算 */ lane?: "doc-promote" }
+/** 一次 AI 评审的结果：go 放行；noQuota 是评审模型都不可用（不是不认可，排到下一轮）。 */
+interface ReviewOutcome { go: boolean; noQuota: boolean; summary: string; verdict: RiskVerdict }
 
 const round6 = (n: number) => Math.round(n * 1e6) / 1e6;
 /** 等人决定的排在前面（1），已经处理完的排后面（0）。 */
@@ -275,10 +302,10 @@ export type StartResult = { id: string; done: Promise<RunOutcome> } | { skipped:
 /** 链路分诊的一条 finding（diagnostics/findings.ts 的子集）。 */
 export interface TraceFinding {
   id: string; fingerprint: string; component?: string; errorType?: string; summary?: string; noteId?: string;
-  occurrences: number; lastSeen: string; triage?: Triage;
+  occurrences: number; lastSeen: string; firstSeen?: string; triage?: Triage;
 }
 
-export interface LaunchInput { findingId: string; purpose?: "ui-preview" | "ui-acceptance"; /** 这条结论第几次开修复会话（幂等键要带上，否则重开会撞上一次的键） */ attempt?: number; board: BoardId; title: string; prompt: string; noteId?: string; /** 本次不要再用的运行时（上一个会话因额度/服务问题没跑完） */ excludeRuntimes?: string[] }
+export interface LaunchInput { findingId: string; purpose?: "ui-preview" | "ui-acceptance" | "revert"; /** 订阅额度用到这个百分比就不开（给用户自己留着，见 budget.ts） */ quotaCeilingPct?: number; /** 这条结论第几次开修复会话（幂等键要带上，否则重开会撞上一次的键） */ attempt?: number; board: BoardId; title: string; prompt: string; noteId?: string; /** 本次不要再用的运行时（上一个会话因额度/服务问题没跑完） */ excludeRuntimes?: string[] }
 /** 合并同类结论的结果（原来的条目沉为子项，只留一条等人决定）。 */
 export interface MergeSummary { groups: Array<{ board: BoardId; key: string; title: string; rootId: string; count: number }>; absorbed: number }
 export interface SessionOutcome {
@@ -381,6 +408,8 @@ export interface SelfHealDeps {
   recoverUiContext?: (finding: Finding) => UiContext | undefined;
   /** 每个会话当前排队 / 部署中的部署请求（修复会话部署时，页面据此画「部署中」进度条）；不给就只显示「部署中」不画步骤 */
   deployRequests?: () => Promise<Map<string, DeployRequestLike>>;
+  /** 往修复会话里发一条返工消息（补回归测试 / 反向验证没证明修复）；不给就没有返工这一步 */
+  sendToSession?: (sessionId: string, prompt: string, opts: { key: string }) => Promise<void>;
   /** 改动检查通过后，在修复会话里再发一条消息让它部署 */
   requestDeploy?: (sessionId: string, files: string[], opts: { attempt: number; by: "auto" | "human"; head?: string; /** 上一次部署没成功的原因：带上它就是「部署失败后的自动补救」 */ retryReason?: string }) => Promise<void>;
   /** 这个会话最近一次**已结束**的部署（部署历史）：对账时据此判断「部署失败」并拿到原因，不再靠「会话停了且没合入」猜 */
@@ -425,6 +454,8 @@ export class SelfHealService {
   private uiSnapshotCache: { at: number; value: UiReviewSnapshot | null } | null = null;
   private lastMetricsEval: { at: number; items: IntakeItem[] } | null = null;
   private readonly ownedRuns = new Set<string>();
+  /** 正在跑的那一轮的检查（还没落盘）：算当天预算时把这一轮已经花的也算上 */
+  private liveChecks: Map<BoardId, Check> | null = null;
   private readonly now: () => Date;
   readonly store: SelfHealStore;
 
@@ -885,6 +916,7 @@ export class SelfHealService {
       return c;
     };
     let fixesStarted = 0;
+    this.liveChecks = checks;
     try {
       const budget: RunBudget = { analyses: ROI_TOP_INPUT };
       const requests: LaunchRequest[] = [];
@@ -900,14 +932,16 @@ export class SelfHealService {
         const owner = checkOf(finding.board);
         if (!owner.findingIds.includes(finding.id)) owner.findingIds.push(finding.id);
       }
-      const slots = this.deps.maxAutoFix ?? MAX_AUTO_FIX_PER_RUN;
       const docLaunched = await this.launchDocPromotions(requests, "metric");
       fixesStarted += docLaunched.length;
+      const byBudget = this.deps.maxAutoFix === undefined;
+      const slots = this.deps.maxAutoFix ?? this.sessionsLeft();
       const ranked = requests.filter((r) => !r.lane)
         .map((r) => ({ r, roi: r.finding.roi?.roi ?? r.finding.roi?.benefit ?? 0 }))
         .sort((a, b) => b.roi - a.roi || (b.r.finding.roi?.benefit ?? 0) - (a.r.finding.roi?.benefit ?? 0) || a.r.finding.id.localeCompare(b.r.finding.id));
       for (const [i, x] of ranked.entries()) {
         if (i >= slots) {
+          if (byBudget) { this.deferForBudget(x.r.finding, "sessions", x.r.check); continue; }
           roiTally(x.r.check).deferred++;
           this.store.setResult(x.r.finding, "awaiting-human", `${QUEUE_PREFIX}分析账 ROI ${x.roi} 排在第 ${i + 1} 位，本轮 ${slots} 个自动修复名额已用完，明晚接着排`);
           continue;
@@ -945,7 +979,7 @@ export class SelfHealService {
       this.deps.notify({ id: `self-heal:metric:${runId}:failed`, title: "指标自愈检测失败", body: reason });
       this.deps.log?.(`指标自愈检测失败：${reason}`);
       return { id: runId, status: "failed", reason };
-    }
+    } finally { this.liveChecks = null; }
   }
 
   /** 调度器层的跳过（不在服务、卡住等）也要留痕。 */
@@ -980,11 +1014,13 @@ export class SelfHealService {
       return c;
     };
     let fixesStarted = 0;
+    this.liveChecks = checks;
     try {
       for (const b of BOARDS) if (b.collector) checkOf(b.id);
       // 生产方在联合分析里把候选投递进来；缓存监控和门禁 flaky 由自愈发问
       this.deps.intake?.drain();
-      const analysis = this.deps.errorStats.start(trigger === "metric" ? "manual" : trigger, true);
+      // 错误统计的评估花费也算在自愈的每日预算里：只给它当天剩下的钱
+      const analysis = this.deps.errorStats.start(trigger === "metric" ? "manual" : trigger, true, { assessBudgetUsd: this.budget().usd.left });
       if ("skipped" in analysis) throw new Error("上一轮联合分析还在跑，本轮先不重复分析");
       this.ownedRuns.add(analysis.id);
       const run = await analysis.done;
@@ -1082,11 +1118,24 @@ export class SelfHealService {
         check.absorbed = (check.absorbed ?? 0) + 1;
         if (!check.findingIds.includes(finding.id)) check.findingIds.push(finding.id);
       }
+      // 排到这一轮的（名额 / 预算用完、评审模型暂不可用）和按新规则重新处理的旧积压：上游不一定再投，平台自己接上
+      for (const f of this.carryOver(handled)) {
+        const again: IntakeItem = { board: f.board, source: f.source, key: f.key, title: f.title, ...(f.impact ? { impact: f.impact } : {}), verdict: f.verdict, confidence: f.confidence, reason: f.conclusion, plan: this.planOf(f), analysis: [],
+          ...(f.proposalOnly ? { proposalOnly: true } : {}), ...(f.promoteTo ? { promoteTo: f.promoteTo } : {}) };
+        const check = checkOf(f.board);
+        f.analysis.push(isQueued(f) ? `接着处理（上次：${clip(f.resultReason, 80)}）` : "按 2026-12-15 起的自治规则重新处理（只把界面 / 流程类且 AI 判断不了的、和安全红线交给你）");
+        store.setResult(f, "evaluating", "接着处理");
+        const out = await this.dispose(f, again, check, budget, ++rank, true);
+        if (out.launch) requests.push(out.launch);
+        if (!check.findingIds.includes(f.id)) check.findingIds.push(f.id);
+      }
+      store.mutate((s) => { s.autonomyMigratedAt ??= this.now().toISOString(); });
       // 上游不再投递的旧结论（P3 已知取舍）也要进分析账：否则它们永远没有收益、排不进 ROI 榜，只能靠人一条条读
       await this.assessWaiting(startedAt, budget, checkOf);
-      // 名额按分析账的 ROI 从高到低分配；可感知的已经在等人审核，不占名额
-      const slots = this.deps.maxAutoFix ?? MAX_AUTO_FIX_PER_RUN;
+      // 名额按分析账的 ROI 从高到低分配：一晚能开几个由当天剩下的会话预算决定（预算之外 maxAutoFix 只给测试用）
       const docLaunched = await this.launchDocPromotions(requests, "nightly");
+      const byBudget = this.deps.maxAutoFix === undefined;
+      const slots = this.deps.maxAutoFix ?? this.sessionsLeft();
       fixesStarted += docLaunched.length;
       const ranked = requests.filter((r) => !r.lane)
         .map((r) => ({ r, roi: r.finding.roi?.roi ?? r.finding.roi?.benefit ?? 0 }))
@@ -1096,6 +1145,7 @@ export class SelfHealService {
       const launchedIds: string[] = [...docLaunched];
       for (const [i, x] of ranked.entries()) {
         if (i >= slots) {
+          if (byBudget) { this.deferForBudget(x.r.finding, "sessions", x.r.check); continue; }
           roiTally(x.r.check).deferred++;
           this.store.setResult(x.r.finding, "awaiting-human", `${QUEUE_PREFIX}分析账 ROI ${x.roi} 排在第 ${i + 1} 位，今晚 ${slots} 个自动修复名额已用完，明晚接着排`);
           continue;
@@ -1150,7 +1200,7 @@ export class SelfHealService {
       this.deps.notify({ id: `self-heal:run:${runId}`, title: "报错夜检失败", body: clip(message, 300) });
       this.deps.log?.(`报错夜检失败：${message}`);
       return { id: runId, status: "failed", reason: message };
-    }
+    } finally { this.liveChecks = null; }
   }
 
   /** 各板块「上次检查至今」覆盖的报错条数。 */
@@ -1197,7 +1247,9 @@ export class SelfHealService {
         const attempts = reused.failedAttempts ?? 0;
         const blocked = failed ? this.retryBlock(reused) : undefined;
         if (blocked) {
-          store.setResult(reused, "awaiting-human", blocked);
+          // 安全红线的等人；其余的放下（次数翻倍、满 14 天或复发会再评），不交人
+          if (reused.autonomy?.lane === "redline") store.setResult(reused, "awaiting-human", blocked);
+          else this.abandon(reused, blocked);
           store.mutate(() => undefined);
           return { finding: reused, created: false };
         }
@@ -1407,22 +1459,43 @@ export class SelfHealService {
   private async dispose(finding: Finding, item: IntakeItem, check: Check, budget: RunBudget, rank: number, allowLaunch: boolean): Promise<{ launch?: LaunchRequest; deferred?: boolean }> {
     const { store } = this.deps;
     const tally = roiTally(check);
-    // UI 自愈的方案：界面改动都是用户可感知的，不判损耗档也不分类，直接交人审核（批准后才开修复会话）
+    const planTexts = [finding.title, item.plan.title, item.plan.rootCause, ...item.plan.proposal];
+    // UI 自愈的方案：界面改动都是用户可感知的，不判损耗档也不分类。先出对比图，图齐了请 AI 评审（reconcileUiReview），
+    // 意见一致才自动修；意见不一致 / 图做不出来才交人
     if (item.source === "ui") {
       finding.fixClass = "perceptible";
-      if (!finding.uiPreview) await this.startUiPreview(finding);
+      this.setLane(finding, stricter({ lane: "ui-flow", reason: "界面巡检出的界面问题" }, laneOf({ texts: planTexts })));
+      if (!finding.uiPreview) {
+        if (this.sessionsLeft() <= 0) { this.deferForBudget(finding, "sessions", check); return { deferred: true }; }
+        await this.startUiPreview(finding);
+      }
       return {};
     }
-    // 经验升级提议：升级成规则 / 测试 / 工具流程是改平台约束，只交人审核；不判收益、不分类、不自动开会话。
-    // 例外只有文档类且把握高的：只改文档、可回退，自动开会话起草（名额每晚另算，见 launchDocPromotions），提交后固定等人确认部署
+    // 经验升级提议：文档 / 测试类按自动通道处理；规则 / 工具流程类属于「流程」，AI 评审一致才自动做；碰安全红线的交人。
     if (item.proposalOnly) {
       finding.proposalOnly = true;
       if (item.promoteTo) finding.promoteTo = item.promoteTo;
       if (item.verdict === "skip") { store.setResult(finding, "no-fix", `AI 评审不建议升级：${clip(item.reason, 160)}`); return {}; }
-      store.setResult(finding, "awaiting-human", PROPOSAL_WAITING);
-      const autoDoc = this.deps.autoDocPromote !== false && allowLaunch && item.promoteTo === "doc" && item.verdict === "do" && item.confidence === "high" && !this.retryBlock(finding);
-      if (autoDoc) return { launch: { finding, plan: item.plan, mode: "confirm", why: "文档类经验升级，自动开会话起草（提交后等你确认部署）", check, lane: "doc-promote" } };
-      return {};
+      const lane = laneOf({ ...(item.promoteTo ? { promoteTo: item.promoteTo } : {}), texts: planTexts });
+      this.setLane(finding, lane);
+      if (lane.lane === "redline" || !allowLaunch || this.deps.autoDocPromote === false) { store.setResult(finding, "awaiting-human", lane.lane === "redline" ? `${PROPOSAL_WAITING}；${lane.reason}，按约定交你决定` : PROPOSAL_WAITING); return {}; }
+      const blocked = this.retryBlock(finding);
+      if (blocked) { this.abandon(finding, blocked); return {}; }
+      const confident = item.verdict === "do" && item.confidence === "high";
+      // 文档类把握高：直接起草（只许改文档，提交后核对没越界就自动上线）
+      if (item.promoteTo === "doc" && confident) {
+        store.setResult(finding, "awaiting-human", PROPOSAL_WAITING);
+        return { launch: { finding, plan: item.plan, mode: "confirm", why: "文档类经验升级，自动开会话起草（只改文档，核对后自动上线）", check, lane: "doc-promote" } };
+      }
+      if (item.promoteTo === "test" && confident) return { launch: { finding, plan: item.plan, mode: "gated", why: "测试类经验升级，自动补测试（按实际改动核对后自动上线）", check } };
+      // 规则 / 工具流程，或把握不够高的文档 / 测试提议：请多个 AI 评审，一致认可才自动做
+      if (!this.moneyLeft()) { this.deferForBudget(finding, "money", check); return { deferred: true }; }
+      const review = await this.aiReview(finding, item.plan, "ui-flow", check);
+      if (review.noQuota) { store.setResult(finding, "awaiting-human", `${QUEUE_PREFIX}评审模型暂时都不可用，明晚再评`); return { deferred: true }; }
+      if (!review.go) { store.setResult(finding, "awaiting-human", `${PROPOSAL_WAITING}；几个 AI 意见不一致，需要你定：${clip(review.summary, 200)}`); return {}; }
+      this.approve(finding, { allowVisible: true });
+      if (item.promoteTo === "doc") return { launch: { finding, plan: item.plan, mode: "confirm", why: "文档类经验升级，AI 评审一致认可，自动起草（核对后自动上线）", check, lane: "doc-promote" } };
+      return { launch: { finding, plan: item.plan, mode: "gated", why: "经验升级，AI 评审一致认可，自动修改（按实际改动核对后自动上线）", check } };
     }
     // 一、收益
     if (item.presetLoss) {
@@ -1441,6 +1514,7 @@ export class SelfHealService {
         store.setResult(finding, "awaiting-human", `${QUEUE_PREFIX}按次数排在今晚第 ${rank} 位，没排上分析（每晚最多给 ${ROI_TOP_INPUT} 条新候选判收益），明晚接着排`);
         return { deferred: true };
       }
+      if (!this.moneyLeft()) { this.deferForBudget(finding, "money", check); return { deferred: true }; }
       budget.analyses--;
       const judged = await judgeLoss(this.deps.port, store.boardSettings(item.board), {
         title: finding.title, conclusion: finding.conclusion, analysis: finding.analysis, ...(finding.impact ? { impact: finding.impact } : {})
@@ -1477,22 +1551,20 @@ export class SelfHealService {
       store.setResult(finding, "no-fix", `收益太小，不值得专门修：${roiText(finding.roi)}。满 14 天或次数翻倍会重新评估`);
       return {};
     }
-    // 三、值得做：按 AI 的判定决定要不要出方案
+    // 三、值得做：AI 判「不需要修」的照判；拿不准的不再直接交人——按改动通道处置，自动通道先查后修
     if (item.verdict === "skip") {
       store.setResult(finding, "no-fix", `AI 评估不需要修复：${clip(item.reason, 160)}`);
       return {};
     }
-    if (item.verdict === "unsure" || item.confidence === "low") {
-      store.setResult(finding, "awaiting-human", `AI 把握不足（${item.verdict === "unsure" ? "拿不准" : "把握低"}），交给你判断`);
-      return {};
-    }
+    const unsure = item.verdict === "unsure" || item.confidence === "low";
+    if (!this.moneyLeft()) { this.deferForBudget(finding, "money", check); return { deferred: true }; }
     const cfg = store.boardSettings(item.board);
     const c = await classify(this.deps.port, cfg, item.plan, this.now);
     if (c.doctor) (finding.doctors ??= []).push(c.doctor);
     check.costUsd = round6(check.costUsd + c.costUsd);
     if (!c.ok) {
-      store.setResult(finding, "awaiting-human", `没能判断改动类别（${clip(c.error, 120)}），交给你判断`);
-      return {};
+      store.setResult(finding, "awaiting-human", `${QUEUE_PREFIX}没能判断改动类别（${clip(c.error, 120)}），明晚再判`);
+      return { deferred: true };
     }
     const v = c.value;
     finding.fixClass = v.perceptible ? "perceptible" : v.size;
@@ -1501,56 +1573,143 @@ export class SelfHealService {
     const cost = costTierOf(v);
     this.setCost(finding, cost.costTier, cost.reason);
     tally.worthDoing++;
-    if (v.perceptible) {
-      store.setResult(finding, "awaiting-human", "涉及用户可感知的功能改动，方案已准备好，请审核");
-      return {};
-    }
-    if (!boardById(item.board)?.autoFix) {
-      store.setResult(finding, "awaiting-human", "这个板块不参与自动修复");
+    const lane = stricter(laneOf({ texts: planTexts }), laneOf({ perceptible: v.perceptible, ...(v.flow ? { flow: true } : {}), files: v.files, texts: planTexts }));
+    this.setLane(finding, lane);
+    if (lane.lane === "redline") {
+      store.setResult(finding, "awaiting-human", `安全红线：${lane.reason}。方案已准备好，按约定等你决定`);
       return {};
     }
     const blocked = this.retryBlock(finding);
-    if (blocked) {
-      store.setResult(finding, "awaiting-human", blocked);
+    if (blocked) { this.abandon(finding, blocked); return {}; }
+    if (!allowLaunch) {
+      store.setResult(finding, "awaiting-human", "需要开一个修复会话，这一轮不自动开（迁移 / 手动安排），交给你");
       return {};
     }
-    // 无感知且没碰核心路径：不按方案预测规模，让会话先修、提交后按实际改动核对（小块通过才自动上线；声明了部署须人工确认的条目固定走 confirm）
-    if (v.size === "small" || !v.touchesCore) {
-      if (!allowLaunch) {
-        store.setResult(finding, "awaiting-human", "需要开一个修复会话，这一轮不自动开（迁移 / 手动安排），交给你");
+    // 界面 / 流程：请多个 AI 评审，一致认可才自动做；意见不一致 / 拿不准才交人
+    if (lane.lane === "ui-flow") {
+      const review = await this.aiReview(finding, item.plan, "ui-flow", check);
+      if (review.noQuota) { store.setResult(finding, "awaiting-human", `${QUEUE_PREFIX}评审模型暂时都不可用，明晚再评`); return { deferred: true }; }
+      if (!review.go) {
+        store.setResult(finding, "awaiting-human", `${lane.reason}，几个 AI 意见不一致，需要你定：${clip(review.summary, 200)}`);
         return {};
       }
-      if (item.requireDeployConfirm) {
-        return { launch: { finding, plan: item.plan, mode: "confirm", why: "无感知修复，自动开修复会话（部署前需人类确认）", check } };
-      }
-      return { launch: { finding, plan: item.plan, mode: "gated", why: v.size === "small" ? "无感知小修，先修再按实际改动核对" : "无感知但方案较大，让会话只做能自动上线的一小块，按实际改动核对", check } };
+      this.approve(finding, { allowVisible: true, ...(v.size === "large" ? { allowLarge: true } : {}) });
+      return { launch: { finding, plan: item.plan, mode: "gated", why: `${lane.reason}，AI 评审一致认可，自动修复（按实际改动核对后自动上线）`, check } };
     }
+    // 自动通道：无感知且没碰核心路径——先修、提交后按实际改动核对，通过就自动上线；拿不准的先查后修（查不出就不改）
+    const why = unsure ? "AI 对根因拿不准，先查后修（核实后不需要改就不提交）" : v.size === "small" ? "无感知小修，先修再按实际改动核对" : "无感知但方案较大，让会话只做能自动上线的一小块，按实际改动核对";
+    // 来源声明了「部署前要人确认」的（远程连接线路指标：改坏了你可能连不上平台，上线后的自动撤回也收不到报错）：照常自动修，上线等你确认
+    const confirmDeploy = !!item.requireDeployConfirm;
+    if (v.size === "small" || !v.touchesCore) {
+      return confirmDeploy
+        ? { launch: { finding, plan: item.plan, mode: "confirm", why: "无感知修复，自动开修复会话（这类来源约定部署前要你确认）", check } }
+        : { launch: { finding, plan: item.plan, mode: "gated", why, check } };
+    }
+    // 碰核心路径的大改：先请多个模型评估风险收益，认可才自动做；不认可就放下（次数翻倍或复发再评）
     store.setResult(finding, "evaluating", "改动较大，正在请多个模型分别评估风险和收益");
-    const reviewers = this.deps.riskReviewers ? await this.deps.riskReviewers() : undefined;
-    const verdict = await evaluateRisk(item.plan, this.now, reviewers);
-    check.costUsd = round6(check.costUsd + verdict.costUsd);
-    const noQuotaSkip = !verdict.go && verdict.votes.length === 0 && !verdict.failed.length && !!verdict.skipped?.length;
-    store.addTask(finding, {
-      type: "evaluation",
-      label: verdict.go ? "多模型评估：风险收益合适" : noQuotaSkip ? "多模型评估：备选模型均无可用额度" : "多模型评估：不建议直接做"
+    const review = await this.aiReview(finding, item.plan, "risk", check);
+    if (review.noQuota) { store.setResult(finding, "awaiting-human", `${QUEUE_PREFIX}评审模型暂时都不可用，明晚再评`); return { deferred: true }; }
+    if (!review.go) {
+      store.setResult(finding, "no-fix", `${ABANDON_PREFIX}改动较大，多个 AI 评审没有都认可直接做（${clip(review.summary, 200)}）。次数翻倍、满 14 天或复发会再评`);
+      return {};
+    }
+    this.approve(finding, { allowLarge: true });
+    if (confirmDeploy) return { launch: { finding, plan: item.plan, mode: "confirm", why: "碰核心路径的大改，多模型评估一致认可，自动修复（这类来源约定部署前要你确认）", check } };
+    return { launch: { finding, plan: item.plan, mode: "gated", why: "碰核心路径的大改，多模型评估一致认可，自动修复（按实际改动核对后自动上线）", check } };
+  }
+
+  /* ------------------------------ 自治处置的小工具 ------------------------------ */
+
+  private setLane(f: Finding, lane: LaneVerdict): void {
+    const prev = f.autonomy;
+    f.autonomy = { ...(prev ?? {}), lane: lane.lane, reason: lane.reason };
+    if (prev?.lane !== lane.lane) f.analysis.push(`处置通道：${LANE_LABEL[lane.lane]}（${lane.reason}）`);
+  }
+
+  private approve(f: Finding, grants: { allowVisible?: boolean; allowLarge?: boolean }): void {
+    f.autonomy = { ...(f.autonomy ?? { lane: "auto", reason: "" }), approvedBy: "ai", ...grants };
+  }
+
+  /** 请多个模型评审（风险收益 / 界面流程 / 实际改动），记下评审过程；花费记进检查或当天的零散花费。 */
+  private async aiReview(f: Finding, plan: Plan, kind: ReviewKind, check?: Check, context?: string): Promise<ReviewOutcome> {
+    // 没配评审席位：等同于评审模型都不可用（不是不认可），由调用方排到下一轮
+    if (!this.deps.riskReviewers) { const verdict: RiskVerdict = { go: false, votes: [], failed: [], skipped: ["没有配置评审模型"], summary: "没有配置评审模型", costUsd: 0 }; return { go: false, noQuota: true, summary: verdict.summary, verdict }; }
+    const reviewers = await this.deps.riskReviewers();
+    const verdict = await evaluateRisk(plan, this.now, reviewers, { kind, ...(context ? { context } : {}) });
+    if (check) check.costUsd = round6(check.costUsd + verdict.costUsd); else this.spendExtra(verdict.costUsd);
+    const noQuota = !verdict.go && verdict.votes.length === 0 && !verdict.failed.length && !!verdict.skipped?.length;
+    const what = kind === "ui-flow" ? "界面 / 流程评审" : kind === "diff" ? "实际改动评审" : "多模型评估";
+    this.store.addTask(f, { type: "evaluation", label: verdict.go ? `${what}：一致认可` : noQuota ? `${what}：评审模型暂时都不可用` : `${what}：没有都认可` });
+    if (verdict.doctors?.length) (f.doctors ??= []).push(...verdict.doctors);
+    f.analysis.push(`${what}：\n${verdict.summary}`);
+    return { go: verdict.go, noQuota, summary: verdict.summary, verdict };
+  }
+
+  /** 放下这次自动修复：不交人，分支保留；次数翻倍、满 14 天或复发会再评。 */
+  private abandon(f: Finding, reason: string, collectNotes?: Array<{ id: string; text: string }>): void {
+    f.analysis.push(`${ABANDON_PREFIX}${reason}`);
+    this.store.setResult(f, "no-fix", `${ABANDON_PREFIX}${clip(reason, 200)}（修复分支保留；次数翻倍、满 14 天或复发会再评）`);
+    this.emitFindingResult(f, collectNotes);
+  }
+
+  /** 这条结论能不能不经人直接处理：安全红线、人批准过的（人要亲自看着上线）都不行。 */
+  private autonomous(f: Finding): boolean {
+    return f.autonomy?.lane !== "redline" && f.autonomy?.approvedBy !== "human" && f.notifyOrigin !== "human";
+  }
+
+  /* ------------------------------ 每日预算 ------------------------------ */
+
+  budget(now: Date = this.now()): BudgetStatus {
+    this.store.refresh();
+    const s = this.store.state;
+    const live = this.liveChecks ? [...this.liveChecks.values()] : [];
+    const runs = (this.deps.errorStats?.store?.state as { runs?: Array<{ date?: string; startedAt?: string; costUsd?: number }> } | undefined)?.runs ?? [];
+    return budgetStatus({ now, settings: s.settings.budget, checks: [...s.checks, ...live], errorStatsRuns: runs, findings: s.findings, ledger: s.budgetLedger });
+  }
+
+  budgetSettings(): BudgetSettings { this.store.refresh(); return normalizeBudget(this.store.state.settings.budget); }
+
+  setBudgetSettings(patch: Partial<BudgetSettings>): BudgetSettings {
+    return this.store.mutate((s) => { const next = normalizeBudget({ ...normalizeBudget(s.settings.budget), ...patch }); s.settings.budget = next; return next; });
+  }
+
+  private spendExtra(usd: number): void {
+    if (!(usd > 0)) return;
+    this.store.mutate((s) => { s.budgetLedger = addToLedger(s.budgetLedger, beijingDateKey(this.now()), { usd }); });
+  }
+
+  private moneyLeft(): boolean { return this.budget().usd.left > 0; }
+  private sessionsLeft(): number { return this.budget().sessions.left; }
+
+  /** 预算用完：排到明天自动接着处理（不交人）；当天第一次时发一条轻量通知。 */
+  private deferForBudget(f: Finding, what: "money" | "sessions" | "quota", check?: Check): void {
+    const b = this.budget();
+    const why = what === "money" ? "今天的模型预算用完了" : what === "quota" ? "订阅额度快用到给你留出的那部分了" : "今天的修复会话名额用完了";
+    this.store.setResult(f, "awaiting-human", `${QUEUE_PREFIX}${why}（${budgetLine(b)}），明天自动接着处理`);
+    if (check) roiTally(check).deferred++;
+    const first = !(this.store.state.budgetLedger ?? []).find((d) => d.date === b.date)?.exhaustedNoticeAt;
+    this.store.mutate((s) => {
+      s.budgetLedger = addToLedger(s.budgetLedger, b.date, { deferred: 1 });
+      const day = s.budgetLedger.find((d) => d.date === b.date)!;
+      day.exhaustedNoticeAt ??= this.now().toISOString();
     });
-    if (verdict.doctors?.length) (finding.doctors ??= []).push(...verdict.doctors);
-    finding.analysis.push(`多模型风险收益评估：\n${verdict.summary}`);
-    if (!verdict.go) {
-      store.setResult(
-        finding,
-        "awaiting-human",
-        noQuotaSkip
-          ? `多模型评估跳过（备选模型均不可用或无额度），交给你决定：${clip(verdict.summary, 200)}`
-          : `多模型评估认为风险收益不合适（或评估不完整），交给你决定：${clip(verdict.summary, 200)}`
-      );
-      return {};
-    }
-    if (!allowLaunch) {
-      store.setResult(finding, "awaiting-human", "大改评估通过，这一轮不自动开修复会话（迁移 / 手动安排），交给你");
-      return {};
-    }
-    return { launch: { finding, plan: item.plan, mode: "confirm", why: "碰核心路径的大改，多模型评估通过后执行（修完等你确认部署）", check } };
+    if (first) this.deps.notify({ id: `self-heal:budget:${b.date}`, title: "自愈今天的预算用完了", body: `${why}（${budgetLine(b)}）。剩下的问题排到明天自动处理，不用你操心；想放宽可以在自愈页调预算。` });
+  }
+
+  /**
+   * 夜检里平台自己接着处理的结论（上游不一定再投候选）：
+   * - 排到下一轮的（会话 / 模型预算用完、名额满、评审模型暂不可用、没判出改动类别）；
+   * - 自治规则上线后的第一晚：旧积压里不该等人的（不是界面方案、不是等确认部署、不是安全红线）按新规则重新处理一遍。
+   * 同一晚已经由候选处理过的不重复；一晚最多接 CARRY_OVER_MAX 条，按收益从高到低。
+   */
+  private carryOver(handled: ReadonlySet<string>): Finding[] {
+    const migrate = !this.store.state.autonomyMigratedAt;
+    return this.store.state.findings
+      .filter((f) => !f.parentId && !handled.has(`${f.board}\u0001${f.key}`) && f.result === "awaiting-human" && !awaitingDeploy(f)
+        && !(f.source === "ui" && f.uiPreview)
+        && (isQueued(f) || (migrate && f.source !== "ui" && f.autonomy?.lane !== "redline")))
+      .sort((a, b) => (b.roi?.roi ?? b.roi?.benefit ?? 0) - (a.roi?.roi ?? a.roi?.benefit ?? 0) || (b.impact?.occurrences ?? 0) - (a.impact?.occurrences ?? 0))
+      .slice(0, CARRY_OVER_MAX);
   }
 
   /**
@@ -1683,6 +1842,7 @@ export class SelfHealService {
     const started: string[] = [];
     for (const r of lane) {
       if (started.length >= MAX_AUTO_DOC_PROMOTE_PER_RUN) break;
+      if (this.deps.maxAutoFix === undefined && this.sessionsLeft() <= 0) { this.deferForBudget(r.finding, "sessions", r.check); continue; }
       if (await this.launch(r.finding, r.plan, r.mode, r.why, origin)) started.push(r.finding.id);
     }
     return started;
@@ -1703,7 +1863,7 @@ export class SelfHealService {
 
   private async launch(finding: Finding, plan: Plan, mode: FixMode, why: string, origin: NonNullable<Finding["notifyOrigin"]> = "nightly"): Promise<boolean> {
     try {
-      const launched = await this.deps.launchFix({ findingId: finding.id, attempt: finding.tasks.filter((t) => t.type === "session").length + 1, board: finding.board, title: `自愈：${clip(plan.title, 30)}`, prompt: fixPrompt(finding, plan, mode) });
+      const launched = await this.deps.launchFix({ findingId: finding.id, attempt: finding.tasks.filter((t) => t.type === "session").length + 1, board: finding.board, title: `自愈：${clip(plan.title, 30)}`, prompt: fixPrompt(finding, plan, mode), quotaCeilingPct: this.budget().quotaCeilingPct });
       const { sessionId } = launched;
       (finding.doctors ??= []).push({ stage: "execution", name: "修复执行医生", runtime: launched.runtime ?? "unknown", model: launched.model, requestedModel: launched.requestedModel, effort: launched.effort, sessionId, startedAt: this.now().toISOString(), status: "running" });
       delete finding.transientFailures; delete finding.retryMode; // 起来了：暂时性失败的计数清零
@@ -1711,13 +1871,17 @@ export class SelfHealService {
       this.store.addTask(finding, { type: "session", label: mode === "gated" ? GATED_LABEL : "修复会话（修完等你确认部署）", ref: sessionId, href: `#/rt/${sessionId}`, status: "running" });
       this.store.setResult(finding, "fixing", `${why}；修复会话已开始`);
       finding.analysis.push(mode === "gated"
-        ? "处置：无感知的修复，自动开修复会话；提交后平台按实际改动核对（文件数 / 核心路径 / 样式 / 回归测试），通过才让会话部署，不通过交你确认。"
+        ? "处置：自动开修复会话；提交后平台按实际改动核对（安全红线 / 文件数 / 核心路径 / 样式 / 回归测试 / 反向验证），通过就自动上线；超出范围的请 AI 再看实际改动，测试不够的退回补一次，仍不行就放下（分支保留）。"
         : finding.proposalOnly && finding.promoteTo === "doc" && origin !== "human"
-          ? "处置：文档类经验升级，只改文档、可回退，自动开会话起草；提交后不自动部署，等你确认部署。"
-          : "处置：自动开修复会话，修完提交后不自动部署，等你确认部署。");
+          ? "处置：文档类经验升级，只改文档、可回退，自动开会话起草；提交后核对只改了文档就自动上线，改到别的文件等你确认。"
+          : finding.source === "ui" && finding.autonomy?.approvedBy === "ai"
+            ? "处置：界面方案 AI 评审一致认可，自动开修复会话；修完按实际截图再请 AI 验收，一致认可就自动上线，拿不准等你确认。"
+            : "处置：自动开修复会话，修完提交后不自动部署，等你确认部署。");
       return true;
     } catch (e) {
       const message = (e as Error).message;
+      // 订阅额度到了给用户留出的那部分：不是失败，排到明天
+      if (message.includes(QUOTA_RESERVE_MARK)) { this.deferForBudget(finding, "quota"); return false; }
       const kind = classifyFailure(message);
       if (isTransient(kind)) {
         // 额度 / 服务暂时不可用：不是方案的问题，不占「改不好」的 2 次名额，之后每晚自动重试
@@ -1726,6 +1890,7 @@ export class SelfHealService {
         this.store.setResult(finding, "failed", `没能启动修复会话（${KIND_LABEL[kind]}，连续第 ${finding.transientFailures} 次，之后自动重试）：${clip(message, 160)}`);
       } else {
         finding.failedAttempts = (finding.failedAttempts ?? 0) + 1;
+        finding.retryMode = mode;
         this.store.setResult(finding, "failed", `没能启动修复会话（第 ${finding.failedAttempts} 次）：${clip(message, 160)}`);
       }
       return false;
@@ -1747,11 +1912,15 @@ export class SelfHealService {
     const started: string[] = [];
     for (const f of this.store.state.findings) {
       if (started.length >= room) break;
-      if (f.parentId || f.result !== "failed" || skip.has(f.id) || !f.retryMode || !f.transientFailures) continue;
+      if (f.parentId || f.result !== "failed" || skip.has(f.id) || !f.retryMode) continue;
+      // 安全红线的失败等人；其余的失败（额度 / 服务 / 没做成）平台自己重试，次数用完就放下
+      if (f.autonomy?.lane === "redline") continue;
       const blocked = this.retryBlock(f);
-      if (blocked) { this.store.setResult(f, "awaiting-human", blocked); continue; }
-      f.analysis.push(`自动重试：上次因${f.resultReason.includes("额度") ? "额度 / 限流" : "服务暂时不可用"}没能开始（连续第 ${f.transientFailures} 次）`);
-      if (await this.launch(f, this.planOf(f), f.retryMode, "额度 / 服务恢复后自动重试", "nightly")) started.push(f.id);
+      if (blocked) { this.abandon(f, blocked); continue; }
+      f.analysis.push(f.transientFailures
+        ? `自动重试：上次因${f.resultReason.includes("额度") ? "额度 / 限流" : "服务暂时不可用"}没能开始（连续第 ${f.transientFailures} 次）`
+        : `自动重试：上次没做成（第 ${f.failedAttempts ?? 0} 次）：${clip(f.resultReason, 80)}`);
+      if (await this.launch(f, this.planOf(f), f.retryMode, f.transientFailures ? "额度 / 服务恢复后自动重试" : "上次没做成，自动再试一次", "nightly")) started.push(f.id);
     }
     return started;
   }
@@ -1771,7 +1940,8 @@ export class SelfHealService {
   }
 
   /** 修复中的结论：看会话结束了没有、结果如何。人的决定全在自愈里，不再跟待办对账。 */
-  async reconcile(opts: { collectNotes?: Array<{ id: string; text: string }> } = {}): Promise<number> {
+  /** light：页面请求顺带对账时用，跳过要调模型的 AI 评审和日报（交给 5 分钟一次的后台对账），页面不被拖慢。 */
+  async reconcile(opts: { collectNotes?: Array<{ id: string; text: string }>; light?: boolean } = {}): Promise<number> {
     // 5 分钟一轮 + 手动触发可能重叠：改动核对后要往会话里发消息，不能发两遍
     if (this.reconciling) return 0;
     this.reconciling = true;
@@ -1792,13 +1962,19 @@ export class SelfHealService {
         // 会话当时被中断、被记成「不需要改动」，之后自动续跑才写出提交：回头改正
         else if (f.result === "no-fix" && RESTORABLE_REASON.test(f.resultReason) && f.tasks.some((t) => t.type === "session")) changed += this.reconcileLateCommit(f, now, opts.collectNotes) ? 1 : 0;
         if (f.source === "ui" && !f.parentId && awaitingDeploy(f)) changed += this.reconcileUiAcceptance(f) ? 1 : 0;
+        // 自治：界面方案对比图齐了请 AI 评审（一致认可自动开修）；AI 放行的修复截图齐了请 AI 验收（一致认可自动上线）
+        if (!opts.light && f.source === "ui" && !f.parentId && f.result === "awaiting-human" && !awaitingDeploy(f)) changed += (await this.reconcileUiReview(f)) ? 1 : 0;
+        if (!opts.light && f.source === "ui" && !f.parentId && awaitingDeploy(f)) changed += (await this.reconcileUiAutoDeploy(f)) ? 1 : 0;
+        // 自动上线后 24 小时的兜底监护
+        if (!opts.light && f.guard?.status === "watching") changed += (await this.reconcileGuard(f, now)) ? 1 : 0;
         // 观察期上线之前刚修好的：按当时进入已修复的时间补上观察期（超过观察期的老结论不补，说不清它有没有再出现过）
         if (f.result === "fixed" && !f.verify && !f.parentId) changed += this.backfillVerify(f, now) ? 1 : 0;
         if (f.result === "fixed" && f.verify?.status === "observing") changed += this.reconcileVerify(f, now) ? 1 : 0;
       }
       if (changed) store.mutate(() => undefined);
       await this.reclaimWorktrees(now);
-      if (!opts.collectNotes) { this.flushPendingDigest(); this.flushWeeklyDecisionDigest(); }
+      // 每晚汇总不再单独发通知（并进日报）；每周「待你决定」汇总并进周一的日报
+      if (!opts.collectNotes) { this.flushPendingDigest(); if (!opts.light) await this.flushDailyReport(); }
       return changed;
     } finally { this.reconciling = false; }
   }
@@ -1897,44 +2073,67 @@ export class SelfHealService {
     const out = this.deps.inspectSession(task.ref);
     if (!out || out.active || !out.head || !out.merged) return false;
     this.store.addTask(f, { type: "commit", label: `提交 ${out.head.slice(0, 7)}（已合入 main，已上线）`, ref: out.head });
-    this.store.setResult(f, "fixed", "修复已合入 main 并上线（部署后自动核对）");
+    this.markFixed(f, "修复已合入 main 并上线（部署后自动核对）", out);
     this.emitFindingResult(f, collectNotes);
     return true;
   }
 
   /**
-   * 「按实际改动判定」的修复会话提交后：核对 diff（文件数 / 核心路径 / 样式 / 回归测试）。
-   * 通过 → 在会话里让它部署（任务改标「自动部署」，结论继续算修复中）；不通过 → 提交留着，交人确认部署。
+   * 「按实际改动判定」的修复会话提交后，按实际改动决定怎么处理（2026-12-15 起的自治口径）：
+   * - 碰安全红线文件 → 交人确认部署；
+   * - 改到看得到的界面（没评审过的）→ 请 AI 做界面 / 流程评审，一致认可才往下走，否则交人；
+   * - 文件多 / 碰核心路径（没评审过的）→ 请 AI 看实际改动，认可才往下走，否则放下（分支保留）；
+   * - 没带回归测试、或反向验证证明不了修复 → 退回修复会话返工一次，还不行就放下；
+   * - 都过了 → 在会话里让它部署（任务改标「自动部署」，结论继续算修复中），上线后 24 小时兜底监护。
    */
   private async gateByDiff(f: Finding, task: Finding["tasks"][number], out: SessionOutcome, collectNotes?: Array<{ id: string; text: string }>): Promise<boolean> {
     const head = out.head ?? "";
-    const verdict = judgeDiff(out.files ?? []);
+    const files = out.files ?? [];
+    const red = redlineFiles(files);
+    const commitTask = () => { if (!f.tasks.some((t) => t.type === "commit" && t.ref === head)) this.store.addTask(f, { type: "commit", label: `提交 ${head.slice(0, 7)}（未合入 main）`, ref: head }); };
+    const toHuman = (reason: string) => { commitTask(); this.store.setResult(f, "awaiting-human", reason); this.emitFindingResult(f, collectNotes); return true; };
+    if (red.length) {
+      this.setLane(f, { lane: "redline", reason: `改动碰到安全红线文件：${red.slice(0, 4).join("、")}` });
+      return toHuman(`修复已完成并提交，但改动碰到安全红线（${clip(red.slice(0, 4).join("、"), 120)}），等你确认部署`);
+    }
+    let verdict = judgeDiff(files, { ...(f.autonomy?.allowVisible ? { allowVisible: true } : {}), ...(f.autonomy?.allowLarge ? { allowLarge: true } : {}) });
+    if (!files.length) return toHuman("修复已提交，但没有读到改动的文件，等你确认部署");
+    if (verdict.visible?.length) {
+      const review = await this.aiReview(f, this.planOf(f), "ui-flow", undefined, `实际改到的文件：${files.slice(0, 20).join("、")}`);
+      if (!review.go) return toHuman(`修复已完成并提交，但改到了用户看得到的界面（${clip(verdict.visible.join("、"), 80)}），几个 AI 意见不一致，等你确认部署`);
+      this.approve(f, { allowVisible: true });
+      verdict = judgeDiff(files, { allowVisible: true, ...(f.autonomy?.allowLarge ? { allowLarge: true } : {}) });
+    }
+    if (verdict.tooMany || verdict.core?.length) {
+      const review = await this.aiReview(f, this.planOf(f), "diff", undefined, `实际改动文件：${files.slice(0, 30).join("、")}；超出常规范围的原因：${verdict.reasons.join("；")}`);
+      if (!review.go) { commitTask(); this.abandon(f, `改动超出自动上线的常规范围（${clip(verdict.reasons.join("；"), 120)}），AI 看过实际改动后没有都认可`, collectNotes); return true; }
+      this.approve(f, { allowLarge: true });
+      verdict = judgeDiff(files, { allowLarge: true, ...(f.autonomy?.allowVisible ? { allowVisible: true } : {}) });
+    }
+    if (verdict.noTests) return this.rework(f, task, out, "没有带回归测试：请补一条能复现这个问题的回归测试（改动前的代码上因断言失败、你的提交上通过），跑过后再提交。", collectNotes);
     // 范围合格才值得反向验证；还在跑就先不落任何记录，下一轮对账再来（这里返回 false，不会重复加提交记录）
-    const reverse = verdict.ok && head && this.deps.reverseCheck ? this.deps.reverseCheck(head) : undefined;
+    const reverse = verdict.tests.length && head && this.deps.reverseCheck ? this.deps.reverseCheck(head) : undefined;
     if (reverse?.state === "pending") return false;
-    this.store.addTask(f, { type: "commit", label: `提交 ${head.slice(0, 7)}（未合入 main）`, ref: head });
     if (reverse?.state === "done") f.analysis.push(reverse.summary);
-    if (reverse?.state === "done" && reverse.blocks) {
-      this.store.setResult(f, "awaiting-human", `修复已完成并提交，但${clip(reverse.summary, 160)}，等你确认部署`);
-      this.emitFindingResult(f, collectNotes);
-      return true;
-    }
-    if (!verdict.ok) {
-      f.analysis.push(`改动核对：不能自动上线——${verdict.reasons.join("；")}`);
-      this.store.setResult(f, "awaiting-human", `修复已完成并提交，但改动超出自动上线范围（${clip(verdict.reasons.join("；"), 160)}），等你确认部署`);
-      this.emitFindingResult(f, collectNotes);
-      return true;
-    }
+    if (reverse?.state === "done" && reverse.blocks) return this.rework(f, task, out, `平台反向验证没能证明修复有效：${reverse.summary}。请改测试或修复，让测试在改动前的代码上因断言失败、在你的提交上通过，再提交。`, collectNotes);
+    commitTask();
+    if (!verdict.ok) return toHuman(`修复已完成并提交，但改动超出自动上线范围（${clip(verdict.reasons.join("；"), 160)}），等你确认部署`);
+    f.analysis.push(`改动核对：通过（${verdict.counted.length} 个非测试文件：${verdict.counted.join("、") || "无"}；回归测试 ${verdict.tests.length} 个），让会话部署。`);
+    return this.autoDeploy(f, task, out, collectNotes);
+  }
+
+  /** 让修复会话自动部署（没经人确认，上线后进 24 小时兜底监护）。 */
+  private async autoDeploy(f: Finding, task: Finding["tasks"][number], out: SessionOutcome, collectNotes?: Array<{ id: string; text: string }>): Promise<boolean> {
     if (!this.deps.requestDeploy) {
       this.store.setResult(f, "awaiting-human", "修复已提交，改动核对通过，但没有自动部署的通道，等你确认部署");
       this.emitFindingResult(f, collectNotes);
       return true;
     }
-    f.analysis.push(`改动核对：通过（${verdict.counted.length} 个非测试文件：${verdict.counted.join("、") || "无"}；回归测试 ${verdict.tests.length} 个），让会话部署。`);
     // 先落标签再发消息：发送期间别的对账看到的是「自动部署中」，不会重复核对
     const attempt = deployNotices(f).length + 1;
     this.store.addTask(f, { type: "notice", label: `${DEPLOY_NOTICE}（第 ${attempt} 次，改动核对通过）` });
     task.label = DEPLOYING_LABEL; task.status = "running";
+    f.autonomy = { ...(f.autonomy ?? { lane: "auto", reason: "" }), autoDeployed: true };
     this.store.setResult(f, "fixing", "改动核对通过，已让修复会话部署上线");
     try {
       await this.deps.requestDeploy(task.ref!, out.files ?? [], { attempt, by: "auto", head: out.head });
@@ -1943,6 +2142,102 @@ export class SelfHealService {
       this.store.setResult(f, "awaiting-human", `改动核对通过，但没能让会话去部署：${clip((e as Error).message, 120)}，等你确认部署`);
       this.emitFindingResult(f, collectNotes);
     }
+    return true;
+  }
+
+  /** 提交不够格（没测试 / 反向验证没证明）：退回修复会话返工一次；没有返工通道或已经返工过，就放下这次修复。 */
+  private async rework(f: Finding, task: Finding["tasks"][number], out: SessionOutcome, reason: string, collectNotes?: Array<{ id: string; text: string }>): Promise<boolean> {
+    const head = out.head ?? "";
+    const done = f.reworks ?? [];
+    if (!f.tasks.some((t) => t.type === "commit" && t.ref === head)) this.store.addTask(f, { type: "commit", label: `提交 ${head.slice(0, 7)}（未合入 main）`, ref: head });
+    if (done.length >= MAX_REWORKS || !this.deps.sendToSession || !task.ref || done.some((r) => r.head === head)) {
+      this.abandon(f, `${clip(reason, 120)}${done.length ? `（已退回返工 ${done.length} 次仍没过）` : ""}`, collectNotes);
+      return true;
+    }
+    f.reworks = [...done, { at: this.now().toISOString(), head, reason: clip(reason, 200) }];
+    this.store.addTask(f, { type: "notice", label: `退回返工（第 ${f.reworks.length} 次）` });
+    task.status = "running";
+    this.store.setResult(f, "fixing", `提交还不够格，已退回修复会话返工（第 ${f.reworks.length} 次）：${clip(reason, 100)}`);
+    try {
+      await this.deps.sendToSession(task.ref, reworkPrompt(reason), { key: `self-heal-rework-${task.ref}-${f.reworks.length}` });
+    } catch (e) {
+      task.status = "done";
+      this.abandon(f, `没能退回返工：${clip((e as Error).message, 100)}`, collectNotes);
+    }
+    return true;
+  }
+
+  /** 记成已修复；没经人确认就自动上线的，同时开始 24 小时兜底监护。 */
+  private markFixed(f: Finding, reason: string, out?: SessionOutcome): void {
+    this.store.setResult(f, "fixed", reason);
+    if (!f.autonomy?.autoDeployed || f.guard?.status === "reverting") return;
+    const since = this.now();
+    f.guard = {
+      status: "watching", since: since.toISOString(), until: new Date(since.getTime() + GUARD_MS).toISOString(), files: [...(out?.files ?? [])].slice(0, 60),
+      ...(out?.baseCommit ? { base: out.baseCommit } : {}), ...(out?.head ? { head: out.head } : {})
+    };
+    f.analysis.push("自动上线：接下来 24 小时盯着和这次改动有关的新报错，出现就自动撤回。");
+  }
+
+  /**
+   * 自动上线后的兜底监护：24 小时内出现「新的、和改动有关」的报错就开撤回会话（不受会话预算限制，但照常计数）；
+   * 期满没事记「监护结束」。撤回上线后结论排到下一轮换个思路重修。
+   */
+  private async reconcileGuard(f: Finding, now: Date): Promise<boolean> {
+    const g = f.guard!;
+    if (now.getTime() >= Date.parse(g.until)) { g.status = "cleared"; g.at = now.toISOString(); return true; }
+    if (f.result !== "fixed") return false;
+    const hits = regressionSignals({
+      sinceMs: Date.parse(g.since), nowMs: now.getTime(), files: g.files, ownKeys: [f.key, ...(f.members ?? [])],
+      buckets: (this.deps.errorStats?.store?.state as { buckets?: Record<string, Record<string, { n: number; last: number; sample?: string }>> } | undefined)?.buckets ?? {},
+      traces: this.deps.traceFindings()
+    });
+    if (!hits.length) return false;
+    if (!g.base || !g.head) {
+      g.status = "revert-failed"; g.at = now.toISOString(); g.reason = hits.map((h) => h.reason).join("；");
+      this.store.setResult(f, "awaiting-human", `自动上线后出现了和这次改动有关的新报错（${clip(g.reason, 160)}），但找不到修复的起止提交，没法自动撤回，请看一下`);
+      return true;
+    }
+    g.reason = hits.slice(0, 3).map((h) => h.reason).join("；");
+    g.at = now.toISOString();
+    try {
+      const launched = await this.deps.launchFix({ findingId: f.id, purpose: "revert", attempt: (f.tasks.filter((t) => t.label === REVERT_LABEL).length + 1), board: f.board, title: `撤回自愈修复：${clip(f.title, 26)}`, prompt: revertPrompt(f, g.base, g.head, g.reason) });
+      g.status = "reverting";
+      this.store.addTask(f, { type: "session", label: REVERT_LABEL, ref: launched.sessionId, href: `#/rt/${launched.sessionId}`, status: "running" });
+      this.store.setResult(f, "fixing", `上线后出现和这次改动有关的新报错，正在自动撤回：${clip(g.reason, 160)}`);
+      f.analysis.push(`自动撤回：${g.reason}`);
+    } catch (e) {
+      g.status = "revert-failed";
+      this.store.setResult(f, "awaiting-human", `自动上线后出现了和这次改动有关的新报错（${clip(g.reason, 120)}），但没能开撤回会话：${clip((e as Error).message, 100)}，请看一下`);
+    }
+    this.emitFindingResult(f);
+    return true;
+  }
+
+  /** 撤回会话的对账：撤回合进 main 就把结论排到下一轮重修；没上线交人（这是要人看一眼的情况）。 */
+  private async reconcileRevert(f: Finding, task: Finding["tasks"][number], out: SessionOutcome | undefined, now: Date, collectNotes?: Array<{ id: string; text: string }>): Promise<boolean> {
+    const g = f.guard;
+    if (out?.active) {
+      if (now.getTime() - Date.parse(task.at) <= FIX_TIMEOUT_MS) return false;
+    } else if (out && !out.merged && task.ref) {
+      let queued: DeployRequestLike | undefined;
+      try { queued = (await this.deps.deployRequests?.())?.get(task.ref); } catch { queued = undefined; }
+      if (queued && queued.progress?.phase !== "failed") return false;
+    }
+    task.status = "done";
+    if (out?.commits && out.merged) {
+      if (g) { g.status = "reverted"; g.at = now.toISOString(); }
+      if (out.head) this.store.addTask(f, { type: "commit", label: `撤回提交 ${out.head.slice(0, 7)}（已合入 main，已上线）`, ref: out.head });
+      delete f.verify;
+      if (f.autonomy) { delete f.autonomy.autoDeployed; delete f.autonomy.allowLarge; delete f.autonomy.allowVisible; delete f.autonomy.approvedBy; }
+      const reverts = f.tasks.filter((t) => t.label === REVERT_LABEL).length;
+      if (reverts >= MAX_FAILED_ATTEMPTS) this.abandon(f, `已经自动撤回 ${reverts} 次（修好上线后都出了新问题）`, collectNotes);
+      else { this.store.setResult(f, "awaiting-human", `${QUEUE_PREFIX}上一次修复上线后出了新问题，已自动撤回；下一轮换个思路重修`); this.emitFindingResult(f, collectNotes); }
+      return true;
+    }
+    if (g) { g.status = "revert-failed"; g.at = now.toISOString(); }
+    this.store.setResult(f, "awaiting-human", `自动撤回没有上线（${out?.active ? "撤回会话超过 6 小时还没结束" : !out ? "撤回会话已经不存在" : out.commits ? "撤回提交没能部署" : "撤回会话没有提交"}），上线后出现的问题还在，请看一下：${clip(g?.reason ?? "", 120)}`);
+    this.emitFindingResult(f, collectNotes);
     return true;
   }
 
@@ -1974,16 +2269,19 @@ export class SelfHealService {
   private async reconcileFixing(f: Finding, now: Date, collectNotes?: Array<{ id: string; text: string }>): Promise<boolean> {
     const task = [...f.tasks].reverse().find((t) => t.type === "session");
     const out = task?.ref ? this.deps.inspectSession(task.ref) : undefined;
+    if (task?.label === REVERT_LABEL) return this.reconcileRevert(f, task, out, now, collectNotes);
     const deploy = !!task?.label.includes("自动部署");
     const gated = task?.label === GATED_LABEL;
     const fail = (reason: string, kind: "code" | "quota" | "infra" = "code") => {
+      f.retryMode = gated ? "gated" : "confirm";
       if (isTransient(kind)) {
         // 会话里额度 / 服务出问题：不是代码没改好，单独计数并自动重试（再开一个会话）
         f.transientFailures = (f.transientFailures ?? 0) + 1;
-        f.retryMode = gated ? "gated" : "confirm";
         this.store.setResult(f, "failed", `${reason}（${KIND_LABEL[kind]}，连续第 ${f.transientFailures} 次，之后自动重试）`);
       } else {
         f.failedAttempts = (f.failedAttempts ?? 0) + 1;
+        // 没做成：次数没用完平台下一轮自己再试；用完了放下（安全红线的才等人）
+        if (f.failedAttempts >= MAX_FAILED_ATTEMPTS && this.autonomous(f)) { if (task) task.status = "failed"; this.abandon(f, `${reason}（已经试了 ${f.failedAttempts} 次）`, collectNotes); return true; }
         this.store.setResult(f, "failed", reason);
       }
       if (task) task.status = "failed"; this.emitFindingResult(f, collectNotes); return true;
@@ -2012,10 +2310,13 @@ export class SelfHealService {
     if (out.lastTurn === "failed") return fail("修复会话最后一轮失败", classifyFailure(out.failureReason ?? "", out.quotaFailure));
     f.failedAttempts = 0; // 这一轮有结果了（下面几种都是终态）：失败计数归零
     delete f.transientFailures; delete f.retryMode;
-    if (out.gone) { this.store.setResult(f, "awaiting-human", "修复会话已归档，无法核实结果，请查看会话"); this.emitFindingResult(f, collectNotes); return true; }
+    if (out.gone) {
+      if (this.autonomous(f)) { this.abandon(f, "修复会话已归档，无法核实结果", collectNotes); return true; }
+      this.store.setResult(f, "awaiting-human", "修复会话已归档，无法核实结果，请查看会话"); this.emitFindingResult(f, collectNotes); return true;
+    }
     if (out.commits && out.merged) {
       if (out.head) this.store.addTask(f, { type: "commit", label: `提交 ${out.head.slice(0, 7)}（已合入 main）`, ref: out.head });
-      this.store.setResult(f, "fixed", "修复已提交并合入 main");
+      this.markFixed(f, "修复已提交并合入 main", out);
     } else if (out.commits && gated) {
       return await this.gateByDiff(f, task!, out, collectNotes);
     } else if (out.commits && deploy) {
@@ -2025,7 +2326,15 @@ export class SelfHealService {
       // 文档类经验升级只许改文档：改到别的文件不拦（本来就要人确认），但要明说，别让人以为只是文档
       const beyondDoc = f.proposalOnly && f.promoteTo === "doc" ? (out.files ?? []).filter((p) => !isDocPath(p)) : [];
       if (beyondDoc.length) f.analysis.push(`改动核对：这是文档类升级，但改到了文档以外的文件——${beyondDoc.slice(0, 8).join("、")}`);
-      this.store.setResult(f, "awaiting-human", beyondDoc.length ? `修复已完成并提交，但改动超出文档范围（${clip(beyondDoc.join("、"), 120)}），请看过改动再确认部署` : "修复已完成并提交，等你确认部署");
+      // 文档类升级只改了文档、又没经人批准：核对没越界就自动上线（安全红线文件照样交人）
+      const docOnly = f.proposalOnly && f.promoteTo === "doc" && !beyondDoc.length && (out.files ?? []).length > 0 && !redlineFiles(out.files ?? []).length;
+      if (docOnly && this.autonomous(f) && task) {
+        f.analysis.push(`改动核对：只改了文档（${(out.files ?? []).slice(0, 6).join("、")}），自动上线。`);
+        return await this.autoDeploy(f, task, out, collectNotes);
+      }
+      const aiUi = f.source === "ui" && f.autonomy?.approvedBy === "ai";
+      this.store.setResult(f, "awaiting-human", beyondDoc.length ? `修复已完成并提交，但改动超出文档范围（${clip(beyondDoc.join("、"), 120)}），请看过改动再确认部署`
+        : aiUi ? "修复已完成并提交，等 AI 看过实际截图后自动上线（拿不准再等你确认部署）" : "修复已完成并提交，等你确认部署");
     } else if (out.lastTurn === "cancelled") {
       this.store.setResult(f, "awaiting-human", "修复会话被中止，没有提交，请查看会话");
     } else {
@@ -2072,6 +2381,8 @@ export class SelfHealService {
     task.status = "done";
     if (out.head && !f.tasks.some((t) => t.type === "commit" && t.ref === out.head)) this.store.addTask(f, { type: "commit", label: `提交 ${out.head.slice(0, 7)}（未合入 main）`, ref: out.head });
     const tried = f.deployRetries ? `；已自动补救 ${f.deployRetries} 次仍没过` : "";
+    // 自动处理的：补救用完就放下（分支保留）；人确认过部署的、安全红线的仍交人
+    if (this.autonomous(f)) { this.abandon(f, `部署没有成功上线：${clip(reason, 120)}${tried}`, collectNotes); return true; }
     this.store.setResult(f, "awaiting-human", `修复已提交，但没有成功上线：${clip(reason, 160)}${tried}`);
     this.emitFindingResult(f, collectNotes);
     return true;
@@ -2214,6 +2525,101 @@ export class SelfHealService {
     return f?.uiPreview ? readUiPreviewImage(dirname(this.store.file), id, f.uiPreview, index, phase) : undefined;
   }
 
+  /**
+   * 界面方案的 AI 评审（对比图齐了之后）：几个模型一致认可就自动开修复会话（会话预算够才开，不够明天接着开）；
+   * 意见不一致交人看对比图拍板。评审模型都不可用时先不动，下次对账再评。
+   */
+  private async reconcileUiReview(f: Finding): Promise<boolean> {
+    if (f.autonomy?.lane === "redline" || f.uiPreview?.status !== "ready" || f.tasks.some((t) => t.type === "session")) return false;
+    if (!this.uiImagesComplete(f)) return false;
+    if (!f.autonomy?.review) {
+      if (!this.moneyLeft()) return false;
+      const issues = (f.uiIssues ?? []).map((i) => `${i.element}：${i.problem}（建议：${i.suggestion}）`).join("；");
+      const review = await this.aiReview(f, this.planOf(f), "ui-flow", undefined, `界面问题：${clip(issues, 1200)}；预览改动说明：${clip(f.uiPreview.summary ?? "", 600)}；演示数据：${clip(f.uiPreview.fixture ?? "", 200)}；已生成 ${f.uiPreview.comparisons?.length ?? 0} 组改前改后对比图（手机 / 电脑、浅色 / 深色）`);
+      if (review.noQuota) return true;
+      f.autonomy = { ...(f.autonomy ?? { lane: "ui-flow", reason: "界面巡检出的界面问题" }), review: review.go ? "go" : "no" };
+      if (!review.go) { this.store.setResult(f, "awaiting-human", `界面方案：几个 AI 意见不一致，需要你看对比图拍板（${clip(review.summary, 160)}）`); return true; }
+    }
+    if (f.autonomy?.review !== "go") return false;
+    if (this.sessionsLeft() <= 0) {
+      const reason = `${QUEUE_PREFIX}AI 已认可这份界面方案，今天的修复会话名额用完了，明天自动开修`;
+      if (f.resultReason === reason) return false;
+      this.store.setResult(f, "awaiting-human", reason);
+      return true;
+    }
+    this.approve(f, { allowVisible: true });
+    f.failedAttempts = 0;
+    this.store.addTask(f, { type: "notice", label: "AI 评审一致认可界面方案" });
+    await this.launch(f, this.planOf(f), "confirm", "界面方案 AI 评审一致认可，自动修复", "nightly");
+    return true;
+  }
+
+  /**
+   * AI 放行的界面修复提交后：等实际修复截图齐了，再请 AI 对照批准的方案验收；一致认可就自动上线，否则交人确认部署。
+   * 截图缺了先自动补做一次。
+   */
+  private async reconcileUiAutoDeploy(f: Finding): Promise<boolean> {
+    const a = f.autonomy;
+    if (a?.approvedBy !== "ai" || a.acceptance || f.notifyOrigin === "human") return false;
+    if (!this.uiAcceptanceComplete(f)) {
+      if (f.uiAcceptance?.status !== "pending" || !f.uiAcceptance.error) return false;
+      if (!a.acceptanceRetried) {
+        a.acceptanceRetried = true;
+        try { await this.retryUiAcceptance(f.id); } catch (e) { f.analysis.push(`实际修复截图自动补做没开起来：${clip((e as Error).message, 100)}`); }
+        return true;
+      }
+      a.acceptance = "no";
+      this.store.setResult(f, "awaiting-human", `修复已完成并提交，实际修复截图自动补做一次后还是不全（${clip(f.uiAcceptance.error, 100)}），请看一下，等你确认部署`);
+      return true;
+    }
+    if (!this.moneyLeft()) return false;
+    const review = await this.aiReview(f, this.planOf(f), "ui-flow", undefined, `这是按已批准的界面方案实际改完后的验收：实际改动说明：${clip(f.uiAcceptance?.summary ?? "", 600)}；已批准的预览改动：${clip(f.uiPreview?.summary ?? "", 400)}。请判断实际改动是否和批准的方案一致、没有带出别的变化，可以直接上线。`);
+    if (review.noQuota) return false;
+    a.acceptance = review.go ? "go" : "no";
+    if (!review.go) { this.store.setResult(f, "awaiting-human", `修复已完成并提交，实际改出来的样子几个 AI 意见不一致，请看截图，等你确认部署（${clip(review.summary, 140)}）`); return true; }
+    const task = [...f.tasks].reverse().find((t) => t.type === "session");
+    const out = task?.ref ? this.deps.inspectSession(task.ref) : undefined;
+    if (!task?.ref || !out || out.active || out.gone || !out.commits) return true;
+    if (out.merged) { this.markFixed(f, "修复已提交并合入 main", out); return true; }
+    f.analysis.push("实际修复截图 AI 验收一致认可，自动上线。");
+    return await this.autoDeploy(f, task, out);
+  }
+
+  /**
+   * 每天北京时间 9 点后发一份自愈日报（随 5 分钟对账检查，一天一份）：先按模板拼，再用便宜模型改写成大白话；
+   * 存档最近 30 份给日报页，通知点开进日报页。花费记进当天预算。
+   */
+  async flushDailyReport(opts: { force?: boolean } = {}): Promise<DailyReport | null> {
+    const { store } = this.deps;
+    store.refresh();
+    const now = this.now();
+    const today = beijingDateKey(now);
+    if (!opts.force && (now.getTime() < beijingRunToday(now, DAILY_REPORT_HOUR, 0).getTime() || store.state.lastDailyReportDate === today || this.isRunning())) return null;
+    // 先占住今天（两个进程同时在线时只发一份）
+    store.mutate((s) => { s.lastDailyReportDate = today; });
+    const prev = (store.state.dailyReports ?? []).at(-1);
+    const fromMs = Math.max(prev ? Date.parse(prev.to) : 0, now.getTime() - DAILY_REPORT_MAX_WINDOW_MS, now.getTime() - (prev ? DAILY_REPORT_MAX_WINDOW_MS : 24 * HOUR_MS));
+    const yesterday = beijingDateKey(now.getTime() - 24 * HOUR_MS);
+    const nightly = store.state.lastNightly;
+    const tests = nightly && (nightly.date === today || nightly.date === yesterday) ? [nightly.tests, ...(nightly.coverageAlerts ?? []).slice(0, 2)].filter(Boolean).join("；") : "";
+    const monday = (beijingParts(now)?.weekday ?? 0) === WEEKLY_DECISION_DAY;
+    let report = buildDailyReport({
+      now, from: new Date(fromMs), findings: store.state.findings, needsHuman, isQueued, waitingSince,
+      budget: this.budget(new Date(now.getTime() - 24 * HOUR_MS)), ...(tests ? { tests } : {}), monday, staleDays: STALE_DECISION_DAYS
+    });
+    report = await rewritePlain(this.deps.port, report, store.state.findings, this.now);
+    this.spendExtra(report.costUsd);
+    store.mutate((s) => { s.dailyReports = keepReports(s.dailyReports, report); if (monday) s.weeklyDecisionDigest = { date: today, total: report.weekly?.total ?? 0 }; });
+    const notice = reportNotice(report);
+    this.deps.notify({ id: `self-heal:daily:${today}`, title: notice.title, body: notice.body, href: "#/settings/selfheal/daily" });
+    return report;
+  }
+
+  dailyReports(limit = 30): DailyReport[] {
+    this.store.refresh();
+    return [...(this.store.state.dailyReports ?? [])].reverse().slice(0, limit);
+  }
+
   /** 待部署只核对正式修复的证据；不能改变修复结果或把补图会话登记为修复会话。 */
   private reconcileUiAcceptance(f: Finding): boolean {
     const task = [...f.tasks].reverse().find((t) => t.type === "session");
@@ -2314,7 +2720,9 @@ export class SelfHealService {
     const f = this.store.finding(findingId);
     if (!f) throw new SelfHealError("没有这条结论", "FINDING_NOT_FOUND", 404);
     if (f.parentId) throw new SelfHealError("这条已并入同类结论，请在那条上一起决定", "FINDING_ABSORBED", 409);
-    if (f.result !== "awaiting-human" && f.result !== "failed" && !(decision === "reject" && f.result === "evaluating" && f.uiPreview?.status === "generating")) throw new SelfHealError("这条结论已经在处理或已有结果，不需要再决定", "FINDING_NOT_PENDING", 409);
+    // 平台自己放下的自动修复（分支保留）：人仍可以点「批准修复」再给一次机会
+    const abandoned = decision === "approve" && f.result === "no-fix" && f.resultReason.startsWith(ABANDON_PREFIX);
+    if (f.result !== "awaiting-human" && f.result !== "failed" && !abandoned && !(decision === "reject" && f.result === "evaluating" && f.uiPreview?.status === "generating")) throw new SelfHealError("这条结论已经在处理或已有结果，不需要再决定", "FINDING_NOT_PENDING", 409);
     if (decision === "approve" && awaitingDeploy(f)) throw new SelfHealError("这条修复已提交，请在验收后确认部署", "FINDING_NOT_PENDING", 409);
     if (decision === "reject") {
       this.applyReject(f, opts);
@@ -2762,7 +3170,8 @@ export class SelfHealService {
         digest.coverageAlerts.length ? `报错采集告警：${digest.coverageAlerts.join("；")}` : ""
       ].filter(Boolean);
       const needAction = need.length > 0 || failed.length > 0;
-      this.deps.notify({
+      // 定时夜检不再单独发通知：全部测试结果和采集告警记下来，并进早上 9 点的日报；手动夜检照常回一条
+      if (digest.trigger === "manual") this.deps.notify({
         id: `self-heal:run:${digest.runId}`,
         ...(needAction ? { href: PENDING_HREF } : {}),
         title,
@@ -2770,7 +3179,10 @@ export class SelfHealService {
       });
       store.mutate((s) => {
         delete s.pendingDigest;
-        if (digest.trigger !== "manual") s.lastDigestDate = digest.date;
+        if (digest.trigger !== "manual") {
+          s.lastDigestDate = digest.date;
+          s.lastNightly = { date: digest.date, at: now.toISOString(), ...(reg.text ? { tests: reg.text } : {}), ...(digest.coverageAlerts.length ? { coverageAlerts: digest.coverageAlerts } : {}) };
+        }
       });
       return true;
     }
@@ -2786,19 +3198,8 @@ export class SelfHealService {
     if (!skippedToday) return false;
     const reg = this.regressionVerdict(this.readRegressionStatus(), today, now);
     if (!reg.done || reg.kind === "unavailable") return false;
-    const backlog = store.state.findings.filter((f) => !f.parentId && f.result === "awaiting-human").length;
-    const title = reg.kind === "failed" ? "每晚自愈完成 · 全部测试失败" : reg.kind === "missed" ? "每晚自愈完成 · 全部测试未完成" : "每晚自愈完成";
-    const lines = [
-      "夜间这一轮：距上次检查没有新增待处理报错。",
-      reg.text,
-      backlog ? `当前仍有 ${backlog} 条历史结论待你审核。` : ""
-    ].filter(Boolean);
-    this.deps.notify({
-      id: `self-heal:nightly:${today}`,
-      title,
-      body: lines.join("\n")
-    });
-    store.mutate((s) => { s.lastDigestDate = today; });
+    // 昨晚没有新增待处理报错：不单独发通知，全部测试结果并进早上 9 点的日报
+    store.mutate((s) => { s.lastDigestDate = today; s.lastNightly = { date: today, at: now.toISOString(), ...(reg.text ? { tests: reg.text } : {}) }; });
     return true;
   }
 
@@ -2813,7 +3214,11 @@ export class SelfHealService {
       scheduleHour: SCHEDULE_HOUR, scheduleMinute: SCHEDULE_MINUTE, nextRunAt: nextBeijingRunAt(now, SCHEDULE_HOUR, SCHEDULE_MINUTE).toISOString(),
       /** 今天该跑的那次（北京时间 03:00）：过了还没跑就拿它判断补跑 */
       todayDueAt: beijingRunToday(now, SCHEDULE_HOUR, SCHEDULE_MINUTE).toISOString(),
-      maxAutoFixPerRun: this.deps.maxAutoFix ?? MAX_AUTO_FIX_PER_RUN, lastRunAt: this.store.state.lastRunAt ?? null,
+      maxAutoFixPerRun: this.deps.maxAutoFix ?? this.budget(now).sessions.limit, lastRunAt: this.store.state.lastRunAt ?? null,
+      /** 今天的预算用量（模型调用费 / 修复会话 / 订阅额度留给你的比例） */
+      budget: this.budget(now),
+      /** 最近一份日报的日期与一句话（首页「日报」入口用） */
+      dailyReport: (() => { const r = (this.store.state.dailyReports ?? []).at(-1); return r ? { date: r.date, headline: r.headline } : null; })(),
       /** 每日体检：最近 14 轮（一级页列表，最新在前） */
       rounds: this.rounds(14),
       /** 最近一次「跑 / 不跑」的判定（页面显示“现在有没有要分析的”） */
@@ -2905,7 +3310,7 @@ export class SelfHealService {
         })],
       pending: latest,
       uiReview,
-      maxAutoFixPerRun: this.deps.maxAutoFix ?? MAX_AUTO_FIX_PER_RUN,
+      maxAutoFixPerRun: this.deps.maxAutoFix ?? this.budget().sessions.limit,
       // 待决定在前：先按影响，再按分析账 ROI（和人平时「先修哪条」的判断顺序一致）
       findings: [...new Set(checks.flatMap((c) => c.findingIds))]
         .map((id) => findings.get(id)).filter((f): f is Finding => !!f && !f.parentId)
@@ -2942,7 +3347,7 @@ export class SelfHealService {
     const deployCount = findings.filter((f) => f.deployReady).length;
     // 处理中（修复会话在跑 / 在部署 / 多模型评估）：不要你操作，但页面要让人看得见它走到了哪一步
     const inProgress = this.store.state.findings
-      .filter((f) => !f.parentId && (f.result === "fixing" || (f.result === "evaluating" && f.uiPreview?.status !== "generating")))
+      .filter((f) => !f.parentId && (f.result === "fixing" || (f.result === "evaluating" && f.uiPreview?.status !== "generating") || aiDeciding(f)))
       .sort((a, b) => Number(deployingOf(b)) - Number(deployingOf(a)) || b.updatedAt.localeCompare(a.updatedAt))
       .map((f) => ({
         ...f,
@@ -2955,7 +3360,12 @@ export class SelfHealService {
       .filter((f) => !f.parentId && f.result === "fixed" && f.verify?.status === "observing")
       .sort((a, b) => (b.verify?.since ?? "").localeCompare(a.verify?.since ?? ""))
       .map((f) => ({ id: f.id, title: f.title, board: f.board, boardName: boardById(f.board)?.name ?? f.board, source: f.source, since: f.verify!.since, until: f.verify!.until, recurrences: f.recurrences ?? 0 }));
-    return { total: findings.length, deployCount, staleDays: STALE_DECISION_DAYS, groups: backlogGroupsOf(this.store.state.findings.filter(inBacklog)), uiPause: this.uiPause(), findings, inProgress, observing };
+    // 排到下一轮的（预算 / 名额用完、评审模型暂不可用）：不要你操作，平台明天自动接着处理
+    const queued = this.store.state.findings
+      .filter((f) => !f.parentId && isQueued(f))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+      .map((f) => ({ id: f.id, title: f.title, board: f.board, boardName: boardById(f.board)?.name ?? f.board, reason: f.resultReason.slice(QUEUE_PREFIX.length), updatedAt: f.updatedAt }));
+    return { total: findings.length, deployCount, staleDays: STALE_DECISION_DAYS, groups: backlogGroupsOf(this.store.state.findings.filter(inBacklog)), uiPause: this.uiPause(), findings, inProgress, observing, queued };
   }
 
   boardDetail(id: BoardId, limit = 30): Record<string, unknown> {

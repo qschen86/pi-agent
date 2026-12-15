@@ -864,7 +864,7 @@ export interface DirectoryEntry {
 
 export interface StoredQuickReplies {
   eventKey: string;
-  replies: Array<{ label: string; text: string; action?: "deploy" | "archive"; phaseId?: string }>;
+  replies: Array<{ label: string; text: string; detail?: string; action?: "deploy" | "archive"; phaseId?: string }>;
   /** 本轮一句话结论（deepseek-flash 异步生成，前端卡片标明「摘要」） */
   headline?: string;
   /** 仅当助手明确提出待拍板/确认事项时存在（宁漏勿误） */

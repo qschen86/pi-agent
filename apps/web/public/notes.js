@@ -5156,7 +5156,6 @@ function noteEntry(note) {
     noteImageStrip(images));
   // 文档附件不进折叠区：收起全文时它仍然可见，点一下就能读全文
   const documents = noteDocumentStrip(note.documents || []);
-  const classified = note.classification?.state === "classified";
   const category = noteCategoryBadge(note);
   const meta = h("div", { class: "note-meta" },
     note.schedule ? h("button", {
@@ -5174,7 +5173,7 @@ function noteEntry(note) {
     note.schedule?.remind
       ? h("span", { class: "note-remind-badge", title: `到点前全端推送（${NOTE_REMIND_SCENE_TEXT[note.schedule.remind.scene] || "按场景推断"}）` }, noteRemindAlarm(), noteRemindSummary(note.schedule.remind.offsets) + "提醒")
       : null,
-    classified ? null : category,
+    category,
     noteSessionLinks(note.sessions, noteRelationBadge(note)),
     noteDiagnosticLine(note),
     done
@@ -5190,7 +5189,6 @@ function noteEntry(note) {
     h("div", { class: "note-main" }, body, toggle, documents, meta),
     h("div", { class: "note-actions" },
       noteKindPendingBadge(note),
-      classified ? category : null,
       h("time", { class: "note-time", datetime: note.createdAt, title: noteStamp(note.createdAt) }, noteClock(note.createdAt)),
       h("button", { class: "btn small", type: "button", disabled: busy, "aria-label": "用这条记录发起对话", title: "把这条记录引用到新建会话", onclick: () => noteStartConversation(note) }, "发起对话"),
       h("button", { class: "btn small", type: "button", disabled: busy, "aria-label": "编辑这条记录", title: dblClick ? "也可以直接双击这条记录" : null, onclick: () => noteBeginEdit(note, false) }, "编辑"),
@@ -8608,12 +8606,19 @@ function renderNoteCategoryManagement() {
     ui.pageLoading && !ui.noteTaxonomy ? h('p', { role: 'status', class: 'muted' }, '正在读取分类…') : null,
     ui.notesError ? h('div', { class: 'error', role: 'alert' }, ui.notesError,
       h('button', { type: 'button', class: 'btn small', onclick: () => void noteLoadCategories() }, '重新读取')) : null,
-    h('div', { class: 'category-manager-scope', role: 'group', 'aria-label': '分类所属大类' },
-      [['note', '笔记'], ['todo', '待办'], ['event', '日程']].map(([value, label]) => h('button', {
-        type: 'button', class: `btn small${noteManagementScope() === value ? ' primary' : ''}`, 'aria-pressed': String(noteManagementScope() === value),
-        disabled: !!ui.notesClassificationBusy,
-        onclick: () => { state.scope = value; state.mergeMode = false; state.mergeSelection = []; state.addOpen = false; state.editingId = ''; noteManagementRefresh(); }
-      }, label))),
+    // 与 #/notes 的类型切换是同一个分段控件：同一顺序（NOTE_KIND_FILTERS）、同一套类名和选中气泡。
+    // 外层是尺寸容器：窄屏时和 #/notes 一样按容器宽度隐藏图标（同一条 @container 规则）。
+    h('div', { class: 'category-manager-scope-wrap' }, h('div', { class: 'category-manager-scope notes-kind-tabs notes-quick-tabs', role: 'group', 'aria-label': '分类所属大类' },
+      NOTE_KIND_FILTERS.map(({ key: value, label }) => {
+        const active = noteManagementScope() === value;
+        const icon = h('span', { class: 'rt-quick-icon', 'aria-hidden': 'true' });
+        icon.innerHTML = window.piNavMode?.quickItems?.().find((item) => item.kind === value)?.icon || '';
+        return h('button', {
+          type: 'button', class: `notes-kind-tab rt-quick-tab${active ? ' active' : ''}`, 'aria-pressed': String(active), 'aria-label': label,
+          'data-kind-filter': value, disabled: !!ui.notesClassificationBusy,
+          onclick: () => { state.scope = value; state.mergeMode = false; state.mergeSelection = []; state.addOpen = false; state.editingId = ''; noteManagementRefresh(); }
+        }, icon, h('span', { class: 'rt-quick-label' }, label));
+      }))),
     h('div', { class: 'category-overview' }, h('span', {}, `${primaries.length} 个一级分类`), h('span', {}, `${categories.filter(c => c.parentId).length} 个二级分类`)),
     noteManagementFeedback(),
     h('div', { class: 'category-manager' },
@@ -8630,8 +8635,9 @@ function renderNoteCategoryManagement() {
             type: 'button', class: `btn small category-merge-toggle${state.mergeMode ? ' primary' : ''}`,
             'aria-pressed': String(state.mergeMode), 'aria-label': state.mergeMode ? '退出合并' : '合并',
             disabled: !!ui.notesClassificationBusy, onclick: noteManagementToggleMerge
-          }, state.mergeMode ? '退出合并' : '合并'),
-          h('button', { type: 'button', class: 'btn primary small', 'aria-label': '新增', disabled: !!ui.notesClassificationBusy, onclick: noteManagementOpenAdd }, '＋ 新增'))),
+          }, state.mergeMode ? '退出合并' : '合并')),
+        // 主操作单独一格：手机上和搜索框同一行靠右，与次级按钮分开，避免误触。
+        h('button', { type: 'button', class: 'btn primary small category-add-button', 'aria-label': '新增', disabled: !!ui.notesClassificationBusy, onclick: noteManagementOpenAdd }, '＋ 新增')),
       state.mergeMode ? h('p', { class: 'category-merge-hint muted small' }, '合并模式：勾选两个同级分类；后勾选的分类会被保留，可以用「交换保留目标」调整。') : null,
       noteManagementTree(categories, state),
       state.mergeMode ? noteManagementMergeBar(categories, state) : null),
