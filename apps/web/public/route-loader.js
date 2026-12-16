@@ -11,10 +11,12 @@
   const signature = off => [...off.apps].sort().join(',');
   // 优先读服务端放的 Cookie（首次进入新设备也准），其次是本机缓存；都没有就按全部开启。
   const fromCookie = () => { try { const hit = document.cookie.match(/(?:^|;\s*)pi_apps_off=([^;]*)/); return hit ? JSON.parse(decodeURIComponent(hit[1])) : null; } catch { return null; } };
-  let applied = offOf(null);
+  // 实例类型：公开版（homebrew）首屏少放几个入口；Cookie 与缓存都没写时按完整实例。
+  const editionOf = raw => (raw === 'homebrew' ? 'homebrew' : 'full');
+  let applied = offOf(null), edition = 'full';
   const cookie = fromCookie();
-  if (cookie) applied = offOf(cookie);
-  else try { applied = offOf(JSON.parse(localStorage.getItem(APPS_KEY))?.disabled); } catch { /* 缓存不可用就按全部开启 */ }
+  if (cookie) { applied = offOf(cookie); edition = editionOf(cookie.edition); }
+  else try { const cached = JSON.parse(localStorage.getItem(APPS_KEY)); applied = offOf(cached?.disabled); edition = editionOf(cached?.edition); } catch { /* 缓存不可用就按全部开启 */ }
   const offViews = new Set(applied.views), offModules = new Set(applied.routeModules);
   for (const view of offViews) for (const tab of document.querySelectorAll('.tab[data-view]')) if (tab.dataset.view === view) tab.setAttribute('data-offline', '');
   const entries = new Map();
@@ -49,7 +51,7 @@
     document.head.append(link);
   }
   const entry = name => { const item = entries.get(name); if (!item) throw new Error('Unknown route module'); return item; };
-  const saveApps = view => { try { localStorage.setItem(APPS_KEY, JSON.stringify({ revision: view.revision, disabled: offOf(view.disabled) })); } catch { /* 缓存不可用时下次启动再同步 */ } };
+  const saveApps = view => { try { localStorage.setItem(APPS_KEY, JSON.stringify({ revision: view.revision, disabled: offOf(view.disabled), edition: editionOf(view.edition) })); } catch { /* 缓存不可用时下次启动再同步 */ } };
   // 拿到服务端最新清单：写缓存；实际不可用的应用变了就刷新一次页面，让入口与模块按新清单重新装配。
   const commit = (view, reload = true) => {
     if (!view || typeof view !== 'object' || !view.disabled) return false;
@@ -68,6 +70,8 @@
     /** 当前缓存里已关闭的应用 id */
     disabled: () => [...applied.apps],
     isOff: id => applied.apps.includes(id),
+    /** 实例类型：'homebrew'（公开版）或 'full'（完整实例） */
+    edition: () => edition,
     commit,
   });
   const syncSoon = () => fetch('/api/apps', { credentials: 'same-origin', headers: { accept: 'application/json' }, cache: 'no-store' })

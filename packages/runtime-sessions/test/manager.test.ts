@@ -2,6 +2,10 @@ import {SCREENSHOT_INSTRUCTIONS} from "../../pi-runtime/src/screenshot-policy.mj
 import {LINK_READ_INSTRUCTIONS} from "../src/public-link-reader.js";
 import {PROCESS_CLEANUP_INSTRUCTIONS} from "../src/platform-injection.js";
 import { PRESENTATION_POLICY } from "../src/presentation-policy.js";
+import { LOCALE_INSTRUCTIONS_EN } from "../src/locale-instructions.js";
+import { LINK_READ_INSTRUCTIONS_EN, PRESENTATION_POLICY_EN, PROCESS_CLEANUP_INSTRUCTIONS_EN } from "../src/platform-prompts-en.js";
+import { SCREENSHOT_INSTRUCTIONS_EN } from "../../pi-runtime/src/screenshot-policy.mjs";
+import { userVisiblePrompt } from "../src/platform-skills.js";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -2710,5 +2714,79 @@ describe("平台表达规范（生成式消息 V1.1 WP1）", () => {
     await until(() => codex.turns.length === 1);
     expect(codex.turns[0]!.args.roleInstructions).not.toContain("【平台表达规范】");
     expect(mgr.store.binding(session.platformSessionId)!.presentationPolicy).toBeUndefined();
+  });
+});
+
+describe("会话语言（多语言 v4.36）", () => {
+  const finishAndSend = async (pid: string, n: number, prompt = "next") => {
+    codex.turns[n - 1]!.finish({ status: "completed" });
+    await until(() => mgr.store.binding(pid)!.status === "idle");
+    await mgr.sendTurn(pid, { idempotencyKey: key(), prompt, expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "t");
+    await until(() => codex.turns.length === n + 1);
+    return codex.turns[n]!;
+  };
+
+  it("英文界面发起的会话记下 en，每轮系统提示带英文回复说明；中文会话不带也不写字段", async () => {
+    const en = await create("codex", "hello", { locale: "en" });
+    await until(() => codex.turns.length === 1);
+    expect(mgr.store.binding(en.session.platformSessionId)!.locale).toBe("en");
+    expect(codex.turns[0]!.args.roleInstructions).toContain(LOCALE_INSTRUCTIONS_EN);
+    expect(codex.turns[0]!.args.prompt).toBe("hello");
+    expect((await finishAndSend(en.session.platformSessionId, 1)).args.roleInstructions).toContain(LOCALE_INSTRUCTIONS_EN);
+
+    const zh = await create("claude-code", "你好");
+    await until(() => claude.turns.length === 1);
+    expect(mgr.store.binding(zh.session.platformSessionId)!.locale).toBeUndefined();
+    expect(claude.turns[0]!.args.roleInstructions).not.toContain("[heji · ");
+  });
+
+  it("切回中文界面发消息后不再带英文说明；角色会话不注入", async () => {
+    const { session } = await create("codex", "hello", { locale: "en" });
+    const pid = session.platformSessionId;
+    await until(() => codex.turns.length === 1);
+    mgr.setSessionLocale(pid, "zh-CN");
+    expect(mgr.store.binding(pid)!.locale).toBeUndefined();
+    expect((await finishAndSend(pid, 1, "中文")).args.roleInstructions).not.toContain("[heji · ");
+
+    const role = { definitionRef: "locale-check@1.0.0", templateVersion: "1", instructions: "role" };
+    await create("claude-code", "x", { role, locale: "en" });
+    await until(() => claude.turns.length === 1);
+    expect(claude.turns[0]!.args.roleInstructions).not.toContain("[heji · ");
+  });
+
+  it("英文会话的固定平台提示块整段换成英文版（不夹中文）；中文会话仍是中文版", async () => {
+    const en = await create("codex", "hello", { locale: "en" });
+    await until(() => codex.turns.length === 1);
+    const roleText = codex.turns[0]!.args.roleInstructions!;
+    expect(roleText).toBe([SCREENSHOT_INSTRUCTIONS_EN, LINK_READ_INSTRUCTIONS_EN, PROCESS_CLEANUP_INSTRUCTIONS_EN, PRESENTATION_POLICY_EN, LOCALE_INSTRUCTIONS_EN].join("\n\n"));
+    expect(roleText).not.toMatch(/[\u3400-\u9fff]/);
+    // 切回中文界面后下一轮换回中文版
+    mgr.setSessionLocale(en.session.platformSessionId, "zh-CN");
+    expect((await finishAndSend(en.session.platformSessionId, 1, "中文")).args.roleInstructions).toBe([SCREENSHOT_INSTRUCTIONS, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS, PRESENTATION_POLICY].join("\n\n"));
+  });
+
+  it("不支持系统提示追加的 runtime：英文会话首轮前言是英文运行规范，展示层仍只显示用户原文", async () => {
+    const p = mgr.profile("codex")!;
+    p.capabilities.roleInstructions = { status: "unsupported", reason: "测试：不支持" };
+    mgr.store.saveProfile(p);
+    await create("codex", "hi there", { locale: "en" });
+    await until(() => codex.turns.length === 1);
+    const prompt = codex.turns[0]!.args.prompt;
+    expect(prompt.startsWith("[heji · ")).toBe(true);
+    expect(prompt).toContain("[heji · Runtime rules]");
+    expect(prompt).toContain(SCREENSHOT_INSTRUCTIONS_EN);
+    expect(prompt).toContain(PRESENTATION_POLICY_EN);
+    expect(prompt).not.toContain(SCREENSHOT_INSTRUCTIONS);
+    expect(userVisiblePrompt(prompt)).toBe("hi there");
+  });
+
+  it("不支持系统提示追加的 runtime：用户发的每轮在前言里带英文说明", async () => {
+    const p = mgr.profile("codex")!;
+    p.capabilities.roleInstructions = { status: "unsupported", reason: "测试：不支持" };
+    mgr.store.saveProfile(p);
+    const { session } = await create("codex", "hi", { locale: "en" });
+    await until(() => codex.turns.length === 1);
+    expect(codex.turns[0]!.args.prompt).toContain(LOCALE_INSTRUCTIONS_EN);
+    expect((await finishAndSend(session.platformSessionId, 1)).args.prompt).toContain(LOCALE_INSTRUCTIONS_EN);
   });
 });

@@ -1,8 +1,10 @@
 import {screenshotViolation} from "../../pi-runtime/src/screenshot-policy.mjs";
 import {scanViolation} from "../../pi-runtime/src/scan-policy.mjs";
+import {chatDraftBrowserAllowed, chatDraftGoverns, chatDraftReadAllowed, chatDraftViolation} from "../../pi-runtime/src/chat-draft-policy.mjs";
 import { evaluationHistoryStore } from "./claude-evaluation-history.js";
 import { spawn } from "node:child_process";
 import { prepareClaudeEvaluationBoundary } from "./claude-boundary.js";
+import { claudeProjectMemoryDirs } from "./chat-draft.js";
 import { CLAUDE_EVALUATION_TOOLS, claudeEvaluationPolicy } from "./claude-evaluation-policy.js";
 import { SeatbeltRuntimeGuard } from "@pi-agent/adapter-pi";
 import type { RuntimeGuardProvider } from "@pi-agent/runtime-contracts";
@@ -35,6 +37,8 @@ import type { CapabilityName, UsageRecord } from "./types.js";
 
 export const CLAUDE_PARSER = "claude-agent-sdk@1";
 export const CLAUDE_PERMISSION_MODE = "default" as const;
+/** 平台浏览器在 Claude 里的 MCP 工具名（mcpServers.platform_browser 的 browser 工具） */
+export const CLAUDE_PLATFORM_BROWSER_TOOL = "mcp__platform_browser__browser";
 /** 本轮结果到达后，等待 Claude Code 后台任务收尾的上限 */
 export const LINGER_MS = 15 * 60_000;
 
@@ -267,20 +271,42 @@ export class ClaudeDriver implements RuntimeDriver {
         boundary = await prepareClaudeEvaluationBoundary({ workspace: args.workspace, evaluation: args.evaluation, runtimeRoot: join(this.evaluationRoot, sessionId), guardDir: mkdtempSync(join(tmpdir(), "claude-evaluation-guard-")), readable: [dirname(dirname(req.resolve("@anthropic-ai/claude-agent-sdk")))].filter(existsSync), guard: this.guard, ...(process.platform === "darwin" ? { nativeLoginReadRoots: [join(homedir(), "Library", "Keychains")] } : {}) });
       } catch (error) { throw new DriverStageError(`Claude evaluation boundary failed: ${(error as Error).message}`, "create"); }
     }
+    // 问答阶段出稿（v4.37）：计划模式换成普通模式，写文件 / 跑命令一律过草稿区闸门（钩子先于用户的允许规则）
+    const draft = args.chatDraft && mode === "plan" && !boundary && !args.readOnlyRoom ? args.chatDraft : undefined;
+    // 问答阶段也能写本项目的自动记忆（只认 memory/ 里的 .md，别的项目照样拦）
+    const draftMemory = draft ? claudeProjectMemoryDirs(args.workspace) : [];
+    const draftGate = (toolName: string, toolInput: unknown, cwd: string | undefined): { allow: boolean; reason?: string } | undefined => {
+      if (!draft || !chatDraftGoverns(toolName)) return undefined;
+      const reason = chatDraftViolation(toolName, toolInput, { cwd: cwd || args.workspace, draftDir: draft.dir, memoryDirs: draftMemory });
+      return reason ? { allow: false, reason } : { allow: true };
+    };
+    // 出稿时读技能目录 / 草稿区、用平台浏览器抽查稿子不用每次请人批准；浏览器的点击输入只在本轮最近打开的是本机预览页时放行
+    let draftBrowserUrl: string | undefined;
+    const noteDraftBrowser = (toolName: string, toolInput: unknown) => {
+      const a = toolInput as { action?: unknown; url?: unknown } | undefined;
+      if (draft && toolName === CLAUDE_PLATFORM_BROWSER_TOOL && a?.action === "open" && typeof a.url === "string") draftBrowserUrl = a.url;
+    };
+    const draftAutoAllow = (toolName: string, toolInput: unknown): boolean => !!draft && (
+      chatDraftReadAllowed(toolName, toolInput, { cwd: args.workspace, draftDir: draft.dir, ...(draft.readRoots ? { readRoots: draft.readRoots } : {}) })
+      || (toolName === CLAUDE_PLATFORM_BROWSER_TOOL && chatDraftBrowserAllowed(toolInput, draftBrowserUrl)));
     const options: Options = {
       cwd: args.workspace, ...(args.model ? { model: args.model } : {}),
       ...(args.effort ? { effort: args.effort as Options["effort"] } : {}),
-      permissionMode: mode as Options["permissionMode"], ...(mode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}), env: boundary ? { ...boundary.env, CLAUDE_AGENT_SDK_CLIENT_APP: "pi-agent/3.1" } : this.env(args.platformSessionId, args.capabilityGateway, args.privacyProxy), includePartialMessages: true,
+      permissionMode: (draft ? "default" : mode) as Options["permissionMode"], ...(mode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}), env: boundary ? { ...boundary.env, CLAUDE_AGENT_SDK_CLIENT_APP: "pi-agent/3.1" } : this.env(args.platformSessionId, args.capabilityGateway, args.privacyProxy), includePartialMessages: true,
       settingSources: boundary ? [] : ["user", "project", "local"],
       ...(boundary ? { strictMcpConfig: true, mcpServers: {}, plugins: [], tools: [...CLAUDE_EVALUATION_TOOLS], spawnClaudeCodeProcess: (o) => {
         if (!o.command || o.command.startsWith("-")) throw new Error("Invalid Claude process command");
         return spawn(boundary!.command, [...boundary!.prefix, o.command, ...o.args], { cwd: o.cwd, env: { ...o.env, ...boundary!.env }, stdio: ["pipe", "pipe", "pipe"], signal: o.signal });
       } } : {}),
       ...(args.readOnlyRoom ? { tools: ["Read", "Glob", "Grep", "WebSearch", "WebFetch"], disallowedTools: ["Write", "Edit", "NotebookEdit", "Bash", "Agent", "Task", "ExitPlanMode", "EnterPlanMode"], strictMcpConfig: true, mcpServers: {}, plugins: [] } : {}),
-      ...(!boundary && !args.readOnlyRoom && args.platformBrowser ? {hooks:{PreToolUse:[{hooks:[async (input)=>{
+      ...(!boundary && !args.readOnlyRoom && (args.platformBrowser || draft) ? {hooks:{PreToolUse:[{hooks:[async (input)=>{
         if(input.hook_event_name!=="PreToolUse")return {};
-        const reason=scanViolation(input.tool_name,input.tool_input,{cwd:args.workspace})??screenshotViolation(input.tool_name,input.tool_input,args.workspace);
-        return reason?{hookSpecificOutput:{hookEventName:"PreToolUse" as const,permissionDecision:"deny" as const,permissionDecisionReason:reason}}:{};
+        const reason=scanViolation(input.tool_name,input.tool_input,{cwd:args.workspace})??(args.platformBrowser?screenshotViolation(input.tool_name,input.tool_input,args.workspace):undefined);
+        if(reason)return {hookSpecificOutput:{hookEventName:"PreToolUse" as const,permissionDecision:"deny" as const,permissionDecisionReason:reason}};
+        noteDraftBrowser(input.tool_name,input.tool_input);
+        const gate=draftGate(input.tool_name,input.tool_input,input.cwd);
+        if(!gate)return {};
+        return {hookSpecificOutput:{hookEventName:"PreToolUse" as const,permissionDecision:gate.allow?"allow" as const:"deny" as const,permissionDecisionReason:gate.reason??"问答阶段草稿区：只写 .ui-refinement-runs/ 或运行出稿脚本"}};
       }]}]}}:{}),
       ...(!boundary && !args.readOnlyRoom && (args.platformBrowser||args.capabilityGateway)?{mcpServers:{
         ...(args.platformBrowser?{platform_browser:{command:process.execPath,args:[args.platformBrowser.bridgePath,args.platformBrowser.socketPath]}}:{}),
@@ -298,6 +324,14 @@ export class ClaudeDriver implements RuntimeDriver {
           return tools.has(toolName) && !o.signal.aborted ? { behavior: "allow", updatedInput: toolInput, toolUseID: o.toolUseID } : { behavior: "deny", message: "Tool is outside the protected evaluation tool set", toolUseID: o.toolUseID };
         }
         if (toolName === "AskUserQuestion") return askUserQuestion(sink, toolInput, o);
+        if (draft) {
+          // 钩子已经放行 / 拒绝过写入和命令；这里兜底（钩子没跑到时）并拒掉计划模式切换
+          if (toolName === "ExitPlanMode" || toolName === "EnterPlanMode") return { behavior: "deny", message: "问答阶段不用计划模式：要改文件就在回复末尾问用户「要我开始改吗？」", toolUseID: o.toolUseID };
+          const gate = draftGate(toolName, toolInput, args.workspace);
+          if (gate) return gate.allow ? { behavior: "allow", updatedInput: toolInput, toolUseID: o.toolUseID } : { behavior: "deny", message: gate.reason!, toolUseID: o.toolUseID };
+          noteDraftBrowser(toolName, toolInput);
+          if (draftAutoAllow(toolName, toolInput)) return { behavior: "allow", updatedInput: toolInput, toolUseID: o.toolUseID };
+        }
         const inp = bounded(stringifyInput(toolInput), LIMITS.toolInput);
         const decision = await sink.approval({
           nativeRequestId: o.requestId ?? o.toolUseID, kind: "tool",

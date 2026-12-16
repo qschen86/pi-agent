@@ -1,3 +1,5 @@
+// 多语言（v4.36）：正式页面由 i18n.js 提供；单独加载本文件时（测试）退回中文与北京时间。
+var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
 /* 统一通知条（window.piNotice）：所有「异步结果」的提示都走这一个组件，调用方只提供内容。
    旧的 piToast(text, opts) 保留为薄包装（key = 文案），旧调用不用同时改。
    - 一个容器、最多 3 条，从上往下按到达顺序排；超出时挤掉「级别最低、最早」的（info < success < warn < error），错误不会被信息类挤掉。
@@ -14,12 +16,12 @@
   const MAX = 3;
   // 场景清单即设置页的开关行；新增场景在这里登记，调用处传同一个 id。
   const SCENES = [
-    { id: 'connection', name: '连接断开与恢复', hint: '连接恢复后需要你处理的事、局域网直连切换' },
-    { id: 'update', name: '页面已更新', hint: '新版本已准备好、页面已刷新' },
-    { id: 'deploy', name: '部署结果', hint: '离开会话后的部署结果' },
-    { id: 'image', name: '上传与拍照', hint: '图片导入失败，但页面上没有位置显示时' },
-    { id: 'archive', name: '归档与恢复', hint: '会话、群聊、产物分组的归档提示；关闭后连撤销条也不再弹出，可在「已归档」里恢复', silent: true },
-    { id: 'action', name: '其他操作结果', hint: '方向锁定、产物更新、收藏失败等没有就地位置的结果' },
+    { id: 'connection', name: _t('连接断开与恢复'), hint: _t('连接恢复后需要你处理的事、局域网直连切换') },
+    { id: 'update', name: _t('页面已更新'), hint: _t('新版本已准备好、页面已刷新') },
+    { id: 'deploy', name: _t('部署结果'), hint: _t('离开会话后的部署结果') },
+    { id: 'image', name: _t('上传与拍照'), hint: _t('图片导入失败，但页面上没有位置显示时') },
+    { id: 'archive', name: _t('归档与恢复'), hint: _t('会话、群聊、产物分组的归档提示；关闭后连撤销条也不再弹出，可在「已归档」里恢复'), silent: true },
+    { id: 'action', name: _t('其他操作结果'), hint: _t('方向锁定、产物更新、收藏失败等没有就地位置的结果') },
   ];
   const KEY = 'pi-agent.toast-scenes.v1';
   const sceneIds = SCENES.map((scene) => scene.id);
@@ -123,6 +125,8 @@
     if (!text) return;
     const region = document.getElementById(tone === 'error' ? 'live-alert' : 'live-status') || document.getElementById('live-status');
     if (!region) return;
+    // 读屏区域必须脱离文档流：写入文本时不能顶动页面布局，否则锚定在列表标题下的提示栈会错位
+    region.classList.add('sr-only');
     region.textContent = '';
     setTimeout(() => { region.textContent = text; }, 50);
   }
@@ -231,7 +235,7 @@
     const close = document.createElement('button');
     close.type = 'button';
     close.className = 'notice-x';
-    close.setAttribute('aria-label', '关闭提示');
+    close.setAttribute('aria-label', _t('关闭提示'));
     close.textContent = '×';
     close.addEventListener('click', () => drop(el));
     parts.push(close);

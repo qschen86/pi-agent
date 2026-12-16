@@ -1,3 +1,5 @@
+// 多语言（v4.36）：正式页面由 i18n.js 提供；单独加载本文件时（测试）退回中文与北京时间。
+var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
 // Worker recovery never reloads a page or removes registrations/caches used by Push.
 (() => {
   const state = { phase: 'idle', failure: 0 }, watched = new WeakSet();
@@ -144,14 +146,14 @@
       key: 'connection-recovery', scene: 'connection', text, ttl: phase === 'ready' ? 4000 : Infinity,
       tone: phase === 'failed' || phase === 'blocked' ? 'warn' : phase === 'ready' ? 'success' : 'info',
       attrs: { 'data-connection-recovery': phase },
-      action: phase === 'failed' ? { label: '重试连接', run: () => void recoverConnection(true, 'recover') } : undefined,
+      action: phase === 'failed' ? { label: _t('重试连接'), run: () => void recoverConnection(true, 'recover') } : undefined,
     });
   }
   function retryRecovery() {
     if (recoveryTimer || !recovering) return;
     if (recoveryStep >= RECOVERY_DELAYS.length) {
       recovering = false;
-      recoveryStatus('failed', '连接恢复或页面更新暂未完成，联网后会自动再试');
+      recoveryStatus('failed', _t('连接恢复或页面更新暂未完成，联网后会自动再试'));
       return;
     }
     recoveryTimer = setTimeout(() => { recoveryTimer = null; void recoverConnection(false); }, RECOVERY_DELAYS[recoveryStep++]);
@@ -167,22 +169,22 @@
       return metadataSequence !== sequence;
     }
     recovering = true; recoveryBusy = true;
-    recoveryStatus('checking', '正在恢复连接并核对页面版本…');
+    recoveryStatus('checking', _t('正在恢复连接并核对页面版本…'));
     try {
       const sequence = metadataSequence;
       await check(true);
       if (metadataSequence === sequence) { retryRecovery(); return false; }
       if (!candidate) {
         recovering = false;
-        recoveryStatus('ready', '连接已恢复，页面已是最新版本');
+        recoveryStatus('ready', _t('连接已恢复，页面已是最新版本'));
         return true;
       }
       const blocked = protection();
-      if (blocked) { recoveryStatus('blocked', blocked + '；处理完成后会自动更新页面'); return false; }
-      recoveryStatus('updating', '连接已恢复，正在更新页面…');
+      if (blocked) { recoveryStatus('blocked', blocked + _t('；处理完成后会自动更新页面')); return false; }
+      recoveryStatus('updating', _t('连接已恢复，正在更新页面…'));
       const applied = await apply();
       if (!applied) {
-        if (protection()) recoveryStatus('blocked', protection() + '；处理完成后会自动更新页面');
+        if (protection()) recoveryStatus('blocked', protection() + _t('；处理完成后会自动更新页面'));
         else retryRecovery();
       }
       return applied;
@@ -192,10 +194,10 @@
 
   /* ---------- What prevents a refresh, and where the user can resolve it ---------- */
   const title = id => { try { return typeof rtDirEntry === 'function' ? rtDirEntry(id)?.title || '' : ''; } catch { return ''; } };
-  const sessionTarget = id => id === 'new' ? { label: '新建会话', hash: '#/rt/new' } : { label: title(id) || '会话', hash: '#/rt/' + encodeURIComponent(id) };
-  const roomTarget = id => id === 'new' ? { label: '新建群聊', hash: '#/rt/room/new' } : { label: title(id) || '群聊', hash: '#/rt/room/' + encodeURIComponent(id) };
+  const sessionTarget = id => id === 'new' ? { label: _t('新建会话'), hash: '#/rt/new' } : { label: title(id) || _t('会话'), hash: '#/rt/' + encodeURIComponent(id) };
+  const roomTarget = id => id === 'new' ? { label: _t('新建群聊'), hash: '#/rt/room/new' } : { label: title(id) || _t('群聊'), hash: '#/rt/room/' + encodeURIComponent(id) };
   function blockers() {
-    if (composing) return { reason: '正在输入，请完成后更新', targets: [] };
+    if (composing) return { reason: _t('正在输入，请完成后更新'), targets: [] };
     const s = typeof ui === 'undefined' ? {} : ui, drafts = typeof rtImageDrafts === 'undefined' ? {} : rtImageDrafts, outboxSid = s.rt?.outboxEdit?.sid;
     const targets = [], seen = new Set(), add = t => { if (t && !seen.has(t.hash)) { seen.add(t.hash); targets.push(t); } };
     const draftTarget = key => key.startsWith('outbox:') ? (outboxSid ? sessionTarget(outboxSid) : null) : sessionTarget(key);
@@ -204,12 +206,12 @@
     const unaccepted = Object.entries(s.rt?.outgoing || {}).filter(([, v]) => !v?.accepted);
     if (window.piPwaWrites || s.actionPending || s.notesBusy || s.room?.busy || s.rt?.outboxBusy || unaccepted.length || pendingImages.length) {
       unaccepted.forEach(([id]) => add(sessionTarget(id))); pendingImages.forEach(([k]) => add(draftTarget(k)));
-      return result('正在提交或等待确认，请完成后更新');
+      return result(_t('正在提交或等待确认，请完成后更新'));
     }
     const uploading = Object.entries(drafts).filter(([, d]) => d?.images?.some(i => i.state === 'uploading'));
     if (uploading.length || s.notesImages?.some(i => i.state === 'uploading')) {
-      uploading.forEach(([k]) => add(draftTarget(k))); if (s.notesImages?.length) add({ label: '待办', hash: '#/notes' });
-      return result('图片正在上传，请完成后更新');
+      uploading.forEach(([k]) => add(draftTarget(k))); if (s.notesImages?.length) add({ label: _t('待办'), hash: '#/notes' });
+      return result(_t('图片正在上传，请完成后更新'));
     }
     for (const [id, v] of Object.entries(s.rt?.drafts || {})) if (String(v).trim()) add(sessionTarget(id));
     for (const [k, d] of Object.entries(drafts)) if (d?.text?.trim() || d?.images?.length) add(draftTarget(k));
@@ -218,18 +220,18 @@
     let unlocated = !!(s.rt?.outboxEdit && !outboxSid) || Object.keys(drafts).some(k => k.startsWith('outbox:') && !outboxSid && (drafts[k]?.text?.trim() || drafts[k]?.images?.length));
     if (s.room?.draft?.text?.trim() || s.room?.draft?.quotes?.length) { if (s.room.id) add(roomTarget(s.room.id)); else unlocated = true; }
     if (s.room?.new?.prompt?.trim()) add(roomTarget('new'));
-    if (s.notesDraft?.trim() || s.notesImages?.length || s.notesEdit) add({ label: '待办', hash: '#/notes' });
+    if (s.notesDraft?.trim() || s.notesImages?.length || s.notesEdit) add({ label: _t('待办'), hash: '#/notes' });
     let rooms = false;
     try {
       for (let i = 0; i < sessionStorage.length; i++) {
         const key = sessionStorage.key(i); if (!key?.startsWith('pi-room-draft:')) continue;
         const d = JSON.parse(sessionStorage.getItem(key)); if (d?.text?.trim() || d?.quotes?.length) { rooms = true; add(roomTarget(key.slice('pi-room-draft:'.length))); }
       }
-    } catch { return result('无法核对草稿，请处理后手动刷新'); }
+    } catch { return result(_t('无法核对草稿，请处理后手动刷新')); }
     // Edits that cannot be located (no session/room id) still block.
     if (!targets.length && !unlocated) return result('');
-    if (rooms && targets.every(t => t.hash.startsWith('#/rt/room/'))) return result('有群聊草稿，请先发送或清空');
-    return result(targets.length ? `有 ${targets.length} 处未发送的草稿或编辑，请先发送或清空` : '有未处理的草稿或编辑，请先完成或清空');
+    if (rooms && targets.every(t => t.hash.startsWith('#/rt/room/'))) return result(_t('有群聊草稿，请先发送或清空'));
+    return result(targets.length ? _t("有 {length} 处未发送的草稿或编辑，请先发送或清空", { length: targets.length }) : _t('有未处理的草稿或编辑，请先完成或清空'));
   }
   const protection = () => blockers().reason;
   /* ---------- 后台静默升级：后台下载 + 下次切换页面 / 回到前台时生效（原生壳和浏览器一样） ---------- */
@@ -251,7 +253,7 @@
     nativePrep = m.release;
     // 下载中、下载失败都在更新面板里就地展示（状态文案 + 失败后露出「有更新」入口），不弹提示条；只有「已准备好」是用户不在面板时的结果通知。
     try {
-      if (await prepare(m)) tip('有最新更新，已准备好，切换页面后生效');
+      if (await prepare(m)) tip(_t('有最新更新，已准备好，切换页面后生效'));
     } catch (error) {
       failure(error, '');
     } finally { if (!downloaded(candidate)) nativePrep = ''; settleView(); }
@@ -260,35 +262,35 @@
   function applyOnNextModule() {
     if (!silent || applying || !candidate || !downloaded(candidate)) return false;
     const blocked = protection();
-    if (blocked) { tip(blocked + '；处理完切换页面时就会用上新版本', 'warn'); return false; }
+    if (blocked) { tip(blocked + _t('；处理完切换页面时就会用上新版本'), 'warn'); return false; }
     void apply(); return true;
   }
 
   /* ---------- Panel ---------- */
   const make = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; };
   const button = (text, cls) => { const b = make('button', text, cls); b.type = 'button'; return b; };
-  const trigger = button('有更新', 'btn small pwa-update-trigger'); trigger.hidden = true;
-  trigger.setAttribute('aria-label', '有新版本，查看更新'); trigger.setAttribute('popovertarget', 'pwa-update-panel');
-  const panel = make('aside', '', 'pwa-update-panel'); panel.id = 'pwa-update-panel'; panel.setAttribute('popover', 'auto'); panel.setAttribute('aria-label', '页面更新');
-  const heading = make('strong', '页面更新');
+  const trigger = button(_t('有更新'), 'btn small pwa-update-trigger'); trigger.hidden = true;
+  trigger.setAttribute('aria-label', _t('有新版本，查看更新')); trigger.setAttribute('popovertarget', 'pwa-update-panel');
+  const panel = make('aside', '', 'pwa-update-panel'); panel.id = 'pwa-update-panel'; panel.setAttribute('popover', 'auto'); panel.setAttribute('aria-label', _t('页面更新'));
+  const heading = make('strong', _t('页面更新'));
   const status = make('p'); status.setAttribute('role', 'status');
   const where = make('div', '', 'pwa-update-targets');
   // 版本与大小（打开面板时实时查询），以及点更新后的进度条 + 剩余时间
   const facts = make('dl', '', 'pwa-update-facts');
   const fact = label => { const row = make('div'), value = make('dd'); row.append(make('dt', label), value); facts.append(row); return value; };
-  const versionValue = fact('新版本'), currentValue = fact('当前页面'), sizeValue = fact('更新大小'), etaValue = fact('预计用时');
+  const versionValue = fact(_t('新版本')), currentValue = fact(_t('当前页面')), sizeValue = fact(_t('更新大小')), etaValue = fact(_t('预计用时'));
   const versionName = make('span'), verdict = make('span', '', 'pwa-update-verdict');
   versionValue.append(versionName, verdict);
   const checkedNote = make('p', '', 'pwa-update-checked');
   const progressBox = make('div', '', 'pwa-update-progress');
-  const bar = make('progress'); bar.max = 100; bar.value = 0; bar.setAttribute('aria-label', '更新进度');
+  const bar = make('progress'); bar.max = 100; bar.value = 0; bar.setAttribute('aria-label', _t('更新进度'));
   const progressText = make('p', '', 'pwa-update-progress-text'); progressText.setAttribute('aria-live', 'polite');
   progressBox.append(bar, progressText);
-  const update = button('更新页面', 'btn primary'), later = button('稍后', 'btn');
+  const update = button(_t('更新页面'), 'btn primary'), later = button(_t('稍后'), 'btn');
   const actions = make('div', '', 'pwa-update-actions');
   const offline = make('div', '', 'pwa-update-offline');
   const workerStatus = make('p'); workerStatus.setAttribute('role', 'status');
-  const retryWorker = button('重试离线功能', 'btn');
+  const retryWorker = button(_t('重试离线功能'), 'btn');
   retryWorker.addEventListener('click', () => { workerRetried = true; void window.piPwaWorker.retry(); render(); });
   offline.append(workerStatus, retryWorker);
   actions.append(update, later);
@@ -300,11 +302,11 @@
     const key = list.map(t => t.hash + '\u0000' + t.label).join('\u0001');
     if (key === shownTargets) return; shownTargets = key; where.replaceChildren();
     for (const t of list.slice(0, 4)) {
-      const b = button('前往：' + t.label, 'btn small pwa-update-target'); b.title = t.label;
+      const b = button(_t('前往：') + t.label, 'btn small pwa-update-target'); b.title = t.label;
       b.addEventListener('click', () => { close(); if (location.hash !== t.hash) location.hash = t.hash; });
       where.append(b);
     }
-    if (list.length > 4) where.append(make('span', `另有 ${list.length - 4} 处`, 'muted small'));
+    if (list.length > 4) where.append(make('span', _t("另有 {v1} 处", { v1: list.length - 4 }), 'muted small'));
   }
 
   /* ---------- Size, speed and remaining time ---------- */
@@ -347,34 +349,34 @@
     return ms;
   }
   const fmtBytes = n => n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB` : `${(n / 1048576).toFixed(1)} MB`;
-  const fmtTime = ms => ms < 1000 ? '不到 1 秒' : ms < 60000 ? `约 ${Math.ceil(ms / 1000)} 秒` : `约 ${Math.ceil(ms / 60000)} 分钟`;
+  const fmtTime = ms => ms < 1000 ? _t('不到 1 秒') : ms < 60000 ? _t("约 {v1} 秒", { v1: Math.ceil(ms / 1000) }) : _t("约 {v1} 分钟", { v1: Math.ceil(ms / 60000) });
   const fmtVersion = v => {
     const at = v?.committedAt ? new Date(v.committedAt) : null, pad = n => String(n).padStart(2, '0');
     const when = at && !Number.isNaN(at.getTime()) ? `${pad(at.getMonth() + 1)}-${pad(at.getDate())} ${pad(at.getHours())}:${pad(at.getMinutes())}` : '';
     const commit = /^[a-f0-9]{40}$/.test(v?.commit || '') ? v.commit.slice(0, 7) : '';
     return [when, commit].filter(Boolean).join(' · ');
   };
-  const agoText = at => { const s = Math.round((Date.now() - at) / 1000); return s < 10 ? '刚刚' : s < 60 ? `${s} 秒前` : `${Math.round(s / 60)} 分钟前`; };
+  const agoText = at => { const s = Math.round((Date.now() - at) / 1000); return s < 10 ? _t('刚刚') : s < 60 ? _t("{s} 秒前", { s }) : _t("{v1} 分钟前", { v1: Math.round(s / 60) }); };
   const target = () => candidate;
   function factsView() {
     const m = target(); if (!m) return null;
     const p = plan(m);
-    const [verdictText, tone] = inspecting ? ['正在核对是不是最新版本…', 'busy']
-      : inspectFailed ? ['暂时查不到服务器上的最新版本', 'warn']
-      : latest?.fresh ? [switched ? '已核对：服务器刚发了更新的版本，已换成最新的' : '已核对：是服务器上的最新版本', 'ok'] : ['', ''];
+    const [verdictText, tone] = inspecting ? [_t('正在核对是不是最新版本…'), 'busy']
+      : inspectFailed ? [_t('暂时查不到服务器上的最新版本'), 'warn']
+      : latest?.fresh ? [switched ? _t('已核对：服务器刚发了更新的版本，已换成最新的') : _t('已核对：是服务器上的最新版本'), 'ok'] : ['', ''];
     const prev = m.previousRelease === current ? fmtVersion(m.previousVersion) : '';
     const all = p.total + p.doc;
     let size;
-    if (!p.known) size = p.files ? `${p.files} 个代码文件有变化，大小未知` : '代码没有变化，只需刷新页面';
-    else if (!p.files) size = `${fmtBytes(all)}（代码没有变化，只需刷新页面）`;
-    else if (p.cached === p.files) size = `${fmtBytes(all)}（${p.files} 个文件有变化，代码已下载）`;
-    else if (!p.cached) size = `${fmtBytes(all)}（${p.files} 个文件有变化，点更新后下载）`;
-    else size = `${fmtBytes(all)}（${p.files} 个文件有变化），还需下载 ${fmtBytes(Math.round(p.total - p.done + p.doc))}`;
+    if (!p.known) size = p.files ? _t("{files} 个代码文件有变化，大小未知", { files: p.files }) : _t('代码没有变化，只需刷新页面');
+    else if (!p.files) size = _t("{v1}（代码没有变化，只需刷新页面）", { v1: fmtBytes(all) });
+    else if (p.cached === p.files) size = _t("{v1}（{files} 个文件有变化，代码已下载）", { v1: fmtBytes(all), files: p.files });
+    else if (!p.cached) size = _t("{v1}（{files} 个文件有变化，点更新后下载）", { v1: fmtBytes(all), files: p.files });
+    else size = _t("{v1}（{files} 个文件有变化），还需下载 {v3}", { v1: fmtBytes(all), files: p.files, v3: fmtBytes(Math.round(p.total - p.done + p.doc)) });
     return {
-      version: fmtVersion(m.version) || '已准备', verdict: verdictText, tone,
-      current: m.previousRelease === current ? prev || '上一个版本' : '更早的版本（跨过了不止一个版本）',
+      version: fmtVersion(m.version) || _t('已准备'), verdict: verdictText, tone,
+      current: m.previousRelease === current ? prev || _t('上一个版本') : _t('更早的版本（跨过了不止一个版本）'),
       size, eta: fmtTime(remainingMs(p, 'idle')),
-      checked: latest ? (inspectFailed ? `上次核对：${agoText(latest.at)}` : `核对时间：${agoText(latest.at)}`) : ''
+      checked: latest ? (inspectFailed ? _t("上次核对：{v1}", { v1: agoText(latest.at) }) : _t("核对时间：{v1}", { v1: agoText(latest.at) })) : ''
     };
   }
   function progressView() {
@@ -389,21 +391,21 @@
     if (stage === 'reloading') { const spent = now - job.stageAt; percent = 97 + Math.min(2, Math.floor(2 * spent / Math.max(spent + left, 1))); }
     job.percent = Math.max(job.percent || 0, Math.min(99, percent));
     const parts = [`${job.percent}%`];
-    if (p.files && p.known) parts.push(p.done >= p.total ? `代码 ${fmtBytes(p.total)} 已就绪` : `已下载 ${fmtBytes(Math.round(p.done))} / ${fmtBytes(p.total)}`);
-    parts.push(applying === 'reloading' && left <= 0 ? '马上就好' : `剩余${fmtTime(left)}`);
+    if (p.files && p.known) parts.push(p.done >= p.total ? _t("代码 {v1} 已就绪", { v1: fmtBytes(p.total) }) : _t("已下载 {v1} / {v2}", { v1: fmtBytes(Math.round(p.done)), v2: fmtBytes(p.total) }));
+    parts.push(applying === 'reloading' && left <= 0 ? _t('马上就好') : _t("剩余{v1}", { v1: fmtTime(left) }));
     return { percent: job.percent, text: parts.join(' · ') };
   }
   function updateText(block) {
     switch (applying) {
-      case 'confirming': return '正在确认新版本…';
-      case 'preparing': return '正在下载新版本…';
-      case 'worker': return '正在完成后台准备…';
-      case 'reloading': return '正在更新，页面即将刷新…';
-      case 'stalled': return '刷新还没有完成。可以再试一次；仍无反应时请关闭应用后重新打开。';
+      case 'confirming': return _t('正在确认新版本…');
+      case 'preparing': return _t('正在下载新版本…');
+      case 'worker': return _t('正在完成后台准备…');
+      case 'reloading': return _t('正在更新，页面即将刷新…');
+      case 'stalled': return _t('刷新还没有完成。可以再试一次；仍无反应时请关闭应用后重新打开。');
     }
     if (block) return block;
-    if (!silent) return note || '服务器上有新版本。点「更新页面」后才开始下载，下载完自动刷新';
-    return note || (downloaded(candidate) ? '服务器上有新版本：已自动下载，下次切换页面时自动生效；也可以现在点「更新页面」' : nativePrep === candidate?.release ? '服务器上有新版本，正在后台下载；下载完下次切换页面时自动生效' : '服务器上有新版本，后台下载没完成。可以点「更新页面」手动更新');
+    if (!silent) return note || _t('服务器上有新版本。点「更新页面」后才开始下载，下载完自动刷新');
+    return note || (downloaded(candidate) ? _t('服务器上有新版本：已自动下载，下次切换页面时自动生效；也可以现在点「更新页面」') : nativePrep === candidate?.release ? _t('服务器上有新版本，正在后台下载；下载完下次切换页面时自动生效') : _t('服务器上有新版本，后台下载没完成。可以点「更新页面」手动更新'));
   }
   // The release went away (rolled back, signed out): an open panel would only show leftovers.
   const settleView = () => { render(); if (!candidate && !upToDate && !workerRetried && window.piPwaWorker.state().phase !== 'failed' && isOpen()) close(); };
@@ -414,13 +416,13 @@
     // 原生壳里「有更新」用 Tip 通知就够了；只有被草稿挡住、或面板开着时才留一个入口，让人知道要处理什么。
     trigger.hidden = !(isOpen() || needsAttention() || (!!candidate && !!applying) || offerWorker);
     const progress = candidate && job ? progressView() : null;
-    trigger.textContent = progress ? `更新中 ${progress.percent}%` : candidate ? '有更新' : '离线重试';
-    trigger.setAttribute('aria-label', candidate ? '有新版本，查看更新' : '离线功能需要重试');
-    trigger.title = candidate ? '' : '离线启动缓存多次更新失败（常见于服务器重启时），联网使用不受影响';
-    heading.textContent = candidate || upToDate ? '页面更新' : '离线功能';
+    trigger.textContent = progress ? _t("更新中 {percent}%", { percent: progress.percent }) : candidate ? _t('有更新') : _t('离线重试');
+    trigger.setAttribute('aria-label', candidate ? _t('有新版本，查看更新') : _t('离线功能需要重试'));
+    trigger.title = candidate ? '' : _t('离线启动缓存多次更新失败（常见于服务器重启时），联网使用不受影响');
+    heading.textContent = candidate || upToDate ? _t('页面更新') : _t('离线功能');
     const { reason, targets } = candidate && !applying ? blockers() : { reason: '', targets: [] };
     status.hidden = !candidate && !upToDate; update.hidden = !candidate;
-    status.textContent = candidate ? updateText(reason) : upToDate ? '当前页面已是最新版本，无需更新' : '';
+    status.textContent = candidate ? updateText(reason) : upToDate ? _t('当前页面已是最新版本，无需更新') : '';
     const info = candidate && !job ? factsView() : null;
     facts.hidden = !info; checkedNote.hidden = !info?.checked;
     if (info) {
@@ -432,13 +434,13 @@
     if (shown) { bar.value = shown.percent; bar.setAttribute('aria-valuetext', shown.text); progressText.textContent = shown.text; }
     status.classList.toggle('pwa-update-busy', !!candidate && ['confirming', 'preparing', 'worker', 'reloading'].includes(applying));
     renderTargets(candidate ? targets : []);
-    update.textContent = applying === 'stalled' ? '重新刷新' : applying ? '正在更新…' : '更新页面';
+    update.textContent = applying === 'stalled' ? _t('重新刷新') : applying ? _t('正在更新…') : _t('更新页面');
     update.disabled = (!!applying && applying !== 'stalled') || !!reason;
     later.hidden = applying === 'reloading';
-    later.textContent = upToDate && !candidate ? '关闭' : '稍后';
+    later.textContent = upToDate && !candidate ? _t('关闭') : _t('稍后');
     // Worker state only appears when it needs attention or the user asked for a retry here.
     offline.hidden = !(failed || (workerRetried && ['working', 'ready'].includes(worker.phase)));
-    workerStatus.textContent = failed ? '离线功能准备失败，页面仍可联网使用。可以重试，不会刷新页面或清空草稿。' : worker.phase === 'ready' ? '离线功能已准备好' : '正在准备离线功能…';
+    workerStatus.textContent = failed ? _t('离线功能准备失败，页面仍可联网使用。可以重试，不会刷新页面或清空草稿。') : worker.phase === 'ready' ? _t('离线功能已准备好') : _t('正在准备离线功能…');
     retryWorker.hidden = !['failed', 'working'].includes(worker.phase);
     retryWorker.disabled = !failed;
   }
@@ -529,16 +531,16 @@
         const r = await fetch(url, { priority: 'low', cache: 'reload', credentials: 'same-origin', signal: controller.signal });
         const types = url.endsWith('.css') ? ['text/css'] : ['text/javascript', 'application/javascript'];
         if (r.status !== 200) { const e = new Error('HTTP ' + r.status); e.status = r.status; e.detail = 'HTTP ' + r.status; throw e; }
-        if (r.redirected) { const e = new Error('redirected'); e.final = true; e.detail = '被重定向（可能要重新登录）'; throw e; }
+        if (r.redirected) { const e = new Error('redirected'); e.final = true; e.detail = _t('被重定向（可能要重新登录）'); throw e; }
         const type = r.headers.get('content-type')?.split(';')[0];
-        if (!types.includes(type)) { const e = new Error('invalid type'); e.final = true; e.detail = '类型异常 ' + (type || '空'); throw e; }
-        if (!r.headers.get('cache-control')?.includes('immutable')) { const e = new Error('invalid cache'); e.final = true; e.detail = '缺少缓存头（网络中间层改写了响应？）'; throw e; }
+        if (!types.includes(type)) { const e = new Error('invalid type'); e.final = true; e.detail = _t('类型异常 ') + (type || _t('空')); throw e; }
+        if (!r.headers.get('cache-control')?.includes('immutable')) { const e = new Error('invalid cache'); e.final = true; e.detail = _t('缺少缓存头（网络中间层改写了响应？）'); throw e; }
         const digest = await sha256Hex(await download(m, url, r, requested, idle));
-        if (digest !== url.split('/')[2]) { const e = new Error('code mismatch'); e.final = true; e.detail = '内容校验不一致（下载被截断或改写）'; throw e; }
+        if (digest !== url.split('/')[2]) { const e = new Error('code mismatch'); e.final = true; e.detail = _t('内容校验不一致（下载被截断或改写）'); throw e; }
         verifiedAssets.add(url); progressed(); return;
       } catch (error) {
         last = error;
-        if (!error.detail) error.detail = timedOut ? `${FILE_IDLE_MS / 1000} 秒没收到数据` : error.name === 'AbortError' ? '已取消' : /fetch|network|load failed|terminated|aborted/i.test(error.message || '') ? '网络中断' : '下载或校验出错：' + (error.message || error.name);
+        if (!error.detail) error.detail = timedOut ? _t("{v1} 秒没收到数据", { v1: FILE_IDLE_MS / 1000 }) : error.name === 'AbortError' ? _t('已取消') : /fetch|network|load failed|terminated|aborted/i.test(error.message || '') ? _t('网络中断') : _t('下载或校验出错：') + (error.message || error.name);
         error.file = fileName(url);
         // 服务器明确答错了（登录失效 / 找不到 / 类型或内容不对）重试也没用；网络中断、超时、5xx 才重试。
         if (error.final || (error.status && error.status < 500)) throw error;
@@ -645,14 +647,14 @@
       try { m = await metadata(); }
       catch (error) {
         if ([401, 403, 404].includes(error.status)) failure(error, '');
-        else note = '暂时连不上服务器（可能正在部署），请稍后再点更新';
+        else note = _t('暂时连不上服务器（可能正在部署），请稍后再点更新');
         return false;
       }
       if (m.release === current) { candidate = null; upToDate = true; return false; }
       // 确认后才下载：始终下载点击这一刻服务器上最新的版本。
       candidate = m; job.m = m; stage('preparing');
       try { if (!await prepare(m)) return false; }
-      catch (error) { failure(error, '新版本下载失败' + (error?.file ? `（${error.file}：${error.detail}）` : '') + '，可以再点一次「更新页面」'); return false; }
+      catch (error) { failure(error, _t('新版本下载失败') + (error?.file ? `（${error.file}：${error.detail}）` : '') + _t('，可以再点一次「更新页面」')); return false; }
       if (protection()) return false;
       if (recovering) {
         // Metadata can be fresh while an older proxy still replays its cached HTML.
@@ -663,9 +665,9 @@
         try {
           const response = await fetch(url.href, { cache: 'no-store', credentials: 'same-origin', signal: AbortSignal.timeout(8000) });
           if (!response.ok || response.redirected || response.headers.get('x-pi-web-release') !== candidate.release ||
-              !(response.headers.get('content-type') || '').startsWith('text/html')) { note = '首页版本尚未就绪，稍后自动重试'; return false; }
+              !(response.headers.get('content-type') || '').startsWith('text/html')) { note = _t('首页版本尚未就绪，稍后自动重试'); return false; }
           await response.text();
-        } catch { note = '首页暂时无法更新，稍后自动重试'; return false; }
+        } catch { note = _t('首页暂时无法更新，稍后自动重试'); return false; }
       }
       stage('worker');
       await window.piPwaWorker.settle(WORKER_WAIT_MS);
@@ -681,7 +683,7 @@
     try { record = JSON.parse(sessionStorage.getItem(UPDATED_KEY) || 'null'); sessionStorage.removeItem(UPDATED_KEY); } catch { return; }
     if (!record || !(Date.now() - record.at < 120000) || !valid(record.from)) return;
     const updated = current !== record.from;
-    window.piToast(updated ? '已更新到新版本' : '页面已刷新，但仍是原来的版本，稍后会再次检查', { scene: 'update', tone: updated ? '' : 'warn' });
+    window.piToast(updated ? _t('已更新到新版本') : _t('页面已刷新，但仍是原来的版本，稍后会再次检查'), { scene: 'update', tone: updated ? '' : 'warn' });
     if (!updated) lastCheck = 0;
   }
 

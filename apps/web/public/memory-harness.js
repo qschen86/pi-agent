@@ -1,4 +1,8 @@
 "use strict";
+// 多语言（v4.36）：正式页面由 i18n.js 提供；单独加载本文件时（测试）退回中文与北京时间。
+var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
+var _tzone = () => (window.i18n ? window.i18n.timeZone() : "Asia/Shanghai");
+var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
 // Settings → Harness → 记忆（首页 + 二级页：待你处理 / 规则与问题条目 / 记忆库 / 配置 + 统一记忆详情 + 2C 重提处置/90天复核/观察期决策）。
 // 首页和其他 harness 同一套骨架（app.js piHarness）：待你处理（入口卡）→ 概况 → 记忆 → 了解更多，不再用页内 tab。
 // 合并原「设置 → 记忆」「提炼与注入」与「记忆 harness」：入口合一、详情合一、卡片语言统一。
@@ -11,41 +15,45 @@
   const OBSERVE_MIN_CHECKS = 20;
   const OBSERVE_MIN_DAYS = 7;
   const PLATFORM_BROWSER = "platform-browser";
-  const TZ = "Asia/Shanghai";
 
   const RUNTIME = { pi: "Pi", codex: "Codex", "claude-code": "Claude", antigravity: "Antigravity", qodercn: "QoderCN" };
   // 首页与二级页（kind 仍叫 tab：详情页返回时回到进来的那一页）
-  const TABS = [["overview", "记忆 harness", ROOT], ["todos", "待你处理", `${ROOT}/todos`], ["rules", "规则与问题条目", `${ROOT}/rules`], ["library", "记忆库", `${ROOT}/library`], ["config", "配置", `${ROOT}/config`]];
-  const VIEWS = [["rules", "规则"], ["never-consumed", "从未被消费"], ["repeated", "被重提"], ["stale", "久未复核"]];
-  const RESULTS = [["all", "全部"], ["fail", "不通过"], ["corrected", "打回后改正"], ["exhausted", "提醒用完"]];
-  const VIEW_EMPTY = { rules: "还没有强约束规则的检查记录。", "never-consumed": "每条记忆都被送到过会话或被查到过。", repeated: "没有被重提的记忆。", stale: "没有久未复核的记忆。" };
-  const RESULT_EMPTY = { all: "这条规则还没有检查记录。", fail: "没有不通过的记录。", corrected: "没有打回后改正的记录。", exhausted: "没有提醒用完的记录。" };
+  const TABS = [["overview", _t("记忆 harness"), ROOT], ["todos", _t("待你处理"), `${ROOT}/todos`], ["rules", _t("规则与问题条目"), `${ROOT}/rules`], ["library", _t("记忆库"), `${ROOT}/library`], ["config", _t("配置"), `${ROOT}/config`], ["more", _t("更多"), `${ROOT}/more`]];
+  // 公开版（Homebrew）：首页只留待拍板和记忆库，概况、规则、配置、架构收进「更多」二级页（需求 v4.35）。
+  const isPublic = () => window.piApps?.edition?.() === "homebrew";
+  const homeTitle = () => (isPublic() ? _t("记忆") : _t("记忆 harness"));
+  const IN_MORE = ["rules", "config"];
+  const VIEWS = [["rules", _t("规则")], ["never-consumed", _t("从未被消费")], ["repeated", _t("被重提")], ["stale", _t("久未复核")]];
+  const RESULTS = [["all", _t("全部")], ["fail", _t("不通过")], ["corrected", _t("打回后改正")], ["exhausted", _t("提醒用完")]];
+  const VIEW_EMPTY = { rules: _t("还没有强约束规则的检查记录。"), "never-consumed": _t("每条记忆都被送到过会话或被查到过。"), repeated: _t("没有被重提的记忆。"), stale: _t("没有久未复核的记忆。") };
+  const RESULT_EMPTY = { all: _t("这条规则还没有检查记录。"), fail: _t("没有不通过的记录。"), corrected: _t("没有打回后改正的记录。"), exhausted: _t("没有提醒用完的记录。") };
   // 等你拍板（2C 分两段）：第一段「规则与重提」，第二段「例行复核与待定」；软约束抽样独立成成效下方配置卡
   // 3C：移交提议（矛盾优先）紧跟冲突与归属；已批准待落地放进例行段
   const ATTENTION_PRIMARY = ["conflict", "scope", "handoff-conflict", "handoff", "repeat-leak", "false-positive", "observe-ready", "repeat-suggest-rule", "repeat"];
   const ATTENTION_ROUTINE = ["handoff-approved", "stale", "needs-rule", "uncertain"];
   const ATTENTION_ORDER = [...ATTENTION_PRIMARY, ...ATTENTION_ROUTINE];
-  const LEVEL = { hard: "强约束", "needs-rule": "待补规则", uncertain: "约束待定", soft: "软约束" };
-  const TIER = { A: "常驻", B: "按需", material: "素材" };
+  const LEVEL = { hard: _t("强约束"), "needs-rule": _t("待补规则"), uncertain: _t("约束待定"), soft: _t("软约束") };
+  const TIER = { A: _t("常驻"), B: _t("按需"), material: _t("素材") };
+  // i18n-ok: 个人记忆的子类是数据取值（服务端按中文存），显示处再 _t()
   const PERSONAL_SUBS = ["目标", "沟通", "验收", "审美", "流程", "红线", "背景"];
   const PROBES = {
-    "changed-files": "本回合改动的文件",
-    "android-release": "原生 App 发布状态",
-    "live-deploy": "线上部署状态",
-    "platform-screenshot": "平台浏览器截图回执",
-    "deploy-request": "部署登记与结果状态",
-    "user-confirmation": "用户最近确认原话"
+    "changed-files": _t("本回合改动的文件"),
+    "android-release": _t("原生 App 发布状态"),
+    "live-deploy": _t("线上部署状态"),
+    "platform-screenshot": _t("平台浏览器截图回执"),
+    "deploy-request": _t("部署登记与结果状态"),
+    "user-confirmation": _t("用户最近确认原话")
   };
-  const NODE_LABEL = { "turn-end": "回合结束", "deploy-request": "部署登记" };
+  const NODE_LABEL = { "turn-end": _t("回合结束"), "deploy-request": _t("部署登记") };
   // 第三步 3C：领域归属与移交
-  const OWNERSHIP = { personal: "个性化", design: "设计", dev: "研发", security: "安全" };
-  const HARNESS = { design: "设计 harness", dev: "研发 harness", security: "安全 harness" };
-  const FEED_KIND = { added: "新增", merged: "合并", updated: "更新", superseded: "取代", conflict: "冲突待确认", resolved: "已裁决", promoted: "升级", demoted: "降级", removed: "移除" };
-  const FEED_TRIGGER = { instant: "实时 · 你说了「记住」", schedule: "每晚梳理", manual: "手动运行", human: "你的裁决" };
-  const FEED_SOURCE = { schedule: "每晚梳理", manual: "手动运行", instant: "实时", human: "你的裁决" };
-  const FEED_PERIOD = { all: "全部时间", today: "今天", "7": "近 7 天", "30": "近 30 天", custom: "自选日期" };
+  const OWNERSHIP = { personal: _t("个性化"), design: _t("设计"), dev: _t("研发"), security: _t("安全") };
+  const HARNESS = { design: _t("设计 harness"), dev: _t("研发 harness"), security: _t("安全 harness") };
+  const FEED_KIND = { added: _t("新增"), merged: _t("合并"), updated: _t("更新"), superseded: _t("取代"), conflict: _t("冲突待确认"), resolved: _t("已裁决"), promoted: _t("升级"), demoted: _t("降级"), removed: _t("移除") };
+  const FEED_TRIGGER = { instant: _t("实时 · 你说了「记住」"), schedule: _t("每晚梳理"), manual: _t("手动运行"), human: _t("你的裁决") };
+  const FEED_SOURCE = { schedule: _t("每晚梳理"), manual: _t("手动运行"), instant: _t("实时"), human: _t("你的裁决") };
+  const FEED_PERIOD = { all: _t("全部时间"), today: _t("今天"), "7": _t("近 7 天"), "30": _t("近 30 天"), custom: _t("自选日期") };
   const DRAFT_POLL_MS = [600, 2000];
-  const PM_ERRORS = { RT_FORBIDDEN: "需要控制权限", busy: "另一个操作正在进行，请稍后重试", "storage-error": "公共记忆的记录文件需要检查", "not-found": "这条记录已不存在，请刷新", conflict: "操作与当前状态冲突，请刷新后重试", "invalid-input": "输入不合规" };
+  const PM_ERRORS = { RT_FORBIDDEN: _t("需要控制权限"), busy: _t("另一个操作正在进行，请稍后重试"), "storage-error": _t("公共记忆的记录文件需要检查"), "not-found": _t("这条记录已不存在，请刷新"), conflict: _t("操作与当前状态冲突，请刷新后重试"), "invalid-input": _t("输入不合规") };
 
   let shell = null, contentEl = null;
   const st = {
@@ -78,13 +86,13 @@
   /* ------------------------------ 工具与格式 ------------------------------ */
 
   const runtimeLabel = (k) => RUNTIME[k] || k;
-  const errMsg = (e, fallback = "操作失败，请重试") => {
+  const errMsg = (e, fallback = _t("操作失败，请重试")) => {
     const m = e && e.message;
     return m && /[\u4e00-\u9fff]/.test(m) ? m : (PM_ERRORS[e && e.code] || fallback);
   };
   const bjFmt = (iso, opts) => {
     const t = Date.parse(iso || "");
-    return Number.isFinite(t) ? new Intl.DateTimeFormat("zh-CN", { timeZone: TZ, hour12: false, ...opts }).format(new Date(t)) : "—";
+    return Number.isFinite(t) ? new Intl.DateTimeFormat(_tlang(), { timeZone: _tzone(), hour12: false, ...opts }).format(new Date(t)) : "—";
   };
   const when = (iso) => bjFmt(iso, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
   const day = (iso) => bjFmt(iso, { month: "numeric", day: "numeric" });
@@ -108,7 +116,7 @@
   const ruleHref = (topicId, ruleId) => `${ROOT}/r-${topicId}__${String(ruleId).replace(/^model:/, "model_")}`;
   const tabHref = (tab) => (TABS.find((x) => x[0] === tab) || TABS[0])[2];
   const tabLabel = (tab) => (TABS.find((x) => x[0] === tab) || TABS[0])[1];
-  const backLabelOf = (tab) => `返回${tabLabel(tab)}`;
+  const backLabelOf = (tab) => _t("返回{v1}", { v1: tabLabel(tab) });
 
   function goHash(href, replace = false) {
     if (location.hash === href) { ensureDataForRoute(routeInfo()); paint(); return; }
@@ -168,31 +176,34 @@
     if (r.kind === "topic") {
       const t = findTopic(r.topicId);
       const ov = findOverviewTopic(r.topicId);
-      const title = t?.topic || ov?.topic || (t?.statement ? clip(t.statement, 14) : "记忆详情");
+      const title = t?.topic || ov?.topic || (t?.statement ? clip(t.statement, 14) : _t("记忆详情"));
       return { internal: true, title, backHref: tabHref(st.lastTab), backLabel: backLabelOf(st.lastTab) };
     }
     if (r.kind === "rule") {
       const rule = st.detail.key === r.key ? st.detail.rule : (st.data?.rules || []).find((x) => x.topicId === r.topicId && x.ruleId === r.ruleId);
-      return { internal: true, title: rule?.topic || "规则详情", backHref: tabHref(st.lastTab), backLabel: backLabelOf(st.lastTab) };
+      return { internal: true, title: rule?.topic || _t("规则详情"), backHref: tabHref(st.lastTab), backLabel: backLabelOf(st.lastTab) };
     }
-    if (r.kind === "tab" && r.tab !== "overview") return { internal: true, title: tabLabel(r.tab), backHref: ROOT, backLabel: "返回记忆 harness" };
-    return { internal: false, title: "记忆 harness", backHref: "#/settings", backLabel: "返回设置" };
+    if (r.kind === "tab" && r.tab !== "overview") {
+      if (isPublic() && IN_MORE.includes(r.tab)) return { internal: true, title: tabLabel(r.tab), backHref: `${ROOT}/more`, backLabel: _t("返回更多") };
+      return { internal: true, title: tabLabel(r.tab), backHref: ROOT, backLabel: _t("返回{v1}", { v1: homeTitle() }) };
+    }
+    return { internal: false, title: homeTitle(), backHref: "#/settings", backLabel: _t("返回设置") };
   }
 
   /* ------------------------------ 记忆字段辅助 ------------------------------ */
 
   const libModules = () => st.lib.status?.modules || [];
-  const moduleName = (id) => (libModules().find((m) => m.id === id) || {}).name || (id === "cross" ? "待归类" : id);
+  const moduleName = (id) => (libModules().find((m) => m.id === id) || {}).name || (id === "cross" ? _t("待归类") : id);
   const topicModule = (t) => (t.domain === "personal" ? "" : (t.module && t.module !== "cross" ? t.module : "cross"));
-  const topicModuleLabel = (t) => { const k = topicModule(t); return k === "cross" ? "待归类" : moduleName(k); };
+  const topicModuleLabel = (t) => { const k = topicModule(t); return k === "cross" ? _t("待归类") : moduleName(k); };
   const topicScopeKey = (t) => (t.domain === "personal" ? "personal" : `project:${t.project}`);
-  const scopeLabel = (key) => (key === "personal" ? "个人偏好" : key.slice(8));
-  const topicKindLabel = (t) => (t.domain === "personal" ? (t.sub || "流程") : topicModuleLabel(t));
+  const scopeLabel = (key) => (key === "personal" ? _t("个人偏好") : key.slice(8));
+  const topicKindLabel = (t) => (t.domain === "personal" ? _t(t.sub || "流程") : topicModuleLabel(t)); /* i18n-ok: 子类是数据取值，显示时再翻译 */
   const isGoal = (t) => (t.domain === "personal" ? t.sub === "目标" : t.module === "goal");
   const constraintLevel = (t) => t.constraint?.level || "soft";
   const editLevel = (t) => { const lv = constraintLevel(t); return lv === "hard" || lv === "needs-rule" ? lv : "soft"; };
   const codeRuleSpec = (id) => (st.lib.status?.constraintRules || []).find((r) => r.id === id) || null;
-  const withNode = (r) => (r ? { ...r, nodeLabel: r.nodeLabel || NODE_LABEL[r.node] || r.node || "回合结束" } : null);
+  const withNode = (r) => (r ? { ...r, nodeLabel: r.nodeLabel || NODE_LABEL[r.node] || r.node || _t("回合结束") } : null);
   const topicRuleSpec = (t) => {
     const c = t?.constraint, code = c?.ruleId ? codeRuleSpec(c.ruleId) : null;
     const spec = c?.rule || code;
@@ -207,7 +218,7 @@
   const moduleOptions = () => [
     ...libModules().filter((m) => m.id !== "cross"),
     ...libModules().filter((m) => m.id === "cross")
-  ].map((m) => ({ id: m.id, label: m.id === "cross" ? "待归类" : m.name }));
+  ].map((m) => ({ id: m.id, label: m.id === "cross" ? _t("待归类") : m.name }));
 
   function staleDaysOf(t) {
     const ts = Date.parse(t?.lastTouchAt || t?.lastSaidAt || "");
@@ -237,16 +248,16 @@
   function ruleSpecDl(rule) {
     if (!rule) return null;
     const rows = [
-      ["校验节点", rule.nodeLabel || "回合结束"],
-      ["校验对象范围", rule.scope],
-      ["校验规则", rule.criteria],
-      ["结果反馈", rule.feedback]
+      [_t("校验节点"), rule.nodeLabel || _t("回合结束")],
+      [_t("校验对象范围"), rule.scope],
+      [_t("校验规则"), rule.criteria],
+      [_t("结果反馈"), rule.feedback]
     ].filter(([, v]) => v);
-    return h("dl", { class: "mh-spec-dl", "aria-label": "校验规则说明" },
+    return h("dl", { class: "mh-spec-dl", "aria-label": _t("校验规则说明") },
       ...rows.map(([k, v]) => h("div", {}, h("dt", {}, k), h("dd", {}, ...ruleLines(v)))),
       rule.id || rule.ruleId ? null : h("div", {},
-        h("dt", {}, "取证项"),
-        h("dd", {}, rule.probes?.length ? rule.probes.map((id) => PROBES[id] || id).join("、") : "无（只看最终回复和工具记录，不核对功能事实）")));
+        h("dt", {}, _t("取证项")),
+        h("dd", {}, rule.probes?.length ? rule.probes.map((id) => PROBES[id] || id).join("、") : _t("无（只看最终回复和工具记录，不核对功能事实）"))));
   }
 
   /* ------------------------------ 数据读取 ------------------------------ */
@@ -259,7 +270,7 @@
       st.data = await api(`/api/memory/harness/overview${fresh ? "?fresh=1" : ""}`);
       st.stale = false;
     } catch (e) {
-      st.error = errMsg(e, "暂时读不到记忆 harness 的数据");
+      st.error = errMsg(e, _t("暂时读不到记忆 harness 的数据"));
     } finally {
       st.loading = false;
       paint();
@@ -300,7 +311,7 @@
       }
     } catch (e) {
       lib.state = "error";
-      lib.error = errMsg(e, "暂时读不到记忆库数据");
+      lib.error = errMsg(e, _t("暂时读不到记忆库数据"));
     } finally {
       paint();
     }
@@ -337,7 +348,7 @@
       f.state = "ready";
       void markFeedSeen();
     } catch (e) {
-      if (f.request === req) { f.state = "error"; f.error = errMsg(e, "暂时读不到动态记录"); }
+      if (f.request === req) { f.state = "error"; f.error = errMsg(e, _t("暂时读不到动态记录")); }
     } finally {
       if (f.request === req) paint();
     }
@@ -426,7 +437,7 @@
       c.data = await api(`${PM_API}?slim=1&candidates=0`);
       c.error = "";
     } catch (e) {
-      c.error = errMsg(e, "暂时读不到记忆配置");
+      c.error = errMsg(e, _t("暂时读不到记忆配置"));
     } finally {
       c.loading = false;
       paint();
@@ -511,7 +522,7 @@
     const a = st.cfg.audit;
     a.state = "loading"; a.error = "";
     try { a.est = await api("/api/memory/harness/ownership/audit"); a.state = "ready"; }
-    catch (e) { a.state = "error"; a.error = errMsg(e, "读不到审计预估"); }
+    catch (e) { a.state = "error"; a.error = errMsg(e, _t("读不到审计预估")); }
     finally { if (onConfigTab()) paint(); }
   }
 
@@ -522,11 +533,11 @@
     paint();
     try {
       const r = await api("/api/memory/harness/ownership/audit", { method: "POST", body: "{}" });
-      window.piNotice?.show({ key: "mh-audit", tone: r.failures ? "warn" : "ok", text: `已审计 ${r.audited} 条，新增 ${r.proposed} 条移交提议${r.failures ? `；${r.failures} 批没审成，可再跑一次` : ""}` });
+      window.piNotice?.show({ key: "mh-audit", tone: r.failures ? "warn" : "ok", text: _t("已审计 {audited} 条，新增 {proposed} 条移交提议{v3}", { audited: r.audited, proposed: r.proposed, v3: r.failures ? _t("；{failures} 批没审成，可再跑一次", { failures: r.failures }) : "" }) });
       st.stale = true;
       await Promise.all([loadOverview(true), loadLibrary()]);
     } catch (e) {
-      a.error = errMsg(e, "审计失败");
+      a.error = errMsg(e, _t("审计失败"));
     } finally {
       await loadAuditEstimate();
     }
@@ -538,10 +549,10 @@
     paint();
     try {
       await api("/api/memory/harness/sampling", { method: "POST", body: JSON.stringify({ enabled: nextEnabled }) });
-      window.piNotice?.show({ key: "mh-sampling", tone: "ok", text: nextEnabled ? "已开启软约束遵守度抽样（每日最多 20 轮，只统计不打回）" : "已关闭软约束遵守度抽样" });
+      window.piNotice?.show({ key: "mh-sampling", tone: "ok", text: nextEnabled ? _t("已开启软约束遵守度抽样（每日最多 20 轮，只统计不打回）") : _t("已关闭软约束遵守度抽样") });
       await loadOverview(true);
     } catch (e) {
-      window.piNotice?.show({ key: "mh-sampling", tone: "error", text: `保存失败：${errMsg(e, "请稍后再试")}` });
+      window.piNotice?.show({ key: "mh-sampling", tone: "error", text: _t("保存失败：{v1}", { v1: errMsg(e, _t("请稍后再试")) }) });
     } finally {
       st.samplingBusy = false;
       paint();
@@ -619,7 +630,7 @@
         d.total = 0;
         d.error = "";
       } else {
-        const message = e?.status === 404 ? "这条规则还没有检查记录：可能记忆已被清理，或地址不对。" : errMsg(e, "暂时读不到逐轮记录");
+        const message = e?.status === 404 ? _t("这条规则还没有检查记录：可能记忆已被清理，或地址不对。") : errMsg(e, _t("暂时读不到逐轮记录"));
         if (more) d.moreError = message; else d.error = message;
       }
     } finally {
@@ -638,7 +649,7 @@
       st.stale = true;
       try { const res = await api(turnsQuery(d, 0, 1)); if (d === st.detail) d.rule = res.rule; } catch { /* 下次重读 */ }
     } catch (e) {
-      window.piNotice?.show({ key: "mh-mark", tone: "error", text: `${want ? "没标上" : "没撤销成"}：${errMsg(e, "请稍后再试")}` });
+      window.piNotice?.show({ key: "mh-mark", tone: "error", text: `${want ? _t("没标上") : _t("没撤销成")}${_t("：")}${errMsg(e, _t("请稍后再试"))}` });
     } finally {
       d.busy.delete(id);
       if (d === st.detail) paint();
@@ -653,12 +664,12 @@
     try {
       await api("/api/memory/harness/rules/mode", { method: "POST", body: JSON.stringify({ topicId, mode }) });
       st.stale = true;
-      window.piNotice?.show({ key: "mh-mode", tone: "ok", text: mode === "enforce" ? "已转正：后续回合不通过将要求补齐重做" : "已退回观察期：后续只记账不打回" });
+      window.piNotice?.show({ key: "mh-mode", tone: "ok", text: mode === "enforce" ? _t("已转正：后续回合不通过将要求补齐重做") : _t("已退回观察期：后续只记账不打回") });
       await Promise.all([loadOverview(true), loadLibrary()]);
       if (d === st.detail && d.ruleId) await loadTurns(false, d.kind === "topic");
     } catch (e) {
-      d.actionError = errMsg(e, "切换规则模式失败");
-      window.piNotice?.show({ key: "mh-mode", tone: "error", text: `切换失败：${d.actionError}` });
+      d.actionError = errMsg(e, _t("切换规则模式失败"));
+      window.piNotice?.show({ key: "mh-mode", tone: "error", text: _t("切换失败：{actionError}", { actionError: d.actionError }) });
     } finally {
       if (d === st.detail) { d.modeBusy = false; paint(); }
     }
@@ -765,9 +776,9 @@
       let job;
       try { job = (await api(draftUrl(t.id))).job; }
       catch (e) { setEditDraft(t.id, { state: "error", error: errMsg(e) }); return; }
-      if (!job) { setEditDraft(t.id, { state: "error", error: "生成任务不见了，请重新生成" }); return; }
+      if (!job) { setEditDraft(t.id, { state: "error", error: _t("生成任务不见了，请重新生成") }); return; }
       if (job.state === "ready") { setEditDraft(t.id, { state: "ready", draft: job.draft, at: job.finishedAt }); return; }
-      if (job.state === "error") { setEditDraft(t.id, { state: "error", error: job.error || "没有写成", infeasible: !!job.infeasible, at: job.finishedAt }); return; }
+      if (job.state === "error") { setEditDraft(t.id, { state: "error", error: job.error || _t("没有写成"), infeasible: !!job.infeasible, at: job.finishedAt }); return; }
     }
   }
 
@@ -787,7 +798,7 @@
     if (job.state === "running") { setEditDraft(t.id, { state: "running", at: job.startedAt, restored: true }); void pollRuleDraft(t); return; }
     setEditDraft(t.id, job.state === "ready"
       ? { state: "ready", draft: job.draft, at: job.finishedAt, restored: true }
-      : { state: "error", error: job.error || "没有写成", infeasible: !!job.infeasible, at: job.finishedAt, restored: true });
+      : { state: "error", error: job.error || _t("没有写成"), infeasible: !!job.infeasible, at: job.finishedAt, restored: true });
   }
 
   function openEditPanel(t, forceHard = false, autoStart = false) {
@@ -798,7 +809,7 @@
     d.edit = {
       id: t.id, tier: t.tier, constraint: forceHard ? "hard" : editLevel(t), draft: null, draftChecked: false,
       domain: t.domain, project: t.project || "",
-      sub: t.domain === "personal" ? (t.sub || "流程") : "",
+      sub: t.domain === "personal" ? (t.sub || "流程") : "", /* i18n-ok: 子类是数据取值（服务端按中文存），不能存译文 */
       module: t.domain === "project" ? (t.module || "cross") : ""
     };
     paint();
@@ -806,7 +817,7 @@
   }
 
   const scopeChanged = (r, t) => r.tier !== t.tier || r.domain !== t.domain
-    || (r.domain === "personal" ? r.sub !== (t.sub || "流程") : ((r.project || "") !== (t.project || "") || (r.module || "cross") !== (t.module || "cross")));
+    || (r.domain === "personal" ? r.sub !== (t.sub || "流程") /* i18n-ok: 数据取值比对 */ : ((r.project || "") !== (t.project || "") || (r.module || "cross") !== (t.module || "cross")));
   const constraintChanged = (r, t) => r.constraint !== editLevel(t) || (r.constraint === "hard" && r.draft?.state === "ready");
 
   async function saveTopicEdit(t) {
@@ -885,27 +896,27 @@
 
   function askPrompt(t) {
     const scope = scopeLabel(topicScopeKey(t));
-    const mode = t.pending ? "待确认（不会被会话读到）" : t.tier === "material" ? "素材层（不会被会话读到）" : TIER[t.tier] || t.tier;
-    const lines = [oneLine(t.statement), "", "背景："];
-    lines.push(`- 归属与消费：${scope} · ${topicKindLabel(t)} · ${mode}${t.imported ? "" : `，${t.score} 分`}`);
-    if (t.condition) lines.push(`- 适用条件：${clip(t.condition, 120)}`);
-    if (t.signals?.remembered) lines.push("- 你明说过「记住」");
+    const mode = t.pending ? _t("待确认（不会被会话读到）") : t.tier === "material" ? _t("素材层（不会被会话读到）") : TIER[t.tier] || t.tier;
+    const lines = [oneLine(t.statement), "", _t("背景：")];
+    lines.push(_t("- 归属与消费：{scope} · {v2} · {mode}{v4}", { scope, v2: topicKindLabel(t), mode, v4: t.imported ? "" : _t("，{score} 分", { score: t.score }) }));
+    if (t.condition) lines.push(_t("- 适用条件：{v1}", { v1: clip(t.condition, 120) }));
+    if (t.signals?.remembered) lines.push(_t("- 你明说过「记住」"));
     const shown = (t.evidence || []).slice(0, 3);
-    for (const e of shown) lines.push(`- 依据：${shortDay(e.at)} 你说过「${clip(e.quote, 120)}」（会话 ${String(e.sessionId || "").replace(/^rt-/, "").slice(0, 8)}${e.explicit ? "，明确指令" : ""}）`);
+    for (const e of shown) lines.push(_t("- 依据：{v1} 你说过「{v2}」（会话 {v3}{v4}）", { v1: shortDay(e.at), v2: clip(e.quote, 120), v3: String(e.sessionId || "").replace(/^rt-/, "").slice(0, 8), v4: e.explicit ? _t("，明确指令") : "" }));
     const total = t.memberIds?.length || 0;
-    if (total > shown.length) lines.push(`- 另有 ${total - shown.length} 条依据未列出`);
-    if (t.history?.length) lines.push(`- 表述的演变（旧→新）：${t.history.map((x) => `${shortDay(x.at)} ${clip(x.statement, 80)}`).join(" → ")} → 现在`);
+    if (total > shown.length) lines.push(_t("- 另有 {v1} 条依据未列出", { v1: total - shown.length }));
+    if (t.history?.length) lines.push(_t("- 表述的演变（旧→新）：{v1} → 现在", { v1: t.history.map((x) => `${shortDay(x.at)} ${clip(x.statement, 80)}`).join(" → ") }));
     if (t.pending) {
       const old = findTopic(t.pending.withTopicId);
-      lines.push(`- 冲突：和已有的「${old ? clip(old.statement, 100) : "（已有的这条已经不在了）"}」相反；${clip(t.pending.reason, 80)}；等你裁决`);
+      lines.push(_t("- 冲突：和已有的「{v1}」相反；{v2}；等你裁决", { v1: old ? clip(old.statement, 100) : _t("（已有的这条已经不在了）"), v2: clip(t.pending.reason, 80) }));
     }
-    lines.push(t.imported ? `- 来源：从旧机制导入${t.imported.evidence ? `，当时的确认依据：${clip(t.imported.evidence, 120)}` : ""}` : "- 来源：由你在平台会话里说过的话提炼");
-    return [`引用平台记忆（编号 ${t.id} · ${scope} · ${topicKindLabel(t)}）：`, "", ...lines.map((l) => (l ? `> ${l}` : ">"))].join("\n");
+    lines.push(t.imported ? _t("- 来源：从旧机制导入{v1}", { v1: t.imported.evidence ? _t("，当时的确认依据：{v1}", { v1: clip(t.imported.evidence, 120) }) : "" }) : _t("- 来源：由你在平台会话里说过的话提炼"));
+    return [_t("引用平台记忆（编号 {id} · {scope} · {v3}）：", { id: t.id, scope, v3: topicKindLabel(t) }), "", ...lines.map((l) => (l ? `> ${l}` : ">"))].join("\n");
   }
 
   function askTopic(t) {
     if (typeof rtStartNewSession !== "function") {
-      if (typeof announce === "function") announce("请到「会话」页新建会话");
+      if (typeof announce === "function") announce(_t("请到「会话」页新建会话"));
       return;
     }
     const prompt = askPrompt(t), head = prompt.split("\n")[0];
@@ -917,7 +928,7 @@
 
   const errorState = (title, desc, retry) => h("section", { class: "error-state", role: "alert" },
     h("h3", { class: "error-state-title" }, title), h("p", { class: "error-state-desc" }, desc),
-    h("div", { class: "error-state-actions" }, h("button", { type: "button", class: "btn small", onclick: retry }, "重新读取")));
+    h("div", { class: "error-state-actions" }, h("button", { type: "button", class: "btn small", onclick: retry }, _t("重新读取"))));
   const skeleton = (n, label) => h("div", { class: "card settings-rows dvh-skeleton", role: "status", "aria-label": label },
     ...Array.from({ length: n }, () => h("div", { class: "settings-row" },
       h("span", { class: "settings-row-text" }, h("i", { class: "settings-skeleton-line main" }), h("i", { class: "settings-skeleton-line sub" })))));
@@ -932,19 +943,19 @@
   /* ------------------------------ 待你处理（二级页）与首页入口 ------------------------------ */
 
   const ATTENTION_BADGE = {
-    conflict: () => ["bad", "有冲突"],
-    scope: () => ["", "归属待定"],
-    "repeat-leak": () => ["bad", "规则可能漏检"],
-    "false-positive": () => ["warn", "误报偏高"],
-    "observe-ready": () => ["accent", "可转正"],
-    "repeat-suggest-rule": () => ["warn", "建议补规则"],
-    repeat: (a) => ["warn", `被重提 ${a.count} 次`],
-    stale: () => ["", "久未复核"],
-    handoff: () => ["accent", "移交提议"],
-    "handoff-conflict": () => ["bad", "与规范矛盾"],
-    "handoff-approved": () => ["", "移交落地中"],
-    "needs-rule": () => ["", "待补规则"],
-    uncertain: () => ["", "约束待定"]
+    conflict: () => ["bad", _t("有冲突")],
+    scope: () => ["", _t("归属待定")],
+    "repeat-leak": () => ["bad", _t("规则可能漏检")],
+    "false-positive": () => ["warn", _t("误报偏高")],
+    "observe-ready": () => ["accent", _t("可转正")],
+    "repeat-suggest-rule": () => ["warn", _t("建议补规则")],
+    repeat: (a) => ["warn", _t("被重提 {count} 次", { count: a.count })],
+    stale: () => ["", _t("久未复核")],
+    handoff: () => ["accent", _t("移交提议")],
+    "handoff-conflict": () => ["bad", _t("与规范矛盾")],
+    "handoff-approved": () => ["", _t("移交落地中")],
+    "needs-rule": () => ["", _t("待补规则")],
+    uncertain: () => ["", _t("约束待定")]
   };
 
   function attentionHref(a) {
@@ -956,15 +967,15 @@
 
   function attentionDetail(a) {
     const base = sentence(a.detail);
-    if (a.kind === "repeat-leak" && a.saidAt) return `${base}最近重提 ${when(a.saidAt)}，点进核查逐轮记录。`;
-    if (a.kind === "observe-ready") return `${base}点进决定是否转正。`;
-    if (a.kind === "repeat-suggest-rule") return `${base}点进统一详情确认是否生成规则草稿。`;
+    if (a.kind === "repeat-leak" && a.saidAt) return _t("{base}最近重提 {v2}，点进核查逐轮记录。", { base, v2: when(a.saidAt) });
+    if (a.kind === "observe-ready") return _t("{base}点进决定是否转正。", { base });
+    if (a.kind === "repeat-suggest-rule") return _t("{base}点进统一详情确认是否生成规则草稿。", { base });
     if (a.kind === "stale") return base;
-    if (a.kind === "handoff" || a.kind === "handoff-conflict") return `${base}点进决定。`;
+    if (a.kind === "handoff" || a.kind === "handoff-conflict") return _t("{base}点进决定。", { base });
     if (a.kind !== "repeat") return base;
     const level = findOverviewTopic(a.topicId)?.level;
-    if (level === "hard") return `${base}强约束已在检查，可能漏检。`;
-    if (level === "needs-rule") return `${base}这条现在是待补规则，没有在检查。`;
+    if (level === "hard") return _t("{base}强约束已在检查，可能漏检。", { base });
+    if (level === "needs-rule") return _t("{base}这条现在是待补规则，没有在检查。", { base });
     return base;
   }
 
@@ -994,42 +1005,42 @@
     const setDraft = (patch) => { if (!draft) return; si.draft = { ...draft, ...patch }; si.error = ""; paint(); };
     const ready = !!draft && (draft.domain === "personal" ? !!draft.sub : (!!draft.project && !!draft.module));
     const desc = projectName
-      ? `这句话归「个人偏好」还是「项目 ${projectName}」？点这里直接判定，不用跳去别的页面。`
-      : "这句话归哪一类？点这里直接判定，不用跳去别的页面。";
+      ? _t("这句话归「个人偏好」还是「项目 {projectName}」？点这里直接判定，不用跳去别的页面。", { projectName })
+      : _t("这句话归哪一类？点这里直接判定，不用跳去别的页面。");
     return h("div", { class: "mh-scope-wrap", "data-scope-id": o.id },
       h("button", { type: "button", class: "settings-row settings-row-link dvh-row mh-row-btn", "aria-expanded": String(open), onclick: openPanel },
         h("span", { class: "settings-row-text" },
-          h("span", { class: "dvh-row-title" }, h("b", {}, o.topic || clip(o.statement || o.quote, 18)), badge("", "归属待定")),
+          h("span", { class: "dvh-row-title" }, h("b", {}, o.topic || clip(o.statement || o.quote, 18)), badge("", _t("归属待定"))),
           h("p", { class: "dvh-reason" }, desc)),
         chev()),
       open && draft ? h("div", { class: "mh-inline-panel" },
-        o.quote ? h("div", { class: "mh-inline-quote" }, `你说过：“${o.quote}”`) : null,
-        o.statement ? h("p", { class: "dvh-muted" }, `提炼成：${o.statement}`) : null,
-        o.reason ? h("p", { class: "dvh-muted" }, `${o.reasonSource === "judge" ? "开推理再判仍不确定" : "提炼时没把握"}：${o.reason}`) : null,
+        o.quote ? h("div", { class: "mh-inline-quote" }, _t("你说过：“{quote}”", { quote: o.quote })) : null,
+        o.statement ? h("p", { class: "dvh-muted" }, _t("提炼成：{statement}", { statement: o.statement })) : null,
+        o.reason ? h("p", { class: "dvh-muted" }, `${o.reasonSource === "judge" ? _t("开推理再判仍不确定") : _t("提炼时没把握")}${_t("：")}${o.reason}`) : null,
         h("div", { class: "mh-field-row" },
-          h("span", { class: "mh-field-label" }, "归属"),
-          h("div", { class: "rt-chips", role: "group", "aria-label": "归属选择" },
-            h("button", { type: "button", class: "filter-chip", "aria-pressed": String(draft.domain === "personal"), disabled: busy, onclick: () => setDomain("personal") }, "个人偏好"),
-            h("button", { type: "button", class: "filter-chip", "aria-pressed": String(draft.domain === "project"), disabled: busy || !projectName, onclick: () => setDomain("project") }, projectName ? `项目 ${projectName}` : "项目（缺项目名）"))),
+          h("span", { class: "mh-field-label" }, _t("归属")),
+          h("div", { class: "rt-chips", role: "group", "aria-label": _t("归属选择") },
+            h("button", { type: "button", class: "filter-chip", "aria-pressed": String(draft.domain === "personal"), disabled: busy, onclick: () => setDomain("personal") }, _t("个人偏好")),
+            h("button", { type: "button", class: "filter-chip", "aria-pressed": String(draft.domain === "project"), disabled: busy || !projectName, onclick: () => setDomain("project") }, projectName ? _t("项目 {projectName}", { projectName }) : _t("项目（缺项目名）")))),
         draft.domain === "personal"
           ? h("div", { class: "mh-field-row" },
-              h("span", { class: "mh-field-label" }, "性质"),
-              h("div", { class: "rt-chips", role: "group", "aria-label": "性质选择" },
-                ...PERSONAL_SUBS.map((s) => h("button", { type: "button", class: "filter-chip", "aria-pressed": String(draft.sub === s), disabled: busy, onclick: () => setDraft({ sub: s }) }, s))))
+              h("span", { class: "mh-field-label" }, _t("性质")),
+              h("div", { class: "rt-chips", role: "group", "aria-label": _t("性质选择") },
+                ...PERSONAL_SUBS.map((s) => h("button", { type: "button", class: "filter-chip", "aria-pressed": String(draft.sub === s), disabled: busy, onclick: () => setDraft({ sub: s }) }, _t(s)))))
           : h("div", { class: "mh-field-row" },
-              h("span", { class: "mh-field-label" }, "模块"),
-              h("select", { "aria-label": "模块选择", disabled: busy, onchange: (e) => setDraft({ module: e.target.value }) },
+              h("span", { class: "mh-field-label" }, _t("模块")),
+              h("select", { "aria-label": _t("模块选择"), disabled: busy, onchange: (e) => setDraft({ module: e.target.value }) },
                 ...moduleOptions().map((m) => h("option", { value: m.id, selected: draft.module === m.id }, m.label)))),
         si.error ? h("p", { class: "mh-alert", role: "alert" }, si.error) : null,
         h("div", { class: "mh-actions" },
-          h("button", { type: "button", class: "btn small primary", disabled: busy || !ready, onclick: () => void resolveScopeInline(o) }, busy ? "保存中…" : "确定归属"),
-          h("button", { type: "button", class: "btn small ghost", disabled: busy, onclick: () => { si.openId = ""; si.draft = null; si.error = ""; paint(); } }, "取消"))) : null);
+          h("button", { type: "button", class: "btn small primary", disabled: busy || !ready, onclick: () => void resolveScopeInline(o) }, busy ? _t("保存中…") : _t("确定归属")),
+          h("button", { type: "button", class: "btn small ghost", disabled: busy, onclick: () => { si.openId = ""; si.draft = null; si.error = ""; paint(); } }, _t("取消")))) : null);
   }
 
   function renderAttentionEntry(item) {
     if (item.type === "scope-inline") return scopeInlineRow(item.sc);
     const a = item.a;
-    const [tone, label] = (ATTENTION_BADGE[a.kind] || (() => ["", "待处理"]))(a);
+    const [tone, label] = (ATTENTION_BADGE[a.kind] || (() => ["", _t("待处理")]))(a);
     const href = attentionHref(a);
     const body = h("span", { class: "settings-row-text" },
       h("span", { class: "dvh-row-title" }, h("b", {}, a.title), badge(tone, label)),
@@ -1055,7 +1066,7 @@
           for (const ct of pendingConflicts) {
             entries.push({
               type: "attention", kind: "conflict",
-              a: { kind: "conflict", title: ct.topic || clip(ct.statement, 18), detail: ct.pending?.reason || "新的说法和已有的相反，选一边之前不会被会话读到", topicId: ct.id }
+              a: { kind: "conflict", title: ct.topic || clip(ct.statement, 18), detail: ct.pending?.reason || _t("新的说法和已有的相反，选一边之前不会被会话读到"), topicId: ct.id }
             });
           }
           continue;
@@ -1075,32 +1086,32 @@
     const split = primary.length > 0 && routine.length > 0;
     const rows = split
       ? [
-          h("div", { class: "settings-row dvh-subhead" }, h("b", {}, "规则与重提"), h("span", { class: "dvh-count" }, `${primary.length} 项`)),
+          h("div", { class: "settings-row dvh-subhead" }, h("b", {}, _t("规则与重提")), h("span", { class: "dvh-count" }, _t("{length} 项", { length: primary.length }))),
           ...primary.map(renderAttentionEntry),
-          h("div", { class: "settings-row dvh-subhead" }, h("b", {}, "例行复核与待定"), h("span", { class: "dvh-count" }, `${routine.length} 项`)),
+          h("div", { class: "settings-row dvh-subhead" }, h("b", {}, _t("例行复核与待定")), h("span", { class: "dvh-count" }, _t("{length} 项", { length: routine.length }))),
           ...routine.map(renderAttentionEntry)
         ]
       : shown.map(renderAttentionEntry);
     const missing = (o?.unavailable || []).filter((x) => x !== "记忆条目");
     return h("div", { class: "dvh-home dvh-sub", "data-mh-todos": "" },
-      o && entries.length ? h("p", { class: "dvh-sub-intro" }, `${entries.length} 项，点进去逐条决定`) : null,
-      !o ? skeleton(3, "正在读取待你处理的事项…")
-        : !entries.length ? h("p", { class: "empty dvh-empty" }, "现在没有要你处理的事。")
+      o && entries.length ? h("p", { class: "dvh-sub-intro" }, _t("{length} 项，点进去逐条决定", { length: entries.length })) : null,
+      !o ? skeleton(3, _t("正在读取待你处理的事项…"))
+        : !entries.length ? h("p", { class: "empty dvh-empty" }, _t("现在没有要你处理的事。"))
         : h("div", { class: "card settings-rows dvh-rows" }, ...rows),
-      missing.length ? h("p", { class: "dvh-muted mh-note" }, `暂时读不到「${missing.join("」「")}」，这里可能不全。`) : null);
+      missing.length ? h("p", { class: "dvh-muted mh-note" }, _t("暂时读不到「{v1}」，这里可能不全。", { v1: missing.map((x) => _t(x)).join(_t("」「")) })) : null);
   }
 
   function todoSection() {
     const o = st.data;
-    if (!o) return piHarness.section("mh-todo", "待你处理", "", skeleton(1, "正在读取待你处理的事项…"));
+    if (!o) return piHarness.section("mh-todo", _t("待你处理"), "", skeleton(1, _t("正在读取待你处理的事项…")));
     const entries = attentionEntries();
     const primary = entries.filter((e) => ATTENTION_PRIMARY.includes(e.kind)).length;
-    const labels = [...new Set(entries.map((e) => e.kind === "scope" ? "归属待定" : (ATTENTION_BADGE[e.kind] || (() => ["", "待处理"]))(e.a)[1]))];
+    const labels = [...new Set(entries.map((e) => e.kind === "scope" ? _t("归属待定") : (ATTENTION_BADGE[e.kind] || (() => ["", _t("待处理")]))(e.a)[1]))];
     return piHarness.todo({
       id: "mh-todo", count: entries.length, href: `${ROOT}/todos`,
-      detail: labels.slice(0, 3).join("、") + (labels.length > 3 ? "等" : ""),
-      kinds: [primary ? ["规则与重提", primary, "warn"] : null, entries.length - primary ? ["例行复核与待定", entries.length - primary, ""] : null].filter(Boolean),
-      okText: "没有要你拍板的规则和记忆"
+      detail: labels.slice(0, 3).join(_t("、")) + (labels.length > 3 ? _t("等") : ""),
+      kinds: [primary ? [_t("规则与重提"), primary, "warn"] : null, entries.length - primary ? [_t("例行复核与待定"), entries.length - primary, ""] : null].filter(Boolean),
+      okText: _t("没有要你拍板的规则和记忆")
     });
   }
 
@@ -1111,40 +1122,44 @@
     const soft = o.review?.soft || { soft: 0, total: 0, hit: false };
     if (!s.enabled && !soft.hit) return null;
     const desc = s.enabled
-      ? `每日最多抽 ${s.dailyLimit} 轮，只统计不打回。${s.sampledTurns ? `累计已抽 ${s.sampledTurns} 轮（遵守率 ${pct(s.complianceRate)}），今日 ${s.todaySampled} 轮。` : "已开启，等待今日抽样。"}`
-      : `近 28 天 ${soft.total} 次重提里有 ${soft.soft} 次是软约束；开启后每日最多抽 ${s.dailyLimit} 轮，只统计不打回。`;
+      ? _t("每日最多抽 {dailyLimit} 轮，只统计不打回。{v2}", { dailyLimit: s.dailyLimit, v2: s.sampledTurns ? _t("累计已抽 {sampledTurns} 轮（遵守率 {v2}），今日 {todaySampled} 轮。", { sampledTurns: s.sampledTurns, v2: pct(s.complianceRate), todaySampled: s.todaySampled }) : _t("已开启，等待今日抽样。") })
+      : _t("近 28 天 {total} 次重提里有 {soft} 次是软约束；开启后每日最多抽 {dailyLimit} 轮，只统计不打回。", { total: soft.total, soft: soft.soft, dailyLimit: s.dailyLimit });
     return h("div", { class: "card settings-rows mh-sampling-card" },
       h("div", { class: "settings-row dvh-row" },
         h("div", { class: "mh-switch-row" },
           h("span", { class: "settings-row-text" },
-            h("span", { class: "dvh-row-title" }, h("b", {}, "软约束遵守度抽样"), s.enabled ? badge("ok", "运行中") : badge("warn", "建议开启")),
+            h("span", { class: "dvh-row-title" }, h("b", {}, _t("软约束遵守度抽样")), s.enabled ? badge("ok", _t("运行中")) : badge("warn", _t("建议开启"))),
             h("p", { class: "dvh-reason" }, desc)),
           h("button", {
             type: "button", class: `btn small${s.enabled ? " primary" : ""}`, "aria-pressed": String(s.enabled),
             disabled: st.samplingBusy, onclick: () => void toggleSampling(!s.enabled)
-          }, st.samplingBusy ? "保存中…" : (s.enabled ? "已开启" : "已关闭")))));
+          }, st.samplingBusy ? _t("保存中…") : (s.enabled ? _t("已开启") : _t("已关闭"))))));
   }
 
   function overviewSection() {
     const m = st.data?.metrics;
-    const prev = (v) => `前 ${m.days} 天 ${v}`;
-    return piHarness.section("mh-metrics", "概况", m ? `近 ${m.days} 天，对比前 ${m.days} 天` : "",
-      ...(!m ? [skeleton(1, "正在读取概况…")] : piHarness.stats([
-        ["注入会话", String(m.current.injectedSessions), prev(String(m.previous.injectedSessions))],
-        ["按需送达率", pct(m.current.deliveryRate), prev(pct(m.previous.deliveryRate))],
-        ["强约束不通过率", pct(m.current.failRate), prev(pct(m.previous.failRate))]
-      ], `打回后改正 ${pct(m.current.correctionRate)}（前 ${m.days} 天 ${pct(m.previous.correctionRate)}）`)));
+    const prev = (v) => _t("前 {days} 天 {v}", { days: m.days, v });
+    return piHarness.section("mh-metrics", _t("概况"), m ? _t("近 {days} 天，对比前 {v2} 天", { days: m.days, v2: m.days }) : "",
+      ...(!m ? [skeleton(1, _t("正在读取概况…"))] : piHarness.stats([
+        [_t("注入会话"), String(m.current.injectedSessions), prev(String(m.previous.injectedSessions))],
+        [_t("按需送达率"), pct(m.current.deliveryRate), prev(pct(m.previous.deliveryRate))],
+        [_t("强约束不通过率"), pct(m.current.failRate), prev(pct(m.previous.failRate))]
+      ], _t("打回后改正 {v1}（前 {days} 天 {v3}）", { v1: pct(m.current.correctionRate), days: m.days, v3: pct(m.previous.correctionRate) }))));
   }
 
-  function ownSection() {
+  function ownSection(more = false) {
     const pubCount = st.lib.state === "ready"
       ? st.lib.items.filter((t) => t.tier !== "material").length
       : (st.data?.topics?.length || 0);
     const rules = st.data?.rules || [];
-    return piHarness.section("mh-own", "记忆", "", piHarness.rows([
-      { title: "记忆库", desc: "公共记忆，按个人 / 项目分组；动态里看最近变动", right: `${pubCount} 条`, href: `${ROOT}/library`, attrs: { "data-mh-entry": "library" } },
-      { title: "规则与问题条目", desc: "强约束的观察期、生效、停检，以及从未被消费、被重提、久未复核的记忆", right: st.data ? `${rules.length} 条规则` : null, href: `${ROOT}/rules`, attrs: { "data-mh-entry": "rules" } }
+    const library = { title: _t("记忆库"), desc: _t("公共记忆，按个人 / 项目分组；动态里看最近变动"), right: _t("{pubCount} 条", { pubCount }), href: `${ROOT}/library`, attrs: { "data-mh-entry": "library" } };
+    const rulesRow = { title: _t("规则与问题条目"), desc: _t("强约束的观察期、生效、停检，以及从未被消费、被重提、久未复核的记忆"), right: st.data ? _t("{length} 条规则", { length: rules.length }) : null, href: `${ROOT}/rules`, attrs: { "data-mh-entry": "rules" } };
+    if (more) return piHarness.section("mh-own", _t("规则"), "", piHarness.rows([rulesRow]));
+    if (isPublic()) return piHarness.section("mh-own", _t("记忆"), "", piHarness.rows([
+      library,
+      { title: _t("更多"), desc: _t("概况、规则、配置与记忆架构"), href: `${ROOT}/more`, attrs: { "data-mh-entry": "more" } }
     ]));
+    return piHarness.section("mh-own", _t("记忆"), "", piHarness.rows([library, rulesRow]));
   }
 
   function moreSection() {
@@ -1152,40 +1167,40 @@
     const arch = h("a", { class: "settings-row settings-row-link dvh-row pm-arch-entry", href: "#/memory/architecture" },
       h("span", { class: "settings-row-text" },
         h("span", { class: "dvh-row-title" },
-          h("b", {}, "记忆架构"),
-          unseen ? h("span", { class: "mh-dot-new", "aria-label": "有更新" }) : null,
-          archMeta?.latest ? badge("", unseen ? `${archMeta.latest} · 有更新` : archMeta.latest) : null),
-        h("p", { class: "dvh-reason" }, "记忆从哪来、怎么送到会话；能和历史版本对比改动")),
+          h("b", {}, _t("记忆架构")),
+          unseen ? h("span", { class: "mh-dot-new", "aria-label": _t("有更新") }) : null,
+          archMeta?.latest ? badge("", unseen ? _t("{latest} · 有更新", { latest: archMeta.latest }) : archMeta.latest) : null),
+        h("p", { class: "dvh-reason" }, _t("记忆从哪来、怎么送到会话；能和历史版本对比改动"))),
       chev());
-    return piHarness.section("mh-more", "了解更多", "", piHarness.rows([
-      { title: "配置", desc: "提炼与注入、软约束抽样、分流与移交", href: `${ROOT}/config`, attrs: { "data-mh-entry": "config" } },
+    return piHarness.section("mh-more", _t("了解更多"), "", piHarness.rows([
+      { title: _t("配置"), desc: _t("提炼与注入、软约束抽样、分流与移交"), href: `${ROOT}/config`, attrs: { "data-mh-entry": "config" } },
       arch
     ]));
   }
 
   function ruleStatusBadge(r) {
-    if (!r.active) return badge("", "已停检");
-    if (r.mode === "observe") return r.observeReady ? badge("accent", "可转正") : badge("", "观察期");
-    return badge("ok", "生效中");
+    if (!r.active) return badge("", _t("已停检"));
+    if (r.mode === "observe") return r.observeReady ? badge("accent", _t("可转正")) : badge("", _t("观察期"));
+    return badge("ok", _t("生效中"));
   }
 
   function ruleSummary(r) {
     if (r.active && r.mode === "observe") {
       const head = r.observeReady
-        ? `观察期已满（${r.observeChecks}/${OBSERVE_MIN_CHECKS} 次 · ${r.observeDays}/${OBSERVE_MIN_DAYS} 天）`
-        : `观察期进度：适用 ${r.observeChecks}/${OBSERVE_MIN_CHECKS} 次 · 已观察 ${r.observeDays}/${OBSERVE_MIN_DAYS} 天`;
-      return [head, r.firstChecks ? `未通过 ${pct(r.failRate)}` : "未通过 0 次", `判错 ${r.falsePositives}`, "只记不拦"].join(" · ");
+        ? _t("观察期已满（{observeChecks}/{OBSERVE_MIN_CHECKS} 次 · {observeDays}/{OBSERVE_MIN_DAYS} 天）", { observeChecks: r.observeChecks, OBSERVE_MIN_CHECKS, observeDays: r.observeDays, OBSERVE_MIN_DAYS })
+        : _t("观察期进度：适用 {observeChecks}/{OBSERVE_MIN_CHECKS} 次 · 已观察 {observeDays}/{OBSERVE_MIN_DAYS} 天", { observeChecks: r.observeChecks, OBSERVE_MIN_CHECKS, observeDays: r.observeDays, OBSERVE_MIN_DAYS });
+      return [head, r.firstChecks ? _t("未通过 {v1}", { v1: pct(r.failRate) }) : _t("未通过 0 次"), _t("判错 {falsePositives}", { falsePositives: r.falsePositives }), _t("只记不拦")].join(" · ");
     }
     const closed = r.corrected + r.exhausted + r.interrupted;
-    const after = !closed ? (r.firstFails ? "刚打回，还在等下一轮" : "没有打回过")
-      : !r.corrected && !r.exhausted ? `打回后再没检查到 ${r.interrupted} 次`
-      : `打回 ${closed} 次改正 ${r.corrected} 次`;
+    const after = !closed ? (r.firstFails ? _t("刚打回，还在等下一轮") : _t("没有打回过"))
+      : !r.corrected && !r.exhausted ? _t("打回后再没检查到 {interrupted} 次", { interrupted: r.interrupted })
+      : _t("打回 {closed} 次改正 {corrected} 次", { closed, corrected: r.corrected });
     if (r.topicId === PLATFORM_BROWSER) {
-      const known = !r.unrecorded ? after : closed ? `有后续记录的 ${closed} 次里改正 ${r.corrected} 次` : null;
-      const unknown = r.unrecorded ? `${r.unrecorded} 次是回填的，查不到后续` : null;
-      return [`只在发现问题时才记检查：${r.firstFails} 次全部不通过`, known, unknown].filter(Boolean).join(" · ");
+      const known = !r.unrecorded ? after : closed ? _t("有后续记录的 {closed} 次里改正 {corrected} 次", { closed, corrected: r.corrected }) : null;
+      const unknown = r.unrecorded ? _t("{unrecorded} 次是回填的，查不到后续", { unrecorded: r.unrecorded }) : null;
+      return [_t("只在发现问题时才记检查：{firstFails} 次全部不通过", { firstFails: r.firstFails }), known, unknown].filter(Boolean).join(" · ");
     }
-    return [r.node === "deploy-request" ? "部署登记" : null, `第一次检查 ${r.firstChecks} 次`, `不通过 ${pct(r.failRate)}`, after, r.firstFails ? `判错 ${r.falsePositives}` : null].filter(Boolean).join(" · ");
+    return [r.node === "deploy-request" ? _t("部署登记") : null, _t("第一次检查 {firstChecks} 次", { firstChecks: r.firstChecks }), _t("不通过 {v1}", { v1: pct(r.failRate) }), after, r.firstFails ? _t("判错 {falsePositives}", { falsePositives: r.falsePositives }) : null].filter(Boolean).join(" · ");
   }
 
   function ruleRowsView(rules) {
@@ -1200,9 +1215,9 @@
   }
 
   function topicBadge(t) {
-    if (st.view === "repeated") return t.level === "hard" ? badge("bad", "规则可能漏检") : badge("warn", `被重提 ${t.repeats} 次`);
-    if (st.view === "stale") return badge("", `${staleDaysOf(t)} 天未触发`);
-    return badge("", LEVEL[t.level] || (t.tier === "A" ? "常驻" : "按需"));
+    if (st.view === "repeated") return t.level === "hard" ? badge("bad", _t("规则可能漏检")) : badge("warn", _t("被重提 {repeats} 次", { repeats: t.repeats }));
+    if (st.view === "stale") return badge("", _t("{v1} 天未触发", { v1: staleDaysOf(t) }));
+    return badge("", LEVEL[t.level] || (t.tier === "A" ? _t("常驻") : _t("按需")));
   }
 
   function topicRowsView(topics) {
@@ -1211,7 +1226,7 @@
         h("span", { class: "settings-row-text" },
           h("span", { class: "dvh-row-title" }, h("b", {}, t.topic), topicBadge(t)),
           h("p", { class: "dvh-reason" }, t.statement),
-          h("p", { class: "dvh-muted" }, [t.tier === "A" ? (t.autoPromoted ? "常驻（自动升常驻）" : "常驻") : "按需", `送到过 ${t.injectedSessions} 个会话`, `被查到 ${t.lookups} 次`, `你最后一次提到 ${day(t.lastSaidAt)}`].join(" · "))),
+          h("p", { class: "dvh-muted" }, [t.tier === "A" ? (t.autoPromoted ? _t("常驻（自动升常驻）") : _t("常驻")) : _t("按需"), _t("送到过 {injectedSessions} 个会话", { injectedSessions: t.injectedSessions }), _t("被查到 {lookups} 次", { lookups: t.lookups }), _t("你最后一次提到 {v1}", { v1: day(t.lastSaidAt) })].join(" · "))),
         chev())));
   }
 
@@ -1220,10 +1235,10 @@
     const isRules = st.view === "rules";
     const rows = !o ? [] : isRules ? o.rules : o.topics.filter((t) => t.flags.includes(st.view));
     return h("div", { class: "dvh-home dvh-sub", "data-mh-rules": "" },
-      h("p", { class: "dvh-sub-intro", "aria-live": "polite" }, o ? `${rows.length} 条${isRules ? "规则" : "记忆"}` : ""),
-      chips("查看", "mh-f-view", VIEWS, st.view, (v) => { st.view = v; paint(); }),
+      h("p", { class: "dvh-sub-intro", "aria-live": "polite" }, o ? _t("{length} 条{v2}", { length: rows.length, v2: isRules ? _t("规则") : _t("记忆") }) : ""),
+      chips(_t("查看"), "mh-f-view", VIEWS, st.view, (v) => { st.view = v; paint(); }),
       h("div", { class: "dvh-list" },
-        !o ? skeleton(4, "正在读取规则与条目…")
+        !o ? skeleton(4, _t("正在读取规则与条目…"))
           : !rows.length ? h("p", { class: "empty dvh-empty" }, VIEW_EMPTY[st.view])
           : isRules ? ruleRowsView(rows) : topicRowsView(rows)));
   }
@@ -1231,15 +1246,22 @@
   function overviewFoot() {
     const o = st.data;
     if (!o) return null;
-    const from = !o.since ? "还没有记录：有新会话跑过之后，这里才有数据。"
-      : `数据从 ${day(o.since)} 开始${o.backfilledUntil ? `，${day(o.backfilledUntil)} 之前的是按会话记录回填的` : ""}。`;
-    return h("p", { class: "dvh-foot" }, `${from}每周一 09:00 自动复看一次，有新的待拍板项才通知；下次 ${when(o.review.nextRunAt)}。`);
+    const from = !o.since ? _t("还没有记录：有新会话跑过之后，这里才有数据。")
+      : _t("数据从 {v1} 开始{v2}。", { v1: day(o.since), v2: o.backfilledUntil ? _t("，{v1} 之前的是按会话记录回填的", { v1: day(o.backfilledUntil) }) : "" });
+    return h("p", { class: "dvh-foot" }, _t("{from}每周一 09:00 自动复看一次，有新的待拍板项才通知；下次 {v2}。", { from, v2: when(o.review.nextRunAt) }));
   }
 
   function overviewPanel() {
-    if (st.error && !st.data) return errorState("暂时读不到记忆 harness 的数据", st.error, () => void loadOverview(true));
+    if (st.error && !st.data) return errorState(_t("暂时读不到记忆 harness 的数据"), st.error, () => void loadOverview(true));
+    if (isPublic()) return h("div", { class: "dvh-home" }, todoSection(), ownSection());
     return h("div", { class: "dvh-home" },
       todoSection(), overviewSection(), ownSection(), moreSection(), overviewFoot());
+  }
+
+  /** 公开版「更多」二级页：首页收起来的概况、规则、配置与架构。 */
+  function morePage() {
+    if (st.error && !st.data) return errorState(_t("暂时读不到记忆的数据"), st.error, () => void loadOverview(true));
+    return h("div", { class: "dvh-home", "data-mh-page": "more" }, overviewSection(), ownSection(true), moreSection(), overviewFoot());
   }
 
   /* ------------------------------ Tab 2：记忆库 ------------------------------ */
@@ -1292,18 +1314,18 @@
       for (const t of items) counts.set(topicModule(t), (counts.get(topicModule(t)) || 0) + 1);
       const order = [...libModules().map((m) => m.id).filter((id) => id !== "cross" && counts.get(id)), ...(counts.get("cross") ? ["cross"] : [])];
       return order.map((k) => {
-        const name = k === "cross" ? "待归类" : moduleName(k);
+        const name = k === "cross" ? _t("待归类") : moduleName(k);
         return groupOf(k, projectLabel ? `${projectLabel} · ${name}` : name, items.filter((t) => topicModule(t) === k), { domain: "project", project: projectLabel || scopeLabel(projectKey), module: k });
       });
     };
 
     const groups = lib.scope === "personal" && lib.sub === "all"
-      ? PERSONAL_SUBS.filter((k) => subCounts.get(k)).map((k) => groupOf(k, k, list.filter((t) => t.sub === k), { domain: "personal", project: null, sub: k })).filter((g) => g.items.length)
+      ? PERSONAL_SUBS.filter((k) => subCounts.get(k)).map((k) => groupOf(k, _t(k), list.filter((t) => t.sub === k), { domain: "personal", project: null, sub: k })).filter((g) => g.items.length)
       : isProject && lib.module === "all"
       ? modGroups(list).filter((g) => g.items.length)
       : lib.scope === "all"
       ? [
-          ...(list.some((t) => t.domain === "personal") ? [groupOf("personal", "个人偏好", list.filter((t) => t.domain === "personal"), { domain: "personal", project: null, sub: null })] : []),
+          ...(list.some((t) => t.domain === "personal") ? [groupOf("personal", _t("个人偏好"), list.filter((t) => t.domain === "personal"), { domain: "personal", project: null, sub: null })] : []),
           ...modGroups(list.filter((t) => t.domain !== "personal"), scopeLabel(projectKey)).filter((g) => g.items.length)
         ]
       : null;
@@ -1312,23 +1334,23 @@
   }
 
   function libRowBadge(t) {
-    if (t.pending) return badge("bad", "待确认");
-    if (t.handoff?.status === "completed") return badge("", "已移交");
+    if (t.pending) return badge("bad", _t("待确认"));
+    if (t.handoff?.status === "completed") return badge("", _t("已移交"));
     const lv = constraintLevel(t);
-    if (lv === "hard") return t.constraint?.mode === "observe" ? badge("", "观察期") : badge("ok", "强约束");
-    if (lv === "needs-rule") return badge("warn", "待补规则");
-    if (lv === "uncertain") return badge("", "约束待定");
-    if (t.tier === "material") return badge("", "素材");
+    if (lv === "hard") return t.constraint?.mode === "observe" ? badge("", _t("观察期")) : badge("ok", _t("强约束"));
+    if (lv === "needs-rule") return badge("warn", _t("待补规则"));
+    if (lv === "uncertain") return badge("", _t("约束待定"));
+    if (t.tier === "material") return badge("", _t("素材"));
     return null;
   }
 
   function libTopicRow(t) {
     const meta = [
-      t.domain === "personal" ? (t.sub || "流程") : null,
-      t.pending ? "冲突待确认" : (t.tier === "A" && t.autoPromoted ? "常驻（自动升）" : (TIER[t.tier] || t.tier)),
-      `${t.signals?.sessions || 0} 个会话`,
-      `最近 ${shortDay(t.signals?.lastAt)}`,
-      t.injectMode === "rule-only" && constraintLevel(t) === "hard" && t.handoff?.status !== "completed" ? "只检查" : null
+      t.domain === "personal" ? _t(t.sub || "流程") : null, /* i18n-ok: 子类是数据取值，显示时再翻译 */
+      t.pending ? _t("冲突待确认") : (t.tier === "A" && t.autoPromoted ? _t("常驻（自动升）") : (TIER[t.tier] || t.tier)),
+      _t("{v1} 个会话", { v1: t.signals?.sessions || 0 }),
+      _t("最近 {v1}", { v1: shortDay(t.signals?.lastAt) }),
+      t.injectMode === "rule-only" && constraintLevel(t) === "hard" && t.handoff?.status !== "completed" ? _t("只检查") : null
     ].filter(Boolean).join(" · ");
     return h("a", { class: "settings-row settings-row-link dvh-row", href: topicHref(t.id), "data-id": t.id },
       h("span", { class: "settings-row-text" },
@@ -1338,9 +1360,9 @@
   }
 
   function reviewLabel(scope) {
-    if (!scope) return "当前分类";
-    if (scope.domain === "personal") return scope.sub ? `个人偏好 · ${scope.sub}` : "个人偏好";
-    return `${scope.project} · ${scope.module === "cross" ? "待归类" : moduleName(scope.module)}`;
+    if (!scope) return _t("当前分类");
+    if (scope.domain === "personal") return scope.sub ? _t("个人偏好 · {sub}", { sub: scope.sub }) : _t("个人偏好");
+    return `${scope.project} · ${scope.module === "cross" ? _t("待归类") : moduleName(scope.module)}`;
   }
 
   function reviewPanelView() {
@@ -1348,85 +1370,85 @@
     if (!r && !lib.reviewError) return null;
     const ready = r?.phase === "ready" && result;
     const sel = ready ? reviewSelection() : null;
-    const unitTag = (u) => u.kind === "merge" ? `合并 ${u.topicIds.length} 条` : u.kind === "simplify" ? "精简" : "冲突待裁决";
-    return h("section", { class: "card mh-review-card", "aria-label": "分类记忆整理" },
+    const unitTag = (u) => u.kind === "merge" ? _t("合并 {length} 条", { length: u.topicIds.length }) : u.kind === "simplify" ? _t("精简") : _t("冲突待裁决");
+    return h("section", { class: "card mh-review-card", "aria-label": _t("分类记忆整理") },
       h("div", { class: "mh-review-head" },
-        h("div", {}, h("h3", {}, "合并、简化与冲突检测"), h("p", { class: "dvh-muted" }, reviewLabel(r?.scope))),
-        r?.phase !== "running" ? h("button", { type: "button", class: "btn small ghost", disabled: lib.reviewBusy, onclick: () => { lib.review = null; lib.reviewError = ""; paint(); } }, "收起") : null),
+        h("div", {}, h("h3", {}, _t("合并、简化与冲突检测")), h("p", { class: "dvh-muted" }, reviewLabel(r?.scope))),
+        r?.phase !== "running" ? h("button", { type: "button", class: "btn small ghost", disabled: lib.reviewBusy, onclick: () => { lib.review = null; lib.reviewError = ""; paint(); } }, _t("收起")) : null),
       h("div", { role: "status", "aria-live": "polite" },
-        r?.phase === "running" ? h("p", { class: "dvh-muted" }, "正在检查当前分类的记忆，完成后显示整理建议…") : null,
-        r?.phase === "error" ? h("p", { class: "mh-alert" }, `检查失败：${r.error}`) : null,
-        result ? h("p", { class: "dvh-muted" }, `检查 ${result.total} 条 · 归并为 ${result.merged} 组 · 精简 ${result.simplified} 条 · 冲突 ${result.conflicts} 处`) : null,
-        r?.phase === "applied" ? h("p", { class: "dvh-muted" }, `已应用 ${r.applied ?? 0} 项整理结果。`) : null),
+        r?.phase === "running" ? h("p", { class: "dvh-muted" }, _t("正在检查当前分类的记忆，完成后显示整理建议…")) : null,
+        r?.phase === "error" ? h("p", { class: "mh-alert" }, _t("检查失败：{error}", { error: r.error })) : null,
+        result ? h("p", { class: "dvh-muted" }, _t("检查 {total} 条 · 归并为 {merged} 组 · 精简 {simplified} 条 · 冲突 {conflicts} 处", { total: result.total, merged: result.merged, simplified: result.simplified, conflicts: result.conflicts })) : null,
+        r?.phase === "applied" ? h("p", { class: "dvh-muted" }, _t("已应用 {v1} 项整理结果。", { v1: r.applied ?? 0 })) : null),
       ready && result.units.length ? h("ul", { class: "mh-review-units" }, ...result.units.map((u) => {
         const on = sel.has(u.id), conflict = u.kind === "conflict";
         return h("li", { class: `mh-review-unit${on ? "" : " is-off"}` },
           h("input", {
             type: "checkbox", checked: on, disabled: lib.reviewBusy,
-            "aria-label": `应用「${u.topic}」`,
+            "aria-label": _t("应用「{topic}」", { topic: u.topic }),
             onchange: (e) => { if (e.target.checked) sel.add(u.id); else sel.delete(u.id); paint(); }
           }),
           h("div", { class: "mh-review-unit-body" },
             h("div", { class: "mh-review-unit-title" },
-              h("span", {}, conflict ? `冲突待裁决 · ${u.topic}` : u.topic),
+              h("span", {}, conflict ? _t("冲突待裁决 · {topic}", { topic: u.topic }) : u.topic),
               badge(conflict ? "bad" : "", unitTag(u)),
-              u.pinned ? badge("warn", "含固定条目") : null),
-            h("p", { class: "dvh-reason" }, conflict ? `待确认：${u.after}` : u.after),
+              u.pinned ? badge("warn", _t("含固定条目")) : null),
+            h("p", { class: "dvh-reason" }, conflict ? _t("待确认：{after}", { after: u.after }) : u.after),
             conflict
-              ? h("p", { class: "dvh-muted" }, `相冲突的记忆：${u.conflictWith}`)
-              : h("details", {}, h("summary", {}, u.before.length > 1 ? `原文 ${u.before.length} 条` : "原文"), ...u.before.map((tx) => h("p", {}, tx)))));
+              ? h("p", { class: "dvh-muted" }, _t("相冲突的记忆：{conflictWith}", { conflictWith: u.conflictWith }))
+              : h("details", {}, h("summary", {}, u.before.length > 1 ? _t("原文 {length} 条", { length: u.before.length }) : _t("原文")), ...u.before.map((tx) => h("p", {}, tx)))));
       })) : null,
       lib.reviewError ? h("p", { class: "mh-alert", role: "alert" }, lib.reviewError) : null,
       r && r.phase !== "running" ? h("div", { class: "mh-actions" },
-        ready && result.units.length ? h("button", { type: "button", class: "btn small primary", disabled: lib.reviewBusy || !sel.size, onclick: () => void applyReview() }, lib.reviewBusy ? "正在应用…" : `确认应用（${sel.size} 项）`) : null,
-        h("button", { type: "button", class: "btn small ghost", disabled: lib.reviewBusy, onclick: () => void startReview(r.scope) }, "重新检查"),
-        ready && !result.units.length ? h("span", { class: "dvh-muted" }, "未发现需要调整的内容") : null) : null);
+        ready && result.units.length ? h("button", { type: "button", class: "btn small primary", disabled: lib.reviewBusy || !sel.size, onclick: () => void applyReview() }, lib.reviewBusy ? _t("正在应用…") : _t("确认应用（{size} 项）", { size: sel.size })) : null,
+        h("button", { type: "button", class: "btn small ghost", disabled: lib.reviewBusy, onclick: () => void startReview(r.scope) }, _t("重新检查")),
+        ready && !result.units.length ? h("span", { class: "dvh-muted" }, _t("未发现需要调整的内容")) : null) : null);
   }
 
   function catalogView() {
     const lib = st.lib;
-    if (lib.state === "error" && !lib.items.length) return errorState("暂时读不到记忆库", lib.error, () => void loadLibrary());
-    if (lib.state !== "ready" && !lib.items.length) return skeleton(4, "正在读取记忆库…");
+    if (lib.state === "error" && !lib.items.length) return errorState(_t("暂时读不到记忆库"), lib.error, () => void loadLibrary());
+    if (lib.state !== "ready" && !lib.items.length) return skeleton(4, _t("正在读取记忆库…"));
     const v = computeCatalogView();
     const chipBtn = (label, on, onclick) => h("button", { type: "button", class: "filter-chip", "aria-pressed": String(on), onclick }, label);
     const reviewBtn = (scope, label) => h("button", {
       type: "button", class: "btn small ghost mh-review-btn",
       disabled: lib.reviewBusy || lib.review?.phase === "running" || lib.status?.running,
-      "aria-label": `整理「${label}」：合并/简化与冲突检测`,
+      "aria-label": _t("整理「{label}」：合并/简化与冲突检测", { label }),
       onclick: () => void startReview(scope)
-    }, "整理", icon("refresh"));
+    }, _t("整理"), icon("refresh"));
 
-    const filterDrawer = lib.filterOpen ? h("div", { class: "mh-inline-panel card", "aria-label": "筛选条件" },
+    const filterDrawer = lib.filterOpen ? h("div", { class: "mh-inline-panel card", "aria-label": _t("筛选条件") },
       v.showModules ? h("div", { class: "mh-field-row" },
-        h("span", { class: "mh-field-label" }, "模块"),
-        h("div", { class: "rt-chips", role: "group", "aria-label": "模块" },
-          chipBtn(`全部 ${v.inScope.length}`, lib.module === "all", () => { lib.module = "all"; paint(); }),
-          ...v.modOrder.map((k) => chipBtn(`${k === "cross" ? "待归类" : moduleName(k)} ${v.modCounts.get(k)}`, lib.module === k, () => { lib.module = k; paint(); })))) : null,
+        h("span", { class: "mh-field-label" }, _t("模块")),
+        h("div", { class: "rt-chips", role: "group", "aria-label": _t("模块") },
+          chipBtn(_t("全部 {length}", { length: v.inScope.length }), lib.module === "all", () => { lib.module = "all"; paint(); }),
+          ...v.modOrder.map((k) => chipBtn(`${k === "cross" ? _t("待归类") : moduleName(k)} ${v.modCounts.get(k)}`, lib.module === k, () => { lib.module = k; paint(); })))) : null,
       v.showSubs ? h("div", { class: "mh-field-row" },
-        h("span", { class: "mh-field-label" }, "性质"),
-        h("div", { class: "rt-chips", role: "group", "aria-label": "性质" },
-          chipBtn(`全部 ${v.inScope.length}`, lib.sub === "all", () => { lib.sub = "all"; paint(); }),
-          ...PERSONAL_SUBS.filter((s) => v.subCounts.get(s)).map((s) => chipBtn(`${s} ${v.subCounts.get(s)}`, lib.sub === s, () => { lib.sub = s; paint(); })))) : null,
+        h("span", { class: "mh-field-label" }, _t("性质")),
+        h("div", { class: "rt-chips", role: "group", "aria-label": _t("性质") },
+          chipBtn(_t("全部 {length}", { length: v.inScope.length }), lib.sub === "all", () => { lib.sub = "all"; paint(); }),
+          ...PERSONAL_SUBS.filter((s) => v.subCounts.get(s)).map((s) => chipBtn(`${_t(s)} ${v.subCounts.get(s)}`, lib.sub === s, () => { lib.sub = s; paint(); })))) : null,
       h("div", { class: "mh-field-row" },
-        h("span", { class: "mh-field-label" }, "消费方式"),
-        h("div", { class: "rt-chips", role: "group", "aria-label": "消费方式" },
-          chipBtn(`全部 ${v.inSub.length}`, lib.layer === "all", () => { lib.layer = "all"; paint(); }),
+        h("span", { class: "mh-field-label" }, _t("消费方式")),
+        h("div", { class: "rt-chips", role: "group", "aria-label": _t("消费方式") },
+          chipBtn(_t("全部 {length}", { length: v.inSub.length }), lib.layer === "all", () => { lib.layer = "all"; paint(); }),
           ...["A", "B"].map((k) => chipBtn(`${TIER[k]} ${v.tierCounts.get(k) || 0}`, lib.layer === k, () => { lib.layer = k; paint(); })))),
       h("div", { class: "mh-field-row" },
-        h("span", { class: "mh-field-label" }, "约束模式"),
-        h("div", { class: "rt-chips", role: "group", "aria-label": "约束模式" },
-          chipBtn(`全部 ${v.inSub.length}`, lib.constraint === "all", () => { lib.constraint = "all"; paint(); }),
-          ...Object.keys(LEVEL).map((k) => chipBtn(`${k === "uncertain" ? "待定" : LEVEL[k]} ${v.constraintCounts.get(k) || 0}`, lib.constraint === k, () => { lib.constraint = k; paint(); })))),
+        h("span", { class: "mh-field-label" }, _t("约束模式")),
+        h("div", { class: "rt-chips", role: "group", "aria-label": _t("约束模式") },
+          chipBtn(_t("全部 {length}", { length: v.inSub.length }), lib.constraint === "all", () => { lib.constraint = "all"; paint(); }),
+          ...Object.keys(LEVEL).map((k) => chipBtn(`${k === "uncertain" ? _t("待定") : LEVEL[k]} ${v.constraintCounts.get(k) || 0}`, lib.constraint === k, () => { lib.constraint = k; paint(); })))),
       h("div", { class: "mh-actions" },
-        h("button", { type: "button", class: "btn small primary", onclick: () => { lib.filterOpen = false; paint(); } }, "完成"),
-        h("button", { type: "button", class: "btn small ghost", onclick: () => { lib.sub = "all"; lib.module = "all"; lib.layer = "all"; lib.constraint = "all"; paint(); } }, "重置"))) : null;
+        h("button", { type: "button", class: "btn small primary", onclick: () => { lib.filterOpen = false; paint(); } }, _t("完成")),
+        h("button", { type: "button", class: "btn small ghost", onclick: () => { lib.sub = "all"; lib.module = "all"; lib.layer = "all"; lib.constraint = "all"; paint(); } }, _t("重置")))) : null;
 
     const listBlocks = !v.list.length
-      ? [h("p", { class: "empty dvh-empty" }, "没有符合筛选条件的记忆。")]
+      ? [h("p", { class: "empty dvh-empty" }, _t("没有符合筛选条件的记忆。"))]
       : v.groups
       ? v.groups.flatMap((g) => [
           h("div", { class: "mh-group-head" },
-            h("div", { class: "mh-group-title" }, h("h3", {}, g.label), h("small", {}, `${g.items.length} 条`)),
+            h("div", { class: "mh-group-title" }, h("h3", {}, g.label), h("small", {}, _t("{length} 条", { length: g.items.length }))),
             reviewBtn(g.review, g.label)),
           h("div", { class: "card settings-rows dvh-rows" }, ...g.items.map(libTopicRow))
         ])
@@ -1434,19 +1456,19 @@
 
     return h("div", {},
       h("div", { class: "mh-lib-filters" },
-        h("div", { class: "rt-chips", role: "group", "aria-label": "归属筛选" },
-          chipBtn(`全部 ${v.pub.length}`, lib.scope === "all", () => { lib.scope = "all"; lib.sub = "all"; lib.module = "all"; paint(); }),
+        h("div", { class: "rt-chips", role: "group", "aria-label": _t("归属筛选") },
+          chipBtn(_t("全部 {length}", { length: v.pub.length }), lib.scope === "all", () => { lib.scope = "all"; lib.sub = "all"; lib.module = "all"; paint(); }),
           ...v.scopes.map((k) => chipBtn(`${scopeLabel(k)} ${v.byScope.get(k)}`, lib.scope === k, () => { lib.scope = k; lib.sub = "all"; lib.module = "all"; paint(); })))),
       filterDrawer,
-      lib.status?.lastRun?.error ? h("p", { class: "mh-alert", role: "alert" }, `上次提炼失败：${lib.status.lastRun.error}`) : null,
+      lib.status?.lastRun?.error ? h("p", { class: "mh-alert", role: "alert" }, _t("上次提炼失败：{error}", { error: lib.status.lastRun.error })) : null,
       reviewPanelView(),
       ...listBlocks,
       h("div", { class: "card settings-rows dvh-rows mh-mat-row" },
         h("div", { class: "settings-row dvh-row" },
           h("span", { class: "settings-row-text" },
-            h("span", { class: "dvh-row-title" }, h("b", {}, "素材层")),
-            h("p", { class: "dvh-muted" }, `${v.matN} 条 · 还不够重要，不会被会话读到`)),
-          h("button", { type: "button", class: "btn small ghost", onclick: () => void loadLibrary({ material: !lib.material }) }, lib.material ? "隐藏" : "显示"))));
+            h("span", { class: "dvh-row-title" }, h("b", {}, _t("素材层"))),
+            h("p", { class: "dvh-muted" }, _t("{matN} 条 · 还不够重要，不会被会话读到", { matN: v.matN }))),
+          h("button", { type: "button", class: "btn small ghost", onclick: () => void loadLibrary({ material: !lib.material }) }, lib.material ? _t("隐藏") : _t("显示")))));
   }
 
   function feedView() {
@@ -1461,31 +1483,31 @@
       onclick: () => changeFilter(key, value)
     }, label);
 
-    const filterDrawer = lib.feedFilterOpen ? h("div", { class: "mh-inline-panel card", "aria-label": "动态筛选" },
+    const filterDrawer = lib.feedFilterOpen ? h("div", { class: "mh-inline-panel card", "aria-label": _t("动态筛选") },
       h("div", { class: "mh-field-row" },
-        h("span", { class: "mh-field-label" }, "时间"),
-        h("div", { class: "rt-chips", role: "group", "aria-label": "时间范围" },
+        h("span", { class: "mh-field-label" }, _t("时间")),
+        h("div", { class: "rt-chips", role: "group", "aria-label": _t("时间范围") },
           ...Object.entries(FEED_PERIOD).map(([v, label]) => chipBtn(label, "period", v)))),
       f.period === "custom" ? h("div", { class: "mh-field-row" },
-        h("span", { class: "mh-field-label" }, "日期"),
-        h("input", { type: "date", value: f.from || "", "aria-label": "开始日期", onchange: (e) => changeFilter("from", e.target.value) }),
-        h("input", { type: "date", value: f.to || "", "aria-label": "结束日期", onchange: (e) => changeFilter("to", e.target.value) })) : null,
+        h("span", { class: "mh-field-label" }, _t("日期")),
+        h("input", { type: "date", value: f.from || "", "aria-label": _t("开始日期"), onchange: (e) => changeFilter("from", e.target.value) }),
+        h("input", { type: "date", value: f.to || "", "aria-label": _t("结束日期"), onchange: (e) => changeFilter("to", e.target.value) })) : null,
       h("div", { class: "mh-field-row" },
-        h("span", { class: "mh-field-label" }, "操作"),
-        h("div", { class: "rt-chips", role: "group", "aria-label": "操作类型" },
-          chipBtn("全部", "kind", "all"),
+        h("span", { class: "mh-field-label" }, _t("操作")),
+        h("div", { class: "rt-chips", role: "group", "aria-label": _t("操作类型") },
+          chipBtn(_t("全部"), "kind", "all"),
           ...Object.entries(FEED_KIND).map(([v, label]) => chipBtn(label, "kind", v)))),
       h("div", { class: "mh-field-row" },
-        h("span", { class: "mh-field-label" }, "来源"),
-        h("div", { class: "rt-chips", role: "group", "aria-label": "来源" },
-          chipBtn("全部", "source", "all"),
+        h("span", { class: "mh-field-label" }, _t("来源")),
+        h("div", { class: "rt-chips", role: "group", "aria-label": _t("来源") },
+          chipBtn(_t("全部"), "source", "all"),
           ...Object.entries(FEED_SOURCE).map(([v, label]) => chipBtn(label, "source", v)))),
       h("div", { class: "mh-actions" },
-        h("button", { type: "button", class: "btn small primary", onclick: () => { lib.feedFilterOpen = false; paint(); } }, "完成"),
-        h("button", { type: "button", class: "btn small ghost", onclick: () => { Object.assign(f, { kind: "all", source: "all", period: "all", from: "", to: "", since: "" }); f.items = []; f.state = "idle"; void loadFeed(false); } }, "重置"))) : null;
+        h("button", { type: "button", class: "btn small primary", onclick: () => { lib.feedFilterOpen = false; paint(); } }, _t("完成")),
+        h("button", { type: "button", class: "btn small ghost", onclick: () => { Object.assign(f, { kind: "all", source: "all", period: "all", from: "", to: "", since: "" }); f.items = []; f.state = "idle"; void loadFeed(false); } }, _t("重置")))) : null;
 
-    if (f.state === "error" && !f.items.length) return h("div", {}, filterDrawer, errorState("暂时读不到记忆动态", f.error, () => void loadFeed(false)));
-    if (f.state !== "ready" && !f.items.length) return h("div", {}, filterDrawer, skeleton(4, "正在读取动态…"));
+    if (f.state === "error" && !f.items.length) return h("div", {}, filterDrawer, errorState(_t("暂时读不到记忆动态"), f.error, () => void loadFeed(false)));
+    if (f.state !== "ready" && !f.items.length) return h("div", {}, filterDrawer, skeleton(4, _t("正在读取动态…")));
 
     const oldest = f.items.length && f.items.length < f.total ? f.items[f.items.length - 1].at : "";
     const rows = [
@@ -1493,7 +1515,7 @@
       ...(f.runs || []).filter((r) => r.at >= oldest).map((r) => ({ at: r.at, r }))
     ].toSorted((a, b) => b.at.localeCompare(a.at) || (a.r ? 0 : 1) - (b.r ? 0 : 1));
 
-    if (!rows.length) return h("div", {}, filterDrawer, h("p", { class: "empty dvh-empty" }, "没有符合条件的动态记录。"));
+    if (!rows.length) return h("div", {}, filterDrawer, h("p", { class: "empty dvh-empty" }, _t("没有符合条件的动态记录。")));
 
     const dayKey = (iso) => bjFmt(iso, { year: "numeric", month: "2-digit", day: "2-digit" });
     const today = dayKey(new Date().toISOString());
@@ -1506,25 +1528,25 @@
     }
 
     const kindTone = (k) => (k === "conflict" ? "bad" : k === "added" || k === "updated" || k === "resolved" ? "ok" : k === "removed" || k === "demoted" ? "warn" : "");
-    const kindLabel = (c) => (c.kind === "promoted" || c.kind === "demoted" ? `${FEED_KIND[c.kind]}为${TIER[c.tier] || c.tier}` : FEED_KIND[c.kind] || c.kind);
+    const kindLabel = (c) => (c.kind === "promoted" || c.kind === "demoted" ? _t("{v1}为{v2}", { v1: FEED_KIND[c.kind], v2: TIER[c.tier] || c.tier }) : FEED_KIND[c.kind] || c.kind);
 
     return h("div", {},
       filterDrawer,
       ...groups.flatMap((g) => [
-        h("p", { class: "mh-feed-day" }, `${g.k}${g.k === today ? " · 今天" : g.k === yesterday ? " · 昨天" : ""}`),
+        h("p", { class: "mh-feed-day" }, `${g.k}${g.k === today ? _t(" · 今天") : g.k === yesterday ? _t(" · 昨天") : ""}`),
         h("div", { class: "card settings-rows dvh-rows" }, ...g.items.map((row) => {
           if (row.r) {
             const r = row.r;
-            const parts = Object.entries(FEED_KIND).filter(([k]) => r.kinds?.[k]).map(([k, l]) => `${k === "conflict" ? "冲突" : l} ${r.kinds[k]}`);
-            const text = r.error ? `运行失败：${clip(r.error, 60)}` : r.total ? parts.join("、") : "本次无变化";
+            const parts = Object.entries(FEED_KIND).filter(([k]) => r.kinds?.[k]).map(([k, l]) => `${k === "conflict" ? _t("冲突") : l} ${r.kinds[k]}`);
+            const text = r.error ? _t("运行失败：{v1}", { v1: clip(r.error, 60) }) : r.total ? parts.join("、") : _t("本次无变化");
             return h("div", { class: "settings-row dvh-row" },
               h("span", { class: "settings-row-text" },
-                h("span", { class: "dvh-row-title" }, h("b", {}, `${FEED_SOURCE[r.trigger] || r.trigger}${r.error ? "失败" : "完成"}`), r.error ? badge("bad", "失败") : null),
+                h("span", { class: "dvh-row-title" }, h("b", {}, `${FEED_SOURCE[r.trigger] || r.trigger}${r.error ? _t("失败") : _t("完成")}`), r.error ? badge("bad", _t("失败")) : null),
                 h("p", { class: "dvh-muted" }, `${bjFmt(r.at, { hour: "2-digit", minute: "2-digit" })} · ${text}`)));
           }
           const c = row.c;
           const canOpen = !!c.topicId && st.lib.items.some((t) => t.id === c.topicId);
-          const where = c.domain === "personal" ? "个人偏好" : (c.project || "项目");
+          const where = c.domain === "personal" ? _t("个人偏好") : (c.project || _t("项目"));
           const meta = [bjFmt(c.at, { hour: "2-digit", minute: "2-digit" }), FEED_TRIGGER[c.trigger] || c.trigger, where, c.note].filter(Boolean).join(" · ");
           const body = h("span", { class: "settings-row-text" },
             h("span", { class: "dvh-row-title" }, h("b", {}, c.statement), badge(kindTone(c.kind), kindLabel(c))),
@@ -1535,7 +1557,7 @@
       ]),
       f.items.length < f.total ? h("div", { class: "dvh-more" },
         h("button", { type: "button", class: "btn", disabled: f.state === "loading", onclick: () => void loadFeed(true) },
-          f.state === "loading" ? "正在读取…" : `加载更多（还有 ${f.total - f.items.length} 条）`)) : null);
+          f.state === "loading" ? _t("正在读取…") : _t("加载更多（还有 {v1} 条）", { v1: f.total - f.items.length }))) : null);
   }
 
   function libraryPanel() {
@@ -1559,19 +1581,19 @@
     };
     return h("div", { class: "mh-tab-panel" },
       h("div", { class: "mh-lib-toolbar" },
-        h("div", { class: "inpage-tabs mh-lib-subtabs", role: "tablist", "aria-label": "记忆库视图", onkeydown: subKey },
-          h("button", { type: "button", role: "tab", "aria-selected": String(!isFeed), tabindex: !isFeed ? "0" : "-1", onclick: () => switchView("catalog") }, "分类"),
+        h("div", { class: "inpage-tabs mh-lib-subtabs", role: "tablist", "aria-label": _t("记忆库视图"), onkeydown: subKey },
+          h("button", { type: "button", role: "tab", "aria-selected": String(!isFeed), tabindex: !isFeed ? "0" : "-1", onclick: () => switchView("catalog") }, _t("分类")),
           h("button", { type: "button", role: "tab", "aria-selected": String(isFeed), tabindex: isFeed ? "0" : "-1", onclick: () => switchView("feed") },
-            "动态",
-            lib.unread?.count ? h("span", { class: "mh-tab-dot", "aria-label": `${lib.unread.count} 条未读变动` }) : null)),
+            _t("动态"),
+            lib.unread?.count ? h("span", { class: "mh-tab-dot", "aria-label": _t("{count} 条未读变动", { count: lib.unread.count }) }) : null)),
         h("div", { class: "mh-actions" },
           h("button", {
             type: "button", class: `btn small ghost mh-filter-btn${activeCount ? " has-filter" : ""}`,
             "aria-expanded": String(filterOpen),
             onclick: () => { if (isFeed) lib.feedFilterOpen = !lib.feedFilterOpen; else lib.filterOpen = !lib.filterOpen; paint(); }
-          }, icon("funnel"), h("span", {}, "筛选"), activeCount ? h("span", { class: "mh-filter-count" }, String(activeCount)) : null),
+          }, icon("funnel"), h("span", {}, _t("筛选")), activeCount ? h("span", { class: "mh-filter-count" }, String(activeCount)) : null),
           h("button", {
-            type: "button", class: "btn small ghost mh-icon-btn", "aria-label": "刷新列表", title: "刷新列表",
+            type: "button", class: "btn small ghost mh-icon-btn", "aria-label": _t("刷新列表"), title: _t("刷新列表"),
             onclick: () => { if (isFeed) { lib.feed.state = "idle"; void loadFeed(false); } else { lib.state = "idle"; void loadLibrary(); } }
           }, icon("refresh")))),
       isFeed ? feedView() : catalogView());
@@ -1582,22 +1604,22 @@
   function samplingSection() {
     const card = samplingCard();
     return card ? h("section", { class: "dvh-section", "aria-labelledby": "mh-cfg-sampling" },
-      h("div", { class: "dvh-section-head" }, h("h2", { id: "mh-cfg-sampling" }, "软约束抽样")), card) : null;
+      h("div", { class: "dvh-section-head" }, h("h2", { id: "mh-cfg-sampling" }, _t("软约束抽样"))), card) : null;
   }
 
   function auditSection() {
     const a = st.cfg.audit, est = a.est, last = est?.last;
     const running = a.state === "running" || !!est?.running;
-    const desc = !est ? (a.state === "error" ? a.error : "正在读取预估…")
-      : `公共层 ${est.items} 条，约 ${est.calls} 次模型调用、${est.estTokens} token。对照设计规范与 AGENTS.md 判归属，专业领域的出移交提议；人指定的归属不改。`;
+    const desc = !est ? (a.state === "error" ? a.error : _t("正在读取预估…"))
+      : _t("公共层 {items} 条，约 {calls} 次模型调用、{estTokens} token。对照设计规范与 AGENTS.md 判归属，专业领域的出移交提议；人指定的归属不改。", { items: est.items, calls: est.calls, estTokens: est.estTokens });
     return h("section", { class: "dvh-section", "aria-labelledby": "mh-cfg-handoff" },
-      h("div", { class: "dvh-section-head" }, h("h2", { id: "mh-cfg-handoff" }, "分流与移交")),
+      h("div", { class: "dvh-section-head" }, h("h2", { id: "mh-cfg-handoff" }, _t("分流与移交"))),
       h("div", { class: "card" },
         h("div", { class: "mh-cfg-row" },
           h("div", { class: "mh-cfg-copy" },
-            h("strong", {}, "存量归属审计"),
-            h("p", { role: "status" }, desc, last ? ` 上次 ${shortDayTime(last.at)}：审计 ${last.audited} 条，新增提议 ${last.proposed} 条。` : "")),
-          h("button", { type: "button", class: "btn small ghost", disabled: running || !est, onclick: () => void runAudit() }, running ? "审计中…" : "开始审计")),
+            h("strong", {}, _t("存量归属审计")),
+            h("p", { role: "status" }, desc, last ? _t(" 上次 {v1}：审计 {audited} 条，新增提议 {proposed} 条。", { v1: shortDayTime(last.at), audited: last.audited, proposed: last.proposed }) : "")),
+          h("button", { type: "button", class: "btn small ghost", disabled: running || !est, onclick: () => void runAudit() }, running ? _t("审计中…") : _t("开始审计"))),
         a.error && est ? h("p", { class: "mh-alert", role: "alert" }, a.error) : null));
   }
 
@@ -1605,11 +1627,11 @@
     const c = st.cfg, data = c.data, pipe = c.pipe, ps = pipe.status, lastRun = ps?.lastRun;
     const projects = [...new Set(data?.projects || [])].toSorted();
     const pipeText = !ps
-      ? (pipe.error ? `读取运行状态失败：${pipe.error}` : "正在读取运行状态…")
-      : ps.running ? "正在从会话里提炼，跑完自动刷新"
-      : lastRun ? `上次运行 ${shortDayTime(lastRun.at)} · ${lastRun.sessions} 个会话${lastRun.error ? ` · 失败：${lastRun.error}` : ""}`
-      : "还没有运行过";
-    const pipeNext = !ps ? "" : !ps.enabled ? "定时已关" : ps.nextRunAt ? `下次 ${shortDayTime(ps.nextRunAt)}` : "";
+      ? (pipe.error ? _t("读取运行状态失败：{error}", { error: pipe.error }) : _t("正在读取运行状态…"))
+      : ps.running ? _t("正在从会话里提炼，跑完自动刷新")
+      : lastRun ? _t("上次运行 {v1} · {sessions} 个会话{v3}", { v1: shortDayTime(lastRun.at), sessions: lastRun.sessions, v3: lastRun.error ? _t(" · 失败：{error}", { error: lastRun.error }) : "" })
+      : _t("还没有运行过");
+    const pipeNext = !ps ? "" : !ps.enabled ? _t("定时已关") : ps.nextRunAt ? _t("下次 {v1}", { v1: shortDayTime(ps.nextRunAt) }) : "";
 
     const toggleRow = (key, cls, title, onDesc, offDesc) => {
       const checked = !!data?.settings?.[key];
@@ -1627,50 +1649,50 @@
 
     const previewBox = c.preview ? h("div", { class: "mh-preview-box" },
       h("div", { class: "mh-field-row" },
-        h("span", { class: "mh-field-label" }, "所在项目"),
+        h("span", { class: "mh-field-label" }, _t("所在项目")),
         h("select", {
-          "aria-label": "预览项目",
+          "aria-label": _t("预览项目"),
           onchange: (e) => {
             c.preview.project = e.target.value === "__global" ? null : e.target.value;
             c.preview.result = null;
             paint();
             void loadInjectionPreview();
           }
-        }, ...[["__global", "（无项目，只含全局）"], ...projects.map((p) => [p, p])].map(([v, l]) =>
+        }, ...[["__global", _t("（无项目，只含全局）")], ...projects.map((p) => [p, p])].map(([v, l]) =>
           h("option", { value: v, selected: (c.preview.project ?? "__global") === v }, l)))),
-      !c.preview.result ? h("p", { class: "dvh-muted" }, "正在生成预览…")
-        : !c.preview.result.block ? h("p", { class: "dvh-muted" }, "没有可注入的条目（只注入生效中且没有未决争议的条目）。")
+      !c.preview.result ? h("p", { class: "dvh-muted" }, _t("正在生成预览…"))
+        : !c.preview.result.block ? h("p", { class: "dvh-muted" }, _t("没有可注入的条目（只注入生效中且没有未决争议的条目）。"))
         : [
-            h("p", { class: "dvh-muted" }, `常驻 ${c.preview.result.block.count} 条（项目 ${c.preview.result.block.project} · 全局 ${c.preview.result.block.global}），约 ${c.preview.result.block.chars} 字 ≈ ${c.preview.result.block.estTokens} token${c.preview.result.block.onDemand ? `；另有 ${c.preview.result.block.onDemand} 条按需查阅` : ""}`),
+            h("p", { class: "dvh-muted" }, _t("常驻 {count} 条（项目 {project} · 全局 {global}），约 {chars} 字 ≈ {estTokens} token{v6}", { count: c.preview.result.block.count, project: c.preview.result.block.project, global: c.preview.result.block.global, chars: c.preview.result.block.chars, estTokens: c.preview.result.block.estTokens, v6: c.preview.result.block.onDemand ? _t("；另有 {onDemand} 条按需查阅", { onDemand: c.preview.result.block.onDemand }) : "" })),
             h("pre", { class: "mh-preview-pre" }, c.preview.result.block.text)
           ]) : null;
 
     return h("div", { class: "dvh-home mh-tab-panel", "data-pm-settings": "" },
       c.error ? h("p", { class: "mh-alert", role: "alert" }, c.error) : null,
-      c.versionConflict ? h("div", { class: "mh-actions" }, h("button", { type: "button", class: "btn small", onclick: () => void loadConfigSettings() }, "读取最新版本")) : null,
+      c.versionConflict ? h("div", { class: "mh-actions" }, h("button", { type: "button", class: "btn small", onclick: () => void loadConfigSettings() }, _t("读取最新版本"))) : null,
       h("section", { class: "dvh-section", "aria-labelledby": "mh-cfg-main" },
-        h("div", { class: "dvh-section-head" }, h("h2", { id: "mh-cfg-main" }, "提炼与注入"), h("small", {}, "修改后立即生效")),
-        !data && c.loading ? skeleton(3, "正在读取配置…")
+        h("div", { class: "dvh-section-head" }, h("h2", { id: "mh-cfg-main" }, _t("提炼与注入")), h("small", {}, _t("修改后立即生效"))),
+        !data && c.loading ? skeleton(3, _t("正在读取配置…"))
           : h("div", { class: "card" },
-              toggleRow("injectEnabled", "pm-inject-enabled", "新会话首轮自动注入公共记忆",
-                "已开启：只对之后新建的会话生效；自动化 / 评估会话不注入",
-                "已关闭：不会改变任何 runtime 的提示词"),
-              toggleRow("pipelineEnabled", "pm-pipeline-enabled", "每天自动从会话里提炼公共记忆",
-                "已开启：每天北京时间 03:30 自动提炼；你说「记住…」时会当场提炼",
-                "已关闭：只在你点「立即运行」时提炼"),
+              toggleRow("injectEnabled", "pm-inject-enabled", _t("新会话首轮自动注入公共记忆"),
+                _t("已开启：只对之后新建的会话生效；自动化 / 评估会话不注入"),
+                _t("已关闭：不会改变任何 runtime 的提示词")),
+              toggleRow("pipelineEnabled", "pm-pipeline-enabled", _t("每天自动从会话里提炼公共记忆"),
+                _t("已开启：每天北京时间 03:30 自动提炼；你说「记住…」时会当场提炼"),
+                _t("已关闭：只在你点「立即运行」时提炼")),
               h("div", { class: "mh-cfg-row" },
                 h("div", { class: "mh-cfg-copy" },
-                  h("strong", {}, "提炼流水线状态"),
+                  h("strong", {}, _t("提炼流水线状态")),
                   h("p", { role: "status" }, pipeText, pipeNext ? ` · ${pipeNext}` : "")),
                 h("button", {
                   type: "button", class: "btn small ghost pm-pipe-run",
                   disabled: !!ps?.running || pipe.state === "loading",
                   onclick: () => void runPipeline()
-                }, ps?.running ? "运行中…" : "立即运行")),
+                }, ps?.running ? _t("运行中…") : _t("立即运行"))),
               h("div", { class: "mh-cfg-row" },
                 h("div", { class: "mh-cfg-copy" },
-                  h("strong", {}, "预览注入内容"),
-                  h("p", {}, "查看现在新建会话时会带入哪些常驻记忆与按需索引")),
+                  h("strong", {}, _t("预览注入内容")),
+                  h("p", {}, _t("查看现在新建会话时会带入哪些常驻记忆与按需索引"))),
                 h("button", {
                   type: "button", class: "btn small ghost", "aria-expanded": String(!!c.preview),
                   disabled: !data,
@@ -1679,7 +1701,7 @@
                     paint();
                     if (c.preview) void loadInjectionPreview();
                   }
-                }, c.preview ? "收起预览" : "预览")),
+                }, c.preview ? _t("收起预览") : _t("预览"))),
               previewBox)),
       samplingSection(),
       auditSection());
@@ -1689,23 +1711,23 @@
 
   const isObservedTurn = (row) => row.action === "observe" || row.mode === "observe" || row.end === "observed";
   function turnBadge(row) {
-    if (row.falsePositive) return badge("", "已标判错");
-    if (row.o === "pass") return badge("ok", "通过");
-    if (isObservedTurn(row)) return badge("warn", "观察期未通过");
-    if (row.action === "block") return badge("bad", "已拦登记");
-    return badge("bad", row.action === "exhausted" ? "提醒用完" : "不通过");
+    if (row.falsePositive) return badge("", _t("已标判错"));
+    if (row.o === "pass") return badge("ok", _t("通过"));
+    if (isObservedTurn(row)) return badge("warn", _t("观察期未通过"));
+    if (row.action === "block") return badge("bad", _t("已拦登记"));
+    return badge("bad", row.action === "exhausted" ? _t("提醒用完") : _t("不通过"));
   }
 
   function turnOutcome(row) {
-    if (row.o === "pass") return row.attempt > 0 ? "打回后这一轮改正。" : "";
-    if (isObservedTurn(row)) return "观察期只记不拦。";
-    if (row.action === "block" || row.end === "blocked") return "部署登记被拒，未进入部署队列。";
-    if (row.action === "exhausted") return `提醒 ${row.attempt} 次后仍不通过，平台停止提醒。`;
-    if (row.end === "corrected") return row.correctedTurn ? `已打回，第 ${row.correctedTurn} 轮改正。` : "已打回，后来改正。";
-    if (row.end === "exhausted") return "已打回，后来提醒用完仍不通过。";
-    if (row.end === "open") return "已打回，还在等下一轮。";
-    if (row.end === "unrecorded") return "已打回；这是回填的记录，后来有没有改正查不到。";
-    return "已打回，之后没有再检查到。";
+    if (row.o === "pass") return row.attempt > 0 ? _t("打回后这一轮改正。") : "";
+    if (isObservedTurn(row)) return _t("观察期只记不拦。");
+    if (row.action === "block" || row.end === "blocked") return _t("部署登记被拒，未进入部署队列。");
+    if (row.action === "exhausted") return _t("提醒 {attempt} 次后仍不通过，平台停止提醒。", { attempt: row.attempt });
+    if (row.end === "corrected") return row.correctedTurn ? _t("已打回，第 {correctedTurn} 轮改正。", { correctedTurn: row.correctedTurn }) : _t("已打回，后来改正。");
+    if (row.end === "exhausted") return _t("已打回，后来提醒用完仍不通过。");
+    if (row.end === "open") return _t("已打回，还在等下一轮。");
+    if (row.end === "unrecorded") return _t("已打回；这是回填的记录，后来有没有改正查不到。");
+    return _t("已打回，之后没有再检查到。");
   }
 
   function turnRow(row) {
@@ -1714,13 +1736,13 @@
     return h("div", { class: "settings-row dvh-row" },
       h("span", { class: "settings-row-text" },
         h("span", { class: "dvh-row-title" },
-          h("b", { class: "mh-turn-title" }, h("span", {}, row.title || "已不在列表的会话"), h("span", {}, ` · 第 ${row.turn} 轮`)),
+          h("b", { class: "mh-turn-title" }, h("span", {}, row.title || _t("已不在列表的会话")), h("span", {}, _t(" · 第 {turn} 轮", { turn: row.turn }))),
           turnBadge(row)),
         h("p", { class: "dvh-muted" }, [when(row.at), runtimeLabel(row.runtime), text].filter(Boolean).join(" · "))),
       row.o === "fail" ? h("button", {
         type: "button", class: "btn small mh-mark", "aria-pressed": String(row.falsePositive),
         disabled: busy, onclick: () => void toggleMark(row)
-      }, row.falsePositive ? "撤销" : "判错了") : null);
+      }, row.falsePositive ? _t("撤销") : _t("判错了")) : null);
   }
 
   function ruleStatsGrid(rule) {
@@ -1729,26 +1751,26 @@
     const isObserve = r.active && r.mode === "observe";
     const observeOnlyStats = isObserve && !closed && !r.unrecorded;
     return h("dl", { class: "dvh-stats" },
-      h("div", {}, h("dt", {}, "第一次检查"), h("dd", {}, `${r.firstChecks} 次`), h("small", {}, `${isObserve ? "观察期未通过" : "不通过"} ${r.firstFails} 次（${pct(r.failRate)}）`)),
-      h("div", {}, h("dt", {}, "打回后改正"), h("dd", {}, observeOnlyStats ? "—" : `${r.corrected} 次`), h("small", {}, observeOnlyStats ? "观察期只记不拦" : closed ? `改正率 ${pct(r.correctionRate)}` : r.unrecorded ? "回填的记录查不到后续" : "没有打回过")),
-      h("div", {}, h("dt", {}, "提醒用完仍不通过"), h("dd", {}, `${r.exhausted} 次`), h("small", {}, observeOnlyStats ? "观察期不打回" : r.unrecorded ? `被打断 ${r.interrupted} 次 · 查不到后续 ${r.unrecorded} 次` : `被打断 ${r.interrupted} 次`)),
-      h("div", {}, h("dt", {}, "被你标判错"), h("dd", {}, `${r.falsePositives} 次`), h("small", {}, `最近 20 次不通过里 ${r.recentFalsePositives} 次`)));
+      h("div", {}, h("dt", {}, _t("第一次检查")), h("dd", {}, _t("{firstChecks} 次", { firstChecks: r.firstChecks })), h("small", {}, _t("{v1} {firstFails} 次（{v3}）", { v1: isObserve ? _t("观察期未通过") : _t("不通过"), firstFails: r.firstFails, v3: pct(r.failRate) }))),
+      h("div", {}, h("dt", {}, _t("打回后改正")), h("dd", {}, observeOnlyStats ? "—" : _t("{corrected} 次", { corrected: r.corrected })), h("small", {}, observeOnlyStats ? _t("观察期只记不拦") : closed ? _t("改正率 {v1}", { v1: pct(r.correctionRate) }) : r.unrecorded ? _t("回填的记录查不到后续") : _t("没有打回过"))),
+      h("div", {}, h("dt", {}, _t("提醒用完仍不通过")), h("dd", {}, _t("{exhausted} 次", { exhausted: r.exhausted })), h("small", {}, observeOnlyStats ? _t("观察期不打回") : r.unrecorded ? _t("被打断 {interrupted} 次 · 查不到后续 {unrecorded} 次", { interrupted: r.interrupted, unrecorded: r.unrecorded }) : _t("被打断 {interrupted} 次", { interrupted: r.interrupted }))),
+      h("div", {}, h("dt", {}, _t("被你标判错")), h("dd", {}, _t("{falsePositives} 次", { falsePositives: r.falsePositives })), h("small", {}, _t("最近 20 次不通过里 {recentFalsePositives} 次", { recentFalsePositives: r.recentFalsePositives }))));
   }
 
   function turnsSection(allowEmpty404) {
     const d = st.detail;
     const more = d.items && d.items.length < d.total;
     return h("section", { class: "dvh-section", "aria-labelledby": "mh-turns" },
-      h("div", { class: "dvh-section-head" }, h("h2", { id: "mh-turns" }, "逐轮记录"), h("small", { "aria-live": "polite" }, d.items ? `${d.total} 轮，新的在前` : "")),
-      chips("结果", "mh-f-result", RESULTS, d.result, (v) => { d.result = v; void loadTurns(false, allowEmpty404); }),
-      d.error ? errorState("暂时读不到逐轮记录", d.error, () => void loadTurns(false, allowEmpty404))
-        : !d.items ? skeleton(4, "正在读取逐轮记录…")
+      h("div", { class: "dvh-section-head" }, h("h2", { id: "mh-turns" }, _t("逐轮记录")), h("small", { "aria-live": "polite" }, d.items ? _t("{total} 轮，新的在前", { total: d.total }) : "")),
+      chips(_t("结果"), "mh-f-result", RESULTS, d.result, (v) => { d.result = v; void loadTurns(false, allowEmpty404); }),
+      d.error ? errorState(_t("暂时读不到逐轮记录"), d.error, () => void loadTurns(false, allowEmpty404))
+        : !d.items ? skeleton(4, _t("正在读取逐轮记录…"))
         : !d.items.length ? h("p", { class: "empty dvh-empty" }, RESULT_EMPTY[d.result])
         : h("div", { class: "card settings-rows dvh-rows" }, ...d.items.map(turnRow)),
       more || d.moreError ? h("div", { class: "dvh-more" },
         d.moreError ? h("small", { class: "dvh-more-error", role: "alert" }, d.moreError) : null,
         h("button", { type: "button", class: "btn", disabled: d.loading, onclick: () => void loadTurns(true, allowEmpty404) },
-          d.loading ? "正在读取…" : `再看 ${Math.min(PAGE, d.total - d.items.length)} 轮`)) : null);
+          d.loading ? _t("正在读取…") : _t("再看 {v1} 轮", { v1: Math.min(PAGE, d.total - d.items.length) }))) : null);
   }
 
   /* ------------------------------ 统一记忆详情（方案 A + 2C 集中决策卡） ------------------------------ */
@@ -1756,27 +1778,27 @@
   function ruleDraftEditorBlock(t, r, busy) {
     const draft = r.draft, cur = constraintLevel(t) === "hard" ? topicRuleSpec(t) : null;
     const regen = (label) => h("button", { type: "button", class: "btn small ghost", disabled: busy, onclick: () => void startRuleDraft(t) }, label);
-    const whenTag = (d0) => d0?.restored && d0.at ? h("p", { class: "dvh-muted" }, `上次生成的 · ${shortDayTime(d0.at)}`) : null;
-    if (draft?.state === "checking") return h("div", { class: "mh-rule-draft", role: "status", "aria-live": "polite" }, h("p", { class: "dvh-muted" }, "正在查看有没有之前生成的规则…"));
+    const whenTag = (d0) => d0?.restored && d0.at ? h("p", { class: "dvh-muted" }, _t("上次生成的 · {v1}", { v1: shortDayTime(d0.at) })) : null;
+    if (draft?.state === "checking") return h("div", { class: "mh-rule-draft", role: "status", "aria-live": "polite" }, h("p", { class: "dvh-muted" }, _t("正在查看有没有之前生成的规则…")));
     if (draft?.state === "running") return h("div", { class: "mh-rule-draft", role: "status", "aria-live": "polite" },
-      h("p", { class: "dvh-reason" }, draft.restored ? `接着之前的生成（${shortDayTime(draft.at)} 开始），通常要 1～2 分钟` : "DeepSeek 正在开推理写校验规则，通常要 1～2 分钟"),
-      h("p", { class: "dvh-muted" }, "写好后会在这里展示四要素，你确认后才会标成强约束。"));
+      h("p", { class: "dvh-reason" }, draft.restored ? _t("接着之前的生成（{v1} 开始），通常要 1～2 分钟", { v1: shortDayTime(draft.at) }) : _t("DeepSeek 正在开推理写校验规则，通常要 1～2 分钟")),
+      h("p", { class: "dvh-muted" }, _t("写好后会在这里展示四要素，你确认后才会标成强约束。")));
     if (draft?.state === "error") return h("div", { class: "mh-rule-draft" }, whenTag(draft),
-      h("p", { class: "mh-alert", role: "alert" }, draft.infeasible ? `没写成规则：${draft.error}` : `生成失败：${draft.error}`),
-      draft.infeasible ? h("p", { class: "dvh-muted" }, "这条要求没法在回合结束时事后检查，不能成为强约束；可以选「待补规则」或「软约束」。") : null,
-      h("div", { class: "mh-actions" }, regen("重新生成")));
+      h("p", { class: "mh-alert", role: "alert" }, draft.infeasible ? _t("没写成规则：{error}", { error: draft.error }) : _t("生成失败：{error}", { error: draft.error })),
+      draft.infeasible ? h("p", { class: "dvh-muted" }, _t("这条要求没法在回合结束时事后检查，不能成为强约束；可以选「待补规则」或「软约束」。")) : null,
+      h("div", { class: "mh-actions" }, regen(_t("重新生成"))));
     if (draft?.state === "ready") return h("div", { class: "mh-rule-draft" }, whenTag(draft),
       h("strong", {}, draft.draft.title),
       ruleSpecDl(withNode(draft.draft)),
-      h("p", { class: "dvh-muted" }, draft.draft.ruleId ? "这条要求检查的正是平台已有的一条代码规则，会用代码判定。" : "这是 DeepSeek 写的规则草稿：确认后才绑定并标成强约束。"),
-      h("div", { class: "mh-actions" }, regen("重新生成")));
+      h("p", { class: "dvh-muted" }, draft.draft.ruleId ? _t("这条要求检查的正是平台已有的一条代码规则，会用代码判定。") : _t("这是 DeepSeek 写的规则草稿：确认后才绑定并标成强约束。")),
+      h("div", { class: "mh-actions" }, regen(_t("重新生成"))));
     if (cur) return h("div", { class: "mh-rule-draft" },
       h("strong", {}, cur.title),
       ruleSpecDl(cur),
-      h("div", { class: "mh-actions" }, regen("重新生成规则")));
+      h("div", { class: "mh-actions" }, regen(_t("重新生成规则"))));
     return h("div", { class: "mh-rule-draft" },
-      h("p", { class: "dvh-muted" }, "强约束必须先有校验规则：先让 DeepSeek 开推理写好四要素，你确认后才会标成强约束。"),
-      h("div", { class: "mh-actions" }, h("button", { type: "button", class: "btn small primary", disabled: busy, onclick: () => void startRuleDraft(t) }, "生成校验规则")));
+      h("p", { class: "dvh-muted" }, _t("强约束必须先有校验规则：先让 DeepSeek 开推理写好四要素，你确认后才会标成强约束。")),
+      h("div", { class: "mh-actions" }, h("button", { type: "button", class: "btn small primary", disabled: busy, onclick: () => void startRuleDraft(t) }, _t("生成校验规则"))));
   }
 
   function topicEditPanel(t) {
@@ -1788,32 +1810,32 @@
     const changed = scopeChanged(r, t) || constraintChanged(r, t);
     const hardReady = r.draft?.state === "ready" || (editLevel(t) === "hard" && !!topicRuleSpec(t) && !["running", "checking", "error"].includes(r.draft?.state));
     const ready = r.domain === "personal" ? !!r.sub : (!!r.project && !!r.module);
-    return h("div", { class: "mh-inline-panel", "aria-label": "编辑归类与约束" },
+    return h("div", { class: "mh-inline-panel", "aria-label": _t("编辑归类与约束") },
       h("div", { class: "mh-field-row" },
-        h("span", { class: "mh-field-label" }, "归属"),
-        h("div", { class: "rt-chips", role: "group", "aria-label": "归属" },
-          h("button", { type: "button", class: "filter-chip", "aria-pressed": String(r.domain === "personal"), disabled: busy, onclick: () => set({ domain: "personal", project: "", module: "", sub: "流程" }) }, "个人偏好"),
-          h("button", { type: "button", class: "filter-chip", "aria-pressed": String(r.domain === "project"), disabled: busy || !projects.length, onclick: () => set({ domain: "project", project: r.project || t.project || projects[0] || "", module: t.domain === "project" ? (t.module || "cross") : "cross", sub: "" }) }, "项目记忆"))),
+        h("span", { class: "mh-field-label" }, _t("归属")),
+        h("div", { class: "rt-chips", role: "group", "aria-label": _t("归属") },
+          h("button", { type: "button", class: "filter-chip", "aria-pressed": String(r.domain === "personal"), disabled: busy, onclick: () => set({ domain: "personal", project: "", module: "", sub: "流程" /* i18n-ok: 数据取值，不能存译文 */ }) }, _t("个人偏好")),
+          h("button", { type: "button", class: "filter-chip", "aria-pressed": String(r.domain === "project"), disabled: busy || !projects.length, onclick: () => set({ domain: "project", project: r.project || t.project || projects[0] || "", module: t.domain === "project" ? (t.module || "cross") : "cross", sub: "" }) }, _t("项目记忆")))),
       r.domain === "project" ? h("div", { class: "mh-field-row" },
-        h("span", { class: "mh-field-label" }, "项目"),
-        h("select", { "aria-label": "项目", disabled: busy, onchange: (e) => set({ project: e.target.value }) },
+        h("span", { class: "mh-field-label" }, _t("项目")),
+        h("select", { "aria-label": _t("项目"), disabled: busy, onchange: (e) => set({ project: e.target.value }) },
           ...projects.map((p) => h("option", { value: p, selected: (r.project || projects[0]) === p }, p)))) : null,
       r.domain === "personal"
         ? h("div", { class: "mh-field-row" },
-            h("span", { class: "mh-field-label" }, "性质"),
-            h("div", { class: "rt-chips", role: "group", "aria-label": "性质" },
-              ...PERSONAL_SUBS.map((x) => h("button", { type: "button", class: "filter-chip", "aria-pressed": String(r.sub === x), disabled: busy, onclick: () => set({ sub: x }) }, x))))
+            h("span", { class: "mh-field-label" }, _t("性质")),
+            h("div", { class: "rt-chips", role: "group", "aria-label": _t("性质") },
+              ...PERSONAL_SUBS.map((x) => h("button", { type: "button", class: "filter-chip", "aria-pressed": String(r.sub === x), disabled: busy, onclick: () => set({ sub: x }) }, _t(x)))))
         : h("div", { class: "mh-field-row" },
-            h("span", { class: "mh-field-label" }, "模块"),
-            h("select", { "aria-label": "模块", disabled: busy, onchange: (e) => set({ module: e.target.value }) },
+            h("span", { class: "mh-field-label" }, _t("模块")),
+            h("select", { "aria-label": _t("模块"), disabled: busy, onchange: (e) => set({ module: e.target.value }) },
               ...moduleOptions().map((m) => h("option", { value: m.id, selected: r.module === m.id }, m.label)))),
       h("div", { class: "mh-field-row" },
-        h("span", { class: "mh-field-label" }, "消费方式"),
-        h("div", { class: "rt-chips", role: "group", "aria-label": "消费方式" },
+        h("span", { class: "mh-field-label" }, _t("消费方式")),
+        h("div", { class: "rt-chips", role: "group", "aria-label": _t("消费方式") },
           ...["A", "B"].map((tier) => h("button", { type: "button", class: "filter-chip", "aria-pressed": String(r.tier === tier), disabled: busy, onclick: () => set({ tier }) }, TIER[tier])))),
       h("div", { class: "mh-field-row" },
-        h("span", { class: "mh-field-label" }, "约束类型"),
-        h("div", { class: "rt-chips", role: "group", "aria-label": "约束类型" },
+        h("span", { class: "mh-field-label" }, _t("约束类型")),
+        h("div", { class: "rt-chips", role: "group", "aria-label": _t("约束类型") },
           ...["hard", "needs-rule", "soft"].map((k) => h("button", {
             type: "button", class: "filter-chip", "aria-pressed": String(r.constraint === k), disabled: busy,
             onclick: () => { set({ constraint: k }); if (k === "hard") void resumeRuleDraft(t, false); }
@@ -1825,8 +1847,8 @@
           type: "button", class: "btn small primary",
           disabled: busy || !ready || !changed || (r.constraint === "hard" && !hardReady),
           onclick: () => void saveTopicEdit(t)
-        }, busy ? "保存中…" : (r.constraint === "hard" && r.draft?.state === "ready" ? "确认规则并设为强约束" : "保存修改")),
-        h("button", { type: "button", class: "btn small ghost", disabled: busy, onclick: () => { d.editOpen = false; d.edit = null; d.actionError = ""; paint(); } }, "取消")));
+        }, busy ? _t("保存中…") : (r.constraint === "hard" && r.draft?.state === "ready" ? _t("确认规则并设为强约束") : _t("保存修改"))),
+        h("button", { type: "button", class: "btn small ghost", disabled: busy, onclick: () => { d.editOpen = false; d.edit = null; d.actionError = ""; paint(); } }, _t("取消"))));
   }
 
   /** 2C 集中决策卡：把观察期转正、自动升常驻退回、重提建议补规则、90 天久未复核收在统一详情顶部。 */
@@ -1848,62 +1870,62 @@
     let badgeText = "", badgeTone = "";
     if (isObserve) {
       const ready = !!ruleSummaryRow?.observeReady;
-      const pctText = ruleSummaryRow?.failRate === null || ruleSummaryRow?.failRate === undefined ? "暂无未通过" : `未通过率 ${pct(ruleSummaryRow.failRate)}`;
+      const pctText = ruleSummaryRow?.failRate === null || ruleSummaryRow?.failRate === undefined ? _t("暂无未通过") : _t("未通过率 {v1}", { v1: pct(ruleSummaryRow.failRate) });
       notes.push(ready
-        ? `规则已观察满 ${ruleSummaryRow.observeChecks}/${OBSERVE_MIN_CHECKS} 次（${ruleSummaryRow.observeDays}/${OBSERVE_MIN_DAYS} 天），${pctText}，可转正开始打回。`
-        : `规则正在观察期（${ruleSummaryRow ? `适用 ${ruleSummaryRow.observeChecks}/${OBSERVE_MIN_CHECKS} 次 · 已观察 ${ruleSummaryRow.observeDays}/${OBSERVE_MIN_DAYS} 天` : "只记不拦"}）。`);
-      badgeText = ready ? "观察期 · 可转正" : "观察期";
+        ? _t("规则已观察满 {observeChecks}/{OBSERVE_MIN_CHECKS} 次（{observeDays}/{OBSERVE_MIN_DAYS} 天），{pctText}，可转正开始打回。", { observeChecks: ruleSummaryRow.observeChecks, OBSERVE_MIN_CHECKS, observeDays: ruleSummaryRow.observeDays, OBSERVE_MIN_DAYS, pctText })
+        : _t("规则正在观察期（{v1}）。", { v1: ruleSummaryRow ? _t("适用 {observeChecks}/{OBSERVE_MIN_CHECKS} 次 · 已观察 {observeDays}/{OBSERVE_MIN_DAYS} 天", { observeChecks: ruleSummaryRow.observeChecks, OBSERVE_MIN_CHECKS, observeDays: ruleSummaryRow.observeDays, OBSERVE_MIN_DAYS }) : _t("只记不拦") }));
+      badgeText = ready ? _t("观察期 · 可转正") : _t("观察期");
       badgeTone = ready ? "accent" : "";
       actions.push(h("button", {
         type: "button", class: `btn small${ready ? " primary" : ""}`, disabled: busy,
         onclick: () => void switchRuleMode(t.id, "enforce")
-      }, d.modeBusy ? "切换中…" : (ready ? "转正开始打回" : "提前转正")));
+      }, d.modeBusy ? _t("切换中…") : (ready ? _t("转正开始打回") : _t("提前转正"))));
     }
     if (canRevert) {
-      notes.push("本条目曾因会话中途被重提，自动从按需升为常驻。");
-      if (!badgeText) { badgeText = "自动升常驻"; badgeTone = "warn"; }
+      notes.push(_t("本条目曾因会话中途被重提，自动从按需升为常驻。"));
+      if (!badgeText) { badgeText = _t("自动升常驻"); badgeTone = "warn"; }
       actions.push(h("button", {
         type: "button", class: "btn small", disabled: busy,
-        onclick: () => void runTopicDecision(`/api/memory/harness/topics/${encodeURIComponent(t.id)}/revert-tier`, {}, "已退回按需层，后续不再自动升级")
-      }, d.actionBusy ? "处理中…" : "退回按需"));
+        onclick: () => void runTopicDecision(`/api/memory/harness/topics/${encodeURIComponent(t.id)}/revert-tier`, {}, _t("已退回按需层，后续不再自动升级"))
+      }, d.actionBusy ? _t("处理中…") : _t("退回按需")));
     }
     if (repeatLeak) {
-      notes.push(`近 28 天规则生效后被重提 ${repeatLeak.count || 1} 次，请核查逐轮记录确认是否漏检。`);
-      if (!badgeText) { badgeText = "规则可能漏检"; badgeTone = "bad"; }
+      notes.push(_t("近 28 天规则生效后被重提 {v1} 次，请核查逐轮记录确认是否漏检。", { v1: repeatLeak.count || 1 }));
+      if (!badgeText) { badgeText = _t("规则可能漏检"); badgeTone = "bad"; }
     } else if (suggest) {
-      notes.push(`常驻软约束近 28 天被重提 ${suggest.count || 2} 次，建议补规则转强约束。`);
-      if (!badgeText) { badgeText = "建议补规则"; badgeTone = "warn"; }
+      notes.push(_t("常驻软约束近 28 天被重提 {v1} 次，建议补规则转强约束。", { v1: suggest.count || 2 }));
+      if (!badgeText) { badgeText = _t("建议补规则"); badgeTone = "warn"; }
       actions.push(h("button", {
         type: "button", class: "btn small primary", disabled: busy,
         onclick: () => openEditPanel(t, true, true)
-      }, "生成校验规则"));
+      }, _t("生成校验规则")));
     } else if (repeatAlert) {
-      notes.push(`近 28 天在会话中途被重提 ${repeatAlert.count || 1} 次。`);
-      if (!badgeText) { badgeText = `被重提 ${repeatAlert.count || 1} 次`; badgeTone = "warn"; }
+      notes.push(_t("近 28 天在会话中途被重提 {v1} 次。", { v1: repeatAlert.count || 1 }));
+      if (!badgeText) { badgeText = _t("被重提 {v1} 次", { v1: repeatAlert.count || 1 }); badgeTone = "warn"; }
     }
     if (repeatAlert) {
       actions.push(h("button", {
         type: "button", class: "btn small", disabled: busy,
-        onclick: () => void runTopicDecision(`/api/memory/harness/topics/${encodeURIComponent(t.id)}/ack-repeats`, {}, "已核查历史重提，已清出首页提醒")
-      }, d.actionBusy ? "处理中…" : "已核查"));
+        onclick: () => void runTopicDecision(`/api/memory/harness/topics/${encodeURIComponent(t.id)}/ack-repeats`, {}, _t("已核查历史重提，已清出首页提醒"))
+      }, d.actionBusy ? _t("处理中…") : _t("已核查")));
     }
     if (isStale) {
-      notes.push(`已 ${staleDaysOf(hTopic)} 天无重提、无查阅、无规则触发（${TIER[t.tier] || t.tier}层），请选择保留或降为素材。`);
-      if (!badgeText) { badgeText = "久未复核"; badgeTone = ""; }
+      notes.push(_t("已 {v1} 天无重提、无查阅、无规则触发（{v2}层），请选择保留或降为素材。", { v1: staleDaysOf(hTopic), v2: TIER[t.tier] || t.tier }));
+      if (!badgeText) { badgeText = _t("久未复核"); badgeTone = ""; }
       actions.push(
         h("button", {
           type: "button", class: "btn small primary", disabled: busy,
-          onclick: () => void runTopicDecision(`/api/memory/harness/topics/${encodeURIComponent(t.id)}/review`, { action: "keep" }, "已保留，90 天复核期已重置")
-        }, d.actionBusy ? "处理中…" : "保留（重置 90 天）"),
+          onclick: () => void runTopicDecision(`/api/memory/harness/topics/${encodeURIComponent(t.id)}/review`, { action: "keep" }, _t("已保留，90 天复核期已重置"))
+        }, d.actionBusy ? _t("处理中…") : _t("保留（重置 90 天）")),
         h("button", {
           type: "button", class: "btn small", disabled: busy,
-          onclick: () => void runTopicDecision(`/api/memory/harness/topics/${encodeURIComponent(t.id)}/review`, { action: "demote-material" }, "已降为素材，不再注入会话", true)
-        }, d.actionBusy ? "处理中…" : "降为素材"));
+          onclick: () => void runTopicDecision(`/api/memory/harness/topics/${encodeURIComponent(t.id)}/review`, { action: "demote-material" }, _t("已降为素材，不再注入会话"), true)
+        }, d.actionBusy ? _t("处理中…") : _t("降为素材")));
     }
 
     const highlight = (isObserve && !!ruleSummaryRow?.observeReady) || !!repeatAlert || isStale;
-    return h("section", { class: `mh-decision-card${highlight ? "" : " is-neutral"}`, "aria-label": "这条记忆的可拍板项" },
-      h("div", { class: "mh-decision-head" }, h("b", {}, "这条记忆有可拍板项"), badge(badgeTone, badgeText)),
+    return h("section", { class: `mh-decision-card${highlight ? "" : " is-neutral"}`, "aria-label": _t("这条记忆的可拍板项") },
+      h("div", { class: "mh-decision-head" }, h("b", {}, _t("这条记忆有可拍板项")), badge(badgeTone, badgeText)),
       h("p", { class: "dvh-muted" }, notes.join(" ")),
       d.actionError ? h("p", { class: "mh-alert", role: "alert" }, d.actionError) : null,
       h("div", { class: "mh-rule-actions" }, ...actions));
@@ -1914,21 +1936,21 @@
   function handoffPrompt(t) {
     const hf = t.handoff || {};
     return [
-      `【记忆移交】把公共记忆「${t.topic}」（编号 ${t.id}）落地到${HARNESS[hf.targetHarness] || "专业 harness"}。`,
+      _t("【记忆移交】把公共记忆「{topic}」（编号 {id}）落地到{v3}。", { topic: t.topic, id: t.id, v3: HARNESS[hf.targetHarness] || _t("专业 harness") }),
       "",
-      `> 记忆原文：${t.statement}`,
-      `> 建议载体：${hf.carrier || "由你确认方案时定"}`,
-      hf.reason ? `> 理由：${hf.reason}` : null,
-      t.evidence?.[0] ? `> 用户原话：“${clip(t.evidence[0].quote, 120)}”` : null,
+      _t("> 记忆原文：{statement}", { statement: t.statement }),
+      _t("> 建议载体：{v1}", { v1: hf.carrier || _t("由你确认方案时定") }),
+      hf.reason ? _t("> 理由：{reason}", { reason: hf.reason }) : null,
+      t.evidence?.[0] ? _t("> 用户原话：“{v1}”", { v1: clip(t.evidence[0].quote, 120) }) : null,
       "",
-      "按正常研发流程：先确认方案（落到哪一页 / 哪条检查或测试），再改、补测试、部署；不放宽任何基线。",
-      "上线后回到「记忆 harness」这条记忆的详情，点「已上线，切为指针」；落地前这条记忆照常注入。"
+      _t("按正常研发流程：先确认方案（落到哪一页 / 哪条检查或测试），再改、补测试、部署；不放宽任何基线。"),
+      _t("上线后回到「记忆 harness」这条记忆的详情，点「已上线，切为指针」；落地前这条记忆照常注入。")
     ].filter((x) => x !== null).join("\n");
   }
 
   function openHandoffSession(t) {
     if (typeof rtStartNewSession !== "function") {
-      if (typeof announce === "function") announce("请到「会话」页新建会话");
+      if (typeof announce === "function") announce(_t("请到「会话」页新建会话"));
       return;
     }
     rtStartNewSession(handoffPrompt(t), null);
@@ -1936,7 +1958,7 @@
 
   async function approveHandoff(t) {
     const d = st.detail;
-    await runTopicDecision(`/api/memory/harness/topics/${encodeURIComponent(t.id)}/handoff`, { action: "approve" }, "已批准移交，打开研发会话去落地");
+    await runTopicDecision(`/api/memory/harness/topics/${encodeURIComponent(t.id)}/handoff`, { action: "approve" }, _t("已批准移交，打开研发会话去落地"));
     if (d === st.detail && !d.actionError) openHandoffSession(t);
   }
 
@@ -1946,54 +1968,54 @@
     const own = t.ownership || null, area = own?.area || "", hf = t.handoff || null, status = hf?.status || "";
     const url = (p) => `/api/memory/harness/topics/${encodeURIComponent(t.id)}/${p}`;
     const step = (action, okText) => () => void runTopicDecision(url("handoff"), { action }, okText);
-    const btn = (label, onclick, primary) => h("button", { type: "button", class: `btn small${primary ? " primary" : ""}`, disabled: busy, onclick }, d.actionBusy ? "处理中…" : label);
+    const btn = (label, onclick, primary) => h("button", { type: "button", class: `btn small${primary ? " primary" : ""}`, disabled: busy, onclick }, d.actionBusy ? _t("处理中…") : label);
     const target = hf ? `${HARNESS[hf.targetHarness] || hf.targetHarness} · ${hf.carrier}` : "";
     const notes = [], actions = [];
     let tag = null;
-    if (own?.coverage === "narrower-keep") notes.push(`审计结论：记忆比${own.carrier ? `「${own.carrier}」` : "现有规范"}更细，留在记忆里。`);
+    if (own?.coverage === "narrower-keep") notes.push(_t("审计结论：记忆比{v1}更细，留在记忆里。", { v1: own.carrier ? `「${own.carrier}」` : _t("现有规范") }));
     if (status === "proposed" && hf.coverage === "conflict") {
-      tag = badge("bad", "与规范矛盾");
-      notes.push(`和${target}的说法相反。以规范为准就切为指针（记忆不再注入）；以记忆为准就保留，并另开会话修正规范。`);
-      actions.push(btn("以规范为准，切为指针", step("complete", "已切为指针，正文不再注入"), true), btn("以记忆为准", step("reject", "已保留在记忆里，30 天内不再提议")));
+      tag = badge("bad", _t("与规范矛盾"));
+      notes.push(_t("和{target}的说法相反。以规范为准就切为指针（记忆不再注入）；以记忆为准就保留，并另开会话修正规范。", { target }));
+      actions.push(btn(_t("以规范为准，切为指针"), step("complete", _t("已切为指针，正文不再注入")), true), btn(_t("以记忆为准"), step("reject", _t("已保留在记忆里，30 天内不再提议"))));
     } else if (status === "proposed" && hf.coverage === "covered") {
-      tag = badge("accent", "移交提议");
-      notes.push(`${target}已覆盖这条。${sentence(hf.reason)}`);
-      actions.push(btn("确认已覆盖，切为指针", step("complete", "已切为指针，正文不再注入"), true), btn("驳回", step("reject", "已驳回，30 天内不再提议")));
+      tag = badge("accent", _t("移交提议"));
+      notes.push(_t("{target}已覆盖这条。{v2}", { target, v2: sentence(hf.reason) }));
+      actions.push(btn(_t("确认已覆盖，切为指针"), step("complete", _t("已切为指针，正文不再注入")), true), btn(_t("驳回"), step("reject", _t("已驳回，30 天内不再提议"))));
     } else if (status === "proposed") {
-      tag = badge("accent", "移交提议");
-      notes.push(`建议移交${target}。${sentence(hf.reason)}批准后开研发会话落地，上线前照常注入。`);
-      actions.push(btn("批准移交并开研发会话", () => void approveHandoff(t), true), btn("驳回", step("reject", "已驳回，30 天内不再提议")));
+      tag = badge("accent", _t("移交提议"));
+      notes.push(_t("建议移交{target}。{v2}批准后开研发会话落地，上线前照常注入。", { target, v2: sentence(hf.reason) }));
+      actions.push(btn(_t("批准移交并开研发会话"), () => void approveHandoff(t), true), btn(_t("驳回"), step("reject", _t("已驳回，30 天内不再提议"))));
     } else if (status === "approved") {
-      tag = badge("", "移交落地中");
-      notes.push(`已批准移交${target}。研发会话落地并上线前，这条记忆照常注入。`);
-      actions.push(btn("已上线，切为指针", step("complete", "已切为指针，正文不再注入"), true),
-        h("button", { type: "button", class: "btn small", disabled: busy, onclick: () => openHandoffSession(t) }, "重开研发会话"),
-        btn("撤回", step("reject", "已撤回移交，30 天内不再提议")));
+      tag = badge("", _t("移交落地中"));
+      notes.push(_t("已批准移交{target}。研发会话落地并上线前，这条记忆照常注入。", { target }));
+      actions.push(btn(_t("已上线，切为指针"), step("complete", _t("已切为指针，正文不再注入")), true),
+        h("button", { type: "button", class: "btn small", disabled: busy, onclick: () => openHandoffSession(t) }, _t("重开研发会话")),
+        btn(_t("撤回"), step("reject", _t("已撤回移交，30 天内不再提议"))));
     } else if (status === "completed") {
-      tag = badge("ok", "已移交");
-      notes.push(`已移交：${hf.pointer || target}。正文不再注入，也不进按需索引${constraintLevel(t) === "hard" ? "；强约束检查照常" : ""}。`);
-      actions.push(btn("恢复注入", step("restore", "已恢复注入正文")));
+      tag = badge("ok", _t("已移交"));
+      notes.push(_t("已移交：{v1}。正文不再注入，也不进按需索引{v2}。", { v1: hf.pointer || target, v2: constraintLevel(t) === "hard" ? _t("；强约束检查照常") : "" }));
+      actions.push(btn(_t("恢复注入"), step("restore", _t("已恢复注入正文"))));
     } else if (area && area !== "personal") {
-      if (status === "rejected" && hf.rejectedUntil) notes.push(`你驳回过移交，${day(hf.rejectedUntil)} 前不再自动提议。`);
-      actions.push(btn("发起移交", step("propose", "已发起移交提议")));
+      if (status === "rejected" && hf.rejectedUntil) notes.push(_t("你驳回过移交，{v1} 前不再自动提议。", { v1: day(hf.rejectedUntil) }));
+      actions.push(btn(_t("发起移交"), step("propose", _t("已发起移交提议"))));
     }
     if (constraintLevel(t) === "hard" && status !== "completed") {
       const on = t.injectMode === "rule-only";
-      if (on) notes.push("正文已在 AGENTS.md 等处：不再注入正文，强约束检查照常。");
+      if (on) notes.push(_t("正文已在 AGENTS.md 等处：不再注入正文，强约束检查照常。"));
       actions.push(h("button", {
         type: "button", class: "btn small ghost", disabled: busy,
-        onclick: () => void runTopicDecision(url("inject-mode"), { mode: on ? "full" : "rule-only" }, on ? "已恢复注入正文" : "已改为只保留检查，不再注入正文")
-      }, on ? "恢复注入正文" : "只保留检查"));
+        onclick: () => void runTopicDecision(url("inject-mode"), { mode: on ? "full" : "rule-only" }, on ? _t("已恢复注入正文") : _t("已改为只保留检查，不再注入正文"))
+      }, on ? _t("恢复注入正文") : _t("只保留检查")));
     }
-    const ownText = !area ? "还没判定领域归属，下次提炼或存量审计时会判。"
-      : `${OWNERSHIP[area] || area}${own.by === "human" ? "（你指定的）" : "（模型判定）"}${own.reason ? `：${own.reason}` : ""}`;
-    return h("section", { class: `mh-handoff-card${tag && status !== "completed" ? "" : " is-neutral"}`, "aria-label": "领域归属与移交" },
-      h("div", { class: "mh-decision-head" }, h("b", {}, "领域归属与移交"), tag),
+    const ownText = !area ? _t("还没判定领域归属，下次提炼或存量审计时会判。")
+      : `${OWNERSHIP[area] || area}${own.by === "human" ? _t("（你指定的）") : _t("（模型判定）")}${own.reason ? `：${own.reason}` : ""}`;
+    return h("section", { class: `mh-handoff-card${tag && status !== "completed" ? "" : " is-neutral"}`, "aria-label": _t("领域归属与移交") },
+      h("div", { class: "mh-decision-head" }, h("b", {}, _t("领域归属与移交")), tag),
       h("p", { class: "dvh-muted" }, sentence(ownText)),
-      h("div", { class: "rt-chips", role: "group", "aria-label": "改领域归属" }, ...Object.entries(OWNERSHIP).map(([v, label]) =>
+      h("div", { class: "rt-chips", role: "group", "aria-label": _t("改领域归属") }, ...Object.entries(OWNERSHIP).map(([v, label]) =>
         h("button", {
           type: "button", class: "filter-chip", "aria-pressed": String(area === v), disabled: busy,
-          onclick: () => { if (area !== v || own?.by !== "human") void runTopicDecision(url("ownership"), { area: v }, `归属已改为${label}`); }
+          onclick: () => { if (area !== v || own?.by !== "human") void runTopicDecision(url("ownership"), { area: v }, _t("归属已改为{label}", { label })); }
         }, label))),
       notes.length ? h("p", { class: "dvh-muted" }, notes.join(" ")) : null,
       showError && d.actionError ? h("p", { class: "mh-alert", role: "alert" }, d.actionError) : null,
@@ -2004,58 +2026,58 @@
     const d = st.detail;
     const t = findTopic(r.topicId);
     if (!t) {
-      if (st.lib.state === "loading" || st.lib.state === "idle") return skeleton(4, "正在读取记忆详情…");
-      if (st.lib.state === "error") return errorState("暂时读不到这条记忆", st.lib.error, () => void loadLibrary());
-      return errorState("这条记忆已经不在了", "可能已被合并、取代、过期或删除。", () => { goHash(tabHref(st.lastTab), true); });
+      if (st.lib.state === "loading" || st.lib.state === "idle") return skeleton(4, _t("正在读取记忆详情…"));
+      if (st.lib.state === "error") return errorState(_t("暂时读不到这条记忆"), st.lib.error, () => void loadLibrary());
+      return errorState(_t("这条记忆已经不在了"), _t("可能已被合并、取代、过期或删除。"), () => { goHash(tabHref(st.lastTab), true); });
     }
 
     const lv = constraintLevel(t);
     const spec = lv === "hard" ? topicRuleSpec(t) : null;
     const ruleSummaryRow = d.rule || activeRuleMeta(t.id);
     const isObserve = lv === "hard" && (t.constraint?.mode === "observe" || ruleSummaryRow?.mode === "observe");
-    const heroStatusBadge = t.pending ? badge("bad", "冲突待确认")
-      : lv === "hard" ? (isObserve ? badge(ruleSummaryRow?.observeReady ? "accent" : "", ruleSummaryRow?.observeReady ? "观察期 · 可转正" : "强约束 · 观察期") : badge("ok", "强约束 · 生效中"))
-      : lv === "needs-rule" ? badge("warn", "待补规则")
-      : lv === "uncertain" ? badge("", "约束待定")
-      : badge("", "软约束");
+    const heroStatusBadge = t.pending ? badge("bad", _t("冲突待确认"))
+      : lv === "hard" ? (isObserve ? badge(ruleSummaryRow?.observeReady ? "accent" : "", ruleSummaryRow?.observeReady ? _t("观察期 · 可转正") : _t("强约束 · 观察期")) : badge("ok", _t("强约束 · 生效中")))
+      : lv === "needs-rule" ? badge("warn", _t("待补规则"))
+      : lv === "uncertain" ? badge("", _t("约束待定"))
+      : badge("", _t("软约束"));
 
-    const byReason = t.constraint?.by === "human" ? "你指定的"
-      : t.constraint?.by === "cue" ? "原话含强制措辞，默认强约束"
-      : t.constraint?.by ? "判定模型建议" : "";
+    const byReason = t.constraint?.by === "human" ? _t("你指定的")
+      : t.constraint?.by === "cue" ? _t("原话含强制措辞，默认强约束")
+      : t.constraint?.by ? _t("判定模型建议") : "";
     const subMeta = [
-      ruleSummaryRow?.lastAt ? `最近一次检查 ${when(ruleSummaryRow.lastAt)}` : null,
+      ruleSummaryRow?.lastAt ? _t("最近一次检查 {v1}", { v1: when(ruleSummaryRow.lastAt) }) : null,
       lv === "hard" && byReason ? byReason : null,
-      t.override?.scope ? "归属由你指定，流水线不再改回去" : null
+      t.override?.scope ? _t("归属由你指定，流水线不再改回去") : null
     ].filter(Boolean).join(" · ");
 
-    const heroCard = h("section", { class: "card mh-hero-card", "aria-label": "记忆概述" },
+    const heroCard = h("section", { class: "card mh-hero-card", "aria-label": _t("记忆概述") },
       h("div", { class: "mh-hero-top" },
         h("h2", { class: "mh-hero-statement" }, t.statement),
         h("div", { class: "mh-hero-tools" },
           !t.pending ? h("button", {
-            type: "button", class: "btn small ghost mh-icon-btn", "aria-label": "改归类与约束", title: "改归类与约束",
+            type: "button", class: "btn small ghost mh-icon-btn", "aria-label": _t("改归类与约束"), title: _t("改归类与约束"),
             "aria-expanded": String(d.editOpen),
             onclick: () => { if (d.editOpen) { d.editOpen = false; d.edit = null; paint(); } else openEditPanel(t, false, false); }
           }, icon("edit")) : null,
           h("button", {
-            type: "button", class: "btn small ghost mh-icon-btn", "aria-label": "删除这条记忆", title: "删除这条记忆",
+            type: "button", class: "btn small ghost mh-icon-btn", "aria-label": _t("删除这条记忆"), title: _t("删除这条记忆"),
             "aria-expanded": String(d.delOpen),
             onclick: () => { d.delOpen = !d.delOpen; if (d.delOpen) { d.editOpen = false; d.edit = null; } d.actionError = ""; paint(); }
           }, icon("trash")))),
       h("div", { class: "mh-hero-tags" },
         heroStatusBadge,
-        spec ? h("span", { class: "badge" }, spec.by === "code" ? "代码规则" : "模型判定") : null,
+        spec ? h("span", { class: "badge" }, spec.by === "code" ? _t("代码规则") : _t("模型判定")) : null,
         h("span", { class: "badge" }, `${scopeLabel(topicScopeKey(t))} · ${topicKindLabel(t)}`),
-        t.handoff?.status === "completed" ? badge("", "已移交 · 指针") : null,
-        h("span", { class: "badge" }, t.pending ? "待确认" : `${TIER[t.tier] || t.tier} · ${t.score} 分`)),
+        t.handoff?.status === "completed" ? badge("", _t("已移交 · 指针")) : null,
+        h("span", { class: "badge" }, t.pending ? _t("待确认") : _t("{v1} · {score} 分", { v1: TIER[t.tier] || t.tier, score: t.score }))),
       subMeta ? h("p", { class: "dvh-muted" }, sentence(subMeta)) : null,
       topicEditPanel(t),
-      d.delOpen ? h("div", { class: "mh-inline-panel", "aria-label": "确认删除" },
-        h("p", { class: "dvh-muted" }, "删除后这条记忆不再注入、也不进按需索引；原话与会话记录保留，动态里能看到这次删除。"),
+      d.delOpen ? h("div", { class: "mh-inline-panel", "aria-label": _t("确认删除") },
+        h("p", { class: "dvh-muted" }, _t("删除后这条记忆不再注入、也不进按需索引；原话与会话记录保留，动态里能看到这次删除。")),
         d.actionError ? h("p", { class: "mh-alert", role: "alert" }, d.actionError) : null,
         h("div", { class: "mh-actions" },
-          h("button", { type: "button", class: "btn small danger", disabled: d.actionBusy, onclick: () => void deleteTopic(t) }, d.actionBusy ? "删除中…" : "确认删除"),
-          h("button", { type: "button", class: "btn small ghost", disabled: d.actionBusy, onclick: () => { d.delOpen = false; d.actionError = ""; paint(); } }, "取消"))) : null);
+          h("button", { type: "button", class: "btn small danger", disabled: d.actionBusy, onclick: () => void deleteTopic(t) }, d.actionBusy ? _t("删除中…") : _t("确认删除")),
+          h("button", { type: "button", class: "btn small ghost", disabled: d.actionBusy, onclick: () => { d.delOpen = false; d.actionError = ""; paint(); } }, _t("取消")))) : null);
 
     // 2C 集中决策卡（观察期转正 / 退回按需 / 重提建议补规则 / 90 天复核）
     const decisionCard = topicDecisionCard(t, ruleSummaryRow);
@@ -2065,32 +2087,32 @@
     let pendingCard = null;
     if (t.pending) {
       const old = findTopic(t.pending.withTopicId);
-      pendingCard = h("section", { class: "card mh-pending-card", "aria-label": "冲突待确认" },
-        h("p", { class: "dvh-reason" }, "新的说法和已有的相反。你裁决之前，已有的照常生效，新的不会被会话读到。"),
+      pendingCard = h("section", { class: "card mh-pending-card", "aria-label": _t("冲突待确认") },
+        h("p", { class: "dvh-reason" }, _t("新的说法和已有的相反。你裁决之前，已有的照常生效，新的不会被会话读到。")),
         h("div", { class: "mh-conflict-sides" },
-          h("div", { class: "mh-conflict-side" }, h("span", { class: "mh-conflict-label" }, "新的说法"), h("p", {}, t.statement), t.evidence?.[0] ? h("p", { class: "dvh-muted" }, `你说过：“${t.evidence[0].quote}”`) : null),
-          h("div", { class: "mh-conflict-side" }, h("span", { class: "mh-conflict-label" }, "已有的"), h("p", {}, old ? old.statement : "（已有的这条已经不在了，冲突会自行消解）"))),
-        t.pending.reason ? h("p", { class: "dvh-muted" }, `判断依据：${t.pending.reason}`) : null,
+          h("div", { class: "mh-conflict-side" }, h("span", { class: "mh-conflict-label" }, _t("新的说法")), h("p", {}, t.statement), t.evidence?.[0] ? h("p", { class: "dvh-muted" }, _t("你说过：“{quote}”", { quote: t.evidence[0].quote })) : null),
+          h("div", { class: "mh-conflict-side" }, h("span", { class: "mh-conflict-label" }, _t("已有的")), h("p", {}, old ? old.statement : _t("（已有的这条已经不在了，冲突会自行消解）")))),
+        t.pending.reason ? h("p", { class: "dvh-muted" }, _t("判断依据：{reason}", { reason: t.pending.reason })) : null,
         d.actionError ? h("p", { class: "mh-alert", role: "alert" }, d.actionError) : null,
         h("div", { class: "mh-actions" },
-          h("button", { type: "button", class: "btn small primary", disabled: d.actionBusy || !old, onclick: () => void resolveConflict(t, "adopt") }, d.actionBusy ? "处理中…" : "采用新的"),
-          h("button", { type: "button", class: "btn small ghost", disabled: d.actionBusy, onclick: () => void resolveConflict(t, "keep") }, "保留旧的")));
+          h("button", { type: "button", class: "btn small primary", disabled: d.actionBusy || !old, onclick: () => void resolveConflict(t, "adopt") }, d.actionBusy ? _t("处理中…") : _t("采用新的")),
+          h("button", { type: "button", class: "btn small ghost", disabled: d.actionBusy, onclick: () => void resolveConflict(t, "keep") }, _t("保留旧的"))));
     } else if (t.handoff?.status === "completed" && (lv === "uncertain" || lv === "needs-rule")) {
       pendingCard = null;   // 已移交：由专业 harness 持有，记忆侧不再催约束类型 / 补规则
     } else if (lv === "uncertain") {
-      pendingCard = h("section", { class: "card mh-pending-card", "aria-label": "判定约束类型" },
-        h("p", { class: "dvh-reason" }, "这条要不要强约束？判定模型拿不准。你决定之前，它按软约束处理。"),
-        t.constraint?.reason ? h("p", { class: "dvh-muted" }, `拿不准的原因：${t.constraint.reason}`) : null,
+      pendingCard = h("section", { class: "card mh-pending-card", "aria-label": _t("判定约束类型") },
+        h("p", { class: "dvh-reason" }, _t("这条要不要强约束？判定模型拿不准。你决定之前，它按软约束处理。")),
+        t.constraint?.reason ? h("p", { class: "dvh-muted" }, _t("拿不准的原因：{reason}", { reason: t.constraint.reason })) : null,
         d.actionError ? h("p", { class: "mh-alert", role: "alert" }, d.actionError) : null,
         h("div", { class: "mh-actions" },
-          h("button", { type: "button", class: "btn small primary", disabled: d.actionBusy, onclick: () => openEditPanel(t, true, true) }, "设为强约束 · 先生成规则"),
-          h("button", { type: "button", class: "btn small ghost", disabled: d.actionBusy, onclick: () => void decideConstraintSoft(t) }, d.actionBusy ? "保存中…" : "按软约束处理")));
+          h("button", { type: "button", class: "btn small primary", disabled: d.actionBusy, onclick: () => openEditPanel(t, true, true) }, _t("设为强约束 · 先生成规则")),
+          h("button", { type: "button", class: "btn small ghost", disabled: d.actionBusy, onclick: () => void decideConstraintSoft(t) }, d.actionBusy ? _t("保存中…") : _t("按软约束处理"))));
     } else if (lv === "needs-rule") {
-      pendingCard = h("section", { class: "card mh-pending-card", "aria-label": "待补规则说明" },
-        h("p", { class: "dvh-reason" }, "这条适合做强约束，但校验规则还没写成，目前按软约束注入、不会被自动检查。"),
-        t.constraint?.reason ? h("p", { class: "dvh-muted" }, `缺什么：${t.constraint.reason}`) : null,
+      pendingCard = h("section", { class: "card mh-pending-card", "aria-label": _t("待补规则说明") },
+        h("p", { class: "dvh-reason" }, _t("这条适合做强约束，但校验规则还没写成，目前按软约束注入、不会被自动检查。")),
+        t.constraint?.reason ? h("p", { class: "dvh-muted" }, _t("缺什么：{reason}", { reason: t.constraint.reason })) : null,
         h("div", { class: "mh-actions" },
-          h("button", { type: "button", class: "btn small primary", onclick: () => openEditPanel(t, true, true) }, "生成校验规则")));
+          h("button", { type: "button", class: "btn small primary", onclick: () => openEditPanel(t, true, true) }, _t("生成校验规则"))));
     }
 
     // 强约束成效与逐轮记录
@@ -2099,42 +2121,42 @@
     const ruleSection = hasRuleSection ? [
       h("section", { class: "dvh-section", "aria-labelledby": "mh-rule-head" },
         h("div", { class: "dvh-section-head" },
-          h("h2", { id: "mh-rule-head" }, "强约束检查与成效"),
-          h("small", {}, spec?.by === "code" ? "代码判定 · 不额外耗模型" : "模型判定 · 拿不准放行")),
+          h("h2", { id: "mh-rule-head" }, _t("强约束检查与成效")),
+          h("small", {}, spec?.by === "code" ? _t("代码判定 · 不额外耗模型") : _t("模型判定 · 拿不准放行"))),
         ruleStatsGrid(ruleSummaryRow),
         spec ? h("div", { class: "card mh-spec-card" },
           h("button", {
             type: "button", class: "mh-spec-toggle", "aria-expanded": String(d.specOpen),
             onclick: () => { d.specOpen = !d.specOpen; paint(); }
           },
-            h("span", {}, h("strong", {}, "校验规则四要素"), h("br", {}), h("small", {}, `${spec.title || "校验规则"} · ${spec.nodeLabel || "回合结束"}检查`)),
+            h("span", {}, h("strong", {}, _t("校验规则四要素")), h("br", {}), h("small", {}, _t("{v1} · {v2}检查", { v1: spec.title || _t("校验规则"), v2: spec.nodeLabel || _t("回合结束") }))),
             icon("down")),
           d.specOpen ? h("div", { class: "mh-spec-body" },
             ruleSpecDl(spec),
             canDemoteToObserve ? h("div", { class: "mh-actions" },
-              h("button", { type: "button", class: "btn small ghost", disabled: d.modeBusy, onclick: () => void switchRuleMode(t.id, "observe") }, d.modeBusy ? "切换中…" : "退回观察期")) : null) : null) : null),
+              h("button", { type: "button", class: "btn small ghost", disabled: d.modeBusy, onclick: () => void switchRuleMode(t.id, "observe") }, d.modeBusy ? _t("切换中…") : _t("退回观察期"))) : null) : null) : null),
       d.ruleId ? turnsSection(true) : null
     ] : [];
 
     // 为什么在这里 + 依据原话 + 表述演变
     const sig = t.signals || {}, whyParts = [];
-    if (t.autoPromoted && t.tier === "A") whyParts.push(["自动升级来源", "按需期间被重提，自动升为常驻"]);
-    if (sig.explicit) whyParts.push(["你明确说过（常设性措辞）", `+3（${sig.explicit} 次）`]);
-    if (sig.remembered) whyParts.push(["你明说了「记住」", "至少按需（下限 4 分）"]);
-    if (sig.redLine) whyParts.push(["做错代价大", "+2"]);
-    if (sig.crossFeature) whyParts.push(["换个功能也成立", "+1"]);
-    if (sig.sessions > 1) whyParts.push([`在 ${sig.sessions} 个会话里出现`, `+${Math.min(sig.sessions - 1, 3)}`]);
+    if (t.autoPromoted && t.tier === "A") whyParts.push([_t("自动升级来源"), _t("按需期间被重提，自动升为常驻")]);
+    if (sig.explicit) whyParts.push([_t("你明确说过（常设性措辞）"), _t("+3（{explicit} 次）", { explicit: sig.explicit })]);
+    if (sig.remembered) whyParts.push([_t("你明说了「记住」"), _t("至少按需（下限 4 分）")]);
+    if (sig.redLine) whyParts.push([_t("做错代价大"), "+2"]);
+    if (sig.crossFeature) whyParts.push([_t("换个功能也成立"), "+1"]);
+    if (sig.sessions > 1) whyParts.push([_t("在 {sessions} 个会话里出现", { sessions: sig.sessions }), `+${Math.min(sig.sessions - 1, 3)}`]);
 
     const tierWhyNote = t.override?.tier
-      ? `消费方式由你指定为${TIER[t.tier] || t.tier}，不随评分自动调整。`
+      ? _t("消费方式由你指定为{v1}，不随评分自动调整。", { v1: TIER[t.tier] || t.tier })
       : t.autoPromoted && t.tier === "A"
-      ? "按需期间在会话中途被重提，已自动升为常驻；可在上方一键退回按需。"
-      : `合计 ${t.score} 分：≥ 6 常驻，≥ 4 按需，低于 4 留在素材层。`;
+      ? _t("按需期间在会话中途被重提，已自动升为常驻；可在上方一键退回按需。")
+      : _t("合计 {score} 分：≥ 6 常驻，≥ 4 按需，低于 4 留在素材层。", { score: t.score });
 
     const provenanceSection = h("section", { class: "dvh-section", "aria-labelledby": "mh-origin-head" },
       h("div", { class: "dvh-section-head" },
-        h("h2", { id: "mh-origin-head" }, "为什么在这里 · 依据原话"),
-        h("small", {}, `${(t.evidence || []).length}${t.memberIds?.length > (t.evidence || []).length ? ` / ${t.memberIds.length}` : ""} 条原话`)),
+        h("h2", { id: "mh-origin-head" }, _t("为什么在这里 · 依据原话")),
+        h("small", {}, _t("{length}{v2} 条原话", { length: (t.evidence || []).length, v2: t.memberIds?.length > (t.evidence || []).length ? ` / ${t.memberIds.length}` : "" }))),
       h("div", { class: "card mh-ev-card" },
         !t.pending ? h("div", { class: "mh-why-rows" },
           ...whyParts.map(([k, v]) => h("div", { class: "mh-why-row" }, h("span", {}, k), h("strong", {}, v))),
@@ -2143,15 +2165,15 @@
           h("p", { class: "mh-ev-quote" }, `“${e.quote}”`),
           h("div", { class: "mh-ev-meta" },
             h("span", {}, shortDay(e.at)),
-            e.sessionId ? h("a", { href: `#/rt/${e.sessionId}` }, `会话 ${e.sessionId.replace(/^rt-/, "").slice(0, 8)}`) : null,
-            e.explicit ? h("span", {}, "明确指令") : null))),
+            e.sessionId ? h("a", { href: `#/rt/${e.sessionId}` }, _t("会话 {v1}", { v1: e.sessionId.replace(/^rt-/, "").slice(0, 8) })) : null,
+            e.explicit ? h("span", {}, _t("明确指令")) : null))),
         t.history?.length ? h("div", { class: "mh-ev-item" },
-          h("span", { class: "mh-conflict-label" }, "表述的演变（旧 → 新）"),
+          h("span", { class: "mh-conflict-label" }, _t("表述的演变（旧 → 新）")),
           ...t.history.map((x) => h("p", { class: "dvh-muted" }, `${shortDay(x.at)}　${x.statement}`))) : null));
 
     const askBar = h("div", { class: "card mh-ask-bar" },
-      h("span", { class: "dvh-muted" }, "带着这条记忆的背景新建会话，继续追问或修订"),
-      h("button", { type: "button", class: "btn small primary", onclick: () => askTopic(t) }, "问询这条记忆"));
+      h("span", { class: "dvh-muted" }, _t("带着这条记忆的背景新建会话，继续追问或修订")),
+      h("button", { type: "button", class: "btn small primary", onclick: () => askTopic(t) }, _t("问询这条记忆")));
 
     // 在途的移交（提议 / 落地中）是待拍板项，紧跟决策卡；其余（归属、指针态、只保留检查）放在规则成效之后
     const handoffPending = t.handoff?.status === "proposed" || t.handoff?.status === "approved";
@@ -2161,44 +2183,44 @@
   /* ------------------------------ 内置 / 历史规则精简详情 ------------------------------ */
 
   function ruleStatus(rule) {
-    if (rule.topicId === PLATFORM_BROWSER) return "平台自己加的检查，不对应某一条记忆。";
-    if (rule.active) return rule.lastAt ? `最近一次检查 ${when(rule.lastAt)}。` : "";
-    return rule.lastAt ? `${day(rule.lastAt)} 之后没有再检查。` : "现在没有在检查。";
+    if (rule.topicId === PLATFORM_BROWSER) return _t("平台自己加的检查，不对应某一条记忆。");
+    if (rule.active) return rule.lastAt ? _t("最近一次检查 {v1}。", { v1: when(rule.lastAt) }) : "";
+    return rule.lastAt ? _t("{v1} 之后没有再检查。", { v1: day(rule.lastAt) }) : _t("现在没有在检查。");
   }
 
   function ruleDecisionCard(rule, busy) {
     if (!rule.active || rule.topicId === PLATFORM_BROWSER || rule.mode !== "observe") return null;
     const ready = !!rule.observeReady;
     const desc = ready
-      ? `已适用 ${rule.observeChecks}/${OBSERVE_MIN_CHECKS} 次 · 已观察 ${rule.observeDays}/${OBSERVE_MIN_DAYS} 天 · 观察期未通过率 ${pct(rule.failRate)} · 判错 ${rule.falsePositives} 次。转正后不通过会要求会话补齐重做。`
-      : `已适用 ${rule.observeChecks}/${OBSERVE_MIN_CHECKS} 次 · 已观察 ${rule.observeDays}/${OBSERVE_MIN_DAYS} 天，当前只记账不打回；满 ${OBSERVE_MIN_CHECKS} 次或 ${OBSERVE_MIN_DAYS} 天后可转正（也可以提前转正）。`;
-    return h("section", { class: `mh-decision-card${ready ? "" : " is-neutral"}`, "aria-label": "观察期转正决策" },
+      ? _t("已适用 {observeChecks}/{OBSERVE_MIN_CHECKS} 次 · 已观察 {observeDays}/{OBSERVE_MIN_DAYS} 天 · 观察期未通过率 {v5} · 判错 {falsePositives} 次。转正后不通过会要求会话补齐重做。", { observeChecks: rule.observeChecks, OBSERVE_MIN_CHECKS, observeDays: rule.observeDays, OBSERVE_MIN_DAYS, v5: pct(rule.failRate), falsePositives: rule.falsePositives })
+      : _t("已适用 {observeChecks}/{OBSERVE_MIN_CHECKS} 次 · 已观察 {observeDays}/{OBSERVE_MIN_DAYS} 天，当前只记账不打回；满 {v5} 次或 {v6} 天后可转正（也可以提前转正）。", { observeChecks: rule.observeChecks, OBSERVE_MIN_CHECKS, observeDays: rule.observeDays, OBSERVE_MIN_DAYS, v5: OBSERVE_MIN_CHECKS, v6: OBSERVE_MIN_DAYS });
+    return h("section", { class: `mh-decision-card${ready ? "" : " is-neutral"}`, "aria-label": _t("观察期转正决策") },
       h("div", { class: "mh-decision-head" },
-        h("b", {}, ready ? "观察期已满，可以转正" : "规则正在观察期"),
-        ready ? badge("accent", "观察期 · 可转正") : badge("", "观察期")),
+        h("b", {}, ready ? _t("观察期已满，可以转正") : _t("规则正在观察期")),
+        ready ? badge("accent", _t("观察期 · 可转正")) : badge("", _t("观察期"))),
       h("p", { class: "dvh-muted" }, desc),
       h("div", { class: "mh-rule-actions" },
-        h("button", { type: "button", class: `btn${ready ? " primary" : ""}`, disabled: busy, onclick: () => void switchRuleMode(rule.topicId, "enforce") }, busy ? "切换中…" : (ready ? "转正开始打回" : "提前转正"))));
+        h("button", { type: "button", class: `btn${ready ? " primary" : ""}`, disabled: busy, onclick: () => void switchRuleMode(rule.topicId, "enforce") }, busy ? _t("切换中…") : (ready ? _t("转正开始打回") : _t("提前转正")))));
   }
 
   function ruleDetailView() {
     const d = st.detail, rule = d.rule;
-    if (d.error) return errorState("暂时读不到这条规则", d.error, () => void loadTurns(false, false));
-    if (!rule) return skeleton(4, "正在读取这条规则…");
+    if (d.error) return errorState(_t("暂时读不到这条规则"), d.error, () => void loadTurns(false, false));
+    if (!rule) return skeleton(4, _t("正在读取这条规则…"));
     const isObserve = rule.active && rule.mode === "observe";
     const canSwitchMode = rule.active && rule.topicId !== PLATFORM_BROWSER;
     const hasTopic = rule.topicId !== PLATFORM_BROWSER && (!st.data || st.data.topics.some((t) => t.id === rule.topicId));
     return h("div", { class: "dvh-detail" },
       ruleDecisionCard(rule, d.modeBusy),
       h("section", { class: "card dvh-summary" },
-        h("div", { class: "dvh-summary-head" }, isObserve ? badge("", "只记不拦") : ruleStatusBadge(rule), h("span", { class: "badge" }, rule.by === "code" ? "代码规则" : "模型判定")),
+        h("div", { class: "dvh-summary-head" }, isObserve ? badge("", _t("只记不拦")) : ruleStatusBadge(rule), h("span", { class: "badge" }, rule.by === "code" ? _t("代码规则") : _t("模型判定"))),
         h("p", { class: "dvh-summary-reason" }, `${sentence(rule.title)}${ruleStatus(rule)}`),
         hasTopic || (canSwitchMode && !isObserve) ? h("div", { class: "mh-rule-actions" },
-          hasTopic ? h("a", { class: "btn dvh-open", href: topicHref(rule.topicId) }, "打开统一记忆详情") : null,
-          canSwitchMode && !isObserve ? h("button", { type: "button", class: "btn", disabled: d.modeBusy, onclick: () => void switchRuleMode(rule.topicId, "observe") }, d.modeBusy ? "切换中…" : "退回观察期") : null) : null),
+          hasTopic ? h("a", { class: "btn dvh-open", href: topicHref(rule.topicId) }, _t("打开统一记忆详情")) : null,
+          canSwitchMode && !isObserve ? h("button", { type: "button", class: "btn", disabled: d.modeBusy, onclick: () => void switchRuleMode(rule.topicId, "observe") }, d.modeBusy ? _t("切换中…") : _t("退回观察期")) : null) : null),
       ruleStatsGrid(rule),
       turnsSection(false),
-      h("p", { class: "dvh-foot" }, "「判错了」只记进台账、计入这条规则的误报，不改变当轮结果。已转正的规则在最近 20 次不通过里有 3 次判错，会自动退回观察期并通知你。"));
+      h("p", { class: "dvh-foot" }, _t("「判错了」只记进台账、计入这条规则的误报，不改变当轮结果。已转正的规则在最近 20 次不通过里有 3 次判错，会自动退回观察期并通知你。")));
   }
 
   /* ------------------------------ 外壳与生命周期 ------------------------------ */
@@ -2220,7 +2242,7 @@
       } else {
         clearTimeout(st.cfg.pipe.poll);
       }
-      if (r.tab === "overview" || !st.cfg.arch.tried) void loadArchMeta();
+      if (r.tab === "overview" || r.tab === "more" || !st.cfg.arch.tried) void loadArchMeta();
     } else {
       clearTimeout(st.cfg.pipe.poll);
     }
@@ -2246,7 +2268,7 @@
       if (st.detail.key !== r.key) { void loadDetail(r); return; }
       contentEl.replaceChildren(r.kind === "topic" ? topicDetailView(r) : ruleDetailView());
     } else {
-      const panel = r.tab === "library" ? libraryPanel() : r.tab === "config" ? configPanel() : r.tab === "todos" ? todosPage() : r.tab === "rules" ? rulesPage() : overviewPanel();
+      const panel = r.tab === "library" ? libraryPanel() : r.tab === "config" ? configPanel() : r.tab === "todos" ? todosPage() : r.tab === "rules" ? rulesPage() : r.tab === "more" ? morePage() : overviewPanel();
       contentEl.replaceChildren(panel);
     }
     window.piSegSync?.();
@@ -2256,7 +2278,7 @@
   function render() {
     if (!shell) {
       contentEl = h("div", { class: "dvh-content" });
-      shell = h("section", { class: "dvh-app mh-app", "aria-label": "记忆 harness" }, h("div", { class: "dvh-desktop-title" }, "记忆 harness"), contentEl);
+      shell = h("section", { class: "dvh-app mh-app", "aria-label": homeTitle() }, h("div", { class: "dvh-desktop-title" }, homeTitle()), contentEl);
     }
     ensureDataForRoute(routeInfo());
     paint();

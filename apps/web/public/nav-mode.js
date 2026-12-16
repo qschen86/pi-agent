@@ -1,4 +1,6 @@
 "use strict";
+// 多语言（v4.36）：正式页面由 i18n.js 提供（在本文件之前同步加载）；单独加载本文件时（测试）退回中文。
+var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
 /*
  * 手机端统一导航壳（唯一一套模式）：
  *   · 会话列表（#/rt）是首页，隐藏手机底栏，顶栏下方挂一条弱化快捷栏（日程 / 待办 / 笔记）；
@@ -14,9 +16,9 @@
   // 每格一个图标 + 文字、三等分并排（参考企业微信首页「日历 / 待办 / 通话」那一条），图标用平台同一套 24 格描边。
   const ICON = 'viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
   const QUICK = [
-    ["event", "日程", `<svg ${ICON}><rect x="3" y="4.5" width="18" height="16.5" rx="3"/><path d="M8 2.5v4M16 2.5v4M3 10h18"/></svg>`],
-    ["todo", "待办", `<svg ${ICON}><rect x="4" y="3.5" width="16" height="17" rx="4"/><path d="M8.2 12.1l2.6 2.6 4.8-5.4"/></svg>`],
-    ["note", "笔记", `<svg ${ICON}><rect x="4" y="3.5" width="16" height="17" rx="3.5"/><path d="M8.4 9h7.2M8.4 13h7.2M8.4 17h4.4"/></svg>`]
+    ["event", _t("日程"), `<svg ${ICON}><rect x="3" y="4.5" width="18" height="16.5" rx="3"/><path d="M8 2.5v4M16 2.5v4M3 10h18"/></svg>`],
+    ["todo", _t("待办"), `<svg ${ICON}><rect x="4" y="3.5" width="16" height="17" rx="4"/><path d="M8.2 12.1l2.6 2.6 4.8-5.4"/></svg>`],
+    ["note", _t("笔记"), `<svg ${ICON}><rect x="4" y="3.5" width="16" height="17" rx="3.5"/><path d="M8.4 9h7.2M8.4 13h7.2M8.4 17h4.4"/></svg>`]
   ];
   // 统一架构后会话列表就是唯一主页，不再分「上拉/下拉」两套导航模式：始终以会话列表为主页、下拉进产物库、隐藏手机底栏。
   const read = () => "down";
@@ -31,8 +33,18 @@
   const QUICK_KEY = "pi-agent:quick-nav:v1";
   const readQuick = () => { try { return localStorage.getItem(QUICK_KEY) !== "hidden"; } catch { return true; } };
   let quickVisible = readQuick();
+  // 快捷栏三格都属于「笔记、待办与日程」：这个应用在设置 → 可选应用里关掉时（公开版默认关）整条不挂。
+  // 本文件比 route-loader.js 先跑，读同一份「已关闭应用」Cookie / 本机缓存；都没有就当开着。
+  const notesOff = (() => {
+    try {
+      const hit = document.cookie.match(/(?:^|;\s*)pi_apps_off=([^;]*)/);
+      const raw = hit ? JSON.parse(decodeURIComponent(hit[1])) : JSON.parse(localStorage.getItem("pi-agent:apps:v1") || "null")?.disabled;
+      return Array.isArray(raw?.apps) && raw.apps.includes("notes");
+    } catch { return false; }
+  })();
+  const quickShown = () => quickVisible && !notesOff;
   const applyQuick = () => {
-    if (quickVisible) delete document.documentElement.dataset.quickNav;
+    if (quickShown()) delete document.documentElement.dataset.quickNav;
     else document.documentElement.dataset.quickNav = "off";
   };
   applyQuick();
@@ -45,13 +57,13 @@
   /** 弱化的快捷栏：挂在顶栏里的最后一位，是顶栏自己的第二行（见 styles.css 的 .phone-quick-nav）。 */
   function mount() {
     if (bar?.isConnected) return bar;
-    if (!quickVisible) return null;
+    if (!quickShown()) return null;
     const topbar = document.querySelector(".topbar");
     if (!topbar) return null;
     bar = document.createElement("nav");
     bar.className = "phone-quick-nav";
     bar.id = "phone-quick-nav";
-    bar.setAttribute("aria-label", "快捷入口");
+    bar.setAttribute("aria-label", _t("快捷入口"));
     for (const [kind, label, icon] of QUICK) {
       const button = document.createElement("button");
       button.type = "button";
@@ -59,8 +71,8 @@
       button.dataset.quickKind = kind;
       button.innerHTML = `<span class="phone-quick-icon">${icon}</span><span class="phone-quick-label"></span>`;
       button.lastElementChild.textContent = label;
-      button.title = `打开${label}`;
-      button.setAttribute("aria-label", `打开${label}`);
+      button.title = _t("打开{label}", { label });
+      button.setAttribute("aria-label", _t("打开{label}", { label }));
       button.addEventListener("click", () => open(kind));
       bar.append(button);
     }
@@ -89,12 +101,12 @@
       const tab = bar.querySelector(`.phone-quick-tab[data-quick-kind="${kind}"]`);
       if (!tab) continue;
       const text = badgeValue(kind), current = tab.querySelector(".phone-quick-count");
-      if (!text) { if (current) current.remove(); tab.setAttribute("aria-label", `打开${label}`); tab.title = `打开${label}`; continue; }
+      if (!text) { if (current) current.remove(); tab.setAttribute("aria-label", _t("打开{label}", { label })); tab.title = _t("打开{label}", { label }); continue; }
       const count = current || tab.appendChild(document.createElement("span"));
       if (!current) count.className = "phone-quick-count";
       if (count.textContent !== text) count.textContent = text;
       // 读屏用同一句：数字写进标签里，不靠视觉位置表达
-      tab.setAttribute("aria-label", `打开${label}（${text}）`);
+      tab.setAttribute("aria-label", _t("打开{label}（{text}）", { label, text }));
       tab.title = `${label}：${text}`;
     }
   }
@@ -153,7 +165,7 @@
     quickVisible = visible !== false;
     try { if (quickVisible) localStorage.removeItem(QUICK_KEY); else localStorage.setItem(QUICK_KEY, "hidden"); } catch { /* 存不了就只在本页生效 */ }
     applyQuick();
-    if (quickVisible) { if (mode === "down") mount(); }
+    if (quickShown()) { if (mode === "down") mount(); }
     else { bar?.remove(); bar = null; badgeData = null; }
     remeasure();
     return quickVisible;
@@ -170,7 +182,9 @@
     openQuick: open,
     loadBadges: () => loadBadges(false),
     /** 设置 → 会话列表：「顶栏快捷栏」当前是否显示。 */
-    quickNavVisible: () => quickVisible,
+    quickNavVisible: () => quickShown(),
+    /** 笔记应用关着时快捷栏没有东西可放：设置里不再出现这个开关。 */
+    quickNavAvailable: () => !notesOff,
     setQuickNav,
     /** 笔记变更后由 app.js 调：下一次 mount / 回前台读到的是新数字。
         旧数字留到新结果回来再换：中途重绘（PC 快捷栏）不会先空一拍再补上。 */

@@ -1,3 +1,7 @@
+// 多语言（v4.36）：正式页面由 i18n.js 提供；单独加载本文件时（测试）退回中文与北京时间。
+var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
+var _tzone = () => (window.i18n ? window.i18n.timeZone() : "Asia/Shanghai");
+var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
 /* Push devices use one delivery path in both foreground and background. */
 window.sessionNotifications = (() => {
   navigator.serviceWorker?.addEventListener?.("message", event => {
@@ -40,7 +44,7 @@ window.sessionNotifications = (() => {
   // settings writes never drop it. A cookie mirrors "opted in": site-storage eviction clears
   // localStorage but not cookies, so cookie-without-settings means the browser wiped our data.
   const diagKey = "pi-agent.notifications.diag", optInCookie = "pi_notif_on";
-  const OFF_REASONS = { user: "你手动关闭", logout: "点了退出登录", permission: "系统通知权限不是“允许”", "subscription-missing": "浏览器里的推送订阅没了", "enable-failed": "开启失败", "storage-cleared": "本机网站数据被清除，铃铛设置丢失" };
+  const OFF_REASONS = { user: _t("你手动关闭"), logout: _t("点了退出登录"), permission: _t("系统通知权限不是“允许”"), "subscription-missing": _t("浏览器里的推送订阅没了"), "enable-failed": _t("开启失败"), "storage-cleared": _t("本机网站数据被清除，铃铛设置丢失") };
   const readDiag = () => { try { const d = JSON.parse(localStorage.getItem(diagKey) || "null"); return { offs: Array.isArray(d?.offs) ? d.offs : [], auth401: Array.isArray(d?.auth401) ? d.auth401 : [] }; } catch { return { offs: [], auth401: [] }; } };
   const writeDiag = update => { try { const d = readDiag(); update(d); d.offs = d.offs.slice(-5); d.auth401 = d.auth401.slice(-5); localStorage.setItem(diagKey, JSON.stringify(d)); } catch { /* storage full or blocked */ } };
   const optedInCookie = () => document.cookie.split("; ").includes(`${optInCookie}=1`);
@@ -53,7 +57,7 @@ window.sessionNotifications = (() => {
     writeDiag(d => d.offs.push({ reason, at: Date.now(), ...(detail ? { detail: String(detail).slice(0, 160) } : {}) }));
   }
   function noteAuthFailure(path) { writeDiag(d => d.auth401.push({ at: Date.now(), path: String(path).split("?")[0].slice(0, 120) })); renderPanel(); }
-  let status = settings.enabled ? "正在核对本设备通知…" : "通知未开启", busy = false, dialog, embeddedPanel, restoring, lastRestoreAt = 0;
+  let status = settings.enabled ? _t("正在核对本设备通知…") : _t("通知未开启"), busy = false, dialog, embeddedPanel, restoring, lastRestoreAt = 0;
   const client = crypto.randomUUID?.() ?? `page-${Date.now()}-${Math.random().toString(36).slice(2)}`;
   const supported = () => !!native || isSecureContext && "Notification" in window && "serviceWorker" in navigator && "PushManager" in window;
   const enabled = () => native ? nativeState.registered === true && nativeState.permission === true : supported() && Notification.permission === "granted" && settings.enabled;
@@ -63,13 +67,13 @@ window.sessionNotifications = (() => {
     const reg = await navigator.serviceWorker.register("/sw.js");
     let timer;
     try {
-      await Promise.race([navigator.serviceWorker.ready, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error("通知服务未就绪，请刷新后重试")), 10000); })]);
+      await Promise.race([navigator.serviceWorker.ready, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(_t("通知服务未就绪，请刷新后重试"))), 10000); })]);
       const installing = reg.installing || reg.waiting;
       if (installing && installing.state !== "activated") await new Promise((resolve, reject) => {
-        const timeout = setTimeout(() => reject(new Error("通知服务更新未完成，请刷新后重试")), 10000);
+        const timeout = setTimeout(() => reject(new Error(_t("通知服务更新未完成，请刷新后重试"))), 10000);
         installing.addEventListener("statechange", () => {
           if (installing.state === "activated" || installing.state === "redundant") {
-            clearTimeout(timeout); installing.state === "activated" ? resolve() : reject(new Error("通知服务更新失败"));
+            clearTimeout(timeout); installing.state === "activated" ? resolve() : reject(new Error(_t("通知服务更新失败")));
           }
         });
       });
@@ -78,11 +82,11 @@ window.sessionNotifications = (() => {
   }
   async function workerSettings(reg) {
     const worker = reg.active || navigator.serviceWorker.controller;
-    if (!worker) throw new Error("通知服务未就绪");
+    if (!worker) throw new Error(_t("通知服务未就绪"));
     await new Promise((resolve, reject) => {
       const channel = new MessageChannel();
-      const timeout = setTimeout(() => { channel.port1.close(); reject(new Error("通知设置保存失败，请重试")); }, 5000);
-      channel.port1.onmessage = e => { clearTimeout(timeout); channel.port1.close(); e.data?.ok ? resolve() : reject(new Error("浏览器无法保存通知设置")); };
+      const timeout = setTimeout(() => { channel.port1.close(); reject(new Error(_t("通知设置保存失败，请重试"))); }, 5000);
+      channel.port1.onmessage = e => { clearTimeout(timeout); channel.port1.close(); e.data?.ok ? resolve() : reject(new Error(_t("浏览器无法保存通知设置"))); };
       worker.postMessage({ type: "notification-settings", settings }, [channel.port2]);
     });
   }
@@ -129,7 +133,7 @@ window.sessionNotifications = (() => {
     const current = () => revision === intentRevision && Notification.permission === "granted";
     const caps = await api("/api/notifications/capabilities");
     if (!current()) return;
-    if (!caps.supported || !caps.publicKey || !reg.pushManager) throw new Error("当前服务或浏览器未支持后台推送");
+    if (!caps.supported || !caps.publicKey || !reg.pushManager) throw new Error(_t("当前服务或浏览器未支持后台推送"));
     const publicKey = keyBytes(caps.publicKey);
     let sub = await reg.pushManager.getSubscription();
     if (!current()) return;
@@ -142,7 +146,7 @@ window.sessionNotifications = (() => {
     if (!current()) return;
     const result = await deviceRequest("/api/notifications/device", { method: "PUT", body: JSON.stringify({ subscription: sub.toJSON(), preferences: settings.preferences }) });
     if (!current()) return;
-    if (!result.subscribed || !result.id || !result.binding) throw new Error("设备订阅未保存成功");
+    if (!result.subscribed || !result.id || !result.binding) throw new Error(_t("设备订阅未保存成功"));
     settings = { ...settings, enabled: true, mode: "push", id: result.id, binding: result.binding };
     save(); setOptInCookie(true); await workerSettings(reg);
     if (!current()) return;
@@ -151,27 +155,27 @@ window.sessionNotifications = (() => {
     await presence();
     if (!current()) return;
     recoveryNeeded = false; delete settings.recoveryPending; save();
-    status = "后台通知已开启，可在锁屏和关闭窗口后接收";
+    status = _t("后台通知已开启，可在锁屏和关闭窗口后接收");
   }
   async function nativeOperation(method) {
     if (busy) return; busy = true; renderPanel();
-    try { nativeState = await native.call(method); status = enabled() ? "Android 后台通知已开启" : nativeState.configured === false ? "此安装包未配置正式客户端推送" : method === "notifications.enable" ? (nativeState.permission === false ? "系统通知权限未允许，请到系统通知设置中授权。" : "通知尚未注册成功，请重试。") : "Android 通知未开启"; }
+    try { nativeState = await native.call(method); status = enabled() ? _t("Android 后台通知已开启") : nativeState.configured === false ? _t("此安装包未配置正式客户端推送") : method === "notifications.enable" ? (nativeState.permission === false ? _t("系统通知权限未允许，请到系统通知设置中授权。") : _t("通知尚未注册成功，请重试。")) : _t("Android 通知未开启"); }
     catch (error) { status = error.message; }
     finally { busy = false; renderPanel(); refreshButton(); }
   }
   async function enable() {
     if (native) return nativeOperation("notifications.enable");
     if (busy) return;
-    if (!supported()) { status = "当前浏览器不支持推送；iPhone 请从主屏幕应用打开"; renderPanel(); return; }
+    if (!supported()) { status = _t("当前浏览器不支持推送；iPhone 请从主屏幕应用打开"); renderPanel(); return; }
     const revision = ++intentRevision;
     busy = true; renderPanel();
     try {
       // Request directly from the click, before any network operation.
       const permission = await Notification.requestPermission();
-      if (permission !== "granted") throw new Error("通知权限未允许，请在系统或浏览器设置中开启");
+      if (permission !== "granted") throw new Error(_t("通知权限未允许，请在系统或浏览器设置中开启"));
       if (restoring) await restoring;
       await subscribe(await registration(), revision);
-    } catch (error) { if (revision === intentRevision) { status = `开启失败：${error.message}`; turnOff("enable-failed", error.message); } }
+    } catch (error) { if (revision === intentRevision) { status = _t("开启失败：{message}", { message: error.message }); turnOff("enable-failed", error.message); } }
     finally { busy = false; renderPanel(); refreshButton(); }
   }
   async function disable() {
@@ -182,9 +186,9 @@ window.sessionNotifications = (() => {
       const reg = await registration(); await workerSettings(reg);
       if (settings.id) await deviceRequest("/api/notifications/device", { method: "DELETE", body: JSON.stringify({ id: settings.id }) });
       await (await reg.pushManager?.getSubscription())?.unsubscribe();
-      delete settings.id; delete settings.binding; save(); status = "通知已关闭";
+      delete settings.id; delete settings.binding; save(); status = _t("通知已关闭");
       for (const n of await reg.getNotifications()) n.close();
-    } catch { status = "本设备已关闭通知；取消订阅未确认，下次打开会重试"; }
+    } catch { status = _t("本设备已关闭通知；取消订阅未确认，下次打开会重试"); }
     finally { busy = false; renderPanel(); refreshButton(); }
   }
   async function stopForLogout() {
@@ -208,7 +212,7 @@ window.sessionNotifications = (() => {
         const reg = await registration();
         if (revision !== intentRevision) return;
         if (!settings.enabled || Notification.permission !== "granted") {
-          if (Notification.permission !== "granted") { if (settings.enabled) turnOff("permission", Notification.permission); status = "通知权限未允许，请重新开启"; }
+          if (Notification.permission !== "granted") { if (settings.enabled) turnOff("permission", Notification.permission); status = _t("通知权限未允许，请重新开启"); }
           const cleanupRevision = intentRevision;
           await workerSettings(reg);
           if (cleanupRevision !== intentRevision) return;
@@ -232,12 +236,12 @@ window.sessionNotifications = (() => {
             await api("/api/notifications/activate", { method: "POST", body: JSON.stringify({ id: settings.id, binding: settings.binding }) });
             if (revision !== intentRevision) return;
             recoveryNeeded = false;
-            status = result.lastError ? `通知已开启；最近发送异常：${result.lastError}` : "后台通知已开启"; await presence(); }
+            status = result.lastError ? _t("通知已开启；最近发送异常：{lastError}", { lastError: result.lastError }) : _t("后台通知已开启"); await presence(); }
         }
       } catch (error) {
         if (revision !== intentRevision) return;
         recoveryNeeded = enabled();
-        status = recoveryNeeded ? `通知暂未恢复：${error.message}。请重试恢复通知` : `通知状态未确认：${error.message}`;
+        status = recoveryNeeded ? _t("通知暂未恢复：{message}。请重试恢复通知", { message: error.message }) : _t("通知状态未确认：{message}", { message: error.message });
       }
       renderPanel(); refreshButton();
     })().finally(() => { restoring = null; lastRestoreAt = Date.now(); });
@@ -255,12 +259,12 @@ window.sessionNotifications = (() => {
       save();
       if (enabled()) await subscribe(await registration(), revision);
       else if (supported()) await workerSettings(await registration());
-    } catch (error) { Object.assign(settings.preferences, previous); save(); status = `设置未保存：${error.message}`; }
+    } catch (error) { Object.assign(settings.preferences, previous); save(); status = _t("设置未保存：{message}", { message: error.message }); }
     finally { busy = false; renderPanel(); }
   }
   async function test() {
     if (busy) return; busy = true; renderPanel();
-    try { await api("/api/notifications/test", { method: "POST", body: JSON.stringify({ id: settings.id }) }); status = "测试推送已提交，请确认系统通知栏是否收到"; }
+    try { await api("/api/notifications/test", { method: "POST", body: JSON.stringify({ id: settings.id }) }); status = _t("测试推送已提交，请确认系统通知栏是否收到"); }
     catch (error) { status = error.message; }
     finally { busy = false; renderPanel(); }
   }
@@ -276,54 +280,54 @@ window.sessionNotifications = (() => {
   }
   // 推送场景：常用的直接露出，低频细项收进「更多选项」。「这一轮完成或失败」一个开关管 completed + failed 两个偏好。
   const PUSH_SCENES = [
-    { keys: ["reply"], label: "回复写完了" },
-    { keys: ["completed", "failed"], label: "这一轮完成或失败" },
-    { keys: ["approval"], label: "需要我审批或处理" },
-    { keys: ["reminder"], label: "日程提醒", desc: "按日程设定的提前量" },
+    { keys: ["reply"], label: _t("回复写完了") },
+    { keys: ["completed", "failed"], label: _t("这一轮完成或失败") },
+    { keys: ["approval"], label: _t("需要我审批或处理") },
+    { keys: ["reminder"], label: _t("日程提醒"), desc: _t("按日程设定的提前量") },
   ];
   const PUSH_MORE = [
-    { keys: ["currentSession"], label: "正在看的会话也提醒", desc: "默认只提醒你没在看的会话" },
-    { keys: ["preview"], label: "通知里显示消息摘要", desc: "关闭时只显示会话标题" },
+    { keys: ["currentSession"], label: _t("正在看的会话也提醒"), desc: _t("默认只提醒你没在看的会话") },
+    { keys: ["preview"], label: _t("通知里显示消息摘要"), desc: _t("关闭时只显示会话标题") },
   ];
   let moreOpen = false;
   const sceneOn = scene => scene.keys.every(key => settings.preferences[key] !== false);
   /** 系统通知权限的可读状态（原来在授权页单独一行，现在并进推送总开关那一行）。 */
   function permissionInfo() {
-    if (!supported()) return { id: "unsupported", text: "当前浏览器不支持推送；iPhone 请从主屏幕应用打开" };
+    if (!supported()) return { id: "unsupported", text: _t("当前浏览器不支持推送；iPhone 请从主屏幕应用打开") };
     // Android 开启时会自己弹系统授权，所以不拦开关，只说明状态。
-    if (native) return nativeState.permission === true ? { id: "granted", text: "系统通知已允许" } : { id: "prompt", text: "开启时会请求系统通知权限" };
+    if (native) return nativeState.permission === true ? { id: "granted", text: _t("系统通知已允许") } : { id: "prompt", text: _t("开启时会请求系统通知权限") };
     const permission = typeof Notification === "undefined" ? "default" : Notification.permission;
-    if (permission === "granted") return { id: "granted", text: "系统通知已允许" };
-    if (permission === "denied") return { id: "denied", text: "系统通知已拒绝，需要先在系统设置里允许", blocked: true };
-    return { id: "prompt", text: "还没有允许系统通知，开启时会询问" };
+    if (permission === "granted") return { id: "granted", text: _t("系统通知已允许") };
+    if (permission === "denied") return { id: "denied", text: _t("系统通知已拒绝，需要先在系统设置里允许"), blocked: true };
+    return { id: "prompt", text: _t("还没有允许系统通知，开启时会询问") };
   }
   function notificationHeading(container, closable) {
-    if (closable) return h("div", { class: "notification-heading" }, h("strong", {}, "本设备会话通知"), h("button", { type: "button", class: "btn small", onclick: () => dialog.close(), "aria-label": "关闭通知设置" }, "关闭"));
+    if (closable) return h("div", { class: "notification-heading" }, h("strong", {}, _t("本设备会话通知")), h("button", { type: "button", class: "btn small", onclick: () => dialog.close(), "aria-label": _t("关闭通知设置") }, _t("关闭")));
     const info = permissionInfo();
     // 浏览器里系统权限已被拒绝且推送没开：开关拨了也开不了，给「去开启」（点了会说明要去系统 / 浏览器设置里允许）。
     const control = info.blocked && !enabled()
-      ? h("button", { type: "button", class: "btn small", "data-notification-open-settings": "", disabled: busy, onclick: () => void enable() }, "去开启")
-      : h("input", { type: "checkbox", role: "switch", class: "settings-switch", "aria-label": "接收推送", checked: !!enabled(), disabled: busy || !supported(),
+      ? h("button", { type: "button", class: "btn small", "data-notification-open-settings": "", disabled: busy, onclick: () => void enable() }, _t("去开启"))
+      : h("input", { type: "checkbox", role: "switch", class: "settings-switch", "aria-label": _t("接收推送"), checked: !!enabled(), disabled: busy || !supported(),
           onchange: () => enabled() ? void disable() : void enable() });
     return h("div", { class: "notification-heading settings-switch-row settings-row", "data-notification-permission": info.id },
       h("span", { class: "settings-row-text" },
-        h("b", {}, "接收推送"),
+        h("b", {}, _t("接收推送")),
         h("p", { class: info.blocked ? "notification-permission is-blocked" : "notification-permission" }, info.text)),
       control);
   }
   function updatePanel(container, heading, ...children) {
     // 重画时保住焦点：总开关 / 场景开关 / 折叠行被点过后焦点还在原位。
     const active = document.activeElement;
-    const key = container.contains(active) ? (active.getAttribute("data-notification-setting") || (active.matches?.('[role="switch"][aria-label="接收推送"]') ? "master" : active.hasAttribute?.("data-notification-more") ? "more" : "")) : "";
+    const key = container.contains(active) ? (active.getAttribute("data-notification-setting") || (active.matches?.(`[role="switch"][aria-label="${CSS.escape(_t("接收推送"))}"]`) ? "master" : active.hasAttribute?.("data-notification-more") ? "more" : "")) : "";
     container.replaceChildren(heading, ...children.flat(Infinity).filter(Boolean));
-    if (key === "master") container.querySelector('[role="switch"][aria-label="接收推送"]')?.focus();
+    if (key === "master") container.querySelector(`[role="switch"][aria-label="${CSS.escape(_t("接收推送"))}"]`)?.focus();
     else if (key === "more") container.querySelector("[data-notification-more]")?.focus();
     else if (key) container.querySelector(`[data-notification-setting="${key}"]`)?.focus();
   }
   function notificationStatus(closable) {
     // 「权限未允许」已经写在总开关那一行，设置页里不再重复一条状态。
-    const routine = new Set(['通知未开启', '通知已关闭', 'Android 通知未开启', 'Android 后台通知已开启', '后台通知已开启', '后台通知已开启，可在锁屏和关闭窗口后接收', '通知权限未允许，请重新开启']);
-    const message = busy ? '正在处理…' : !supported() ? '当前浏览器不支持推送；iPhone 请从主屏幕应用打开' : status;
+    const routine = new Set([_t('通知未开启'), _t('通知已关闭'), _t('Android 通知未开启'), _t('Android 后台通知已开启'), _t('后台通知已开启'), _t('后台通知已开启，可在锁屏和关闭窗口后接收'), _t('通知权限未允许，请重新开启')]);
+    const message = busy ? _t('正在处理…') : !supported() ? _t('当前浏览器不支持推送；iPhone 请从主屏幕应用打开') : status;
     return h('p', { role: 'status', class: 'notification-status', hidden: !closable && routine.has(message) }, message);
   }
   function sceneSwitch(scene, embedded) {
@@ -337,21 +341,21 @@ window.sessionNotifications = (() => {
     if (native) {
       updatePanel(container, notificationHeading(container, closable),
         notificationStatus(closable),
-        closable ? h("button", { type: "button", class: "btn primary", disabled: busy, onclick: () => enabled() ? disable() : enable() }, enabled() ? "关闭本设备通知" : "开启本设备通知") : null,
-        h("button", { type: "button", class: "btn", disabled: busy, onclick: () => void nativeOperation("notifications.settings") }, "打开系统通知设置"),
-        closable ? h("p", { class: "muted" }, "通过 Android 接收任务完成、失败和待审批提醒，不发送聊天正文。审批与失败会震动，日程提醒有提示音；想调整可在「系统通知设置」里改。退出登录后停止推送。")
+        closable ? h("button", { type: "button", class: "btn primary", disabled: busy, onclick: () => enabled() ? disable() : enable() }, enabled() ? _t("关闭本设备通知") : _t("开启本设备通知")) : null,
+        h("button", { type: "button", class: "btn", disabled: busy, onclick: () => void nativeOperation("notifications.settings") }, _t("打开系统通知设置")),
+        closable ? h("p", { class: "muted" }, _t("通过 Android 接收任务完成、失败和待审批提醒，不发送聊天正文。审批与失败会震动，日程提醒有提示音；想调整可在「系统通知设置」里改。退出登录后停止推送。"))
           : enabled() ? null : offHint());
       return;
     }
     if (closable) {
       updatePanel(container, notificationHeading(container, closable),
         notificationStatus(closable),
-        h("button", { type: "button", class: "btn primary", disabled: busy, onclick: () => enabled() ? disable() : enable() }, enabled() ? "关闭本设备通知" : "开启本设备通知"),
+        h("button", { type: "button", class: "btn primary", disabled: busy, onclick: () => enabled() ? disable() : enable() }, enabled() ? _t("关闭本设备通知") : _t("开启本设备通知")),
         ...[...PUSH_SCENES, ...PUSH_MORE].map(scene => sceneSwitch(scene, false)),
-        h("p", { class: "muted" }, "默认只显示会话标题，最后一条消息与紧接着的本轮完成会合并提醒。退出登录后停止推送。"),
-        recoveryNeeded ? h("button", { type: "button", class: "btn", disabled: busy, onclick: () => void restore() }, "重试恢复通知") : null,
-        h("button", { type: "button", class: "btn", disabled: busy || !enabled() || recoveryNeeded, onclick: () => void test() }, "发送测试通知"),
-        h("p", { class: "muted" }, "收不到测试通知时，请检查系统通知权限及网络。系统强制停止应用后可能无法接收。"),
+        h("p", { class: "muted" }, _t("默认只显示会话标题，最后一条消息与紧接着的本轮完成会合并提醒。退出登录后停止推送。")),
+        recoveryNeeded ? h("button", { type: "button", class: "btn", disabled: busy, onclick: () => void restore() }, _t("重试恢复通知")) : null,
+        h("button", { type: "button", class: "btn", disabled: busy || !enabled() || recoveryNeeded, onclick: () => void test() }, _t("发送测试通知")),
+        h("p", { class: "muted" }, _t("收不到测试通知时，请检查系统通知权限及网络。系统强制停止应用后可能无法接收。")),
         ...diagnostics());
       return;
     }
@@ -363,30 +367,30 @@ window.sessionNotifications = (() => {
       on ? PUSH_SCENES.map(scene => sceneSwitch(scene, true)) : [...diagnostics(), offHint()],
       on ? h("button", { type: "button", class: "settings-row settings-fold-row", "data-notification-more": "", "aria-expanded": String(moreOpen), "aria-controls": "notification-more",
         onclick: event => { moreOpen = !moreOpen; event.currentTarget.setAttribute("aria-expanded", String(moreOpen)); const body = container.querySelector("#notification-more"); if (body) body.hidden = !moreOpen; } },
-        h("span", { class: "settings-row-text" }, h("b", {}, "更多选项"), h("p", {}, "正在看的会话也提醒、通知里显示摘要、测试通知")),
+        h("span", { class: "settings-row-text" }, h("b", {}, _t("更多选项")), h("p", {}, _t("正在看的会话也提醒、通知里显示摘要、测试通知"))),
         h("span", { class: "settings-nav-arrow", "aria-hidden": "true" }, "›")) : null,
       on ? h("div", { class: "settings-fold-body", id: "notification-more", hidden: !moreOpen },
         ...PUSH_MORE.map(scene => sceneSwitch(scene, true)),
-        recoveryNeeded ? h("div", { class: "settings-row" }, h("span", { class: "settings-row-text" }, h("b", {}, "通知待恢复"), h("p", {}, "浏览器的推送订阅需要重新登记")),
-          h("button", { type: "button", class: "btn small", disabled: busy, onclick: () => void restore() }, "重试恢复通知")) : null,
-        h("div", { class: "settings-row" }, h("span", { class: "settings-row-text" }, h("b", {}, "收不到通知？"), h("p", {}, "先发一条试试，还不行就检查系统通知设置")),
-          h("button", { type: "button", class: "btn small", disabled: busy || !enabled() || recoveryNeeded, onclick: () => void test() }, "发送测试通知")),
+        recoveryNeeded ? h("div", { class: "settings-row" }, h("span", { class: "settings-row-text" }, h("b", {}, _t("通知待恢复")), h("p", {}, _t("浏览器的推送订阅需要重新登记"))),
+          h("button", { type: "button", class: "btn small", disabled: busy, onclick: () => void restore() }, _t("重试恢复通知"))) : null,
+        h("div", { class: "settings-row" }, h("span", { class: "settings-row-text" }, h("b", {}, _t("收不到通知？")), h("p", {}, _t("先发一条试试，还不行就检查系统通知设置"))),
+          h("button", { type: "button", class: "btn small", disabled: busy || !enabled() || recoveryNeeded, onclick: () => void test() }, _t("发送测试通知"))),
         ...diagnostics()) : null);
   }
   function offHint() {
-    return h("p", { class: "notification-off-hint", "data-notification-off": "" }, "推送没开，回复、本轮结果、审批和日程提醒都不会推到这台设备；开启后再选要推送哪些。");
+    return h("p", { class: "notification-off-hint", "data-notification-off": "" }, _t("推送没开，回复、本轮结果、审批和日程提醒都不会推到这台设备；开启后再选要推送哪些。"));
   }
   function diagnostics() {
-    const d = readDiag(), when = at => new Date(at).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
+    const d = readDiag(), when = at => new Date(at).toLocaleString(_tlang(), { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false });
     if (!d.offs.length && !d.auth401.length) return [];
     return [h("div", { class: "notification-diagnostics muted", "data-notification-diagnostics": "" },
-      h("strong", {}, "诊断记录"),
-      ...d.offs.slice(-3).reverse().map(o => h("p", {}, `${when(o.at)} 关闭：${OFF_REASONS[o.reason] || o.reason}${o.detail ? `（${o.detail}）` : ""}`)),
-      ...d.auth401.slice(-3).reverse().map(a => h("p", {}, `${when(a.at)} 登录失效（401）：${a.path}`)))];
+      h("strong", {}, _t("诊断记录")),
+      ...d.offs.slice(-3).reverse().map(o => h("p", {}, _t("{v1} 关闭：{v2}{v3}", { v1: when(o.at), v2: OFF_REASONS[o.reason] || o.reason, v3: o.detail ? `（${o.detail}）` : "" }))),
+      ...d.auth401.slice(-3).reverse().map(a => h("p", {}, _t("{v1} 登录失效（401）：{path}", { v1: when(a.at), path: a.path }))))];
   }
   function open() {
     if (!dialog) {
-      dialog = h("dialog", { class: "notification-dialog", "aria-label": "本设备会话通知", closedby: "any" });
+      dialog = h("dialog", { class: "notification-dialog", "aria-label": _t("本设备会话通知"), closedby: "any" });
       document.body.append(dialog);
     }
     if (!dialog.open) dialog.showModal(); renderPanel(); void restore();
@@ -395,7 +399,7 @@ window.sessionNotifications = (() => {
     const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     for (const [key, value] of Object.entries({ width: "18", height: "18", viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", "stroke-width": "1.8", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) icon.setAttribute(key, value);
     for (const d of ["M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4", ...(!enabled() ? ["M3 3l18 18"] : [])]) { const path = document.createElementNS(icon.namespaceURI, "path"); path.setAttribute("d", d); icon.append(path); }
-    return h("button", { type: "button", class: "rt-icon-link", "data-notification-button": "", "aria-label": "通知设置", title: enabled() ? (recoveryNeeded ? "会话通知待恢复" : "会话通知已开启") : "开启会话通知", onclick: open }, icon);
+    return h("button", { type: "button", class: "rt-icon-link", "data-notification-button": "", "aria-label": _t("通知设置"), title: enabled() ? (recoveryNeeded ? _t("会话通知待恢复") : _t("会话通知已开启")) : _t("开启会话通知"), onclick: open }, icon);
   }
   window.addEventListener("load", () => { notificationEntry(); void restore(); });
   // 只由 visibilitychange 触发一次设备核对：focus 紧跟着到达时不重复 GET / activate。
@@ -410,7 +414,7 @@ window.sessionNotifications = (() => {
   });
   setInterval(() => void presence(), 20000);
   function panel() {
-    embeddedPanel = h("section", { class: "card settings-card notification-settings-panel", "aria-label": "本设备通知" });
+    embeddedPanel = h("section", { class: "card settings-card notification-settings-panel", "aria-label": _t("本设备通知") });
     drawPanel(embeddedPanel, false); void restore(); return embeddedPanel;
   }
   return { supported, panel, enabled, button: createButton, open, disable, restore, stopForLogout, readingUpdated, noteAuthFailure };

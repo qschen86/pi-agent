@@ -1,6 +1,6 @@
 import type { ModelInvocationPort } from '@pi-agent/model-port';
 import { reviewTopics } from './topic-review.js';
-import { captureSessions, type ManualMarks } from './capture.js';
+import { captureSessionsAsync, type ManualMarks } from './capture.js';
 import { distillSession, isMemoryMeta, type DistillDrops } from './distill.js';
 import { adoptLegacyMark, applyFuse, applyRedistill, earlierOf, heldOf, lastFullRunAt, legacyDigestHash, messageId, scopeLabel, summarize, workOf, type RedistillScope } from './incremental.js';
 import { SCOPE_JUDGE_VERSION, judgeScopes } from './scope-judge.js';
@@ -65,7 +65,7 @@ export async function runPipeline(prev: PipelineState, opts: PipelineRunOptions)
   const run: RunRecord = { at: now.toISOString(), durationMs: 0, trigger: opts.trigger ?? 'manual', sessions: 0, changedSessions: 0, distillCalls: 0, observationsAdded: 0, observationsRemoved: 0, attachCalls: 0, statementCalls: 0, modelFailures: 0, topicsPublic: 0, topicsMaterial: 0, error: null };
   const drops: DistillDrops = { ungrounded: 0, timePoint: 0, invalid: 0, meta: 0 };
 
-  const cap = captureSessions({ dataDir: opts.dataDir, ...(opts.since ? { since: opts.since } : {}), ...(opts.manualMarks ? { manualMarks: opts.manualMarks } : {}) });
+  const cap = await captureSessionsAsync({ dataDir: opts.dataDir, ...(opts.since ? { since: opts.since } : {}), ...(opts.manualMarks ? { manualMarks: opts.manualMarks } : {}) });
   const sessions = opts.limit ? cap.sessions.slice(-opts.limit) : cap.sessions;
   run.sessions = sessions.length;
 

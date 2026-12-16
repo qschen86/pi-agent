@@ -1,4 +1,14 @@
 import { readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+
+const ACTOR_YIELD_MS = 8;
+const takeActorLine = (line: string, out: Map<string, string>): void => {
+  if (!line.includes('"operationId"') || !(line.includes('"type":"turn"') || line.includes('"type":"create"'))) return;
+  try {
+    const d = JSON.parse(line) as { type?: string; operationId?: string; actor?: unknown };
+    if ((d.type === 'turn' || d.type === 'create') && d.operationId && typeof d.actor === 'string') out.set(d.operationId, d.actor);
+  } catch { /* 半行 */ }
+};
 
 /**
  * 谁发的这条消息：只有人亲手发的才算“用户消息”，才能进记忆（实时 / 定时都一样）；
@@ -19,12 +29,22 @@ export function readActorIndex(auditFile: string): Map<string, string> {
   const out = new Map<string, string>();
   let text: string;
   try { text = readFileSync(auditFile, 'utf8'); } catch { return out; }
+  for (const line of text.split('\n')) takeActorLine(line, out);
+  return out;
+}
+
+/** 异步版：账本审计十几 MB，读和解析期间分批让出事件循环，避免卡住服务。 */
+export async function readActorIndexAsync(auditFile: string): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  let text: string;
+  try { text = await readFile(auditFile, 'utf8'); } catch { return out; }
+  let lastYield = Date.now(), n = 0;
   for (const line of text.split('\n')) {
-    if (!line.includes('"operationId"') || !(line.includes('"type":"turn"') || line.includes('"type":"create"'))) continue;
-    try {
-      const d = JSON.parse(line) as { type?: string; operationId?: string; actor?: unknown };
-      if ((d.type === 'turn' || d.type === 'create') && d.operationId && typeof d.actor === 'string') out.set(d.operationId, d.actor);
-    } catch { /* 半行 */ }
+    takeActorLine(line, out);
+    if ((++n & 255) === 0 && Date.now() - lastYield >= ACTOR_YIELD_MS) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      lastYield = Date.now();
+    }
   }
   return out;
 }

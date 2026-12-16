@@ -8,9 +8,10 @@ import {startSessionCapabilityMcp} from '@pi-agent/capability-gateway';
 import type {CapabilityGateway, SessionCapabilityMcp} from '@pi-agent/capability-gateway';
 import {startPlatformBrowser, verifyScreenshotReceipt, screenshotReportProblems, type AcceptanceAuthProvider} from "./platform-browser.js";
 import {SCREENSHOT_INSTRUCTIONS} from "../../pi-runtime/src/screenshot-policy.mjs";
-import {LINK_READ_INSTRUCTIONS} from "./public-link-reader.js";
+import { platformPrompts } from "./platform-prompts-en.js";
 import { webActivity, type WebActivityItem } from "./web-activity.js";
-import { PROCESS_CLEANUP_INSTRUCTIONS, runtimeRecordInstructions, platformChecks, platformInjections, type PlatformCheckItem, type PlatformInjectionItem } from "./platform-injection.js";
+import { chatDraftFor } from "./chat-draft.js";
+import { CHAT_MODE_DRAFT_INSTRUCTIONS, CHAT_MODE_INSTRUCTIONS, CHAT_PLAN_EXIT_DENIED, platformChecks, platformInjections, type PlatformCheckItem, type PlatformInjectionItem } from "./platform-injection.js";
 import { snapshotWorkspace, changedFilesSince, type WorkspaceSnapshot } from "./workspace-evidence.js";
 import { attributeBoundary, boundaryChanges, boundaryNotice, snapshotBoundary, type BoundarySnapshot } from "./boundary-watch.js";
 import { DESIGN_POLISH_FIX, POLISH_BACKGROUND_MINUTES, designPolishCard, designPolishProblemLines, designPolishReminderBlock, isPolishBudgetReason, isPolishUiFile, polishUnchecked, visualBaselineNote, type DesignPolishCard, type DesignPolishChecker, type DesignPolishResult } from "./design-polish.js";
@@ -25,7 +26,8 @@ import { activeRulesOf, composeFeedback, memoryCheckResults, probeIdsOf, refresh
 import { platformLookups, type PlatformLookupItem } from "./platform-memory-lookups.js";
 import { sessionImageIndex } from "./image-index.js";
 import { PLATFORM_SKILLS_ROOT, preparePlatformPrompt, prependPlatformPreamble, type PlatformSkillInfo } from "./platform-skills.js";
-import { PRESENTATION_POLICY, planPresentationPolicy } from "./presentation-policy.js";
+import { planPresentationPolicy } from "./presentation-policy.js";
+import { localeInstructions, sessionLocaleOf, type SessionLocale } from "./locale-instructions.js";
 import { PlatformSkillSwitches } from "./platform-skill-switches.js";
 import { UI_REPORT_FIX, UI_SKILL_ID, uiReportProblems } from "./ui-report-check.js";
 import { confirmScopeRules, doneCard, inspectionText, inspectionTrigger, inspectionUpdates, outputPath, progressCard, recentLockRecords, recentRunFiles, scopeCardFromMenu, scopeCardWithRules, startedCard, submitScopeSelection, supersededCard } from "./ui-inspection-card.js";
@@ -51,7 +53,7 @@ import { runSmoke, type SmokeOptions, type SmokeOutcome, type UpgradeCheckRecord
 import { EventEmitter } from "node:events";
 import { dirname, join } from "node:path";
 import { existsSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
-import { assessCacheHandoff, assessLargeContext, buildTranscript, estimateContextTokens, handoffPreamble, handoffTitle, handoffTail, type CacheHandoffAssessment, type LargeContextHint } from "./cache-handoff.js";
+import { assessCacheHandoff, assessLargeContext, buildTranscript, estimateContextTokens, handoffPreamble, handoffTitle, handoffTail, upgradePreamble, type CacheHandoffAssessment, type LargeContextHint } from "./cache-handoff.js";
 import { buildTurnCacheStats, CacheMonitor, computePrefixFingerprint, summarizeCacheHealth, type CacheAlertEvent, type CacheHealthSummary, type PrefixFingerprint } from "./cache-monitor.js";
 import { buildTurnContextStats } from "./context-stats.js";
 import { PiDriver } from "./pi.js";
@@ -82,7 +84,7 @@ import type { ImageAttachment, MaterializedSessionFile } from "./attachments.js"
 import type { ModelInvocationPort } from "@pi-agent/model-port";
 import { pendingSessionTitle, SessionTitleWorker } from "./session-title.js";
 import { QUOTA_RESUME_MARGIN_MS, QUOTA_RESUME_MAX_STREAK, QUOTA_RESUME_PROMPT, filterQuotaWindowsForModel, isQuotaExpiryWindow, planQuotaResume, stillExhaustedUntil } from "./quota-resume.js";
-import { AUTO_REDEPLOY_LIMIT, RETRY_REPLY, canonicalizeQuickActions, lastAssistantMessage, lastDeploymentOutcome, lastTurnEnd, quotaInterruptedReplies, QuickReplyService, withDeploymentPriority, withPhasePlanGuard } from "./quick-replies.js";
+import { AUTO_REDEPLOY_LIMIT, RETRY_REPLY, canonicalizeQuickActions, isUpgradeConsent, lastAssistantMessage, lastDeploymentOutcome, lastTurnEnd, quotaInterruptedReplies, QuickReplyService, withDeploymentPriority, withPhasePlanGuard } from "./quick-replies.js";
 import type { QuickReplyResult } from "./quick-replies.js";
 import { PhasePlanService, applyDeploymentEventToPhasePlan, applyManualPhaseEdit, extractPhaseTurnContext, formatPhasePlanForPrompt, remainingPhases } from "./phase-plan.js";
 import type { ManualPhaseEdit, SessionPhasePlan } from "./phase-plan.js";
@@ -113,6 +115,11 @@ export interface FolderListing {
 /** 给人看的工作目录：独立 worktree 的会话显示原来选的目录（仓库根 + 子目录），而不是 .pi-worktrees/<会话> */
 export function sessionDisplayWorkspace(b: Pick<SessionBinding, "workspace" | "worktree">): string {
   return b.worktree ? (b.worktree.subdir ? join(b.worktree.repoRoot, b.worktree.subdir) : b.worktree.repoRoot) : b.workspace;
+}
+
+/** 聊天优先（v4.37）的会话阶段只有两种：问答会话 = chat；其余（开始改之后、一开始就能改文件、老会话）一律 build */
+export function sessionStage(b: Pick<SessionBinding, "mode">): "chat" | "build" {
+  return b.mode === "chat" ? "chat" : "build";
 }
 
 export class RuntimeError extends Error {
@@ -269,11 +276,15 @@ export interface CreateInput {
   noteRef?: { noteId: string };
   platformSkillsExclude?: string[];
   recommendationRef?: import("./types.js").RecommendationRef;
+  /** 发起这次创建的界面语言（服务端按 cookie 认定）；en 记在会话上，中文不写 */
+  locale?: SessionLocale;
   deferFirstTurn?: boolean;
   /** 路由入口用：当前正在部署排空时，自动改为只建会话、首条消息进排队（不启动原生执行）。 */
   deferWhenDraining?: boolean;
   /** 在会话自己的 git worktree 里改（从 main 切出）；只用于普通单会话 */
   worktree?: boolean;
+  /** 问答会话（v4.37）：不建 worktree、权限固定为只读档；需要改文件时由 upgradeSession 换成能改文件的会话 */
+  mode?: "chat";
   /** 平台内部会话：不进会话列表（接口不接受这个字段，只由平台自己发起） */
   internal?: true;
   /** 内部：缓存变冷后从旧会话接续（handoffSession 设置，接口不接受）：接管旧会话的 worktree，并记下来源 */
@@ -1264,6 +1275,12 @@ export class RuntimeSessionManager extends EventEmitter {
   }
 
   async create(input: CreateInput, actor: string): Promise<{ session: SessionBinding; operation: OperationRecord; replayed: boolean }> {
+    if (input.mode === "chat") {
+      if (input.roomRef || input.comparisonRef || input.projectRef || input.evaluation || input.role) throw new RuntimeError("问答会话只用于普通单聊", 400, "RT_INPUT");
+      // 问答阶段只读、不建 worktree：要改文件时 upgradeSession 再新建能改文件的会话
+      const { worktree: _wt, ...rest } = input;
+      input = { ...rest, mode: "chat", permissionMode: readOnlyPermissionMode(input.runtimeKind) };
+    }
     const key = String(input.idempotencyKey ?? "").trim();
     if (!/^[A-Za-z0-9_-]{8,80}$/.test(key)) throw new RuntimeError("缺少有效的 idempotencyKey", 400, "RT_INPUT");
     // 网关超时后页面会用同一个键重试：第一次还没落盘时，重试若并发往下走会再检出一份 worktree（成了没人认领的孤儿）。
@@ -1342,6 +1359,8 @@ export class RuntimeSessionManager extends EventEmitter {
       ...(input.recordSourceRefs ? {recordSourceRefs:structuredClone(input.recordSourceRefs)} : {}),
       ...(input.platformSkillsExclude?.length ? { platformSkillsExclude: [...input.platformSkillsExclude] } : {}),
       ...(input.recommendationRef ? { recommendationRef: structuredClone(input.recommendationRef) } : {}),
+      ...(input.locale === "en" ? { locale: "en" as const } : {}),
+      ...(input.mode === "chat" ? { mode: "chat" as const } : {}),
       ...(worktree ? { worktree } : {}),
       ...(input.handoff?.phasePlan ? { phasePlan: structuredClone(input.handoff.phasePlan) } : {}),
       ...(input.handoff ? { handoff: { from: input.handoff.from, at: input.handoff.at, reason: input.handoff.reason, ...(input.handoff.idleMs !== undefined ? { idleMs: input.handoff.idleMs } : {}), ...(input.handoff.contextTokens !== undefined ? { contextTokens: input.handoff.contextTokens } : {}) } } : {}),
@@ -1985,6 +2004,7 @@ export class RuntimeSessionManager extends EventEmitter {
       // 新的用户消息让上一条回复的推荐操作标签失效；新一轮结束后由快捷回复重新写入。
       delete x.quickAction;
       delete x.quickReplies;
+      delete x.choiceHint;
       // 任何新的一轮都取消待执行的额度续聊；自动续聊带着累计次数，人发的消息则把次数清零
       const mismatchPending = !!x.quotaResume?.mismatch;
       delete x.quotaResume;
@@ -2304,6 +2324,8 @@ export class RuntimeSessionManager extends EventEmitter {
         const b = this.store.binding(pid), head = b?.outbox?.find(m => !m.scheduledFor || Date.parse(m.scheduledFor) <= Date.now());
         if (!b || !head || b.outboxPaused || b.archived || b.conflict || head.steering) return;
         if (this.running.has(pid) || b.turns.at(-1)?.completionPending || b.status !== "idle" || b.turns.some(t => ["queued", "running", "waiting-input"].includes(t.status))) return;
+        // 问答会话（v4.37）：页面当时以为还在运行、把「开始改」的同意放进了排队——发出时照样升级，不当普通问答发给只读会话
+        if (this.outboxUpgrade(b, head)) { await this.upgradeQueued(pid, head); return; }
         try {
           const r = await this.sendTurn(pid, { idempotencyKey: `q-${head.messageId}`, prompt: head.prompt, attachmentIds: (head.attachments ?? []).map(a => a.attachmentId), expectedRevision: b.bindingRevision, ...(head.effort ? { effort: head.effort } : {}), outbox: { messageId: head.messageId, digest: outboxDigest(head) }, ...(head.origin ? { origin: head.origin } : {}), ...(head.segments?.length ? { segments: head.segments } : {}) }, head.actor);
           this.store.audit({ type: "outbox-sent", platformSessionId: pid, messageId: head.messageId, turnNo: r.operation.turnNo ?? null });
@@ -2317,6 +2339,24 @@ export class RuntimeSessionManager extends EventEmitter {
         }
       }
     } finally { this.outboxSending.delete(pid); this.armReservation(pid); }
+  }
+
+  /** 排队的这条是不是在同意「开始改」：只认问答会话、队里只剩这一条、末尾那条回复的推荐里有「开始改」 */
+  private outboxUpgrade(b: SessionBinding, head: OutboxMessage): boolean {
+    if (b.mode !== "chat" || b.outbox?.length !== 1 || !b.quickReplies || !this.quickKeyCurrent(b.platformSessionId, b.quickReplies.eventKey)) return false;
+    return isUpgradeConsent(head.prompt, b.quickReplies.replies);
+  }
+  private async upgradeQueued(pid: string, head: OutboxMessage): Promise<void> {
+    try {
+      const r = await this.upgradeSession(pid, { idempotencyKey: `q-${head.messageId}`, prompt: head.prompt, outboxMessageId: head.messageId, ...(head.attachments?.length ? { attachmentIds: head.attachments.map(a => a.attachmentId) } : {}) }, head.actor);
+      // 旧问答会话已归档：这条已经作为新会话的第一条发出，从旧会话的排队里拿掉
+      this.store.updateBinding(pid, x => { x.outbox = x.outbox?.filter(m => m.messageId !== head.messageId); if (!x.outbox?.length) { delete x.outbox; delete x.outboxPaused; } }, undefined, { bump: false });
+      this.store.audit({ type: "outbox-upgraded", platformSessionId: pid, messageId: head.messageId, to: r.session.platformSessionId });
+      this.emit("session", { platformSessionId: pid });
+    } catch (e) {
+      const code = (e as { code?: string }).code ?? "";
+      if (code !== "RT_BUSY") this.pauseOutbox(pid, `自动发送失败：${(e as Error).message}`, code === "RT_DRAINING");
+    }
   }
 
   /** V3.0：角色行为验收证据（第三层）。只记验收结论引用，不改会话版本号 */
@@ -2395,7 +2435,7 @@ export class RuntimeSessionManager extends EventEmitter {
     // Partial responses keep the old baseline, so a later status/text update of the same native step is read again.
     if (!result.active && (result.fingerprint !== previous || streamedKeys.size !== (b.nativeFingerprint.streamedKeys?.length ?? 0))) this.store.updateBinding(pid, x => { x.nativeFingerprint = { value: result.fingerprint, checkedAt: new Date().toISOString(), ...(streamedKeys.size ? { streamedKeys: [...streamedKeys] } : {}) }; }, undefined, { bump: false, guard: x => sameTurn(x) && x.nativeFingerprint?.value === previous });
     if (changed) {
-      this.store.updateBinding(pid, x => { delete x.quickReplies; delete x.quickAction; }, undefined, { bump: false, guard: sameTurn });
+      this.store.updateBinding(pid, x => { delete x.quickReplies; delete x.quickAction; delete x.choiceHint; }, undefined, { bump: false, guard: sameTurn });
       this.store.audit({ type: "native-background-continuation", platformSessionId: pid, turnNo: turn.turnNo, previous, fingerprint: result.fingerprint, active: result.active });
       this.emit("session", { platformSessionId: pid }); this.emit("directory", {});
       if (!result.active) void this.finalQuickReplies(pid).catch(() => {});
@@ -2630,8 +2670,17 @@ export class RuntimeSessionManager extends EventEmitter {
       }
       return;
     }
+    // 问答会话的权限固定在只读档：旧版本允许在「本轮选项」里改，存下的别的权限 / 待生效权限在派发前收回
+    if (b.mode === "chat" && (b.permissionMode !== readOnlyPermissionMode(b.runtimeKind) || b.pendingPermissionMode)) {
+      const ro = permissionOption(b.runtimeKind, readOnlyPermissionMode(b.runtimeKind))!;
+      this.store.updateBinding(pid, x => {
+        x.permissionMode = ro.id; x.permissionLabel = ro.label;
+        delete x.pendingPermissionMode; delete x.pendingPermissionAfterTurn; delete x.approvalGrant;
+      });
+      this.store.audit({ type: "chat-permission-reset", platformSessionId: pid, previous: b.pendingPermissionMode ?? b.permissionMode, mode: ro.id });
+    }
     // Keep the active turn and its approval handling on the old policy until a new dispatch.
-    if (b.pendingPermissionMode && op.turnNo! > (b.pendingPermissionAfterTurn ?? 0)) {
+    if (b.mode !== "chat" && b.pendingPermissionMode && op.turnNo! > (b.pendingPermissionAfterTurn ?? 0)) {
       const next = this.sessionPermissionOptions(b).find(p => p.id === b.pendingPermissionMode);
       if (!next) {
         this.observeSlot(op, b, "not-executed");
@@ -2870,15 +2919,17 @@ export class RuntimeSessionManager extends EventEmitter {
       const recordBinding = this.store.binding(pid) ?? b;
       const roleInstructionsSupported = this.profile(recordBinding.runtimeKind)?.capabilities.roleInstructions?.status === "supported";
       const recordAccess = roleInstructionsSupported && !recordBinding.evaluation && !(recordBinding.roomRef && recordBinding.permissionMode === readOnlyPermissionMode(recordBinding.runtimeKind)) ? this.recordAccessProvider?.(recordBinding,turn.clientMessageId) : undefined;
-      if(recordAccess)roleInstructions=[roleInstructions,runtimeRecordInstructions(recordAccess)].filter(Boolean).join("\n\n");
+      // 固定的平台提示块按会话语言出中文 / 英文版（多语言 v4.36）
+      const prompts = platformPrompts(recordBinding.locale);
+      if(recordAccess)roleInstructions=[roleInstructions,prompts.record(recordAccess)].filter(Boolean).join("\n\n");
       if (!b.evaluation && !(b.roomRef && b.permissionMode === readOnlyPermissionMode(b.runtimeKind))) {
         platformBrowser = await startPlatformBrowser({sessionId:pid,turnId:turn.clientMessageId,workspace:b.workspace,outputDir:join(b.workspace,".platform-browser",pid),event:e=>sink.event(e),...(this.acceptanceAuthProvider?{acceptanceAuth:this.acceptanceAuthProvider}:{})});
         run.closeBrowser=platformBrowser.dispose;
         if (roleInstructionsSupported) {
-          roleInstructions=[roleInstructions,SCREENSHOT_INSTRUCTIONS,LINK_READ_INSTRUCTIONS,PROCESS_CLEANUP_INSTRUCTIONS].filter(Boolean).join("\n\n");
+          roleInstructions=[roleInstructions,prompts.browserAcceptance,prompts.linkRead,prompts.processCleanup].filter(Boolean).join("\n\n");
         } else if (turnNo === 1 && !remediationTurn) {
           // 不支持系统提示追加的 runtime（如 QoderCN）：将运行红线降级拼入首轮前言，避免静默丢失却照常受回合结束强约束拦截
-          const runtimeRules = ["【平台运行规范】本会话运行红线（不必复述）：", SCREENSHOT_INSTRUCTIONS, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS].join("\n");
+          const runtimeRules = [prompts.runtimeRulesHeader, prompts.browserAcceptance, prompts.linkRead, prompts.processCleanup].join("\n");
           dispatchPrompt = prependPlatformPreamble(runtimeRules, dispatchPrompt);
         }
       }
@@ -2889,9 +2940,19 @@ export class RuntimeSessionManager extends EventEmitter {
         off: !!this.store.settings().presentationPolicyByRuntime?.[b.runtimeKind]?.off
       });
       if (presentation.mark) this.store.updateBinding(pid, (x) => { x.presentationPolicy = true; }, undefined, { bump: false });
-      if (presentation.channel === "role-instructions") roleInstructions = [roleInstructions, PRESENTATION_POLICY].filter(Boolean).join("\n\n");
-      else if (presentation.channel === "preamble") dispatchPrompt = prependPlatformPreamble(PRESENTATION_POLICY, dispatchPrompt);
-      if (b.capabilityGateway && this.capabilityGateway && !b.evaluation && !b.roomRef && b.permissionMode !== readOnlyPermissionMode(b.runtimeKind) && b.permissionMode !== 'plan') {
+      if (presentation.channel === "role-instructions") roleInstructions = [roleInstructions, prompts.presentation].filter(Boolean).join("\n\n");
+      else if (presentation.channel === "preamble") dispatchPrompt = prependPlatformPreamble(prompts.presentation, dispatchPrompt);
+      // 会话语言（v4.36）：英文会话让模型用英文回复。支持系统提示追加的每轮带上；其余 runtime 在用户发的轮次前言里带一句。
+      const languageNote = localeInstructions(recordBinding.locale, platformPromptOn);
+      if (languageNote && roleInstructionsSupported) roleInstructions = [roleInstructions, languageNote].filter(Boolean).join("\n\n");
+      else if (languageNote && humanTurn) dispatchPrompt = prependPlatformPreamble(languageNote, dispatchPrompt);
+      // 问答会话（v4.37）：只读，要改文件先问用户；每轮都带（压缩不丢），不支持系统提示追加的 runtime 在用户发的轮次前言里带。
+      // Pi / Claude 问答阶段可以在草稿区出设计稿（chatDraft 交给 driver 放开 .ui-refinement-runs/ 与出稿脚本）
+      const chatDraft = chatDraftFor(recordBinding, { ...(this.platformSkillsRoot !== undefined ? { skillsRoot: this.platformSkillsRoot } : {}), uiSkillEnabled: !this.platformSkillSwitches || this.platformSkillSwitches.enabled(UI_SKILL_ID) });
+      const chatModeText = chatDraft ? CHAT_MODE_DRAFT_INSTRUCTIONS : CHAT_MODE_INSTRUCTIONS;
+      if (recordBinding.mode === "chat" && roleInstructionsSupported) roleInstructions = [roleInstructions, chatModeText].filter(Boolean).join("\n\n");
+      else if (recordBinding.mode === "chat" && humanTurn) dispatchPrompt = prependPlatformPreamble(chatModeText, dispatchPrompt);
+      if (b.capabilityGateway && this.capabilityGateway && !b.evaluation && !b.roomRef && effectivePermissionMode(b) !== readOnlyPermissionMode(b.runtimeKind) && effectivePermissionMode(b) !== 'plan') {
         const approve=async (req:{id:string;title:string;action:string;scope:string;params?:unknown},signal?:AbortSignal)=>{
           const result=await sink.approval({nativeRequestId:req.id,kind:'tool',title:req.title,action:req.action,scope:req.scope,source:'外部能力网关',params:req.params,requiresExplicitApproval:true},signal);return result.approve;
         };
@@ -2971,6 +3032,7 @@ export class RuntimeSessionManager extends EventEmitter {
         permissionMode: effectivePermissionMode(b),
         // 群聊只读成员：工具收紧到只读；可写成员（独立 worktree）按所选权限走审批
         ...(b.roomRef && b.permissionMode === readOnlyPermissionMode(b.runtimeKind) ? { readOnlyRoom: true } : {}),
+        ...(chatDraft ? { chatDraft } : {}),
         ...(roleInstructions ? { roleInstructions } : {}),
         ...(b.evaluation ? { evaluation: structuredClone(b.evaluation) } : {}),
         ...(privacyProxyArg ? { privacyProxy: privacyProxyArg } : {}),
@@ -4295,12 +4357,35 @@ export class RuntimeSessionManager extends EventEmitter {
   }
 
   /** 手动接力的可用性：不看缓存，只看会话本身能不能被接走（普通单会话、没归档、没冲突） */
-  private relayAssessment(b: SessionBinding): { eligible: boolean; skip?: string; idleMs?: number; contextTokens?: number } {
+  private relayAssessment(b: SessionBinding, sendingOutbox?: string): { eligible: boolean; skip?: string; idleMs?: number; contextTokens?: number } {
     if (b.archived) return { eligible: false, skip: "archived" };
     if (b.roomRef || b.comparisonRef || b.projectRef || b.evaluation) return { eligible: false, skip: "not-plain-session" };
     if (b.conflict) return { eligible: false, skip: "conflict" };
-    if (b.outbox?.length) return { eligible: false, skip: "outbox-pending" };
+    // 正在发出的那条排队消息（排队的「开始改」）本身不算「还有排队没发」
+    if (b.outbox?.some(m => m.messageId !== sendingOutbox)) return { eligible: false, skip: "outbox-pending" };
     return { eligible: true };
+  }
+
+  /** 升级用的审批档：新建会话最近一次的选择 → 新建默认 → runtime 默认；只认这个 runtime 支持且不是只读的档 */
+  private upgradePermission(kind: RuntimeKind): PermissionMode | undefined {
+    const s = this.settings();
+    for (const v of [s.newSessionPreferences?.drafts?.[kind]?.permissionMode, s.defaultSessionByRuntime?.[kind]?.permissionMode]) {
+      if (v && permissionOption(kind, v) && v !== readOnlyPermissionMode(kind)) return v as PermissionMode;
+    }
+    return undefined;
+  }
+
+  /**
+   * 问答会话升级（v4.37）：用户同意「开始改」后，新建一个能改文件的会话（同 runtime、同目录、git 仓库里建独立 worktree），
+   * 带上整段问答，问答会话归档。界面上把两者当作同一个会话（来源消息接在最前、已归档列表不出现旧的那个）。
+   */
+  async upgradeSession(platformSessionId: string, input: { idempotencyKey: string; prompt: string; attachmentIds?: string[]; outboxMessageId?: string }, actor: string): Promise<{ session: SessionBinding; operation: OperationRecord; replayed: boolean; handedOffFrom: string; archiveError?: string }> {
+    const prior = this.store.operationByKey(String(input.idempotencyKey ?? "").trim());
+    if (prior?.kind === "create") return { session: this.store.binding(prior.platformSessionId)!, operation: prior, replayed: true, handedOffFrom: platformSessionId };
+    const old = this.managed(platformSessionId);
+    if (old.mode !== "chat") throw new RuntimeError("这个会话已经可以改文件，不需要升级", 409, "RT_NOT_CHAT");
+    if (!String(input.prompt ?? "").trim()) throw new RuntimeError("缺少要发送的内容", 400, "RT_INPUT");
+    return this.handoffSession(platformSessionId, { idempotencyKey: input.idempotencyKey, prompt: input.prompt, ...(input.attachmentIds?.length ? { attachmentIds: input.attachmentIds } : {}), ...(input.outboxMessageId ? { outboxMessageId: input.outboxMessageId } : {}), reason: "upgrade" }, actor);
   }
 
   /**
@@ -4308,13 +4393,14 @@ export class RuntimeSessionManager extends EventEmitter {
    * 首条消息 = 接续说明（旧会话记录位置 + 最近一问一答）+ 本次要发的内容。不调用任何模型做摘要。
    * 新会话建成之后才归档旧会话；建不成就什么都不动，调用方照常续旧会话。
    */
-  async handoffSession(platformSessionId: string, input: { idempotencyKey: string; prompt: string; attachmentIds?: string[]; effort?: string; reason: "quota-resume" | "manual" | "relay" | "large-context"; relay?: { runtimeKind: RuntimeKind; model?: string; effort?: string; permissionMode?: PermissionMode }; quotaResumeStreak?: number; quotaMismatchRechecked?: boolean }, actor: string): Promise<{ session: SessionBinding; operation: OperationRecord; replayed: boolean; handedOffFrom: string; archiveError?: string }> {
+  async handoffSession(platformSessionId: string, input: { idempotencyKey: string; prompt: string; attachmentIds?: string[]; effort?: string; reason: "quota-resume" | "manual" | "relay" | "large-context" | "upgrade"; relay?: { runtimeKind: RuntimeKind; model?: string; effort?: string; permissionMode?: PermissionMode }; quotaResumeStreak?: number; quotaMismatchRechecked?: boolean; outboxMessageId?: string }, actor: string): Promise<{ session: SessionBinding; operation: OperationRecord; replayed: boolean; handedOffFrom: string; archiveError?: string }> {
     // 同一个请求键重放（网络重试）：直接返回已建好的新会话，不再检查旧会话（它这时已经归档了）
     const prior = this.store.operationByKey(String(input.idempotencyKey ?? "").trim());
     if (prior?.kind === "create") return { session: this.store.binding(prior.platformSessionId)!, operation: prior, replayed: true, handedOffFrom: platformSessionId };
     const old = this.managed(platformSessionId);
     // 手动接力不看缓存冷不冷，也不要求旧会话有原生会话（可以换 runtime）：只要是普通单会话、没归档、没冲突
-    const a = input.relay ? this.relayAssessment(old) : this.cacheHandoff(platformSessionId);
+    const upgrade = input.reason === "upgrade";
+    const a = input.relay || upgrade ? this.relayAssessment(old, input.outboxMessageId) : this.cacheHandoff(platformSessionId);
     if (!a.eligible) throw new RuntimeError(`这个会话现在不能新开接续（${a.skip}）`, 409, "RT_HANDOFF_UNAVAILABLE");
     if (this.running.has(platformSessionId) || old.turns.some((t) => ["queued", "running", "waiting-input"].includes(t.status))) throw new RuntimeError("会话正在运行，不能新开接续", 409, "RT_BUSY");
     const target = input.relay?.runtimeKind ?? old.runtimeKind;
@@ -4324,15 +4410,18 @@ export class RuntimeSessionManager extends EventEmitter {
     const dir = join(this.store.dir, "handoffs");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const transcriptPath = join(dir, `${platformSessionId}.md`);
-    writeFileSync(transcriptPath, buildTranscript(old.title, events), { mode: 0o600 });
-    const preamble = handoffPreamble({ title: old.title, platformSessionId, transcriptPath, ...(a.idleMs !== undefined ? { idleMs: a.idleMs } : {}), ...(a.contextTokens !== undefined ? { contextTokens: a.contextTokens } : {}), ...(input.relay ? { relay: { fromRuntime: old.runtimeKind, toRuntime: target } } : {}), ...(input.reason === "large-context" ? { largeContext: true } : {}), tail: handoffTail(events), ...(old.phasePlan ? { phasePlan: old.phasePlan } : {}) });
+    const transcriptText = buildTranscript(old.title, events);
+    writeFileSync(transcriptPath, transcriptText, { mode: 0o600 });
+    const preamble = upgrade ? upgradePreamble({ transcriptPath, transcript: transcriptText, tail: handoffTail(events) }) : handoffPreamble({ title: old.title, platformSessionId, transcriptPath, ...(a.idleMs !== undefined ? { idleMs: a.idleMs } : {}), ...(a.contextTokens !== undefined ? { contextTokens: a.contextTokens } : {}), ...(input.relay ? { relay: { fromRuntime: old.runtimeKind, toRuntime: target } } : {}), ...(input.reason === "large-context" ? { largeContext: true } : {}), tail: handoffTail(events), ...(old.phasePlan ? { phasePlan: old.phasePlan } : {}) });
     // 接力：模型 / 推理强度 / 权限由调用方按新建会话的偏好给（没给就用 runtime 默认）；其余沿用旧会话
     const model = input.relay ? input.relay.model : old.requestedModel;
     const effort = input.relay ? (input.relay.effort || undefined) : (input.effort ?? old.requestedEffort);
-    const permissionMode = input.relay ? input.relay.permissionMode : old.permissionMode;
+    // 升级（v4.37）：问答阶段是只读档，能改文件的会话用新建会话最近一次选的审批（没有就 runtime 默认）
+    const permissionMode = upgrade ? this.upgradePermission(old.runtimeKind) : input.relay ? input.relay.permissionMode : old.permissionMode;
+    const upgradeWorktree = upgrade && !!(await gitWorkspaceInfo(old.workspace).catch(() => undefined));
     const at = new Date().toISOString();
     // 首条消息 = 平台接续说明 + 正文：额度续聊 / 接力的正文是平台写的；手动新开时正文是用户刚输入的话
-    const handoffSegment: MessageSegment = { origin: originOf("harness.handoff", { causedBy: platformSessionId }), ref: { type: "handoff", id: platformSessionId } };
+    const handoffSegment: MessageSegment = { origin: originOf(upgrade ? "harness.upgrade" : "harness.handoff", { causedBy: platformSessionId }), ref: { type: "handoff", id: platformSessionId } };
     const handoffOrigin: { origin: MessageOrigin; segments?: MessageSegment[] } = input.reason === "quota-resume"
       ? { origin: originOf("harness.quota-resume", { causedBy: platformSessionId }) }
       : input.reason === "relay" || !input.prompt.trim()
@@ -4340,7 +4429,8 @@ export class RuntimeSessionManager extends EventEmitter {
         : { origin: webUserOrigin(actor), segments: [handoffSegment, { origin: webUserOrigin(actor), text: bounded(input.prompt, LIMITS.message).text }] };
     const created = await this.create({
       idempotencyKey: input.idempotencyKey, runtimeKind: target, workspace: old.workspace, ...handoffOrigin,
-      prompt: `${preamble}\n${input.prompt}`, title: handoffTitle(old),
+      prompt: `${preamble}\n${input.prompt}`, title: upgrade ? old.title : handoffTitle(old),
+      ...(upgradeWorktree ? { worktree: true } : {}),
       ...(model ? { model } : {}), ...(effort ? { effort } : {}),
       ...(permissionMode ? { permissionMode } : {}),
       confirmedProfileVersion: profile?.checkedAt ?? "",
@@ -4349,6 +4439,8 @@ export class RuntimeSessionManager extends EventEmitter {
       ...(old.noteRef ? { noteRef: old.noteRef } : {}),
       ...(old.recordSourceRefs ? { recordSourceRefs: old.recordSourceRefs } : {}),
       ...(old.platformSkillsExclude?.length ? { platformSkillsExclude: old.platformSkillsExclude } : {}),
+      // 接续会话沿用旧会话的语言（v4.36）
+      ...(old.locale === "en" ? { locale: "en" as const } : {}),
       handoff: {
         from: { platformSessionId, title: old.title, transcriptPath }, at, reason: input.reason,
         ...(a.idleMs !== undefined ? { idleMs: a.idleMs } : {}), ...(a.contextTokens !== undefined ? { contextTokens: a.contextTokens } : {}),
@@ -4566,7 +4658,7 @@ export class RuntimeSessionManager extends EventEmitter {
         this.ingest(pid, this.deanonymizeEventIfNeeded(pid, turnNo, e), turnNo);
         const b = this.store.binding(pid);
         if (!this.running.has(pid) && b?.turns.at(-1)?.turnNo === turnNo && b.turns.at(-1)?.status === "completed") {
-          this.store.updateBinding(pid, x => { delete x.quickReplies; delete x.quickAction; }, undefined, { bump: false });
+          this.store.updateBinding(pid, x => { delete x.quickReplies; delete x.quickAction; delete x.choiceHint; }, undefined, { bump: false });
           if (b.nativeSessionId && this.driver(b.runtimeKind).continuationState?.(b.nativeSessionId)) this.continuationFinalizers.set(pid, { turnNo, stopRequested: false });
           this.watchNativeContinuation(pid);
         }
@@ -4926,6 +5018,12 @@ export class RuntimeSessionManager extends EventEmitter {
       this.store.audit({ type: "evaluation-escalation-denied", platformSessionId: pid, nativeRequestId: req.nativeRequestId, kind: req.kind });
       return Promise.resolve({ approve: false, reason: "验收任务不能扩大输入写权限或绕过保护边界；未批准该请求" });
     }
+    // 问答会话（v4.37）：Claude 的只读档是计划模式，「执行计划」一批准就能直接改文件、绕开「开始改」。
+    // 平台直接拒绝，不弹给用户、也不吃「本会话全部批准」；告诉 AI 改走「开始改」。
+    if (b.mode === "chat" && req.kind === "tool" && (req.params as { toolName?: unknown } | undefined)?.toolName === "ExitPlanMode") {
+      this.store.audit({ type: "chat-plan-exit-denied", platformSessionId: pid, nativeRequestId: req.nativeRequestId });
+      return Promise.resolve({ approve: false, reason: CHAT_PLAN_EXIT_DENIED });
+    }
     const now = Date.now();
     const isQuestion = req.kind === "question";
     if (isQuestion && !req.questions?.length) return Promise.resolve({ approve: false, reason: "提问没有可展示的问题" });
@@ -5080,10 +5178,10 @@ export class RuntimeSessionManager extends EventEmitter {
     return this.revokeApprovalGrant(platformSessionId,actor);
   }
 
-  /** Protected workflows own their policy; ordinary chats may select probed native modes. */
+  /** Protected workflows own their policy; ordinary chats may select probed native modes. 问答会话只有只读档（改文件走「开始改」）。 */
   private sessionPermissionOptions(b: SessionBinding) {
     const current = effectivePermissionMode(b);
-    if (b.roomRef || b.comparisonRef || b.projectRef || b.evaluation || b.role || b.evaluationPolicyHash) {
+    if (b.mode === "chat" || b.roomRef || b.comparisonRef || b.projectRef || b.evaluation || b.role || b.evaluationPolicyHash) {
       return permissionOptions(b.runtimeKind).filter(p => p.id === current);
     }
     const supported = this.store.profiles()[b.runtimeProfileId]?.permissionOptions;
@@ -5159,12 +5257,18 @@ export class RuntimeSessionManager extends EventEmitter {
       || (interrupted && this.profile(b.runtimeKind)?.lastQuotaFailure?.platformSessionId === platformSessionId);
     if (quota) return this.rememberQuickAction(platformSessionId, withDeploymentPriority({ state: "ready", eventKey: last.key, replies: quotaInterruptedReplies() }, deployment, b.phasePlan));
     if (!this.quickReplyService) return this.rememberQuickAction(platformSessionId, withDeploymentPriority({ state: "unavailable", eventKey: last.key, replies: [], reason: "快捷回复模型未配置" }, deployment, b.phasePlan));
-    const extracted = await this.quickReplyService.get(platformSessionId, last, b.phasePlan);
+    const extracted = await this.quickReplyService.get(platformSessionId, last, b.phasePlan, b.mode === "chat" ? { chat: true } : {});
     const guarded = deployment ? withDeploymentPriority(extracted, deployment, b.phasePlan) : withPhasePlanGuard(extracted, b.phasePlan);
     return this.rememberQuickAction(platformSessionId, guarded);
   }
 
   /** 提供阶段计划状态机所需的平台事实（如独立工作区是否存在未部署代码改动） */
+  /** 记下会话语言（v4.36）：用户每次从界面发消息时由路由按 cookie 认定后调用；没变化不写盘。 */
+  setSessionLocale(platformSessionId: string, locale: SessionLocale): void {
+    const b = this.store.binding(platformSessionId);
+    if (!b || sessionLocaleOf(b.locale) === locale) return;
+    this.store.updateBinding(platformSessionId, (x) => { if (locale === "en") x.locale = "en"; else delete x.locale; }, undefined, { bump: false });
+  }
   setPhasePlanFactsProvider(fn: (session: SessionBinding) => Promise<{ hasUndeployedCode: boolean }> | { hasUndeployedCode: boolean }): void {
     this.phasePlanFactsProvider = fn;
   }
@@ -5200,6 +5304,20 @@ export class RuntimeSessionManager extends EventEmitter {
     this.store.updateBinding(platformSessionId, (x) => { x.phasePlan = next; }, undefined, { bump: false });
     if (contentChanged) this.emit("session", { platformSessionId });
     return next;
+  }
+
+  /**
+   * 部署结果按事实推进阶段计划（上线 → 待部署的标完成；失败 → 退回进行中）。
+   * 纯通知（recordSystemNotice）和唤醒会话的结果通知（平台上报 → sendTurn）都走这里，不靠回合末模型补丁。
+   */
+  applyDeploymentOutcomeToPhasePlan(platformSessionId: string, outcome: "success" | "failed", opts: { awaitingFollowUp?: boolean; turnNo?: number } = {}): boolean {
+    const b = this.store.binding(platformSessionId);
+    if (!b?.phasePlan) return false;
+    const applied = applyDeploymentEventToPhasePlan(b.phasePlan, outcome, { ...opts, now: new Date().toISOString() });
+    if (!applied.changed) return false;
+    this.store.updateBinding(platformSessionId, (x) => { x.phasePlan = applied.plan; }, undefined, { bump: false });
+    this.emit("session", { platformSessionId });
+    return true;
   }
 
   /** 用户在界面手动编辑阶段计划（标记完成 / 暂缓 / 恢复 / 新增 / 删除 / 清空） */
@@ -5384,13 +5502,31 @@ export class RuntimeSessionManager extends EventEmitter {
     if (!this.quickReplyFinalizer) return raw;
     const { result, cacheable } = await this.quickReplyFinalizer(platformSessionId, raw);
     // 模型暂时不可用时的平台兜底结果不存：恢复后下一次请求再重新提取
-    return this.noteQuickAction(platformSessionId, result, { persist: cacheable && raw.state !== "unavailable" });
+    const persist = cacheable && raw.state !== "unavailable";
+    const out = this.noteQuickAction(platformSessionId, result, { persist });
+    // 结果不存（如当前不能部署）时，列表仍要知道这条消息在等用户选：只记一个标记，打开会话照旧重算
+    if (!persist && raw.state === "ready") this.rememberChoiceHint(platformSessionId, out);
+    return out;
+  }
+
+  /** 记下 / 清掉列表用的「等待选择」标记：只认模型给了普通推荐、且全部不带部署 / 归档操作的当前消息。 */
+  private rememberChoiceHint(platformSessionId: string, result: QuickReplyResult): void {
+    const b = this.store.binding(platformSessionId);
+    if (!b) return;
+    const plain = result.state === "ready" && !!result.eventKey && result.replies.length > 0 && result.replies.every(r => !r.action)
+      && this.quickKeyCurrent(platformSessionId, result.eventKey);
+    if (plain ? b.choiceHint?.eventKey === result.eventKey : !b.choiceHint) return;
+    this.store.updateBinding(platformSessionId, (x) => {
+      if (plain) x.choiceHint = { eventKey: result.eventKey!, at: new Date().toISOString() }; else delete x.choiceHint;
+    }, undefined, { bump: false });
+    this.emit("directory", {});
   }
 
   /** 带操作的推荐项统一用固定名字（部署 / 提交并部署 / 重新部署 / 归档会话）；独立 worktree 会话部署前要先提交 */
   private canonicalQuickActions(platformSessionId: string, result: QuickReplyResult): QuickReplyResult {
-    const wt = this.store.binding(platformSessionId)?.worktree;
-    return canonicalizeQuickActions(result, { worktree: !!wt && !wt.removedAt });
+    const b = this.store.binding(platformSessionId);
+    const wt = b?.worktree;
+    return canonicalizeQuickActions(result, { worktree: !!wt && !wt.removedAt, chat: b?.mode === "chat" });
   }
 
   /**
@@ -5620,6 +5756,7 @@ export class RuntimeSessionManager extends EventEmitter {
       if (outcome) {
         delete x.quickReplies;
         delete x.quickAction;
+        delete x.choiceHint;
         if (x.phasePlan) {
           const applied = applyDeploymentEventToPhasePlan(x.phasePlan, outcome.kind, {
             ...(opts?.awaitingFollowUp ? { awaitingFollowUp: true } : {}),
@@ -5844,16 +5981,21 @@ export class RuntimeSessionManager extends EventEmitter {
       if (b.archived ? q.archived !== "include" && q.archived !== "only" : q.archived === "only") continue;
       // 平台内部会话（自愈的修复会话）：不占列表，只能从结论里的会话链接直接打开
       if (b.internal) continue;
+      // 已升级的问答会话（v4.37）：界面上它和升级后的会话是同一个会话，已归档列表里也不单独出现
+      if (b.archived && b.handoff?.to && b.handoff.reason === "upgrade") continue;
       // 创建时约定了未来发送、首轮还没开始：会话不进入会话列表，只能从时钟打开的预约弹窗进入；
       // 预约被撤销后仍按 scheduledCreate 保持隐藏，直到真正发出第一轮（turns 出现）才回到列表。
       // 旧数据没有 scheduledCreate 标记，用队首预约消息兜底。
       if (!b.archived && !b.turns.length && (b.scheduledCreate || b.outbox?.[0]?.scheduledFor)) continue;
       const display = visibleBinding(b);
       const latest = display.turns.at(-1);
+      // 存下来的推荐优先；没存（依赖暂时状态）时看列表专用的 choiceHint
+      const storedReplies = b.quickReplies && this.quickKeyCurrent(b.platformSessionId, b.quickReplies.eventKey) ? b.quickReplies : undefined;
+      const plainReplies = storedReplies
+        ? storedReplies.replies.length > 0 && storedReplies.replies.every(r => !r.action)
+        : !!b.choiceHint && this.quickKeyCurrent(b.platformSessionId, b.choiceHint.eventKey);
       const waitingChoice = display.status === "waiting-input" && questions.has(b.platformSessionId) ? "question"
-        : display.status === "idle" && latest?.status === "completed" && !b.outbox?.length && !b.quickAction
-          && b.quickReplies && b.quickReplies.replies.length > 0 && b.quickReplies.replies.every(r => !r.action)
-          && this.quickKeyCurrent(b.platformSessionId, b.quickReplies.eventKey) ? "replies" : undefined;
+        : display.status === "idle" && latest?.status === "completed" && !b.outbox?.length && !b.quickAction && plainReplies ? "replies" : undefined;
       const lastEnded = [...display.turns].reverse().find((t) => !!t.endedAt);
       const scheduledNext = b.archived ? undefined : (b.outbox ?? []).map(m => m.scheduledFor).filter((t): t is string => !!t && Number.isFinite(Date.parse(t))).sort((a, c) => Date.parse(a) - Date.parse(c))[0];
       // 额度用尽后的自动续聊：列表显示「自动续聊 5h23m」（只有真被额度打断、且平台已排定时间时才有）
@@ -5861,6 +6003,7 @@ export class RuntimeSessionManager extends EventEmitter {
         ? { scheduledFor: b.quotaResume.scheduledFor, window: b.quotaResume.window, known: b.quotaResume.known, ...(b.quotaResume.mismatch ? { mismatch: b.quotaResume.mismatch } : {}) } : undefined;
       // 群聊列表按所选目录分组、搜索；成员的执行 workspace 可能是独立 worktree。
       const workspace = (b.roomRef ? roomWorkspaces?.get(b.roomRef.roomId) : undefined) ?? sessionDisplayWorkspace(b);
+      const stage = sessionStage(b);
       out.push({
         id: b.platformSessionId, runtimeKind: b.runtimeKind, sourceMode: b.sourceMode, executionMode: b.executionMode, title: b.title,
         workspace, ...(b.worktree ? { worktreeBranch: b.worktree.branch } : {}), ...(b.effectiveModel ?? b.requestedModel ? { model: (b.effectiveModel ?? b.requestedModel)! } : {}),
@@ -5873,6 +6016,7 @@ export class RuntimeSessionManager extends EventEmitter {
         ...(quotaResumeNext ? { quotaResumeNext } : {}),
         ...(b.observation && b.observation !== "live" && !b.archived ? { observation: b.observation } : {}),
         href: `#/rt/${b.platformSessionId}`, ...(b.conflict ? { conflict: true } : {}),
+        ...(stage ? { stage } : {}),
         ...(b.noteRef ? { noteRef: b.noteRef } : {}),
         ...(b.recommendationRef ? { recommendationRef: { taskId: b.recommendationRef.taskId, revision: b.recommendationRef.revision, title: b.recommendationRef.title, sourceCount: b.recommendationRef.sources.length } } : {}),
         ...(waitingChoice ? { waitingChoice } : {}),
@@ -6011,7 +6155,7 @@ export class RuntimeSessionManager extends EventEmitter {
       x.archived = archived;
       // 今天归档 / 恢复：记下归档时刻，恢复时清掉，给待办页的当日会话统计用。
       if (archived) x.archivedAt = new Date().toISOString(); else delete x.archivedAt;
-      if (archived) { delete x.quickAction; delete x.quickReplies; delete x.quotaResume; delete x.quotaResumeStreak; delete x.quotaMismatchRechecked; x.outbox = x.outbox?.filter(m => !m.scheduledFor); if (!x.outbox?.length) { delete x.outbox; delete x.outboxPaused; } } });
+      if (archived) { delete x.quickAction; delete x.quickReplies; delete x.choiceHint; delete x.quotaResume; delete x.quotaResumeStreak; delete x.quotaMismatchRechecked; x.outbox = x.outbox?.filter(m => !m.scheduledFor); if (!x.outbox?.length) { delete x.outbox; delete x.outboxPaused; } } });
     if (archived) { this.clearQuotaTimer(platformSessionId); this.clearReservationTimer(platformSessionId); this.syncQueuedTitle(platformSessionId); }
     // 归档后不再有新的用量：逐次明细压缩成每小时 × 模型合计。失败只影响文件大小，不影响归档。
     if (archived) { try { this.store.compactArchivedUsage([platformSessionId]); } catch (e) { console.error("用量压缩失败：", e); } }

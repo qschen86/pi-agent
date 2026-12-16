@@ -73,6 +73,10 @@ export function createLocalService({ root, origin, bootstrapToken, webRoot, core
       if (!installed() || !verifyPassword(input.password, JSON.parse(readFileSync(join(root, 'credentials/admin.json'), 'utf8')))) return json({ error: '密码不正确' }, 401);
       attempts = 0; return responseWithSession();
     }
+    // 多语言（v4.36）：安装引导和登录页复用主界面的 i18n.js 与英文词典（发行包里和 apps/homebrew/web 同在 payload 下）。
+    if (url.pathname === '/i18n.js' || url.pathname === '/i18n-en.js') {
+      return new Response(readFileSync(join(webRoot, '../../web/public', url.pathname.slice(1))), { headers: { ...safeHeaders, 'content-type': 'text/javascript; charset=utf-8' } });
+    }
     if (url.pathname === '/setup' || url.pathname === '/login' || url.pathname === '/setup.js' || url.pathname === '/setup.css' || url.pathname === '/setup-brand.png' || url.pathname === '/setup-brand-dark.png') {
       const file = url.pathname === '/setup.js' ? 'setup.js' : url.pathname === '/setup.css' ? 'setup.css' : url.pathname === '/setup-brand.png' ? 'setup-brand.png' : url.pathname === '/setup-brand-dark.png' ? 'setup-brand-dark.png' : 'setup.html';
       return new Response(readFileSync(join(webRoot, file)), { headers: { ...safeHeaders, 'content-type': file.endsWith('.js') ? 'text/javascript; charset=utf-8' : file.endsWith('.css') ? 'text/css; charset=utf-8' : file.endsWith('.png') ? 'image/png' : 'text/html; charset=utf-8' } });

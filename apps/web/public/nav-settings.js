@@ -1,4 +1,6 @@
 "use strict";
+// 多语言（v4.36）：正式页面由 i18n.js 提供；单独加载本文件时（测试）退回中文与北京时间。
+var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
 /* Navigation preferences never change routes or feature eligibility. */
 /* 临时诊断（设置点不动时定位用）：只在点击菜单/设置相关路径时上报一条 op_failure 事件，
    extra.phase 说明走到了哪一步。诊断定位完成后删掉这一段与所有 navDiag 调用。 */
@@ -192,7 +194,7 @@ function initNavSettings() {
     }
     el.dataset.category = g.category;
     el.querySelector('.tab-emoji-char').textContent = g.emoji || '▣';
-    el.querySelector('.tab-label').textContent = g.name; el.title = g.name; el.setAttribute('aria-label', g.name);
+    { const name = _t(g.name); el.querySelector('.tab-label').textContent = name; el.title = name; el.setAttribute('aria-label', name); } // 小游戏名可能是本机记下的中文原名：显示时翻译
     return el;
   };
   // 打开了某个置顶 / 最近的小游戏时，亮它而不是「产物」。
@@ -210,14 +212,14 @@ function initNavSettings() {
     // 不是一级页（会话详情 / 二级页）时底栏本来就不在，收起状态一并清掉，回一级页时是展开的。
     if (!bottom) navScrollReset();
     // 宽屏时菜单入口可能尚未挂入 DOM；重新展示时读取当前连接状态。
-    connection.querySelector('.nav-connection-status').textContent = conn?.querySelector('.conn-text')?.textContent || '连接中…';
+    connection.querySelector('.nav-connection-status').textContent = conn?.querySelector('.conn-text')?.textContent || _t('连接中…');
     const pinned = id => saved.find(x => x.id === id)?.position === 'main';
     // PC：待办已在会话列表快捷栏（日程 / 待办 / 笔记，打开会话页工作台），Dock 不再重复放这一格；
     // 快捷栏在设置里被关掉时没有别的入口，照常显示。手机不受影响。
     const deskOwnsNotes = !isPhone() && window.piNavMode?.quickNavVisible?.() === true;
     const shown = [];
     for (const item of saved) {
-      const e = entries.find(e => e.id === item.id), name = item.label || e.name;
+      const e = entries.find(e => e.id === item.id), name = _t(item.label || e.name); // 名字可能是读骨架时的中文原文或服务端存的中文默认名：显示时再翻译，用户自定义的名字查不到词条原样显示
       e.el.querySelector('.tab-label').textContent = name; e.el.title = name; e.el.setAttribute('aria-label',name);
       e.el.toggleAttribute('data-recent', false);
       // 会话在会话区，不进产物区；产物固定在产物区最后一位；应用 = 置顶的 + 最近激活的 1 个未置顶的。
@@ -330,7 +332,7 @@ function initNavSettings() {
     const res = await fetch(serverPath, { method: 'PUT', headers: { 'content-type': 'application/json', accept: 'application/json' }, body: JSON.stringify(doc), credentials: 'same-origin', cache: 'no-store' });
     if (!res?.ok) throw new Error(`HTTP ${res?.status ?? 'fetch'}`);
     const body = await res.json();
-    if (!body || body.version !== 1) throw new Error('服务端返回的导航配置格式不对');
+    if (!body || body.version !== 1) throw new Error(_t('服务端返回的导航配置格式不对'));
     serverRevision = Number(body.revision) || 0; serverUpdatedAt = body.updatedAt ?? null;
     pending = false; writePending(false);
     return body;
@@ -372,7 +374,7 @@ function initNavSettings() {
   // 与其它导航项同款：线条图标（22px）＋下方短名；齿轮占满画布，缩到 80% 与其它图标的留白一致（线宽相应加粗）
   const gear = document.createElement('template');
   gear.innerHTML = '<svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g transform="translate(2.4 2.4) scale(.8)" stroke-width="2.25"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></g></svg>';
-  const settings = h('button', {type:'button',class:'tab-more nav-settings-button',title:'全局设置：本设备能力、导航、版本与故障上报','aria-label':'设置',onclick:ev => { navDiag('nav-settings-click', {target: ev?.target?.className || '', menuHidden: !!more.hidden}); openSettings(); }}, gear.content.firstChild, h('span',{class:'tab-label'},'设置'));
+  const settings = h('button', {type:'button',class:'tab-more nav-settings-button',title:_t('全局设置：本设备能力、导航、版本与故障上报'),'aria-label':_t('设置'),onclick:ev => { navDiag('nav-settings-click', {target: ev?.target?.className || '', menuHidden: !!more.hidden}); openSettings(); }}, gear.content.firstChild, h('span',{class:'tab-label'},_t('设置')));
   // runtime 有新稳定版（设置 → 运行时更新）：和「能力未开启」共用设置按钮上的红点；半小时内不重复读，读失败（未登录等）当作没有
   let runtimeUpdateCount = 0, runtimeUpdateAt = 0, runtimeUpdateBusy = false;
   const syncRuntimeUpdateAlert = async () => {
@@ -391,8 +393,8 @@ function initNavSettings() {
       || (window.piClipboardImages?.supported?.() && !window.piClipboardImages.enabled())
       || (window.piRecentPhotos?.supported?.() && !window.piRecentPhotos.enabled());
     const hasAlert = !!missing || runtimeUpdateCount > 0;
-    const alertTitle = missing ? '全局设置：本设备有能力尚未开启' : runtimeUpdateCount > 0 ? '全局设置：有 runtime 出了新的稳定版' : '全局设置：本设备能力、导航、版本与故障上报';
-    const alertDesc = missing ? '本设备有能力尚未开启' : runtimeUpdateCount > 0 ? '有运行时可更新' : '';
+    const alertTitle = missing ? _t('全局设置：本设备有能力尚未开启') : runtimeUpdateCount > 0 ? _t('全局设置：有 runtime 出了新的稳定版') : _t('全局设置：本设备能力、导航、版本与故障上报');
+    const alertDesc = missing ? _t('本设备有能力尚未开启') : runtimeUpdateCount > 0 ? _t('有运行时可更新') : '';
     settings.classList.toggle('has-capability-alert', hasAlert);
     settings.title = alertTitle;
     // 桌面端设置入口在会话列表头部右侧（rt-settings-link），红点与原因提示同步（保持 aria-label="设置" 不变）
@@ -410,7 +412,7 @@ function initNavSettings() {
   setTimeout(() => { void syncRuntimeUpdateAlert(); }, 3000);
   // 设置页里忽略 / 重新检测之后立刻刷新红点
   window.addEventListener('pi-runtime-updates-change', () => { runtimeUpdateAt = 0; void syncRuntimeUpdateAlert(); });
-  const connection = h('button', {type:'button', class:'tab-more nav-connection-button', 'aria-label':'连接状态', popovertarget:'conn-detail', 'aria-controls':'conn-detail', 'aria-expanded':'false', onclick:()=>{ if (typeof rtSetNavOpen === 'function') rtSetNavOpen(false); }}, h('span',{class:'nav-connection-icon','aria-hidden':'true'},'●'), h('span',{class:'nav-connection-copy'},h('span',{class:'tab-label'},'连接状态'),h('span',{class:'nav-connection-sub'},h('span',{class:'nav-connection-status'},document.querySelector('#conn .conn-text')?.textContent || '连接中…'),h('span',{class:'nav-connection-net',hidden:true})),h('span',{class:'nav-connection-host','data-pending':'1','aria-hidden':'true'})), h('span',{class:'nav-connection-chevron','aria-hidden':'true'},'›'));
+  const connection = h('button', {type:'button', class:'tab-more nav-connection-button', 'aria-label':_t('连接状态'), popovertarget:'conn-detail', 'aria-controls':'conn-detail', 'aria-expanded':'false', onclick:()=>{ if (typeof rtSetNavOpen === 'function') rtSetNavOpen(false); }}, h('span',{class:'nav-connection-icon','aria-hidden':'true'},'●'), h('span',{class:'nav-connection-copy'},h('span',{class:'tab-label'},_t('连接状态')),h('span',{class:'nav-connection-sub'},h('span',{class:'nav-connection-status'},document.querySelector('#conn .conn-text')?.textContent || _t('连接中…')),h('span',{class:'nav-connection-net',hidden:true})),h('span',{class:'nav-connection-host','data-pending':'1','aria-hidden':'true'})), h('span',{class:'nav-connection-chevron','aria-hidden':'true'},'›'));
   document.getElementById('conn-detail')?.addEventListener('beforetoggle', event => connection.setAttribute('aria-expanded', String(event.newState === 'open')));
   // Android 壳报告的网络（局域网直连 / 公网隧道）：不点开就能在这一行看到。事件与读取两条路都接，不依赖脚本加载顺序。
   // Mac Mini 资源占比的缩略行：这一行在屏幕上可见时才刷新（host-stats.js 负责轮询与绘制）。
@@ -418,7 +420,7 @@ function initNavSettings() {
   const netLabel = connection.querySelector('.nav-connection-net');
   const showNet = badge => {
     netLabel.hidden = !badge; netLabel.textContent = badge?.text || ''; netLabel.dataset.mode = badge?.mode || '';
-    connection.setAttribute('aria-label', badge ? `连接状态，${badge.text}` : '连接状态');
+    connection.setAttribute('aria-label', badge ? _t("连接状态，{text}", { text: badge.text }) : _t('连接状态'));
   };
   window.addEventListener('pi-network-change', event => showNet(event.detail));
   showNet(window.piAndroidShell?.badge?.() ?? null);
@@ -551,7 +553,7 @@ function initNavSettings() {
       const it = saved.find(x => x.id === e.id), position = it?.position || 'more';
       const peers = saved.filter(x => x.position === position && entries.find(entry => entry.id === x.id)?.app);
       return {
-        id: e.id, name: it?.label || e.name, defaultName: e.name, title: e.desc,
+        id: e.id, name: _t(it?.label || e.name), defaultName: _t(e.name), title: e.desc ? _t(e.desc) : e.desc, // 中文默认名显示时翻译；用户改过的名字查不到词条原样显示
         icon: e.el.querySelector('svg')?.cloneNode(true) || null,
         pinned: position === 'main', hidden: position === 'hidden', position,
         order: peers.indexOf(it)

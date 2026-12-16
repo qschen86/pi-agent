@@ -42,6 +42,14 @@ describe("extractDeliverableRefs", () => {
     expect(byPath["after.png"]!.hints).toContain("docs/req/evidence");
   });
 
+  it("does not treat runtime private config/memory paths mentioned as explanation as deliverables, but still checks explicit links", () => {
+    const refs = extractDeliverableRefs([
+      "记忆索引 `~/.claude/projects/-Users-me-work/memory/MEMORY.md` 会自动加载，Codex 的在 /Users/me/.codex/memories/notes.md。",
+      "交付的报告 `docs/a.md`，以及 [明确链接](~/.claude/plans/p.md)。"
+    ].join("\n"));
+    expect(refs.files.map((f) => f.path).sort()).toEqual(["docs/a.md", "~/.claude/plans/p.md"]);
+  });
+
   it("flags local-only links (markdown or bare) but not ones written as inline code or in code blocks", () => {
     const lan = ["192", "168", "1", "8"].join(".");   // 不写字面量：公开前个人信息扫描会把内网地址当成泄露
     const refs = extractDeliverableRefs([

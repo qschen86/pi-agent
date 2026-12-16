@@ -45,6 +45,7 @@ import {sessionRestore} from './session-restore.js';
 import type {RuntimeSyncSources} from './runtime-sync-source.js';
 import {announceHandoff, streamLifetime} from './stream-lifetime.js';
 import { deviceOfRequest, originKeys, turnOriginsAt } from './turn-origin.js';
+import { requestLocale, sessionLocaleOf } from './i18n.js';
 
 export interface RuntimeAuthCapability {
   managedInstall: boolean;
@@ -1158,8 +1159,10 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
       ...(typeof b["browserProfileId"] === "string" ? { browserProfileId: b["browserProfileId"] } : {}),
       ...(typeof b["title"] === "string" ? { title: b["title"] } : {}),
       ...(typeof b["noteId"] === "string" && b["noteId"].trim() ? { noteRef: { noteId: String(b["noteId"]).trim().slice(0, 200) } } : {}),
-      ...(b["worktree"] === true || (typeof b["noteId"] === "string" && ctx.requiresWorktree?.(String(b["noteId"]).trim(), String(b["workspace"] ?? ""))) ? { worktree: true } : {}),
+      ...(b["mode"] === "chat" ? { mode: "chat" as const } : {}),
+      ...(b["mode"] !== "chat" && (b["worktree"] === true || (typeof b["noteId"] === "string" && ctx.requiresWorktree?.(String(b["noteId"]).trim(), String(b["workspace"] ?? "")))) ? { worktree: true } : {}),
       // 评测基线：首轮技能目录里不列这些技能（只能少列，不能多给权限）
+      ...(b["locale"] === "en" ? { locale: "en" as const } : {}),
       ...(Array.isArray(b["platformSkillsExclude"]) ? { platformSkillsExclude: (b["platformSkillsExclude"] as unknown[]).filter((x): x is string => typeof x === "string" && /^[a-z0-9][a-z0-9-]{0,63}$/.test(x)).slice(0, 8) } : {}),
       confirmedProfileVersion: String(b["confirmedProfileVersion"] ?? "")
     };
@@ -1216,6 +1219,8 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     try {
       if (entry.action === 'create') return await createSubmission(entry.body, entry.actor);
       const b = entry.body, id = entry.sessionId!;
+      // 会话语言跟着这条消息的界面语言走（v4.36）；locale 是 submit() 按 cookie 写进去的，不信任客户端。
+      if (b['locale'] !== undefined) { try { mgr.setSessionLocale(id, sessionLocaleOf(b['locale'])); } catch { /* 会话不存在等由后面的流程报错 */ } }
       if (entry.action === 'outbox' || (deferred && !mgr.store.operationByKey(String(b['idempotencyKey'] ?? '')))) {
         const messageId = entry.action === 'outbox' ? String(b['messageId'] ?? '') : createHash('sha256').update(String(b['idempotencyKey'])).digest('hex').slice(0, 32);
         return { session: mgr.enqueueMessage(id, { messageId, prompt: String(b['prompt'] ?? ''), attachmentIds: b['attachmentIds'] as string[] | undefined, ...(b['scheduledFor'] !== undefined ? { scheduledFor: b['scheduledFor'] as string } : {}), ...(typeof b['effort'] === 'string' ? { effort: b['effort'] } : {}) }, entry.actor, { admittedReservation: deferred }), queued: true };
@@ -1231,15 +1236,27 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     // 来源只能由服务端认定（V3.2 §4.2）：请求体带保留字段直接拒绝，不静默忽略
     const reserved = reservedOriginField(entry.body);
     if (reserved) throw new RuntimeError(`请求里不能包含保留字段 ${reserved}`, 400, "RT_INPUT");
+    // 界面语言（v4.36）只由服务端按 cookie 认定，覆盖请求体里同名字段；随排队消息一起落盘，部署后补发也不丢。
+    entry.body['locale'] = requestLocale({ header: (name) => c.req.header(name) });
     // 统计应用的「发起端」：这条消息从手机还是 PC 发来，按消息的操作键记下来（部署等待箱、排队转发后仍能对上）。
     if (action === 'create' || action === 'turn' || action === 'outbox') {
       turnOriginsAt(join(mgr.store.dir, 'turn-origins.jsonl')).record(originKeys(action, entry.body), deviceOfRequest(name => c.req.header(name)));
     }
     // 缓存变冷：空闲超过缓存保留时间、上下文又很长的会话，续聊会把整段上下文重写一遍。
     // 默认先拒绝并带上数字，由页面问用户；用户选「新开会话」就在这里建新会话并归档旧会话，选「继续旧会话」带 continue 放行。
+    // 问答会话（v4.37）：用户同意「开始改」时这条消息带 upgrade，换成能改文件的会话发出（旧问答会话归档、界面上当同一个会话）
+    if (action === 'turn' && sessionId && entry.body['upgrade'] === true && !mgr.isDraining()) {
+      try { mgr.setSessionLocale(sessionId, sessionLocaleOf(entry.body['locale'])); } catch { /* 交给升级流程报错 */ }
+      return mgr.upgradeSession(sessionId, {
+        idempotencyKey: String(entry.body['idempotencyKey'] ?? ''), prompt: String(entry.body['prompt'] ?? ''),
+        ...(Array.isArray(entry.body['attachmentIds']) ? { attachmentIds: entry.body['attachmentIds'] as string[] } : {})
+      }, entry.actor);
+    }
     if (action === 'turn' && sessionId && !mgr.isDraining()) {
       const choice = entry.body['cacheHandoff'];
       if (choice === 'new') {
+        // 接续会话沿用旧会话语言：先按这条消息的界面语言更新旧会话
+        try { mgr.setSessionLocale(sessionId, sessionLocaleOf(entry.body['locale'])); } catch { /* 交给接续流程报错 */ }
         return mgr.handoffSession(sessionId, {
           idempotencyKey: String(entry.body['idempotencyKey'] ?? ''), prompt: String(entry.body['prompt'] ?? ''),
           ...(Array.isArray(entry.body['attachmentIds']) ? { attachmentIds: entry.body['attachmentIds'] as string[] } : {}),

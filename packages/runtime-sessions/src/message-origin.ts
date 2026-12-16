@@ -74,6 +74,8 @@ export const PRODUCERS = {
   "harness.runtime-upgrade": harness("运行时自动升级", { legacyActors: ["runtime-updates"] }),
   "harness.heji-site-sync": harness("官网同步"),
   "harness.handoff": harness("会话接续说明"),
+  // v4.37：问答会话同意「开始改」后换成能改文件的会话，首条消息里的交接说明（界面上不显示，用户看来是同一个会话）
+  "harness.upgrade": harness("问答转动手交接说明"),
   "harness.room-delivery": harness("群聊投递说明"),
   "harness.recommendation": harness("推荐任务说明"),
   // ---- 平台：外部脚本只报记录 id，服务端核对后生成（POST /api/platform/reports） ----

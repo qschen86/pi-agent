@@ -20,6 +20,11 @@ export interface DeliverableProblem { ref: string; reason: string }
 
 const LOCAL_HOST = /^(?:localhost|0\.0\.0\.0|\[::1?\]|127(?:\.\d{1,3}){3}|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|[^.]+\.local)$/i;
 const FILE_PREFIX = /^(?:\/|~\/|file:\/\/|\.\.?\/)|^[\w\-.一-龥]+\/[\w\-./一-龥]+/;
+/**
+ * runtime 自己的配置 / 记忆目录（~/.claude、~/.codex、~/.pi 等）：回复里提到它们是在说明来源，不是交给用户的文件。
+ * 只对行内代码和正文里的路径豁免；作者明确写成 Markdown 链接的仍然要查。
+ */
+const RUNTIME_PRIVATE_DIR = /^(?:file:\/\/)?(?:~|\/Users\/[^/]+|\/home\/[^/]+|\/root)\/\.(?:claude|codex|pi|gemini|qoder[\w-]*)\//i;
 
 /** 去掉围栏代码块（``` ... ```）：前端不把代码块里的内容渲染成可点的东西 */
 const stripFences = (text: string): string => text.replace(/^ {0,3}(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n {0,3}\1[`~]*[ \t]*(?=\n|$)|$)/gm, "");
@@ -35,6 +40,7 @@ function cleanFilePath(raw: string, decode: boolean, explicit = false): string |
   path = path.replace(/#[^/]*$/, "").replace(/:\d+(?::\d+)?$/, "");
   if (!path || /[\0\r\n]/.test(path) || path.length > 1024) return undefined;
   if (!explicit && !FILE_PREFIX.test(path) && !/^[\w\-.一-龥]+\.(?:png|jpe?g|gif|webp)$/i.test(path)) return undefined;
+  if (!explicit && RUNTIME_PRIVATE_DIR.test(path)) return undefined;
   return DELIVERABLE_EXTENSIONS.has(extensionOf(path)) ? path : undefined;
 }
 

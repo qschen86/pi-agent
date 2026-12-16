@@ -184,6 +184,8 @@ export interface SessionBinding {
   platformSkillsExclude?: string[];
   /** 平台表达规范（主动画图）：会话首轮决定启用时打上；没有标记的会话（老会话 / 首轮时开关关着）不追补 */
   presentationPolicy?: true;
+  /** 会话语言（v4.36）：最近一条用户消息来自英文界面时为 en；中文（默认）不写字段 */
+  locale?: "en";
   recommendationRef?: RecommendationRef;
   /**
    * 会话自己的 git worktree（创建时勾选）：path 是 worktree 根，workspace 是其中的实际工作目录（原目录在仓库子目录时不同）；
@@ -219,6 +221,11 @@ export interface SessionBinding {
    */
   quickReplies?: StoredQuickReplies;
   /**
+   * 只给会话列表用的「等待选择」依据：最终推荐因依赖暂时状态（如当前不能部署）没存进 quickReplies 时，
+   * 记下这条消息上模型给了普通推荐（不含部署 / 归档操作）。打开会话照旧重新计算推荐；随 quickReplies 一起清掉。
+   */
+  choiceHint?: { eventKey: string; at: string };
+  /**
    * 历史轮次的一句话结论摘要（按助手消息 eventKey 索引，最多保留最近 50 轮）：
    * 供「回合收束卡片」在回看历史轮次时直接展示，不随新一轮清掉，避免重开会话重复计费。只做展示，不改 bindingRevision。
    */
@@ -243,10 +250,13 @@ export interface SessionBinding {
     from?: { platformSessionId: string; title: string; transcriptPath?: string };
     to?: { platformSessionId: string; title: string };
     at: string;
-    reason: "quota-resume" | "manual" | "relay" | "large-context";
+    /** upgrade（v4.37）：问答会话用户同意「开始改」后换成能改文件的会话；界面上当作同一个会话 */
+    reason: "quota-resume" | "manual" | "relay" | "large-context" | "upgrade";
     idleMs?: number;
     contextTokens?: number;
   };
+  /** 问答会话（v4.37）：只读、无 worktree；用户同意「开始改」后由 upgradeSession 换成能改文件的会话 */
+  mode?: "chat";
   archived?: boolean;
   /** 归档时刻（恢复时清掉）：当天会话统计据此区分「今天归档」 */
   archivedAt?: string;
@@ -834,6 +844,11 @@ export interface DirectoryEntry {
   accountKnown: boolean;
   href: string;
   conflict?: boolean;
+  /**
+   * 聊天优先（v4.37）的会话阶段，列表在状态标签后用小图标标出：chat = 问答阶段（只读）；
+   * build = 能改文件的会话（问答里同意「开始改」后换成的、一开始就能改文件的、老会话都算）。
+   */
+  stage?: "chat" | "build";
   /** 从待办记录发起的会话：列表用它显示单独的待办图标（记录本身另有接口读取） */
   noteRef?: { noteId: string };
   /** 从推荐任务发起的会话：列表显示聚合待办图标；完整需求只在会话详情里读，目录只带摘要 */
@@ -864,7 +879,7 @@ export interface DirectoryEntry {
 
 export interface StoredQuickReplies {
   eventKey: string;
-  replies: Array<{ label: string; text: string; detail?: string; action?: "deploy" | "archive"; phaseId?: string }>;
+  replies: Array<{ label: string; text: string; detail?: string; action?: "deploy" | "archive" | "upgrade"; phaseId?: string }>;
   /** 本轮一句话结论（deepseek-flash 异步生成，前端卡片标明「摘要」） */
   headline?: string;
   /** 仅当助手明确提出待拍板/确认事项时存在（宁漏勿误） */
@@ -886,7 +901,7 @@ export interface StoredTurnSummary {
 
 /** 推荐操作标签：label 用模型给的按钮文字，eventKey 用来确认它仍属于最后一条消息 */
 export interface QuickActionBadge {
-  action: "deploy" | "archive";
+  action: "deploy" | "archive" | "upgrade";
   label: string;
   eventKey: string;
 }

@@ -1,3 +1,7 @@
+// 多语言（v4.36）：正式页面由 i18n.js 提供；单独加载本文件时（测试）退回中文与北京时间。
+var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
+var _tzone = () => (window.i18n ? window.i18n.timeZone() : "Asia/Shanghai");
+var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
 /* V3.9 产物：平台里"可以直接玩"的东西（目前是「小游戏」分类）。
  *
  * 加载：点开就用 iframe 装进控制台，小游戏自己注册 Service Worker，
@@ -7,6 +11,7 @@
  *       点了才更新，不会打断正在进行的操作。
  */
 (() => {
+  const _t = globalThis._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
   const CACHE_PREFIX = "pi-artifact-seen:";
   const FILTER_KEY = "pi-artifact-mine-filter";
   const RECENT_KEY = "pi-artifact-recent:v1";
@@ -14,7 +19,7 @@
   const POLL_MS = 300000;
   const CHECK_MIN_MS = 30000;
 
-  const STATE = { tab: "", mineFilter: null, panelOpen: false, catalog: null, collections: null, loading: false, error: "", applying: false, pending: null, dismissed: null, lastCheck: 0, entered: false };
+  const STATE = { tab: "", mineFilter: null, panelOpen: false, catalog: null, collections: null, samples: [], enabling: "", enableError: "", loading: false, error: "", applying: false, pending: null, dismissed: null, lastCheck: 0, entered: false };
   const LIBRARY = { query: "", sort: "updated", view: "cards" };
   try { if (localStorage.getItem(VIEW_KEY) === "list") LIBRARY.view = "list"; } catch { /* 隐私模式仍可切换 */ }
 
@@ -51,20 +56,20 @@
   function resolveRecent(visit) {
     if (visit.kind === "app") {
       const app = window.piNav?.apps().find((item) => item.id === visit.id);
-      return app && { kind: "app", id: app.id, title: app.name, label: "小程序", svgIcon: app.icon || null, open: () => openApp(app) };
+      return app && { kind: "app", id: app.id, title: app.name, label: _t("小程序"), svgIcon: app.icon || null, open: () => openApp(app) };
     }
     if (visit.kind === "game") {
       const game = findItem(visit.id);
-      return game && { kind: "game", id: game.id, category: game.category, title: game.name, label: catalogCategoryName(game.category) || "小程序", emoji: game.emoji, open: () => enterGame(game) };
+      return game && { kind: "game", id: game.id, category: game.category, title: game.name, label: catalogCategoryName(game.category) || _t("小程序"), emoji: game.emoji, open: () => enterGame(game) };
     }
     if (visit.kind === "collection") {
       const item = collectionItems().find((item) => item.id === visit.id);
-      return item && { kind: "collection", id: item.id, title: item.title, label: window.piArtifactCollect?.kindLabel?.(item.kind) || "产物", fileKind: item.kind === "image" || item.kind === "video" ? item.kind : "document", thumb: item.kind === "image" ? window.piArtifactCollect?.itemUrl?.(item, "thumb") : "", open: () => openCollectionItem(item, collectionItems()) };
+      return item && { kind: "collection", id: item.id, title: item.title, label: window.piArtifactCollect?.kindLabel?.(item.kind) || _t("产物"), fileKind: item.kind === "image" || item.kind === "video" ? item.kind : "document", thumb: item.kind === "image" ? window.piArtifactCollect?.itemUrl?.(item, "thumb") : "", open: () => openCollectionItem(item, collectionItems()) };
     }
     const suites = window.piEvalArtifacts?.state().data?.suites || [];
     for (const suite of suites) {
       const testCase = suite.cases.find((item) => `${suite.id}/${item.id}` === visit.id);
-      if (testCase) return { kind: "eval", id: visit.id, title: testCase.title, label: "评测", fileKind: "eval", open: () => { location.hash = "#/artifacts/evals/" + suite.id + "/" + testCase.id; } };
+      if (testCase) return { kind: "eval", id: visit.id, title: testCase.title, label: _t("评测"), fileKind: "eval", open: () => { location.hash = "#/artifacts/evals/" + suite.id + "/" + testCase.id; } };
     }
     return null;
   }
@@ -96,7 +101,7 @@
     }
     box.dataset.gameHue = spec.id;
     const char = h("span", { class: "artifact-icon-emoji" }, spec.emoji || "▣");
-    const art = h("img", { src: `/games/${encodeURIComponent(spec.id)}/icon.svg`, alt: "", draggable: "false" });
+    const art = h("img", { src: `${spec.base || "/games/"}${encodeURIComponent(spec.id)}/icon.svg`, alt: "", draggable: "false" });
     art.addEventListener("load", () => box.classList.add("has-art"));
     art.addEventListener("error", () => art.remove());
     box.append(char, art);
@@ -104,16 +109,16 @@
   }
   function renderRecent() {
     const entries = recentVisits().map((r) => ({ ...r, item: resolveRecent(r) })).filter((r) => r.item).slice(0, 5);
-    const when = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
-    return h("section", { class: "artifact-recent", "aria-label": "最近打开", hidden: entries.length ? null : "" },
-      h("h2", { class: "artifact-recent-head" }, "最近打开"),
+    const when = new Intl.DateTimeFormat(_tlang(), { timeZone: _tzone(), month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit", hour12: false });
+    return h("section", { class: "artifact-recent", "aria-label": _t("最近打开"), hidden: entries.length ? null : "" },
+      h("h2", { class: "artifact-recent-head" }, _t("最近打开")),
       entries.length
         ? h("div", { class: "artifact-recent-icons" }, entries.map(({ item, at }) => {
           const miniId = item.kind === "app" ? item.id : item.kind === "game" ? `artifact:${item.category}/${item.id}` : "";
           const alive = !!miniId && !!window.piRouter?.isSuspended?.(miniId);
           const meta = item.fileKind ? `${item.label} · ${when.format(at)}` : "";
-          return h("button", { type: "button", class: "artifact-icon-tile artifact-icon-tile--compact", title: meta ? `${item.title}\n${meta}` : item.title, "aria-label": "打开 " + item.title + (meta ? "（" + meta + "）" : ""), onclick: item.open },
-            h("span", { class: "artifact-icon-wrap" }, makeAppGlyph(item), alive ? h("span", { class: "artifact-icon-dot is-alive", title: "后台保活中", "aria-hidden": "true" }) : null),
+          return h("button", { type: "button", class: "artifact-icon-tile artifact-icon-tile--compact", title: meta ? `${item.title}\n${meta}` : item.title, "aria-label": _t("打开 ") + item.title + (meta ? "（" + meta + "）" : ""), onclick: item.open },
+            h("span", { class: "artifact-icon-wrap" }, makeAppGlyph(item), alive ? h("span", { class: "artifact-icon-dot is-alive", title: _t("后台保活中"), "aria-hidden": "true" }) : null),
             h("span", { class: "artifact-icon-label" }, item.title));
         }))
         : null);
@@ -147,7 +152,7 @@
   /* 正在播放的游戏播放层。iframe 一旦从文档里摘下再装回就会重新加载（游戏回到首页、对战画面丢失），
    * 所以同一次播放（同一个 src、播放层还在页面上）一律复用同一个节点，后台刷新也不重绘它。 */
   let livePlayer = null;
-  const playerShown = () => !!(livePlayer && livePlayer.section.isConnected && typeof ui !== "undefined" && ui.view === "artifacts" && ui.artifactGame);
+  const playerShown = () => !!((livePlayer && livePlayer.section.isConnected || samplePlayer && samplePlayer.section.isConnected) && typeof ui !== "undefined" && ui.view === "artifacts" && ui.artifactGame);
   /* 后台刷新（焦点回来 / 切后台回来 / 定时）只更新数据；播放页已经在显示时不重绘 */
   /* 分类面板里按住 / 拖动抓手时也不整页重绘（面板被换掉会打断拖动）；放手后下一次数据变化再补 */
   const panelBusy = () => !!document.querySelector(".artifact-category-directory.pressing, .artifact-category-directory.dragging");
@@ -196,8 +201,11 @@
   const uncategorizedItems = () => collectionItems().filter((item) => !(item.categoryIds || []).length);
   /* 「应用」放在最前：待办 / 通讯录 / 股票 / AI浏览器等内置应用也是产物；在这里（和小游戏卡片上）置顶，置顶的常驻导航的产物区。
    * category 为 "apps" 的工具型产物（股票持仓）也住在这一页，跟内置应用同一张网格，不再单独成组。 */
-  const APPS_CATEGORY = { id: "apps", name: "应用", kind: "apps" };
-  const categories = () => [APPS_CATEGORY, ...(collections().catalogRefsSeen ? [] : ((STATE.catalog && STATE.catalog.categories) || [])), ...collectionCategories(), ...(uncategorizedItems().length ? [{ id: "uncategorized", name: "未分类", kind: "uncategorized" }] : [])];
+  const APPS_CATEGORY = { id: "apps", name: _t("应用"), kind: "apps" };
+  // 内置 / 按类型自动建的分类名由服务端按中文给出，英文界面下换成复数的分类名（「文档」词条已用于单个产物的类型标签 Document）；用户自建的分类名原样显示。
+  const CATEGORY_NAME_EN = { "小游戏": "Mini games", "评测产物": "Evaluation artifacts", "文档": "Documents", "图片": "Images", "视频": "Videos" }; // i18n-ok: 按服务端给的中文分类名查表
+  const catName = (category) => (window.i18n?.locale?.() === "en" && CATEGORY_NAME_EN[category?.name]) || category?.name || "";
+  const categories = () => [APPS_CATEGORY, ...(collections().catalogRefsSeen ? [] : ((STATE.catalog && STATE.catalog.categories) || [])), ...collectionCategories(), ...(uncategorizedItems().length ? [{ id: "uncategorized", name: _t("未分类"), kind: "uncategorized" }] : [])];
   function catalogRefs(category, secondary = "") {
     if (category.kind === "uncategorized") return [];
     const tree = collections().categories || [];
@@ -206,12 +214,12 @@
   const SECONDARIES = new Map();
   function secondaryRail(category, entries, onSelect) {
     const selected = SECONDARIES.get(category.id) || "";
-    return h("div", { class: "artifact-secondary-row pm-filter-line", role: "group", "aria-label": "二级分类", "data-seg-key": "artifact-secondary:" + category.id },
-      h("span", { class: "pm-filter-label" }, "二级"),
-      [ { id: "", name: "全部" }, ...entries ].map((entry) => h("button", {
+    return h("div", { class: "artifact-secondary-row pm-filter-line", role: "group", "aria-label": _t("二级分类"), "data-seg-key": "artifact-secondary:" + category.id },
+      h("span", { class: "pm-filter-label" }, _t("二级")),
+      [ { id: "", name: _t("全部") }, ...entries ].map((entry) => h("button", {
         type: "button", class: "artifact-filter-chip" + (selected === entry.id ? " active" : ""),
         "aria-pressed": String(selected === entry.id), onclick: () => { SECONDARIES.set(category.id, entry.id); onSelect(); },
-      }, entry.name, entry.count != null ? h("span", { class: "pm-chip-count" }, String(entry.count)) : null)));
+      }, catName(entry), entry.count != null ? h("span", { class: "pm-chip-count" }, String(entry.count)) : null)));
   }
 
   /** 当前一级分类的二级行：和页签条放在同一个固顶块里（记忆页的两行筛选也是整块一起），滚动时内容不会从它们中间穿过去。 */
@@ -228,26 +236,40 @@
     return secondaryRail(category, items().filter((item) => item.category === category.id).map((item) => ({ id: item.id, name: item.name })), repaint);
   }
 
+  /* 多语言（v4.36）：内置应用、小游戏、示例作品的名称与一句话简介由服务端按中文给出，读进来时统一过 _t()：
+   * 页面上几十处显示和搜索都直接用英文；用户自己的产物名查不到词条，原样保留。中文界面下 _t() 原样返回。
+   * 分类（categories）不在这里换：分类名按 catName() 查表显示。长篇 description 暂不翻译。 */
+  function localizeEntry(entry) {
+    if (!entry || typeof entry !== "object") return entry;
+    return { ...entry, name: entry.name ? _t(entry.name) : entry.name, summary: entry.summary ? _t(entry.summary) : entry.summary };
+  }
+  function localizeCatalog(catalog) {
+    if (!catalog || !Array.isArray(catalog.items)) return catalog;
+    return { ...catalog, items: catalog.items.map(localizeEntry) };
+  }
   async function loadArtifacts({ force = false } = {}) {
     // app.js 未执行时全局 ui 不存在：直接记录并返回，不能让未捕获的 rejection 掩盖
     // 真正的资源错误（诊断 f0f4421f56e9e4618）。重试由页面刷新触发。
-    if (typeof ui === "undefined") { STATE.loading = false; STATE.error = "页面未完整加载，请刷新重试"; return; }
+    if (typeof ui === "undefined") { STATE.loading = false; STATE.error = _t("页面未完整加载，请刷新重试"); return; }
     if (ui.view !== "artifacts" || document.visibilityState === "hidden" || STATE.loading) return;
     if (STATE.catalog && !force) return;
     if (force && Date.now() - STATE.lastCheck < CHECK_MIN_MS) return;
     STATE.loading = true; STATE.error = "";
     repaint();
     try {
-      const [catalog, collections] = await Promise.all([
+      const [catalog, collections, samples] = await Promise.all([
         api("/api/artifacts"),
         window.piArtifactCollect ? window.piArtifactCollect.load({ force }).catch(() => STATE.collections) : Promise.resolve(STATE.collections),
+        // 示例作品：只有关着的可选应用才有；接口不在（旧版服务端）就当没有
+        api("/api/artifact-samples").then((data) => data?.items || []).catch(() => STATE.samples),
       ]);
-      STATE.catalog = catalog;
+      STATE.catalog = localizeCatalog(catalog);
+      STATE.samples = Array.isArray(samples) ? samples.map(localizeEntry) : [];
       // 分类脚本可能比目录接口晚一步就绪：再取一次，别让用户分类等到下次轮询才出现。
       STATE.collections = collections || STATE.collections || (window.piArtifactCollect ? await window.piArtifactCollect.load().catch(() => null) : null);
       STATE.lastCheck = Date.now();
     }
-    catch (error) { STATE.error = error?.message || "加载失败"; }
+    catch (error) { STATE.error = error?.message || _t("加载失败"); }
     finally {
       STATE.loading = false;
       repaint();
@@ -264,19 +286,19 @@
   const make = (tag, text, cls) => { const el = document.createElement(tag); if (text) el.textContent = text; if (cls) el.className = cls; return el; };
   const button = (text, cls) => { const el = make("button", text, cls); el.type = "button"; return el; };
 
-  const trigger = button("游戏更新", "btn small pwa-update-trigger artifact-update-trigger");
+  const trigger = button(_t("游戏更新"), "btn small pwa-update-trigger artifact-update-trigger");
   trigger.hidden = true;
-  trigger.setAttribute("aria-label", "小游戏有新版本，查看更新");
+  trigger.setAttribute("aria-label", _t("小游戏有新版本，查看更新"));
   trigger.setAttribute("popovertarget", "artifact-update-panel");
   const panel = make("aside", "", "pwa-update-panel");
   panel.id = "artifact-update-panel";
   panel.setAttribute("popover", "auto");
-  panel.setAttribute("aria-label", "小游戏更新");
-  const heading = make("strong", "小游戏更新");
+  panel.setAttribute("aria-label", _t("小游戏更新"));
+  const heading = make("strong", _t("小游戏更新"));
   const status = make("p", "", "");
   status.setAttribute("role", "status");
-  const confirmUpdate = button("立即更新", "btn primary");
-  const later = button("稍后", "btn");
+  const confirmUpdate = button(_t("立即更新"), "btn primary");
+  const later = button(_t("稍后"), "btn");
   const actions = make("div", "", "pwa-update-actions");
   actions.append(confirmUpdate, later);
   panel.append(heading, status, actions);
@@ -290,13 +312,13 @@
     const list = outdated();
     const candidate = STATE.pending || list.find((item) => item.id !== STATE.dismissed) || null;
     trigger.hidden = !STATE.applying && !candidate;
-    heading.textContent = candidate ? "小游戏更新 · " + candidate.name : "小游戏更新";
+    heading.textContent = candidate ? _t("小游戏更新 · ") + candidate.name : _t("小游戏更新");
     status.textContent = STATE.applying
-      ? "正在把新版本缓存到本机…"
+      ? _t("正在把新版本缓存到本机…")
       : candidate
-        ? "服务端有新版本（" + candidate.version + "）。更新后本机缓存换成新版，断网时也能玩到新内容。"
+        ? _t("服务端有新版本（") + candidate.version + _t("）。更新后本机缓存换成新版，断网时也能玩到新内容。")
         : "";
-    confirmUpdate.textContent = STATE.applying ? "正在更新…" : "立即更新";
+    confirmUpdate.textContent = STATE.applying ? _t("正在更新…") : _t("立即更新");
     confirmUpdate.disabled = STATE.applying || !candidate;
     later.hidden = STATE.applying;
     return { candidate, list };
@@ -341,9 +363,9 @@
       frame?.contentWindow?.postMessage({ type: "pi-artifact-update" }, location.origin);
       await new Promise((resolve) => setTimeout(resolve, synced ? 800 : 1500));
       markSeen(item.id, item.version);
-      toast(item.name + " 已更新到新版本");
+      toast(item.name + _t(" 已更新到新版本"));
     } catch {
-      toast("更新失败，可以稍后重试", { tone: "error" });
+      toast(_t("更新失败，可以稍后重试"), { tone: "error" });
     } finally {
       STATE.applying = false; STATE.pending = null; syncTrigger();
       repaint();
@@ -398,7 +420,7 @@
 
   /* 置顶开关：置顶的应用常驻导航「产物区」；没置顶的，最近打开的 1 个会临时出现在产物区末尾。 */
   function pinButton(pinned, name, onToggle) {
-    return h("button", { class: "btn small artifact-pin" + (pinned ? " on" : ""), type: "button", "aria-pressed": String(pinned), title: pinned ? "取消置顶（从导航产物区移除）" : "置顶到导航产物区", "aria-label": (pinned ? "取消置顶 " : "置顶 ") + name, onclick: onToggle }, pinned ? "已置顶" : "置顶");
+    return h("button", { class: "btn small artifact-pin" + (pinned ? " on" : ""), type: "button", "aria-pressed": String(pinned), title: pinned ? _t("取消置顶（从导航产物区移除）") : _t("置顶到导航产物区"), "aria-label": (pinned ? _t("取消置顶 ") : _t("置顶 ")) + name, onclick: onToggle }, pinned ? _t("已置顶") : _t("置顶"));
   }
   /* ---------------------- 导航菜单：名称、顺序、隐藏 ----------------------
    * 原来设置里有一页「位置」；现在导航入口的名字、顺序和隐藏都在产物页的这张卡片上：
@@ -418,61 +440,61 @@
     const at = games.findIndex((g) => g.id === spec.id);
     return { name: spec.item.name, defaultName: spec.item.name, position: at >= 0 ? "main" : "more", order: at, pinned: at >= 0, hidden: false, count: games.length };
   };
-  const navPlaceText = (state) => state.hidden ? "隐藏 · 不在导航里显示"
-    : state.pinned ? `置顶 · 产物区第 ${state.order + 1} 个`
-      : "不置顶 · 打开后临时出现在产物区";
+  const navPlaceText = (state) => state.hidden ? _t("隐藏 · 不在导航里显示")
+    : state.pinned ? _t("置顶 · 产物区第 {v1} 个", { v1: state.order + 1 })
+      : _t("不置顶 · 打开后临时出现在产物区");
   function navRenameRow(spec, state, redraw) {
     // 不设 maxlength：粘过来一长串要能看见「最多 12 个字符」的提示，而不是被悄悄截断。
-    const input = h("input", { type: "text", value: state.name === state.defaultName ? "" : state.name, placeholder: state.defaultName, "aria-label": "导航里的名称" });
+    const input = h("input", { type: "text", value: state.name === state.defaultName ? "" : state.name, placeholder: state.defaultName, "aria-label": _t("导航里的名称") });
     const error = h("p", { class: "field-error", role: "alert" });
     const save = () => {
-      if (!window.piNav?.setAppLabel?.(spec.id, input.value)) { error.textContent = "名称最多 12 个字符，且不能换行"; return; }
+      if (!window.piNav?.setAppLabel?.(spec.id, input.value)) { error.textContent = _t("名称最多 12 个字符，且不能换行"); return; }
       error.textContent = "";
       redraw();
     };
     input.addEventListener("keydown", (ev) => { if (ev.key === "Enter" && !ev.isComposing && ev.keyCode !== 229) { ev.preventDefault(); save(); } });
     return h("div", { class: "artifact-nav-menu__rename" },
-      h("label", { class: "artifact-nav-menu__label" }, "导航里的名称"),
+      h("label", { class: "artifact-nav-menu__label" }, _t("导航里的名称")),
       h("div", { class: "artifact-nav-menu__rename-line" }, input,
-        h("button", { class: "btn primary", type: "button", onclick: save }, "保存名称"),
-        h("button", { class: "btn", type: "button", onclick: () => { input.value = ""; save(); } }, "用默认名")),
-      h("p", { class: "muted small" }, `默认名称：${state.defaultName}；最多 12 个字符，留空就是默认名。`),
+        h("button", { class: "btn primary", type: "button", onclick: save }, _t("保存名称")),
+        h("button", { class: "btn", type: "button", onclick: () => { input.value = ""; save(); } }, _t("用默认名"))),
+      h("p", { class: "muted small" }, _t("默认名称：{defaultName}；最多 12 个字符，留空就是默认名。", { defaultName: state.defaultName })),
       error);
   }
   const moveNav = (spec, dir) => spec.kind === "app" ? window.piNav?.moveApp?.(spec.id, dir) : window.piNav?.moveGame?.(spec.id, dir);
   function navMenuRows(spec, state, redraw, close) {
     const rows = [h("p", { class: "artifact-nav-menu__state muted small" }, navPlaceText(state))];
     if (spec.kind === "app") rows.push(navRenameRow(spec, state, redraw));
-    if (state.pinned) rows.push(h("div", { class: "artifact-nav-menu__order", role: "group", "aria-label": "调整顺序" },
-      h("button", { class: "btn", type: "button", disabled: state.order <= 0, onclick: () => { moveNav(spec, -1); redraw(); } }, "↑ 上移"),
-      h("button", { class: "btn", type: "button", disabled: state.order >= state.count - 1, onclick: () => { moveNav(spec, 1); redraw(); } }, "↓ 下移")));
+    if (state.pinned) rows.push(h("div", { class: "artifact-nav-menu__order", role: "group", "aria-label": _t("调整顺序") },
+      h("button", { class: "btn", type: "button", disabled: state.order <= 0, onclick: () => { moveNav(spec, -1); redraw(); } }, _t("↑ 上移")),
+      h("button", { class: "btn", type: "button", disabled: state.order >= state.count - 1, onclick: () => { moveNav(spec, 1); redraw(); } }, _t("↓ 下移"))));
     rows.push(h("button", { class: "btn artifact-nav-menu__action", type: "button", onclick: () => {
       if (spec.kind === "app") window.piNav?.setAppPinned?.(spec.id, !state.pinned);
       else window.piNav?.setGamePinned?.(spec.item, !state.pinned);
       redraw();
-    } }, state.pinned ? "取消置顶（从导航移除）" : "置顶到导航"));
+    } }, state.pinned ? _t("取消置顶（从导航移除）") : _t("置顶到导航")));
     if (spec.kind === "game" && spec.item) {
       if (!spec.item.private) {
-        rows.push(h("button", { class: "btn artifact-nav-menu__action", type: "button", onclick: () => { close(); openShareDialog(spec.item); } }, "分享给别人"));
+        rows.push(h("button", { class: "btn artifact-nav-menu__action", type: "button", onclick: () => { close(); openShareDialog(spec.item); } }, _t("分享给别人")));
       }
-      rows.push(h("a", { class: "btn artifact-nav-menu__action", href: artifactEntry(spec.item), target: "_blank", rel: "noopener", onclick: close }, "新窗口打开"));
+      rows.push(h("a", { class: "btn artifact-nav-menu__action", href: artifactEntry(spec.item), target: "_blank", rel: "noopener", onclick: close }, _t("新窗口打开")));
     }
-    if (spec.kind === "app") rows.push(h("button", { class: "btn artifact-nav-menu__action", type: "button", onclick: () => { window.piNav?.setAppHidden?.(spec.id, !state.hidden); redraw(); } }, state.hidden ? "取消隐藏（放回导航）" : "隐藏（不在导航里显示）"));
-    const reset = h("button", { class: "btn artifact-nav-menu__reset", type: "button" }, "恢复默认导航");
+    if (spec.kind === "app") rows.push(h("button", { class: "btn artifact-nav-menu__action", type: "button", onclick: () => { window.piNav?.setAppHidden?.(spec.id, !state.hidden); redraw(); } }, state.hidden ? _t("取消隐藏（放回导航）") : _t("隐藏（不在导航里显示）")));
+    const reset = h("button", { class: "btn artifact-nav-menu__reset", type: "button" }, _t("恢复默认导航"));
     let armed = false;
     reset.addEventListener("click", () => {
-      if (!armed) { armed = true; reset.textContent = "再点一次：恢复全部默认"; return; }
+      if (!armed) { armed = true; reset.textContent = _t("再点一次：恢复全部默认"); return; }
       window.piNav?.resetNav?.();
       close();
     });
-    rows.push(h("footer", { class: "artifact-nav-menu__foot" }, reset, h("button", { class: "btn", type: "button", onclick: close }, "关闭")));
+    rows.push(h("footer", { class: "artifact-nav-menu__foot" }, reset, h("button", { class: "btn", type: "button", onclick: close }, _t("关闭"))));
     return rows;
   }
   /** 长按卡片弹出的导航菜单：名称、顺序、隐藏 / 置顶和恢复默认都在这一处。 */
   function openNavMenu(spec) {
     if (document.querySelector("dialog[open]")) return;   // 长按同时触发浏览器菜单时，只留一份
     const body = h("div", { class: "artifact-nav-menu__body" });
-    const dialog = h("dialog", { class: "artifact-nav-menu", "aria-label": "导航设置：" + (spec.kind === "app" ? (navApp(spec.id)?.name || "应用") : spec.item.name), closedby: "any" });
+    const dialog = h("dialog", { class: "artifact-nav-menu", "aria-label": _t("导航设置：") + (spec.kind === "app" ? (navApp(spec.id)?.name || _t("应用")) : spec.item.name), closedby: "any" });
     const close = () => dialog.close();
     dialog.addEventListener("close", () => dialog.remove());
     const redraw = () => {
@@ -482,7 +504,7 @@
       body.replaceChildren(...navMenuRows(spec, state, redraw, close));
     };
     dialog.append(h("header", { class: "artifact-nav-menu__head" },
-      h("div", {}, h("h2", {}, spec.kind === "app" ? (navApp(spec.id)?.name || "应用") : spec.item.name), h("p", { class: "muted small" }, "导航里的名字、位置与顺序（和卡片上的置顶按钮是同一份配置）"))), body);
+      h("div", {}, h("h2", {}, spec.kind === "app" ? (navApp(spec.id)?.name || _t("应用")) : spec.item.name), h("p", { class: "muted small" }, _t("导航里的名字、位置与顺序（和卡片上的置顶按钮是同一份配置）")))), body);
     document.body.append(dialog);
     dialog.showModal();
     redraw();
@@ -527,12 +549,12 @@
     const alive = !!window.piRouter?.isSuspended?.(app.id);
     const tile = h("div", { class: "artifact-icon-tile", "data-app-id": app.id },
       h("button", {
-        class: "artifact-icon-tile__btn", type: "button", title: app.title || app.name, "aria-label": "打开 " + app.name,
+        class: "artifact-icon-tile__btn", type: "button", title: app.title || app.name, "aria-label": _t("打开 ") + app.name,
         onclick: () => { if (!afterNavHold()) openApp(app); },
       },
       h("span", { class: "artifact-icon-wrap" },
         makeAppGlyph({ kind: "app", id: app.id, title: app.name, svgIcon: app.icon || null }),
-        alive ? h("span", { class: "artifact-icon-dot is-alive", title: "后台保活中", "aria-hidden": "true" }) : null),
+        alive ? h("span", { class: "artifact-icon-dot is-alive", title: _t("后台保活中"), "aria-hidden": "true" }) : null),
       h("span", { class: "artifact-icon-label" }, app.name)));
     attachNavHold(tile, { kind: "app", id: app.id });
     return tile;
@@ -544,7 +566,7 @@
     /* 类应用（内置小程序 + 全部工具 / 小游戏类小程序）均用紧凑 Icon 宫格展示，一屏直达、控屏效；
      * 置顶、改名、排序、分享等管理操作收在长按 / 右键菜单里。 */
     const tools = orderItems(items().filter((item) => item.category === "apps" && !apps.some((app) => app.id === item.id) && matchesSearch(item.name, item.summary, ...(item.tags || []))), "game");
-    const empty = LIBRARY.query ? "没有找到匹配的小程序，试试其他关键词。" : "暂时没有可用的小程序。";
+    const empty = LIBRARY.query ? _t("没有找到匹配的小程序，试试其他关键词。") : _t("暂时没有可用的小程序。");
     const tiles = [...apps.map(renderAppTile), ...tools.map(renderCard)];
     return tiles.length
       ? h("div", { class: "artifact-icon-grid artifact-app-grid" }, tiles)
@@ -562,13 +584,13 @@
       h("button", {
         class: "artifact-icon-tile__btn", type: "button",
         title: item.summary ? `${item.name} · ${item.summary}` : item.name,
-        "aria-label": "打开 " + item.name,
+        "aria-label": _t("打开 ") + item.name,
         onclick: () => { if (!afterNavHold()) enterGame(item); },
       },
       h("span", { class: "artifact-icon-wrap" },
         makeAppGlyph({ kind: "game", id: item.id, title: item.name, emoji: item.emoji }),
-        stale ? h("span", { class: "artifact-icon-dot is-update", title: "有新版本 " + item.version, "aria-hidden": "true" })
-          : alive ? h("span", { class: "artifact-icon-dot is-alive", title: "后台保活中", "aria-hidden": "true" }) : null),
+        stale ? h("span", { class: "artifact-icon-dot is-update", title: _t("有新版本 ") + item.version, "aria-hidden": "true" })
+          : alive ? h("span", { class: "artifact-icon-dot is-alive", title: _t("后台保活中"), "aria-hidden": "true" }) : null),
       h("span", { class: "artifact-icon-label" }, item.name)));
     attachNavHold(tile, { kind: "game", id: item.id, item });
     return tile;
@@ -618,7 +640,7 @@
     if (livePlayer && livePlayer.src === src && livePlayer.section.isConnected) return livePlayer.section;
     const player = h("section", { class: "artifact-player artifact-player--immersive", "aria-label": item.name },
       h("iframe", { class: "artifact-frame", src, title: item.name, allow, loading: "eager" }),
-      h("button", { class: "artifact-exit", type: "button", "aria-label": "离开小程序", onclick: exitGame }, "◉"));
+      h("button", { class: "artifact-exit", type: "button", "aria-label": _t("离开小程序"), onclick: exitGame }, "◉"));
     livePlayer = { src, section: player };
     return player;
   }
@@ -626,8 +648,8 @@
   /* ------------------------------ 分享链接 ------------------------------
    * 分享给控制台之外的人：对方只能打开这一个产物，需要输入这里设定的密码；
    * 输对后链接绑定那台设备，转发给别人也打不开（可在这里重置设备或撤销）。 */
-  const SHARE_EXPIRY = [["7", "7 天"], ["30", "30 天"], ["90", "90 天"], ["", "不限"]];
-  const SHARE_DEVICES = [["1", "1 台"], ["2", "2 台"], ["3", "3 台"]];
+  const SHARE_EXPIRY = [["7", _t("7 天")], ["30", _t("30 天")], ["90", _t("90 天")], ["", _t("不限")]];
+  const SHARE_DEVICES = [["1", _t("1 台")], ["2", _t("2 台")], ["3", _t("3 台")]];
 
   async function copyText(text, btn) {
     const old = btn.textContent;
@@ -639,8 +661,8 @@
         document.body.append(ta); ta.select();
         try { if (!document.execCommand("copy")) throw new Error("copy failed"); } finally { ta.remove(); }
       }
-      btn.replaceChildren(...piMark("check", "已复制"));
-    } catch { btn.textContent = "复制失败"; }
+      btn.replaceChildren(...piMark("check", _t("已复制")));
+    } catch { btn.textContent = _t("复制失败"); }
     setTimeout(() => { btn.textContent = old; }, 1500);
   }
 
@@ -653,24 +675,24 @@
   const fmtTime = (iso) => { if (!iso) return ""; const d = new Date(iso); return (d.getMonth() + 1) + "-" + String(d.getDate()).padStart(2, "0") + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0"); };
 
   function openShareDialog(item) {
-    const dialog = h("dialog", { class: "share-dialog", "aria-label": "分享 " + item.name, closedby: "any", onclose: () => dialog.remove() });
+    const dialog = h("dialog", { class: "share-dialog", "aria-label": _t("分享 ") + item.name, closedby: "any", onclose: () => dialog.remove() });
     const state = { shares: null, error: "", created: null, busy: false };
     const password = h("input", { type: "text", name: "share-password", value: randomPassword(), maxlength: "64", autocomplete: "off", spellcheck: "false", required: true });
-    const label = h("input", { type: "text", name: "share-label", maxlength: "40", placeholder: "例如：家人或朋友", autocomplete: "off" });
+    const label = h("input", { type: "text", name: "share-label", maxlength: "40", placeholder: _t("例如：家人或朋友"), autocomplete: "off" });
     const expiry = h("select", { name: "share-expiry" }, SHARE_EXPIRY.map(([v, t]) => h("option", { value: v, ...(v === "30" ? { selected: true } : {}) }, t)));
     const devices = h("select", { name: "share-devices" }, SHARE_DEVICES.map(([v, t]) => h("option", { value: v }, t)));
     const body = h("div", { class: "share-dialog__body" });
 
     async function refresh() {
       try { state.shares = (await api("/api/artifact-shares?artifact=" + encodeURIComponent(item.id))).shares; state.error = ""; }
-      catch (error) { state.error = error?.message || "读取分享失败"; }
+      catch (error) { state.error = error?.message || _t("读取分享失败"); }
       draw();
     }
 
     async function act(share, action, confirmText) {
       if (confirmText && !confirm(confirmText)) return;
       try { await api("/api/artifact-shares/" + encodeURIComponent(share.id) + "/" + action, { method: "POST", body: "{}" }); }
-      catch (error) { state.error = error?.message || "操作失败"; }
+      catch (error) { state.error = error?.message || _t("操作失败"); }
       await refresh();
     }
 
@@ -685,72 +707,72 @@
         }) });
         state.created = { share: res.share, password: password.value.trim() };
         password.value = randomPassword(); label.value = "";
-      } catch (error) { state.error = error?.message || "生成失败"; }
+      } catch (error) { state.error = error?.message || _t("生成失败"); }
       state.busy = false;
       await refresh();
     }
 
     function shareRow(share) {
-      const status = share.status === "active" ? "有效" : share.status === "revoked" ? "已撤销" : "已过期";
+      const status = share.status === "active" ? _t("有效") : share.status === "revoked" ? _t("已撤销") : _t("已过期");
       const meta = [
-        "设备 " + share.devices.length + "/" + share.maxDevices,
-        "打开 " + share.opens + " 次",
-        share.lastOpenAt ? "最近 " + fmtTime(share.lastOpenAt) : "还没打开过",
-        share.expiresAt ? "到期 " + fmtTime(share.expiresAt) : "不限期",
+        _t("设备 ") + share.devices.length + "/" + share.maxDevices,
+        _t("打开 ") + share.opens + _t(" 次"),
+        share.lastOpenAt ? _t("最近 ") + fmtTime(share.lastOpenAt) : _t("还没打开过"),
+        share.expiresAt ? _t("到期 ") + fmtTime(share.expiresAt) : _t("不限期"),
       ].join(" · ");
       const link = share.inviteUrl || share.url;
-      const copyBtn = h("button", { class: "btn small", type: "button", onclick: (ev) => copyText(link, ev.currentTarget) }, "复制链接");
+      const copyBtn = h("button", { class: "btn small", type: "button", onclick: (ev) => copyText(link, ev.currentTarget) }, _t("复制链接"));
       return h("li", { class: "share-row share-row--" + share.status },
         h("div", { class: "share-row__head" },
-          h("strong", {}, share.label || "未备注"),
+          h("strong", {}, share.label || _t("未备注")),
           h("span", { class: "share-status share-status--" + share.status }, status),
-          h("span", { class: "muted small" }, "创建于 " + fmtTime(share.createdAt))),
+          h("span", { class: "muted small" }, _t("创建于 ") + fmtTime(share.createdAt))),
         h("div", { class: "muted small" }, meta),
-        h("div", { class: "muted small" }, share.inviteUrl ? "复制的链接里带着密码，对方打开点一下「进入」就行" : "这条链接没存密码，要带密码请重新生成一条"),
-        share.blockedDevices ? h("div", { class: "share-warn small" }, "⚠ 有 " + share.blockedDevices + " 次在其他设备上输对了密码但被拦下（链接可能被转发了）") : null,
+        h("div", { class: "muted small" }, share.inviteUrl ? _t("复制的链接里带着密码，对方打开点一下「进入」就行") : _t("这条链接没存密码，要带密码请重新生成一条")),
+        share.blockedDevices ? h("div", { class: "share-warn small" }, _t("⚠ 有 ") + share.blockedDevices + _t(" 次在其他设备上输对了密码但被拦下（链接可能被转发了）")) : null,
         h("div", { class: "share-row__actions" },
           share.status === "active" ? [
             copyBtn,
-            share.devices.length ? h("button", { class: "btn small", type: "button", onclick: () => act(share, "reset-devices", "重置后，已绑定的设备需要重新输入密码，先输对的设备重新占用名额。确定吗？") }, "重置设备") : null,
-            h("button", { class: "btn small danger", type: "button", onclick: () => act(share, "revoke", "撤销后这个链接立刻失效，不能恢复。确定吗？") }, "撤销"),
-          ] : h("button", { class: "btn small", type: "button", onclick: () => act(share, "delete") }, "删除记录")));
+            share.devices.length ? h("button", { class: "btn small", type: "button", onclick: () => act(share, "reset-devices", _t("重置后，已绑定的设备需要重新输入密码，先输对的设备重新占用名额。确定吗？")) }, _t("重置设备")) : null,
+            h("button", { class: "btn small danger", type: "button", onclick: () => act(share, "revoke", _t("撤销后这个链接立刻失效，不能恢复。确定吗？")) }, _t("撤销")),
+          ] : h("button", { class: "btn small", type: "button", onclick: () => act(share, "delete") }, _t("删除记录"))));
     }
 
     function draw() {
       const created = state.created;
       const invite = created && (created.share.inviteUrl || created.share.url);
       const createdBox = created ? h("div", { class: "share-created", role: "status" },
-        h("strong", {}, "邀请链接已生成"),
+        h("strong", {}, _t("邀请链接已生成")),
         h("code", { class: "share-created__url" }, invite),
-        h("div", { class: "share-created__pw" }, "密码：", h("b", {}, created.password)),
+        h("div", { class: "share-created__pw" }, _t("密码："), h("b", {}, created.password)),
         h("div", { class: "share-row__actions" },
-          h("button", { class: "btn small primary", type: "button", onclick: (ev) => copyText(item.name + "：" + invite + "\n（只能在 " + created.share.maxDevices + " 台设备上打开，请不要转发）", ev.currentTarget) }, "复制链接")),
-        h("p", { class: "muted small" }, "密码已经放在链接里，对方打开点一下「进入」就进来了；密码也记在本机，随时能在下面再复制这条链接。")) : null;
+          h("button", { class: "btn small primary", type: "button", onclick: (ev) => copyText(item.name + "：" + invite + _t("\n（只能在 ") + created.share.maxDevices + _t(" 台设备上打开，请不要转发）"), ev.currentTarget) }, _t("复制链接"))),
+        h("p", { class: "muted small" }, _t("密码已经放在链接里，对方打开点一下「进入」就进来了；密码也记在本机，随时能在下面再复制这条链接。"))) : null;
       const list = state.shares === null
-        ? h("p", { class: "muted small", role: "status" }, "正在读取…")
+        ? h("p", { class: "muted small", role: "status" }, _t("正在读取…"))
         : state.shares.length
           ? h("ul", { class: "share-list" }, state.shares.map(shareRow))
-          : h("p", { class: "muted small" }, "还没有分享过。");
+          : h("p", { class: "muted small" }, _t("还没有分享过。"));
       body.replaceChildren(...[
         h("form", { class: "share-form", onsubmit: create },
-          h("label", {}, h("span", {}, "访问密码"), h("div", { class: "share-form__pw" }, password,
-            h("button", { class: "btn small", type: "button", onclick: () => { password.value = randomPassword(); } }, "换一个"))),
-          h("label", {}, h("span", {}, "给谁（备注，可不填）"), label),
+          h("label", {}, h("span", {}, _t("访问密码")), h("div", { class: "share-form__pw" }, password,
+            h("button", { class: "btn small", type: "button", onclick: () => { password.value = randomPassword(); } }, _t("换一个")))),
+          h("label", {}, h("span", {}, _t("给谁（备注，可不填）")), label),
           h("div", { class: "share-form__row" },
-            h("label", {}, h("span", {}, "有效期"), expiry),
-            h("label", {}, h("span", {}, "可用设备"), devices)),
-          h("p", { class: "muted small" }, "链接里会带上这个密码：对方打开后密码框已经填好，点「进入」才登录。输对后链接和那台设备绑定（最多「可用设备」台），转发给别人也打不开；对方看不到控制台，也不能再分享。你自己打开也会占用设备名额，可以随时重置。"),
+            h("label", {}, h("span", {}, _t("有效期")), expiry),
+            h("label", {}, h("span", {}, _t("可用设备")), devices)),
+          h("p", { class: "muted small" }, _t("链接里会带上这个密码：对方打开后密码框已经填好，点「进入」才登录。输对后链接和那台设备绑定（最多「可用设备」台），转发给别人也打不开；对方看不到控制台，也不能再分享。你自己打开也会占用设备名额，可以随时重置。")),
           state.error ? h("p", { class: "field-error", role: "alert" }, state.error) : null,
-          h("button", { class: "btn primary", type: "submit", disabled: state.busy }, state.busy ? "正在生成…" : "生成分享链接")),
+          h("button", { class: "btn primary", type: "submit", disabled: state.busy }, state.busy ? _t("正在生成…") : _t("生成分享链接"))),
         createdBox,
-        h("h3", { class: "share-dialog__sub" }, "已分享的链接"),
+        h("h3", { class: "share-dialog__sub" }, _t("已分享的链接")),
         list].filter(Boolean));
     }
 
     dialog.append(
       h("header", { class: "share-dialog__head" },
-        h("strong", {}, "分享 " + item.emoji + " " + item.name),
-        h("button", { class: "btn small", type: "button", onclick: () => dialog.close() }, "关闭")),
+        h("strong", {}, _t("分享 ") + item.emoji + " " + item.name),
+        h("button", { class: "btn small", type: "button", onclick: () => dialog.close() }, _t("关闭"))),
       body);
     draw();
     document.body.append(dialog);
@@ -760,7 +782,7 @@
 
   /* 搜索框常驻在页头下面一行：不再需要右上角放大镜开关，输入即过滤所有分类段。 */
   function renderSearchRow() {
-    const input = h("input", { type: "search", value: LIBRARY.query, placeholder: "搜索产物、分类名", "aria-label": "搜索产物、分类名",
+    const input = h("input", { type: "search", value: LIBRARY.query, placeholder: _t("搜索产物、分类名"), "aria-label": _t("搜索产物、分类名"),
       oninput: (event) => { LIBRARY.query = event.target.value; refreshLibrary(); },
       onkeydown: (event) => {
         if (event.key !== "Escape" || !LIBRARY.query) return;
@@ -773,17 +795,17 @@
   }
   /* 右上角「筛选」菜单：排序、（文件类分类的）显示方式、管理分类收在一处。每次打开按当前分类现画，
    * 选中项用 aria-checked 标出。弹层走浏览器 popover（点外面 / Esc / 返回都先关它，见 overlay-history.js）。 */
-  const SORTS = [{ id: "updated", name: "最近更新" }, { id: "opened", name: "最近打开" }, { id: "name", name: "名称排序" }];
-  const VIEWS = [{ id: "cards", name: "卡片视图" }, { id: "list", name: "列表视图" }];
+  const SORTS = [{ id: "updated", name: _t("最近更新") }, { id: "opened", name: _t("最近打开") }, { id: "name", name: _t("名称排序") }];
+  const VIEWS = [{ id: "cards", name: _t("卡片视图") }, { id: "list", name: _t("列表视图") }];
   function fillFilterMenu(menu, close) {
     const current = activeCategory(categories());
     const radio = (option, checked, pick) => h("button", { type: "button", class: "pi-menu-item", role: "menuitemradio", "aria-checked": String(checked), onclick: () => { close(); pick(); } }, option.name);
     menu.replaceChildren(
-      h("div", { class: "artifact-filter-menu__label", role: "presentation" }, "排序"),
+      h("div", { class: "artifact-filter-menu__label", role: "presentation" }, _t("排序")),
       ...SORTS.map((option) => radio(option, LIBRARY.sort === option.id, () => { LIBRARY.sort = option.id; refreshLibrary(); })),
       ...(categoryHasFiles(current) ? [
         h("div", { class: "pi-menu-sep", role: "separator" }),
-        h("div", { class: "artifact-filter-menu__label", role: "presentation" }, "显示方式"),
+        h("div", { class: "artifact-filter-menu__label", role: "presentation" }, _t("显示方式")),
         ...VIEWS.map((option) => radio(option, LIBRARY.view === option.id, () => {
           LIBRARY.view = option.id;
           try { localStorage.setItem(VIEW_KEY, option.id); } catch { /* 仍可使用 */ }
@@ -791,7 +813,7 @@
         })),
       ] : []),
       h("div", { class: "pi-menu-sep", role: "separator" }),
-      h("button", { type: "button", class: "pi-menu-item", role: "menuitem", onclick: () => { close(); window.piArtifactCategoryBrowser?.openManager?.(); } }, "管理分类…"));
+      h("button", { type: "button", class: "pi-menu-item", role: "menuitem", onclick: () => { close(); window.piArtifactCategoryBrowser?.openManager?.(); } }, _t("管理分类…")));
   }
   function placeFilterMenu(button, menu) {
     const pad = 8, gap = 6;
@@ -804,8 +826,8 @@
   function filterControl() {
     const icon = h("span", { "aria-hidden": "true" });
     icon.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5" fill="var(--surface)"/><circle cx="15" cy="17" r="2.5" fill="var(--surface)"/></svg>';
-    const menu = h("div", { id: "artifact-filter-menu", class: "pi-menu artifact-filter-menu", popover: "auto", role: "menu", "aria-label": "筛选与排序" });
-    const button = h("button", { type: "button", class: "btn small ghost artifact-filter-btn", title: "筛选与排序", "aria-label": "筛选与排序", "aria-haspopup": "menu", "aria-expanded": "false", "aria-controls": "artifact-filter-menu" }, icon);
+    const menu = h("div", { id: "artifact-filter-menu", class: "pi-menu artifact-filter-menu", popover: "auto", role: "menu", "aria-label": _t("筛选与排序") });
+    const button = h("button", { type: "button", class: "btn small ghost artifact-filter-btn", title: _t("筛选与排序"), "aria-label": _t("筛选与排序"), "aria-haspopup": "menu", "aria-expanded": "false", "aria-controls": "artifact-filter-menu" }, icon);
     const close = () => { if (menu.hidePopover) { try { menu.hidePopover(); } catch { /* 已关 */ } } else { menu.hidden = true; button.setAttribute("aria-expanded", "false"); } };
     if (menu.showPopover) {
       button.setAttribute("popovertarget", "artifact-filter-menu");
@@ -829,7 +851,7 @@
   /* 页头：标题 + 右上角「筛选」（搜索框常驻在下面，不再有放大镜开关）。产物库不是小程序，右上角没有胶囊；
    * 回会话列表走底部「会话」条（session-drawer.js）。这两点是 PT-01 对产物库主页的已裁定例外（2026-12-10）。 */
   function artifactPageHead() {
-    const lead = h("div", { class: "artifact-page-lead" }, h("h1", {}, "产物库"));
+    const lead = h("div", { class: "artifact-page-lead" }, h("h1", {}, _t("产物库")));
     return [h("div", { class: "artifact-section__head artifact-page-head" }, lead, h("div", { class: "page-navigation-actions" }, ...filterControl()))];
   }
 
@@ -852,12 +874,12 @@
   }
   function mineFilterLabel(value) {
     const api = window.piArtifactCollect;
-    if (!value) return "全部分类";
-    if (value === "uncategorized") return "未分类";
+    if (!value) return _t("全部分类");
+    if (value === "uncategorized") return _t("未分类");
     const category = api?.categoryById(value);
-    if (!category) return "全部分类";
+    if (!category) return _t("全部分类");
     const parent = category.parentId ? api.categoryById(category.parentId) : null;
-    return parent ? `${parent.name} / ${category.name}` : category.name;
+    return parent ? `${catName(parent)} / ${catName(category)}` : catName(category);
   }
   function collectionItemsFor(value) {
     const list = collectionItems();
@@ -879,7 +901,7 @@
     const box = h("span", { class: "artifact-collection-thumb" });
     if (!url) return box;
     const img = h("img", { src: url, alt: "", loading: "lazy", decoding: "async" });
-    img.addEventListener("error", () => box.replaceChildren(h("span", { class: "artifact-preview-missing muted small" }, "预览暂不可用", h("br"), "点开查看说明")), { once: true });
+    img.addEventListener("error", () => box.replaceChildren(h("span", { class: "artifact-preview-missing muted small" }, _t("预览暂不可用"), h("br"), _t("点开查看说明"))), { once: true });
     box.append(img);
     return box;
   }
@@ -887,28 +909,28 @@
   function collectionDate(iso) {
     const d = new Date(iso);
     if (Number.isNaN(d.getTime())) return "";
-    return new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", month: "numeric", day: "numeric" }).format(d);
+    return new Intl.DateTimeFormat(_tlang(), { timeZone: _tzone(), month: "numeric", day: "numeric" }).format(d);
   }
 
   function renderCollectionCard(item, list) {
-    const kind = window.piArtifactCollect?.kindLabel?.(item.kind) || "产物";
+    const kind = window.piArtifactCollect?.kindLabel?.(item.kind) || _t("产物");
     const open = () => openCollectionItem(item, list);
     const caption = h("span", { class: "artifact-collection-caption" },
       h("span", { class: "artifact-collection-title" }, item.title),
       h("span", { class: "artifact-collection-meta" }, kind, item.updatedAt ? " · " + collectionDate(item.updatedAt) : ""));
     // 文档缩略图自身是可聚焦按钮，避免嵌套按钮；标题也可打开同一预览。
     if (item.kind === "document") return h("article", { class: "card artifact-collection-card" }, collectionThumb(item),
-      h("button", { class: "artifact-collection-open", type: "button", onclick: open, "aria-label": `浏览 ${item.title}` }, caption));
+      h("button", { class: "artifact-collection-open", type: "button", onclick: open, "aria-label": _t("浏览 {title}", { title: item.title }) }, caption));
     return h("article", { class: "card artifact-collection-card" },
-      h("button", { class: "artifact-collection-open", type: "button", "aria-label": `浏览 ${item.title}`, onclick: open }, collectionThumb(item), caption));
+      h("button", { class: "artifact-collection-open", type: "button", "aria-label": _t("浏览 {title}", { title: item.title }), onclick: open }, collectionThumb(item), caption));
   }
 
   /* 首页里的图片 / 文档用 56px 行卡（图标 + 名称 + 类型与时间），比大缩略图卡省一半高度；
    * 单分类页仍用缩略图卡 / 列表视图。 */
   function renderCollectionRow(item, list) {
-    const kind = window.piArtifactCollect?.kindLabel?.(item.kind) || "产物";
+    const kind = window.piArtifactCollect?.kindLabel?.(item.kind) || _t("产物");
     const meta = [kind, item.updatedAt ? collectionDate(item.updatedAt) : ""].filter(Boolean).join(" · ");
-    return h("button", { class: "card artifact-file-row", type: "button", "aria-label": `浏览 ${item.title}`, onclick: () => openCollectionItem(item, list) },
+    return h("button", { class: "card artifact-file-row", type: "button", "aria-label": _t("浏览 {title}", { title: item.title }), onclick: () => openCollectionItem(item, list) },
       makeAppGlyph({ fileKind: FILE_GLYPHS[item.kind] ? item.kind : "document" }),
       h("span", { class: "artifact-file-copy" },
         h("span", { class: "artifact-file-name" }, item.title),
@@ -936,7 +958,7 @@
           artifactMode: true,
           onLocate: (entry) => window.piArtifactCollect.returnToSession(entry.artifactItem || entry),
           locateAlways: true,
-          locateLabel: "回到会话",
+          locateLabel: _t("回到会话"),
           tagControl: (entry, helpers) => window.piArtifactCollect.control({
             item: entry.artifactItem,
             kind: "image",
@@ -952,7 +974,7 @@
       }
     }
     const ref = window.piArtifactCollect.sourceRef?.(item.source);
-    if (!ref || typeof openFilePreview !== "function") { toast("这个产物暂时打不开（原会话文件可能已删除）", { tone: "warn" }); return; }
+    if (!ref || typeof openFilePreview !== "function") { toast(_t("这个产物暂时打不开（原会话文件可能已删除）"), { tone: "warn" }); return; }
     noteRecent("collection", item.id);
     openFilePreview(ref, { sessionId: item.source.sessionId, artifactSource: item.source }, null);
   }
@@ -988,8 +1010,8 @@
       owned.length ? (rows
         ? h("div", { class: "artifact-file-list" }, owned.map((item) => renderCollectionRow(item, owned)))
         : h("div", { class: "artifact-collection-grid" }, owned.map((item) => renderCollectionCard(item, owned)))) : null,
-      evalIds.length ? window.piEvalArtifacts?.renderSection({ name: "评测产物", description: "" }, { suiteIds: evalIds, hideFilter: true, query: LIBRARY.query, sort: LIBRARY.sort, plain: true }) : null,
-      !count ? h("p", { class: "card muted small", role: "status" }, LIBRARY.query ? "没有找到匹配的产物，试试其他关键词或分类。" : "这个分类下还没有产物。") : null,
+      evalIds.length ? window.piEvalArtifacts?.renderSection({ name: _t("评测产物"), description: "" }, { suiteIds: evalIds, hideFilter: true, query: LIBRARY.query, sort: LIBRARY.sort, plain: true }) : null,
+      !count ? h("p", { class: "card muted small", role: "status" }, LIBRARY.query ? _t("没有找到匹配的产物，试试其他关键词或分类。") : _t("这个分类下还没有产物。")) : null,
     ];
   }
 
@@ -998,25 +1020,26 @@
     if (!STATE.collections && window.piArtifactCollect && !STATE.loading) {
       void window.piArtifactCollect.load().then((data) => { STATE.collections = data; repaint(); }).catch(() => {});
     }
-    if (ui.artifactEval) return window.piEvalArtifacts ? window.piEvalArtifacts.renderRoute(ui.artifactEval) : h("section", { class: "card" }, h("p", { role: "status" }, "正在加载评测产物…"));
+    if (ui.artifactEval) return window.piEvalArtifacts ? window.piEvalArtifacts.renderRoute(ui.artifactEval) : h("section", { class: "card" }, h("p", { role: "status" }, _t("正在加载评测产物…")));
     if (!STATE.catalog && !STATE.loading) void loadArtifacts();
     const open = ui.artifactGame;
+    if (open && open.category === "samples") return renderSampleRoute(open.id);
     if (open) {
       const item = findItem(open.id);
       if (!item) {
         return h("section", { class: "card" },
-          h("p", { class: "field-error", role: "alert" }, STATE.loading ? "正在加载…" : "没有这个产物。"),
-          h("button", { class: "btn", type: "button", onclick: () => { location.hash = "#/artifacts"; } }, "返回产物"));
+          h("p", { class: "field-error", role: "alert" }, STATE.loading ? _t("正在加载…") : _t("没有这个产物。")),
+          h("button", { class: "btn", type: "button", onclick: () => { location.hash = "#/artifacts"; } }, _t("返回产物")));
       }
       return renderPlayer(item);
     }
     if (STATE.error) {
       return h("section", { class: "artifacts-page" }, ...artifactPageHead(),
         h("div", { class: "card" },
-          h("p", { class: "field-error", role: "alert" }, "产物加载失败：" + STATE.error),
-          h("button", { class: "btn", type: "button", onclick: () => { void loadArtifacts({ force: true }); } }, "重试")));
+          h("p", { class: "field-error", role: "alert" }, _t("产物加载失败：") + STATE.error),
+          h("button", { class: "btn", type: "button", onclick: () => { void loadArtifacts({ force: true }); } }, _t("重试"))));
     }
-    if (!STATE.catalog) return h("section", { class: "artifacts-page" }, ...artifactPageHead(), h("p", { class: "card", role: "status" }, "正在加载产物…"));
+    if (!STATE.catalog) return h("section", { class: "artifacts-page" }, ...artifactPageHead(), h("p", { class: "card", role: "status" }, _t("正在加载产物…")));
 
     const cats = categories();
     const focus = activeCategory(cats);
@@ -1028,6 +1051,101 @@
         : [renderGroupNav(cats), h("div", { class: "artifact-groups" }, ...renderGroups(cats))]));
   }
 
+  /* ------------------------------ 示例作品（v4.35 A5） ------------------------------
+   * 可选应用关着时，产物库最后一段列出它的示例：点开全屏试玩，数据是虚构的，关掉就还原；
+   * 顶部「正式启用」直接打开这个应用，再跳到正式版。试玩页不进保活舞台——离开就整个丢掉。 */
+  let samplePlayer = null;
+  const sampleById = (id) => STATE.samples.find((sample) => sample.id === id) || null;
+
+  function renderSamples() {
+    const list = STATE.samples.filter((sample) => matchesSearch(sample.name, sample.summary));
+    if (!list.length) return null;
+    return h("section", { class: "artifact-section artifact-group artifact-samples", id: "artifact-group-samples", "aria-label": _t("示例作品"), "data-artifact-samples": "" },
+      h("div", { class: "artifact-section__head artifact-group-head" },
+        h("h2", { class: "artifact-group-title" }, _t("示例作品"), h("span", { class: "artifact-group-count" }, String(list.length)))),
+      h("p", { class: "artifact-samples-intro muted small" }, _t("这些应用还没打开。先用虚构数据试玩，喜欢再正式启用。")),
+      h("div", { class: "artifact-icon-grid" }, list.map(renderSampleCard)));
+  }
+
+  function renderSampleCard(sample) {
+    return h("div", { class: "artifact-icon-tile", "data-sample-id": sample.id },
+      h("button", {
+        class: "artifact-icon-tile__btn", type: "button",
+        title: `${sample.name} · ${sample.summary}`,
+        "aria-label": _t("试玩 {name}", { name: sample.name }),
+        onclick: () => { location.hash = "#/artifacts/samples/" + sample.id; },
+      },
+      h("span", { class: "artifact-icon-wrap" }, makeAppGlyph({ kind: "game", id: sample.id, title: sample.name, emoji: sample.emoji, base: "/samples/" })),
+      h("span", { class: "artifact-icon-label" }, sample.name),
+      h("span", { class: "artifact-sample-tag" }, _t("试玩"))));
+  }
+
+  function renderSampleRoute(id) {
+    const sample = sampleById(id);
+    if (!sample) {
+      // 已经正式启用了：直接去正式版
+      const real = findItem(id);
+      if (real) { queueMicrotask(() => { location.replace("#/artifacts/" + real.category + "/" + real.id); }); return h("div", { class: "artifact-stage-placeholder", "aria-hidden": "true" }); }
+      return h("section", { class: "card" },
+        h("p", { class: "field-error", role: "alert" }, STATE.loading || !STATE.catalog ? _t("正在加载…") : _t("没有这个示例作品。")),
+        h("button", { class: "btn", type: "button", onclick: () => { location.hash = "#/artifacts"; } }, _t("返回产物")));
+    }
+    if (samplePlayer && samplePlayer.id === id && samplePlayer.section.isConnected) { syncSampleBar(); return samplePlayer.section; }
+    const src = "/samples/" + encodeURIComponent(id) + "/";
+    const status = h("span", { class: "artifact-sample-error", role: "alert" });
+    const enable = h("button", { class: "btn primary artifact-sample-enable", type: "button", onclick: () => void enableSample(sample) }, _t("正式启用"));
+    const close = h("button", { class: "btn artifact-sample-close", type: "button", "aria-label": _t("关闭试玩"), onclick: closeSample }, _t("关闭"));
+    const bar = h("div", { class: "artifact-sample-bar", role: "region", "aria-label": _t("试玩提示") },
+      h("span", { class: "artifact-sample-badge" }, _t("示例")),
+      h("span", { class: "artifact-sample-note" }, _t("数据是虚构的，关掉就还原")),
+      status, enable, close);
+    const section = h("section", { class: "artifact-player artifact-player--immersive artifact-sample-player", "aria-label": _t("{name}（示例）", { name: sample.name }), "data-sample-player": id },
+      bar,
+      h("iframe", { class: "artifact-frame artifact-sample-frame", src, title: _t("{name}（示例）", { name: sample.name }), allow: "fullscreen; autoplay", loading: "eager" }));
+    samplePlayer = { id, section, enable, status };
+    syncSampleBar();
+    return section;
+  }
+
+  function syncSampleBar() {
+    if (!samplePlayer) return;
+    const busy = STATE.enabling === samplePlayer.id;
+    samplePlayer.enable.disabled = busy;
+    samplePlayer.enable.textContent = busy ? _t("正在启用…") : _t("正式启用");
+    samplePlayer.status.textContent = STATE.enableError;
+  }
+
+  function closeSample() {
+    samplePlayer = null;
+    STATE.enableError = "";
+    // 和小游戏的 ◉ 一样退回打开它的地方（路由栈记着入口）；没有路由栈时回产物库
+    if (window.piRouter?.leaveMiniApp) window.piRouter.leaveMiniApp();
+    else location.hash = "#/artifacts";
+  }
+
+  async function enableSample(sample) {
+    if (STATE.enabling) return;
+    STATE.enabling = sample.id; STATE.enableError = "";
+    syncSampleBar();
+    try {
+      const view = await api(`/api/apps/${encodeURIComponent(sample.app)}`, { method: "PUT", body: JSON.stringify({ enabled: true }) });
+      samplePlayer = null;
+      STATE.samples = STATE.samples.filter((item) => item.app !== sample.app);
+      // 先把地址换成正式版，再按新清单刷新一次页面（入口和模块在启动时装配）；没刷新就原地重新加载目录
+      history.replaceState(history.state, "", "#/artifacts/" + sample.category + "/" + sample.id);
+      if (!window.piApps?.commit?.(view)) {
+        STATE.catalog = null; STATE.lastCheck = 0;
+        window.dispatchEvent(new HashChangeEvent("hashchange"));
+        void loadArtifacts({ force: true });
+      }
+    } catch (error) {
+      STATE.enableError = error?.message || _t("启用失败，请重试");
+    } finally {
+      STATE.enabling = "";
+      syncSampleBar();
+    }
+  }
+
   /* ------------------------------ 首页：分类一段段铺开 ------------------------------
    * 分类不再是需要横向滑动切换的导航，而是页面上的分区：从上到下把每个分类各铺成一段，
    * 顶部的 chips 只是跳到对应段的目录（分类多时不用一直往下找）。没有内容的分类整段不出现。 */
@@ -1037,17 +1155,24 @@
 
   function renderGroups(cats) {
     const shown = cats.filter(groupHasContent);
-    if (shown.length) return shown.map(renderGroup);
-    return [h("p", { class: "card muted small", role: "status" }, "没有找到匹配的产物，试试其他关键词。")];
+    const samples = renderSamples();
+    if (shown.length) {
+      const groups = shown.map(renderGroup);
+      // 示例作品紧跟在「应用」段后面：其余分类可能是用户自建的、也可能很长，固定在这里最好找；没有「应用」段就放最前
+      if (samples) groups.splice(shown.findIndex((category) => category.kind === "apps") + 1, 0, samples);
+      return groups;
+    }
+    if (samples) return [samples];
+    return [h("p", { class: "card muted small", role: "status" }, _t("没有找到匹配的产物，试试其他关键词。"))];
   }
 
   function renderGroup(category) {
     const count = categoryCount(category, LIBRARY.query);
-    return h("section", { class: "artifact-section artifact-group", id: "artifact-group-" + category.id, "aria-label": category.name },
+    return h("section", { class: "artifact-section artifact-group", id: "artifact-group-" + category.id, "aria-label": catName(category) },
       h("div", { class: "artifact-section__head artifact-group-head" },
-        h("h2", { class: "artifact-group-title" }, category.name, count == null ? null : h("span", { class: "artifact-group-count" }, String(count))),
-        h("button", { type: "button", class: "artifact-group-more", "aria-label": "查看全部" + category.name, onclick: () => focusCategory(category.id) },
-          count == null ? "全部" : "全部 " + count)),
+        h("h2", { class: "artifact-group-title" }, catName(category), count == null ? null : h("span", { class: "artifact-group-count" }, String(count))),
+        h("button", { type: "button", class: "artifact-group-more", "aria-label": _t("查看全部") + catName(category), onclick: () => focusCategory(category.id) },
+          count == null ? _t("全部") : _t("全部 ") + count)),
       categoryBody(category, { rows: true }));
   }
 
@@ -1055,7 +1180,7 @@
   function renderGroupNav(cats) {
     const shown = cats.filter(groupHasContent);
     if (shown.length < 2) return null;   // 只剩一个分类时没有跳转价值，别在标题上面再重复一行
-    return h("nav", { class: "artifact-group-nav pm-filter-line", "aria-label": "分类快捷导航" },
+    return h("nav", { class: "artifact-group-nav pm-filter-line", "aria-label": _t("分类快捷导航") },
       shown.map((category) => {
         const count = categoryCount(category, LIBRARY.query);
         return h("button", { type: "button", class: "pm-chip", "data-group": category.id,
@@ -1065,7 +1190,7 @@
             document.querySelectorAll(".artifact-group-nav .pm-chip").forEach((chip) => chip.classList.toggle("active", chip === event.currentTarget));
             target.scrollIntoView({ block: "start", behavior: reducedMotion() ? "auto" : "smooth" });
           } },
-        category.name, count == null ? null : h("span", { class: "pm-chip-count" }, String(count)));
+        catName(category), count == null ? null : h("span", { class: "pm-chip-count" }, String(count)));
       }));
   }
 
@@ -1074,8 +1199,8 @@
     const count = categoryCount(category);
     return h("div", { class: "artifact-focus-bar" },
       h("button", { type: "button", class: "artifact-focus-back", onclick: () => focusCategory("") },
-        h("span", { class: "artifact-focus-chevron", "aria-hidden": "true" }, "‹"), "全部分类"),
-      h("h2", { class: "artifact-focus-title" }, category.name, count == null ? null : h("span", { class: "artifact-group-count" }, String(count))),
+        h("span", { class: "artifact-focus-chevron", "aria-hidden": "true" }, "‹"), _t("全部分类")),
+      h("h2", { class: "artifact-focus-title" }, catName(category), count == null ? null : h("span", { class: "artifact-group-count" }, String(count))),
       subRail(category));
   }
 
@@ -1090,7 +1215,7 @@
     const owned = orderItems((secondary ? scoped.filter((item) => item.id === secondary) : scoped).filter((item) => matchesSearch(item.name, item.summary, ...(item.tags || []))), "game");
     return owned.length
       ? h("div", { class: "artifact-icon-grid" }, owned.map(renderCard))
-      : h("p", { class: "card muted small", role: "status" }, LIBRARY.query ? "没有找到匹配的产物，试试其他关键词或分类。" : "这个分类下还没有产物。");
+      : h("p", { class: "card muted small", role: "status" }, LIBRARY.query ? _t("没有找到匹配的产物，试试其他关键词或分类。") : _t("这个分类下还没有产物。"));
   }
 
   /* 分类后面的数量：每个分类同一个口径（「应用」也带数），评测产物的数量要等评测数据加载，读不到就不写。
@@ -1124,6 +1249,11 @@
     if (ev.origin !== location.origin || !ev.data || typeof ev.data !== "object") return;
     const frame = [...document.querySelectorAll(".artifact-frame")].find((f) => ev.source === f.contentWindow);
     if (!frame) return;
+    if (frame.closest("[data-sample-player]")) {
+      if (ev.data.type === "pi-artifact-exit" || ev.data.type === "pi-miniapp-leave") closeSample();
+      if (ev.data.type === "pi-artifact-haptic" && window.piAndroidShell?.haptic) void window.piAndroidShell.haptic(ev.data.payload);
+      return;
+    }
     if (!window.piRouter?.activateIframe) {
       if (ev.data.type === "pi-artifact-exit") exitGame();
       if (ev.data.type === "pi-artifact-ready" && ev.data.exit) frame.closest(".artifact-player")?.classList.add("has-game-exit");

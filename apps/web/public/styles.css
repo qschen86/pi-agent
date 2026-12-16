@@ -2133,14 +2133,18 @@ button.rt-note-chip:hover, button.rt-note-chip:focus-visible { border-color: var
    跟随副标题的灰色线性图标（颜色只留给状态胶囊；推荐任务只靠叠层图形区分，不再靠颜色）。 */
 .rt-item-note { flex: none; display: inline-grid; place-items: center; width: 17px; height: 17px; border-radius: var(--r-sm); color: inherit; }
 .rt-item-note svg { display: block; }
+/* 会话阶段（问答 / 构建）：同一套灰色线性小图标，紧跟状态胶囊（状态胶囊靠 order:-1 前置，这里跟着前置），在关联待办之前。 */
+.rt-item-stage { flex: none; order: -1; display: inline-grid; place-items: center; width: 17px; height: 17px; border-radius: var(--r-sm); color: inherit; }
+.rt-item-stage svg { display: block; }
 .rt-item-sub .badge { font-size: var(--fs-sm); padding: 0 6px; flex: none; }
 /* 紧凑标签也要为绝对定位的进度饼图留出独立空间。 */
 .rt-item-sub .badge[data-rt-deploy-pie] { padding-left: 25px; }
-.rt-item-sub .rt-item-quick-action { display: inline-flex; align-items: center; gap: 1px; max-width: 9.5em; padding: 0 5px 0 1px; background: transparent; box-shadow: inset 0 0 0 1px currentColor; }
-.rt-item-sub .rt-item-quick-action-icon { flex: none; }
+.rt-item-sub .rt-item-quick-action,
+.rt-head .rt-title-tags .badge.rt-item-quick-action { display: inline-flex; align-items: center; gap: 1px; max-width: 9.5em; padding: 0 5px 0 1px; background: transparent; box-shadow: inset 0 0 0 1px currentColor; }
+.rt-item-quick-action-icon { flex: none; }
 .rt-item-sub .rt-item-scheduled, .rt-item-sub .rt-item-quota-resume { display: inline-flex; align-items: center; gap: 3px; padding-left: 4px; white-space: nowrap; }
 .rt-item-sub .rt-item-scheduled-icon { flex: none; }
-.rt-item-sub .rt-item-quick-action-label { overflow: hidden; text-overflow: ellipsis; }
+.rt-item-quick-action-label { overflow: hidden; text-overflow: ellipsis; }
 .rt-item-act { position: absolute; right: 14px; top: 8px; visibility: hidden; border: 1px solid var(--border); background: var(--surface); border-radius: var(--r-sm); font-size: var(--fs-sm); line-height: 1.5; padding: 0 8px; color: var(--muted); cursor: pointer; }
 .rt-item-act:hover { color: var(--text); }
 /* 按下立即反馈，按钮命中区保持原尺寸；鼠标、触屏及键盘沿用同一表达。 */
@@ -2233,6 +2237,9 @@ button.rt-note-chip:hover, button.rt-note-chip:focus-visible { border-color: var
 .rt-notice-count { font-variant-numeric: tabular-nums; }
 .rt-note-tag { border: 0; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; gap: 3px; min-width: 22px; height: 22px; box-sizing: border-box; padding: 0 6px; border-radius: var(--r-pill); background: var(--accent-soft); color: var(--accent); font: inherit; font-size: var(--fs-sm); line-height: 1; }
 .rt-note-tag svg { display: block; }
+/* 详情标题栏的阶段标记只是提示、不能点：不做底色，和可点的待办 / 授权胶囊区分开 */
+.rt-stage-tag { flex: none; display: inline-grid; place-items: center; min-width: 22px; height: 22px; box-sizing: border-box; border-radius: var(--r-pill); color: var(--muted); }
+.rt-stage-tag svg { display: block; }
 .rt-rec-tag { border: 0; cursor: pointer; display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 6px; border-radius: var(--r-pill); background: var(--accent-soft); color: var(--accent); font: inherit; font-size: var(--fs-sm); line-height: 1; }
 .rt-notice-tag:hover, .rt-notice-tag:focus-visible, .rt-note-tag:hover, .rt-note-tag:focus-visible, .rt-rec-tag:hover, .rt-rec-tag:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 /* 会话详情的「← 待办」入口：回到发起这次会话的那一页（只对从待办、记忆、推荐任务、图片导入发起的会话有） */
@@ -2450,6 +2457,12 @@ button.rt-note-chip:hover, button.rt-note-chip:focus-visible { border-color: var
 .rt-row.fold[open] > summary .rt-fold-caret { transform: rotate(90deg); }
 .rt-fold-body { margin: 8px 0 0 14px; padding-left: 14px; border-left: 2px solid var(--border); }
 .rt-reasoning-text { white-space: pre-wrap; color: var(--muted); font-size: var(--fs-base); line-height: 1.7; }
+/* 补齐重写取代的原版回复：最终版下面一行小字，点开看原版 */
+.rt-superseded { margin-top: 6px; }
+.rt-superseded > summary { list-style: none; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font-size: var(--fs-sm); color: var(--muted); }
+.rt-superseded > summary::-webkit-details-marker { display: none; }
+.rt-superseded[open] > summary .rt-fold-caret { transform: rotate(90deg); }
+.rt-superseded .rt-fold-body { color: var(--muted); }
 .rt-tool-input { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 56ch; font: var(--fs-sm) var(--mono); }
 .rt-tool-state { font-size: var(--fs-sm); white-space: nowrap; }
 .rt-tool-state.run { color: var(--muted); }
@@ -4929,7 +4942,14 @@ body.image-zoom-open { overflow: hidden; }
 .rt-quick-replies .rt-quick-deploy-mark { font-weight: 600; }
 /* 归档建议：与部署胶囊一样带标记，直接执行归档，用成功色与普通回复区分 */
 .rt-quick-replies .rt-quick-archive { display: inline-flex; align-items: center; gap: 4px; border-color: color-mix(in srgb, var(--ok) 45%, var(--border)); color: var(--ok); }
-.rt-quick-replies .rt-quick-archive::before { content: "▤"; font-weight: 600; }
+/* 详情底部沿用列表推荐色和星光描边，保留快捷按钮的点击尺寸。 */
+.rt-composer > .rt-quick-replies { flex-wrap: wrap; }
+.rt-composer > .rt-quick-replies .rt-quick-reply[data-rt-quick-action] {
+  display: inline-flex; align-items: center; gap: var(--sp-1); font-weight: 600;
+  color: var(--warn); background: transparent; border: 0; box-shadow: inset 0 0 0 1px currentColor;
+}
+.rt-composer > .rt-quick-replies .rt-quick-reply[data-rt-quick-action="archive"] { color: var(--ok); }
+.rt-composer .rt-quick-reply .rt-item-quick-action-icon { width: 1em; height: 1em; }
 @media (max-width: 640px) { .rt-quick-replies .rt-quick-reply { min-height: 36px; max-width: 220px; } }
 /* 上次发送没确认结果：幂等信封留在本机、输入区整块禁用，这里说明原因并给出重发 / 丢弃 */
 .rt-pending-send { display: flex; flex-direction: column; gap: 6px; margin: 0 0 8px; padding: 8px 10px; border: 1px solid color-mix(in srgb, var(--warn) 40%, var(--border)); border-radius: var(--r-lg); background: color-mix(in srgb, var(--warn-soft) 55%, var(--surface-2)); }
@@ -11430,11 +11450,17 @@ body.rt-phone-list .rt-new-coach::after { content: ""; position: absolute; right
 .rt-service-card:active { background: var(--surface-2); }
 .rt-service-from { display: flex; align-items: center; gap: var(--sp-2); min-width: 0; margin-bottom: var(--sp-1); color: var(--muted); font-size: var(--fs-sm); }
 .rt-service-app { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.rt-service-app-icon { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: var(--r-sm); background: var(--heji-violet); color: var(--on-accent); font-size: var(--fs-sm); font-weight: 600; line-height: 1; }
-.rt-service-app-icon.tone-1 { background: var(--heji-blue); }
-.rt-service-app-icon.tone-2 { background: var(--heji-magenta); }
-.rt-service-app-icon.tone-3 { background: var(--heji-shadow-tint); }
-.rt-service-app-icon svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+/* 通知发送人：彩色圆角方块里放应用自己的白色图标；每个应用固定一种底色（tone-<应用>，见 runtime-detail.js RT_SERVICE_APPS），认不出的应用灰底写首字。 */
+.rt-service-app-icon { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: var(--r-sm); background: var(--app-hue-fallback); color: var(--on-accent); font-size: var(--fs-sm); font-weight: 600; line-height: 1; }
+.rt-service-app-icon.tone-todo { background: var(--ai-orange); }
+.rt-service-app-icon.tone-stock { background: var(--ai-blue); }
+.rt-service-app-icon.tone-release { background: var(--ai-indigo); }
+.rt-service-app-icon.tone-selfheal { background: var(--ai-pink); }
+.rt-service-app-icon.tone-memory { background: var(--heji-violet); }
+.rt-service-app-icon.tone-runtime { background: var(--heji-magenta); }
+.rt-service-app-icon.tone-upgrade { background: var(--ai-purple); }
+.rt-service-app-icon svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.rt-service-app-icon svg .tab-icon-fill { fill: color-mix(in srgb, currentColor 30%, transparent); }
 .rt-service-title { font-size: var(--fs-lg); font-weight: 600; line-height: 1.45; }
 .rt-service-body { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; line-clamp: 4; overflow: hidden; color: var(--muted); font-size: var(--fs-base); line-height: 1.6; white-space: pre-wrap; }
 .rt-service-more { margin-top: var(--sp-1); color: var(--accent); font-size: var(--fs-sm); }
@@ -11698,6 +11724,8 @@ body.rt-phone-list .rt-new-coach::after { content: ""; position: absolute; right
   width: 1px;
   background: var(--border);
 }
+/* 问答会话（v4.37）没有目录胶囊：只剩一段时不画分隔线 */
+.rt-new-session .rt-new-ctx-pill.rt-new-ctx-tune:first-child::before { content: none; }
 /* 高风险（全权等）只提示在权限图标和文字上，不染整块胶囊 */
 .rt-new-session .rt-new-ctx-pill.rt-new-ctx-tune.risk .rt-new-ctx-ico,
 .rt-new-session .rt-new-ctx-pill.rt-new-ctx-tune.risk .rt-new-ctx-perm-word { color: var(--warn); opacity: 1; }
@@ -13376,6 +13404,10 @@ button.artifact-icon-tile:focus-visible {
 }
 .artifact-icon-tile--compact .artifact-icon-label {
   font-size: var(--fs-sm);
+}
+/* 英文应用名比中文长（Stock Strategy、Sentence Detective）：英文界面下名字最多两行，中文仍是一行 */
+html[lang="en"] .artifact-icon-label {
+  -webkit-line-clamp: 2;
 }
 
 
@@ -15350,3 +15382,13 @@ button.rt-human-head:focus-visible { outline: 2px solid var(--accent); outline-o
   margin-right: calc(var(--rt-col-inset) + max(0px, min((100% - 2 * var(--rt-col-inset) - var(--rt-col-w)) / 2, 100% - 2 * var(--rt-col-inset) - var(--rt-col-w) - var(--rt-col-gutter))));
   margin-left: auto;
 }
+
+/* v4.35 A5 产物库「示例作品」：首页一段 + 全屏试玩（顶部提示条：示例 · 数据是虚构的 · 正式启用 · 关闭） */
+.artifact-samples-intro { margin: 0 0 var(--sp-2); }
+.artifact-sample-tag { padding: 0 var(--sp-2); border-radius: var(--r-pill); font-size: var(--fs-sm); color: var(--accent); background: var(--accent-soft); }
+.artifact-sample-player { background: var(--bg); }
+.artifact-sample-bar { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; padding: var(--sp-2) max(var(--sp-3), var(--safe-area-inset-right, 0px)) var(--sp-2) max(var(--sp-3), var(--safe-area-inset-left, 0px)); border-bottom: 1px solid var(--border); background: var(--surface); }
+.artifact-sample-badge { padding: 0 var(--sp-2); border-radius: var(--r-pill); font-size: var(--fs-sm); font-weight: 600; color: var(--warn); background: var(--warn-soft); }
+.artifact-sample-note { flex: 1; min-width: 0; font-size: var(--fs-sm); color: var(--muted); }
+.artifact-sample-error { font-size: var(--fs-sm); color: var(--bad); }
+.artifact-sample-error:empty { display: none; }

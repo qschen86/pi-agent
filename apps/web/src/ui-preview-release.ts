@@ -1,11 +1,18 @@
+import { readFile } from 'node:fs/promises';
+import { SHOT_NAME, type SiteHistoryService, type SiteRelease, type SiteReleaseDiff, type SiteReleaseSummary } from './heji-site-history.js';
 import type { OpenSourceRelease } from './open-source-release.js';
 
 /** HTTP contract shared by the real publisher and the UI-only preview. */
 export type ReleaseService = Pick<OpenSourceRelease, 'status' | 'inspect' | 'approve' | 'cancel' | 'dismiss' | 'retry'>;
 
-/** demo：正常流程；empty：没有历史版本；analysis-failed：检测会失败；build-failed：构建会失败（可「继续发布」再失败）。 */
-export type PreviewReleaseMode = 'demo' | 'empty' | 'analysis-failed' | 'build-failed';
-export const PREVIEW_RELEASE_MODES: readonly PreviewReleaseMode[] = ['demo', 'empty', 'analysis-failed', 'build-failed'];
+/**
+ * demo：正常流程；empty：没有历史版本；analysis-failed：检测会失败；build-failed：构建会失败（可「继续发布」再失败）；
+ * refreshing：手上已有一份待确认的候选，后台正在用最新代码更新检测结果（部署后的自动检测）。
+ */
+export type PreviewReleaseMode = 'demo' | 'empty' | 'analysis-failed' | 'build-failed' | 'refreshing';
+export const PREVIEW_RELEASE_MODES: readonly PreviewReleaseMode[] = ['demo', 'empty', 'analysis-failed', 'build-failed', 'refreshing'];
+/** 后台更新演示：检测一直挂着，方便截「更新中」的画面。 */
+const REFRESHING_MS = 30 * 60_000;
 
 /** Entirely in-memory demo. Never constructs the publisher or reads a repository,
  * credentials, release state, model account or GitHub. Each preview owns its state. */
@@ -27,6 +34,18 @@ export class PreviewOpenSourceRelease implements ReleaseService {
       delayMs: Math.max(0, Math.min(60_000, Number(process.env.PI_UI_PREVIEW_RELEASE_QUERY_MS) || 0))
     }) {
     this.history = mode === 'empty' ? [] : [{ version: '0.1.4', status: 'published', at: '演示数据 · 2026-12-01', features: 3, files: 12 }];
+    if (mode === 'refreshing') { this.plan = this.demoPlan(); this.analysisAt = Date.now() - 90_000; }
+  }
+  private demoPlan(): NonNullable<Awaited<ReturnType<OpenSourceRelease['status']>>['plan']> {
+    return {
+      id: 'preview-candidate', source: 'a'.repeat(40), base: 'b'.repeat(40), commit: 'c'.repeat(40),
+      latest: 'v0.1.4', version: '0.1.5',
+      changes: [{ area: '工作台界面', brain: false, files: ['apps/web/public/app.js', 'apps/web/public/styles.css'] }],
+      assessment: { summary: '演示候选：改善手机阅读与发布状态提示。', blocked: false, features: [
+        { title: '手机阅读体验优化', area: '工作台界面', assessment: '演示功能：调整内容间距，保留完整操作入口。' },
+        { title: '发布状态提示', area: '开源发布', assessment: '演示功能：清楚展示构建进度和历史版本。' }
+      ] }
+    };
   }
   async status() {
     this.queries += 1;
@@ -37,16 +56,8 @@ export class PreviewOpenSourceRelease implements ReleaseService {
     if (this.analysisAt !== undefined && Date.now() - this.analysisAt >= this.stepMs && this.mode === 'analysis-failed') {
       this.analysisError = '演示：发布分析失败，请重新分析。原因：演示环境模拟的检测失败（未执行真实检测）';
       this.analysisAt = undefined;
-    } else if (this.analysisAt !== undefined && Date.now() - this.analysisAt >= this.stepMs) {
-      this.plan = {
-        id: 'preview-candidate', source: 'a'.repeat(40), base: 'b'.repeat(40), commit: 'c'.repeat(40),
-        latest: 'v0.1.4', version: '0.1.5',
-        changes: [{ area: '工作台界面', brain: false, files: ['apps/web/public/app.js', 'apps/web/public/styles.css'] }],
-        assessment: { summary: '演示候选：改善手机阅读与发布状态提示。', blocked: false, features: [
-          { title: '手机阅读体验优化', area: '工作台界面', assessment: '演示功能：调整内容间距，保留完整操作入口。' },
-          { title: '发布状态提示', area: '开源发布', assessment: '演示功能：清楚展示构建进度和历史版本。' }
-        ] }
-      };
+    } else if (this.analysisAt !== undefined && Date.now() - this.analysisAt >= (this.mode === 'refreshing' ? REFRESHING_MS : this.stepMs)) {
+      this.plan = this.demoPlan();
       if (this.mode === 'empty') {
         this.plan.changes = [];
         this.plan.assessment.features = [];
@@ -66,7 +77,8 @@ export class PreviewOpenSourceRelease implements ReleaseService {
   }
   async inspect(refresh = false) {
     if (refresh && this.analysisAt === undefined && (!this.job || this.job.phase === 'complete')) {
-      this.plan = null;
+      // 和真实后台一致：已有能确认的候选时，重新检测期间它照常可看可确认。
+      if (!this.plan?.changes.length) this.plan = null;
       this.analysisError = undefined;
       this.analysisAt = Date.now();
     }
@@ -108,4 +120,45 @@ export class PreviewHejiSiteSync {
       : { state: 'behind' as const, online: '0.1.15', latest: '0.1.19' };
   }
   async sync() { this.state = 'waiting'; return this.status(); }
+}
+
+/** UI 演示用的官网发布记录：两次发布、一处文案和一张截图改动；截图取仓库里的官网素材，不碰 GitHub。 */
+export class PreviewHejiSiteHistory implements SiteHistoryService {
+  private readonly releases: SiteRelease[];
+  constructor(private readonly mode: PreviewReleaseMode) {
+    this.releases = mode === 'empty' ? [] : [
+      { sha: 'b'.repeat(40), at: '2026-12-15T13:11:44Z', version: '0.1.19', parent: 'a'.repeat(40) },
+      { sha: 'a'.repeat(40), at: '2026-12-10T07:36:56Z', version: '0.1.15' }
+    ];
+  }
+  private notes(version: string) {
+    return { version, zh: [`演示：v${version} 的更新说明`, '稳定性与细节改进'], en: [`Demo: what changed in v${version}`, 'Stability and detail improvements'] };
+  }
+  async summaries(): Promise<SiteReleaseSummary[]> {
+    return this.releases.map((release, index) => index === this.releases.length - 1
+      ? { ...release, first: true, versions: [release.version!], headline: this.notes(release.version!).zh[0], textChanges: 0, shotChanges: 0 }
+      : { ...release, first: false, versions: ['0.1.19', '0.1.18', '0.1.17', '0.1.16'], headline: this.notes('0.1.19').zh[0], textChanges: 3, shotChanges: 1 });
+  }
+  async diff(sha: string): Promise<SiteReleaseDiff> {
+    const index = this.releases.findIndex(item => item.sha === sha);
+    if (index < 0) throw Error('没有这次官网发布记录');
+    const release = this.releases[index]!, previous = this.releases[index + 1];
+    if (!previous) return { release, versions: [this.notes(release.version!)], pages: { zh: [], en: [] }, shots: [] };
+    return {
+      release, previous, versions: ['0.1.19', '0.1.18', '0.1.17', '0.1.16'].map(version => this.notes(version)),
+      pages: {
+        zh: [
+          { id: 'hero', label: '首屏', removed: ['v0.1.15 · 2026-12-09 发布'], added: ['v0.1.19 · 2026-12-14 发布'] },
+          { id: 'scenes', label: '主要场景', removed: ['演示：做个小工具（旧说明）'], added: ['演示：做个小工具，做好就放进产物库'] },
+          { id: 'foot', label: '页脚', removed: ['当前版本 v0.1.15'], added: ['当前版本 v0.1.19'] }
+        ],
+        en: [{ id: 'hero', label: '首屏', removed: ['v0.1.15 · 2026-12-09 released'], added: ['v0.1.19 · 2026-12-14 released'] }]
+      },
+      shots: [{ name: 'phone-tool.webp', label: '场景 · 做个小工具', before: previous.sha, after: release.sha }]
+    };
+  }
+  async shot(_sha: string, name: string): Promise<Buffer> {
+    if (!SHOT_NAME.test(name) || name.includes('/')) throw Error('截图参数不对');
+    return readFile(new URL(`../../../sites/heji/assets/shots/${name}`, import.meta.url));
+  }
 }

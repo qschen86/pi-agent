@@ -211,3 +211,15 @@ test('first task is accepted when the output is written inside the session workt
   writeFileSync(join(binding.workspace, 'first-plan.html'), '<!doctype html><input type="checkbox">');
   status = await (await f.authenticated('/api/local/status')).json(); assert.equal(status.acceptance.firstTask, 'passed');
 });
+test('安装引导和登录页不登录也能取到多语言脚本与英文词典（v4.36）', async t => {
+  const f = await fixture(t);
+  for (const path of ['/i18n.js', '/i18n-en.js']) {
+    const response = await f.call(path);
+    assert.equal(response.status, 200, path);
+    assert.match(response.headers.get('content-type'), /javascript/);
+    assert.equal(await response.text(), readFileSync(resolve('apps/web/public' + path), 'utf8'));
+  }
+  const page = await (await f.call('/setup')).text();
+  assert.match(page, /data-edition="homebrew"/);
+  assert.match(page, /<script src="\/i18n.js">/);
+});

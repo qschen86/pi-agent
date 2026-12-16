@@ -1,4 +1,6 @@
 "use strict";
+// 多语言（v4.36）：正式页面由 i18n.js 提供；单独加载本文件时（测试）退回中文与北京时间。
+var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
 /* Display-only database. Every restore separately checks current server authorization. */
 const sessionDisk = { enabled: false, partition: null, epoch: 0, db: null, opening: null, writes: new Map(), timers: new Map(), blocked: new Set() };
 const SESSION_DISK_PREF = 'pi-agent:session-display:enabled';
@@ -495,15 +497,15 @@ function sessionDiskPanel(resource, display) {
     : h('header',{class:'rt-head room-head'},
       h('div',{class:'rt-title-row'},
         h('div',{class:'rt-title-main'},h('h1',{class:'rt-title'},h('span',{class:'rt-title-text'},display.summary?.title || resource.id))),
-        h('div',{class:'rt-title-tags','aria-hidden':'true'},badge('本机',''))));
+        h('div',{class:'rt-title-tags','aria-hidden':'true'},badge(_t('本机'),''))));
   // Verification is a quiet note that only appears if the check actually takes a moment;
   // it never takes the place of the content and never spins.
   const verify = state.syncError
-    ? h('p',{class:'field-error',role:'alert'},'同步失败，已保留本机内容。',state.syncError,h('button',{type:'button',class:'btn small',onclick:()=>refresh({main:true,force:true,global:false})},'重试'))
+    ? h('p',{class:'field-error',role:'alert'},_t('同步失败，已保留本机内容。'),state.syncError,h('button',{type:'button',class:'btn small',onclick:()=>refresh({main:true,force:true,global:false})},_t('重试')))
     : h('p',{class:'rt-verify',role:'status',hidden:true});
-  if(!state.syncError)setTimeout(()=>{if(verify.isConnected&&!state.syncError){verify.textContent='正在核对最新状态…';verify.hidden=false;}},600);
+  if(!state.syncError)setTimeout(()=>{if(verify.isConnected&&!state.syncError){verify.textContent=_t('正在核对最新状态…');verify.hidden=false;}},600);
   queueMicrotask(()=>{if(box.isConnected)sessionReadingWatch(box,display.reading);});
-  return h('section',{class:'rt-center','aria-label':'上次保存的会话内容'},head,missing ? h('p',{role:'status',class:'muted'},'阅读位置未完全恢复，已定位到保留内容附近。') : null,box,verify,
+  return h('section',{class:'rt-center','aria-label':_t('上次保存的会话内容')},head,missing ? h('p',{role:'status',class:'muted'},_t('阅读位置未完全恢复，已定位到保留内容附近。')) : null,box,verify,
     // 核对期间也先把输入区摆上：输入框先出现，最新状态随后接入
     resource.kind === 'rt' && typeof rtComposerLoading === 'function' ? rtComposerLoading() : null);
 }
@@ -512,27 +514,27 @@ function sessionPersistenceSettings() {
   return h('div',{class:'settings-cache-rows'},
     h('div',{class:'settings-row','data-cache-toggle-row':''},
       h('span',{class:'settings-row-text'},
-        h('b',{},'保存本机会话正文'),
-        h('p',{},'最多保存 7 天，退出登录或登录失效会立即清除；本机匿名入口不保存。')),
-      h('input',{type:'checkbox',role:'switch',class:'settings-switch','aria-label':'保存本机会话正文',checked:sessionDisk.enabled,onchange:async ev=>{await sessionPersistenceEnable(ev.target.checked);ev.target.checked=sessionDisk.enabled;}})),
-    h('button',{type:'button',class:'settings-row act',onclick:async ev=>{await sessionPersistenceClear();ev.currentTarget.querySelector('b').textContent='已清除正文缓存';}},
+        h('b',{},_t('保存本机会话正文')),
+        h('p',{},_t('最多保存 7 天，退出登录或登录失效会立即清除；本机匿名入口不保存。'))),
+      h('input',{type:'checkbox',role:'switch',class:'settings-switch','aria-label':_t('保存本机会话正文'),checked:sessionDisk.enabled,onchange:async ev=>{await sessionPersistenceEnable(ev.target.checked);ev.target.checked=sessionDisk.enabled;}})),
+    h('button',{type:'button',class:'settings-row act',onclick:async ev=>{await sessionPersistenceClear();ev.currentTarget.querySelector('b').textContent=_t('已清除正文缓存');}},
       h('span',{class:'settings-row-text'},
-        h('b',{},'清除本机正文缓存'),
-        h('p',{},'只清除本站保存的会话列表、正文和阅读快照，保留草稿与服务器历史。'))),
+        h('b',{},_t('清除本机正文缓存')),
+        h('p',{},_t('只清除本站保存的会话列表、正文和阅读快照，保留草稿与服务器历史。')))),
     sessionOpenTimingLine());
 }
 function sessionOpenTimingLine() {
   const s = window.piOpenTiming?.summary?.(), ms = v => v == null ? '–' : `${v} ms`;
   if (!s || !s.cold.count) return null;
-  return h('p',{class:'muted small','data-open-timing':'1'},`最近打开耗时（中位数，共 ${s.cold.count} 次）：列表 本机 ${ms(s.cold['dir-cache'])} / 网络 ${ms(s.cold['dir-net'])}；正文 本机 ${ms(s.cold['body-cache'])} / 网络 ${ms(s.cold['body-net'])}`);
+  return h('p',{class:'muted small','data-open-timing':'1'},_t("最近打开耗时（中位数，共 {count} 次）：列表 本机 {v2} / 网络 {v3}；正文 本机 {v4} / 网络 {v5}", { count: s.cold.count, v2: ms(s.cold['dir-cache']), v3: ms(s.cold['dir-net']), v4: ms(s.cold['body-cache']), v5: ms(s.cold['body-net']) }));
 }
 
 function sessionDiskRoomRow(item,display) {
   const body=h('div',{class:'room-text'},typeof rtMarkdown==='function'?rtMarkdown(item.text||''):item.text||'');
   const long=(item.text||'').length>1200;
-  const content=long?h('details',{open:!!ui.room.expanded[item.seq],ontoggle:ev=>{ui.room.expanded[item.seq]=ev.currentTarget.open;sessionPersistenceReading({kind:'room',id:ui.room.id},ui.room.reading,ui.room.expanded);}},h('summary',{},'展开保存的回复'),body):body;
+  const content=long?h('details',{open:!!ui.room.expanded[item.seq],ontoggle:ev=>{ui.room.expanded[item.seq]=ev.currentTarget.open;sessionPersistenceReading({kind:'room',id:ui.room.id},ui.room.reading,ui.room.expanded);}},h('summary',{},_t('展开保存的回复')),body):body;
   return h('div',{'data-room-seq':String(item.seq),class:'room-row'},h('strong',{},item.author||item.source?.alias||''),
     (item.quotes||[]).map(q=>h('button',{type:'button',class:'room-quote',onclick:()=>roomJump(q.seq)},q.text||`#${q.seq}`)),content,
     (item.deliveries||[]).map(d=>h('span',{class:'room-receipt'},`${d.memberId}: ${d.status}${d.error?' · '+d.error:''}`)),
-    item.source?.platformSessionId?h('a',{href:'#/rt/'+encodeURIComponent(item.source.platformSessionId),class:'rt-copy'},'查看过程'):null);
+    item.source?.platformSessionId?h('a',{href:'#/rt/'+encodeURIComponent(item.source.platformSessionId),class:'rt-copy'},_t('查看过程')):null);
 }

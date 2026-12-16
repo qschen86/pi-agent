@@ -1,4 +1,6 @@
 "use strict";
+// 多语言（v4.36）：正式页面由 i18n.js 提供；单独加载本文件时（测试）退回中文与北京时间。
+var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
 /*
  * 手机端「会话列表 ↔ 产物区」唯一一套竖向手势与底部页头条：
  *   · 会话列表主页（#/rt）：随时从顶部页头 / 快捷栏下拉，或列表在顶部时继续下拉（有阻尼）
@@ -94,8 +96,8 @@
 
   function hint(el, ready) {
     el.querySelector(".session-curtain-text").textContent = el.dataset.kind === "artifacts"
-      ? (ready ? "松手进入产物区" : "下拉进入产物区")
-      : (ready ? "松手回到会话" : "继续上推，回到会话");
+      ? (ready ? _t("松手进入产物区") : _t("下拉进入产物区"))
+      : (ready ? _t("松手回到会话") : _t("继续上推，回到会话"));
     el.classList.toggle("ready", !!ready);
   }
 
@@ -258,10 +260,10 @@
     if (strip) return strip;
     strip = document.createElement("button");
     strip.id = "session-return-strip"; strip.className = "session-return-strip"; strip.type = "button"; strip.hidden = true;
-    strip.setAttribute("aria-label", "回到会话列表");
+    strip.setAttribute("aria-label", _t("回到会话列表"));
     strip.innerHTML = '<span class="session-return-grip" aria-hidden="true"></span>'
       + '<span class="session-return-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5.5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-6.5L8 21v-3.5H5a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z"/></svg>'
-      + '<span class="session-return-title">会话</span>'
+      + _t('<span class="session-return-title">会话</span>')
       + '<svg class="session-return-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 14l6-6 6 6"/></svg></span>';
     strip.addEventListener("click", () => run("return"));
     document.body.append(strip);

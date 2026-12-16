@@ -7,100 +7,82 @@
  *     登录会话从「通知及授权」里拆出来，单独放在基础组（退出登录要一直有入口）。
  *   - 产物库：分类管理 / 可选应用（基础应用始终开启）。导航的名称、顺序与隐藏不在设置里，改在产物页卡片的长按菜单。
  *   - 基础：运行时接入 / 账户资源 / 登录会话 / 网络及设备 / 深色模式 / 统计 / 自愈（含定时任务与自迭代）/ 迭代升级。
- *     服务连接是服务（GitHub、Cloudflare…）的连接账号；连接方式（CLI / MCP / API）只是标签，MCP 不单列。产品目前只有中文，没有语言项。
+ *     服务连接是服务（GitHub、Cloudflare…）的连接账号；连接方式（CLI / MCP / API）只是标签，MCP 不单列。「语言」（v4.36）选界面语言，也决定平台注入给 AI 的提示语言。
  * - 应用设置：各产物自己的设置，先列应用，再进单个应用。
  * 旧地址（#/settings/cache、navmode、sessionlist、capabilities、auth、noticeservice、connections、errorstats、codexreset 等）由 app.js 重定向到合并后的页；
  * 调用记录是「能力增强」下的二级页；安装历史在 #/settings/appversion/installs。
  */
+// 多语言（v4.36）：正式页面由 i18n.js 提供 _t；单独加载本文件时（测试）退回原文。
+var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
 (function () {
   // 分组顺序即目录顺序：同组条目连续排列，目录里先出组名再出条目。
   const SCOPES = [
-    { id: "platform", label: "平台设置", href: "#/settings" },
-    { id: "apps", label: "应用设置", href: "#/settings/application" },
+    { id: "platform", label: _t("平台设置"), href: "#/settings" },
+    { id: "apps", label: _t("应用设置"), href: "#/settings/application" },
   ];
   // 「基础」原来 12 项混在一起：按用途拆成 通用（日常会用）/ 运行时与账户 / Harness（平台提供的能力，排最后）。
   const GROUPS = [
-    { id: "orb", label: "智能球" },
-    { id: "library", label: "产物库" },
-    { id: "general", label: "通用" },
-    { id: "runtime", label: "运行时与账户" },
-    { id: "harness", label: "Harness", sub: "平台提供的能力" },
+    { id: "orb", label: _t("智能球") },
+    { id: "library", label: _t("产物库") },
+    { id: "general", label: _t("通用") },
+    { id: "runtime", label: _t("运行时与账户") },
+    { id: "harness", label: "Harness", sub: _t("平台提供的能力") },
   ];
   // 每一项的说明都是详情页里的一个关键状态（通知/截图/连接/登录、缓存与回复、入口数、线上版本、记录开关），
   // 读不到状态时退回原来的静态描述，所以目录在脚本没加载完时也不会空着。
   // 单项组的条目名 = 组名；show 返回 false 的条目不进目录，地址也回到目录（平台 APP 版本只在 Android 客户端里有）。
-  // 目录每项左侧的图标（设计稿 A「分组列表」）：24×24 线性图形，不套底色方块，颜色由 CSS 给。
-  // 全部用圆角矩形 / 圆 / 圆弧构成（1.8 等粗、圆头圆角线帽），与底栏、笔记、产物库同一套画法：
-  // 旧画法里的尖角四宫格、分类图标的实心小点、记忆图标的双瓣曲线都和全局图标不是一套语言。
-  const NAV_ICONS = {
-    // 会话及回复：圆角对话气泡 + 左下小尾巴
-    reply: '<rect x="3.6" y="5" width="16.8" height="11.6" rx="3.6"/><path d="M8.6 16.6 7.4 20.2l4-2.4"/>',
-    // 记忆：摊开的书（书脊在中间）
-    memory: '<path d="M12 7.1c-1.6-1.5-3.8-2.1-6.8-1.8a1.2 1.2 0 0 0-1.1 1.2v10.4a1.2 1.2 0 0 0 1.3 1.2c2.8-.3 4.8.2 6.6 1.6 1.8-1.4 3.8-1.9 6.6-1.6a1.2 1.2 0 0 0 1.3-1.2V6.5a1.2 1.2 0 0 0-1.1-1.2c-3-.3-5.2.3-6.8 1.8z"/><path d="M12 7.1v12.6"/>',
-    // 能力增强：圆角插头 + 两根圆头针脚
-    enhancement: '<rect x="6.4" y="7.2" width="11.2" height="9.8" rx="3.4"/><path d="M9.6 3.6v3.6M14.4 3.6v3.6M12 17v3.4"/>',
-    // 通知：圆肩铃铛 + 圆头铃舌
-    notifications: '<path d="M12 3.4a5.9 5.9 0 0 0-5.9 5.9v3.3L4.7 15.5a1 1 0 0 0 .9 1.4h12.8a1 1 0 0 0 .9-1.4l-1.4-2.9V9.3A5.9 5.9 0 0 0 12 3.4z"/><path d="M9.7 19.9a2.7 2.7 0 0 0 4.6 0"/>',
-    // 授权：圆角盾牌 + 对勾
-    permissions: '<path d="M12 3.6c1.8 1 3.7 1.5 5.8 1.6a1.2 1.2 0 0 1 1.2 1.2c0 6.6-3.4 10.6-7 12.2-3.6-1.6-7-5.6-7-12.2a1.2 1.2 0 0 1 1.2-1.2c2.1-.1 4-.6 5.8-1.6z"/><path d="M9.2 11.8l2 2 3.8-4"/>',
-    // 登录会话：圆头人像（谁在登录）
-    login: '<circle cx="11.8" cy="8.6" r="3.6"/><path d="M4.9 19.8a7 7 0 0 1 13.8 0"/>',
-    // 分类管理：圆角标签 + 圆孔（旧画法的菱形加实心小点既不是标签也不像分类）
-    collections: '<path d="M11.2 3.8H5.9A2.1 2.1 0 0 0 3.8 5.9v5.3a2.1 2.1 0 0 0 .6 1.5l7.6 7.6a2.1 2.1 0 0 0 3 0l5.3-5.3a2.1 2.1 0 0 0 0-3l-7.6-7.6a2.1 2.1 0 0 0-1.5-.6z"/><circle cx="8.1" cy="8.1" r="1.5"/>',
-    // 可选应用：四宫格圆角方块（与产物库「卡片」同一种圆角画法，不再用尖角）
-    apps: '<rect x="3.8" y="3.8" width="7" height="7" rx="2.2"/><rect x="13.2" y="3.8" width="7" height="7" rx="2.2"/><rect x="3.8" y="13.2" width="7" height="7" rx="2.2"/><rect x="13.2" y="13.2" width="7" height="7" rx="2.2"/>',
-    // 运行时接入：圆角芯片 + 内芯 + 圆头引脚
-    runtimes: '<rect x="6.4" y="6.4" width="11.2" height="11.2" rx="3.2"/><rect x="10.2" y="10.2" width="3.6" height="3.6" rx="1.3"/><path d="M9.6 3.4v3M14.4 3.4v3M9.6 17.6v3M14.4 17.6v3M3.4 9.6h3M3.4 14.4h3M17.6 9.6h3M17.6 14.4h3"/>',
-    // 账户资源：圆角卡片 + 磁条
-    resources: '<rect x="3.6" y="5.8" width="16.8" height="12.4" rx="3.2"/><path d="M3.6 10.4h16.8"/><path d="M7 14.6h3.4"/>',
-    // 网络及设备：圆形地球（球面用圆弧，不画到圆外）
-    remote: '<circle cx="12" cy="12" r="8.4"/><path d="M3.6 12h16.8"/><path d="M12 3.6c2.4 2.4 2.4 14.4 0 16.8M12 3.6c-2.4 2.4-2.4 14.4 0 16.8"/>',
-    // 深色模式：月亮（与主题切换按钮同一个画法）
-    theme: '<path d="M20 14.4A8.2 8.2 0 1 1 9.6 4a6.6 6.6 0 0 0 10.4 10.4z"/>',
-    // 统计：圆头柱状图 + 基线
-    stats: '<path d="M4 20.2h16"/><rect x="5.4" y="11.4" width="3.4" height="6.2" rx="1.7"/><rect x="10.3" y="7.2" width="3.4" height="10.4" rx="1.7"/><rect x="15.2" y="13.6" width="3.4" height="4" rx="1.7"/>',
-    // 自愈：圆角心形 + 十字
-    selfheal: '<path d="M12 20.4S4.4 15.8 4.4 10.4a4.4 4.4 0 0 1 7.6-3 4.4 4.4 0 0 1 7.6 3c0 5.4-7.6 10-7.6 10z"/><path d="M12 9.2v4M10 11.2h4"/>',
-    designharness: '<rect x="4" y="4" width="6" height="6" rx="2"/><rect x="14" y="4" width="6" height="6" rx="2"/><rect x="4" y="14" width="6" height="6" rx="2"/><path d="M14 17h6m-3-3v6"/>',
-    // 安全 harness：圆角盾牌 + 勾
-    securityharness: '<path d="M12 3.4 19 6.2v5.4c0 4.5-3 7.6-7 9-4-1.4-7-4.5-7-9V6.2l7-2.8z"/><path d="M9.2 12.1 11.1 14l3.8-4"/>',
-    // 研发 harness：提交节点连成的分支
-    devharness: '<circle cx="6.5" cy="5.8" r="2.2"/><circle cx="6.5" cy="18.2" r="2.2"/><circle cx="17.5" cy="8.6" r="2.2"/><path d="M6.5 8v8M17.5 10.8c0 3.6-4.4 4.6-8.8 5.6"/>',
-    // 记忆 harness：和「记忆」同一本摊开的书（同一个概念不换图标）
-    memoryharness: '<path d="M12 7.1c-1.6-1.5-3.8-2.1-6.8-1.8a1.2 1.2 0 0 0-1.1 1.2v10.4a1.2 1.2 0 0 0 1.3 1.2c2.8-.3 4.8.2 6.6 1.6 1.8-1.4 3.8-1.9 6.6-1.6a1.2 1.2 0 0 0 1.3-1.2V6.5a1.2 1.2 0 0 0-1.1-1.2c-3-.3-5.2.3-6.8 1.8z"/><path d="M12 7.1v12.6"/>',
-    // 迭代升级：圆角立方体
-    upgrades: '<path d="M12 3.6 19.8 8v8L12 20.4 4.2 16V8z"/><path d="M4.2 8 12 12.4 19.8 8M12 12.4v8"/>',
-  };
+  // 目录每项左侧的图标在 app-icons.js（通知服务等处共用同一份）；脚本没加载到时不画图形。
+  const NAV_ICONS = window.piAppIcons?.settings || {};
   // 每一行的说明只讲「这页能做什么」，是不随数据变的固定文案（行高不跳、不给数据当喇叭）；
   // 真状态（未开启 / 待登录 / 待确认 / 有新版本 / 已连接 / 跟随系统）走右侧徽标，见 navState()。
   const SECTIONS = [
-    { id: "reply", group: "orb", label: "会话及回复", desc: "会话列表、消息展示与缓存" },
-    { id: "enhancement", group: "orb", label: "能力增强", desc: "服务连接与技能" },
+    { id: "reply", group: "orb", label: _t("会话及回复"), desc: _t("会话列表、消息展示与缓存") },
+    { id: "enhancement", group: "orb", label: _t("能力增强"), desc: _t("服务连接与技能") },
     // 推送、通知服务会话、页面内提示合在一页；系统通知权限也并进推送总开关那一行。
-    { id: "notifications", group: "orb", label: "通知", desc: "推送、通知会话与页面内提示" },
-    { id: "collections", group: "library", label: "分类管理", desc: "新建、改名、合并与排序" },
-    { id: "apps", group: "library", label: "可选应用", desc: "可选应用开关，基础应用常开" },
-    { id: "theme", group: "general", label: "深色模式", desc: "浅色、深色或跟随系统" },
+    { id: "notifications", group: "orb", label: _t("通知"), desc: _t("推送、通知会话与页面内提示") },
+    { id: "collections", group: "library", label: _t("分类管理"), desc: _t("新建、改名、合并与排序") },
+    { id: "apps", group: "library", label: _t("可选应用"), desc: _t("可选应用开关，基础应用常开") },
+    { id: "theme", group: "general", label: _t("深色模式"), desc: _t("浅色、深色或跟随系统") },
+    { id: "language", group: "general", label: _t("语言"), desc: _t("界面语言与 AI 回复语言") },
     // 原「授权」：通知权限挪去通知页后只剩设备权限。
-    { id: "permissions", group: "general", label: "设备权限", desc: "剪贴板、相册与屏幕方向" },
-    { id: "remote", group: "general", label: "网络及设备", desc: "扫码配对手机，端到端加密访问" },
-    { id: "login", group: "general", label: "登录会话", desc: "查看登录设备，管理登录会话" },
-    { id: "runtimes", group: "runtime", label: "运行时接入", desc: "连接检查与模型" },
-    { id: "upgrades", group: "runtime", label: "迭代升级", desc: "新稳定版检测与更新记录" },
+    { id: "permissions", group: "general", label: _t("设备权限"), desc: _t("剪贴板、相册与屏幕方向") },
+    { id: "remote", group: "general", label: _t("网络及设备"), desc: _t("扫码配对手机，端到端加密访问") },
+    { id: "login", group: "general", label: _t("登录会话"), desc: _t("查看登录设备，管理登录会话") },
+    { id: "runtimes", group: "runtime", label: _t("运行时接入"), desc: _t("连接检查与模型") },
+    { id: "upgrades", group: "runtime", label: _t("迭代升级"), desc: _t("新稳定版检测与更新记录") },
     // Harness 组：组名已说明是 harness，条目不再重复后缀。统计会跳出设置页，名字后带 ↗。
-    { id: "designharness", group: "harness", label: "设计", desc: "基础规范、Loop 与核心文件" },
-    { id: "devharness", group: "harness", label: "研发", desc: "改动进度、卡点与返工" },
-    { id: "securityharness", group: "harness", label: "安全", desc: "可逆脱敏、规则词库与防护链路" },
-    { id: "memoryharness", group: "harness", label: "记忆", desc: "公共记忆、待拍板、成效与配置" },
-    { id: "stats", group: "harness", label: "统计", desc: "消耗、会话、部署的趋势与拆解", href: "#/stats", external: true },
-    { id: "selfheal", group: "harness", label: "自愈", desc: "夜间检查、分层与待处理" },
+    // 公开版（Homebrew）只留「记忆」和合并入口「质量与安全」，其余收进质量与安全二级页（需求 v4.35）。
+    { id: "designharness", group: "harness", label: _t("设计"), desc: _t("基础规范、Loop 与核心文件"), show: () => !isPublic() },
+    { id: "devharness", group: "harness", label: _t("研发"), desc: _t("改动进度、卡点与返工"), show: () => !isPublic() },
+    { id: "securityharness", group: "harness", label: _t("安全"), desc: _t("可逆脱敏、规则词库与防护链路"), show: () => !isPublic() },
+    { id: "memoryharness", group: "harness", label: _t("记忆"), desc: _t("公共记忆、待拍板、成效与配置") },
+    { id: "stats", group: "harness", label: _t("统计"), desc: _t("消耗、会话、部署的趋势与拆解"), href: "#/stats", external: true, show: () => !isPublic() },
+    { id: "selfheal", group: "harness", label: _t("自愈"), desc: _t("夜间检查、分层与待处理"), show: () => !isPublic() },
+    { id: "quality", group: "harness", label: _t("质量与安全"), desc: _t("设计、安全、统计与自愈"), show: () => isPublic() },
   ];
+  /** 公开版：实例类型由 route-loader 首帧读到（Cookie / 缓存）。 */
+  function isPublic() { return window.piApps?.edition?.() === "homebrew"; }
+  // 公开版「质量与安全」二级页里的条目。研发（部署进度、门禁返工）要等「改造合己」上线后才对公开版有意义，先不放。
+  const QUALITY_ITEMS = ["designharness", "securityharness", "stats", "selfheal"];
+  const QUALITY_DESC = { designharness: _t("界面规范与检查"), securityharness: _t("脱敏规则与防护"), stats: _t("消耗与会话的趋势"), selfheal: _t("夜间检查与待处理") };
+  const inQuality = (id) => isPublic() && QUALITY_ITEMS.includes(id);
+  /** 分组名：公开版的 harness 组只剩记忆与质量，不再用 Harness 这个词。 */
+  function groupMeta(id) {
+    const meta = GROUPS.find((g) => g.id === id);
+    return id === "harness" && isPublic() ? { ...meta, label: _t("记忆与质量"), sub: "" } : meta;
+  }
   // 旧分组 ID 兼容映射（除了 app.js 路由重定向，也保护直接设置 ui.settings.section 的场景）。
   const SECTION_ALIAS = { memory: "memoryharness", scheduled: "selfheal", cache: "reply", navmode: "reply", sessionlist: "reply", auth: "login", capabilities: "notifications", noticeservice: "notifications" };
   // 二级页：不在目录里出现，只能从父页进入（返回也回到父页）。
   const SUBS = {
-    connectionaudit: { parent: "enhancement", label: "使用记录" },
+    connectionaudit: { parent: "enhancement", label: _t("使用记录") },
   };
+  /** 二级页的父页：固定的 SUBS，加上公开版收进「质量与安全」的条目。 */
+  function subOf(id) {
+    if (SUBS[id]) return SUBS[id];
+    if (inQuality(id)) return { parent: "quality", label: SECTIONS.find((x) => x.id === id)?.label || "" };
+    return null;
+  }
   const visibleSections = () => SECTIONS.filter((item) => !item.show || item.show());
 
   /**
@@ -110,31 +92,33 @@
   function navState(item) {
     switch (item.id) {
       case "notifications":
-        return pendingNotifications().length ? { label: "推送未开启", tone: "warn" } : null;
+        return pendingNotifications().length ? { label: _t("推送未开启"), tone: "warn" } : null;
       case "permissions":
-        return pendingPermissions().length ? { label: "未开启", tone: "warn" } : null;
+        return pendingPermissions().length ? { label: _t("未开启"), tone: "warn" } : null;
       case "upgrades":
         // APP 自己那颗 .pi-new-version 芯片已经带「新版本」文案，不重复；这里只报 runtime 的新稳定版。
-        return runtimeUpdatesAlerts().length ? { label: "有新版本", tone: "warn" } : null;
+        return runtimeUpdatesAlerts().length ? { label: _t("有新版本"), tone: "warn" } : null;
       case "runtimes": {
         const profiles = typeof ui === "undefined" ? null : ui.rt?.profiles;
         if (!Array.isArray(profiles) || !profiles.length) return null;
         const login = profiles.filter((p) => p && p.state === "needs-login").length;
-        return login ? { label: `${login} 个待登录`, tone: "warn" } : null;
+        return login ? { label: _t("{login} 个待登录", { login }), tone: "warn" } : null;
       }
       case "remote": {
         const r = state().remote;
         if (!r) return null;
         const devices = (r.devices || []).filter((d) => !d.revokedAt).length;
-        return r.enabled ? { label: "已连接", tone: "ok" } : { label: "未开启", tone: "warn" };
+        return r.enabled ? { label: _t("已连接"), tone: "ok" } : { label: _t("未开启"), tone: "warn" };
       }
       case "theme": {
         const mode = window.piTheme?.mode?.() || "system";
-        return { label: mode === "dark" ? "深色" : mode === "light" ? "浅色" : "跟随系统", tone: "info" };
+        return { label: mode === "dark" ? _t("深色") : mode === "light" ? _t("浅色") : _t("跟随系统"), tone: "info" };
       }
+      case "language":
+        return { label: languageLabel(window.i18n?.mode?.() || "system"), tone: "info" };
       case "securityharness": {
         const cfg = typeof ui === "undefined" ? null : ui.securityHarnessConfig;
-        return cfg && cfg.enabled === false ? { label: "已关闭", tone: "warn" } : null;
+        return cfg && cfg.enabled === false ? { label: _t("已关闭"), tone: "warn" } : null;
       }
       default:
         return null;
@@ -222,7 +206,7 @@
     const s = state();
     s.rtPrioritySyncNote = "";
     const onDone = (synced) => {
-      if (synced === false) s.rtPrioritySyncNote = "已在本机生效；当前入口暂未同步到服务端。";
+      if (synced === false) s.rtPrioritySyncNote = _t("已在本机生效；当前入口暂未同步到服务端。");
       else s.rtPrioritySyncNote = "";
       if (ui.view === "settings" && section() === "reply" && !rtPriorityDragging) renderMain();
     };
@@ -295,11 +279,17 @@
   // 平台记忆：条数来自记忆面板自己读到的列表（没读过就退回静态描述）。
   // 应用：先报有多少个可选应用开着；还没读到时退回静态说明，目录不会空着。
   // 应用开关：读取服务端当前状态；切换后整份落到服务端，再由 route-loader 缓存并刷新页面，入口与模块按新状态重新装配。
+  // 多语言（v4.36）：可选应用的名称与一句话说明由服务端清单按中文给出，界面上显示时过 _t()；
+  // 交给 piApps.commit 的仍是原始清单（它按原文比对清单有没有变）。
+  const localizeAppsView = (view) => (view && Array.isArray(view.apps)
+    ? { ...view, apps: view.apps.map((app) => ({ ...app, name: app.name ? _t(app.name) : app.name, description: app.description ? _t(app.description) : app.description,
+      alsoOff: (app.alsoOff || []).map((name) => _t(name)), needs: (app.needs || []).map((name) => _t(name)) })) }
+    : view);
   async function loadApps() {
     const s = state();
     s.appsLoaded = true;
-    try { s.appsView = await api("/api/apps"); s.appsError = ""; }
-    catch (error) { s.appsError = error?.message || "读取应用列表失败"; }
+    try { s.appsView = localizeAppsView(await api("/api/apps")); s.appsError = ""; }
+    catch (error) { s.appsError = error?.message || _t("读取应用列表失败"); }
     if (ui.view === "settings" && (section() === "apps" || section() === "application")) renderMain();
   }
   async function toggleApp(app, enabled) {
@@ -308,11 +298,11 @@
     renderMain();
     try {
       const view = await api(`/api/apps/${encodeURIComponent(app.id)}`, { method: "PUT", body: JSON.stringify({ enabled }) });
-      s.appsView = view;
-      announce(enabled ? `已打开${app.name}` : `已关闭${app.name}，数据保留`);
+      s.appsView = localizeAppsView(view);
+      announce(enabled ? _t("已打开{name}", { name: app.name }) : _t("已关闭{name}，数据保留", { name: app.name }));
       // 入口和路由模块在启动时装配：清单变了就刷新一次页面（commit 内部判断，没变不刷新）。
       window.piApps?.commit?.(view);
-    } catch (error) { s.appsError = error?.message || "保存失败，请重试"; }
+    } catch (error) { s.appsError = error?.message || _t("保存失败，请重试"); }
     finally { s.appsBusy = ""; if (ui.view === "settings" && (section() === "apps" || section() === "application")) renderMain(); }
   }
   function appsSection() {
@@ -320,18 +310,18 @@
     if (!s.appsLoaded) void loadApps();
     const view = s.appsView;
     const intro = h("div", { class: "settings-page-intro", "data-apps-intro": "" },
-      h("p", { class: "settings-note" }, "会话、群聊、记忆、产物和设置是基础应用，始终开启。下面是可选应用：关闭后入口和功能隐藏、后台任务停止，已有数据都保留，随时可以重新打开。"),
+      h("p", { class: "settings-note" }, _t("会话、群聊、记忆、产物和设置是基础应用，始终开启。下面是可选应用：关闭后入口和功能隐藏、后台任务停止，已有数据都保留，随时可以重新打开。")),
       h("section", { class: "card settings-rows" },
         s.appsError ? h("p", { class: "field-error", role: "alert" }, s.appsError,
-          h("button", { type: "button", class: "btn small", onclick: () => { s.appsError = ""; void loadApps(); } }, "重试")) : null,
-        !view && !s.appsError ? skeletonRows(3, "正在读取应用列表…") : null,
-        view && !view.apps.length ? h("p", { class: "settings-note" }, "这个版本没有可开关的可选应用。") : null,
+          h("button", { type: "button", class: "btn small", onclick: () => { s.appsError = ""; void loadApps(); } }, _t("重试"))) : null,
+        !view && !s.appsError ? skeletonRows(3, _t("正在读取应用列表…")) : null,
+        view && !view.apps.length ? h("p", { class: "settings-note" }, _t("这个版本没有可开关的可选应用。")) : null,
         ...(view?.apps || []).map((app) => {
           const control = h("input", { type: "checkbox", role: "switch", class: "settings-switch", "aria-label": app.name, checked: app.enabled, disabled: !!s.appsBusy,
             onchange: (event) => { event.target.checked = app.enabled; void toggleApp(app, !app.enabled); } });
           const notes = [
-            app.alsoOff.length ? `关闭后「${app.alsoOff.join("、")}」也会一起关闭。` : "",
-            !app.enabled && app.needs.length ? `打开时会一并打开「${app.needs.join("、")}」。` : "",
+            app.alsoOff.length ? _t("关闭后「{v1}」也会一起关闭。", { v1: app.alsoOff.join(_t("、")) }) : "",
+            !app.enabled && app.needs.length ? _t("打开时会一并打开「{v1}」。", { v1: app.needs.join(_t("、")) }) : "",
           ].filter(Boolean);
           return settingsRow(app.name, [app.description, ...notes].filter(Boolean).join(" "), control, {
             cls: s.appsBusy === app.id ? "is-busy" : "",
@@ -345,16 +335,16 @@
   // 所以这里先给入口和说明；应用以后把自己的设置面板注册进来时，把入口换成面板即可。
   const APP_SETTINGS = {
     notes: [
-      { label: "日历来源与设置", hint: "待办页的日历 → 更多 → 日历来源与设置（Google / iCloud）", href: "#/notes", standalone: true },
-      { label: "笔记分类", hint: "新建、改名、合并笔记分类，已归档的笔记跟着走", href: "#/notes/categories" },
+      { label: _t("日历来源与设置"), hint: _t("待办页的日历 → 更多 → 日历来源与设置（Google / iCloud）"), href: "#/notes", standalone: true },
+      { label: _t("笔记分类"), hint: _t("新建、改名、合并笔记分类，已归档的笔记跟着走"), href: "#/notes/categories" },
     ],
-    communications: [{ label: "同步与权限", hint: "通讯录页的「同步与权限」：逐项授权、采集范围、立即同步", href: "#/communications" }],
-    "web-x": [{ label: "采集设置", hint: "AI 浏览器右上角齿轮：采集范围、停留时长与站点", href: "#/web-x" }],
+    communications: [{ label: _t("同步与权限"), hint: _t("通讯录页的「同步与权限」：逐项授权、采集范围、立即同步"), href: "#/communications" }],
+    "web-x": [{ label: _t("采集设置"), hint: _t("AI 浏览器右上角齿轮：采集范围、停留时长与站点"), href: "#/web-x" }],
   };
   const appSettingsOf = (id) => APP_SETTINGS[id] || [];
   function appSettingsHint(app) {
     const entries = appSettingsOf(app.id);
-    return entries.length ? `${entries.map((entry) => entry.label).join("、")}` : "还没有单独的设置项";
+    return entries.length ? `${entries.map((entry) => entry.label).join("、")}` : _t("还没有单独的设置项");
   }
   /**
    * 应用设置的清单 = 产物区导航里真的出现的产物（用户自己排过序、改过名字，所以名字读渲染后的标签）。
@@ -380,11 +370,11 @@
     if (!nav.length && !view) {
       return s.appsError
         ? [h("p", { class: "field-error", role: "alert" }, s.appsError,
-          h("button", { type: "button", class: "btn small", onclick: () => { s.appsError = ""; void loadApps(); } }, "重试"))]
-        : [skeletonRows(4, "正在读取应用…")];
+          h("button", { type: "button", class: "btn small", onclick: () => { s.appsError = ""; void loadApps(); } }, _t("重试")))]
+        : [skeletonRows(4, _t("正在读取应用…"))];
     }
     const apps = appsForSettings();
-    if (!apps.length) return [h("p", { class: "muted small" }, "没有已启用的应用。先到「平台设置 → 可选应用」打开需要的应用。")];
+    if (!apps.length) return [h("p", { class: "muted small" }, _t("没有已启用的应用。先到「平台设置 → 可选应用」打开需要的应用。"))];
     const current = state().extra || "";
     // 没有独立设置的应用整行降级：灰字、没有箭头、点不进去（点进去也是空页，等于骗一次点击）。
     return apps.map((app) => {
@@ -399,8 +389,8 @@
           appNavIcon(app),
           h("span", { class: "settings-nav-text" },
             h("span", { class: "settings-nav-head" }, h("span", { class: "settings-nav-label" }, app.name)),
-            h("span", { class: "settings-nav-hint" }, "开关在应用页里")),
-          h("span", { class: "settings-nav-state is-info" }, "无需设置"));
+            h("span", { class: "settings-nav-hint" }, _t("开关在应用页里"))),
+          h("span", { class: "settings-nav-state is-info" }, _t("无需设置")));
       }
       return h("a", {
           class: `settings-nav-item${app.id === current ? " on" : ""}`,
@@ -435,16 +425,16 @@
     const appId = state().extra;
     if (!appId) {
       return h("section", { class: "card settings-card", "data-app-settings-empty": "" },
-        h("h2", {}, "应用设置"),
-        h("p", { class: "muted small" }, "选择左侧（手机上在目录里）的一个应用，看它自己的设置。平台级的开关在「平台设置」里。"));
+        h("h2", {}, _t("应用设置")),
+        h("p", { class: "muted small" }, _t("选择左侧（手机上在目录里）的一个应用，看它自己的设置。平台级的开关在「平台设置」里。")));
     }
     if (!state().appsLoaded) void loadApps();
     const app = appsForSettings().find((item) => item.id === appId);
     if (!app) {
-      if (!state().appsLoaded) return skeletonRows(3, "正在读取应用…");
+      if (!state().appsLoaded) return skeletonRows(3, _t("正在读取应用…"));
       return h("section", { class: "card settings-card", "data-app-settings-missing": "" },
-        h("p", { class: "muted small" }, "没有这个应用，或它已经被关闭。"),
-        h("a", { class: "btn small", href: "#/settings/application" }, "回到应用设置"));
+        h("p", { class: "muted small" }, _t("没有这个应用，或它已经被关闭。")),
+        h("a", { class: "btn small", href: "#/settings/application" }, _t("回到应用设置")));
     }
     const entries = appSettingsOf(app.id);
     return [
@@ -453,13 +443,13 @@
         h("p", { class: "muted small" }, app.description)),
       entries.length
         ? h("section", { class: "card settings-card", "data-app-settings-list": app.id },
-          h("h2", {}, "设置"),
+          h("h2", {}, _t("设置")),
           ...entries.map((entry) => h("a", { class: "settings-app-setting-row", href: entry.href, onclick: entry.standalone ? () => { ui.notesStandaloneOnce = true; } : null },
             h("span", {}, h("strong", {}, entry.label), h("span", { class: "muted small" }, entry.hint)),
             h("span", { class: "settings-nav-arrow", "aria-hidden": "true" }, "›"))))
         : h("section", { class: "card settings-card", "data-app-settings-none": app.id },
-          h("h2", {}, "设置"),
-          h("p", { class: "muted small" }, "这个应用还没有单独的设置项：它的用法和开关都在应用页里。")),
+          h("h2", {}, _t("设置")),
+          h("p", { class: "muted small" }, _t("这个应用还没有单独的设置项：它的用法和开关都在应用页里。"))),
     ];
   }
   function runtimePriorityIcon(kind) {
@@ -501,7 +491,7 @@
       const dir = (delta < 0 && target === 0) ? "down" : (delta > 0 && target === next.length - 1) ? "up" : (delta < 0 ? "up" : "down");
       commit(next, `.rt-priority-row[data-runtime="${item}"] [data-priority-move="${dir}"]`);
     };
-    const list = h("div", { class: "rt-priority-list", role: "list", "aria-label": "运行时优先级" });
+    const list = h("div", { class: "rt-priority-list", role: "list", "aria-label": _t("运行时优先级") });
     const updateLiveRanks = () => {
       const rows = list.querySelectorAll(".rt-priority-row");
       rows.forEach((el, idx) => {
@@ -513,7 +503,7 @@
       const label = RT_PRIORITY_LABELS[kind] || kind;
       const grip = h("span", {
         class: "rt-priority-grip",
-        title: "按住拖动排序",
+        title: _t("按住拖动排序"),
         "aria-hidden": "true",
         "data-priority-handle": kind,
       }, runtimePriorityGripIcon());
@@ -525,12 +515,12 @@
         h("div", { class: "rt-priority-actions" },
           h("button", {
             type: "button", class: "rt-priority-btn", "data-priority-move": "up",
-            disabled: index === 0, "aria-label": `上移 ${label}`, title: `上移 ${label}`,
+            disabled: index === 0, "aria-label": _t("上移 {label}", { label }), title: _t("上移 {label}", { label }),
             onclick: () => move(index, -1),
           }, "↑"),
           h("button", {
             type: "button", class: "rt-priority-btn", "data-priority-move": "down",
-            disabled: index === order.length - 1, "aria-label": `下移 ${label}`, title: `下移 ${label}`,
+            disabled: index === order.length - 1, "aria-label": _t("下移 {label}", { label }), title: _t("下移 {label}", { label }),
             onclick: () => move(index, 1),
           }, "↓")));
       grip.addEventListener("pointerdown", (ev) => {
@@ -581,15 +571,15 @@
     list.append(...rows);
     return [
       h("div", { class: "settings-group-head" },
-        h("div", { class: "settings-group-label" }, "运行时优先级"),
+        h("div", { class: "settings-group-label" }, _t("运行时优先级")),
         h("button", {
           type: "button", class: "rt-priority-reset", "data-priority-reset": "",
           disabled: isDefault,
           onclick: () => commit(null),
-        }, "恢复默认")),
+        }, _t("恢复默认"))),
       h("section", { class: "card settings-rows rt-priority-card", "data-runtime-priority-settings": "" },
         list,
-        h("p", { class: "settings-note rt-priority-foot" }, "决定会话列表额度卡、新建会话和筛选条的展示顺序（跨设备同步）；无额度或未就绪的运行时仍会自动后置。"),
+        h("p", { class: "settings-note rt-priority-foot" }, _t("决定会话列表额度卡、新建会话和筛选条的展示顺序（跨设备同步）；无额度或未就绪的运行时仍会自动后置。")),
         syncNote ? h("p", { class: "settings-note rt-priority-sync-warn", role: "status" }, syncNote) : null),
     ];
   }
@@ -598,64 +588,64 @@
   function replySection() {
     const quick = sessionQuickNavVisible(), recentOn = sessionRecentVisible(), folderGrouping = sessionFolderGroupingEnabled();
     return [
-      h("div", { class: "settings-group-label" }, "会话列表"),
+      h("div", { class: "settings-group-label" }, _t("会话列表")),
       settingsRows([
-        settingsRow("按文件夹分组", "开启后会话列表按工作目录折叠分组；关闭时直接按最近活跃平铺展示全部会话。",
+        settingsRow(_t("按文件夹分组"), _t("开启后会话列表按工作目录折叠分组；关闭时直接按最近活跃平铺展示全部会话。"),
           h("input", {
-            type: "checkbox", role: "switch", class: "settings-switch", "aria-label": "按文件夹分组",
+            type: "checkbox", role: "switch", class: "settings-switch", "aria-label": _t("按文件夹分组"),
             checked: folderGrouping,
             onchange: (event) => { setSessionFolderGroupingEnabled(event.currentTarget.checked); renderMain(); },
           }), { attrs: { "data-session-folder-grouping-settings": "" } }),
-        settingsRow("最近访问的应用", "会话列表最底下一行弱化的小字：按最近访问时间展示未隐藏的应用和小游戏，最多 3 个，点名字直接打开。关掉后列表到底不显示这一行。",
+        settingsRow(_t("最近访问的应用"), _t("会话列表最底下一行弱化的小字：按最近访问时间展示未隐藏的应用和小游戏，最多 3 个，点名字直接打开。关掉后列表到底不显示这一行。"),
           h("input", {
-            type: "checkbox", role: "switch", class: "settings-switch", "aria-label": "最近访问的应用",
+            type: "checkbox", role: "switch", class: "settings-switch", "aria-label": _t("最近访问的应用"),
             checked: recentOn,
             onchange: (event) => { setSessionRecentVisible(event.currentTarget.checked); renderMain(); },
           }), { attrs: { "data-session-recent-settings": "" } }),
-        settingsRow("顶栏快捷栏（日程 / 待办 / 笔记）", "会话列表上的一行快捷入口：手机在顶栏下方，电脑在列表标题下面。关掉后手机顶栏只剩标题行、列表紧贴上去，电脑上这一行也不显示。",
+        window.piNavMode?.quickNavAvailable?.() === false ? null : settingsRow(_t("顶栏快捷栏（日程 / 待办 / 笔记）"), _t("会话列表上的一行快捷入口：手机在顶栏下方，电脑在列表标题下面。关掉后手机顶栏只剩标题行、列表紧贴上去，电脑上这一行也不显示。"),
           h("input", {
-            type: "checkbox", role: "switch", class: "settings-switch", "aria-label": "顶栏快捷栏",
+            type: "checkbox", role: "switch", class: "settings-switch", "aria-label": _t("顶栏快捷栏"),
             checked: quick,
             onchange: (event) => { setSessionQuickNavVisible(event.currentTarget.checked); renderMain(); },
           }), { attrs: { "data-quick-nav-settings": "" } }),
-        phone.matches ? null : settingsRow("PC 会话列表：用量栏置顶", "只在电脑宽屏上生效：顶部换成三个 runtime 的额度方框，点一下就用它新建会话；双击 Ctrl 不变。",
+        phone.matches ? null : settingsRow(_t("PC 会话列表：用量栏置顶"), _t("只在电脑宽屏上生效：顶部换成三个 runtime 的额度方框，点一下就用它新建会话；双击 Ctrl 不变。"),
           h("input", {
-            type: "checkbox", role: "switch", class: "settings-switch", "aria-label": "PC 会话列表：用量栏置顶",
+            type: "checkbox", role: "switch", class: "settings-switch", "aria-label": _t("PC 会话列表：用量栏置顶"),
             checked: usageTopEnabled(),
             onchange: event => { setUsageTopEnabled(event.currentTarget.checked); }
           }), { attrs: { "data-usage-top-settings": "" } }),
       ]),
       ...runtimePriorityBlock(),
-      h("div", { class: "settings-group-label" }, "回复展示"),
+      h("div", { class: "settings-group-label" }, _t("回复展示")),
       settingsRows([
-        settingsRow("消息展示", replyViewDesc(replyView()),
-          h("div", { class: "inpage-tabs settings-theme-tabs settings-message-mode-tabs", role: "radiogroup", "aria-label": "消息展示" },
+        settingsRow(_t("消息展示"), replyViewDesc(replyView()),
+          h("div", { class: "inpage-tabs settings-theme-tabs settings-message-mode-tabs", role: "radiogroup", "aria-label": _t("消息展示") },
             ...REPLY_VIEWS.map(([id, label]) => h("button", {
               type: "button", role: "radio", class: replyView() === id ? "active" : "", "aria-checked": String(replyView() === id), "data-reply-view": id,
               onclick: () => { setReplyView(id); renderMain(); },
             }, label))), { cls: "settings-row-stack", attrs: { "data-reply-view-settings": "" } }),
-        settingsRow("原始回复样式", messageModeDesc(messageMode()),
-          h("div", { class: "inpage-tabs settings-theme-tabs settings-message-mode-tabs", role: "radiogroup", "aria-label": "原始回复样式" },
+        settingsRow(_t("原始回复样式"), messageModeDesc(messageMode()),
+          h("div", { class: "inpage-tabs settings-theme-tabs settings-message-mode-tabs", role: "radiogroup", "aria-label": _t("原始回复样式") },
             ...MESSAGE_MODES.map(([id, label]) => h("button", {
               type: "button", role: "radio", class: messageMode() === id ? "active" : "", "aria-checked": String(messageMode() === id), "data-message-mode": id,
               onclick: () => { setMessageMode(id); renderMain(); },
             }, label))), { cls: "settings-row-stack", attrs: { "data-message-mode-settings": "" } }),
       ]),
-      h("div", { class: "settings-group-label" }, "会话缓存"),
+      h("div", { class: "settings-group-label" }, _t("会话缓存")),
       cacheSection(),
-      h("p", { class: "settings-note" }, "除「运行时优先级」跨设备同步外，其余开关与缓存均为本机偏好，只保存在这个浏览器。"),
+      h("p", { class: "settings-note" }, _t("除「运行时优先级」跨设备同步外，其余开关与缓存均为本机偏好，只保存在这个浏览器。")),
     ];
   }
   // 分类管理：产物页那个半屏面板的独立入口，不复制一套编辑逻辑。
   function collectionsSection() {
     return h("section", { class: "card settings-card", "data-collections-settings": "" },
-      h("h2", {}, "分类管理"),
-      h("p", { class: "muted small" }, "产物库的一级、二级分类在这里集中整理：新建、改名、合并与排序。保存后所有设备下次打开产物页时生效。"),
+      h("h2", {}, _t("分类管理")),
+      h("p", { class: "muted small" }, _t("产物库的一级、二级分类在这里集中整理：新建、改名、合并与排序。保存后所有设备下次打开产物页时生效。")),
       h("div", { class: "rt-actions" },
         h("button", {
           type: "button", class: "btn primary",
           onclick: () => { window.piArtifactCategoryBrowser?.openManager?.({}); },
-        }, "打开分类管理")));
+        }, _t("打开分类管理"))));
   }
   // 深色模式：和顶栏「夜间」按钮是同一个设置（pi-agent.theme.v1），这里能显式选「跟随系统」。
   function themeMode() {
@@ -675,28 +665,50 @@
     const mode = themeMode();
     return h("section", { class: "card settings-card", "data-theme-settings": "" },
       h("div", { class: "settings-card-head" }, h("div", {},
-        h("h2", {}, "深色模式"),
-        h("p", { class: "muted small" }, "只保存在这个浏览器；选「跟随系统」时随设备的深浅色切换。顶栏的「夜间」按钮也是同一个设置。"))),
-      h("div", { class: "inpage-tabs settings-theme-tabs", role: "radiogroup", "aria-label": "深色模式" },
-        ...[['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']].map(([id, label]) => h("button", {
+        h("h2", {}, _t("深色模式")),
+        h("p", { class: "muted small" }, _t("只保存在这个浏览器；选「跟随系统」时随设备的深浅色切换。顶栏的「夜间」按钮也是同一个设置。")))),
+      h("div", { class: "inpage-tabs settings-theme-tabs", role: "radiogroup", "aria-label": _t("深色模式") },
+        ...[['system', _t('跟随系统')], ['light', _t('浅色')], ['dark', _t('深色')]].map(([id, label]) => h("button", {
           type: "button", role: "radio", class: mode === id ? "active" : "", "aria-checked": String(mode === id), "data-theme-mode": id,
           onclick: () => { setThemeMode(id); renderMain(); },
         }, label))));
   }
 
+  // 语言：本设备的界面语言（heji.locale.v1），也决定平台注入给 AI 的提示用哪种语言。切换后整页重载。
+  const LANGUAGE_OPTIONS = [["system", _t("跟随系统")], ["zh-CN", _t("简体中文")], ["en", "English"]];
+  function languageLabel(mode) {
+    const hit = LANGUAGE_OPTIONS.find(([id]) => id === mode) || LANGUAGE_OPTIONS[0];
+    return _t(hit[1]);
+  }
+  function languageSection() {
+    const mode = window.i18n?.mode?.() || "system";
+    return h("section", { class: "card settings-card", "data-language-settings": "" },
+      h("div", { class: "settings-card-head" }, h("div", {},
+        h("h2", {}, _t("语言")),
+        h("p", { class: "muted small" }, _t("只保存在这个设备；选「跟随系统」时随设备语言切换。AI 收到的平台提示也会换成同一种语言，回复随之变化。")))),
+      h("div", { class: "inpage-tabs settings-theme-tabs", role: "radiogroup", "aria-label": _t("语言") },
+        ...LANGUAGE_OPTIONS.map(([id, label]) => h("button", {
+          type: "button", role: "radio", class: mode === id ? "active" : "", "aria-checked": String(mode === id), "data-language-mode": id,
+          // 每个语言名用它自己的语言写（「English」不翻译），lang 让读屏按对应语言读。
+          ...(id === "system" ? {} : { lang: id }),
+          onclick: () => { if (window.i18n?.setMode?.(id) === window.i18n?.locale?.()) renderMain(); },
+        }, id === "system" ? _t(label) : label))),
+      h("p", { class: "muted small" }, _t("切换后页面会重新加载。")));
+  }
+
   // 通知服务：通知服务会话里收哪些场景。只管「要不要记进会话」，系统推送各走各的开关；关闭只影响之后的新通知。
   function noticeServiceHint() {
     const view = state().noticesView;
-    if (!view) return "决定哪些场景进通知服务会话";
+    if (!view) return _t("决定哪些场景进通知服务会话");
     const on = view.scenes.filter((scene) => scene.enabled).length;
-    return on === view.scenes.length ? `${on} 个场景全部开启` : `${on}/${view.scenes.length} 个场景开启`;
+    return on === view.scenes.length ? _t("{on} 个场景全部开启", { on }) : _t("{on}/{length} 个场景开启", { on, length: view.scenes.length });
   }
   // 技能：平台技能（仓库 skills/platform）的开关，决定输入框 `/` 菜单里出现哪些。
   // 被关掉的技能对会话来说就像不存在：不出现在菜单里，也不会被展开。
   function skillsHint() {
     const list = state().skills;
-    if (!Array.isArray(list) || !list.length) return "输入框 / 菜单里出现哪些技能";
-    return `${list.filter((skill) => skill.enabled !== false).length}/${list.length} 个技能开启`;
+    if (!Array.isArray(list) || !list.length) return _t("输入框 / 菜单里出现哪些技能");
+    return _t("{length}/{v2} 个技能开启", { length: list.filter((skill) => skill.enabled !== false).length, v2: list.length });
   }
   async function loadSkills() {
     const s = state();
@@ -705,7 +717,7 @@
       const data = await api("/api/platform-skills/switches");
       s.skills = Array.isArray(data?.skills) ? data.skills : [];
       s.skillsError = "";
-    } catch (error) { s.skillsError = error?.message || "读取技能失败"; }
+    } catch (error) { s.skillsError = error?.message || _t("读取技能失败"); }
     if (ui.view === "settings" && section() === "skills") renderMain();
   }
   async function toggleSkill(skill, enabled) {
@@ -717,8 +729,8 @@
       // 服务端返回整份开关表就整份换掉，否则只改这一项。
       if (Array.isArray(next?.skills)) s.skills = next.skills;
       else skill.enabled = enabled;
-      announce(enabled ? `已开启 ${skill.name}` : `已关闭 ${skill.name}`);
-    } catch (error) { s.skillsError = error?.message || "保存失败，请重试"; }
+      announce(enabled ? _t("已开启 {name}", { name: skill.name }) : _t("已关闭 {name}", { name: skill.name }));
+    } catch (error) { s.skillsError = error?.message || _t("保存失败，请重试"); }
     finally { s.skillsBusy = ""; if (ui.view === "settings" && section() === "skills") renderMain(); }
   }
   function skillsSection() {
@@ -726,12 +738,12 @@
     if (!s.skillsLoaded) void loadSkills();
     const list = Array.isArray(s.skills) ? s.skills : [];
     const intro = h("div", { class: "settings-page-intro", "data-skills-intro": "" },
-      h("p", { class: "settings-note" }, "在会话输入框输入对应指令即可调用，关闭后不再出现在快捷菜单中。"),
+      h("p", { class: "settings-note" }, _t("在会话输入框输入对应指令即可调用，关闭后不再出现在快捷菜单中。")),
       h("section", { class: "card settings-rows" },
         s.skillsError ? h("p", { class: "field-error", role: "alert" }, s.skillsError,
-          h("button", { type: "button", class: "btn small", onclick: () => { s.skillsError = ""; s.skillsLoaded = false; renderMain(); } }, "重试")) : null,
-        !s.skillsLoaded ? skeletonRows(3, "正在读取技能…")
-          : !list.length ? h("p", { class: "settings-note" }, "这台机器上没有平台技能。") : null,
+          h("button", { type: "button", class: "btn small", onclick: () => { s.skillsError = ""; s.skillsLoaded = false; renderMain(); } }, _t("重试"))) : null,
+        !s.skillsLoaded ? skeletonRows(3, _t("正在读取技能…"))
+          : !list.length ? h("p", { class: "settings-note" }, _t("这台机器上没有平台技能。")) : null,
         ...list.map((skill) => h("label", { class: `settings-row${s.skillsBusy === skill.id ? " is-busy" : ""}`, "data-skill": skill.id },
           h("div", { class: "settings-row-text" },
             h("div", { class: "connection-title-line" },
@@ -750,7 +762,7 @@
     const s = state();
     s.noticesLoaded = true;
     try { s.noticesView = await api("/api/service-notifications/settings"); s.noticesError = ""; }
-    catch (error) { s.noticesError = error?.message || "读取通知设置失败"; }
+    catch (error) { s.noticesError = error?.message || _t("读取通知设置失败"); }
     if (ui.view === "settings" && section() === "notifications") renderMain();
   }
   async function toggleNoticeScene(scene, enabled) {
@@ -759,8 +771,8 @@
     renderMain();
     try {
       s.noticesView = await api(`/api/service-notifications/settings/${encodeURIComponent(scene.id)}`, { method: "PUT", body: JSON.stringify({ enabled }) });
-      announce(enabled ? `已开启${scene.name}通知` : `已关闭${scene.name}通知`);
-    } catch (error) { s.noticesError = error?.message || "保存失败，请重试"; }
+      announce(enabled ? _t("已开启{name}通知", { name: scene.name }) : _t("已关闭{name}通知", { name: scene.name }));
+    } catch (error) { s.noticesError = error?.message || _t("保存失败，请重试"); }
     finally { s.noticesBusy = ""; if (ui.view === "settings" && section() === "notifications") renderMain(); }
   }
   // 平台自检与运维类场景：默认收进一行折叠，收起时给开关汇总；没列在这里的场景（含以后新加的）都直接露出。
@@ -795,17 +807,17 @@
     const main = scenes.filter((scene) => !NOTICE_OPS_SCENES.has(scene.id));
     const ops = scenes.filter((scene) => NOTICE_OPS_SCENES.has(scene.id));
     const opsOn = ops.filter((scene) => scene.enabled).length;
-    const opsSummary = `${ops.length} 项 · ${opsOn === ops.length ? "全部开启" : opsOn === 0 ? "全部关闭" : `${opsOn} 项开启`}`;
+    const opsSummary = _t("{length} 项 · {v2}", { length: ops.length, v2: opsOn === ops.length ? _t("全部开启") : opsOn === 0 ? _t("全部关闭") : _t("{opsOn} 项开启", { opsOn }) });
     return h("div", { class: "settings-scope-group", "data-notify-group": "notice", "data-notice-intro": "" },
-      scopeGroupHead("记进「通知服务」会话", "所有设备", "在会话列表里留一条，随时回看"),
+      scopeGroupHead(_t("记进「通知服务」会话"), _t("所有设备"), _t("在会话列表里留一条，随时回看")),
       h("section", { class: "card settings-rows" },
         s.noticesError ? h("p", { class: "field-error", role: "alert" }, s.noticesError,
-          h("button", { type: "button", class: "btn small", onclick: () => { s.noticesError = ""; void loadNotices(); } }, "重试")) : null,
-        !view && !s.noticesError ? skeletonRows(3, "正在读取通知场景…") : null,
+          h("button", { type: "button", class: "btn small", onclick: () => { s.noticesError = ""; void loadNotices(); } }, _t("重试"))) : null,
+        !view && !s.noticesError ? skeletonRows(3, _t("正在读取通知场景…")) : null,
         ...main.map(row),
-        ops.length ? settingsFoldRow("平台自检与运维", opsSummary, "notice-ops-scenes", s.noticeOpsOpen, (open) => { s.noticeOpsOpen = open; }, { "data-notice-ops-toggle": "" }) : null,
+        ops.length ? settingsFoldRow(_t("平台自检与运维"), opsSummary, "notice-ops-scenes", s.noticeOpsOpen, (open) => { s.noticeOpsOpen = open; }, { "data-notice-ops-toggle": "" }) : null,
         ops.length ? h("div", { class: "settings-fold-body", id: "notice-ops-scenes", hidden: !s.noticeOpsOpen }, ...ops.map(row)) : null),
-      h("p", { class: "settings-note" }, "关掉只影响之后的新通知，已有的保留。"));
+      h("p", { class: "settings-note" }, _t("关掉只影响之后的新通知，已有的保留。")));
   }
   // 红点 = 有没被忽略的新稳定版。设置页每次打开只读一次小结（详情页里读完整数据），不打断别的页面。
   function runtimeUpdatesAlerts() {
@@ -828,45 +840,45 @@
   }
   function appVersionHint() {
     const u = window.piNativeUpdate?.state?.();
-    if (u?.available) return `有新版本 ${u.versionName || ""}`.trim();
-    return "Android 客户端更新与安装历史";
+    if (u?.available) return _t("有新版本 {v1}", { v1: u.versionName || "" }).trim();
+    return _t("Android 客户端更新与安装历史");
   }
   function versionHint() {
     const s = state();
     hydrateSnapshot();
     const data = s.deployments;
-    if (!data) return "部署历史";
+    if (!data) return _t("部署历史");
     const parts = [];
-    if (data.live) parts.push(`线上 ${shortSha(data.live)}`);
-    if (typeof data.periods?.today?.total === "number") parts.push(`今日 ${data.periods.today.total} 次`);
-    return parts.length ? parts.join(" · ") : "部署历史";
+    if (data.live) parts.push(_t("线上 {v1}", { v1: shortSha(data.live) }));
+    if (typeof data.periods?.today?.total === "number") parts.push(_t("今日 {total} 次", { total: data.periods.today.total }));
+    return parts.length ? parts.join(" · ") : _t("部署历史");
   }
   function errorStatsHint() {
     const data = state().errorStats;
     if (!data) return "";
-    if (data.running) return "统计中…";
+    if (data.running) return _t("统计中…");
     const last = (data.runs || []).find((r) => r.status === "ok" || r.status === "failed");
-    return last ? `上次 ${beijing(last.startedAt)}` : "还没有统计记录";
+    return last ? _t("上次 {v1}", { v1: beijing(last.startedAt) }) : _t("还没有统计记录");
   }
   // Codex reset 卡：每晚北京时间 23:30 自动扫一次，这里只说上次扫到什么时候。
   function codexResetHint() {
     const data = state().codexReset;
     if (!data) return "";
-    if (data.running) return "扫描中…";
-    if (!data.auth?.ok) return "没读到 Codex 登录态";
-    return data.lastScanAt ? `上次 ${beijing(data.lastScanAt)}` : "还没有扫描记录";
+    if (data.running) return _t("扫描中…");
+    if (!data.auth?.ok) return _t("没读到 Codex 登录态");
+    return data.lastScanAt ? _t("上次 {v1}", { v1: beijing(data.lastScanAt) }) : _t("还没有扫描记录");
   }
   // 设置按钮上的红点（nav-settings.js 的 syncCapabilityAlert）= 这里列出的能力“设备支持但还没开”。
   // 目录保留能力入口提示；详情页由开关直接表达状态。push 通知归「通知」，设备权限归「授权」。
   function pendingNotifications() {
     const notifications = window.sessionNotifications;
-    return notifications?.supported?.() && !notifications.enabled?.() ? [{ id: "notifications", label: "本设备通知" }] : [];
+    return notifications?.supported?.() && !notifications.enabled?.() ? [{ id: "notifications", label: _t("本设备通知") }] : [];
   }
   function pendingPermissions() {
     const list = [];
     const clipboard = window.piClipboardImages;
-    if (clipboard?.supported?.() && !clipboard.enabled?.()) list.push({ id: "clipboard", label: window.piAndroidShell?.available ? "App 剪贴板图片与链接识别" : "PC 剪贴板图片与链接识别" });
-    if (window.piRecentPhotos?.supported?.() && !window.piRecentPhotos.enabled()) list.push({ id: 'photos', label: '相册新图片' });
+    if (clipboard?.supported?.() && !clipboard.enabled?.()) list.push({ id: "clipboard", label: window.piAndroidShell?.available ? _t("App 剪贴板图片与链接识别") : _t("PC 剪贴板图片与链接识别") });
+    if (window.piRecentPhotos?.supported?.() && !window.piRecentPhotos.enabled()) list.push({ id: 'photos', label: _t('相册新图片') });
     return list;
   }
   /** 目录里的红点：哪一条还有设备上支持但没开的能力。 */
@@ -918,7 +930,7 @@
     if (wanted === "enhancement") return state().extra === "skills" ? "skills" : "connections";
     if (wanted === "upgrades") return state().extra === "app" ? "appversion" : state().extra === "frontend" ? "version" : "runtimeupdates";
     if (["skills", "connections", "runtimeupdates", "version", "appversion"].includes(wanted)) return wanted;
-    if (wanted === "home" || wanted === "application" || SUBS[wanted]) return wanted;
+    if (wanted === "home" || wanted === "application" || subOf(wanted)) return wanted;
     return visibleSections().some((x) => x.id === wanted && !x.href) ? wanted : "home";
   }
   /** 目录页：平台设置首页、应用设置首页（没有具体应用）；它们不是详情页，不显示返回上一层。 */
@@ -927,20 +939,21 @@
     const current = section();
     if (["skills", "connections", "connectionaudit"].includes(current)) return "enhancement";
     if (["runtimeupdates", "version", "appversion"].includes(current)) return "upgrades";
+    if (inQuality(current)) return "quality";
     return current;
   }
   function sectionHref(id) { return `#/settings/${id}`; }
   function managementTabs() {
     if (installsRoute() || ruDetailRoute() || shBoardRoute() || shPendingRoute() || shRoundRoute() || shLayersRoute() || shBoardsRoute() || section() === "connectionaudit" || (section() === "connections" && connectionsState.view !== "home")) return null;
     const groups = {
-      enhancement: [["connections", "服务连接", "enhancement"], ["skills", "技能", "enhancement/skills"]],
-      runtimes: [["runtimes", "运行时", "runtimes"], ["models", "模型资源", "runtimes/models"]],
-      upgrades: [["runtimeupdates", "运行时", "upgrades"], ["appversion", "APP", "upgrades/app"], ["version", "平台前端", "upgrades/frontend"]],
+      enhancement: [["connections", _t("服务连接"), "enhancement"], ["skills", _t("技能"), "enhancement/skills"]],
+      runtimes: [["runtimes", _t("运行时", { _ctx: "plural" }), "runtimes"], ["models", _t("模型资源"), "runtimes/models"]],
+      upgrades: [["runtimeupdates", _t("运行时", { _ctx: "plural" }), "upgrades"], ["appversion", "APP", "upgrades/app"], ["version", _t("平台前端"), "upgrades/frontend"]],
     };
     const activeId = menuSection() === "runtimes" && state().extra === "models" ? "models" : section();
     const items = groups[menuSection()];
     if (!items) return null;
-    const aria = menuSection() === "runtimes" ? "运行时接入分类" : "管理分类";
+    const aria = menuSection() === "runtimes" ? _t("运行时接入分类") : _t("管理分类");
     return h("nav", { class: "inpage-tabs settings-management-tabs", "aria-label": aria },
       items.map(([id, label, path]) => h("a", { href: sectionHref(path), class: id === activeId ? "active" : "", "aria-current": id === activeId ? "page" : null }, label)));
   }
@@ -961,39 +974,39 @@
     const date = new Date(String(value).replace(" ", "T"));
     if (Number.isNaN(date.getTime())) return "";
     const minutes = Math.floor((Date.now() - date.getTime()) / 60000);
-    if (minutes < 1) return "刚刚";
-    if (minutes < 60) return `${minutes}分钟前`;
+    if (minutes < 1) return _t("刚刚");
+    if (minutes < 60) return _t("{minutes}分钟前", { minutes });
     const hours = Math.floor(minutes / 60);
-    if (hours < 24) return `${hours}小时前`;
+    if (hours < 24) return _t("{hours}小时前", { hours });
     const days = Math.floor(hours / 24);
-    if (days < 30) return `${days}天前`;
+    if (days < 30) return _t("{days}天前", { days });
     const months = Math.floor(days / 30);
-    return months < 12 ? `${months}个月前` : `${Math.floor(months / 12)}年前`;
+    return months < 12 ? _t("{months}个月前", { months }) : _t("{v1}年前", { v1: Math.floor(months / 12) });
   }
   function monthLabel(key) {
     const [year, month] = key.split("-");
-    return `${year}年${Number(month)}月`;
+    return _t("{year}年{v2}月", { year, v2: Number(month) });
   }
   function dayLabel(key) {
     const date = new Date(`${key}T00:00:00`);
     if (Number.isNaN(date.getTime())) return key;
-    return `${date.getMonth() + 1}月${date.getDate()}日 ${["周日", "周一", "周二", "周三", "周四", "周五", "周六"][date.getDay()]}`;
+    return _t("{v1}月{v2}日 {v3}", { v1: date.getMonth() + 1, v2: date.getDate(), v3: [_t("周日"), _t("周一"), _t("周二"), _t("周三"), _t("周四"), _t("周五"), _t("周六")][date.getDay()] });
   }
   function outcomeLabel(entry) {
-    if (entry.state === "ok") return "已上线";
+    if (entry.state === "ok") return _t("已上线");
     if (entry.state === "failed") {
       const code = String(entry.outcome || "").split(":")[1];
-      return code ? `失败（退出码 ${code}）` : "失败";
+      return code ? _t("失败（退出码 {code}）", { code }) : _t("失败");
     }
-    if (entry.state === "cancelled") return "已取消";
-    if (entry.state === "expired") return "等待超时";
-    if (entry.state === "already-live") return "已在线上";
-    return "已结束";
+    if (entry.state === "cancelled") return _t("已取消");
+    if (entry.state === "expired") return _t("等待超时");
+    if (entry.state === "already-live") return _t("已在线上");
+    return _t("已结束");
   }
   function noteLabel(note) {
     if (!note) return "";
-    if (note === "main:moved") return "main 已快进";
-    if (note === "main:contained") return "main 已包含";
+    if (note === "main:moved") return _t("main 已快进");
+    if (note === "main:contained") return _t("main 已包含");
     if (note.startsWith("main:")) return `main ${note.slice(5)}`;
     return note;
   }
@@ -1055,7 +1068,7 @@
         s.deploySnapshotAt = "";
         saveSnapshot(value);
       })
-      .catch((error) => { s.deployError = s.deployStale ? `同步最新统计失败：${error.message}（先显示上次快照）` : error.message; })
+      .catch((error) => { s.deployError = s.deployStale ? _t("同步最新统计失败：{message}（先显示上次快照）", { message: error.message }) : error.message; })
       .finally(() => {
         s.deployLoading = false;
         if (ui.view === "settings" && section() === "version") renderMain();
@@ -1112,7 +1125,7 @@
   function shBoardRoute() {
     if (state().section !== "selfheal" || !state().extra || shRoundRoute() || shPendingRoute() || shLayersRoute() || shBoardsRoute() || shDailyRoute()) return null;
     const known = (state().shOverview?.boards || []).find((b) => b.id === state().extra);
-    return known || { id: state().extra, name: "板块" };
+    return known || { id: state().extra, name: _t("板块") };
   }
   /** #/settings/enhancement/account-<id>：服务连接的账号详情二级页。 */
   function enhancementAccountRoute() {
@@ -1128,7 +1141,7 @@
   }
   function installsSection() {
     const page = window.piAndroidShell?.installsPage?.();
-    return page ? [page] : [h("section", { class: "card settings-card" }, h("p", { class: "muted small" }, "安装历史只在 Android 客户端里可用。"))];
+    return page ? [page] : [h("section", { class: "card settings-card" }, h("p", { class: "muted small" }, _t("安装历史只在 Android 客户端里可用。")))];
   }
 
   function settingsNavigation() {
@@ -1138,14 +1151,16 @@
     const root = rootSection();
     const detail = !root;
     const item = SECTIONS.find((item) => item.id === menuSection());
-    const sub = SUBS[section()];
+    const sub = subOf(section());
     const subRoute = installsRoute();
     const ru = ruDetailRoute();
     const dh = section() === "designharness" ? window.piDesignHarness?.navigation?.() : null;
     const sec = section() === "securityharness" ? window.piSecurityHarness?.navigation?.() : null;
     const dvh = section() === "devharness" ? window.piDevHarness?.navigation?.() : null;
     const mh = section() === "memoryharness" ? window.piMemoryHarness?.navigation?.() : null;
+    // 公开版里设计 / 安全 harness 的首页是「质量与安全」的二级页：返回回到质量与安全，它们自己的内页仍按自己的返回。
     const harness = dh || sec || dvh || mh;
+    const harnessBack = harness && (harness.internal || !inQuality(section())) ? harness : null;
     const shPending = shPendingRoute();
     const sh = shBoardRoute();
     const shRoundId = shRoundRoute();
@@ -1157,24 +1172,24 @@
     const connAccount = connSub && connectionsState.accountId ? connectionsState.connections.find((x) => x.id === connectionsState.accountId) : null;
     // 二级页（安装历史、runtime 详情、自愈板块/待决定/轮次、使用记录、服务连接子页、应用设置）的返回回到直接父页，其余回到目录。
     // 板块详情返回板块列表；其余自愈二级页回自愈首页
-    const backTarget = harness?.backHref || (connSub ? "#/settings/enhancement" : subRoute ? "#/settings/upgrades/app" : ru ? "#/settings/upgrades" : sh ? "#/settings/selfheal/boards" : (shRoundId || shPending || shLayers2 || shBoards2 || shDaily2) ? "#/settings/selfheal" : sub ? `#/settings/${sub.parent}` : detail ? (scope === "apps" ? "#/settings/application" : "#/settings") : backHref());
-    const backLabel = harness?.backLabel || (connSub ? "返回能力增强" : subRoute ? "返回迭代升级" : ru ? "返回迭代升级" : sh ? "返回板块列表" : (shRoundId || shPending || shLayers2 || shBoards2 || shDaily2) ? "返回自愈" : sub ? `返回${SECTIONS.find((x) => x.id === sub.parent)?.label || "上一页"}` : scope === "apps" ? "返回应用设置" : "返回设置");
-    const connTitle = connectionsState.view === "wizard" ? `连接 ${connectionLabel(connectionsState.provider)}` : (connAccount?.label || (connectionsState.loaded ? `${connectionLabel(connectionsState.provider)} 账号` : "账号详情"));
-    const title = harness ? harness.title : connSub ? connTitle : subRoute ? "安装历史" : ru ? ru.label.replace(/（.*?）/g, "") : shPending ? "等你决定" : shDaily2 ? "自愈日报" : shLayers2 ? "六层与定时任务" : shBoards2 ? "板块与检查策略" : sh ? sh.name : shRoundId ? (shRoundData ? `${shDay(shRoundData.startedAt)} 体检报告` : "体检报告") : appId ? (app?.name || "应用设置") : !root ? (sub?.label || item?.label || "设置") : scope === "apps" ? "应用设置" : "设置";
+    const backTarget = harnessBack?.backHref || (connSub ? "#/settings/enhancement" : subRoute ? "#/settings/upgrades/app" : ru ? "#/settings/upgrades" : sh ? "#/settings/selfheal/boards" : (shRoundId || shPending || shLayers2 || shBoards2 || shDaily2) ? "#/settings/selfheal" : sub ? `#/settings/${sub.parent}` : detail ? (scope === "apps" ? "#/settings/application" : "#/settings") : backHref());
+    const backLabel = harnessBack?.backLabel || (connSub ? _t("返回能力增强") : subRoute ? _t("返回迭代升级") : ru ? _t("返回迭代升级") : sh ? _t("返回板块列表") : (shRoundId || shPending || shLayers2 || shBoards2 || shDaily2) ? _t("返回自愈") : sub ? _t("返回{v1}", { v1: SECTIONS.find((x) => x.id === sub.parent)?.label || _t("上一页") }) : scope === "apps" ? _t("返回应用设置") : _t("返回设置"));
+    const connTitle = connectionsState.view === "wizard" ? _t("连接 {v1}", { v1: connectionLabel(connectionsState.provider) }) : (connAccount?.label || (connectionsState.loaded ? _t("{v1} 账号", { v1: connectionLabel(connectionsState.provider) }) : _t("账号详情")));
+    const title = harness ? harness.title : connSub ? connTitle : subRoute ? _t("安装历史") : ru ? ru.label.replace(/（.*?）/g, "") : shPending ? _t("等你决定") : shDaily2 ? _t("自愈日报") : shLayers2 ? _t("六层与定时任务") : shBoards2 ? _t("板块与检查策略") : sh ? sh.name : shRoundId ? (shRoundData ? _t("{v1} 体检报告", { v1: shDay(shRoundData.startedAt) }) : _t("体检报告")) : appId ? (app?.name || _t("应用设置")) : !root ? (sub?.label || item?.label || _t("设置")) : scope === "apps" ? _t("应用设置") : _t("设置");
     // 顶栏右侧操作：自愈架构图 / 能力增强「使用记录」/ 使用记录「刷新」
     const headAction = section() === "selfheal" && !state().extra && !sh && !shRoundId && !shPending && !shLayers2 && !shBoards2 && !shDaily2 && !subRoute
-      ? h("button", { type: "button", class: "settings-head-action", "data-self-heal-arch": "", "aria-haspopup": "dialog", "aria-label": "自愈架构图：六个层与层里的板块、执行", title: "架构图", onclick: () => openSelfHealArch() },
-        shArchIcon(), h("span", { class: "settings-head-action-text" }, "架构"))
+      ? h("button", { type: "button", class: "settings-head-action", "data-self-heal-arch": "", "aria-haspopup": "dialog", "aria-label": _t("自愈架构图：六个层与层里的板块、执行"), title: _t("架构图"), onclick: () => openSelfHealArch() },
+        shArchIcon(), h("span", { class: "settings-head-action-text" }, _t("架构")))
       : section() === "connections" && connectionsState.view !== "wizard"
-        ? h("a", { class: "settings-head-action", href: "#/settings/connectionaudit", onclick: () => { connectionsState.filterConnection = connAccount ? connAccount.id : ""; } }, h("span", { class: "settings-head-action-text" }, "使用记录"))
+        ? h("a", { class: "settings-head-action", href: "#/settings/connectionaudit", onclick: () => { connectionsState.filterConnection = connAccount ? connAccount.id : ""; } }, h("span", { class: "settings-head-action-text" }, _t("使用记录")))
       : section() === "connectionaudit"
-        ? h("button", { type: "button", class: "settings-head-action", onclick: () => void loadConnectionAudit() }, h("span", { class: "settings-head-action-text" }, "刷新"))
+        ? h("button", { type: "button", class: "settings-head-action", onclick: () => void loadConnectionAudit() }, h("span", { class: "settings-head-action-text" }, _t("刷新")))
       : null;
     const backAttrs = {
       class: "settings-back nav-pill",
       href: backTarget,
-      "aria-label": root ? "返回上一页" : backLabel,
-      title: "返回",
+      "aria-label": root ? _t("返回上一页") : backLabel,
+      title: _t("返回"),
       // 完整路由环境下由 router-stack 统一退栈回能力增强列表页；仅加载 settings.js 的单测环境兜底就地回首页。
       ...(connSub && !window.piRouter && typeof window.route !== "function" ? { onclick: (ev) => { ev.preventDefault(); connectionHome(); } } : {}),
     };
@@ -1191,15 +1206,15 @@
         h("div", { class: "settings-app-title" }, h("h1", {}, nav.title)),
         // 关闭 = 整段退出设置：路由栈退回进入设置之前的那一页（data-router-exit），不往前再压一条；
         // href 只是栈里没有来路（直接打开设置地址）时的落点。
-        h("a", { class: "nav-pill settings-close", href: backHref(), "data-router-exit": "#/settings", "aria-label": "关闭设置" }, closeIcon, h("span", {}, "关闭"))));
+        h("a", { class: "nav-pill settings-close", href: backHref(), "data-router-exit": "#/settings", "aria-label": _t("关闭设置") }, closeIcon, h("span", {}, _t("关闭")))));
   }
 
   function settingsBreadcrumb(nav) {
     if (phone.matches) return null;
     const parent = nav.backTarget.startsWith("#/settings") && nav.backTarget !== "#/settings";
-    return h("nav", { class: "settings-breadcrumb", "aria-label": "当前位置" },
+    return h("nav", { class: "settings-breadcrumb", "aria-label": _t("当前位置") },
       rootSection() ? h("span", {}, nav.title) : [
-        h("a", { href: "#/settings" }, "设置"),
+        h("a", { href: "#/settings" }, _t("设置")),
         parent ? [h("span", { "aria-hidden": "true" }, "/"), h("a", { href: nav.backTarget }, nav.backLabel.replace(/^返回/, ""))] : null,
         h("span", { "aria-hidden": "true" }, "/"), h("span", { "aria-current": "page" }, nav.title)]);
   }
@@ -1214,7 +1229,7 @@
   }
 
   /** 统一的读取占位：先按最终尺寸铺行，数据到了原地替换（PB-004）。 */
-  function skeletonRows(count = 3, label = "正在读取…") {
+  function skeletonRows(count = 3, label = _t("正在读取…")) {
     return h("div", { class: "settings-skeleton", role: "status", "aria-label": label },
       ...Array.from({ length: count }, () => h("div", { class: "settings-skeleton-row" },
         h("span", { class: "settings-skeleton-stack" },
@@ -1227,7 +1242,7 @@
     const box = document.createElement("span");
     box.className = "settings-nav-icon";
     box.setAttribute("aria-hidden", "true");
-    box.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${NAV_ICONS[id] || NAV_ICONS.reply}</svg>`;
+    box.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${NAV_ICONS[id] || NAV_ICONS.reply || ""}</svg>`;
     return box;
   }
 
@@ -1251,37 +1266,18 @@
     for (const item of visibleSections()) {
       let group = groups.at(-1);
       if (!group || group.id !== item.group) {
-        const meta = GROUPS.find((g) => g.id === item.group);
+        const meta = groupMeta(item.group);
         group = { id: item.group, label: meta?.label || "", sub: meta?.sub || "", items: [] };
         groups.push(group);
       }
       group.items.push(item);
     }
-    const link = (item) => {
-      const state = navState(item);
-      return h("a", {
-        class: `${compact ? "settings-sidebar-link" : "settings-nav-item"}${item.id === current ? " on" : ""}`,
-        href: item.href || sectionHref(item.id),
-        ...(compact ? {} : { "data-settings-nav": item.id }),
-        ...(item.id === current ? { "aria-current": "page" } : {}),
-      },
-        navIcon(item.id),
-        h("span", { class: "settings-nav-text" },
-          h("span", { class: "settings-nav-head" },
-            h("span", { class: "settings-nav-label" }, item.label),
-            externalMark(item)),
-          h("span", { class: "settings-nav-hint" }, item.desc)),
-        // 状态字放在箭头左边、和箭头同一条中线（原来跟标题同一行，比箭头高半行）。
-        h("span", { class: "settings-nav-aside" },
-          !sidebar && item.id === "upgrades" ? window.piNativeUpdate?.badge?.() ?? null : null,
-          !sidebar && state ? h("span", { class: `settings-nav-state is-${state.tone}`, "data-settings-state": item.id }, state.label) : null),
-        h("span", { class: "settings-nav-arrow", "aria-hidden": "true" }, "›"));
-    };
+    const link = (item) => directoryLink(item, current, compact, sidebar);
     const isApps = section() === "application";
     if (sidebar) {
       const sidebarGroups = isApps
         ? [h("div", { class: compact ? "settings-sidebar-group" : "settings-nav-group" },
-            h("span", { class: compact ? "settings-sidebar-group-label" : "settings-nav-group-label" }, "各应用的设置"),
+            h("span", { class: compact ? "settings-sidebar-group-label" : "settings-nav-group-label" }, _t("各应用的设置")),
             appsForSettings().map((app) => {
               const enabled = appSettingsOf(app.id).length > 0;
               return h(enabled ? "a" : "div", {
@@ -1299,24 +1295,50 @@
               ...(!compact ? { "data-settings-nav": item.id } : {}),
               ...(item.id === current ? { "aria-current": "page" } : {}),
             }, navIcon(item.id), h("span", { class: compact ? "settings-sidebar-label" : "settings-nav-label" }, item.label), externalMark(item)))));
-      return h("nav", { class: "settings-app-nav settings-sidebar", "aria-label": "设置侧栏", "data-keep-scroll": "settings-nav" },
+      return h("nav", { class: "settings-app-nav settings-sidebar", "aria-label": _t("设置侧栏"), "data-keep-scroll": "settings-nav" },
         !phone.matches ? scopeTabs() : null, sidebarGroups);
     }
     const body = isApps
       ? h("div", { class: "settings-nav-group settings-app-settings-list", "data-settings-apps": "" },
-        h("span", { class: "settings-nav-group-label" }, "各应用的设置"),
+        h("span", { class: "settings-nav-group-label" }, _t("各应用的设置")),
         h("div", { class: "settings-nav-card" }, appSettingsLinks()))
       : groups.map((group) => h("div", { class: "settings-nav-group", "data-settings-group": group.id },
         // 单项组的条目标题就是组名：不再多出一行同名的组标题。
         group.items.length > 1 ? h("span", { class: compact ? "settings-sidebar-group-label" : "settings-nav-group-label" }, group.label,
           group.sub ? h("span", { class: "settings-nav-group-sub" }, ` · ${group.sub}`) : null) : null,
         h("div", { class: "settings-nav-card" }, group.items.map(link))));
-    return h("nav", { class: sidebar ? "settings-app-nav settings-sidebar" : "settings-directory-nav", "aria-label": sidebar ? "设置侧栏" : "设置导航", "data-keep-scroll": sidebar ? "settings-nav" : "settings-directory" },
+    return h("nav", { class: sidebar ? "settings-app-nav settings-sidebar" : "settings-directory-nav", "aria-label": sidebar ? _t("设置侧栏") : _t("设置导航"), "data-keep-scroll": sidebar ? "settings-nav" : "settings-directory" },
       sidebar && !phone.matches ? scopeTabs() : null, body);
+  }
+  /** 目录的一行：图标 + 名称 + 一句话 + 状态 + 箭头。目录页和「质量与安全」二级页共用。 */
+  function directoryLink(item, current, compact = false, sidebar = false) {
+    const state = navState(item);
+    return h("a", {
+      class: `${compact ? "settings-sidebar-link" : "settings-nav-item"}${item.id === current ? " on" : ""}`,
+      href: item.href || sectionHref(item.id),
+      ...(compact ? {} : { "data-settings-nav": item.id }),
+      ...(item.id === current ? { "aria-current": "page" } : {}),
+    },
+      navIcon(item.id),
+      h("span", { class: "settings-nav-text" },
+        h("span", { class: "settings-nav-head" },
+          h("span", { class: "settings-nav-label" }, item.label),
+          externalMark(item)),
+        h("span", { class: "settings-nav-hint" }, item.desc)),
+      // 状态字放在箭头左边、和箭头同一条中线（原来跟标题同一行，比箭头高半行）。
+      h("span", { class: "settings-nav-aside" },
+        !sidebar && item.id === "upgrades" ? window.piNativeUpdate?.badge?.() ?? null : null,
+        !sidebar && state ? h("span", { class: `settings-nav-state is-${state.tone}`, "data-settings-state": item.id }, state.label) : null),
+      h("span", { class: "settings-nav-arrow", "aria-hidden": "true" }, "›"));
+  }
+  /** 公开版「质量与安全」：设计、安全、统计、自愈四项，样式和设置目录同一套。 */
+  function qualitySection() {
+    const items = QUALITY_ITEMS.map((id) => { const item = SECTIONS.find((x) => x.id === id); return { ...item, desc: QUALITY_DESC[id] || item.desc }; });
+    return [h("div", { class: "settings-nav-group", "data-settings-quality": "" }, h("div", { class: "settings-nav-card" }, items.map((item) => directoryLink(item, ""))))];
   }
   /** 会跳出设置页的条目（统计）在名字后带 ↗。 */
   function externalMark(item) {
-    return item.external ? h("span", { class: "settings-nav-ext", "aria-hidden": "true", title: "会离开设置页" }, "↗") : null;
+    return item.external ? h("span", { class: "settings-nav-ext", "aria-hidden": "true", title: _t("会离开设置页") }, "↗") : null;
   }
   function filterSettingsDirectory(container, value) {
     const query = value.trim().toLocaleLowerCase();
@@ -1342,12 +1364,12 @@
     if (!isApps) {
       const searchIcon = h("span", { "aria-hidden": "true" });
       searchIcon.innerHTML = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4.5 4.5"/></svg>';
-      const input = h("input", { class: "search-bar-input", type: "search", name: "settings-query", "aria-label": "查找设置", placeholder: "查找设置", autocomplete: "off", autocapitalize: "none", autocorrect: "off", spellcheck: "false", value: state().directoryQuery || "",
+      const input = h("input", { class: "search-bar-input", type: "search", name: "settings-query", "aria-label": _t("查找设置"), placeholder: _t("查找设置"), autocomplete: "off", autocapitalize: "none", autocorrect: "off", spellcheck: "false", value: state().directoryQuery || "",
         oninput: (event) => { state().directoryQuery = event.target.value; filterSettingsDirectory(directory, event.target.value); } });
-      directory.append(h("search", { class: "search-bar settings-directory-search", "aria-label": "查找设置" }, searchIcon, input));
+      directory.append(h("search", { class: "search-bar settings-directory-search", "aria-label": _t("查找设置") }, searchIcon, input));
     }
     directory.append(settingsNav(), h("div", { class: "empty settings-directory-empty", hidden: true },
-      h("strong", {}, "没有找到相关设置"), h("p", { class: "muted" }, "换一个关键词试试。")));
+      h("strong", {}, _t("没有找到相关设置")), h("p", { class: "muted" }, _t("换一个关键词试试。"))));
     if (!isApps) filterSettingsDirectory(directory, state().directoryQuery || "");
     return directory;
   }
@@ -1355,7 +1377,7 @@
   /** 「平台设置 / 应用设置」两栏：页内标签，扁平背景，只有选中项带液态玻璃（seg-indicator 统一管）。 */
   function scopeTabs() {
     const scope = section() === "application" ? "apps" : "platform";
-    return h("div", { class: "inpage-tabs settings-scope-tabs", role: "tablist", "aria-label": "设置范围" },
+    return h("div", { class: "inpage-tabs settings-scope-tabs", role: "tablist", "aria-label": _t("设置范围") },
       ...SCOPES.map((item) => h("a", {
         class: `settings-scope-tab${item.id === scope ? " active" : ""}`,
         href: item.href,
@@ -1373,22 +1395,22 @@
   let clipboardBusy = false, clipboardMessage = '';
   function clipboardSection() {
     const clipboard = window.piClipboardImages;
-    const label = window.piAndroidShell?.available ? 'App 剪贴板图片与链接识别' : 'PC 剪贴板图片与链接识别';
+    const label = window.piAndroidShell?.available ? _t('App 剪贴板图片与链接识别') : _t('PC 剪贴板图片与链接识别');
     const supported = !!clipboard?.supported?.(), on = !!clipboard?.enabled?.();
     const button = h("input", { type: "checkbox", role: "switch", class: "settings-switch", "aria-label": label, checked: on, disabled: clipboardBusy || !supported,
       onchange: async () => {
         clipboardBusy = true; clipboardMessage = ''; refreshClipboard();
         try {
           if (clipboard.enabled()) clipboard.disable();
-          else if (!await window.imageIntake?.enableClipboard?.()) clipboardMessage = '未能开启，请允许浏览器访问剪贴板后重试。';
-        } catch (error) { clipboardMessage = error.message || '剪贴板识别开启失败，请重试'; }
+          else if (!await window.imageIntake?.enableClipboard?.()) clipboardMessage = _t('未能开启，请允许浏览器访问剪贴板后重试。');
+        } catch (error) { clipboardMessage = error.message || _t('剪贴板识别开启失败，请重试'); }
         finally { clipboardBusy = false; refreshClipboard(); }
       } });
-    const message = clipboardMessage || (!supported ? '当前设备或浏览器不支持，可直接粘贴或选择图片' : '');
+    const message = clipboardMessage || (!supported ? _t('当前设备或浏览器不支持，可直接粘贴或选择图片') : '');
     const linkHint = window.piAndroidShell?.available && supported && clipboard.linksSupported?.() === false
-      ? '当前 App 仅支持图片识别，链接识别需要升级至支持此功能的新版 App。' : '';
+      ? _t('当前 App 仅支持图片识别，链接识别需要升级至支持此功能的新版 App。') : '';
     return h('div', { class: 'settings-capability-rows', 'data-clipboard-settings': '' },
-      settingsRow(label, '仅保存在本设备：回到 pi-agent 或剪贴板变化时检测图片与链接，可记录待办或发起会话。', button),
+      settingsRow(label, _t('仅保存在本设备：回到 pi-agent 或剪贴板变化时检测图片与链接，可记录待办或发起会话。'), button),
       message || linkHint ? h('p', { class: 'settings-note', role: 'status', hidden: supported && !message }, [message, linkHint].filter(Boolean).join(' ')) : null);
   }
   function refreshClipboard() {
@@ -1407,14 +1429,14 @@
     async function allow() {
       photosBusy = true; photosMessage = ''; refreshPhotos();
       try { await photos.enable(); }
-      catch (error) { photosMessage = error.message || '照片权限未开启'; }
+      catch (error) { photosMessage = error.message || _t('照片权限未开启'); }
       finally { photosBusy = false; refreshPhotos(); }
     }
-    const message = photosMessage || (!supported ? '请更新 Android APK 后开启' : !on ? '' : limited ? '照片范围：仅获授权照片，新截图可能需要重新授权' : '照片范围：所有照片');
+    const message = photosMessage || (!supported ? _t('请更新 Android APK 后开启') : !on ? '' : limited ? _t('照片范围：仅获授权照片，新截图可能需要重新授权') : _t('照片范围：所有照片'));
     return h('div', { class: 'settings-capability-rows', 'data-photo-settings': '' },
-      settingsRow('相册新图片', '首次授权读取最新一张；回到 App 时只提示上次检查后新增的那张，点开图片气泡才上传。',
-        h('input', { type: 'checkbox', role: 'switch', class: 'settings-switch', 'aria-label': '相册新图片', checked: on, disabled: photosBusy || !supported, onchange: () => { if (photos.enabled()) { photos.disable(); refreshPhotos(); } else void allow(); } })),
-      limited && on ? settingsActionRow(h('button', { type: 'button', class: 'btn', disabled: photosBusy, onclick: () => void allow() }, '重新选择照片')) : null,
+      settingsRow(_t('相册新图片'), _t('首次授权读取最新一张；回到 App 时只提示上次检查后新增的那张，点开图片气泡才上传。'),
+        h('input', { type: 'checkbox', role: 'switch', class: 'settings-switch', 'aria-label': _t('相册新图片'), checked: on, disabled: photosBusy || !supported, onchange: () => { if (photos.enabled()) { photos.disable(); refreshPhotos(); } else void allow(); } })),
+      limited && on ? settingsActionRow(h('button', { type: 'button', class: 'btn', disabled: photosBusy, onclick: () => void allow() }, _t('重新选择照片'))) : null,
       h('p', { class: 'settings-note', role: 'status', hidden: supported && !on && !photosMessage }, message));
   }
   function refreshPhotos() {
@@ -1431,10 +1453,10 @@
     const controller = window.piOrientation;
     // 不再提供「进入全屏」重试按钮：App 内与多数浏览器上它都换不来方向锁定，只留失败文案（2026-12 去掉）。
     return h('div', { class: 'settings-capability-rows', 'data-orientation-settings': '' },
-      settingsRow('保持竖屏', '仅保存在本设备；游戏切横屏前会确认，退出游戏后恢复。部分浏览器不支持网页锁定方向时，请在系统里锁定竖屏。',
-        h('input', { type: 'checkbox', role: 'switch', class: 'settings-switch', 'aria-label': '保持竖屏', checked: controller?.enabled() !== false, disabled: !controller,
+      settingsRow(_t('保持竖屏'), _t('仅保存在本设备；游戏切横屏前会确认，退出游戏后恢复。部分浏览器不支持网页锁定方向时，请在系统里锁定竖屏。'),
+        h('input', { type: 'checkbox', role: 'switch', class: 'settings-switch', 'aria-label': _t('保持竖屏'), checked: controller?.enabled() !== false, disabled: !controller,
           onchange: event => controller.setEnabled(event.currentTarget.checked) })),
-      h('p', { class: 'settings-note', role: 'status', hidden: orientationStatusIsRoutine(controller?.status()) }, controller?.status() || '方向设置正在加载，请刷新后重试。'));
+      h('p', { class: 'settings-note', role: 'status', hidden: orientationStatusIsRoutine(controller?.status()) }, controller?.status() || _t('方向设置正在加载，请刷新后重试。')));
   }
   window.addEventListener('pi-orientation-change', () => {
     const current = document.querySelector('[data-orientation-settings]');
@@ -1446,18 +1468,18 @@
     status.textContent = window.piOrientation.status(); status.hidden = orientationStatusIsRoutine(status.textContent);
   });
   // 消息展示模式（本机）：极简 / 压缩 / 全文。runtime.js 没加载时直接读写同一份键；旧「回合汇总模式」开着的设备算压缩。
-  const MESSAGE_MODES = [['minimal', '极简'], ['compact', '压缩'], ['full', '全文']];
+  const MESSAGE_MODES = [['minimal', _t('极简')], ['compact', _t('压缩')], ['full', _t('全文')]];
   const MESSAGE_MODE_DESC = {
-    minimal: '只看 agent 写给你的回复；执行记录、后台任务和平台消息收进每轮顶部的小胶囊，点开看这一轮全文。',
-    compact: '长回复、带产出物或待决定的回合在轮末汇总为结论卡片，正文默认折叠、一键可看。',
-    full: '完整显示每一轮的执行记录、后台任务和平台消息。',
+    minimal: _t('只看 agent 写给你的回复；执行记录、后台任务和平台消息收进每轮顶部的小胶囊，点开看这一轮全文。'),
+    compact: _t('长回复、带产出物或待决定的回合在轮末汇总为结论卡片，正文默认折叠、一键可看。'),
+    full: _t('完整显示每一轮的执行记录、后台任务和平台消息。'),
   };
   function messageModeDesc(mode) { return MESSAGE_MODE_DESC[mode] || MESSAGE_MODE_DESC.minimal; }
   // 回复视图（本机）：摘要 / 原始。摘要模式下点「查看原始回复」按上面的原始回复样式展开。
-  const REPLY_VIEWS = [['digest', '摘要'], ['original', '原始']];
+  const REPLY_VIEWS = [['digest', _t('摘要')], ['original', _t('原始')]];
   const REPLY_VIEW_DESC = {
-    digest: '每轮结束后由轻量模型把这一轮写给你的回复总结成一张卡片（结论、要点、产出物、待决定、风险），推荐操作也在卡片里；点「查看原始回复」看原文。',
-    original: '直接看 agent 写给你的原始回复，样式按下面的极简 / 压缩 / 全文。',
+    digest: _t('每轮结束后由轻量模型把这一轮写给你的回复总结成一张卡片（结论、要点、产出物、待决定、风险），推荐操作也在卡片里；点「查看原始回复」看原文。'),
+    original: _t('直接看 agent 写给你的原始回复，样式按下面的极简 / 压缩 / 全文。'),
   };
   function replyViewDesc(mode) { return REPLY_VIEW_DESC[mode] || REPLY_VIEW_DESC.original; }
   function replyView() {
@@ -1536,9 +1558,9 @@
     const notificationPanel = window.sessionNotifications?.panel?.();
     return [
       h("div", { class: "settings-scope-group", "data-notify-group": "push" },
-        scopeGroupHead("推送到这台设备", "本机", "锁屏、关掉页面也能收到"),
+        scopeGroupHead(_t("推送到这台设备"), _t("本机"), _t("锁屏、关掉页面也能收到")),
         h("section", { class: "card settings-rows", "data-push-settings": "" },
-          notificationPanel || h("p", { class: "settings-note" }, "通知设置正在加载，请稍后重试。"))),
+          notificationPanel || h("p", { class: "settings-note" }, _t("通知设置正在加载，请稍后重试。")))),
       noticeServiceSection(),
       toastSceneSection(),
     ].flat().filter(Boolean);
@@ -1549,30 +1571,30 @@
     const settings = window.piToastSettings;
     const scenes = typeof settings?.scenes === "function" ? settings.scenes() : [];
     return h("div", { class: "settings-scope-group", "data-notify-group": "toast" },
-      scopeGroupHead("页面内提示", "本机", "打开页面时出现，几秒后自动消失"),
+      scopeGroupHead(_t("页面内提示"), _t("本机"), _t("打开页面时出现，几秒后自动消失")),
       h("section", { class: "card settings-rows", "data-toast-scene-settings": "" },
-        !scenes.length ? h("p", { class: "settings-note" }, "页面内提示设置还没有加载，请刷新后重试。") : null,
+        !scenes.length ? h("p", { class: "settings-note" }, _t("页面内提示设置还没有加载，请刷新后重试。")) : null,
         ...scenes.map((scene) => settingsRow(scene.name, "", h("input", {
           type: "checkbox", role: "switch", class: "settings-switch", "aria-label": scene.name, checked: scene.enabled !== false,
           onchange: (event) => {
             const on = event.currentTarget.checked;
             settings?.setEnabled?.(scene.id, on);
-            announce(`${on ? "已开启" : "已关闭"}${scene.name}提示`);
+            announce(_t("{v1}{name}提示", { v1: on ? _t("已开启") : _t("已关闭"), name: scene.name }));
           },
         }), { attrs: { "data-toast-scene": scene.id } }))),
-      h("p", { class: "settings-note" }, "警告和错误总会显示，不受这里控制。"));
+      h("p", { class: "settings-note" }, _t("警告和错误总会显示，不受这里控制。")));
   }
 
   // 设备权限（原「授权」）：本设备的能力开关。系统通知权限已并进「通知」页的推送总开关；登录会话在「通用」组自己一条。
   function permissionsSection() {
     return [
       h("div", { class: "settings-scope-group" },
-        scopeGroupHead("这台设备", "本机", ""),
+        scopeGroupHead(_t("这台设备"), _t("本机"), ""),
         h("section", { class: "card settings-rows", "data-permission-settings": "" },
           clipboardSection(),
           photosSection(),
           orientationSection()),
-        h("p", { class: "settings-note" }, "系统设置里可以随时撤销。")),
+        h("p", { class: "settings-note" }, _t("系统设置里可以随时撤销。"))),
     ].flat().filter(Boolean);
   }
 
@@ -1609,13 +1631,13 @@
   function runtimesSection() {
     const s = state();
     if (s.extra === "models") {
-      if (!resourcesPanelReady()) return [resourcePanelPlaceholder("模型资源")];
+      if (!resourcesPanelReady()) return [resourcePanelPlaceholder(_t("模型资源"))];
       return [window.piResourcePanels.models()];
     }
     if (typeof window.rtRuntimesPanel !== "function") {
       return h("section", { class: "card settings-card" },
-        h("h2", {}, "运行时配置"),
-        h("p", { class: "muted small" }, "运行时配置还没有加载。刷新页面后再试。"));
+        h("h2", {}, _t("运行时配置")),
+        h("p", { class: "muted small" }, _t("运行时配置还没有加载。刷新页面后再试。")));
     }
     if (!s.rtLoaded && !s.rtLoading) void loadRuntimeConfig();
     return window.rtRuntimesPanel();
@@ -1629,7 +1651,7 @@
       await Promise.all([call("rtLoadAccess"), call("rtLoadProfiles"), call("rtLoadSettings")]);
       void call("rtLoadUsage").then(() => { if (ui.view === "settings" && section() === "runtimes") renderMain(); });
     } catch (error) {
-      if (ui.rt) ui.rt.error = `运行时配置：${error?.message || "读取失败"}`;
+      if (ui.rt) ui.rt.error = _t("运行时配置：{v1}", { v1: error?.message || _t("读取失败") });
     } finally {
       s.rtLoading = false;
       s.rtLoaded = true;
@@ -1681,20 +1703,20 @@
   function homeSection() {
     const services = statusServices(), profiles = statusProfiles(), scenes = statusScenes();
     const todo = [];
-    if (pendingNotifications().length) todo.push({ label: "push 通知未开启", note: "收到消息不会有提醒", href: "#/settings/notifications" });
-    if (pendingPermissions().length) todo.push({ label: "设备权限未开启", note: "截图与相册用不了", href: "#/settings/permissions" });
+    if (pendingNotifications().length) todo.push({ label: _t("push 通知未开启"), note: _t("收到消息不会有提醒"), href: "#/settings/notifications" });
+    if (pendingPermissions().length) todo.push({ label: _t("设备权限未开启"), note: _t("截图与相册用不了"), href: "#/settings/permissions" });
     if (services?.pending) {
       const pendingServices = (ui.resources?.services || []).filter((s) => ["not-configured", "configured-unverified", "last-failed", "quota-unavailable"].includes(s.state));
       const firstKind = pendingServices[0]?.kind;
       const pendingHref = ["search", "fetch", "voice"].includes(firstKind) ? "#/settings/enhancement" : firstKind === "infra" ? "#/settings/remote" : "#/settings/runtimes/models";
-      todo.push({ label: `资源 ${services.pending} 项待确认`, note: "凭据或额度没读到", href: pendingHref });
+      todo.push({ label: _t("资源 {pending} 项待确认", { pending: services.pending }), note: _t("凭据或额度没读到"), href: pendingHref });
     }
-    if (profiles?.login) todo.push({ label: `运行时 ${profiles.login} 个待登录`, note: "登不上就跑不了", href: "#/settings/runtimes" });
+    if (profiles?.login) todo.push({ label: _t("运行时 {login} 个待登录", { login: profiles.login }), note: _t("登不上就跑不了"), href: "#/settings/runtimes" });
     const readings = [
-      { label: "运行时", value: profiles ? `${profiles.ready}/${profiles.total}` : "—", note: profiles ? "可执行" : "还没读到" },
-      { label: "资源状态", value: services ? String(services.total) : "—", note: services ? (services.pending ? `${services.pending} 项待确认` : "状态正常") : "还没读到" },
-      { label: "通知场景", value: scenes ? `${scenes.on}/${scenes.total}` : "—", note: scenes ? (pendingNotifications().length ? "push 未开启" : "push 已开启") : "还没读到" },
-      { label: "迭代升级", value: String(statusUpgrades()), note: "个新版本" },
+      { label: _t("运行时", { _ctx: "plural" }), value: profiles ? `${profiles.ready}/${profiles.total}` : "—", note: profiles ? _t("可执行") : _t("还没读到") },
+      { label: _t("资源状态"), value: services ? String(services.total) : "—", note: services ? (services.pending ? _t("{pending} 项待确认", { pending: services.pending }) : _t("状态正常")) : _t("还没读到") },
+      { label: _t("通知场景"), value: scenes ? `${scenes.on}/${scenes.total}` : "—", note: scenes ? (pendingNotifications().length ? _t("push 未开启") : _t("push 已开启")) : _t("还没读到") },
+      { label: _t("迭代升级"), value: String(statusUpgrades()), note: _t("个新版本") },
     ];
     const shown = todo.slice(0, 3);
     return [
@@ -1702,23 +1724,23 @@
         h("div", { class: "settings-status-head" },
           h("span", { class: "settings-status-count" }, String(todo.length)),
           h("div", { class: "settings-status-title" },
-            h("strong", {}, todo.length ? `${todo.length} 项可顺手处理` : "这里没有待处理"),
-            h("span", { class: "muted small" }, todo.length ? "都是本机或账户上的开关，点进去就能改" : "开关、凭据与登录都正常"))),
+            h("strong", {}, todo.length ? _t("{length} 项可顺手处理", { length: todo.length }) : _t("这里没有待处理")),
+            h("span", { class: "muted small" }, todo.length ? _t("都是本机或账户上的开关，点进去就能改") : _t("开关、凭据与登录都正常")))),
         shown.length ? h("div", { class: "settings-status-todo" },
           ...shown.map((item) => h("a", { class: "settings-status-row", href: item.href },
             h("span", { class: "settings-status-row-text" },
               h("span", { class: "settings-status-row-label" }, item.label),
               h("span", { class: "settings-status-row-note" }, item.note)),
             h("span", { class: "settings-nav-arrow", "aria-hidden": "true" }, "›"))),
-          todo.length > shown.length ? h("p", { class: "muted small" }, `另外 ${todo.length - shown.length} 项也在左边目录里`) : null) : null,
+          todo.length > shown.length ? h("p", { class: "muted small" }, _t("另外 {v1} 项也在左边目录里", { v1: todo.length - shown.length })) : null) : null,
         h("div", { class: "settings-status-grid" },
           ...readings.map((item) => h("div", { class: "settings-status-cell" },
             h("span", { class: "settings-status-value" }, item.value),
             h("span", { class: "settings-status-label" }, item.label),
             h("span", { class: "settings-status-note" }, item.note))))),
       h("section", { class: "card settings-card", "data-settings-home-tip": "" },
-        h("p", { class: "muted small" }, "读完这些状态要连本机的运行时和账户服务，读不到的那一格显示「—」，不猜。"),
-        h("p", { class: "muted small" }, "导航入口的名称、顺序与隐藏：到产物页长按应用卡片（电脑上右键）调整，卡片上的置顶按钮也在同一处。")),
+        h("p", { class: "muted small" }, _t("读完这些状态要连本机的运行时和账户服务，读不到的那一格显示「—」，不猜。")),
+        h("p", { class: "muted small" }, _t("导航入口的名称、顺序与隐藏：到产物页长按应用卡片（电脑上右键）调整，卡片上的置顶按钮也在同一处。"))),
     ];
   }
 
@@ -1733,7 +1755,7 @@
   }
   function modulePlaceholder(label, loading) {
     return h("section", { class: "card settings-card", "data-settings-embed-loading": "" },
-      loading ? skeletonRows(3, `正在加载${label}…`) : h("p", { class: "muted small", role: "status" }, `${label}还没有加载。刷新页面后再试。`));
+      loading ? skeletonRows(3, _t("正在加载{label}…", { label })) : h("p", { class: "muted small", role: "status" }, _t("{label}还没有加载。刷新页面后再试。", { label })));
   }
 
   function designHarnessSection() {
@@ -1745,7 +1767,7 @@
       if (!loading) s.designHarnessLoading = false;
       else void loading.finally(() => { s.designHarnessLoading = false; if (ui.view === "settings" && section() === "designharness") renderMain(); });
     }
-    return modulePlaceholder("设计 harness", !!s.designHarnessLoading);
+    return modulePlaceholder(_t("设计 harness"), !!s.designHarnessLoading);
   }
 
   function securityHarnessSection() {
@@ -1757,7 +1779,7 @@
       if (!loading) s.securityHarnessLoading = false;
       else void loading.finally(() => { s.securityHarnessLoading = false; if (ui.view === "settings" && section() === "securityharness") renderMain(); });
     }
-    return modulePlaceholder("安全 harness", !!s.securityHarnessLoading);
+    return modulePlaceholder(_t("安全 harness"), !!s.securityHarnessLoading);
   }
 
   function devHarnessSection() {
@@ -1769,7 +1791,7 @@
       if (!loading) s.devHarnessLoading = false;
       else void loading.finally(() => { s.devHarnessLoading = false; if (ui.view === "settings" && section() === "devharness") renderMain(); });
     }
-    return modulePlaceholder("研发 harness", !!s.devHarnessLoading);
+    return modulePlaceholder(_t("研发 harness"), !!s.devHarnessLoading);
   }
 
   function memoryHarnessSection() {
@@ -1781,7 +1803,7 @@
       if (!loading) s.memoryHarnessLoading = false;
       else void loading.finally(() => { s.memoryHarnessLoading = false; if (ui.view === "settings" && section() === "memoryharness") renderMain(); });
     }
-    return modulePlaceholder("记忆 harness", !!s.memoryHarnessLoading);
+    return modulePlaceholder(_t("记忆 harness"), !!s.memoryHarnessLoading);
   }
 
   // 平台记忆：设置 → 记忆首屏直接显示记忆列表（原型 A）；「提炼与注入」收进右上角「⋯」进入独立二级页（#/settings/memory/pipeline）。
@@ -1794,7 +1816,7 @@
         if (!loading) s.memoryModuleLoading = false;
         else void loading.finally(() => { s.memoryModuleLoading = false; if (ui.view === "settings" && section() === "memory") renderMain(); });
       }
-      return [modulePlaceholder("记忆面板", !!s.memoryModuleLoading)];
+      return [modulePlaceholder(_t("记忆面板"), !!s.memoryModuleLoading)];
     }
     const pipeline = state().extra === "pipeline";
     return [h("div", { class: `settings-embedded settings-embedded-memory${pipeline ? " is-pipeline" : ""}`, "data-settings-embed": "memory" }, window.renderPublicMemoryEmbedded({ view: pipeline ? "pipeline" : "list" }))];
@@ -1805,7 +1827,7 @@
     const s = state();
     s.authLoaded = true;
     try { s.auth = await api("/api/auth/sessions"); s.authError = ""; }
-    catch (error) { s.authError = error?.message || "读取登录会话失败"; }
+    catch (error) { s.authError = error?.message || _t("读取登录会话失败"); }
     if (ui.view === "settings") renderMain();
   }
   async function logout() {
@@ -1822,11 +1844,11 @@
     const platform = /iPhone/i.test(ua) ? "iPhone" : /iPad/i.test(ua) ? "iPad" :
       /Android/i.test(ua) ? "Android" : /Windows/i.test(ua) ? "Windows" :
       /Macintosh|Mac OS/i.test(ua) ? "Mac" : /CrOS/i.test(ua) ? "ChromeOS" : /Linux/i.test(ua) ? "Linux" : "";
-    const client = session.kind === "device" ? "合己 App" : /Edg(e|A|iOS)?\//i.test(ua) ? "Edge" :
-      /Firefox|FxiOS/i.test(ua) ? "Firefox" : /SamsungBrowser/i.test(ua) ? "三星浏览器" :
+    const client = session.kind === "device" ? _t("合己 App") : /Edg(e|A|iOS)?\//i.test(ua) ? "Edge" :
+      /Firefox|FxiOS/i.test(ua) ? "Firefox" : /SamsungBrowser/i.test(ua) ? _t("三星浏览器") :
       /OPR\//i.test(ua) ? "Opera" : /Chrome|CriOS/i.test(ua) ? "Chrome" : /Safari/i.test(ua) ? "Safari" : "";
     const icon = /iPhone|Android|iPad/.test(platform) ? "phone" : platform === "Mac" ? "laptop" : "desktop";
-    return { icon, name: [platform, client].filter(Boolean).join(" · ") || "未知设备" };
+    return { icon, name: [platform, client].filter(Boolean).join(" · ") || _t("未知设备") };
   }
 
   function loginIcon(type) {
@@ -1847,10 +1869,10 @@
     if (!s.authLoaded) void loadAuth();
     const a = s.auth;
     const error = s.authError ? h("p", { class: "field-error", role: "alert" }, s.authError,
-      h("button", { type: "button", class: "btn small", onclick: loadAuth }, "重试")) : null;
+      h("button", { type: "button", class: "btn small", onclick: loadAuth }, _t("重试"))) : null;
     const shell = (content) => h("section", { class: "card settings-card", "data-login-settings": "" }, content);
-    if (!a) return shell(error || skeletonRows(3, "正在读取登录会话…"));
-    if (!a.enabled || !a.public) return shell(error || h("p", { class: "muted small" }, "当前入口没有启用登录，没有可管理的登录会话。"));
+    if (!a) return shell(error || skeletonRows(3, _t("正在读取登录会话…")));
+    if (!a.enabled || !a.public) return shell(error || h("p", { class: "muted small" }, _t("当前入口没有启用登录，没有可管理的登录会话。")));
 
     const sessions = a.sessions || [];
     const current = sessions.find(x => x.id === a.current);
@@ -1863,10 +1885,10 @@
     function recent(iso) {
       const ms = Date.parse(iso);
       if (!Number.isFinite(ms)) return "—";
-      if (now >= ms && now - ms < 60000) return "刚刚";
+      if (now >= ms && now - ms < 60000) return _t("刚刚");
       const diff = day(now) - day(ms);
       if (diff !== 0 && diff !== 1) return beijing(iso);
-      return (diff === 0 ? "今天 " : "昨天 ") + beijing(iso).slice(-5);
+      return (diff === 0 ? _t("今天 ") : _t("昨天 ")) + beijing(iso).slice(-5);
     }
 
     const view = h("div", { class: "login-sessions", "data-login-settings": "" });
@@ -1882,23 +1904,23 @@
       for (const group of groups) group.entries.sort((x, y) => Date.parse(seen(y)) - Date.parse(seen(x)));
       return groups;
     }
-    const entryName = x => x.host || "未知入口";
+    const entryName = x => x.host || _t("未知入口");
     function confirmExit(target) {
       if (s.loginBusy || view.querySelector("dialog")) return;
       const entries = target ? target.entries : others;
       const mine = entries.length === 1 && entries[0].id === a.current;
       const single = entries.length === 1 ? entries[0] : null;
       const name = target ? target.name : "";
-      const hosts = [...new Set(entries.map(entryName).filter(h => h !== "未知入口"))];
-      const title = mine ? "退出当前登录？" : target ? "退出 " + name + "？" : "退出所有其他登录？";
-      const scope = mine ? "当前设备将返回登录页，其他登录不受影响。" : single ?
-        "仅退出 " + (single.host ? single.host + " 入口 " : "") + beijing(single.createdAt) + " 建立的这条登录，其他登录不受影响。" : target ?
-        "这台设备的 " + entries.length + " 条登录" + (hosts.length ? "（" + hosts.join("、") + "）" : "") + "都会失效，其他设备不受影响。" :
-        "只保留当前登录，其他登录都需要重新验证。";
+      const hosts = [...new Set(entries.map(entryName).filter(h => h !== _t("未知入口")))];
+      const title = mine ? _t("退出当前登录？") : target ? _t("退出 {name}？", { name }) : _t("退出所有其他登录？");
+      const scope = mine ? _t("当前设备将返回登录页，其他登录不受影响。") : single ?
+        (single.host ? _t("仅退出 {host} 入口 {at} 建立的这条登录，其他登录不受影响。", { host: single.host, at: beijing(single.createdAt) }) : _t("仅退出 {at} 建立的这条登录，其他登录不受影响。", { at: beijing(single.createdAt) })) : target ?
+        _t("这台设备的 {n} 条登录{hosts}都会失效，其他设备不受影响。", { n: entries.length, hosts: hosts.length ? "（" + hosts.join("、") + "）" : "" }) :
+        _t("只保留当前登录，其他登录都需要重新验证。");
       const dialog = h("dialog", { "aria-labelledby": "login-confirm-title", "aria-describedby": "login-confirm-scope", onclose: () => dialog.remove() },
         h("h1", { id: "login-confirm-title" }, title), h("p", { id: "login-confirm-scope" }, scope),
         h("div", {},
-          h("button", { type: "button", class: "btn", autofocus: true, onclick: () => dialog.close() }, "取消"),
+          h("button", { type: "button", class: "btn", autofocus: true, onclick: () => dialog.close() }, _t("取消")),
           h("button", { type: "button", class: "btn danger", onclick: async () => {
             if (s.loginBusy) return;
             dialog.close();
@@ -1908,24 +1930,24 @@
               if (mine) return await logout();
               if (!target) {
                 const result = await api("/api/auth/revoke-others", { method: "POST", body: "{}" });
-                if (result?.ok === false) throw new Error("登录状态已变化，请刷新后重试");
-                announce("已退出其他登录");
+                if (result?.ok === false) throw new Error(_t("登录状态已变化，请刷新后重试"));
+                announce(_t("已退出其他登录"));
               } else {
                 for (const entry of entries) {
                   const result = await api("/api/auth/sessions/" + encodeURIComponent(entry.id) + "/revoke", { method: "POST", body: "{}" });
-                  if (result?.ok === false) throw new Error("登录状态已变化，请刷新后重试");
+                  if (result?.ok === false) throw new Error(_t("登录状态已变化，请刷新后重试"));
                 }
-                announce(entries.length > 1 ? "已退出" + name + "的 " + entries.length + " 条登录" : "已退出该登录");
+                announce(entries.length > 1 ? _t("已退出{name}的 {n} 条登录", { name, n: entries.length }) : _t("已退出该登录"));
               }
               s.auth = null;
               await loadAuth();
             } catch (err) {
-              s.authError = err?.message || "操作失败";
+              s.authError = err?.message || _t("操作失败");
               if (ui.view === "settings") renderMain();
             } finally {
               s.loginBusy = false;
             }
-          } }, "确认退出")));
+          } }, _t("确认退出"))));
       view.append(dialog);
       dialog.showModal();
     }
@@ -1936,11 +1958,11 @@
       return h("div", { class: "login-row", "data-login-device": device.name },
         h("details", {}, h("summary", {},
           h("span", { class: "login-icon" }, loginIcon(device.icon)),
-          h("span", {}, h("strong", {}, device.name), h("small", {}, "最近使用　" + recent(seen(x)))), loginIcon("arrow")),
-          h("p", {}, "登录时间　" + beijing(x.createdAt) + (x.host ? "　·　" + x.host + " 入口" : ""))),
+          h("span", {}, h("strong", {}, device.name), h("small", {}, _t("最近使用　{recent}", { recent: recent(seen(x)) }))), loginIcon("arrow")),
+          h("p", {}, _t("登录时间　{at}", { at: beijing(x.createdAt) }) + (x.host ? "　·　" + _t("{host} 入口", { host: x.host }) : ""))),
         h("button", { type: "button", class: "btn small login-out", [mine ? "data-login-logout" : "data-login-revoke"]: "",
-          "aria-label": mine ? "退出当前登录" : "退出 " + device.name + " " + beijing(x.createdAt) + " 的登录",
-          onclick: () => confirmExit({ name: device.name, entries: [x] }) }, "退出"));
+          "aria-label": mine ? _t("退出当前登录") : _t("退出 {device} {at} 的登录", { device: device.name, at: beijing(x.createdAt) }),
+          onclick: () => confirmExit({ name: device.name, entries: [x] }) }, _t("退出")));
     }
     // 同一台设备的多条登录：一行一台设备，展开看每个入口，也能整台退出。
     function deviceRow(group) {
@@ -1951,31 +1973,31 @@
           h("summary", {},
             h("span", { class: "login-icon" }, loginIcon(device.icon)),
             h("span", {}, h("strong", {}, device.name),
-              h("small", {}, "最近使用　" + recent(seen(last)) + "　·　" + group.entries.length + " 条登录")),
+              h("small", {}, _t("最近使用　{recent}　·　{n} 条登录", { recent: recent(seen(last)), n: group.entries.length }))),
             loginIcon("arrow")),
           h("div", { class: "login-entries" }, group.entries.map(x => h("div", { class: "login-entry" },
             h("span", {}, h("strong", {}, entryName(x)),
-              h("small", {}, beijing(x.createdAt) + " 登录　·　最近使用 " + recent(seen(x)))),
+              h("small", {}, _t("{at} 登录　·　最近使用 {recent}", { at: beijing(x.createdAt), recent: recent(seen(x)) }))),
             h("button", { type: "button", class: "btn small login-out", "data-login-revoke": "",
-              "aria-label": "退出 " + device.name + " " + entryName(x) + " " + beijing(x.createdAt) + " 的登录",
-              onclick: () => confirmExit({ name: device.name, entries: [x] }) }, "退出"))))),
+              "aria-label": _t("退出 {device} {entry} {at} 的登录", { device: device.name, entry: entryName(x), at: beijing(x.createdAt) }),
+              onclick: () => confirmExit({ name: device.name, entries: [x] }) }, _t("退出")))))),
         h("button", { type: "button", class: "btn small login-out", "data-login-device-revoke": "",
-          "aria-label": "退出 " + device.name + " 这台设备的 " + group.entries.length + " 条登录",
-          onclick: () => confirmExit({ name: device.name, entries: group.entries }) }, "退出"));
+          "aria-label": _t("退出 {device} 这台设备的 {n} 条登录", { device: device.name, n: group.entries.length }),
+          onclick: () => confirmExit({ name: device.name, entries: group.entries }) }, _t("退出")));
     }
     if (error) view.append(error);
     if (current) view.append(h("section", { class: "login-current" },
-      h("h2", {}, "当前登录"), h("div", { class: "login-box" }, row(current))));
+      h("h2", {}, _t("当前登录")), h("div", { class: "login-box" }, row(current))));
     if (others.length) view.append(h("section", { class: "login-others" },
-      h("h2", {}, "其他有效登录 ", h("span", { class: "login-count" }, others.length)),
+      h("h2", {}, _t("其他有效登录 "), h("span", { class: "login-count" }, others.length)),
       h("div", { class: "login-box" }, groupsOf(others).map(group => group.entries.length > 1 ? deviceRow(group) : row(group.entries[0])),
         current && others.length > 1 ? h("button", { type: "button", class: "login-bulk", "data-login-revoke-others": "",
-          onclick: () => confirmExit(null) }, "退出所有其他登录") : null)));
+          onclick: () => confirmExit(null) }, _t("退出所有其他登录")) : null)));
     if (history.length) view.append(h("details", { class: "login-box login-history" },
-      h("summary", {}, loginIcon("history"), "历史登录", loginIcon("arrow")),
+      h("summary", {}, loginIcon("history"), _t("历史登录"), loginIcon("arrow")),
       h("div", { class: "login-past" }, history.map(x => h("div", {}, loginDevice(x).name,
-        h("small", {}, beijing(x.createdAt) + " 登录" + (x.host ? "　·　" + x.host : "")), h("span", {}, x.revokedAt ? (x.revokeReason === "同一台手机重新配对" ? "已失效" : "已退出") : "已过期"))))));
-    view.append(h("p", { class: "login-note" }, sessions.length ? "同一台设备的多个入口合并成一行。时间均为北京时间。" : "暂无登录记录"));
+        h("small", {}, _t("{at} 登录", { at: beijing(x.createdAt) }) + (x.host ? "　·　" + x.host : "")), h("span", {}, x.revokedAt ? (x.revokeReason === "同一台手机重新配对" ? _t("已失效") : _t("已退出")) : _t("已过期")))))));
+    view.append(h("p", { class: "login-note" }, sessions.length ? _t("同一台设备的多个入口合并成一行。时间均为北京时间。") : _t("暂无登录记录")));
     return view;
   }
 
@@ -1983,12 +2005,12 @@
   function cacheSection() {
     const panel = typeof window.sessionPersistenceSettings === "function" ? window.sessionPersistenceSettings() : null;
     return h("section", { class: "card settings-rows settings-cache" },
-      panel || h("p", { class: "settings-note" }, "缓存设置还没有加载。刷新页面后再试。"));
+      panel || h("p", { class: "settings-note" }, _t("缓存设置还没有加载。刷新页面后再试。")));
   }
 
   // 错误统计：手动触发每晚的统计（增量入库 + DeepSeek 归并 + 跨 runtime 重复建待办），下面是每一轮的历史。时间一律按北京时间。
-  const RUN_TRIGGER = { manual: "手动", schedule: "定时", "catch-up": "补跑", metric: "指标触发" };
-  const RUN_STATE = { running: "统计中", ok: "完成", failed: "失败", interrupted: "中断" };
+  const RUN_TRIGGER = { manual: _t("手动"), schedule: _t("定时"), "catch-up": _t("补跑"), metric: _t("指标触发") };
+  const RUN_STATE = { running: _t("统计中"), ok: _t("完成"), failed: _t("失败"), interrupted: _t("中断") };
   const beijingFormat = new Intl.DateTimeFormat("zh-CN", { timeZone: "Asia/Shanghai", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
   function beijing(value) {
     const date = new Date(value);
@@ -4470,10 +4492,10 @@
    * - 二级 #/settings/runtimeupdates/<kind>：结论 + 点开才看收益 / 风险，再往下才是步骤与版本记录。
    * 检测沿用服务端：每天 09:00 + 手动；检测到更新后服务端自动分析，页面只轮询进度（分析要几十秒，接口不再同步等）。
    */
-  const RU_VERDICT = { upgrade: ["建议升级", "ok"], wait: ["建议观望", "warn"], skip: ["暂不升级", "bad"] };
-  const RU_LEVEL = { high: "高", medium: "中", low: "低" };
-  const RU_TRIGGER = { manual: "手动", schedule: "定时", "catch-up": "补跑" };
-  const RU_AUTO_ENTRY = { scheduled: "已安排", started: "已开始", done: "已完成", failed: "失败", cancelled: "已取消" };
+  const RU_VERDICT = { upgrade: [_t("建议升级"), "ok"], wait: [_t("建议观望"), "warn"], skip: [_t("暂不升级"), "bad"] };
+  const RU_LEVEL = { high: _t("高"), medium: _t("中"), low: _t("低") };
+  const RU_TRIGGER = { manual: _t("手动"), schedule: _t("定时"), "catch-up": _t("补跑") };
+  const RU_AUTO_ENTRY = { scheduled: _t("已安排"), started: _t("已开始"), done: _t("已完成"), failed: _t("失败"), cancelled: _t("已取消") };
   const ruDate = (v) => (/^\d{4}-\d{2}-\d{2}$/.test(String(v || "")) ? String(v).slice(5) : v ? beijing(v) : "");
   const ruWorking = (data) => !!data?.running || (data?.analyzing || []).length > 0;
   async function loadRuntimeUpdates() {
@@ -4482,7 +4504,7 @@
     s.ruLoading = true;
     const wasRunning = !!s.runtimeUpdates?.running;
     try { s.runtimeUpdates = await api("/api/runtime-updates"); s.ruError = ""; }
-    catch (error) { s.ruError = error?.message || "读取版本更新失败"; }
+    catch (error) { s.ruError = error?.message || _t("读取版本更新失败"); }
     s.ruLoading = false;
     clearTimeout(s.ruPoll); s.ruPoll = 0;
     if (wasRunning && !s.runtimeUpdates?.running) window.dispatchEvent(new Event("pi-runtime-updates-change"));
@@ -4497,7 +4519,7 @@
     if (s.ruStarting || s.runtimeUpdates?.running) return;
     s.ruStarting = true; s.ruMessage = ""; renderMain();
     try { await api("/api/runtime-updates/check", { method: "POST", body: "{}" }); }
-    catch (error) { s.ruMessage = error?.message || "没能开始检测，请重试"; }
+    catch (error) { s.ruMessage = error?.message || _t("没能开始检测，请重试"); }
     s.ruStarting = false;
     await loadRuntimeUpdates();
     window.dispatchEvent(new Event("pi-runtime-updates-change"));
@@ -4507,7 +4529,7 @@
     const s = state();
     s.ruAnalyzing = { ...(s.ruAnalyzing || {}), [kind]: true }; s.ruAnalyzeError = { ...(s.ruAnalyzeError || {}), [kind]: "" }; renderMain();
     try { await api(`/api/runtime-updates/${kind}/analyze`, { method: "POST", body: JSON.stringify({ force: force === true }) }); }
-    catch (error) { s.ruAnalyzeError = { ...s.ruAnalyzeError, [kind]: error?.message || "分析没能开始，请重试" }; }
+    catch (error) { s.ruAnalyzeError = { ...s.ruAnalyzeError, [kind]: error?.message || _t("分析没能开始，请重试") }; }
     s.ruAnalyzing = { ...s.ruAnalyzing, [kind]: false };
     await loadRuntimeUpdates();
   }
@@ -4515,7 +4537,7 @@
     const s = state();
     s.ruAutoBusy = true; renderMain();
     try { await api("/api/runtime-updates/auto-upgrade", { method: "POST", body: JSON.stringify({ enabled }) }); }
-    catch (error) { s.ruMessage = error?.message || "操作失败，请重试"; }
+    catch (error) { s.ruMessage = error?.message || _t("操作失败，请重试"); }
     s.ruAutoBusy = false;
     await loadRuntimeUpdates();
     window.dispatchEvent(new Event("pi-runtime-updates-change"));
@@ -4524,7 +4546,7 @@
     const s = state();
     s.ruAutoBusy = true; renderMain();
     try { await api(`/api/runtime-updates/${kind}/auto-upgrade`, { method: "POST", body: "{}" }); }
-    catch (error) { s.ruMessage = error?.message || "没能取消，请重试"; }
+    catch (error) { s.ruMessage = error?.message || _t("没能取消，请重试"); }
     s.ruAutoBusy = false;
     await loadRuntimeUpdates();
     window.dispatchEvent(new Event("pi-runtime-updates-change"));
@@ -4532,7 +4554,7 @@
   async function ignoreRuntimeUpdate(kind, undo) {
     const s = state();
     try { await api(`/api/runtime-updates/${kind}/ignore`, { method: "POST", body: JSON.stringify({ undo: undo === true }) }); }
-    catch (error) { s.ruMessage = error?.message || "操作失败，请重试"; }
+    catch (error) { s.ruMessage = error?.message || _t("操作失败，请重试"); }
     s.ruSummaryAt = 0;
     await loadRuntimeUpdates();
     window.dispatchEvent(new Event("pi-runtime-updates-change"));
@@ -4549,7 +4571,7 @@
     const saved = settings?.defaultSessionByRuntime?.[kind]?.model;
     if (saved && allowed.includes(saved) && models.some((m) => m.id === saved)) return saved;
     const pick = models.find((m) => allowed.includes(m.id));
-    if (!pick) throw new Error("运行时配置里没有可用的已勾选模型，请先到运行时配置勾选至少一个模型");
+    if (!pick) throw new Error(_t("运行时配置里没有可用的已勾选模型，请先到运行时配置勾选至少一个模型"));
     return pick.id;
   }
   /** 点「升级」：服务端给出方案，交给新建会话流程在另一个 runtime 里执行（Pi ↔ Claude Code 互相升级）。 */
@@ -4573,15 +4595,15 @@
       const id = res?.session?.platformSessionId;
       s.ruUpgrading = { ...s.ruUpgrading, [kind]: false };
       if (id) { location.hash = `#/rt/${id}`; return; }
-      s.ruMessage = "正在部署，升级会话会在部署完成后创建，稍后到会话列表查看";
-    } catch (error) { s.ruUpgradeError = { ...s.ruUpgradeError, [kind]: error?.message || "没能发起升级，请重试" }; }
+      s.ruMessage = _t("正在部署，升级会话会在部署完成后创建，稍后到会话列表查看");
+    } catch (error) { s.ruUpgradeError = { ...s.ruUpgradeError, [kind]: error?.message || _t("没能发起升级，请重试") }; }
     s.ruUpgrading = { ...s.ruUpgrading, [kind]: false };
     renderMain();
   }
   function ruToggle(key) { const s = state(); s.ruOpen = { ...(s.ruOpen || {}), [key]: !s.ruOpen?.[key] }; renderMain(); }
   function ruList(items, cls) { return h("ul", { class: `ru-list ${cls || ""}` }, items.map((t) => h("li", {}, t))); }
   function ruCopy(text, btn) {
-    const done = () => { btn.textContent = "已复制"; setTimeout(() => { btn.textContent = "复制命令"; }, 1500); };
+    const done = () => { btn.textContent = _t("已复制"); setTimeout(() => { btn.textContent = _t("复制命令"); }, 1500); };
     if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(done).catch(() => {});
     else { const ta = h("textarea", { style: "position:fixed;opacity:0" }, text); document.body.append(ta); ta.select(); try { document.execCommand("copy"); done(); } catch { /* 不支持复制 */ } ta.remove(); }
   }
@@ -4592,26 +4614,26 @@
     return h("div", { class: `ru-release${open ? " open" : ""}`, "data-ru-release": r.version },
       h("button", { type: "button", class: "ru-release-row", "aria-expanded": String(open), onclick: () => ruToggle(key) },
         h("span", { class: "ru-release-ver" }, r.version),
-        h("span", { class: "ru-release-meta" }, [ruDate(r.publishedAt) || `检测到 ${beijing(r.firstSeenAt)}`, sum.breaking.length ? `${sum.breaking.length} 项破坏性变更` : "", sum.features.length ? `${sum.features.length} 项新增` : ""].filter(Boolean).join(" · ")),
+        h("span", { class: "ru-release-meta" }, [ruDate(r.publishedAt) || _t("检测到 {v1}", { v1: beijing(r.firstSeenAt) }), sum.breaking.length ? _t("{length} 项破坏性变更", { length: sum.breaking.length }) : "", sum.features.length ? _t("{length} 项新增", { length: sum.features.length }) : ""].filter(Boolean).join(" · ")),
         h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›")),
       open ? h("div", { class: "ru-release-body" },
-        sum.breaking.length ? [h("p", { class: "small warn-text" }, "破坏性变更"), ruList(sum.breaking)] : null,
-        sum.features.length ? [h("p", { class: "small" }, "新增"), ruList(sum.features)] : null,
-        h("pre", { class: "ru-notes" }, r.notes || "（这一版没有更新日志正文）"),
-        r.url ? h("a", { class: "small", href: r.url, target: "_blank", rel: "noopener noreferrer" }, "打开原始发布页") : null) : null);
+        sum.breaking.length ? [h("p", { class: "small warn-text" }, _t("破坏性变更")), ruList(sum.breaking)] : null,
+        sum.features.length ? [h("p", { class: "small" }, _t("新增")), ruList(sum.features)] : null,
+        h("pre", { class: "ru-notes" }, r.notes || _t("（这一版没有更新日志正文）")),
+        r.url ? h("a", { class: "small", href: r.url, target: "_blank", rel: "noopener noreferrer" }, _t("打开原始发布页")) : null) : null);
   }
   /** 一个 runtime 在页面上的状态：一级列表和二级页共用同一套结论。 */
   function ruState(r) {
     const a = r.analysis;
-    if (r.error && !r.latest) return { pill: ["检测失败", "bad"], dot: "bad" };
-    if (!r.installed || !r.latest) return { pill: ["版本未知", ""], dot: "" };
-    if (!r.hasUpdate) return { pill: ["已是最新", "ok"], dot: "ok" };
-    if (r.ignored) return { pill: ["已忽略", ""], dot: "" };
-    if (r.kind === "codex") return { pill: ["随桌面版", ""], dot: "warn" };
+    if (r.error && !r.latest) return { pill: [_t("检测失败"), "bad"], dot: "bad" };
+    if (!r.installed || !r.latest) return { pill: [_t("版本未知"), ""], dot: "" };
+    if (!r.hasUpdate) return { pill: [_t("已是最新"), "ok"], dot: "ok" };
+    if (r.ignored) return { pill: [_t("已忽略"), ""], dot: "" };
+    if (r.kind === "codex") return { pill: [_t("随桌面版"), ""], dot: "warn" };
     if (a && !a.stale) { const [t, k] = RU_VERDICT[a.value.verdict] || [a.value.verdict, ""]; return { pill: [t, k], dot: k === "ok" ? "ok" : "warn" }; }
-    if (r.analyzing) return { pill: ["分析中", ""], dot: "warn" };
-    if (a?.stale) return { pill: ["报告过期", "warn"], dot: "warn" };
-    return { pill: ["待分析", ""], dot: "warn" };
+    if (r.analyzing) return { pill: [_t("分析中"), ""], dot: "warn" };
+    if (a?.stale) return { pill: [_t("报告过期"), "warn"], dot: "warn" };
+    return { pill: [_t("待分析"), ""], dot: "warn" };
   }
   /** 卡片式折叠区：展开状态记在 ruOpen 里，重绘不丢。 */
   function ruFold(kind, name, summary, ...body) {
@@ -4626,30 +4648,30 @@
   function ruHero(r, st) {
     const a = r.analysis, fresh = a && !a.stale;
     const track = h("div", { class: "ru2-track" },
-      h("div", { class: "ru2-node from" }, h("small", {}, "已装版本"), h("code", {}, r.installed || "未知")),
-      h("div", { class: "ru2-line" }, r.hasUpdate ? h("em", {}, `落后 ${r.pendingCount} 个版本`) : null),
-      h("div", { class: "ru2-node to" }, h("small", {}, "最新稳定版"), h("code", {}, r.latest || "—")));
+      h("div", { class: "ru2-node from" }, h("small", {}, _t("已装版本")), h("code", {}, r.installed || _t("未知"))),
+      h("div", { class: "ru2-line" }, r.hasUpdate ? h("em", {}, _t("落后 {pendingCount} 个版本", { pendingCount: r.pendingCount })) : null),
+      h("div", { class: "ru2-node to" }, h("small", {}, _t("最新稳定版")), h("code", {}, r.latest || "—")));
     let verdict;
     if (fresh) {
       const [vl, vk] = RU_VERDICT[a.value.verdict] || [a.value.verdict, ""];
       verdict = h("div", { class: "ru2-verdict", "data-ru-analysis": r.kind, "data-ru-verdict": a.value.verdict }, h("span", { class: `ru2-pill ${vk}` }, vl), h("p", {}, a.value.reason));
     } else if (r.analyzing) {
-      verdict = h("div", { class: "ru2-verdict", "data-ru-analysis": r.kind }, h("span", { class: "ru2-pill" }, "分析中"),
-        h("p", { class: "muted" }, a?.stale ? "这一版已经有新报告在生成，等一会儿就好。" : "正在看更新日志，马上就出结论。"));
+      verdict = h("div", { class: "ru2-verdict", "data-ru-analysis": r.kind }, h("span", { class: "ru2-pill" }, _t("分析中")),
+        h("p", { class: "muted" }, a?.stale ? _t("这一版已经有新报告在生成，等一会儿就好。") : _t("正在看更新日志，马上就出结论。")));
     } else if (a?.stale) {
       // 报告对不上当前版本：不把旧版本的判断当成现在的，只说差异
-      verdict = h("div", { class: "ru2-verdict stale", "data-ru-analysis": r.kind, "data-ru-stale": r.kind }, h("span", { class: "ru2-pill warn" }, "待重新分析"),
-        h("p", {}, `这份报告分析的是 ${a.installed} → ${a.latest}，现在是 ${r.installed || "未知"} → ${r.latest || "未知"}，正在重新分析。`));
+      verdict = h("div", { class: "ru2-verdict stale", "data-ru-analysis": r.kind, "data-ru-stale": r.kind }, h("span", { class: "ru2-pill warn" }, _t("待重新分析")),
+        h("p", {}, _t("这份报告分析的是 {installed} → {latest}，现在是 {v3} → {v4}，正在重新分析。", { installed: a.installed, latest: a.latest, v3: r.installed || _t("未知"), v4: r.latest || _t("未知") })));
     } else if (r.hasUpdate) {
       verdict = h("div", { class: "ru2-verdict", "data-ru-analysis": r.kind }, h("span", { class: `ru2-pill ${st.pill[1]}` }, st.pill[0]),
-        h("p", { class: "muted" }, r.kind === "codex" ? "已装的是 ChatGPT.app 内置的 alpha，随桌面版自动更新，平台不替你升级。" : "还没出结论：点下面的「重新分析」马上跑一次（检测到更新时也会自动分析）。"));
+        h("p", { class: "muted" }, r.kind === "codex" ? _t("已装的是 ChatGPT.app 内置的 alpha，随桌面版自动更新，平台不替你升级。") : _t("还没出结论：点下面的「重新分析」马上跑一次（检测到更新时也会自动分析）。")));
     } else {
       verdict = h("div", { class: "ru2-verdict", "data-ru-analysis": r.kind }, h("span", { class: `ru2-pill ${st.pill[1]}` }, st.pill[0]),
-        h("p", { class: "muted" }, r.installed && r.latest ? (r.kind === "codex" ? "已装版本不低于最新稳定版，不用动。" : "已是最新稳定版，无需处理。") : "还没检测过：回上一页点「立即检测」，就知道有没有新版、要不要升。"));
+        h("p", { class: "muted" }, r.installed && r.latest ? (r.kind === "codex" ? _t("已装版本不低于最新稳定版，不用动。") : _t("已是最新稳定版，无需处理。")) : _t("还没检测过：回上一页点「立即检测」，就知道有没有新版、要不要升。")));
     }
     return h("div", { class: "ru2-hero" }, track, verdict,
-      r.error ? h("p", { class: "small warn-text", role: "alert" }, `最近一次检测失败：${r.error}${r.latest ? "（下面仍是上次检测到的内容）" : ""}`) : null,
-      r.analysisError && !r.analyzing ? h("p", { class: "small warn-text", role: "alert" }, `上次分析没成功：${r.analysisError}`) : null);
+      r.error ? h("p", { class: "small warn-text", role: "alert" }, _t("最近一次检测失败：{error}{v2}", { error: r.error, v2: r.latest ? _t("（下面仍是上次检测到的内容）") : "" })) : null,
+      r.analysisError && !r.analyzing ? h("p", { class: "small warn-text", role: "alert" }, _t("上次分析没成功：{analysisError}", { analysisError: r.analysisError })) : null);
   }
   /** 收益 / 风险：各自一个折叠行，内容紧跟自己的标题（默认收起，一级只让人看「推不推荐」）。 */
   function ruPeek(r, a) {
@@ -4663,19 +4685,19 @@
       },
         h("summary", { [`data-ru-${name}`]: r.kind },
           h("span", { class: "ru2-fold-title" }, label),
-          h("span", { class: "ru2-fold-count" }, `${count} 条`)),
+          h("span", { class: "ru2-fold-count" }, _t("{count} 条", { count }))),
         h("div", { class: "ru2-fold-in", [`data-ru-${name}-body`]: r.kind }, ...body));
     };
     return [
-      fold("benefit", "升级有什么好处", v.benefits.length,
-        v.benefits.length ? ruDots(v.benefits) : h("p", { class: "muted small" }, "这一批更新里没有对平台有用的东西。")),
-      fold("risk", "可能出什么问题", v.risks.length,
-        v.risks.length ? ruDots(v.risks, true) : h("p", { class: "muted small" }, "没发现会碰到平台的问题。"),
-        h("p", { class: "ru2-reassure" }, "升级前会先在临时目录验证，通过才替换；出问题可以退回现在的版本。")),
-      v.compat.length || v.testPlan.length ? ruFold(r.kind, "analysis-more", "平台要做哪些适配",
+      fold("benefit", _t("升级有什么好处"), v.benefits.length,
+        v.benefits.length ? ruDots(v.benefits) : h("p", { class: "muted small" }, _t("这一批更新里没有对平台有用的东西。"))),
+      fold("risk", _t("可能出什么问题"), v.risks.length,
+        v.risks.length ? ruDots(v.risks, true) : h("p", { class: "muted small" }, _t("没发现会碰到平台的问题。")),
+        h("p", { class: "ru2-reassure" }, _t("升级前会先在临时目录验证，通过才替换；出问题可以退回现在的版本。"))),
+      v.compat.length || v.testPlan.length ? ruFold(r.kind, "analysis-more", _t("平台要做哪些适配"),
         v.compat.length ? h("ul", { class: "ru-list" }, v.compat.map((c) => h("li", {}, h("strong", {}, c.what), h("span", { class: "muted" }, ` → ${c.action}`)))) : null,
-        h("p", { class: "ru2-sub" }, "升级前后的验证步骤"), h("ol", { class: "ru-list" }, v.testPlan.map((t) => h("li", {}, t)))) : null,
-      h("p", { class: "foot" }, `分析于北京时间 ${beijing(a.at)} · 分析的是 ${a.installed} → ${a.latest}${a.costUsd ? ` · DeepSeek $${a.costUsd.toFixed(3)}` : ""}${a.trigger === "auto" ? " · 检测后自动分析" : ""}。只依据更新日志和平台依赖清单判断，仅供参考。`)
+        h("p", { class: "ru2-sub" }, _t("升级前后的验证步骤")), h("ol", { class: "ru-list" }, v.testPlan.map((t) => h("li", {}, t)))) : null,
+      h("p", { class: "foot" }, _t("分析于北京时间 {v1} · 分析的是 {installed} → {latest}{v4}{v5}。只依据更新日志和平台依赖清单判断，仅供参考。", { v1: beijing(a.at), installed: a.installed, latest: a.latest, v4: a.costUsd ? ` · DeepSeek $${a.costUsd.toFixed(3)}` : "", v5: a.trigger === "auto" ? _t(" · 检测后自动分析") : "" }))
     ];
   }
   /** 自动夜间升级：已安排就显示时间并可取消；没安排就说清缺哪一条。 */
@@ -4686,34 +4708,34 @@
     const entry = r.autoUpgrade?.entry;
     const supported = (data?.autoUpgrade?.kinds || []).includes(r.kind);
     const status = entry?.status;
-    let pill = ["不会自动升级", ""], body;
+    let pill = [_t("不会自动升级"), ""], body;
     if (status === "scheduled") {
-      pill = ["已安排", "ok"];
-      body = `北京时间 ${beijing(entry.at)} 自动升到 ${entry.to}：到点先看有没有会话在跑，有就等，最晚等到 05:30，还忙就改到明晚。`;
+      pill = [_t("已安排"), "ok"];
+      body = _t("北京时间 {v1} 自动升到 {to}：到点先看有没有会话在跑，有就等，最晚等到 05:30，还忙就改到明晚。", { v1: beijing(entry.at), to: entry.to });
     } else if (status === "started") {
-      pill = ["正在自动升级", "ok"];
-      body = `北京时间 ${beijing(entry.at)} 已经开始，升级完成后下一次检测会写进升级记录。`;
+      pill = [_t("正在自动升级"), "ok"];
+      body = _t("北京时间 {v1} 已经开始，升级完成后下一次检测会写进升级记录。", { v1: beijing(entry.at) });
     } else if (status === "done") {
-      pill = ["已自动升过", "ok"];
-      body = `这个版本已经自动升过一次（${entry.from} → ${entry.to}）。`;
+      pill = [_t("已自动升过"), "ok"];
+      body = _t("这个版本已经自动升过一次（{from} → {to}）。", { from: entry.from, to: entry.to });
     } else if (status === "failed") {
-      pill = ["自动升级失败", "bad"];
-      body = `这次没有升成：${entry.note || "开升级会话失败"}。同一个版本不会再自动重试，需要你手动升。`;
+      pill = [_t("自动升级失败"), "bad"];
+      body = _t("这次没有升成：{v1}。同一个版本不会再自动重试，需要你手动升。", { v1: entry.note || _t("开升级会话失败") });
     } else if (status === "cancelled") {
-      pill = ["已取消", ""];
-      body = "这个版本的自动升级已被取消，需要的话可以手动升。";
+      pill = [_t("已取消"), ""];
+      body = _t("这个版本的自动升级已被取消，需要的话可以手动升。");
     } else if (!supported) {
-      body = `${r.kind === "codex" ? "Codex" : "Claude Code"} 不自动升级：${r.kind === "codex" ? "它跟着 ChatGPT.app 一起更新。" : "它的升级要改代码并部署，交给人工决定。"}`;
+      body = _t("{v1} 不自动升级：{v2}", { v1: r.kind === "codex" ? "Codex" : "Claude Code", v2: r.kind === "codex" ? _t("它跟着 ChatGPT.app 一起更新。") : _t("它的升级要改代码并部署，交给人工决定。") });
     } else if (!enabled) {
-      body = `自动夜间升级现在是关的。打开后：落后超过 ${threshold} 个版本、结论是「建议升级」、又没有高风险时，平台会在北京时间 03:00–05:30 自动升。`;
+      body = _t("自动夜间升级现在是关的。打开后：落后超过 {threshold} 个版本、结论是「建议升级」、又没有高风险时，平台会在北京时间 03:00–05:30 自动升。", { threshold });
     } else {
-      body = `还不会自动升：${(r.autoUpgrade?.blocked || []).slice(0, 3).join("；")}。条件：落后超过 ${threshold} 个版本 + 结论是「建议升级」+ 没有高风险项。`;
+      body = _t("还不会自动升：{v1}。条件：落后超过 {threshold} 个版本 + 结论是「建议升级」+ 没有高风险项。", { v1: (r.autoUpgrade?.blocked || []).slice(0, 3).join("；"), threshold });
     }
     const actions = [];
-    if (status === "scheduled") actions.push(h("button", { type: "button", class: "btn small", "data-ru-auto-cancel": r.kind, disabled: !!state().ruAutoBusy, onclick: () => cancelAutoUpgrade(r.kind) }, "取消这次自动升级"));
-    else if (supported && !enabled && !status) actions.push(h("button", { type: "button", class: "btn small", "data-ru-auto-enable": r.kind, disabled: !!state().ruAutoBusy, onclick: () => setAutoUpgrade(true) }, "打开自动夜间升级"));
+    if (status === "scheduled") actions.push(h("button", { type: "button", class: "btn small", "data-ru-auto-cancel": r.kind, disabled: !!state().ruAutoBusy, onclick: () => cancelAutoUpgrade(r.kind) }, _t("取消这次自动升级")));
+    else if (supported && !enabled && !status) actions.push(h("button", { type: "button", class: "btn small", "data-ru-auto-enable": r.kind, disabled: !!state().ruAutoBusy, onclick: () => setAutoUpgrade(true) }, _t("打开自动夜间升级")));
     return h("section", { class: "ru2-card ru-auto-status", "data-ru-auto-status": r.kind },
-      h("h3", {}, "自动夜间升级", h("span", { class: `ru2-pill ${pill[1]}` }, pill[0])),
+      h("h3", {}, _t("自动夜间升级"), h("span", { class: `ru2-pill ${pill[1]}` }, pill[0])),
       h("p", { class: "small muted" }, body), actions.length ? h("div", { class: "ru-auto-actions" }, ...actions) : null);
   }
   /** 固定在底部的主操作：报告有效时「升级」是主按钮，否则先「分析」。 */
@@ -4722,8 +4744,8 @@
     const s = state(), a = r.analysis, fresh = a && !a.stale, executor = RU_EXECUTOR[r.kind];
     const busy = r.analyzing || !!s.ruAnalyzing?.[r.kind] || (s.runtimeUpdates?.analyzing || []).includes(r.kind);
     // 一屏只留一个实心主操作，另一个用 ghost：不和折叠行抢「按钮」的样子
-    const analyze = (primary) => h("button", { type: "button", class: `btn${primary ? " primary" : " ghost"}`, "data-ru-analyze": r.kind, disabled: busy, "aria-busy": String(busy), onclick: () => analyzeRuntimeUpdate(r.kind, !!a) }, busy ? "分析中…" : a ? "重新分析" : "分析收益与风险");
-    const upgrade = executor ? h("button", { type: "button", class: `btn${fresh ? " primary" : " ghost"}`, "data-ru-upgrade": r.kind, disabled: !!s.ruUpgrading?.[r.kind], onclick: () => upgradeRuntime(r.kind) }, s.ruUpgrading?.[r.kind] ? "正在发起…" : fresh ? `升级 ${executor[1]} 到 ${r.latest}` : `升级到 ${r.latest}`) : null;
+    const analyze = (primary) => h("button", { type: "button", class: `btn${primary ? " primary" : " ghost"}`, "data-ru-analyze": r.kind, disabled: busy, "aria-busy": String(busy), onclick: () => analyzeRuntimeUpdate(r.kind, !!a) }, busy ? _t("分析中…") : a ? _t("重新分析") : _t("分析收益与风险"));
+    const upgrade = executor ? h("button", { type: "button", class: `btn${fresh ? " primary" : " ghost"}`, "data-ru-upgrade": r.kind, disabled: !!s.ruUpgrading?.[r.kind], onclick: () => upgradeRuntime(r.kind) }, s.ruUpgrading?.[r.kind] ? _t("正在发起…") : fresh ? _t("升级 {v1} 到 {latest}", { v1: executor[1], latest: r.latest }) : _t("升级到 {latest}", { latest: r.latest })) : null;
     const err = s.ruAnalyzeError?.[r.kind] || s.ruUpgradeError?.[r.kind];
     return h("div", { class: "ru2-bar", "data-ru-bar": r.kind },
       err ? h("p", { class: "small warn-text ru2-bar-err", role: "alert" }, err) : null,
@@ -4733,14 +4755,14 @@
   function ruRow(r) {
     const st = ruState(r), entry = r.autoUpgrade?.entry;
     const sub = [];
-    if (r.hasUpdate) sub.push(`落后 ${r.pendingCount} 版`);
-    else if (r.installed && r.latest) sub.push("已是最新");
-    if (r.hasUpdate && r.highlights.breaking.length) sub.push(`${r.highlights.breaking.length} 项破坏性变更`);
-    const auto = entry && entry.status === "scheduled" ? `${beijing(entry.at)} 自动升级` : entry && entry.status === "started" ? "自动升级进行中" : null;
+    if (r.hasUpdate) sub.push(_t("落后 {pendingCount} 版", { pendingCount: r.pendingCount }));
+    else if (r.installed && r.latest) sub.push(_t("已是最新"));
+    if (r.hasUpdate && r.highlights.breaking.length) sub.push(_t("{length} 项破坏性变更", { length: r.highlights.breaking.length }));
+    const auto = entry && entry.status === "scheduled" ? _t("{v1} 自动升级", { v1: beijing(entry.at) }) : entry && entry.status === "started" ? _t("自动升级进行中") : null;
     return h("a", { class: "ru-row", href: `#/settings/runtimeupdates/${r.kind}`, "data-ru-row": r.kind },
       h("span", { class: "ru-row-main" },
         h("b", {}, h("i", { class: `ru2-dot ${st.dot}`, "aria-hidden": "true" }), r.label.replace(/（.*?）/g, "")),
-        h("span", { class: "ru-row-vers" }, h("code", {}, r.installed || "未知"), " → ", h("code", {}, r.latest || "—")),
+        h("span", { class: "ru-row-vers" }, h("code", {}, r.installed || _t("未知")), " → ", h("code", {}, r.latest || "—")),
         h("small", {}, auto ? `${sub.join(" · ")} · ${auto}` : sub.join(" · "))),
       h("span", { class: `ru2-pill ${st.pill[1]}` }, st.pill[0]),
       h("span", { class: "settings-run-chev", "aria-hidden": "true" }, "›"));
@@ -4749,34 +4771,34 @@
     const s = state();
     const running = !!data?.running || !!s.ruStarting;
     const analyzing = !!(data?.analyzing || []).length;
-    const status = running ? "检测中，跑完会自动更新下面的内容…"
-      : analyzing ? "检测完了，正在自动分析是不是值得升…"
-      : data?.lastCheckAt ? `上次检测 ${beijing(data.lastCheckAt)}（北京时间）` : "还没有检测记录，点「立即检测」。";
+    const status = running ? _t("检测中，跑完会自动更新下面的内容…")
+      : analyzing ? _t("检测完了，正在自动分析是不是值得升…")
+      : data?.lastCheckAt ? _t("上次检测 {v1}（北京时间）", { v1: beijing(data.lastCheckAt) }) : _t("还没有检测记录，点「立即检测」。");
     return h("div", { class: "ru2-sum" },
-      h("div", {}, h("h2", {}, !data ? "运行时版本" : data.alertCount ? `${data.alertCount} 个组件有新稳定版` : "都是最新稳定版"), h("p", { class: "muted small", role: "status" }, status)),
-      h("button", { type: "button", class: "btn small", "data-ru-check": "", disabled: running, "aria-busy": String(running), onclick: runRuntimeUpdateCheck }, running ? "检测中…" : "立即检测"));
+      h("div", {}, h("h2", {}, !data ? _t("运行时版本") : data.alertCount ? _t("{alertCount} 个组件有新稳定版", { alertCount: data.alertCount }) : _t("都是最新稳定版")), h("p", { class: "muted small", role: "status" }, status)),
+      h("button", { type: "button", class: "btn small", "data-ru-check": "", disabled: running, "aria-busy": String(running), onclick: runRuntimeUpdateCheck }, running ? _t("检测中…") : _t("立即检测")));
   }
   function ruAutoCard(data) {
     const enabled = !!data.autoUpgrade?.enabled;
     const threshold = data.autoUpgrade?.threshold ?? 10;
     const scheduled = (data.autoUpgrade?.entries || []).filter((e) => e.status === "scheduled" || e.status === "started");
     return h("section", { class: "ru2-card ru-auto-card", "data-ru-auto": enabled ? "on" : "off" },
-      h("h3", {}, "自动夜间升级", h("span", { class: `ru2-pill ${enabled ? "ok" : ""}` }, enabled ? "已开" : "已关")),
-      h("p", { class: "small muted" }, `落后超过 ${threshold} 个版本、结论是「建议升级」、又没有高风险时，北京时间 03:00–05:30 没有会话在跑就自动升 Pi、Antigravity 和 QoderCN。Claude Code 要改代码并部署、Codex 跟着桌面版，都不自动升。`),
-      scheduled.length ? h("ul", { class: "ru-auto-list" }, scheduled.map((e) => h("li", {}, `${e.label} ${e.from} → ${e.to} · ${e.status === "started" ? "正在升级" : `北京时间 ${beijing(e.at)}`}`))) : null,
-      h("button", { type: "button", class: `btn small${enabled ? "" : " primary"}`, "data-ru-auto-toggle": "", disabled: !!state().ruAutoBusy, onclick: () => setAutoUpgrade(!enabled) }, enabled ? "关掉自动夜间升级" : "开启自动夜间升级"));
+      h("h3", {}, _t("自动夜间升级"), h("span", { class: `ru2-pill ${enabled ? "ok" : ""}` }, enabled ? _t("已开") : _t("已关"))),
+      h("p", { class: "small muted" }, _t("落后超过 {threshold} 个版本、结论是「建议升级」、又没有高风险时，北京时间 03:00–05:30 没有会话在跑就自动升 Pi、Antigravity 和 QoderCN。Claude Code 要改代码并部署、Codex 跟着桌面版，都不自动升。", { threshold })),
+      scheduled.length ? h("ul", { class: "ru-auto-list" }, scheduled.map((e) => h("li", {}, `${e.label} ${e.from} → ${e.to} · ${e.status === "started" ? _t("正在升级") : _t("北京时间 {v1}", { v1: beijing(e.at) })}`))) : null,
+      h("button", { type: "button", class: `btn small${enabled ? "" : " primary"}`, "data-ru-auto-toggle": "", disabled: !!state().ruAutoBusy, onclick: () => setAutoUpgrade(!enabled) }, enabled ? _t("关掉自动夜间升级") : _t("开启自动夜间升级")));
   }
   function ruHistory(data, logs, checks) {
     const s = state();
     return h("details", { class: "ru2-card ru2-fold", ...(s.ruOpen?.["history"] ? { open: true } : {}), ontoggle: (ev) => { s.ruOpen = { ...(s.ruOpen || {}), history: ev.currentTarget.open }; } },
-      h("summary", {}, "升级记录与检测历史"),
+      h("summary", {}, _t("升级记录与检测历史")),
       h("div", { class: "ru2-fold-in" },
-        h("p", { class: "ru2-sub" }, "升级记录（平台观察到的已装版本变化，升级完成后下一次检测时记下）"),
-        logs.length ? h("ul", { class: "ru-list" }, logs.map((e) => h("li", {}, h("strong", {}, (data.runtimes.find((r) => r.kind === e.kind) || {}).label || e.kind), h("span", { class: "muted" }, ` ${e.from ? `${e.from} → ${e.to}` : `首次记录 ${e.to}`} · 北京时间 ${beijing(e.at)}`))))
-          : h("p", { class: "muted small" }, "还没有记录。点「运行时配置」里的「检查」后再检测一次，就会记下当前版本。"),
-        (data.autoUpgrade?.entries || []).length ? [h("p", { class: "ru2-sub" }, "自动夜间升级"), h("ul", { class: "ru-list" }, data.autoUpgrade.entries.map((e) => h("li", {}, h("span", { class: `settings-run-state ${e.status === "failed" ? "failed" : "ok"}` }, RU_AUTO_ENTRY[e.status] || e.status), h("span", { class: "muted" }, ` ${e.label} ${e.from} → ${e.to} · 北京时间 ${beijing(e.at)}${e.note ? ` · ${e.note}` : ""}`))))] : null,
-        checks.length ? [h("p", { class: "ru2-sub" }, "检测历史"), h("ul", { class: "ru-list" }, checks.map((c) => h("li", {}, h("span", { class: `settings-run-state ${c.status}` }, { running: "检测中", ok: "完成", failed: "失败" }[c.status] || c.status),
-          h("span", { class: "muted" }, ` ${RU_TRIGGER[c.trigger] || "检测"} · 北京时间 ${beijing(c.startedAt)}${c.found.length ? ` · 新发现 ${c.found.map((f) => `${f.kind} ${f.version}`).join("、")}` : ""}${c.errors.length ? ` · 失败 ${c.errors.map((e) => e.kind).join("、")}` : ""}`))))] : null));
+        h("p", { class: "ru2-sub" }, _t("升级记录（平台观察到的已装版本变化，升级完成后下一次检测时记下）")),
+        logs.length ? h("ul", { class: "ru-list" }, logs.map((e) => h("li", {}, h("strong", {}, (data.runtimes.find((r) => r.kind === e.kind) || {}).label || e.kind), h("span", { class: "muted" }, _t(" {v1} · 北京时间 {v2}", { v1: e.from ? `${e.from} → ${e.to}` : _t("首次记录 {to}", { to: e.to }), v2: beijing(e.at) })))))
+          : h("p", { class: "muted small" }, _t("还没有记录。点「运行时配置」里的「检查」后再检测一次，就会记下当前版本。")),
+        (data.autoUpgrade?.entries || []).length ? [h("p", { class: "ru2-sub" }, _t("自动夜间升级")), h("ul", { class: "ru-list" }, data.autoUpgrade.entries.map((e) => h("li", {}, h("span", { class: `settings-run-state ${e.status === "failed" ? "failed" : "ok"}` }, RU_AUTO_ENTRY[e.status] || e.status), h("span", { class: "muted" }, _t(" {label} {from} → {to} · 北京时间 {v4}{v5}", { label: e.label, from: e.from, to: e.to, v4: beijing(e.at), v5: e.note ? ` · ${e.note}` : "" })))))] : null,
+        checks.length ? [h("p", { class: "ru2-sub" }, _t("检测历史")), h("ul", { class: "ru-list" }, checks.map((c) => h("li", {}, h("span", { class: `settings-run-state ${c.status}` }, { running: _t("检测中"), ok: _t("完成"), failed: _t("失败") }[c.status] || c.status),
+          h("span", { class: "muted" }, _t(" {v1} · 北京时间 {v2}{v3}{v4}", { v1: RU_TRIGGER[c.trigger] || _t("检测"), v2: beijing(c.startedAt), v3: c.found.length ? _t(" · 新发现 {v1}", { v1: c.found.map((f) => `${f.kind} ${f.version}`).join("、") }) : "", v4: c.errors.length ? _t(" · 失败 {v1}", { v1: c.errors.map((e) => e.kind).join("、") }) : "" })))))] : null));
   }
   /** 一级：列表 → 详情。 */
   function runtimeUpdatesList(data) {
@@ -4784,10 +4806,10 @@
     return h("div", { class: "ru2 ru2-flat" },
       ruHead(data),
       s.ruMessage ? h("p", { class: "settings-run-note small", role: "alert" }, s.ruMessage) : null,
-      h("nav", { class: "ru-rows", "aria-label": "运行时组件" }, data.runtimes.map(ruRow)),
+      h("nav", { class: "ru-rows", "aria-label": _t("运行时组件") }, data.runtimes.map(ruRow)),
       ruAutoCard(data),
       ruHistory(data, data.installLog || [], data.checks || []),
-      h("p", { class: "foot" }, `每天北京时间 ${data.scheduleHour ?? 9}:${String(data.scheduleMinute ?? 0).padStart(2, "0")} 自动检测 Pi、Claude Code、Codex、Antigravity、QoderCN 的新稳定版（不含 alpha / beta / rc），检测到就自动分析值不值得升。点组件看收益和风险。${data.nextRunAt ? `下次自动检测：北京时间 ${beijing(data.nextRunAt)}。` : ""}`));
+      h("p", { class: "foot" }, _t("每天北京时间 {v1}:{v2} 自动检测 Pi、Claude Code、Codex、Antigravity、QoderCN 的新稳定版（不含 alpha / beta / rc），检测到就自动分析值不值得升。点组件看收益和风险。{v3}", { v1: data.scheduleHour ?? 9, v2: String(data.scheduleMinute ?? 0).padStart(2, "0"), v3: data.nextRunAt ? _t("下次自动检测：北京时间 {v1}。", { v1: beijing(data.nextRunAt) }) : "" })));
   }
   /** 二级：一个组件的结论、收益、风险、安排与记录。 */
   function runtimeUpdatesDetail(r, data) {
@@ -4798,23 +4820,23 @@
       s.ruMessage ? h("p", { class: "settings-run-note small", role: "alert" }, s.ruMessage) : null,
       ruHero(r, st),
       fresh ? ruPeek(r, a) : null,
-      a?.stale ? ruFold(r.kind, "analysis-old", "查看旧报告（仅供参考）", h("p", { class: "ru2-sub" }, `分析的是 ${a.installed} → ${a.latest}：${(RU_VERDICT[a.value.verdict] || [a.value.verdict])[0]}`), h("p", { class: "muted small" }, a.value.reason), ...ruPeek(r, a)) : null,
+      a?.stale ? ruFold(r.kind, "analysis-old", _t("查看旧报告（仅供参考）"), h("p", { class: "ru2-sub" }, _t("分析的是 {installed} → {latest}：{v3}", { installed: a.installed, latest: a.latest, v3: (RU_VERDICT[a.value.verdict] || [a.value.verdict])[0] })), h("p", { class: "muted small" }, a.value.reason), ...ruPeek(r, a)) : null,
       ruAutoBlock(r, data),
-      r.hasUpdate && r.highlights.breaking.length ? ruFold(r.kind, "breaking", `需要留意的破坏性变更（${r.highlights.breaking.length} 项）`, ruList(r.highlights.breaking, "ru-breaking")) : null,
-      r.hasUpdate && features.length ? ruFold(r.kind, "features", `新增功能（${features.length} 条）`, ruList(features)) : null,
-      r.hasUpdate ? ruFold(r.kind, "guide", executor ? `升级步骤（点「升级」后由 ${executor[0]} 会话照此执行）` : "升级方式",
+      r.hasUpdate && r.highlights.breaking.length ? ruFold(r.kind, "breaking", _t("需要留意的破坏性变更（{length} 项）", { length: r.highlights.breaking.length }), ruList(r.highlights.breaking, "ru-breaking")) : null,
+      r.hasUpdate && features.length ? ruFold(r.kind, "features", _t("新增功能（{length} 条）", { length: features.length }), ruList(features)) : null,
+      r.hasUpdate ? ruFold(r.kind, "guide", executor ? _t("升级步骤（点「升级」后由 {v1} 会话照此执行）", { v1: executor[0] }) : _t("升级方式"),
         ruList(r.guide.steps), r.guide.note ? h("p", { class: "muted small" }, r.guide.note) : null,
-        r.guide.command ? h("div", { class: "ru-command" }, h("code", {}, r.guide.command), h("button", { type: "button", class: "btn small", onclick: (ev) => ruCopy(r.guide.command, ev.currentTarget) }, "复制命令")) : null) : null,
-      ruFold(r.kind, "log", `版本更新记录（${r.pending.length + r.history.length} 版）`,
+        r.guide.command ? h("div", { class: "ru-command" }, h("code", {}, r.guide.command), h("button", { type: "button", class: "btn small", onclick: (ev) => ruCopy(r.guide.command, ev.currentTarget) }, _t("复制命令"))) : null) : null,
+      ruFold(r.kind, "log", _t("版本更新记录（{v1} 版）", { v1: r.pending.length + r.history.length }),
         r.pending.length || r.history.length
           ? h("div", { class: "ru-releases" }, [...r.pending.map((x) => ruRelease(x, `rel-${r.kind}-${x.version}`)), ...r.history.map((x) => ruRelease(x, `rel-${r.kind}-${x.version}`))])
-          : h("p", { class: "muted small" }, "还没有记录，回上一页点「立即检测」。"),
-        r.pendingCount > r.pending.length ? h("p", { class: "muted small" }, `只列出最新 ${r.pending.length} 个新版本；更早的 ${r.pendingCount - r.pending.length} 个见`, " ", h("a", { href: r.homepage, target: "_blank", rel: "noopener noreferrer" }, "完整更新日志")) : null,
-        r.kind === "codex" ? h("p", { class: "muted small" }, "Codex 的发布列表太大，平台只读最新稳定版和近期的稳定版，更早的版本会从首次检测起逐日积累。") : null),
+          : h("p", { class: "muted small" }, _t("还没有记录，回上一页点「立即检测」。")),
+        r.pendingCount > r.pending.length ? h("p", { class: "muted small" }, _t("只列出最新 {length} 个新版本；更早的 {v2} 个见", { length: r.pending.length, v2: r.pendingCount - r.pending.length }), " ", h("a", { href: r.homepage, target: "_blank", rel: "noopener noreferrer" }, _t("完整更新日志"))) : null,
+        r.kind === "codex" ? h("p", { class: "muted small" }, _t("Codex 的发布列表太大，平台只读最新稳定版和近期的稳定版，更早的版本会从首次检测起逐日积累。")) : null),
       r.hasUpdate ? h("p", { class: "ru2-ignore" },
-        r.ignored ? [`已忽略 ${r.latest}，有更新的版本才会再提醒。`, h("button", { type: "button", class: "btn-link small", onclick: () => ignoreRuntimeUpdate(r.kind, true) }, "取消忽略")]
-          : [h("button", { type: "button", class: "btn-link small", "data-ru-ignore": r.kind, onclick: () => ignoreRuntimeUpdate(r.kind) }, "忽略这个版本"), "忽略后红点熄灭，出了更新的版本才再提醒。"]) : null,
-      h("p", { class: "foot" }, `检查时间：${r.checkedAt ? `北京时间 ${beijing(r.checkedAt)}` : "还没检测过"}。检测只认稳定版（不含 alpha / beta / rc）。`),
+        r.ignored ? [_t("已忽略 {latest}，有更新的版本才会再提醒。", { latest: r.latest }), h("button", { type: "button", class: "btn-link small", onclick: () => ignoreRuntimeUpdate(r.kind, true) }, _t("取消忽略"))]
+          : [h("button", { type: "button", class: "btn-link small", "data-ru-ignore": r.kind, onclick: () => ignoreRuntimeUpdate(r.kind) }, _t("忽略这个版本")), _t("忽略后红点熄灭，出了更新的版本才再提醒。")]) : null,
+      h("p", { class: "foot" }, _t("检查时间：{v1}。检测只认稳定版（不含 alpha / beta / rc）。", { v1: r.checkedAt ? _t("北京时间 {v1}", { v1: beijing(r.checkedAt) }) : _t("还没检测过") })),
       ruBar(r));
   }
   function runtimeUpdatesSection() {
@@ -4885,36 +4907,36 @@
     const periods = mode === "all" ? data?.periods : data?.runtimePeriods?.[mode];
     const fallback = { total: data?.total ?? 0, ok: data?.counts?.ok ?? 0, failed: data?.counts?.failed ?? 0 };
     const rows = [
-      ["今日", periods?.today],
-      ["最近 7 天", periods?.last7],
-      ["最近 30 天", periods?.last30],
-      ["累计", periods?.all],
+      [_t("今日"), periods?.today],
+      [_t("最近 7 天"), periods?.last7],
+      [_t("最近 30 天"), periods?.last30],
+      [_t("累计"), periods?.all],
     ];
     return h("div", { class: "settings-deploy-metrics" },
       rows.map(([label, stat]) => {
-        const value = stat || (label === "累计" && mode === "all" ? fallback : { total: 0, ok: 0, failed: 0 });
+        const value = stat || (label === _t("累计") && mode === "all" ? fallback : { total: 0, ok: 0, failed: 0 });
         return h("div", { class: "settings-deploy-metric" },
           h("span", { class: "settings-deploy-metric-label" }, label),
-          h("span", { class: "settings-deploy-metric-value" }, String(value.total ?? 0), h("small", {}, "次")),
+          h("span", { class: "settings-deploy-metric-value" }, String(value.total ?? 0), h("small", {}, _t("次"))),
           h("span", { class: "settings-deploy-metric-sub" },
-            h("span", { class: "settings-deploy-summary-ok" }, "成功 ", h("strong", {}, String(value.ok ?? 0))),
-            h("span", { class: "settings-deploy-summary-bad" }, "失败 ", h("strong", {}, String(value.failed ?? 0)))));
+            h("span", { class: "settings-deploy-summary-ok" }, _t("成功 "), h("strong", {}, String(value.ok ?? 0))),
+            h("span", { class: "settings-deploy-summary-bad" }, _t("失败 "), h("strong", {}, String(value.failed ?? 0)))));
       }));
   }
 
   function syncStatus() {
     const s = state();
     if (!s.deployStale) return null;
-    const from = s.deploySnapshotAt ? `${ago(s.deploySnapshotAt)}的快照` : "上次的快照";
-    if (s.deployLoading) return h("span", { class: "settings-deploy-sync", role: "status" }, `先显示${from} · 正在同步最新统计…`);
-    return h("span", { class: "settings-deploy-sync warn", role: "status" }, `显示的是${from}，尚未同步最新`);
+    const from = s.deploySnapshotAt ? _t("{v1}的快照", { v1: ago(s.deploySnapshotAt) }) : _t("上次的快照");
+    if (s.deployLoading) return h("span", { class: "settings-deploy-sync", role: "status" }, _t("先显示{from} · 正在同步最新统计…", { from }));
+    return h("span", { class: "settings-deploy-sync warn", role: "status" }, _t("显示的是{from}，尚未同步最新", { from }));
   }
 
   function versionStatus(data) {
     return h("div", { class: "settings-version-status" },
       syncStatus(),
-      data?.live ? h("span", { class: "settings-deploy-live" }, "线上 ", h("code", { class: "mono" }, shortSha(data.live))) : null,
-      data && data.watcherRunning === false ? h("span", { class: "settings-deploy-watcher" }, "部署服务未运行") : null);
+      data?.live ? h("span", { class: "settings-deploy-live" }, _t("线上 "), h("code", { class: "mono" }, shortSha(data.live))) : null,
+      data && data.watcherRunning === false ? h("span", { class: "settings-deploy-watcher" }, _t("部署服务未运行")) : null);
   }
 
   function shareButton(data) {
@@ -4929,27 +4951,27 @@
           const latest = state();
           module.open({ data: latest.deployments, heatRuntime: latest.heatRuntime, stale: latest.deployStale, snapshotAt: latest.deploySnapshotAt, returnFocus: button });
         } catch {
-          s.shareError = "分享组件未能加载，请重试";
+          s.shareError = _t("分享组件未能加载，请重试");
           if (ui.view === "settings" && section() === "version") renderMain();
         } finally {
           s.shareOpening = false; button.disabled = !s.deployments;
           const mounted = document.querySelector(".settings-share-button"); if (mounted) mounted.disabled = !s.deployments;
         }
       }
-    }, "分享图片");
+    }, _t("分享图片"));
     return button;
   }
 
   function sessionCell(session, fallback) {
     if (!session) return h("span", { class: "settings-deploy-session muted" }, fallback);
     return h("span", { class: "settings-deploy-session" },
-      h("span", { class: "settings-deploy-session-title" }, session.title, session.archived ? h("span", { class: "settings-deploy-archived" }, "已归档") : null),
+      h("span", { class: "settings-deploy-session-title" }, session.title, session.archived ? h("span", { class: "settings-deploy-archived" }, _t("已归档")) : null),
       h("span", { class: "settings-deploy-open", "aria-hidden": "true" }, "›"));
   }
 
   function deployRow(entry) {
     const session = entry.session || null;
-    const title = entry.subject || session?.title || `部署 ${shortSha(entry.sha)}`;
+    const title = entry.subject || session?.title || _t("部署 {v1}", { v1: shortSha(entry.sha) });
     const relative = ago(entry.at);
     const children = [
       h("time", { class: "settings-deploy-ago", datetime: entry.at, title: when(entry.at) }, relative),
@@ -4962,14 +4984,14 @@
           h("time", { datetime: entry.at }, when(entry.at)),
           h("span", { class: "settings-deploy-relative-inline" }, relative),
           entry.note ? h("span", { class: "settings-deploy-note" }, noteLabel(entry.note)) : null)),
-      sessionCell(session, entry.sessionId ? "会话已删除" : "没有关联会话"),
+      sessionCell(session, entry.sessionId ? _t("会话已删除") : _t("没有关联会话")),
     ];
     if (session) {
       return h("a", {
         class: `settings-deploy-row state-${entry.state}`,
         href: session.href,
-        title: `打开会话：${session.title}`,
-        "aria-label": `${outcomeLabel(entry)} ${shortSha(entry.sha)}，打开会话 ${session.title}`,
+        title: _t("打开会话：{title}", { title: session.title }),
+        "aria-label": _t("{v1} {v2}，打开会话 {title}", { v1: outcomeLabel(entry), v2: shortSha(entry.sha), title: session.title }),
       }, ...children);
     }
     return h("div", { class: `settings-deploy-row disabled state-${entry.state}` }, ...children);
@@ -4984,20 +5006,20 @@
       h("time", { class: "settings-deploy-ago", datetime: entry.requestedAt, title: when(entry.requestedAt) }, relative),
       rtDeployClickable(h("span", { class: `settings-deploy-state ${state}` }, rtDeployLabel(entry)), entry),
       h("span", { class: "settings-deploy-main" },
-        h("span", { class: "settings-deploy-title" }, entry.subject || session?.title || `部署 ${shortSha(entry.sha)}`),
+        h("span", { class: "settings-deploy-title" }, entry.subject || session?.title || _t("部署 {v1}", { v1: shortSha(entry.sha) })),
         h("span", { class: "settings-deploy-meta" },
           h("code", { class: "mono" }, shortSha(entry.sha)),
           h("span", { class: "settings-deploy-dot", "aria-hidden": "true" }, "·"),
           h("time", { datetime: entry.requestedAt }, when(entry.requestedAt)),
           h("span", { class: "settings-deploy-relative-inline" }, relative))),
-      sessionCell(session, entry.sessionId ? "会话已删除" : "没有关联会话"),
+      sessionCell(session, entry.sessionId ? _t("会话已删除") : _t("没有关联会话")),
     ];
     if (session) {
       return h("a", {
         class: `settings-deploy-row state-${state}`,
         href: session.href,
-        title: `打开会话：${session.title}`,
-        "aria-label": `${rtDeployLabel(entry)} ${shortSha(entry.sha)}，打开会话 ${session.title}`,
+        title: _t("打开会话：{title}", { title: session.title }),
+        "aria-label": _t("{v1} {v2}，打开会话 {title}", { v1: rtDeployLabel(entry), v2: shortSha(entry.sha), title: session.title }),
       }, ...children);
     }
     return h("div", { class: `settings-deploy-row disabled state-${state}` }, ...children);
@@ -5007,22 +5029,22 @@
     const s = state();
     if (!data) return null;
     if (data.entries.length >= data.total) {
-      return h("p", { class: "muted small settings-deploy-end" }, data.total ? `已加载全部 ${data.total} 条` : "");
+      return h("p", { class: "muted small settings-deploy-end" }, data.total ? _t("已加载全部 {total} 条", { total: data.total }) : "");
     }
     if (s.deployMoreError) {
       return h("div", { class: "settings-deploy-loadmore" },
         h("p", { class: "field-error", role: "alert" }, s.deployMoreError),
-        h("button", { type: "button", class: "btn small", onclick: () => { s.deployMoreError = ""; loadDeployments(false, true); } }, "重试加载"));
+        h("button", { type: "button", class: "btn small", onclick: () => { s.deployMoreError = ""; loadDeployments(false, true); } }, _t("重试加载")));
     }
     if (s.deployLoadingMore) {
-      return h("p", { class: "muted small settings-deploy-loadmore", role: "status" }, "正在加载更早的记录…");
+      return h("p", { class: "muted small settings-deploy-loadmore", role: "status" }, _t("正在加载更早的记录…"));
     }
     const sentinel = h("div", { class: "settings-deploy-sentinel", "aria-hidden": "true" });
     s.deploySentinel = sentinel;
     queueMicrotask(observeHistorySentinel);
     return h("div", { class: "settings-deploy-loadmore" },
       sentinel,
-      h("button", { type: "button", class: "btn small", onclick: () => loadDeployments(false, true) }, "加载更早的记录"));
+      h("button", { type: "button", class: "btn small", onclick: () => loadDeployments(false, true) }, _t("加载更早的记录")));
   }
 
   function toggleFold(key) {
@@ -5055,7 +5077,7 @@
       onclick: () => toggleFold(key),
     },
       h("span", { class: `settings-deploy-${kind}-label` }, label),
-      h("span", { class: `settings-deploy-${kind}-count` }, `${count} 条`),
+      h("span", { class: `settings-deploy-${kind}-count` }, _t("{count} 条", { count })),
       h("span", { class: "settings-deploy-chevron", "aria-hidden": "true" }, folded ? "›" : "⌄"));
   }
 
@@ -5082,8 +5104,8 @@
   /** 版本页只留关键指标；耗时、成功率、趋势和月度热力图都去统计应用看。 */
   function statsLink() {
     return h("a", { class: "settings-stats-link", href: "#/stats/deploys?focus=trend", "data-key": "settings-stats-link" },
-      h("span", { class: "settings-stats-link-text" }, h("strong", {}, "更多部署统计"), h("span", { class: "muted small" }, "部署耗时、成功率、趋势、月度热力图，以及按控制器版本 / 发起端拆解")),
-      h("span", { class: "settings-stats-link-go", "aria-hidden": "true" }, "统计 ›"));
+      h("span", { class: "settings-stats-link-text" }, h("strong", {}, _t("更多部署统计")), h("span", { class: "muted small" }, _t("部署耗时、成功率、趋势、月度热力图，以及按控制器版本 / 发起端拆解"))),
+      h("span", { class: "settings-stats-link-go", "aria-hidden": "true" }, _t("统计 ›")));
   }
 
   function versionSection() {
@@ -5095,21 +5117,21 @@
     const entries = data?.entries ?? [];
     const historyHead = h("div", { class: "settings-card-head" },
       h("div", {},
-        h("h2", {}, "部署历史"),
-        h("p", { class: "muted small" }, "按时间倒序。点一条记录打开发起这次部署的会话；滚动到底部会自动加载更早的记录。")),
+        h("h2", {}, _t("部署历史")),
+        h("p", { class: "muted small" }, _t("按时间倒序。点一条记录打开发起这次部署的会话；滚动到底部会自动加载更早的记录。"))),
       h("div", { class: "settings-card-actions" },
-        h("button", { type: "button", class: "btn small", disabled: s.deployLoading || s.deployLoadingMore, onclick: () => { s.deployAttempted = false; s.deployMoreError = ""; loadDeployments(true); } }, s.deployLoading || s.deployLoadingMore ? "读取中…" : "刷新")));
+        h("button", { type: "button", class: "btn small", disabled: s.deployLoading || s.deployLoadingMore, onclick: () => { s.deployAttempted = false; s.deployMoreError = ""; loadDeployments(true); } }, s.deployLoading || s.deployLoadingMore ? _t("读取中…") : _t("刷新"))));
 
     return [
       h("section", { class: "card settings-card settings-version settings-heat-card" },
         h("div", { class: "settings-card-head" },
           h("div", {},
-            h("h2", {}, "平台前端版本"),
-            h("p", { class: "muted small" }, "每次从页面或命令行发起的空闲时部署都会记在这里。部署成功后线上槽位切到对应提交；失败时线上保持不变。")),
+            h("h2", {}, _t("平台前端版本")),
+            h("p", { class: "muted small" }, _t("每次从页面或命令行发起的空闲时部署都会记在这里。部署成功后线上槽位切到对应提交；失败时线上保持不变。"))),
           h("div", { class: "settings-card-actions" }, versionStatus(data), shareButton(data))),
         s.shareError ? h("p", { class: "field-error", role: "alert" }, s.shareError) : null,
-        h("div", { class: "settings-heat-filters", role: "group", "aria-label": "按 runtime 筛选部署统计" },
-          [{ id: "all", label: "全部" }, ...RUNTIMES].map((item) => h("button", {
+        h("div", { class: "settings-heat-filters", role: "group", "aria-label": _t("按 runtime 筛选部署统计") },
+          [{ id: "all", label: _t("全部") }, ...RUNTIMES].map((item) => h("button", {
             type: "button", class: `settings-heat-filter${(data?.runtimePeriods ? (s.heatRuntime || "all") : "all") === item.id ? " on" : ""}`,
             "aria-pressed": String((data?.runtimePeriods ? (s.heatRuntime || "all") : "all") === item.id),
             disabled: item.id !== "all" && !data?.runtimePeriods,
@@ -5118,11 +5140,11 @@
         deploySummary(data),
         statsLink(),
         s.deployError ? h("p", { class: "field-error", role: "alert" }, s.deployError,
-          h("button", { type: "button", class: "btn small", onclick: () => { s.deployAttempted = false; loadDeployments(true); } }, "重试")) : null,
-        !data && !s.deployError ? skeletonRows(3, "正在读取部署历史…") : null,
-        data && !active.length && data.total === 0 ? h("p", { class: "muted small" }, "还没有部署记录。") : null),
+          h("button", { type: "button", class: "btn small", onclick: () => { s.deployAttempted = false; loadDeployments(true); } }, _t("重试"))) : null,
+        !data && !s.deployError ? skeletonRows(3, _t("正在读取部署历史…")) : null,
+        data && !active.length && data.total === 0 ? h("p", { class: "muted small" }, _t("还没有部署记录。")) : null),
       active.length ? h("section", { class: "card settings-card settings-deploy-active" },
-        h("div", { class: "settings-card-head" }, h("div", {}, h("h2", {}, "进行中"), h("p", { class: "muted small" }, "已经登记、还在排队或正在部署的请求。"))),
+        h("div", { class: "settings-card-head" }, h("div", {}, h("h2", {}, _t("进行中")), h("p", { class: "muted small" }, _t("已经登记、还在排队或正在部署的请求。")))),
         h("div", { class: "settings-deploy-list" }, active.map(activeRow))) : null,
       data && entries.length ? h("section", { class: "card settings-card" },
         historyHead,
@@ -5133,7 +5155,7 @@
 
   // APP 标签复用 Android 版本卡，浏览器中显示客户端能力说明。
   function appVersionSection() {
-    return [window.piAndroidShell?.versionPanel() ?? h("section", { class: "card settings-card" }, h("p", { class: "muted small" }, "请在 Android 客户端中检查 APP 更新与查看安装历史。"))];
+    return [window.piAndroidShell?.versionPanel() ?? h("section", { class: "card settings-card" }, h("p", { class: "muted small" }, _t("请在 Android 客户端中检查 APP 更新与查看安装历史。")))];
   }
 
   /* ------------------------------ 设备与远程连接 ------------------------------ */
@@ -5156,13 +5178,13 @@
   /** 公共中继当日用量；自建中继显示无限额；还没查到时不画任何东西。 */
   function relayUsageBlock(usage) {
     if (!usage) return null;
-    if (usage.kind === "unlimited") return h("div", { class: "settings-usage", "data-relay-usage": "unlimited" }, h("span", { class: "settings-run-meta" }, "自建中继 · 无限额"));
+    if (usage.kind === "unlimited") return h("div", { class: "settings-usage", "data-relay-usage": "unlimited" }, h("span", { class: "settings-run-meta" }, _t("自建中继 · 无限额")));
     return h("div", { class: "settings-usage", "data-relay-usage": "limited" },
-      usageMeter("今日流量", usage.dayBytes, usage.dailyRoomBytes, formatMegabytes(usage.dayBytes), formatMegabytes(usage.dailyRoomBytes)),
-      usageMeter("今日帧数", usage.dayFrames, usage.dailyRoomFrames, String(usage.dayFrames), String(usage.dailyRoomFrames)),
+      usageMeter(_t("今日流量"), usage.dayBytes, usage.dailyRoomBytes, formatMegabytes(usage.dayBytes), formatMegabytes(usage.dailyRoomBytes)),
+      usageMeter(_t("今日帧数"), usage.dayFrames, usage.dailyRoomFrames, String(usage.dayFrames), String(usage.dailyRoomFrames)),
       h("span", { class: "settings-run-meta settings-usage-reset" }, usage.blocked
-        ? `今日额度已用完，将于 ${beijing(new Date(usage.resetAt).toISOString())} 重置；可切换到自有域名或自建中继`
-        : `每日免费额度 · ${beijing(new Date(usage.resetAt).toISOString())} 重置`));
+        ? _t("今日额度已用完，将于 {v1} 重置；可切换到自有域名或自建中继", { v1: beijing(new Date(usage.resetAt).toISOString()) })
+        : _t("每日免费额度 · {v1} 重置", { v1: beijing(new Date(usage.resetAt).toISOString()) })));
   }
   function stopRemotePoll() {
     const s = state();
@@ -5182,7 +5204,7 @@
         s.remoteCustomRelay = data.customRelayUrl || "";
       }
     } catch (error) {
-      s.remoteError = error?.message || "读取远程连接状态失败";
+      s.remoteError = error?.message || _t("读取远程连接状态失败");
     }
     // 自有域名方式添加的手机：仅电脑/浏览器登录态可读待批准列表；Android App 壳为设备身份，调用只会 403。
     if (window.piAndroidShell?.available) {
@@ -5212,26 +5234,26 @@
       s.remoteHostName = s.remote.hostName || "";
       s.remoteRelayMode = s.remote.relayMode || "official";
       s.remoteCustomRelay = s.remote.customRelayUrl || "";
-      s.remoteNotice = "设置已保存";
+      s.remoteNotice = _t("设置已保存");
     } catch (error) {
-      s.remoteError = error?.message || "保存远程连接配置失败";
+      s.remoteError = error?.message || _t("保存远程连接配置失败");
     }
     s.remoteBusy = false;
     renderMain();
   }
   /* ------------------------------ 新增设备弹窗：选线路 → 扫码 → 确认 → 完成 ------------------------------ */
   // 弹窗挂在 body 上、有自己的渲染：页面每 1.5~4 秒轮询刷新列表时不会重建弹窗，输入框的内容和光标不会丢。
-  const LINK_STEPS = [{ id: "route", label: "选线路" }, { id: "scan", label: "扫码" }, { id: "confirm", label: "确认" }];
+  const LINK_STEPS = [{ id: "route", label: _t("选线路") }, { id: "scan", label: _t("扫码") }, { id: "confirm", label: _t("确认") }];
   const LINK_ROUTE_KEY = "heji.link.route";
   const link = {
     open: false, step: "route", routeId: "public", adding: false, addType: "custom_relay", addUrl: "", addName: "",
     busy: false, error: "", pair: null, baseline: new Set(), done: null, expired: false,
     root: null, box: null, poll: 0, tick: 0, dismissed: new Set(), onKey: null,
   };
-  const publicRouteOf = () => ({ id: "public", type: "public_relay", name: "公共中继", url: state().remote?.defaultRelayUrl || "wss://relay.heji.pro" });
+  const publicRouteOf = () => ({ id: "public", type: "public_relay", name: _t("公共中继"), url: state().remote?.defaultRelayUrl || "wss://relay.heji.pro" });
   const linkRoutes = () => [publicRouteOf(), ...(state().remote?.routes || [])];
   const linkRoute = () => linkRoutes().find((r) => r.id === link.routeId) || publicRouteOf();
-  const ROUTE_KIND = { public_relay: "公共中继", custom_relay: "自建中继", domain: "自有域名" };
+  const ROUTE_KIND = { public_relay: _t("公共中继"), custom_relay: _t("自建中继"), domain: _t("自有域名") };
   const routeHost = (url) => String(url || "").replace(/^[a-z]+:\/\//i, "").replace(/\/$/, "");
   const countdownText = (ms) => {
     const sec = Math.max(0, Math.ceil(ms / 1000));
@@ -5267,7 +5289,7 @@
     }
 
     link.root = h("div", { class: "link-backdrop", "data-link-modal": "" });
-    link.box = h("div", { class: "link-modal", role: "dialog", "aria-modal": "true", "aria-label": "新增设备" });
+    link.box = h("div", { class: "link-modal", role: "dialog", "aria-modal": "true", "aria-label": _t("新增设备") });
     link.root.append(link.box);
     document.body.append(link.root);
     link.onKey = (ev) => { if (ev.key === "Escape") void closeLinkModal(); };
@@ -5282,7 +5304,7 @@
       const el = link.box?.querySelector("[data-link-countdown]");
       if (!el || !link.pair?.expiresAt) return;
       const left = link.pair.expiresAt - Date.now();
-      el.textContent = left > 0 ? countdownText(left) : "已过期";
+      el.textContent = left > 0 ? countdownText(left) : _t("已过期");
       if (left <= 0 && link.step === "scan" && !link.expired) { link.expired = true; renderLink(); }
     }, 1000);
     const loop = async () => {
@@ -5360,7 +5382,7 @@
       if (ap && ap.pairId === pair.pairId) {
         if (link.step === "scan" && ap.status === "awaiting_approval") { adoptRelayRequest(ap); link.error = ""; renderLink(); }
       } else if (!link.busy) {
-        linkFail("这次配对已失效（二维码过期或被取消），请重新生成二维码。", "scan");
+        linkFail(_t("这次配对已失效（二维码过期或被取消），请重新生成二维码。"), "scan");
         link.expired = true; renderLink();
       }
       return;
@@ -5368,7 +5390,7 @@
     // 自有域名：手机出示的六位码出现在待批准列表里
     const hit = link.step === "scan" ? pending[0] : pending.find((p) => p.pairId === pair.pairId);
     if (link.step === "scan" && hit) { adoptDomainRequest(hit); link.error = ""; renderLink(); }
-    else if (link.step === "confirm" && !hit && !link.busy) { link.expired = true; linkFail("手机已取消或请求已过期，请让手机重新扫码。", "scan"); }
+    else if (link.step === "confirm" && !hit && !link.busy) { link.expired = true; linkFail(_t("手机已取消或请求已过期，请让手机重新扫码。"), "scan"); }
   }
 
   async function linkNext() {
@@ -5386,7 +5408,7 @@
       try { localStorage.setItem(LINK_ROUTE_KEY, route.id); } catch { /* 无痕模式 */ }
       link.step = "scan"; link.expired = false;
     } catch (error) {
-      link.error = error?.message || "生成二维码失败";
+      link.error = error?.message || _t("生成二维码失败");
     }
     link.busy = false;
     renderLink();
@@ -5424,7 +5446,7 @@
           link.busy = false;
           const deadline = Date.now() + 30_000;
           while (link.open && link.step === "working" && Date.now() < deadline) await sleep(500);
-          if (link.open && link.step === "working") linkFail("已批准，但手机还没完成连接。请保持手机 App 在前台，连上后会自动出现在设备列表里。", "scan");
+          if (link.open && link.step === "working") linkFail(_t("已批准，但手机还没完成连接。请保持手机 App 在前台，连上后会自动出现在设备列表里。"), "scan");
           return;
         }
       }
@@ -5432,7 +5454,7 @@
       link.pair = null; link.step = "route"; link.busy = false; link.expired = false;
       renderLink();
     } catch (error) {
-      linkFail(error?.message || (decision === "approve" ? "批准失败，请求可能已过期，请让手机重新扫码" : "拒绝失败，请求可能已过期"), decision === "approve" ? "scan" : "confirm");
+      linkFail(error?.message || (decision === "approve" ? _t("批准失败，请求可能已过期，请让手机重新扫码") : _t("拒绝失败，请求可能已过期")), decision === "approve" ? "scan" : "confirm");
       link.expired = decision === "approve";
     }
   }
@@ -5440,7 +5462,7 @@
   function finishLink(device) {
     if (link.step === "done") return;
     const s = state();
-    link.done = { name: device?.name || link.pair?.deviceName || "新设备", route: linkRoute() };
+    link.done = { name: device?.name || link.pair?.deviceName || _t("新设备"), route: linkRoute() };
     link.step = "done"; link.busy = false;
     if (device?.id) { s.remoteHighlight = device.id; s.remoteHighlightAt = Date.now(); }
     renderLink();
@@ -5450,26 +5472,26 @@
 
   async function saveLinkRoute() {
     const url = link.addUrl.trim();
-    if (!url) { link.error = link.addType === "domain" ? "请填写自有域名地址（https://…）" : "请填写自建中继地址（wss://…）"; renderLink(); return; }
+    if (!url) { link.error = link.addType === "domain" ? _t("请填写自有域名地址（https://…）") : _t("请填写自建中继地址（wss://…）"); renderLink(); return; }
     link.busy = true; link.error = ""; renderLink();
     try {
       const res = await api("/api/remote-connect/routes", { method: "POST", body: JSON.stringify({ type: link.addType, url, name: link.addName.trim() }) });
       if (res?.status) state().remote = res.status;
       link.routeId = res.route.id; link.adding = false; link.addUrl = ""; link.addName = "";
     } catch (error) {
-      link.error = error?.message || "保存线路失败";
+      link.error = error?.message || _t("保存线路失败");
     }
     link.busy = false;
     renderLink();
   }
   async function removeLinkRoute(route) {
-    if (!window.confirm(`移除线路「${route.name}」？已经用它链接的设备不受影响。`)) return;
+    if (!window.confirm(_t("移除线路「{name}」？已经用它链接的设备不受影响。", { name: route.name }))) return;
     try {
       const res = await api(`/api/remote-connect/routes/${encodeURIComponent(route.id)}`, { method: "DELETE" });
       if (res?.status) state().remote = res.status;
       if (link.routeId === route.id) link.routeId = "public";
     } catch (error) {
-      link.error = error?.message || "移除线路失败";
+      link.error = error?.message || _t("移除线路失败");
     }
     if (link.open) renderLink(); else renderMain();
   }
@@ -5479,35 +5501,35 @@
     const steps = (items) => h("ol", { class: "link-guide-steps" }, items.map((x) => h("li", {}, x)));
     if (route.type === "public_relay") {
       return h("details", { class: "link-guide", open: "", "data-link-guide": "public_relay" },
-        h("summary", {}, "公共中继 · 说明与教程"),
-        h("p", { class: "muted small" }, "官方 Cloudflare 中继，开箱即用，国内不用 VPN。中继只转发端到端加密的密文，看不到聊天、文件和模型密钥；它能看到连接 IP、在线状态和帧大小。免费额度每日 150 MB / 2 万帧，用完次日 0 点（UTC）自动恢复，重度使用建议自建中继。"),
-        steps(["手机安装并打开 Heji App，点「扫码连接」", "回到这里点「下一步」，用手机扫描二维码", "手机上会出现六位码，回到电脑核对一致后批准"]));
+        h("summary", {}, _t("公共中继 · 说明与教程")),
+        h("p", { class: "muted small" }, _t("官方 Cloudflare 中继，开箱即用，国内不用 VPN。中继只转发端到端加密的密文，看不到聊天、文件和模型密钥；它能看到连接 IP、在线状态和帧大小。免费额度每日 150 MB / 2 万帧，用完次日 0 点（UTC）自动恢复，重度使用建议自建中继。")),
+        steps([_t("手机安装并打开 Heji App，点「扫码连接」"), _t("回到这里点「下一步」，用手机扫描二维码"), _t("手机上会出现六位码，回到电脑核对一致后批准")]));
     }
     if (route.type === "custom_relay") {
       return h("details", { class: "link-guide", open: "", "data-link-guide": "custom_relay" },
-        h("summary", {}, "自建中继 · 说明与教程"),
-        h("p", { class: "muted small" }, "把中继放在你自己的 Cloudflare 或服务器上，没有公共额度限制，连接也不经过官方中继。已经链接的设备不会自动迁移，需要重新新增。"),
+        h("summary", {}, _t("自建中继 · 说明与教程")),
+        h("p", { class: "muted small" }, _t("把中继放在你自己的 Cloudflare 或服务器上，没有公共额度限制，连接也不经过官方中继。已经链接的设备不会自动迁移，需要重新新增。")),
         steps([
-          h("span", {}, "部署中继：Cloudflare 在仓库 ", h("code", {}, "apps/relay/cloudflare"), " 里运行 ", h("code", {}, "node build.mjs && cf deploy --prebuilt"), "；自有服务器用 ", h("code", {}, "apps/relay/node"), " 的 Docker Compose，并配好 HTTPS（已附 Caddyfile）。"),
-          h("span", {}, "确认 ", h("code", {}, "https://你的域名/health"), " 返回 ", h("code", {}, "{\"ok\":true…}"), "，中继地址就是 ", h("code", {}, "wss://你的域名"), "。"),
-          "点上方「新增我的线路」，类型选「自建中继」，填入地址并保存",
-          "选中它，点「下一步」，用手机扫码",
+          h("span", {}, _t("部署中继：Cloudflare 在仓库 "), h("code", {}, "apps/relay/cloudflare"), _t(" 里运行 "), h("code", {}, "node build.mjs && cf deploy --prebuilt"), _t("；自有服务器用 "), h("code", {}, "apps/relay/node"), _t(" 的 Docker Compose，并配好 HTTPS（已附 Caddyfile）。")),
+          h("span", {}, _t("确认 "), h("code", {}, _t("https://你的域名/health")), _t(" 返回 "), h("code", {}, "{\"ok\":true…}"), _t("，中继地址就是 "), h("code", {}, _t("wss://你的域名")), "。"),
+          _t("点上方「新增我的线路」，类型选「自建中继」，填入地址并保存"),
+          _t("选中它，点「下一步」，用手机扫码"),
         ]));
     }
     return h("details", { class: "link-guide", open: "", "data-link-guide": "domain" },
-      h("summary", {}, "自有域名 · 说明与教程"),
-      h("p", { class: "muted small" }, "适合电脑已经有公网 https 入口（Cloudflare Tunnel、frp 或反向代理到本机 Heji）。手机直连你的域名，不经过中继；同一局域网会自动走内网直连。"),
+      h("summary", {}, _t("自有域名 · 说明与教程")),
+      h("p", { class: "muted small" }, _t("适合电脑已经有公网 https 入口（Cloudflare Tunnel、frp 或反向代理到本机 Heji）。手机直连你的域名，不经过中继；同一局域网会自动走内网直连。")),
       steps([
-        h("span", {}, "确认电脑已能通过 ", h("code", {}, "https://你的域名"), " 打开 Heji"),
-        "点上方「新增我的线路」，类型选「自有域名」，填入实例根地址并保存（不要带路径）",
-        "选中它，点「下一步」，手机扫码后会显示六位码",
-        "回到这里核对六位码一致，批准后手机自动进入；凭据可在「登录管理」里吊销",
+        h("span", {}, _t("确认电脑已能通过 "), h("code", {}, _t("https://你的域名")), _t(" 打开 Heji")),
+        _t("点上方「新增我的线路」，类型选「自有域名」，填入实例根地址并保存（不要带路径）"),
+        _t("选中它，点「下一步」，手机扫码后会显示六位码"),
+        _t("回到这里核对六位码一致，批准后手机自动进入；凭据可在「登录管理」里吊销"),
       ]));
   }
 
   function linkRouteCard(route) {
     const selected = link.routeId === route.id;
-    const desc = route.type === "public_relay" ? "免费 · 开箱即用，国内可直连" : routeHost(route.url);
+    const desc = route.type === "public_relay" ? _t("免费 · 开箱即用，国内可直连") : routeHost(route.url);
     return h("div", { class: `link-route${selected ? " is-selected" : ""}`, "data-link-route": route.id },
       h("button", {
         type: "button", class: "link-route-main", role: "radio", "aria-checked": selected ? "true" : "false", disabled: link.busy,
@@ -5517,44 +5539,44 @@
         h("span", { class: "link-route-text" },
           h("span", { class: "link-route-title" },
             h("span", { class: `settings-route-kind ${route.type === "domain" ? "kind-domain" : route.type === "custom_relay" ? "kind-custom-relay" : "kind-public-relay"}` }, ROUTE_KIND[route.type]),
-            route.type === "public_relay" ? "官方中继" : route.name),
+            route.type === "public_relay" ? _t("官方中继") : route.name),
           h("span", { class: "muted small" }, desc))),
-      route.id === "public" ? null : h("button", { type: "button", class: "link-route-remove", "aria-label": `移除线路 ${route.name}`, disabled: link.busy, onclick: () => removeLinkRoute(route) }, "移除"));
+      route.id === "public" ? null : h("button", { type: "button", class: "link-route-remove", "aria-label": _t("移除线路 {name}", { name: route.name }), disabled: link.busy, onclick: () => removeLinkRoute(route) }, _t("移除")));
   }
 
   function linkAddRouteForm() {
     if (!link.adding) {
-      return h("button", { type: "button", class: "link-add-route", "data-link-add-route": "", disabled: link.busy, onclick: () => { link.adding = true; link.error = ""; renderLink(); } }, "＋ 新增我的线路");
+      return h("button", { type: "button", class: "link-add-route", "data-link-add-route": "", disabled: link.busy, onclick: () => { link.adding = true; link.error = ""; renderLink(); } }, _t("＋ 新增我的线路"));
     }
     const isDomain = link.addType === "domain";
     const here = location.protocol === "https:" && !/^(localhost|127\.|\[::1\])/.test(location.hostname) ? location.origin : "";
     return h("div", { class: "link-add-form", "data-link-add-form": "" },
       h("div", { class: "category-level-switch", role: "tablist" },
-        ...[["custom_relay", "自建中继"], ["domain", "自有域名"]].map(([type, label]) => h("button", {
+        ...[["custom_relay", _t("自建中继")], ["domain", _t("自有域名")]].map(([type, label]) => h("button", {
           type: "button", class: link.addType === type ? "active" : "", role: "tab", "aria-selected": link.addType === type ? "true" : "false",
           onclick: () => { link.addType = type; link.error = ""; renderLink(); },
         }, label))),
       h("input", {
         type: "url", class: "input", inputmode: "url", autocomplete: "off", autocapitalize: "off", spellcheck: "false", "data-link-add-url": "",
-        placeholder: isDomain ? "https://你的域名" : "wss://relay.你的域名", value: link.addUrl,
+        placeholder: isDomain ? _t("https://你的域名") : _t("wss://relay.你的域名"), value: link.addUrl,
         oninput: (ev) => { link.addUrl = ev.target.value; },
       }),
-      isDomain && here && !link.addUrl ? h("button", { type: "button", class: "link-chip", onclick: () => { link.addUrl = here; renderLink(); } }, `使用当前访问地址 ${here}`) : null,
+      isDomain && here && !link.addUrl ? h("button", { type: "button", class: "link-chip", onclick: () => { link.addUrl = here; renderLink(); } }, _t("使用当前访问地址 {here}", { here })) : null,
       h("input", {
-        type: "text", class: "input", maxlength: "40", autocomplete: "off", placeholder: "线路名称（可不填）", value: link.addName,
+        type: "text", class: "input", maxlength: "40", autocomplete: "off", placeholder: _t("线路名称（可不填）"), value: link.addName,
         oninput: (ev) => { link.addName = ev.target.value; },
       }),
       h("div", { class: "link-add-actions" },
-        h("button", { type: "button", class: "btn small", disabled: link.busy, onclick: () => { link.adding = false; link.error = ""; renderLink(); } }, "取消"),
-        h("button", { type: "button", class: "btn primary small", disabled: link.busy, "data-link-save-route": "", onclick: saveLinkRoute }, link.busy ? "保存中…" : "保存线路")));
+        h("button", { type: "button", class: "btn small", disabled: link.busy, onclick: () => { link.adding = false; link.error = ""; renderLink(); } }, _t("取消")),
+        h("button", { type: "button", class: "btn primary small", disabled: link.busy, "data-link-save-route": "", onclick: saveLinkRoute }, link.busy ? _t("保存中…") : _t("保存线路"))));
   }
 
   function linkStepBody() {
     const pair = link.pair;
     if (link.step === "route") {
       return [
-        h("p", { class: "muted small link-lead" }, "先选一条线路。手机通过它连到这台电脑，所有内容端到端加密。"),
-        h("div", { class: "link-routes", role: "radiogroup", "aria-label": "连接线路", "data-link-routes": "" }, linkRoutes().map(linkRouteCard)),
+        h("p", { class: "muted small link-lead" }, _t("先选一条线路。手机通过它连到这台电脑，所有内容端到端加密。")),
+        h("div", { class: "link-routes", role: "radiogroup", "aria-label": _t("连接线路"), "data-link-routes": "" }, linkRoutes().map(linkRouteCard)),
         linkAddRouteForm(),
         routeGuide(linkRoute()),
       ];
@@ -5563,64 +5585,64 @@
       const isDomain = pair?.kind === "domain";
       return [
         link.expired
-          ? h("div", { class: "link-expired", "data-link-expired": "" }, h("strong", {}, "二维码已失效"), h("span", { class: "muted small" }, "请重新生成后再用手机扫码。"))
+          ? h("div", { class: "link-expired", "data-link-expired": "" }, h("strong", {}, _t("二维码已失效")), h("span", { class: "muted small" }, _t("请重新生成后再用手机扫码。")))
           : h("div", { class: "settings-remote-qr-wrap link-qr", "data-remote-qr": "" },
               h("div", { class: "settings-remote-qr-box" }, parseQrSvgNode(pair?.qrSvg)),
               h("div", { class: "settings-remote-qr-info" },
-                h("p", { class: "link-wait" }, h("span", { class: "link-pulse", "aria-hidden": "true" }), "等待手机扫码…"),
+                h("p", { class: "link-wait" }, h("span", { class: "link-pulse", "aria-hidden": "true" }), _t("等待手机扫码…")),
                 h("ol", { class: "link-guide-steps" },
-                  h("li", {}, "手机打开 Heji App，点「扫码连接」"),
-                  h("li", {}, "扫描二维码并提交"),
-                  h("li", {}, isDomain ? "手机显示六位码后，这里会自动出现确认卡片" : "手机提交后，这里会自动出现确认卡片")),
-                h("p", { class: "muted small" }, `线路：${ROUTE_KIND[linkRoute().type]}${linkRoute().type === "public_relay" ? "" : ` · ${routeHost(linkRoute().url)}`}　有效期 `, h("span", { "data-link-countdown": "" }, countdownText((pair?.expiresAt || 0) - Date.now()))),
+                  h("li", {}, _t("手机打开 Heji App，点「扫码连接」")),
+                  h("li", {}, _t("扫描二维码并提交")),
+                  h("li", {}, isDomain ? _t("手机显示六位码后，这里会自动出现确认卡片") : _t("手机提交后，这里会自动出现确认卡片"))),
+                h("p", { class: "muted small" }, _t("线路：{v1}{v2}　有效期 ", { v1: ROUTE_KIND[linkRoute().type], v2: linkRoute().type === "public_relay" ? "" : ` · ${routeHost(linkRoute().url)}` }), h("span", { "data-link-countdown": "" }, countdownText((pair?.expiresAt || 0) - Date.now()))),
                 !isDomain && pair?.qrText ? h("div", { class: "settings-run-actions" },
                   h("button", {
                     type: "button", class: "btn small",
                     onclick: async () => {
-                      try { await navigator.clipboard.writeText(pair.qrText); link.error = ""; link.notice = "已复制配对码"; }
-                      catch { link.notice = ""; link.error = "复制失败，请直接扫码"; }
+                      try { await navigator.clipboard.writeText(pair.qrText); link.error = ""; link.notice = _t("已复制配对码"); }
+                      catch { link.notice = ""; link.error = _t("复制失败，请直接扫码"); }
                       renderLink();
                     },
-                  }, "复制配对码")) : null)),
+                  }, _t("复制配对码"))) : null)),
         link.notice ? h("p", { class: "muted small", role: "status" }, link.notice) : null,
-        h("p", { class: "muted small settings-remote-privacy" }, "中继只转发端到端加密的密文，不保存聊天、文件或模型 API Key；中继可见连接 IP、在线状态与帧大小。"),
+        h("p", { class: "muted small settings-remote-privacy" }, _t("中继只转发端到端加密的密文，不保存聊天、文件或模型 API Key；中继可见连接 IP、在线状态与帧大小。")),
       ];
     }
     if (link.step === "confirm") {
       return [
         h("div", { class: "settings-remote-approve link-confirm", "data-remote-approve": "", "data-device-pair": pair?.kind === "domain" ? pair.pairId : null },
-          h("p", { class: "small" }, "手机「", h("strong", {}, pair?.deviceName || "Android 设备"), "」请求连接，请核对手机屏幕上的六位码是否和下面一致："),
+          h("p", { class: "small" }, _t("手机「"), h("strong", {}, pair?.deviceName || _t("Android 设备")), _t("」请求连接，请核对手机屏幕上的六位码是否和下面一致：")),
           h("div", { class: "settings-remote-sas", "data-remote-sas": "", "data-device-pair-code": pair?.kind === "domain" ? "" : null }, pairCode(pair?.code)),
-          h("p", { class: "muted small" }, "只在你本人刚刚用手机扫码、两边六位码一致时才批准。")),
+          h("p", { class: "muted small" }, _t("只在你本人刚刚用手机扫码、两边六位码一致时才批准。"))),
       ];
     }
     if (link.step === "working") {
       return [h("div", { class: "link-state", "data-link-working": "", role: "status" },
         h("span", { class: "link-spinner", "aria-hidden": "true" }),
-        h("strong", {}, "正在建立加密通道…"),
-        h("span", { class: "muted small" }, "手机会自动进入，请保持手机 App 在前台。"))];
+        h("strong", {}, _t("正在建立加密通道…")),
+        h("span", { class: "muted small" }, _t("手机会自动进入，请保持手机 App 在前台。")))];
     }
     return [h("div", { class: "link-state is-done", "data-link-done": "", role: "status" },
       h("span", { class: "link-check", "aria-hidden": "true" }, piMark("check")),
-      h("strong", {}, "链接成功"),
-      h("span", { class: "muted small" }, `「${link.done?.name || "新设备"}」已加入，设备列表已更新。`))];
+      h("strong", {}, _t("链接成功")),
+      h("span", { class: "muted small" }, _t("「{v1}」已加入，设备列表已更新。", { v1: link.done?.name || _t("新设备") })))];
   }
 
   function linkFooter() {
     const btn = (label, cls, onclick, extra = {}) => h("button", { type: "button", class: `btn ${cls}`.trim(), disabled: link.busy, onclick, ...extra }, label);
-    if (link.step === "route") return [btn("取消", "", () => closeLinkModal()), btn(link.busy ? "正在生成…" : "下一步：生成二维码", "primary", linkNext, { "data-link-next": "" })];
-    if (link.step === "scan") return [btn("上一步", "", linkBack, { "data-link-back": "" }), link.expired ? btn("重新生成二维码", "primary", async () => { await linkBack(); await linkNext(); }, { "data-link-regenerate": "" }) : null];
+    if (link.step === "route") return [btn(_t("取消"), "", () => closeLinkModal()), btn(link.busy ? _t("正在生成…") : _t("下一步：生成二维码"), "primary", linkNext, { "data-link-next": "" })];
+    if (link.step === "scan") return [btn(_t("上一步"), "", linkBack, { "data-link-back": "" }), link.expired ? btn(_t("重新生成二维码"), "primary", async () => { await linkBack(); await linkNext(); }, { "data-link-regenerate": "" }) : null];
     if (link.step === "confirm") return [
-      btn("拒绝", "", () => linkDecide("reject"), { "data-link-reject": "" }),
-      btn("核对一致，批准连接", "primary", () => linkDecide("approve"), { "data-link-approve": "", "data-device-pair-approve-btn": link.pair?.kind === "domain" ? "" : null }),
+      btn(_t("拒绝"), "", () => linkDecide("reject"), { "data-link-reject": "" }),
+      btn(_t("核对一致，批准连接"), "primary", () => linkDecide("approve"), { "data-link-approve": "", "data-device-pair-approve-btn": link.pair?.kind === "domain" ? "" : null }),
     ];
-    if (link.step === "done") return [btn("完成", "primary", () => closeLinkModal(), { "data-link-finish": "" })];
+    if (link.step === "done") return [btn(_t("完成"), "primary", () => closeLinkModal(), { "data-link-finish": "" })];
     return [];
   }
 
   function renderLink() {
     if (!link.open || !link.box) return;
-    const titles = { route: "新增设备 · 选择线路", scan: "新增设备 · 手机扫码", confirm: "新增设备 · 核对并批准", working: "正在链接", done: "链接成功" };
+    const titles = { route: _t("新增设备 · 选择线路"), scan: _t("新增设备 · 手机扫码"), confirm: _t("新增设备 · 核对并批准"), working: _t("正在链接"), done: _t("链接成功") };
     const activeIdx = { route: 0, scan: 1, confirm: 2, working: 2, done: 3 }[link.step];
     const footer = linkFooter().filter(Boolean);
     const scroller = link.box.querySelector(".link-body");
@@ -5628,8 +5650,8 @@
     link.box.replaceChildren(...[
       h("div", { class: "link-head" },
         h("h2", {}, titles[link.step]),
-        h("button", { type: "button", class: "category-modal-close", "aria-label": "关闭", "data-link-close": "", onclick: () => closeLinkModal() }, "×")),
-      h("ol", { class: "link-steps", "aria-label": "进度" }, LINK_STEPS.map((x, i) => h("li", { class: i < activeIdx ? "is-done" : i === activeIdx ? "is-active" : "", "aria-current": i === activeIdx ? "step" : null },
+        h("button", { type: "button", class: "category-modal-close", "aria-label": _t("关闭"), "data-link-close": "", onclick: () => closeLinkModal() }, "×")),
+      h("ol", { class: "link-steps", "aria-label": _t("进度") }, LINK_STEPS.map((x, i) => h("li", { class: i < activeIdx ? "is-done" : i === activeIdx ? "is-active" : "", "aria-current": i === activeIdx ? "step" : null },
         h("span", { class: "link-step-dot" }, i < activeIdx ? piMark("check") : String(i + 1)), h("span", {}, x.label)))),
       h("div", { class: "link-body" },
         ...linkStepBody(),
@@ -5642,16 +5664,16 @@
   }
   async function revokeRemoteDevice(device) {
     const group = (device.memberIds || [device.id]).length > 1;
-    const tip = group ? "这台手机会同时断开所有线路并失效全部登录会话。" : "撤销后会立即断开它的连接。";
-    if (!window.confirm(`确定撤销「${device.name}」的远程访问权限？${tip}`)) return;
+    const tip = group ? _t("这台手机会同时断开所有线路并失效全部登录会话。") : _t("撤销后会立即断开它的连接。");
+    if (!window.confirm(_t("确定撤销「{name}」的远程访问权限？{tip}", { name: device.name, tip }))) return;
     const s = state();
     s.remoteBusy = true; s.remoteError = ""; renderMain();
     try {
       const res = await api(`/api/remote-connect/devices/${encodeURIComponent(device.id)}`, { method: "DELETE" });
       if (res?.status) s.remote = res.status;
-      s.remoteNotice = `已撤销「${device.name}」`;
+      s.remoteNotice = _t("已撤销「{name}」", { name: device.name });
     } catch (error) {
-      s.remoteError = error?.message || "撤销设备失败";
+      s.remoteError = error?.message || _t("撤销设备失败");
     }
     s.remoteBusy = false;
     renderMain();
@@ -5662,7 +5684,7 @@
       const svg = doc.documentElement;
       if (svg && svg.tagName.toLowerCase() === "svg") return document.importNode(svg, true);
     } catch { /* fallback below */ }
-    return h("span", { class: "muted small" }, "二维码加载失败，请使用下方配对码");
+    return h("span", { class: "muted small" }, _t("二维码加载失败，请使用下方配对码"));
   }
   async function loadNativeConnectionStatus(force = false) {
     const shell = window.piAndroidShell;
@@ -5688,7 +5710,7 @@
         }
       }
     } catch (error) {
-      s.nativeConnError = error?.message || "读取本机连接方式失败";
+      s.nativeConnError = error?.message || _t("读取本机连接方式失败");
     }
     s.nativeConnLoading = false;
     if (ui.view === "settings") renderMain();
@@ -5704,7 +5726,7 @@
       try {
         await shell.call("connection.switch", params);
       } catch (error) {
-        s.nativeConnError = error?.message || "打不开添加线路";
+        s.nativeConnError = error?.message || _t("打不开添加线路");
         renderMain();
       }
       return;
@@ -5713,7 +5735,7 @@
     try {
       await shell.call("connection.switch", params);
     } catch (error) {
-      s.nativeConnError = error?.message || "切换连接线路失败";
+      s.nativeConnError = error?.message || _t("切换连接线路失败");
       s.nativeConnBusy = false;
       renderMain();
     }
@@ -5775,7 +5797,7 @@
   // 页面重建时事件可能已经发过：全局变量兜住时差。
   if (window.__piNativeAddedRoute) markAddedRoute(window.__piNativeAddedRoute);
   async function removeNativeRoute(route) {
-    if (!window.confirm(`确定移除线路「${route.label}」？不会影响其他已保存的线路。`)) return;
+    if (!window.confirm(_t("确定移除线路「{label}」？不会影响其他已保存的线路。", { label: route.label }))) return;
     const shell = window.piAndroidShell;
     if (!shell?.available || typeof shell.call !== "function") return;
     const s = state();
@@ -5784,13 +5806,13 @@
       await shell.call("connection.removeRoute", { routeId: route.id });
       await loadNativeConnectionStatus(true);
     } catch (error) {
-      s.nativeConnError = error?.message || "移除线路失败";
+      s.nativeConnError = error?.message || _t("移除线路失败");
     }
     s.nativeConnBusy = false;
     renderMain();
   }
   async function unpairNativeRemote() {
-    if (!window.confirm("确定清除本机的加密远程连接配对信息？你原有的公网地址凭据会保留。")) return;
+    if (!window.confirm(_t("确定清除本机的加密远程连接配对信息？你原有的公网地址凭据会保留。"))) return;
     const shell = window.piAndroidShell;
     if (!shell?.available || typeof shell.call !== "function") return;
     const s = state();
@@ -5799,15 +5821,15 @@
       await shell.call("connection.unpairRemote");
       await loadNativeConnectionStatus(true);
     } catch (error) {
-      s.nativeConnError = error?.message || "解除远程配对失败";
+      s.nativeConnError = error?.message || _t("解除远程配对失败");
     }
     s.nativeConnBusy = false;
     renderMain();
   }
   function routeTypeMeta(type) {
-    if (type === "public_domain") return { label: "自有域名", cls: "kind-domain" };
-    if (type === "custom_relay") return { label: "自建中继", cls: "kind-custom-relay" };
-    return { label: "公共中继", cls: "kind-public-relay" };
+    if (type === "public_domain") return { label: _t("自有域名"), cls: "kind-domain" };
+    if (type === "custom_relay") return { label: _t("自建中继"), cls: "kind-custom-relay" };
+    return { label: _t("公共中继"), cls: "kind-public-relay" };
   }
   function routeRefreshIcon() {
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
@@ -5843,8 +5865,8 @@
       return h("section", { class: "card settings-card", "data-native-connection-card": "" },
         h("div", { class: "settings-card-head" },
           h("div", {},
-            h("h2", {}, "连接线路"),
-            h("p", { class: "muted small" }, "当前 App 版本暂不支持线路切换与扫码接入，请先到「设置 → 平台 APP 版本」更新客户端。"))));
+            h("h2", {}, _t("连接线路")),
+            h("p", { class: "muted small" }, _t("当前 App 版本暂不支持线路切换与扫码接入，请先到「设置 → 平台 APP 版本」更新客户端。")))));
     }
     const c = s.nativeConn;
     const busy = Boolean(s.nativeConnBusy);
@@ -5855,7 +5877,7 @@
     const activeRoute = hasMultiRoutes ? c.routes.find((r) => r.active) : null;
     const quotaHit = Boolean(c?.quotaExceeded || activeRoute?.quotaExceeded || remoteData?.connectionState === "quota_exceeded");
 
-    const relayKindLabel = remoteData?.relayMode === "custom" ? "自建中继" : remoteData ? "公共中继" : "加密中继";
+    const relayKindLabel = remoteData?.relayMode === "custom" ? _t("自建中继") : remoteData ? _t("公共中继") : _t("加密中继");
 
     let routeList = null;
     if (hasMultiRoutes) {
@@ -5864,28 +5886,28 @@
         const meta = routeTypeMeta(route.type);
         const isNew = Boolean(addedRouteId && route.id === addedRouteId);
         const stateText = route.quotaExceeded
-          ? "额度已满"
+          ? _t("额度已满")
           : route.type === "public_domain"
-            ? (lanBadge?.mode === "lan" ? `使用中 · ${lanBadge.text}` : "使用中")
+            ? (lanBadge?.mode === "lan" ? _t("使用中 · {text}", { text: lanBadge.text }) : _t("使用中"))
             : (route.state && route.state !== "已保存" && route.state !== "使用中" && route.state !== "加密中继"
-                ? `使用中 · ${route.state}`
-                : "使用中");
+                ? _t("使用中 · {state}", { state: route.state })
+                : _t("使用中"));
         const desc = route.type === "public_domain"
-          ? (route.active && lanBadge?.mode === "lan" ? `${lanBadge.text}，页面与请求走内网` : "直连公网 HTTPS · 同局域网自动直连")
+          ? (route.active && lanBadge?.mode === "lan" ? _t("{text}，页面与请求走内网", { text: lanBadge.text }) : _t("直连公网 HTTPS · 同局域网自动直连"))
           : route.type === "custom_relay"
-            ? `${route.relayHost ? `${route.relayHost} · ` : ""}端到端加密${route.usage?.kind === "unlimited" ? " · 无限额" : ""}`
+            ? _t("{v1}端到端加密{v2}", { v1: route.relayHost ? `${route.relayHost} · ` : "", v2: route.usage?.kind === "unlimited" ? _t(" · 无限额") : "" })
             : route.quotaExceeded
-              ? "端到端加密 · 今日已达上限"
+              ? _t("端到端加密 · 今日已达上限")
               : route.state === "P2P 直连"
-                ? "端到端加密 · 优先走 P2P 通道"
-                : `${route.state && route.state !== "已保存" && route.state !== "使用中" ? `${route.state} · ` : ""}端到端加密`;
+                ? _t("端到端加密 · 优先走 P2P 通道")
+                : _t("{v1}端到端加密", { v1: route.state && route.state !== "已保存" && route.state !== "使用中" ? `${_t(route.state)} · ` : "" });
         const canRemove = c.routes.length > 1 || !route.active;
         const routeActionBtns = [
           canRemove
-            ? h("button", { type: "button", class: "btn small settings-route-remove", disabled: busy, "data-remove-route": route.id, onclick: () => removeNativeRoute(route) }, "移除")
+            ? h("button", { type: "button", class: "btn small settings-route-remove", disabled: busy, "data-remove-route": route.id, onclick: () => removeNativeRoute(route) }, _t("移除"))
             : null,
           !route.active
-            ? h("button", { type: "button", class: "btn primary small", disabled: busy, "data-switch-route": route.id, onclick: () => switchNativeConnection({ routeId: route.id }) }, "切换")
+            ? h("button", { type: "button", class: "btn primary small", disabled: busy, "data-switch-route": route.id, onclick: () => switchNativeConnection({ routeId: route.id }) }, _t("切换"))
             : null,
         ].filter(Boolean);
         return h("article", {
@@ -5897,7 +5919,7 @@
           h("div", { class: "settings-route-meta" },
             h("div", { class: "settings-route-meta-left" },
               h("span", { class: `settings-route-kind ${meta.cls}` }, meta.label),
-              isNew ? h("span", { class: "settings-route-new" }, "刚刚添加") : null),
+              isNew ? h("span", { class: "settings-route-new" }, _t("刚刚添加")) : null),
             route.active ? routeActiveStateBadge(stateText, route.quotaExceeded) : null),
           h("div", { class: "settings-route-main" },
             h("strong", { class: "settings-route-title" }, route.label),
@@ -5906,40 +5928,40 @@
           routeActionBtns.length ? h("div", { class: "settings-route-actions" }, ...routeActionBtns) : null);
       });
       routeList = h("div", { class: "settings-route-list", "data-native-route-list": "" },
-        items.length ? items : h("p", { class: "muted small" }, "还没有已保存的连接线路，点击下方按钮扫码或输入自有域名添加。"));
+        items.length ? items : h("p", { class: "muted small" }, _t("还没有已保存的连接线路，点击下方按钮扫码或输入自有域名添加。")));
       if (focusRouteId) requestAnimationFrame(scrollToFocusedRoute);
     } else if (c) {
-      const publicTitle = c.publicHost || "自有域名入口";
+      const publicTitle = c.publicHost || _t("自有域名入口");
       const publicDesc = c.publicConfigured
-        ? (isRemote ? "已保存登录凭据，可一键切回" : (lanBadge?.mode === "lan" ? `${lanBadge.text}，页面与请求走内网` : "直连公网 HTTPS · 同局域网自动直连"))
-        : "输入你的公网域名并通过浏览器批准";
-      const remoteTitle = c.remoteConfigured ? (c.remoteHostName || "我的电脑") : "扫码接入电脑端中继";
+        ? (isRemote ? _t("已保存登录凭据，可一键切回") : (lanBadge?.mode === "lan" ? _t("{text}，页面与请求走内网", { text: lanBadge.text }) : _t("直连公网 HTTPS · 同局域网自动直连")))
+        : _t("输入你的公网域名并通过浏览器批准");
+      const remoteTitle = c.remoteConfigured ? (c.remoteHostName || _t("我的电脑")) : _t("扫码接入电脑端中继");
       const remoteDesc = c.remoteConfigured
-        ? `${relayKindLabel} · ${c.remoteState || "就绪"} · 端到端加密`
-        : "在电脑端打开配对二维码，手机扫码核对 6 位安全码即可连接";
+        ? _t("{relayKindLabel} · {v2} · 端到端加密", { relayKindLabel, v2: c.remoteState || _t("就绪") })
+        : _t("在电脑端打开配对二维码，手机扫码核对 6 位安全码即可连接");
       const publicItem = h("article", { class: `settings-route-item${!isRemote ? " is-active" : ""}`, "data-route-item": "public" },
         h("div", { class: "settings-route-meta" },
           h("div", { class: "settings-route-meta-left" },
-            h("span", { class: "settings-route-kind kind-domain" }, "自有域名")),
-          !isRemote ? routeActiveStateBadge(lanBadge?.mode === "lan" ? `使用中 · ${lanBadge.text}` : "使用中", false) : null),
+            h("span", { class: "settings-route-kind kind-domain" }, _t("自有域名"))),
+          !isRemote ? routeActiveStateBadge(lanBadge?.mode === "lan" ? _t("使用中 · {text}", { text: lanBadge.text }) : _t("使用中"), false) : null),
         h("div", { class: "settings-route-main" },
           h("strong", { class: "settings-route-title" }, publicTitle),
           h("p", { class: "muted small settings-route-desc" }, publicDesc)),
         isRemote
           ? h("div", { class: "settings-route-actions" },
-              h("button", { type: "button", class: "btn primary small", disabled: busy, "data-switch-public": "", onclick: () => switchNativeConnection("public") }, c.publicConfigured ? "切换" : "去配置"))
+              h("button", { type: "button", class: "btn primary small", disabled: busy, "data-switch-public": "", onclick: () => switchNativeConnection("public") }, c.publicConfigured ? _t("切换") : _t("去配置")))
           : null);
       const remoteItem = h("article", { class: `settings-route-item${isRemote ? " is-active" : ""}`, "data-route-item": "remote" },
         h("div", { class: "settings-route-meta" },
           h("div", { class: "settings-route-meta-left" },
             h("span", { class: `settings-route-kind ${remoteData?.relayMode === "custom" ? "kind-custom-relay" : "kind-public-relay"}` }, relayKindLabel)),
-          isRemote ? routeActiveStateBadge(c.remoteState && c.remoteState !== "加密中继" ? `使用中 · ${c.remoteState}` : "使用中", quotaHit) : null),
+          isRemote ? routeActiveStateBadge(c.remoteState && c.remoteState !== "加密中继" ? _t("使用中 · {remoteState}", { remoteState: _t(c.remoteState) }) : _t("使用中"), quotaHit) : null),
         h("div", { class: "settings-route-main" },
           h("strong", { class: "settings-route-title" }, remoteTitle),
           h("p", { class: "muted small settings-route-desc" }, remoteDesc)),
         !isRemote
           ? h("div", { class: "settings-route-actions" },
-              h("button", { type: "button", class: "btn primary small", disabled: busy, "data-switch-remote": "", onclick: () => switchNativeConnection("remote") }, c.remoteConfigured ? "切换" : "扫码连接"))
+              h("button", { type: "button", class: "btn primary small", disabled: busy, "data-switch-remote": "", onclick: () => switchNativeConnection("remote") }, c.remoteConfigured ? _t("切换") : _t("扫码连接")))
           : null);
       routeList = h("div", { class: "settings-route-list", "data-native-route-list": "" },
         isRemote ? remoteItem : publicItem,
@@ -5950,68 +5972,68 @@
 
     const bottomActions = hasMultiRoutes || s.nativeRoutesSupported
       ? h("div", { class: "settings-route-add-actions" },
-          h("button", { type: "button", class: "btn primary small", disabled: busy, "data-add-relay-scan": "", onclick: () => switchNativeConnection({ action: "scan_relay" }) }, "扫码添加中继"),
-          h("button", { type: "button", class: "btn small", disabled: busy, "data-add-domain": "", onclick: () => switchNativeConnection({ action: "add_domain" }) }, "添加自有域名"))
+          h("button", { type: "button", class: "btn primary small", disabled: busy, "data-add-relay-scan": "", onclick: () => switchNativeConnection({ action: "scan_relay" }) }, _t("扫码添加中继")),
+          h("button", { type: "button", class: "btn small", disabled: busy, "data-add-domain": "", onclick: () => switchNativeConnection({ action: "add_domain" }) }, _t("添加自有域名")))
       : (c?.remoteConfigured
           ? h("div", { class: "settings-run-actions" },
-              h("button", { type: "button", class: "btn small", disabled: busy, "data-unpair-remote": "", onclick: unpairNativeRemote }, "解除中继配对"))
+              h("button", { type: "button", class: "btn small", disabled: busy, "data-unpair-remote": "", onclick: unpairNativeRemote }, _t("解除中继配对")))
           : null);
 
     return h("section", { class: "card settings-card", "data-native-connection-card": "" },
       h("div", { class: "settings-card-head settings-native-head" },
         h("div", {},
-          h("h2", {}, "连接线路"),
-          h("p", { class: "muted small" }, "各线路独立保存，随时一键切换")),
+          h("h2", {}, _t("连接线路")),
+          h("p", { class: "muted small" }, _t("各线路独立保存，随时一键切换"))),
         h("button", {
           type: "button",
           class: "btn small settings-route-refresh",
           disabled: loading || busy,
           "data-native-conn-refresh": "",
           onclick: () => loadNativeConnectionStatus(true),
-        }, routeRefreshIcon(), h("span", {}, loading ? "读取中…" : "刷新"))),
+        }, routeRefreshIcon(), h("span", {}, loading ? _t("读取中…") : _t("刷新")))),
       quotaHit
         ? h("p", { class: "settings-remote-quota-alert", role: "alert", "data-quota-alert": "" },
-            remoteData?.quotaNotice || "公共中继今日免费额度（150 MB / 20,000 帧）已用完，次日 UTC 0 点自动重置；可切换到自有域名或自建中继线路。")
+            remoteData?.quotaNotice || _t("公共中继今日免费额度（150 MB / 20,000 帧）已用完，次日 UTC 0 点自动重置；可切换到自有域名或自建中继线路。"))
         : null,
       routeList,
       s.nativeConnError ? h("p", { class: "field-error", role: "alert" }, s.nativeConnError) : null,
       bottomActions);
   }
   /* ------------------------------ 链接设备列表 ------------------------------ */
-  const TIER_LABEL = { good: "流畅", fair: "一般", poor: "较慢", unknown: "未测速" };
+  const TIER_LABEL = { good: _t("流畅"), fair: _t("一般"), poor: _t("较慢"), unknown: _t("未测速") };
   const PLATFORM_LABEL = { android: "Android", ios: "iOS" };
-  const ROUTE_NOTE = { public_relay: "公共中继", custom_relay: "自建中继", domain: "自有域名" };
+  const ROUTE_NOTE = { public_relay: _t("公共中继"), custom_relay: _t("自建中继"), domain: _t("自有域名") };
   function formatRate(kbps) {
     return kbps >= 1024 ? `${(kbps / 1024).toFixed(1)} MB/s` : `${Math.max(1, Math.round(kbps))} KB/s`;
   }
   // 通道标签：在线时按实际走的通道（直连优先，其次中继种类），离线统一灰色。
   function deviceChannel(d) {
-    if (!d.online) return { label: "离线", cls: "is-off" };
-    if (d.route === "domain") return { label: "自有域名", cls: "kind-domain" };
-    if (d.pathKind === "lan") return { label: "局域网直连", cls: "kind-direct" };
-    if (d.pathKind === "p2p") return { label: "P2P 直连", cls: "kind-direct" };
+    if (!d.online) return { label: _t("离线"), cls: "is-off" };
+    if (d.route === "domain") return { label: _t("自有域名"), cls: "kind-domain" };
+    if (d.pathKind === "lan") return { label: _t("局域网直连"), cls: "kind-direct" };
+    if (d.pathKind === "p2p") return { label: _t("P2P 直连"), cls: "kind-direct" };
     // 中继记录本身没通道、但同一台手机的自有域名会话在线：按实际在用的线路显示。
-    if (!d.pathKind && (d.routes || []).some((r) => r.route === "domain" && r.online)) return { label: "自有域名", cls: "kind-domain" };
-    return d.route === "custom_relay" ? { label: "自建中继", cls: "kind-custom-relay" } : { label: "公共中继", cls: "kind-public-relay" };
+    if (!d.pathKind && (d.routes || []).some((r) => r.route === "domain" && r.online)) return { label: _t("自有域名"), cls: "kind-domain" };
+    return d.route === "custom_relay" ? { label: _t("自建中继"), cls: "kind-custom-relay" } : { label: _t("公共中继"), cls: "kind-public-relay" };
   }
   function deviceRouteNote(d) {
     const other = (d.routes || []).filter((r) => r.route !== d.route).map((r) => ROUTE_NOTE[r.route]);
-    const extra = other.length ? ` · 另有${[...new Set(other)].join("/")}会话` : "";
-    if (d.route === "domain") return `线路：自有域名${extra}`;
-    const kind = d.route === "custom_relay" ? "自建中继" : "公共中继";
+    const extra = other.length ? _t(" · 另有{v1}会话", { v1: [...new Set(other)].join("/") }) : "";
+    if (d.route === "domain") return _t("线路：自有域名{extra}", { extra });
+    const kind = d.route === "custom_relay" ? _t("自建中继") : _t("公共中继");
     const host = d.routeHost ? ` · ${d.routeHost}` : "";
-    return d.online && (d.pathKind === "lan" || d.pathKind === "p2p") ? `中继备用：${kind}${host}${extra}` : `线路：${kind}${host}${extra}`;
+    return d.online && (d.pathKind === "lan" || d.pathKind === "p2p") ? _t("中继备用：{kind}{host}{extra}", { kind, host, extra }) : _t("线路：{kind}{host}{extra}", { kind, host, extra });
   }
   function deviceQualityLine(d) {
-    if (d.route === "domain") return h("span", { class: "link-quality is-unknown", "data-device-quality": "unknown" }, "自有域名按请求访问，暂不测速");
+    if (d.route === "domain") return h("span", { class: "link-quality is-unknown", "data-device-quality": "unknown" }, _t("自有域名按请求访问，暂不测速"));
     const q = d.quality;
     if (!q || q.tier === "unknown") {
-      return h("span", { class: "link-quality is-unknown", "data-device-quality": "unknown" }, d.online ? "暂未测得网速" : "暂无测速记录");
+      return h("span", { class: "link-quality is-unknown", "data-device-quality": "unknown" }, d.online ? _t("暂未测得网速") : _t("暂无测速记录"));
     }
-    const detail = [q.rttMs !== undefined ? `延迟 ${q.rttMs} ms` : "", q.kbps !== undefined ? formatRate(q.kbps) : "", d.online ? "" : `${ago(q.at)}测得`].filter(Boolean).join(" · ");
+    const detail = [q.rttMs !== undefined ? _t("延迟 {rttMs} ms", { rttMs: q.rttMs }) : "", q.kbps !== undefined ? formatRate(q.kbps) : "", d.online ? "" : _t("{v1}测得", { v1: ago(q.at) })].filter(Boolean).join(" · ");
     return h("span", { class: `link-quality is-${q.tier}`, "data-device-quality": q.tier },
       h("span", { class: "link-quality-dot", "aria-hidden": "true" }),
-      h("strong", {}, `${d.online ? "" : "上次"}网速${TIER_LABEL[q.tier]}`),
+      h("strong", {}, _t("{v1}网速{v2}", { v1: d.online ? "" : _t("上次"), v2: TIER_LABEL[q.tier] })),
       detail ? h("span", { class: "muted small" }, ` · ${detail}`) : null);
   }
   function deviceRow(d, busy) {
@@ -6023,13 +6045,13 @@
       h("div", { class: "link-device-main" },
         h("div", { class: "link-device-title" },
           h("strong", {}, d.name),
-          fresh ? h("span", { class: "settings-route-new" }, "刚刚添加") : null),
-        h("div", { class: "muted small" }, `${PLATFORM_LABEL[d.platform] || d.platform || "设备"} · ${d.online ? "在线" : `最近活跃 ${beijing(d.lastSeenAt)}`} · ${deviceRouteNote(d)}`),
+          fresh ? h("span", { class: "settings-route-new" }, _t("刚刚添加")) : null),
+        h("div", { class: "muted small" }, `${PLATFORM_LABEL[d.platform] || d.platform || _t("设备")} · ${d.online ? _t("在线") : _t("最近活跃 {v1}", { v1: beijing(d.lastSeenAt) })} · ${deviceRouteNote(d)}`),
         deviceQualityLine(d),
         relayUsageBlock(d.usage)),
       h("div", { class: "link-device-side" },
         h("span", { class: `settings-route-kind link-channel ${ch.cls}`, "data-device-channel-tag": "" }, ch.label),
-        h("button", { type: "button", class: "btn small", disabled: busy, onclick: () => revokeRemoteDevice(d) }, "撤销")));
+        h("button", { type: "button", class: "btn small", disabled: busy, onclick: () => revokeRemoteDevice(d) }, _t("撤销"))));
   }
 
   function remoteSection() {
@@ -6051,11 +6073,11 @@
     const hostConnectCard = h("section", { class: "card settings-card", "data-remote-connect-card": "" },
       h("div", { class: "settings-card-head" },
         h("div", {},
-          h("h2", {}, "链接设备"),
-          h("p", { class: "muted small" }, "用手机 App 扫码加入，设备经端到端加密通道访问这台电脑上的 Heji。")),
+          h("h2", {}, _t("链接设备")),
+          h("p", { class: "muted small" }, _t("用手机 App 扫码加入，设备经端到端加密通道访问这台电脑上的 Heji。"))),
         h("div", { class: "settings-card-actions" },
-          h("span", { class: `settings-run-state ${stateCls}`, "data-remote-state": "" }, data ? data.connectionLabel : "读取中…"),
-          h("button", { type: "button", class: "btn primary", disabled: busy || !data, "data-remote-add": "", onclick: () => openLinkModal() }, "新增设备"))),
+          h("span", { class: `settings-run-state ${stateCls}`, "data-remote-state": "" }, data ? data.connectionLabel : _t("读取中…")),
+          h("button", { type: "button", class: "btn primary", disabled: busy || !data, "data-remote-add": "", onclick: () => openLinkModal() }, _t("新增设备")))),
       data?.quotaNotice ? h("p", { class: "settings-remote-quota-alert", role: "alert", "data-host-quota-alert": "" }, data.quotaNotice) : null,
       s.remoteError ? h("p", { class: "field-error", role: "alert" }, s.remoteError) : null,
       s.remoteNotice ? h("p", { class: "muted small", role: "status" }, s.remoteNotice) : null,
@@ -6063,22 +6085,22 @@
         ? skeletonRows(2)
         : devices.length === 0
           ? h("div", { class: "link-empty", "data-link-empty": "" },
-              h("strong", {}, "还没有链接的设备"),
-              h("span", { class: "muted small" }, "点「新增设备」，选好线路后用手机扫码，电脑上确认即可。"),
-              h("button", { type: "button", class: "btn primary", onclick: () => openLinkModal() }, "新增设备"))
+              h("strong", {}, _t("还没有链接的设备")),
+              h("span", { class: "muted small" }, _t("点「新增设备」，选好线路后用手机扫码，电脑上确认即可。")),
+              h("button", { type: "button", class: "btn primary", onclick: () => openLinkModal() }, _t("新增设备")))
           : h("div", { class: "link-device-list", "data-link-device-list": "" }, devices.map((d) => deviceRow(d, busy))),
       h("div", { class: "settings-run-actions link-list-foot" },
-        h("button", { type: "button", class: "btn small", disabled: s.remoteLoading, onclick: () => loadRemoteStatus(true) }, "刷新状态"),
-        h("span", { class: "muted small" }, "撤销后立即断开该设备并失效其登录凭据。")),
-      h("p", { class: "muted small settings-remote-privacy" }, "隐私说明：中继服务器仅转发端到端加密密文，不保存聊天、文件或模型 API Key；中继可见连接 IP、在线状态与帧大小。"));
+        h("button", { type: "button", class: "btn small", disabled: s.remoteLoading, onclick: () => loadRemoteStatus(true) }, _t("刷新状态")),
+        h("span", { class: "muted small" }, _t("撤销后立即断开该设备并失效其登录凭据。"))),
+      h("p", { class: "muted small settings-remote-privacy" }, _t("隐私说明：中继服务器仅转发端到端加密密文，不保存聊天、文件或模型 API Key；中继可见连接 IP、在线状态与帧大小。")));
 
     const savedRoutes = data?.routes || [];
     const hostAdvancedCard = h("section", { class: "card settings-card" },
       h("details", { class: "settings-remote-advanced", open: Boolean(s.remoteAdvOpen), ontoggle: (ev) => { s.remoteAdvOpen = ev.target.open; } },
-        h("summary", { class: "settings-remote-summary" }, "高级设置（本机名称、远程服务开关、我的线路）"),
+        h("summary", { class: "settings-remote-summary" }, _t("高级设置（本机名称、远程服务开关、我的线路）")),
         h("div", { class: "settings-remote-form" },
           h("label", { class: "settings-remote-field" },
-            h("span", { class: "small" }, "电脑显示名称"),
+            h("span", { class: "small" }, _t("电脑显示名称")),
             h("input", {
               type: "text", class: "input", maxlength: "60",
               value: s.remoteHostName ?? data?.hostName ?? "",
@@ -6088,19 +6110,19 @@
             h("button", {
               type: "button", class: "btn primary small", disabled: busy || !data,
               onclick: () => saveRemoteConfig({ hostName: s.remoteHostName ?? data?.hostName ?? "" }),
-            }, "保存名称"),
+            }, _t("保存名称")),
             h("button", {
               type: "button", class: `btn small ${data?.enabled ? "" : "primary"}`, disabled: busy || !data, "data-remote-toggle": "",
               onclick: () => saveRemoteConfig({ enabled: !data.enabled }),
-            }, data?.enabled ? "关闭远程连接" : "开启远程连接")),
+            }, data?.enabled ? _t("关闭远程连接") : _t("开启远程连接"))),
           h("div", { class: "settings-remote-field" },
-            h("span", { class: "small" }, "我的线路"),
+            h("span", { class: "small" }, _t("我的线路")),
             savedRoutes.length === 0
-              ? h("p", { class: "muted small" }, "还没有自建中继或自有域名线路。在「新增设备」里选线路时可以添加。")
+              ? h("p", { class: "muted small" }, _t("还没有自建中继或自有域名线路。在「新增设备」里选线路时可以添加。"))
               : h("div", { class: "link-saved-routes", "data-link-saved-routes": "" }, savedRoutes.map((r) => h("div", { class: "link-saved-route" },
                   h("span", { class: `settings-route-kind ${r.type === "domain" ? "kind-domain" : "kind-custom-relay"}` }, ROUTE_KIND[r.type]),
                   h("span", { class: "link-saved-route-name" }, r.name === routeHost(r.url) ? r.name : `${r.name} · ${routeHost(r.url)}`),
-                  h("button", { type: "button", class: "btn small", disabled: busy, onclick: () => removeLinkRoute(r) }, "移除"))))))));
+                  h("button", { type: "button", class: "btn small", disabled: busy, onclick: () => removeLinkRoute(r) }, _t("移除")))))))));
 
     // 3 个页头二级标签：连接线路（这台设备怎么连出去）/ 链接设备（别的设备怎么连进来）/ 基础资源（网络资源与高级设置）。
     // 桌面端没有线路卡，只留后两个标签；手机端有待批准的配对请求时自动落到链接设备。
@@ -6127,12 +6149,12 @@
   }
 
   /** 网络及设备页头二级标签：连接线路 / 链接设备 / 基础资源（扁平底，仅选中项走公共玻璃指示器）。 */
-  const REMOTE_TABS = [["routes", "连接线路"], ["devices", "链接设备"], ["resources", "基础资源"]];
+  const REMOTE_TABS = [["routes", _t("连接线路")], ["devices", _t("链接设备")], ["resources", _t("基础资源")]];
   function remoteTabs(tabs, active) {
     return h("div", {
       class: "inpage-tabs settings-management-tabs settings-remote-tabs",
       role: "tablist",
-      "aria-label": "网络及设备分类",
+      "aria-label": _t("网络及设备分类"),
       onkeydown: (event) => {
         const order = tabs.map(([id]) => id);
         const from = order.indexOf(active);
@@ -6168,7 +6190,7 @@
   }
   /** 只有切到电脑端远程服务页签才读网络资源，避免停在连接线路时空跑占位。 */
   function networkGroup() {
-    if (!resourcesPanelReady()) return [resourcePanelPlaceholder("网络资源")];
+    if (!resourcesPanelReady()) return [resourcePanelPlaceholder(_t("网络资源"))];
     return [window.piResourcePanels.network()];
   }
 
@@ -6177,12 +6199,12 @@
   // 凭据只在内存里停留到验证完成，之后由宿主存进 Vault；接口不回显。
   const connectionsState = {loaded:false,loading:false,cliLoading:false,busy:false,error:"",notice:"",connections:[],services:[],cli:[],legacy:[],catalog:[],policies:[],sessions:[],audit:[],filterConnection:"",filterSession:"",view:"home",provider:"github",mode:"api",accountId:"",step:1,draft:null,available:null,availableBusy:false,availableAttempted:false,manualOpen:false,showAddMore:{},successId:"",auditLoaded:false};
   const connectionBadge = (c) => {
-    if (c.expired || c.status === "needs_reauth") return { text: "需重新授权", cls: "warn" };
-    if (c.status === "pending") return { text: "待确认", cls: "warn" };
-    if (c.status === "verifying") return { text: "验证中", cls: "" };
-    if (c.status === "refreshing") return { text: "刷新中", cls: "" };
-    if (c.status === "connected") return { text: "已连接", cls: "ok" };
-    return { text: "已断开", cls: "" };
+    if (c.expired || c.status === "needs_reauth") return { text: _t("需重新授权"), cls: "warn" };
+    if (c.status === "pending") return { text: _t("待确认"), cls: "warn" };
+    if (c.status === "verifying") return { text: _t("验证中"), cls: "" };
+    if (c.status === "refreshing") return { text: _t("刷新中"), cls: "" };
+    if (c.status === "connected") return { text: _t("已连接"), cls: "ok" };
+    return { text: _t("已断开"), cls: "" };
   };
   const connectionNeedsAttention = (c) => c.expired || c.status === "needs_reauth" || c.status === "pending";
   const connectionPolicyOf = (c) => connectionsState.policies.find((p) => p.connectionId === c.id);
@@ -6192,31 +6214,31 @@
   const connectionWriteCaps = (c) => connectionCapsOf(c).filter((cap) => cap.risk !== "read");
   let connectionSecret = "";
   const connectionProviders = {
-    github: { name: "GitHub", mark: "GH", description: "仓库、Issue、PR 与版本发布", tokenUrl: "https://github.com/settings/personal-access-tokens/new", guideUrl: "https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens" },
-    cloudflare: { name: "Cloudflare", mark: "CF", description: "查询域名解析、Workers 与 Pages 部署", tokenUrl: "https://dash.cloudflare.com/profile/api-tokens", guideUrl: "https://developers.cloudflare.com/fundamentals/api/get-started/create-token/" },
-    aliyun: { name: "阿里云", mark: "云", description: "查看 ECS、轻量服务器与域名到期时间", tokenUrl: "", guideUrl: "https://help.aliyun.com/zh/cli/" },
-    google: { name: "Google", mark: "G", description: "读取与起草邮件，或查看日历日程", tokenUrl: "", guideUrl: "https://developers.google.com/workspace/guides/workspace-cli" },
+    github: { name: "GitHub", mark: "GH", description: _t("仓库、Issue、PR 与版本发布"), tokenUrl: "https://github.com/settings/personal-access-tokens/new", guideUrl: "https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens" },
+    cloudflare: { name: "Cloudflare", mark: "CF", description: _t("查询域名解析、Workers 与 Pages 部署"), tokenUrl: "https://dash.cloudflare.com/profile/api-tokens", guideUrl: "https://developers.cloudflare.com/fundamentals/api/get-started/create-token/" },
+    aliyun: { name: _t("阿里云"), mark: _t("云"), description: _t("查看 ECS、轻量服务器与域名到期时间"), tokenUrl: "", guideUrl: "https://help.aliyun.com/zh/cli/" },
+    google: { name: "Google", mark: "G", description: _t("读取与起草邮件，或查看日历日程"), tokenUrl: "", guideUrl: "https://developers.google.com/workspace/guides/workspace-cli" },
   };
   const connectionCard = (title, body) => h("section", { class: "card settings-card connection-card" }, title ? h("h2", {}, title) : null, ...body);
   const connectionLink = (url, label) => h("a", { class: "btn small", href: url, target: "_blank", rel: "noopener noreferrer" }, label);
   const connectionLabel = (id) => connectionProviders[id]?.name || id;
-  const connectionResourceLabel = (value) => value.replace(/^repo:/, "").replace(/^zone:/, "域名区域 · ").replace(/^account:/, "账号 · ").replace(/^calendar:/, "日历 · ").replace(/^mailbox:/, "邮箱 · ").replace(/^region:/, "地域 · ").replace(/^ecs:/, "ECS · ").replace(/^swas:/, "轻量服务器 · ").replace(/^domain:/, "域名 · ");
-  const connectionResourceKind = (value) => value.startsWith("repo:") ? "仓库" : value.startsWith("zone:") ? "域名区域" : value.startsWith("account:") ? "账号" : value.startsWith("calendar:") ? "日历" : value.startsWith("mailbox:") ? "邮箱" : value.startsWith("region:") ? "地域" : value.startsWith("ecs:") ? "ECS" : value.startsWith("swas:") ? "轻量服务器" : value.startsWith("domain:") ? "域名" : "资源";
+  const connectionResourceLabel = (value) => value.replace(/^repo:/, "").replace(/^zone:/, _t("域名区域 · ")).replace(/^account:/, _t("账号 · ")).replace(/^calendar:/, _t("日历 · ")).replace(/^mailbox:/, _t("邮箱 · ")).replace(/^region:/, _t("地域 · ")).replace(/^ecs:/, "ECS · ").replace(/^swas:/, _t("轻量服务器 · ")).replace(/^domain:/, _t("域名 · "));
+  const connectionResourceKind = (value) => value.startsWith("repo:") ? _t("仓库") : value.startsWith("zone:") ? _t("域名区域") : value.startsWith("account:") ? _t("账号") : value.startsWith("calendar:") ? _t("日历") : value.startsWith("mailbox:") ? _t("邮箱") : value.startsWith("region:") ? _t("地域") : value.startsWith("ecs:") ? "ECS" : value.startsWith("swas:") ? _t("轻量服务器") : value.startsWith("domain:") ? _t("域名") : _t("资源");
   const connectionResourceSummary = (c) => {
     const list = Array.isArray(c.resources) ? c.resources : [];
-    if (!list.length) return "未选资源";
-    if (list.every((r) => r.startsWith("repo:"))) return `${list.length} 个仓库`;
-    if (list.every((r) => r.startsWith("mailbox:"))) return "个人邮箱";
-    if (list.every((r) => r.startsWith("calendar:"))) return `${list.length} 个日历`;
-    if (list.every((r) => r.startsWith("domain:"))) return `${list.length} 个域名`;
-    return `${list.length} 项资源`;
+    if (!list.length) return _t("未选资源");
+    if (list.every((r) => r.startsWith("repo:"))) return _t("{length} 个仓库", { length: list.length });
+    if (list.every((r) => r.startsWith("mailbox:"))) return _t("个人邮箱");
+    if (list.every((r) => r.startsWith("calendar:"))) return _t("{length} 个日历", { length: list.length });
+    if (list.every((r) => r.startsWith("domain:"))) return _t("{length} 个域名", { length: list.length });
+    return _t("{length} 项资源", { length: list.length });
   };
   const connectionPermSummary = (c) => {
     const policy = connectionPolicyOf(c);
     const opened = connectionWriteCaps(c).filter((cap) => policy?.allowedCapabilityIds?.includes(cap.id));
-    if (!opened.length) return "仅只读";
-    if (opened.length === 1) return `允许读取与${opened[0].title}`;
-    return `允许读取与 ${opened.length} 项写操作`;
+    if (!opened.length) return _t("仅只读");
+    if (opened.length === 1) return _t("允许读取与{title}", { title: opened[0].title });
+    return _t("允许读取与 {length} 项写操作", { length: opened.length });
   };
   const connectionAccountSubtitle = (c) => {
     const handle = c.provider === "github" && c.account && !c.account.startsWith("@") ? `@${c.account}` : (c.account || connectionLabel(c.provider));
@@ -6226,23 +6248,23 @@
   };
   // 服务清单来自宿主；读不到时用与契约一致的兜底值，页面不会空着。
   const connectionFallbackServices = [
-    { id: "github", name: "GitHub", description: "仓库、Issue、PR 与版本发布", modes: [{ kind: "cli", label: "GitHub CLI", available: true }, { kind: "api", label: "访问令牌", available: true }] },
-    { id: "cloudflare", name: "Cloudflare", description: "查询域名解析、Workers 与 Pages 部署", modes: [{ kind: "cli", label: "Cloudflare CLI", available: true }, { kind: "api", label: "访问令牌", available: true }] },
-    { id: "google", name: "Google", description: "读取与起草邮件，或查看日历日程", modes: [{ kind: "cli", label: "Google Workspace CLI", available: true }, { kind: "api", label: "Google 授权", available: true }, { kind: "mcp", label: "官方远端 MCP", available: false }] },
-    { id: "aliyun", name: "阿里云", description: "查看 ECS、轻量服务器与域名到期时间", modes: [{ kind: "cli", label: "阿里云 CLI", available: true }] },
+    { id: "github", name: "GitHub", description: _t("仓库、Issue、PR 与版本发布"), modes: [{ kind: "cli", label: "GitHub CLI", available: true }, { kind: "api", label: _t("访问令牌"), available: true }] },
+    { id: "cloudflare", name: "Cloudflare", description: _t("查询域名解析、Workers 与 Pages 部署"), modes: [{ kind: "cli", label: "Cloudflare CLI", available: true }, { kind: "api", label: _t("访问令牌"), available: true }] },
+    { id: "google", name: "Google", description: _t("读取与起草邮件，或查看日历日程"), modes: [{ kind: "cli", label: "Google Workspace CLI", available: true }, { kind: "api", label: _t("Google 授权"), available: true }, { kind: "mcp", label: _t("官方远端 MCP"), available: false }] },
+    { id: "aliyun", name: _t("阿里云"), description: _t("查看 ECS、轻量服务器与域名到期时间"), modes: [{ kind: "cli", label: _t("阿里云 CLI"), available: true }] },
   ];
   const connectionServices = () => connectionsState.services?.length ? connectionsState.services : connectionFallbackServices;
   // 外部增强服务按用途分四类：邮件 / 日历 / 云服务器 / Git。
   // Google 账号同时提供邮件与日历，所以两个类别各出现一次：邮件走平台 OAuth（api），日历走本机命令行（cli）。
   const CONNECTION_CATEGORIES = [
-    { id: "mail", label: "邮件", desc: "读取、起草与发送邮件" },
-    { id: "calendar", label: "日历", desc: "查看日程安排" },
-    { id: "cloud", label: "云服务器", desc: "实例、域名解析与部署" },
-    { id: "git", label: "Git", desc: "仓库、Issue、PR 与版本发布" },
+    { id: "mail", label: _t("邮件"), desc: _t("读取、起草与发送邮件") },
+    { id: "calendar", label: _t("日历"), desc: _t("查看日程安排") },
+    { id: "cloud", label: _t("云服务器"), desc: _t("实例、域名解析与部署") },
+    { id: "git", label: "Git", desc: _t("仓库、Issue、PR 与版本发布") },
   ];
   const CONNECTION_CATEGORY_SERVICES = {
-    mail: [{ id: "google", mode: "api", description: "读取与起草邮件，需要时逐次确认后发信" }],
-    calendar: [{ id: "google", mode: "cli", description: "查看日历日程（只读）" }],
+    mail: [{ id: "google", mode: "api", description: _t("读取与起草邮件，需要时逐次确认后发信") }],
+    calendar: [{ id: "google", mode: "cli", description: _t("查看日历日程（只读）") }],
     cloud: [{ id: "aliyun" }, { id: "cloudflare" }],
     git: [{ id: "github" }],
   };
@@ -6264,12 +6286,12 @@
   const connectionCliOf = (provider) => provider === "github" ? "gh" : provider === "cloudflare" ? "cf" : provider === "google" ? "gwscli" : provider === "aliyun" ? "aliyun" : "";
   const connectionGoogleAuth = () => connectionsState.provider === "google" && connectionsState.mode === "api";
   const GOOGLE_SCOPE_OPTIONS = [
-    { id: "gmail.readonly", label: "读取邮件（必选）", note: "搜索邮件会话、查看邮件正文" },
-    { id: "gmail.compose", label: "起草邮件", note: "写入草稿箱，不会自动发出" },
-    { id: "gmail.send", label: "以你的身份发信", note: "每次发信前仍会在会话里向你逐次确认" },
+    { id: "gmail.readonly", label: _t("读取邮件（必选）"), note: _t("搜索邮件会话、查看邮件正文") },
+    { id: "gmail.compose", label: _t("起草邮件"), note: _t("写入草稿箱，不会自动发出") },
+    { id: "gmail.send", label: _t("以你的身份发信"), note: _t("每次发信前仍会在会话里向你逐次确认") },
   ];
   const connectionCli = (provider) => (connectionsState.cli || []).find((x) => x.cli === connectionCliOf(provider));
-  const connectionModeLabel = (service, kind) => service?.modes?.find((m) => m.kind === kind)?.label || ({ cli: "本机命令行", mcp: "MCP", api: "访问令牌" })[kind] || kind;
+  const connectionModeLabel = (service, kind) => service?.modes?.find((m) => m.kind === kind)?.label || ({ cli: _t("本机命令行"), mcp: "MCP", api: _t("访问令牌") })[kind] || kind;
   const connectionSourceOf = (connection) => connection.source?.label || connectionModeLabel(connectionServices().find((s) => s.id === connection.provider), connection.mode || "api");
   function connectionWizardSteps(provider = connectionsState.provider, mode = connectionsState.mode) {
     if (provider === "google" && mode === "api") return ["scopes", "confirm"];
@@ -6323,8 +6345,8 @@
     const s = connectionsState; if (s.loading) return;
     const googleResult = consumeGoogleResult();
     s.loading = true; s.error = ""; s.notice = "";
-    if (googleResult === "connected") s.notice = "Google 账号已连接。如需开启起草或发信，可在账号详情中打开对应开关。";
-    else if (googleResult === "denied" || googleResult === "access_denied") s.error = "你取消了 Google 授权，未建立连接。";
+    if (googleResult === "connected") s.notice = _t("Google 账号已连接。如需开启起草或发信，可在账号详情中打开对应开关。");
+    else if (googleResult === "denied" || googleResult === "access_denied") s.error = _t("你取消了 Google 授权，未建立连接。");
     else if (googleResult) s.error = connectionError({ code: googleResult });
     const results = await Promise.allSettled([api("/api/capabilities/connections?cli=0"), api("/api/capabilities/catalog")]);
     let connectionsOk = false;
@@ -6350,29 +6372,29 @@
   }
   function connectionError(error) {
     const code = error?.code || error?.message || "";
-    if (error?.status === 401) return "登录已过期，请重新登录后继续；账号名称和资源草稿仍会保留。";
-    if (error?.status === 403) return "当前入口没有管理连接的权限，请在已授权的入口操作。";
-    if (/CLI_NOT_INSTALLED/.test(code)) return "本机没有找到这个命令行工具。先在终端安装并登录，或改用访问令牌。";
-    if (/CLI_NOT_AUTHORIZED/.test(code)) return "本机的命令行工具还没有登录。先在终端登录一次，再回来重试。";
-    if (/CLI_CREDENTIAL_EXPIRED/.test(code)) return "本机命令行登录已过期，请先在终端重新登录，再回来刷新连接。";
-    if (/CLI_PROVIDER_MISMATCH|PROVIDER_MISMATCH/.test(code)) return "这个命令行工具不属于所选服务。";
-    if (/CLI_COMMAND_UNAVAILABLE/.test(code)) return "本机命令行版本缺少所需命令，请升级后重试。";
-    if (/APPROVAL_REQUIRED/.test(code)) return "这次读取被 Google 命令行拦下，需要在终端确认一次。";
-    if (/NOT_A_TOKEN_CONNECTION/.test(code)) return "这个连接由本机命令行持有凭据，没有可读取的访问令牌。";
-    if (/AUTH_FAILED/.test(code)) return "凭据无效、已过期，或没有所选资源的权限。请核对后重试。";
-    if (/CLI_ACCOUNT_CHANGED/.test(code)) return "本机命令行登录的账号已更换，请重新验证连接。";
-    if (/OAUTH_CLIENT_MISSING/.test(code)) return "平台还没有配置 Google OAuth 客户端：把 Web 类型客户端 JSON 存到 ~/.pi-agent-gui/secrets/google-oauth-client.json（权限 0600），或配置 GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET。";
-    if (/OAUTH_STATE_EXPIRED|OAUTH_STATE_INVALID/.test(code)) return "这次授权已过期，请重新点击授权。";
-    if (/OAUTH_NO_REFRESH_TOKEN|OAUTH_SCOPE_MISSING/.test(code)) return "Google 没有返回完整授权，请重新授权并勾选需要的权限。";
-    if (/AUTH_IDENTITY_UNVERIFIED/.test(code)) return "本机命令行未返回可核对的账号，写操作已被拒绝。重新登录后刷新连接即可恢复。";
-    if (/INVALID_PROFILE/.test(code)) return "请选择有效的阿里云登录配置。";
-    if (/INVALID_RESOURCE/.test(code)) return "资源范围不正确，请核对所选地域、实例、域名或资源标识。";
-    if (/RESOURCE_IN_USE/.test(code)) return "该账号已连接，请在已连接列表管理或更换连接方式。";
-    if (/INVALID_TOKEN|INVALID_INPUT/.test(code)) return "请核对账号名称、令牌和资源内容。";
-    if (error?.status === 408 || error?.status === 504 || /TIMEOUT|AbortError|超时/.test(code)) return "请求超时，请稍后重试。";
-    if (/RATE_LIMITED/.test(code)) return "请求过于频繁，请稍后重试。";
-    if (/UPSTREAM_UNAVAILABLE|UPSTREAM_FAILED/.test(code)) return "暂时无法访问该服务，请检查网络后重试。";
-    return "暂时无法完成操作，请检查网络后重试。";
+    if (error?.status === 401) return _t("登录已过期，请重新登录后继续；账号名称和资源草稿仍会保留。");
+    if (error?.status === 403) return _t("当前入口没有管理连接的权限，请在已授权的入口操作。");
+    if (/CLI_NOT_INSTALLED/.test(code)) return _t("本机没有找到这个命令行工具。先在终端安装并登录，或改用访问令牌。");
+    if (/CLI_NOT_AUTHORIZED/.test(code)) return _t("本机的命令行工具还没有登录。先在终端登录一次，再回来重试。");
+    if (/CLI_CREDENTIAL_EXPIRED/.test(code)) return _t("本机命令行登录已过期，请先在终端重新登录，再回来刷新连接。");
+    if (/CLI_PROVIDER_MISMATCH|PROVIDER_MISMATCH/.test(code)) return _t("这个命令行工具不属于所选服务。");
+    if (/CLI_COMMAND_UNAVAILABLE/.test(code)) return _t("本机命令行版本缺少所需命令，请升级后重试。");
+    if (/APPROVAL_REQUIRED/.test(code)) return _t("这次读取被 Google 命令行拦下，需要在终端确认一次。");
+    if (/NOT_A_TOKEN_CONNECTION/.test(code)) return _t("这个连接由本机命令行持有凭据，没有可读取的访问令牌。");
+    if (/AUTH_FAILED/.test(code)) return _t("凭据无效、已过期，或没有所选资源的权限。请核对后重试。");
+    if (/CLI_ACCOUNT_CHANGED/.test(code)) return _t("本机命令行登录的账号已更换，请重新验证连接。");
+    if (/OAUTH_CLIENT_MISSING/.test(code)) return _t("平台还没有配置 Google OAuth 客户端：把 Web 类型客户端 JSON 存到 ~/.pi-agent-gui/secrets/google-oauth-client.json（权限 0600），或配置 GOOGLE_OAUTH_CLIENT_ID / GOOGLE_OAUTH_CLIENT_SECRET。");
+    if (/OAUTH_STATE_EXPIRED|OAUTH_STATE_INVALID/.test(code)) return _t("这次授权已过期，请重新点击授权。");
+    if (/OAUTH_NO_REFRESH_TOKEN|OAUTH_SCOPE_MISSING/.test(code)) return _t("Google 没有返回完整授权，请重新授权并勾选需要的权限。");
+    if (/AUTH_IDENTITY_UNVERIFIED/.test(code)) return _t("本机命令行未返回可核对的账号，写操作已被拒绝。重新登录后刷新连接即可恢复。");
+    if (/INVALID_PROFILE/.test(code)) return _t("请选择有效的阿里云登录配置。");
+    if (/INVALID_RESOURCE/.test(code)) return _t("资源范围不正确，请核对所选地域、实例、域名或资源标识。");
+    if (/RESOURCE_IN_USE/.test(code)) return _t("该账号已连接，请在已连接列表管理或更换连接方式。");
+    if (/INVALID_TOKEN|INVALID_INPUT/.test(code)) return _t("请核对账号名称、令牌和资源内容。");
+    if (error?.status === 408 || error?.status === 504 || /TIMEOUT|AbortError|超时/.test(code)) return _t("请求超时，请稍后重试。");
+    if (/RATE_LIMITED/.test(code)) return _t("请求过于频繁，请稍后重试。");
+    if (/UPSTREAM_UNAVAILABLE|UPSTREAM_FAILED/.test(code)) return _t("暂时无法访问该服务，请检查网络后重试。");
+    return _t("暂时无法完成操作，请检查网络后重试。");
   }
   async function connectionAction(work) {
     const s = connectionsState; if (s.busy) return;
@@ -6380,7 +6402,7 @@
     let done = false;
     try { await work(); done = true; await loadConnections(); }
     catch (error) {
-      if (done) { s.error = ""; s.notice = "已保存；列表刷新超时，稍后刷新页面即可查看最新状态。"; }
+      if (done) { s.error = ""; s.notice = _t("已保存；列表刷新超时，稍后刷新页面即可查看最新状态。"); }
       else s.error = connectionError(error);
     }
     finally { s.busy = false; connectionRerender(); }
@@ -6453,7 +6475,7 @@
       draft: {
         profile: edit?.cliProfile || connectionCli(provider)?.profiles?.find((p) => p.name === "pi-agent")?.name || connectionCli(provider)?.profiles?.[0]?.name || "pi-agent",
         region: "",
-        label: edit?.label || (googleAuthDraft ? "个人 Gmail" : `个人 ${connectionLabel(provider)}`),
+        label: edit?.label || (googleAuthDraft ? _t("个人 Gmail") : _t("个人 {v1}", { v1: connectionLabel(provider) })),
         resources: [...(edit?.resources || (googleAuthDraft ? ["mailbox:me"] : []))],
         resourceInput: "",
         resourceType: "account",
@@ -6528,11 +6550,11 @@
     if (s.provider === "google" && nextMode === "api") {
       d.scopes = d.scopes?.length ? d.scopes : ["gmail.readonly"];
       if (!d.resources.length || d.resources.some((r) => !r.startsWith("mailbox:"))) d.resources = ["mailbox:me"];
-      if (d.label === "个人 Google") d.label = "个人 Gmail";
+      if ([_t("个人 {v1}", { v1: "Google" }), "个人 Google"].includes(d.label)) d.label = _t("个人 Gmail");
     } else if (s.provider === "google" && nextMode === "cli") {
       d.scopes = null;
       if (!d.editId && d.resources.length === 1 && d.resources[0] === "mailbox:me") d.resources = [];
-      if (d.label === "个人 Gmail") d.label = "个人 Google";
+      if ([_t("个人 Gmail"), "个人 Gmail"].includes(d.label)) d.label = _t("个人 Google");
     }
     if (connectionStepKey() === "resources" && s.mode === "cli") void connectionLoadAvailable();
     connectionRerender();
@@ -6545,36 +6567,36 @@
     let raw = String(input || "").trim();
     if (provider === "github") {
       if (/^https:\/\//i.test(raw)) {
-        let url; try { url = new URL(raw); } catch { throw new Error("请粘贴完整的 GitHub 仓库网址，或填写 owner/repo。"); }
-        if (url.hostname !== "github.com" || url.username || url.password || url.port || url.search || url.hash) throw new Error("请使用 github.com 上的仓库首页网址。");
+        let url; try { url = new URL(raw); } catch { throw new Error(_t("请粘贴完整的 GitHub 仓库网址，或填写 owner/repo。")); }
+        if (url.hostname !== "github.com" || url.username || url.password || url.port || url.search || url.hash) throw new Error(_t("请使用 github.com 上的仓库首页网址。"));
         raw = url.pathname.replace(/^\//, "").replace(/\/$/, "");
       }
       raw = raw.replace(/^repo:/, "").replace(/\.git$/, "");
-      if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw) || raw.includes("..")) throw new Error("仓库格式应为 owner/repo，例如 lemon-demo/notes。");
+      if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(raw) || raw.includes("..")) throw new Error(_t("仓库格式应为 owner/repo，例如 lemon-demo/notes。"));
       return `repo:${raw}`;
     }
     if (provider === "aliyun") {
-      if (!/^(region:[a-z][a-z0-9]*(?:-[a-z0-9]+)+|(ecs|swas):[a-z][a-z0-9]*(?:-[a-z0-9]+)+:[A-Za-z0-9][A-Za-z0-9-]{0,99}|domain:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/.test(raw) || raw.includes("..")) throw new Error("请从资源列表勾选，或填写 region:地域、ecs:地域:实例ID、swas:地域:实例ID、domain:域名。");
+      if (!/^(region:[a-z][a-z0-9]*(?:-[a-z0-9]+)+|(ecs|swas):[a-z][a-z0-9]*(?:-[a-z0-9]+)+:[A-Za-z0-9][A-Za-z0-9-]{0,99}|domain:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/.test(raw) || raw.includes("..")) throw new Error(_t("请从资源列表勾选，或填写 region:地域、ecs:地域:实例ID、swas:地域:实例ID、domain:域名。"));
       return raw;
     }
     if (provider === "google") {
       if (/^(mailbox:)?(me|mail)$/i.test(raw)) return "mailbox:me";
-      if (connectionGoogleAuth() && !/^(mailbox:)?(me|mail)$/i.test(raw)) throw new Error("Google 授权仅支持邮箱（mailbox:me）；如需日历请改用本机命令行只读连接。");
+      if (connectionGoogleAuth() && !/^(mailbox:)?(me|mail)$/i.test(raw)) throw new Error(_t("Google 授权仅支持邮箱（mailbox:me）；如需日历请改用本机命令行只读连接。"));
       const calendarId = raw.replace(/^calendar:/, "");
-      if (!/^(primary|[A-Za-z0-9._%+#@-]{1,200})$/.test(calendarId)) throw new Error("日历 ID 只允许字母、数字和 . _ % + # @ -，例如 primary 或你的邮箱地址。");
+      if (!/^(primary|[A-Za-z0-9._%+#@-]{1,200})$/.test(calendarId)) throw new Error(_t("日历 ID 只允许字母、数字和 . _ % + # @ -，例如 primary 或你的邮箱地址。"));
       return `calendar:${calendarId}`;
     }
     const match = raw.match(/^(zone|account):([a-fA-F0-9]{32})$/);
     if (match) return `${match[1]}:${match[2].toLowerCase()}`;
-    if (!/^[a-fA-F0-9]{32}$/.test(raw)) throw new Error("请复制控制台中完整的 32 位账号 ID 或区域 ID。");
+    if (!/^[a-fA-F0-9]{32}$/.test(raw)) throw new Error(_t("请复制控制台中完整的 32 位账号 ID 或区域 ID。"));
     return `${type}:${raw.toLowerCase()}`;
   }
   function connectionAddResource() {
     const s = connectionsState, d = s.draft;
     try {
       const value = connectionParseResource(s.provider, d.resourceInput, d.resourceType);
-      if (d.resources.includes(value)) throw new Error("这个资源已经添加，可以继续添加其他资源或进入下一步。");
-      if (d.resources.length >= 20) throw new Error("每个连接最多添加 20 个资源。");
+      if (d.resources.includes(value)) throw new Error(_t("这个资源已经添加，可以继续添加其他资源或进入下一步。"));
+      if (d.resources.length >= 20) throw new Error(_t("每个连接最多添加 20 个资源。"));
       d.resources.push(value); d.resourceInput = ""; s.error = "";
     } catch (error) { s.error = error.message; s.manualOpen = true; }
     connectionRerender();
@@ -6583,31 +6605,31 @@
     const s = connectionsState, d = s.draft; s.error = "";
     const key = connectionStepKey();
     if (key === "auth") {
-      if (s.mode === "cli" && !connectionCli(s.provider)?.detected) s.error = "还没有检测到本机命令行登录，请先在终端登录，或改用其他连接方式。";
-      else if (s.provider === "aliyun" && !connectionCli("aliyun")?.profiles?.some((p) => p.name === d.profile)) s.error = "请选择已登录的阿里云配置。";
-      else if (s.mode !== "cli" && !connectionSecret.trim()) s.error = "请先创建并粘贴访问令牌。";
+      if (s.mode === "cli" && !connectionCli(s.provider)?.detected) s.error = _t("还没有检测到本机命令行登录，请先在终端登录，或改用其他连接方式。");
+      else if (s.provider === "aliyun" && !connectionCli("aliyun")?.profiles?.some((p) => p.name === d.profile)) s.error = _t("请选择已登录的阿里云配置。");
+      else if (s.mode !== "cli" && !connectionSecret.trim()) s.error = _t("请先创建并粘贴访问令牌。");
       else {
         s.step++;
         if (connectionStepKey() === "resources" && s.mode === "cli" && s.provider !== "google" && !s.availableAttempted) void connectionLoadAvailable();
       }
     } else if (key === "scopes") {
       const scopes = d.scopes || (d.scopes = ["gmail.readonly"]);
-      if (!scopes.length) s.error = "请至少保留「读取邮件」这一级权限。";
-      else if (!d.label.trim()) s.error = "请给这个账号起个名称。";
+      if (!scopes.length) s.error = _t("请至少保留「读取邮件」这一级权限。");
+      else if (!d.label.trim()) s.error = _t("请给这个账号起个名称。");
       else { d.resources = ["mailbox:me"]; s.step++; }
     } else if (key === "resources") {
       if (d.resourceInput.trim()) {
         try {
           const value = connectionParseResource(s.provider, d.resourceInput, d.resourceType);
           if (!d.resources.includes(value)) {
-            if (d.resources.length >= 20) throw new Error("每个连接最多添加 20 个资源。");
+            if (d.resources.length >= 20) throw new Error(_t("每个连接最多添加 20 个资源。"));
             d.resources.push(value);
           }
           d.resourceInput = "";
         } catch (error) { s.error = error.message; s.manualOpen = true; connectionRerender(); return; }
       }
-      if (!d.label.trim()) s.error = "请给这个账号起个名称。";
-      else if (!d.resources.length) s.error = "请至少选择或添加一个允许访问的资源。";
+      if (!d.label.trim()) s.error = _t("请给这个账号起个名称。");
+      else if (!d.resources.length) s.error = _t("请至少选择或添加一个允许访问的资源。");
       else s.step++;
     } else s.step++;
     connectionRerender();
@@ -6621,7 +6643,7 @@
       try { started = await api("/api/capabilities/connect/google/oauth/start", { method: "POST", body: JSON.stringify({ redirectUri: `${location.origin}/api/capabilities/google/oauth/callback`, scopes, ...(d.editId ? { connectionId: d.editId } : {}) }) }); }
       catch (error) { s.step = 1; throw error; }
       const popup = window.open(started.url, "heji-google-oauth", "width=520,height=720");
-      if (!popup) throw new Error("浏览器拦截了新窗口，请允许弹窗后重试。");
+      if (!popup) throw new Error(_t("浏览器拦截了新窗口，请允许弹窗后重试。"));
       const before = new Set(s.connections.filter((c) => c.provider === "google").map((c) => c.id));
       const deadline = Date.now() + 180_000;
       let created = null;
@@ -6644,7 +6666,7 @@
       try { popup.close(); } catch {}
       if (!created && d.editId) { try { const fresh = await api("/api/capabilities/connections?cli=0"); const hit = (fresh?.connections || []).find((c) => c.id === d.editId && c.status === "connected"); if (hit && hit.revision !== (d.editRevision || 0)) created = hit; } catch {} }
       if (!created && popupResult && popupResult !== "connected") throw new Error(connectionError({ code: popupResult }));
-      if (!created) throw new Error("还没有拿到 Google 授权结果，请重试。");
+      if (!created) throw new Error(_t("还没有拿到 Google 授权结果，请重试。"));
       s.connections = [...s.connections.filter((c) => c.id !== created.id), created]; s.loaded = true;
       connectionFinishToAccount(created, { editId: d.editId });
     });
@@ -6691,129 +6713,129 @@
     const cli = s.mode === "cli" ? connectionCli(s.provider) : null;
     const stepKeys = connectionWizardSteps();
     const key = connectionStepKey();
-    const stepLabels = stepKeys.map((k) => k === "auth" ? (s.provider === "aliyun" ? "选择配置" : s.mode === "cli" ? "确认登录" : "粘贴令牌") : k === "scopes" ? "选择权限" : k === "resources" ? (s.provider === "github" ? "选择仓库" : "选择资源") : (connectionGoogleAuth() ? "前往授权" : "确认连接"));
+    const stepLabels = stepKeys.map((k) => k === "auth" ? (s.provider === "aliyun" ? _t("选择配置") : s.mode === "cli" ? _t("确认登录") : _t("粘贴令牌")) : k === "scopes" ? _t("选择权限") : k === "resources" ? (s.provider === "github" ? _t("选择仓库") : _t("选择资源")) : (connectionGoogleAuth() ? _t("前往授权") : _t("确认连接")));
     const field = (label, input, help) => h("label", { class: "connection-field" }, h("span", { class: "field-label" }, label), input, help ? h("small", { class: "muted" }, help) : null);
     let body;
     if (key === "auth" && s.mode === "cli") {
       body = [
         h("div", { class: "connection-step-head" },
-          h("h2", {}, s.provider === "aliyun" ? "选择阿里云登录配置" : `使用 ${connectionModeLabel(service, "cli")} 连接 ${p.name}`),
-          h("p", { class: "muted" }, s.provider === "aliyun" ? "凭据由本机阿里云 CLI 保管，管理实例前逐次向你确认。" : s.provider === "google" ? "仅读取日历与搜索邮件，凭据留在本机命令行。" : "检测到本机登录后可直接导入，无需手动建令牌。")),
+          h("h2", {}, s.provider === "aliyun" ? _t("选择阿里云登录配置") : _t("使用 {v1} 连接 {name}", { v1: connectionModeLabel(service, "cli"), name: p.name })),
+          h("p", { class: "muted" }, s.provider === "aliyun" ? _t("凭据由本机阿里云 CLI 保管，管理实例前逐次向你确认。") : s.provider === "google" ? _t("仅读取日历与搜索邮件，凭据留在本机命令行。") : _t("检测到本机登录后可直接导入，无需手动建令牌。"))),
         cli?.detected
           ? h("div", { class: "connection-detected" },
-            h("div", {}, h("strong", {}, `已检测到本机账号${cli.account ? ` · ${cli.account}` : ""}`), h("span", {}, connectionModeLabel(service, "cli"))))
+            h("div", {}, h("strong", {}, _t("已检测到本机账号{v1}", { v1: cli.account ? ` · ${cli.account}` : "" })), h("span", {}, connectionModeLabel(service, "cli"))))
           : s.cliLoading
             ? h("div", { class: "connection-detected is-empty", role: "status" },
-              h("div", {}, h("strong", {}, `正在检测 ${connectionModeLabel(service, "cli")} 登录状态…`), h("span", {}, "检测完成后会自动更新，也可以直接改用其他连接方式。")))
+              h("div", {}, h("strong", {}, _t("正在检测 {v1} 登录状态…", { v1: connectionModeLabel(service, "cli") })), h("span", {}, _t("检测完成后会自动更新，也可以直接改用其他连接方式。"))))
             : h("div", { class: "connection-detected is-empty" },
-              h("div", {}, h("strong", {}, cli?.reason === "not-installed" ? `本机未安装 ${connectionModeLabel(service, "cli")}` : `${connectionModeLabel(service, "cli")} 尚未登录`), h("span", {}, cli?.hint || "请先在终端完成登录，再回到这里重新读取。"))),
-        s.provider === "aliyun" ? field("登录配置", h("select", { class: "connection-select", "aria-label": "阿里云登录配置", value: d.profile, onchange: (ev) => { d.profile = ev.target.value; d.resources = []; d.region = ""; s.available = null; s.availableAttempted = false; connectionRerender(); } }, (cli?.profiles || []).map((prof) => h("option", { value: prof.name, selected: prof.name === d.profile }, prof.name)))) : null,
+              h("div", {}, h("strong", {}, cli?.reason === "not-installed" ? _t("本机未安装 {v1}", { v1: connectionModeLabel(service, "cli") }) : _t("{v1} 尚未登录", { v1: connectionModeLabel(service, "cli") })), h("span", {}, cli?.hint || _t("请先在终端完成登录，再回到这里重新读取。")))),
+        s.provider === "aliyun" ? field(_t("登录配置"), h("select", { class: "connection-select", "aria-label": _t("阿里云登录配置"), value: d.profile, onchange: (ev) => { d.profile = ev.target.value; d.resources = []; d.region = ""; s.available = null; s.availableAttempted = false; connectionRerender(); } }, (cli?.profiles || []).map((prof) => h("option", { value: prof.name, selected: prof.name === d.profile }, prof.name)))) : null,
         s.provider === "google" ? h("details", { class: "connection-subfold", open: !cli?.detected ? true : null },
-          h("summary", {}, h("span", {}, "查看终端安装与登录步骤"), h("span", { class: "connection-fold-arrow", "aria-hidden": "true" }, "›")),
+          h("summary", {}, h("span", {}, _t("查看终端安装与登录步骤")), h("span", { class: "connection-fold-arrow", "aria-hidden": "true" }, "›")),
           h("ol", { class: "connection-guide" },
-            h("li", {}, "在终端安装：curl -fsSL https://dl.google.com/workspace-cli/install.sh | bash"),
-            h("li", {}, "在 Google Cloud 控制台新建 Desktop 客户端并下载 client_secret.json。"),
-            h("li", {}, "执行 gwscli auth setup --oauth_client_file=<文件路径>，再执行 gwscli auth login --bundle=readonly。"),
-            h("li", {}, "完成后点击下方「重新读取」。"))) : null,
+            h("li", {}, _t("在终端安装：curl -fsSL https://dl.google.com/workspace-cli/install.sh | bash")),
+            h("li", {}, _t("在 Google Cloud 控制台新建 Desktop 客户端并下载 client_secret.json。")),
+            h("li", {}, _t("执行 gwscli auth setup --oauth_client_file=<文件路径>，再执行 gwscli auth login --bundle=readonly。")),
+            h("li", {}, _t("完成后点击下方「重新读取」。")))) : null,
         h("div", { class: "connection-actions" },
-          h("button", { class: "btn small", type: "button", disabled: s.loading || s.cliLoading, onclick: () => void loadConnectionsCli({ force: true }) }, s.cliLoading ? "读取中…" : "重新读取本机登录"),
-          s.provider === "aliyun" ? connectionLink(p.guideUrl, "官方指引 ↗") : h("button", { class: "btn small", type: "button", onclick: () => connectionSwitchWizardMode("api") }, s.provider === "google" ? "改用 Google 授权" : "改用访问令牌"),
-          s.provider === "google" ? connectionLink(p.guideUrl, "官方 CLI 指引 ↗") : null),
+          h("button", { class: "btn small", type: "button", disabled: s.loading || s.cliLoading, onclick: () => void loadConnectionsCli({ force: true }) }, s.cliLoading ? _t("读取中…") : _t("重新读取本机登录")),
+          s.provider === "aliyun" ? connectionLink(p.guideUrl, _t("官方指引 ↗")) : h("button", { class: "btn small", type: "button", onclick: () => connectionSwitchWizardMode("api") }, s.provider === "google" ? _t("改用 Google 授权") : _t("改用访问令牌")),
+          s.provider === "google" ? connectionLink(p.guideUrl, _t("官方 CLI 指引 ↗")) : null),
       ];
     } else if (key === "scopes") {
       body = [
         h("div", { class: "connection-step-head" },
-          h("h2", {}, "允许合己用 Gmail 做什么？"),
-          h("p", { class: "muted" }, "下一步将打开 Google 官方授权页，合己只申请你勾选的权限。")),
-        h("div", { class: "connection-check-list", role: "group", "aria-label": "授权范围" }, GOOGLE_SCOPE_OPTIONS.map((option) => {
+          h("h2", {}, _t("允许合己用 Gmail 做什么？")),
+          h("p", { class: "muted" }, _t("下一步将打开 Google 官方授权页，合己只申请你勾选的权限。"))),
+        h("div", { class: "connection-check-list", role: "group", "aria-label": _t("授权范围") }, GOOGLE_SCOPE_OPTIONS.map((option) => {
           const scopes = d.scopes || (d.scopes = ["gmail.readonly"]), locked = option.id === "gmail.readonly", checked = scopes.includes(option.id);
           return h("label", { class: "connection-pick-row" },
             h("input", { type: "checkbox", checked, disabled: locked, onchange: (ev) => { const list = d.scopes || (d.scopes = ["gmail.readonly"]); const at = list.indexOf(option.id); if (ev.target.checked && at < 0) list.push(option.id); else if (!ev.target.checked && at >= 0) list.splice(at, 1); connectionRerender(); } }),
             h("div", { class: "connection-pick-text" }, h("strong", {}, option.label), h("small", {}, option.note)));
         })),
-        field("账号名称", h("input", { class: "connection-input", type: "text", "aria-label": "账号名称", value: d.label, maxlength: 80, oninput: (ev) => { d.label = ev.target.value; } })),
+        field(_t("账号名称"), h("input", { class: "connection-input", type: "text", "aria-label": _t("账号名称"), value: d.label, maxlength: 80, oninput: (ev) => { d.label = ev.target.value; } })),
         h("div", { class: "connection-actions" },
-          h("button", { class: "btn-link", type: "button", onclick: () => connectionSwitchWizardMode("cli") }, "只想读日历？改用本机 CLI（只读） ›")),
+          h("button", { class: "btn-link", type: "button", onclick: () => connectionSwitchWizardMode("cli") }, _t("只想读日历？改用本机 CLI（只读） ›"))),
       ];
     } else if (key === "auth") {
       const cliReady = connectionCli(s.provider)?.detected;
       body = [
         h("div", { class: "connection-step-head" },
-          h("h2", {}, `粘贴 ${p.name} 访问令牌`),
-          h("p", { class: "muted" }, "令牌加密保存且不回显，仅用于访问你在下一步选择的资源。")),
+          h("h2", {}, _t("粘贴 {name} 访问令牌", { name: p.name })),
+          h("p", { class: "muted" }, _t("令牌加密保存且不回显，仅用于访问你在下一步选择的资源。"))),
         h("ol", { class: "connection-guide" }, s.provider === "github" ? [
-          h("li", {}, "打开 GitHub 令牌页，在 Repository access 选 Only select repositories 并勾选目标仓库。"),
-          h("li", {}, "按需开启只读权限（Issues / Pull requests / Actions → Read-only），复制后粘贴到下方。"),
+          h("li", {}, _t("打开 GitHub 令牌页，在 Repository access 选 Only select repositories 并勾选目标仓库。")),
+          h("li", {}, _t("按需开启只读权限（Issues / Pull requests / Actions → Read-only），复制后粘贴到下方。")),
         ] : [
-          h("li", {}, "打开 Cloudflare API Tokens 创建自定义令牌，只勾选需要读取的域名或账号权限。"),
-          h("li", {}, "复制生成后的令牌粘贴到下方。"),
+          h("li", {}, _t("打开 Cloudflare API Tokens 创建自定义令牌，只勾选需要读取的域名或账号权限。")),
+          h("li", {}, _t("复制生成后的令牌粘贴到下方。")),
         ]),
         h("div", { class: "connection-actions" },
-          connectionLink(p.tokenUrl, "打开令牌创建页 ↗"),
-          connectionLink(p.guideUrl, "官方指引 ↗"),
-          cliReady ? h("button", { class: "btn-link", type: "button", onclick: () => connectionSwitchWizardMode("cli") }, `改用本机 ${connectionModeLabel(service, "cli")}`) : null),
-        field("访问令牌", h("input", { class: "connection-input", type: "password", "aria-label": "访问令牌", value: connectionSecret, autocomplete: "off", spellcheck: "false", maxlength: 4096, placeholder: "粘贴刚刚创建的访问令牌", oninput: (ev) => { connectionSecret = ev.target.value; } }), "请勿在会话中发送令牌；取消后将自动清除。"),
+          connectionLink(p.tokenUrl, _t("打开令牌创建页 ↗")),
+          connectionLink(p.guideUrl, _t("官方指引 ↗")),
+          cliReady ? h("button", { class: "btn-link", type: "button", onclick: () => connectionSwitchWizardMode("cli") }, _t("改用本机 {v1}", { v1: connectionModeLabel(service, "cli") })) : null),
+        field(_t("访问令牌"), h("input", { class: "connection-input", type: "password", "aria-label": _t("访问令牌"), value: connectionSecret, autocomplete: "off", spellcheck: "false", maxlength: 4096, placeholder: _t("粘贴刚刚创建的访问令牌"), oninput: (ev) => { connectionSecret = ev.target.value; } }), _t("请勿在会话中发送令牌；取消后将自动清除。")),
       ];
     } else if (key === "resources") {
       const isFastCli = (s.provider === "github" || s.provider === "cloudflare") && s.mode === "cli" && cli?.detected;
       const showAvailableFirst = s.mode === "cli";
       const manualInputBlock = h("div", { class: "connection-manual-box" },
-        s.provider === "cloudflare" ? field("资源类型", h("select", { class: "connection-select", "aria-label": "资源类型", onchange: (ev) => { d.resourceType = ev.target.value; } }, h("option", { value: "account", selected: d.resourceType === "account" }, "账号 · Workers / Pages"), h("option", { value: "zone", selected: d.resourceType === "zone" }, "域名区域 · DNS"))) : null,
-        field(s.provider === "github" ? "仓库网址或 owner/repo" : s.provider === "google" ? "日历 ID 或邮箱" : s.provider === "aliyun" ? "资源标识" : "账号 ID 或区域 ID",
+        s.provider === "cloudflare" ? field(_t("资源类型"), h("select", { class: "connection-select", "aria-label": _t("资源类型"), onchange: (ev) => { d.resourceType = ev.target.value; } }, h("option", { value: "account", selected: d.resourceType === "account" }, _t("账号 · Workers / Pages")), h("option", { value: "zone", selected: d.resourceType === "zone" }, _t("域名区域 · DNS")))) : null,
+        field(s.provider === "github" ? _t("仓库网址或 owner/repo") : s.provider === "google" ? _t("日历 ID 或邮箱") : s.provider === "aliyun" ? _t("资源标识") : _t("账号 ID 或区域 ID"),
           h("div", { class: "input-row" },
-            h("input", { class: "connection-input", type: "text", "aria-label": "添加资源", value: d.resourceInput, placeholder: s.provider === "github" ? "https://github.com/owner/repo" : s.provider === "google" ? "primary 或 你的邮箱" : s.provider === "aliyun" ? "domain:example.com" : "32 位 ID", autocapitalize: "off", spellcheck: "false", oninput: (ev) => { d.resourceInput = ev.target.value; }, onkeydown: (ev) => { if (ev.key === "Enter") { ev.preventDefault(); connectionAddResource(); } } }),
-            h("button", { class: "btn", type: "button", onclick: connectionAddResource }, "添加资源"))),
-        s.provider === "cloudflare" ? h("details", { class: "connection-subfold" }, h("summary", {}, h("span", {}, "在哪里找到 ID？"), h("span", { class: "connection-fold-arrow", "aria-hidden": "true" }, "›")), h("div", { class: "connection-subfold-body" }, h("p", { class: "muted small" }, "在 Cloudflare 控制台账号首页可复制 Account ID，进入域名概览可复制 Zone ID。"), connectionLink("https://developers.cloudflare.com/fundamentals/account/find-account-and-zone-ids/", "查看官方位置指引 ↗"))) : null);
+            h("input", { class: "connection-input", type: "text", "aria-label": _t("添加资源"), value: d.resourceInput, placeholder: s.provider === "github" ? "https://github.com/owner/repo" : s.provider === "google" ? _t("primary 或 你的邮箱") : s.provider === "aliyun" ? "domain:example.com" : _t("32 位 ID"), autocapitalize: "off", spellcheck: "false", oninput: (ev) => { d.resourceInput = ev.target.value; }, onkeydown: (ev) => { if (ev.key === "Enter") { ev.preventDefault(); connectionAddResource(); } } }),
+            h("button", { class: "btn", type: "button", onclick: connectionAddResource }, _t("添加资源")))),
+        s.provider === "cloudflare" ? h("details", { class: "connection-subfold" }, h("summary", {}, h("span", {}, _t("在哪里找到 ID？")), h("span", { class: "connection-fold-arrow", "aria-hidden": "true" }, "›")), h("div", { class: "connection-subfold-body" }, h("p", { class: "muted small" }, _t("在 Cloudflare 控制台账号首页可复制 Account ID，进入域名概览可复制 Zone ID。")), connectionLink("https://developers.cloudflare.com/fundamentals/account/find-account-and-zone-ids/", _t("查看官方位置指引 ↗")))) : null);
       body = [
         isFastCli ? h("div", { class: "connection-detected" },
-          h("div", {}, h("strong", {}, `已检测到本机账号${cli.account ? ` ${cli.account}` : ""}`), h("span", {}, `将导入本机 ${connectionModeLabel(service, "cli")} 登录态，无需手动建令牌`)),
-          h("button", { class: "btn-link connection-detected-switch", type: "button", onclick: () => connectionSwitchWizardMode("api") }, "改用访问令牌")) : null,
+          h("div", {}, h("strong", {}, _t("已检测到本机账号{v1}", { v1: cli.account ? ` ${cli.account}` : "" })), h("span", {}, _t("将导入本机 {v1} 登录态，无需手动建令牌", { v1: connectionModeLabel(service, "cli") }))),
+          h("button", { class: "btn-link connection-detected-switch", type: "button", onclick: () => connectionSwitchWizardMode("api") }, _t("改用访问令牌"))) : null,
         h("div", { class: "connection-step-head" },
-          h("h2", {}, s.provider === "github" ? "允许合己访问哪些仓库？" : s.provider === "google" ? "允许访问哪些日历与邮箱？" : s.provider === "aliyun" ? "允许访问哪些实例与域名？" : "允许访问哪些账号或域名？"),
-          h("p", { class: "muted" }, "仅限你勾选或添加的范围，建立后默认只读。")),
-        s.provider === "aliyun" ? field("读取实例的地域", h("select", { class: "connection-select", "aria-label": "阿里云地域", onchange: (ev) => { d.region = ev.target.value; } }, h("option", { value: "", selected: !d.region }, "当前配置的默认地域"), (s.available || []).filter((r) => r.startsWith("region:")).map((r) => h("option", { value: r.slice(7), selected: r.slice(7) === d.region }, r.slice(7)))), "切换地域后点「读取可访问资源」即可补充该地域实例。") : null,
+          h("h2", {}, s.provider === "github" ? _t("允许合己访问哪些仓库？") : s.provider === "google" ? _t("允许访问哪些日历与邮箱？") : s.provider === "aliyun" ? _t("允许访问哪些实例与域名？") : _t("允许访问哪些账号或域名？")),
+          h("p", { class: "muted" }, _t("仅限你勾选或添加的范围，建立后默认只读。"))),
+        s.provider === "aliyun" ? field(_t("读取实例的地域"), h("select", { class: "connection-select", "aria-label": _t("阿里云地域"), onchange: (ev) => { d.region = ev.target.value; } }, h("option", { value: "", selected: !d.region }, _t("当前配置的默认地域")), (s.available || []).filter((r) => r.startsWith("region:")).map((r) => h("option", { value: r.slice(7), selected: r.slice(7) === d.region }, r.slice(7)))), _t("切换地域后点「读取可访问资源」即可补充该地域实例。")) : null,
         showAvailableFirst ? h("div", { class: "connection-available" },
           h("div", { class: "connection-actions" },
-            h("button", { class: "btn small", type: "button", disabled: s.availableBusy, onclick: () => void connectionLoadAvailable() }, s.availableBusy ? "读取中…" : "读取可访问资源"),
-            s.provider === "aliyun" ? h("button", { class: "btn small", type: "button", disabled: s.availableBusy, onclick: () => void connectionLoadAvailable("domain") }, "读取注册域名") : null),
-          s.available ? (s.available.length ? h("div", { class: "connection-check-list", "aria-label": "可访问资源" }, s.available.map((value) => {
+            h("button", { class: "btn small", type: "button", disabled: s.availableBusy, onclick: () => void connectionLoadAvailable() }, s.availableBusy ? _t("读取中…") : _t("读取可访问资源")),
+            s.provider === "aliyun" ? h("button", { class: "btn small", type: "button", disabled: s.availableBusy, onclick: () => void connectionLoadAvailable("domain") }, _t("读取注册域名")) : null),
+          s.available ? (s.available.length ? h("div", { class: "connection-check-list", "aria-label": _t("可访问资源") }, s.available.map((value) => {
             const checked = d.resources.includes(value);
             return h("label", { class: "connection-pick-row" },
-              h("input", { type: "checkbox", checked, onchange: (ev) => { if (ev.target.checked) { if (d.resources.length < 20 && !d.resources.includes(value)) d.resources.push(value); else if (d.resources.length >= 20) s.error = "每个连接最多添加 20 个资源。"; } else { const at = d.resources.indexOf(value); if (at >= 0) d.resources.splice(at, 1); } connectionRerender(); } }),
+              h("input", { type: "checkbox", checked, onchange: (ev) => { if (ev.target.checked) { if (d.resources.length < 20 && !d.resources.includes(value)) d.resources.push(value); else if (d.resources.length >= 20) s.error = _t("每个连接最多添加 20 个资源。"); } else { const at = d.resources.indexOf(value); if (at >= 0) d.resources.splice(at, 1); } connectionRerender(); } }),
               h("div", { class: "connection-pick-text" }, h("strong", {}, connectionResourceLabel(value)), h("small", {}, connectionResourceKind(value))));
-          })) : h("p", { class: "muted small" }, "未读到可勾选的资源，可展开下方手动添加。")) : null) : null,
+          })) : h("p", { class: "muted small" }, _t("未读到可勾选的资源，可展开下方手动添加。"))) : null) : null,
         showAvailableFirst && s.provider !== "google"
           ? h("details", { class: "connection-subfold", open: (s.manualOpen || (s.available !== null && !s.available.length)) ? true : null, ontoggle: (ev) => { s.manualOpen = ev.target.open; } },
-            h("summary", {}, h("span", {}, "手动输入其他资源"), h("span", { class: "connection-fold-arrow", "aria-hidden": "true" }, "›")),
+            h("summary", {}, h("span", {}, _t("手动输入其他资源")), h("span", { class: "connection-fold-arrow", "aria-hidden": "true" }, "›")),
             h("div", { class: "connection-subfold-body" }, manualInputBlock))
           : manualInputBlock,
-        d.resources.length ? h("div", { class: "connection-resources", "aria-label": "已添加资源" },
-          h("span", { class: "field-label" }, `已选择（${d.resources.length}）`),
+        d.resources.length ? h("div", { class: "connection-resources", "aria-label": _t("已添加资源") },
+          h("span", { class: "field-label" }, _t("已选择（{length}）", { length: d.resources.length })),
           h("div", { class: "connection-selected-list" }, d.resources.map((resource, index) => h("div", { class: "connection-resource-row" },
             h("span", { class: "connection-resource-code" }, connectionResourceLabel(resource)),
-            h("button", { class: "btn-link", type: "button", "aria-label": `移除 ${connectionResourceLabel(resource)}`, onclick: () => { d.resources.splice(index, 1); connectionRerender(); } }, "移除"))))) : null,
-        field("账号名称", h("input", { class: "connection-input", type: "text", "aria-label": "账号名称", value: d.label, maxlength: 80, oninput: (ev) => { d.label = ev.target.value; } }), "多个账号靠名称区分。"),
+            h("button", { class: "btn-link", type: "button", "aria-label": _t("移除 {v1}", { v1: connectionResourceLabel(resource) }), onclick: () => { d.resources.splice(index, 1); connectionRerender(); } }, _t("移除")))))) : null,
+        field(_t("账号名称"), h("input", { class: "connection-input", type: "text", "aria-label": _t("账号名称"), value: d.label, maxlength: 80, oninput: (ev) => { d.label = ev.target.value; } }), _t("多个账号靠名称区分。")),
       ];
     } else {
       body = [
         h("div", { class: "connection-step-head" },
-          h("h2", {}, connectionGoogleAuth() ? "核对范围后，前往 Google 授权" : "确认并建立连接"),
-          h("p", { class: "muted" }, connectionGoogleAuth() ? "授权后将自动验证邮箱可读性；发信仍需逐次确认。" : "将验证账号身份与所选资源可读性，不会执行任何修改。")),
+          h("h2", {}, connectionGoogleAuth() ? _t("核对范围后，前往 Google 授权") : _t("确认并建立连接")),
+          h("p", { class: "muted" }, connectionGoogleAuth() ? _t("授权后将自动验证邮箱可读性；发信仍需逐次确认。") : _t("将验证账号身份与所选资源可读性，不会执行任何修改。"))),
         h("dl", { class: "connection-status connection-kv" },
-          h("dt", {}, "服务与账号"), h("dd", {}, `${p.name} · ${d.label}`),
-          h("dt", {}, "连接方式"), h("dd", {}, connectionModeLabel(service, s.mode)),
-          s.provider === "aliyun" ? h("dt", {}, "登录配置") : null, s.provider === "aliyun" ? h("dd", {}, d.profile) : null,
-          connectionGoogleAuth() ? h("dt", {}, "授权范围") : null, connectionGoogleAuth() ? h("dd", {}, (d.scopes || ["gmail.readonly"]).map((id) => GOOGLE_SCOPE_OPTIONS.find((o) => o.id === id)?.label?.replace("（必选）", "") || id).join("、")) : null,
-          h("dt", {}, "允许访问"), h("dd", {}, d.resources.map((r) => h("div", {}, connectionResourceLabel(r)))),
-          h("dt", {}, "默认权限"), h("dd", {}, connectionGoogleAuth() ? "只读默认可用，起草/发信逐次确认" : "仅只读（写操作需连接后单独开启并逐次确认）")),
-        s.mode === "cli" && s.provider === "cloudflare" ? h("p", { class: "muted small" }, "平台会用本机 Cloudflare 登录身份创建一枚 90 天有效、仅覆盖上述范围的专属令牌；断开连接时自动撤销。") : null,
+          h("dt", {}, _t("服务与账号")), h("dd", {}, `${p.name} · ${d.label}`),
+          h("dt", {}, _t("连接方式")), h("dd", {}, connectionModeLabel(service, s.mode)),
+          s.provider === "aliyun" ? h("dt", {}, _t("登录配置")) : null, s.provider === "aliyun" ? h("dd", {}, d.profile) : null,
+          connectionGoogleAuth() ? h("dt", {}, _t("授权范围")) : null, connectionGoogleAuth() ? h("dd", {}, (d.scopes || ["gmail.readonly"]).map((id) => GOOGLE_SCOPE_OPTIONS.find((o) => o.id === id)?.label?.replace("（必选）", "") || id).join("、")) : null,
+          h("dt", {}, _t("允许访问")), h("dd", {}, d.resources.map((r) => h("div", {}, connectionResourceLabel(r)))),
+          h("dt", {}, _t("默认权限")), h("dd", {}, connectionGoogleAuth() ? _t("只读默认可用，起草/发信逐次确认") : _t("仅只读（写操作需连接后单独开启并逐次确认）"))),
+        s.mode === "cli" && s.provider === "cloudflare" ? h("p", { class: "muted small" }, _t("平台会用本机 Cloudflare 登录身份创建一枚 90 天有效、仅覆盖上述范围的专属令牌；断开连接时自动撤销。")) : null,
       ];
     }
     const isLast = s.step === stepKeys.length;
-    const submitLabel = s.busy ? "验证中…" : isLast ? (connectionGoogleAuth() ? "去 Google 授权" : s.mode !== "cli" ? "验证并连接" : (s.provider === "google" || s.provider === "aliyun") ? "保存并连接" : "导入并连接") : "下一步";
+    const submitLabel = s.busy ? _t("验证中…") : isLast ? (connectionGoogleAuth() ? _t("去 Google 授权") : s.mode !== "cli" ? _t("验证并连接") : (s.provider === "google" || s.provider === "aliyun") ? _t("保存并连接") : _t("导入并连接")) : _t("下一步");
     return h("div", { class: "connection-wizard" },
-      !phone.matches ? h("button", { class: "btn-link connection-back-inline", type: "button", onclick: () => connectionBack({ toHome: true }) }, "‹ 返回服务连接") : null,
-      h("div", { class: "connection-progress", "aria-label": `连接进度：第 ${s.step} 步，共 ${stepKeys.length} 步` },
+      !phone.matches ? h("button", { class: "btn-link connection-back-inline", type: "button", onclick: () => connectionBack({ toHome: true }) }, _t("‹ 返回服务连接")) : null,
+      h("div", { class: "connection-progress", "aria-label": _t("连接进度：第 {step} 步，共 {length} 步", { step: s.step, length: stepKeys.length }) },
         stepLabels.map((label, index) => h("span", { class: index + 1 === s.step ? "current" : index + 1 < s.step ? "done" : "", "aria-current": index + 1 === s.step ? "step" : null },
           h("span", { class: "connection-step-num" }, String(index + 1)),
           h("span", {}, label)))),
@@ -6822,14 +6844,14 @@
         s.error ? h("div", { role: "alert", class: "connection-banner is-bad" },
           h("div", { class: "connection-banner-text" },
             h("strong", {}, s.error),
-            h("span", {}, `账号名称与资源草稿已保留。${key === "auth" && s.mode !== "cli" && !connectionGoogleAuth() ? "请重新输入令牌后继续。" : ""}`))) : null,
+            h("span", {}, _t("账号名称与资源草稿已保留。{v1}", { v1: key === "auth" && s.mode !== "cli" && !connectionGoogleAuth() ? _t("请重新输入令牌后继续。") : "" })))) : null,
         h("div", { class: "connection-actions connection-wizard-actions" },
-          h("button", { class: "btn", type: "button", disabled: s.busy, onclick: () => connectionBack() }, "取消"),
-          s.step > 1 ? h("button", { class: "btn", type: "button", disabled: s.busy, onclick: () => { s.step--; s.error = ""; connectionRerender(); } }, "上一步") : null,
+          h("button", { class: "btn", type: "button", disabled: s.busy, onclick: () => connectionBack() }, _t("取消")),
+          s.step > 1 ? h("button", { class: "btn", type: "button", disabled: s.busy, onclick: () => { s.step--; s.error = ""; connectionRerender(); } }, _t("上一步")) : null,
           h("button", { class: "btn primary", type: "submit", disabled: s.busy }, submitLabel))));
   }
   function connectionOpenUseSheet(c) {
-    if (!c.resources?.length) { announce("这个账号还没有配置可访问资源"); return; }
+    if (!c.resources?.length) { announce(_t("这个账号还没有配置可访问资源")); return; }
     if (c.resources.length === 1) { void connectionTry(c, c.resources[0]); return; }
     document.querySelector("dialog.connection-use-sheet")?.close();
     const previous = document.activeElement;
@@ -6841,22 +6863,22 @@
       h("span", { class: "connection-resource-code" }, connectionResourceLabel(r)))));
     dialog.append(
       h("div", { class: "connection-sheet-head" },
-        h("h3", { id: "connection-use-sheet-title" }, "选择本次使用的资源"),
-        h("button", { class: "btn small", type: "button", onclick: close }, "关闭")),
+        h("h3", { id: "connection-use-sheet-title" }, _t("选择本次使用的资源")),
+        h("button", { class: "btn small", type: "button", onclick: close }, _t("关闭"))),
       list,
-      h("button", { class: "btn primary", type: "button", onclick: () => { close(); void connectionTry(c, selected); } }, "进入新会话"));
+      h("button", { class: "btn primary", type: "button", onclick: () => { close(); void connectionTry(c, selected); } }, _t("进入新会话")));
     dialog.addEventListener("close", () => { dialog.remove(); if (previous?.isConnected) previous.focus(); }, { once: true });
     document.body.append(dialog);
     dialog.showModal();
   }
   function connectionTask(c, resource) {
-    if (c.provider === "github") return "汇总这个仓库待处理的 Issue，并标注来源。";
-    if (c.provider === "aliyun") return resource.startsWith("domain:") ? "查看这个域名的状态、到期时间和自动续费情况。" : resource.startsWith("region:") ? "查询这个地域的 ECS 和轻量服务器实例、状态与到期时间。" : "查看这台服务器的状态和到期时间。";
-    if (c.provider === "google") return resource.startsWith("mailbox:") ? "帮我查看最近的未读邮件摘要。" : "查看今天的日历日程安排。";
-    return resource.startsWith("zone:") ? "查看这个域名区域当前的 DNS 记录。" : "列出这个账号的 Pages 项目。";
+    if (c.provider === "github") return _t("汇总这个仓库待处理的 Issue，并标注来源。");
+    if (c.provider === "aliyun") return resource.startsWith("domain:") ? _t("查看这个域名的状态、到期时间和自动续费情况。") : resource.startsWith("region:") ? _t("查询这个地域的 ECS 和轻量服务器实例、状态与到期时间。") : _t("查看这台服务器的状态和到期时间。");
+    if (c.provider === "google") return resource.startsWith("mailbox:") ? _t("帮我查看最近的未读邮件摘要。") : _t("查看今天的日历日程安排。");
+    return resource.startsWith("zone:") ? _t("查看这个域名区域当前的 DNS 记录。") : _t("列出这个账号的 Pages 项目。");
   }
   function connectionReference(c, resource) {
-    return `请通过平台外部能力工具，使用「${c.label}」（${connectionLabel(c.provider)} 账号：${c.account}，连接 ID：${c.id}），本次访问资源 ${resource}。如该账号或资源不可用，请说明原因，不要自动改用其他账号。`;
+    return _t("请通过平台外部能力工具，使用「{label}」（{v2} 账号：{account}，连接 ID：{id}），本次访问资源 {resource}。如该账号或资源不可用，请说明原因，不要自动改用其他账号。", { label: c.label, v2: connectionLabel(c.provider), account: c.account, id: c.id, resource });
   }
   async function connectionTry(c, resource) {
     const s = connectionsState; if (s.busy) return;
@@ -6866,7 +6888,7 @@
       if (typeof rtStartNewSession !== "function") throw new Error("NEW_SESSION_UNAVAILABLE");
       const reference = connectionReference(c, resource);
       rtStartNewSession(`${connectionTask(c, resource)}\n\n${reference}`);
-    } catch { s.error = "新建会话暂时无法打开，请重试。"; }
+    } catch { s.error = _t("新建会话暂时无法打开，请重试。"); }
     finally { s.busy = false; connectionRerender(); }
   }
   function connectionManage() {
@@ -6874,16 +6896,16 @@
     const accounts = s.connections.filter((c) => (s.accountId ? c.id === s.accountId : c.provider === s.provider));
     if (!accounts.length) {
       if (!s.loaded && s.loading) {
-        return h("div", { class: "connections-view" }, h("section", { class: "card settings-rows" }, skeletonRows(3, "正在读取账号详情…")));
+        return h("div", { class: "connections-view" }, h("section", { class: "card settings-rows" }, skeletonRows(3, _t("正在读取账号详情…"))));
       }
       if (enhancementAccountRoute()) {
         return h("div", { class: "connections-view" },
-          !phone.matches ? h("button", { class: "btn-link connection-back-inline", type: "button", onclick: () => connectionBack({ toHome: true }) }, "‹ 返回服务连接") : null,
+          !phone.matches ? h("button", { class: "btn-link connection-back-inline", type: "button", onclick: () => connectionBack({ toHome: true }) }, _t("‹ 返回服务连接")) : null,
           h("section", { class: "card settings-card empty" },
-            h("strong", {}, "未找到该连接账号"),
-            h("p", { class: "muted small" }, "这个账号可能已断开或不存在。"),
+            h("strong", {}, _t("未找到该连接账号")),
+            h("p", { class: "muted small" }, _t("这个账号可能已断开或不存在。")),
             h("div", { class: "connection-actions" },
-              h("button", { class: "btn", type: "button", onclick: () => connectionBack({ toHome: true }) }, "返回能力增强"))));
+              h("button", { class: "btn", type: "button", onclick: () => connectionBack({ toHome: true }) }, _t("返回能力增强")))));
       }
       s.view = "home"; return connectionsSection();
     }
@@ -6894,11 +6916,11 @@
       const writeCaps = connectionWriteCaps(c);
       const policy = connectionPolicyOf(c);
       const primaryAction = isLive
-        ? h("button", { class: "btn primary", type: "button", disabled: s.busy, onclick: () => connectionOpenUseSheet(c) }, "去会话使用")
+        ? h("button", { class: "btn primary", type: "button", disabled: s.busy, onclick: () => connectionOpenUseSheet(c) }, _t("去会话使用"))
         : (c.status === "needs_reauth" || c.expired)
-          ? h("button", { class: "btn primary", type: "button", disabled: s.busy, onclick: () => connectionStart(c.provider, c, c.mode) }, c.driverId === "google-oauth" ? "重新授权" : "重新连接")
+          ? h("button", { class: "btn primary", type: "button", disabled: s.busy, onclick: () => connectionStart(c.provider, c, c.mode) }, c.driverId === "google-oauth" ? _t("重新授权") : _t("重新连接"))
           : null;
-      const editBtnLabel = c.driverId === "google-oauth" ? "重新授权或调整权限" : c.mode === "cli" ? "更换资源" : "更新令牌或资源";
+      const editBtnLabel = c.driverId === "google-oauth" ? _t("重新授权或调整权限") : c.mode === "cli" ? _t("更换资源") : _t("更新令牌或资源");
       return h("div", { class: "connection-detail-stack" },
         h("section", { class: "card connection-hero" },
           h("div", { class: "connection-hero-id" },
@@ -6911,39 +6933,39 @@
           primaryAction ? h("div", { class: "connection-hero-cta" }, primaryAction) : null),
         c.status === "pending" ? h("div", { class: "connection-banner is-warn" },
           h("div", { class: "connection-banner-text" },
-            h("strong", {}, c.pendingReason === "awaiting_confirmation" ? "候选连接等待确认上线" : "同一资源存在冲突连接"),
-            h("span", {}, c.pendingReason === "awaiting_confirmation" ? "新连接已验证通过，确认切换前旧连接继续正常工作。" : "请选择要保留哪一条连接。")),
+            h("strong", {}, c.pendingReason === "awaiting_confirmation" ? _t("候选连接等待确认上线") : _t("同一资源存在冲突连接")),
+            h("span", {}, c.pendingReason === "awaiting_confirmation" ? _t("新连接已验证通过，确认切换前旧连接继续正常工作。") : _t("请选择要保留哪一条连接。"))),
           c.pendingReason === "awaiting_confirmation" ? h("div", { class: "connection-actions" },
-            h("button", { class: "btn primary small", type: "button", disabled: s.busy, onclick: () => void connectionAction(async () => { await api(`/api/capabilities/connections/${encodeURIComponent(c.id)}/switch/confirm`, { method: "POST", body: JSON.stringify({ candidateId: c.id }) }); }) }, "确认切换"),
-            h("button", { class: "btn small", type: "button", disabled: s.busy, onclick: () => { if (confirm("取消这条候选连接？已验证的凭据会被删除，现有连接不受影响。")) void connectionAction(async () => { await api(`/api/capabilities/connections/${encodeURIComponent(c.id)}`, { method: "DELETE" }); }); } }, "取消候选")) : null) : null,
+            h("button", { class: "btn primary small", type: "button", disabled: s.busy, onclick: () => void connectionAction(async () => { await api(`/api/capabilities/connections/${encodeURIComponent(c.id)}/switch/confirm`, { method: "POST", body: JSON.stringify({ candidateId: c.id }) }); }) }, _t("确认切换")),
+            h("button", { class: "btn small", type: "button", disabled: s.busy, onclick: () => { if (confirm(_t("取消这条候选连接？已验证的凭据会被删除，现有连接不受影响。"))) void connectionAction(async () => { await api(`/api/capabilities/connections/${encodeURIComponent(c.id)}`, { method: "DELETE" }); }); } }, _t("取消候选"))) : null) : null,
         c.identityVerified === false ? h("div", { class: "connection-banner is-warn" },
           h("div", { class: "connection-banner-text" },
-            h("strong", {}, "身份待确认"),
-            h("span", {}, "本机命令行未返回可核对账号，当前仅支持只读操作；重新登录后刷新连接即可恢复。"))) : null,
+            h("strong", {}, _t("身份待确认")),
+            h("span", {}, _t("本机命令行未返回可核对账号，当前仅支持只读操作；重新登录后刷新连接即可恢复。")))) : null,
         h("div", { class: "settings-group-head" },
-          h("h3", { class: "settings-group-label" }, `允许访问的资源（${c.resources.length}）`),
-          h("button", { class: "btn-link", type: "button", disabled: s.busy, onclick: () => connectionStart(c.provider, c, c.mode) }, "调整资源")),
-        h("section", { class: "card settings-rows", "aria-label": "允许访问的资源" },
+          h("h3", { class: "settings-group-label" }, _t("允许访问的资源（{length}）", { length: c.resources.length })),
+          h("button", { class: "btn-link", type: "button", disabled: s.busy, onclick: () => connectionStart(c.provider, c, c.mode) }, _t("调整资源"))),
+        h("section", { class: "card settings-rows", "aria-label": _t("允许访问的资源") },
           c.resources.length
             ? c.resources.map((r) => h("div", { class: "settings-row" },
               h("div", { class: "settings-row-text" }, h("span", { class: "connection-resource-code" }, connectionResourceLabel(r))),
               h("span", { class: "connection-row-tag" }, connectionResourceKind(r))))
-            : h("div", { class: "settings-row" }, h("p", { class: "muted small" }, "暂未配置可访问资源。"))),
+            : h("div", { class: "settings-row" }, h("p", { class: "muted small" }, _t("暂未配置可访问资源。")))),
         h("div", { class: "settings-group-head" },
-          h("h3", { class: "settings-group-label" }, "操作权限"),
-          h("span", { class: "connection-group-meta" }, "只读默认开启，写操作按需授权")),
-        h("section", { class: "card settings-rows", "aria-label": "操作权限" },
+          h("h3", { class: "settings-group-label" }, _t("操作权限")),
+          h("span", { class: "connection-group-meta" }, _t("只读默认开启，写操作按需授权"))),
+        h("section", { class: "card settings-rows", "aria-label": _t("操作权限") },
           h("div", { class: "settings-row" },
             h("div", { class: "settings-row-text" },
-              h("b", {}, "基础读取"),
-              h("p", {}, readCaps.length ? readCaps.map((cap) => cap.title).join("、") : "查看已授权资源的基础信息（具体权限以令牌或账号实际范围为准）")),
-            h("span", { class: "connection-row-tag" }, "默认开启")),
+              h("b", {}, _t("基础读取")),
+              h("p", {}, readCaps.length ? readCaps.map((cap) => cap.title).join("、") : _t("查看已授权资源的基础信息（具体权限以令牌或账号实际范围为准）"))),
+            h("span", { class: "connection-row-tag" }, _t("默认开启"))),
           ...(c.status === "connected" ? writeCaps.map((cap) => {
             const opened = policy ? policy.allowedCapabilityIds.includes(cap.id) : false;
             return h("label", { class: "settings-row" },
               h("div", { class: "settings-row-text" },
                 h("b", {}, cap.title),
-                h("p", {}, "开启后，每次执行前仍会向你逐次确认")),
+                h("p", {}, _t("开启后，每次执行前仍会向你逐次确认"))),
               h("input", {
                 type: "checkbox", role: "switch", class: "settings-switch", "aria-label": cap.title, checked: opened, disabled: s.busy,
                 onchange: (ev) => {
@@ -6954,32 +6976,32 @@
                 },
               }));
           }) : [])),
-        h("section", { class: "card settings-rows", "aria-label": "连接信息与高级操作" },
+        h("section", { class: "card settings-rows", "aria-label": _t("连接信息与高级操作") },
           h("details", { class: "connection-fold" },
             h("summary", {},
-              h("span", {}, "连接信息与高级操作"),
+              h("span", {}, _t("连接信息与高级操作")),
               h("span", { class: "connection-fold-meta" }, h("span", {}, connectionSourceOf(c)), h("span", { class: "connection-fold-arrow", "aria-hidden": "true" }, "›"))),
             h("div", { class: "connection-fold-body" },
               h("dl", { class: "connection-kv" },
-                h("dt", {}, "连接方式"), h("dd", {}, c.driver?.label || connectionSourceOf(c)),
-                h("dt", {}, "凭据保存"), h("dd", {}, c.custodyLabel || "加密保存在本机"),
-                h("dt", {}, "最近验证"), h("dd", {}, when(c.verifiedAt)),
-                c.expiresAt ? h("dt", {}, "凭据到期") : null, c.expiresAt ? h("dd", {}, when(c.expiresAt)) : null),
+                h("dt", {}, _t("连接方式")), h("dd", {}, c.driver?.label || connectionSourceOf(c)),
+                h("dt", {}, _t("凭据保存")), h("dd", {}, c.custodyLabel || _t("加密保存在本机")),
+                h("dt", {}, _t("最近验证")), h("dd", {}, when(c.verifiedAt)),
+                c.expiresAt ? h("dt", {}, _t("凭据到期")) : null, c.expiresAt ? h("dd", {}, when(c.expiresAt)) : null),
               h("div", { class: "connection-actions" },
-                c.mode === "cli" ? h("button", { class: "btn small", type: "button", disabled: s.busy, onclick: () => void connectionAction(async () => { await api(`/api/capabilities/connections/${encodeURIComponent(c.id)}/refresh`, { method: "POST" }); }) }, "刷新连接") : null,
+                c.mode === "cli" ? h("button", { class: "btn small", type: "button", disabled: s.busy, onclick: () => void connectionAction(async () => { await api(`/api/capabilities/connections/${encodeURIComponent(c.id)}/refresh`, { method: "POST" }); }) }, _t("刷新连接")) : null,
                 h("button", { class: "btn small", type: "button", disabled: s.busy, onclick: () => connectionStart(c.provider, c, c.mode) }, editBtnLabel),
-                isLive && (c.provider === "github" || c.provider === "cloudflare") ? h("button", { class: "btn small", type: "button", disabled: s.busy, onclick: () => connectionSwitch(c, c.mode === "cli" ? "api" : "cli") }, "更换连接方式") : null,
-                h("a", { class: "btn small", href: "#/settings/connectionaudit", onclick: () => { s.filterConnection = c.id; } }, "使用记录")),
+                isLive && (c.provider === "github" || c.provider === "cloudflare") ? h("button", { class: "btn small", type: "button", disabled: s.busy, onclick: () => connectionSwitch(c, c.mode === "cli" ? "api" : "cli") }, _t("更换连接方式")) : null,
+                h("a", { class: "btn small", href: "#/settings/connectionaudit", onclick: () => { s.filterConnection = c.id; } }, _t("使用记录"))),
               c.status === "connected" ? h("div", { class: "connection-danger-zone" },
-                h("p", { class: "muted small" }, "断开后，合己将删除已保存的凭据并停止新调用；本机 CLI 自身登录不受影响。"),
-                h("button", { class: "btn danger small", type: "button", disabled: s.busy, onclick: () => { if (confirm(`断开「${c.label}」？断开后所有会话将停止调用此账号。`)) void connectionAction(async () => { await api(`/api/capabilities/connections/${encodeURIComponent(c.id)}`, { method: "DELETE" }); connectionHome(); }); } }, "断开连接")) : null))));
+                h("p", { class: "muted small" }, _t("断开后，合己将删除已保存的凭据并停止新调用；本机 CLI 自身登录不受影响。")),
+                h("button", { class: "btn danger small", type: "button", disabled: s.busy, onclick: () => { if (confirm(_t("断开「{label}」？断开后所有会话将停止调用此账号。", { label: c.label }))) void connectionAction(async () => { await api(`/api/capabilities/connections/${encodeURIComponent(c.id)}`, { method: "DELETE" }); connectionHome(); }); } }, _t("断开连接"))) : null))));
     };
     return h("div", { class: "connections-view" },
-      !phone.matches ? h("button", { class: "btn-link connection-back-inline", type: "button", onclick: () => connectionBack({ toHome: true }) }, "‹ 返回服务连接") : null,
+      !phone.matches ? h("button", { class: "btn-link connection-back-inline", type: "button", onclick: () => connectionBack({ toHome: true }) }, _t("‹ 返回服务连接")) : null,
       s.view === "success" ? h("div", { class: "connection-banner is-ok", role: "status" },
         h("div", { class: "connection-banner-text" },
-          h("strong", {}, "连接成功"),
-          h("span", {}, "已验证账号与资源可读性，现在可以去会话里试一句真实任务。"))) : null,
+          h("strong", {}, _t("连接成功")),
+          h("span", {}, _t("已验证账号与资源可读性，现在可以去会话里试一句真实任务。")))) : null,
       s.error ? h("div", { class: "connection-banner is-bad", role: "alert" }, h("div", { class: "connection-banner-text" }, h("strong", {}, s.error))) : null,
       ...accounts.map(renderAccount));
   }
@@ -7000,9 +7022,9 @@
         h("div", { class: "settings-row-text" },
           h("div", { class: "connection-title-line" },
             h("b", {}, p.name || service.name),
-            cliReady ? h("span", { class: "connection-ready-hint" }, "本机已登录") : null),
+            cliReady ? h("span", { class: "connection-ready-hint" }, _t("本机已登录")) : null),
           h("p", {}, entry?.description || p.description || service.description)),
-        h("button", { class: `btn small${cliReady ? " connection-btn-soft" : ""}`, type: "button", disabled: s.busy || !s.loaded || s.loading, onclick: () => connectionStart(id, null, entry?.mode) }, "连接"));
+        h("button", { class: `btn small${cliReady ? " connection-btn-soft" : ""}`, type: "button", disabled: s.busy || !s.loaded || s.loading, onclick: () => connectionStart(id, null, entry?.mode) }, _t("连接")));
     };
     const accountRow = (c) => {
       const badge = connectionBadge(c);
@@ -7029,39 +7051,39 @@
       if (existing.length) {
         if (open) {
           rows.push(...existing.map(({ service, entry }) => serviceRow(service, cat.id, entry)));
-          rows.push(h("button", { type: "button", class: "connection-add-more-row", onclick: () => { s.showAddMore = { ...s.showAddMore, [cat.id]: false }; connectionRerender(); } }, "收起"));
+          rows.push(h("button", { type: "button", class: "connection-add-more-row", onclick: () => { s.showAddMore = { ...s.showAddMore, [cat.id]: false }; connectionRerender(); } }, _t("收起")));
         } else {
-          rows.push(h("button", { type: "button", class: "connection-add-more-row", onclick: () => { s.showAddMore = { ...s.showAddMore, [cat.id]: true }; connectionRerender(); } }, "＋ 为已连接的服务添加其他账号"));
+          rows.push(h("button", { type: "button", class: "connection-add-more-row", onclick: () => { s.showAddMore = { ...s.showAddMore, [cat.id]: true }; connectionRerender(); } }, _t("＋ 为已连接的服务添加其他账号")));
         }
       }
       return h("div", { class: "svc-group", "data-connection-category": cat.id },
         h("div", { class: "settings-group-head" },
           h("h2", { class: "settings-group-label" }, cat.label),
-          h("span", { class: "connection-group-meta" }, accounts.length ? `${accounts.length} 个账号` : cat.desc)),
-        h("section", { class: "card settings-rows connection-service-list", "aria-label": `${cat.label}服务` }, ...rows));
+          h("span", { class: "connection-group-meta" }, accounts.length ? _t("{length} 个账号", { length: accounts.length }) : cat.desc)),
+        h("section", { class: "card settings-rows connection-service-list", "aria-label": _t("{label}服务", { label: cat.label }) }, ...rows));
     }) : [];
     return h("div", { class: "connections-view" },
       s.error ? h("div", { role: "alert", class: "connection-banner is-bad" },
         h("div", { class: "connection-banner-text" }, h("strong", {}, s.error)),
-        h("button", { class: "btn small", type: "button", onclick: () => void loadConnections() }, "重试")) : null,
+        h("button", { class: "btn small", type: "button", onclick: () => void loadConnections() }, _t("重试"))) : null,
       s.notice ? h("div", { role: "status", class: "connection-banner is-ok" },
         h("div", { class: "connection-banner-text" }, h("span", {}, s.notice))) : null,
       attention ? h("div", { role: "status", class: "connection-banner is-warn" },
         h("div", { class: "connection-banner-text" },
-          h("strong", {}, attention.status === "pending" ? `${attention.label} 待确认` : `${attention.label} 需要重新授权`),
-          h("span", {}, attention.status === "pending" ? "有一条候选连接等待确认上线。" : "凭据已过期或失效，重新授权后即可恢复使用。")),
-        h("button", { class: "btn primary small", type: "button", onclick: () => { if (attention.status === "pending") connectionOpenAccount(attention); else connectionStart(attention.provider, attention, attention.mode); } }, attention.status === "pending" ? "去处理" : "重新授权")) : null,
-      !s.loaded && s.loading ? h("section", { class: "card settings-rows" }, skeletonRows(3, "正在读取服务连接…")) : null,
+          h("strong", {}, attention.status === "pending" ? _t("{label} 待确认", { label: attention.label }) : _t("{label} 需要重新授权", { label: attention.label })),
+          h("span", {}, attention.status === "pending" ? _t("有一条候选连接等待确认上线。") : _t("凭据已过期或失效，重新授权后即可恢复使用。"))),
+        h("button", { class: "btn primary small", type: "button", onclick: () => { if (attention.status === "pending") connectionOpenAccount(attention); else connectionStart(attention.provider, attention, attention.mode); } }, attention.status === "pending" ? _t("去处理") : _t("重新授权"))) : null,
+      !s.loaded && s.loading ? h("section", { class: "card settings-rows" }, skeletonRows(3, _t("正在读取服务连接…"))) : null,
       ...categoryGroups,
       (() => {
-        if (!resourcesPanelReady()) return h("div", { class: "svc-group" }, resourcePanelPlaceholder("模型搜索增强"));
+        if (!resourcesPanelReady()) return h("div", { class: "svc-group" }, resourcePanelPlaceholder(_t("模型搜索增强")));
         return window.piResourcePanels.search();
       })(),
       s.loaded && connectedLegacy.length ? h("div", { class: "svc-group" },
-        h("div", { class: "settings-group-head" }, h("h2", { class: "settings-group-label" }, "其他已有接入")),
+        h("div", { class: "settings-group-head" }, h("h2", { class: "settings-group-label" }, _t("其他已有接入"))),
         h("section", { class: "card settings-rows" }, connectedLegacy.map((x) => h("div", { class: "settings-row" },
           h("div", { class: "settings-row-text" }, h("b", {}, x.name), h("p", {}, x.detail)),
-          h("span", { class: "badge ok" }, "已连接"))))) : null);
+          h("span", { class: "badge ok" }, _t("已连接")))))) : null);
   }
   async function loadConnectionAudit() {
     const s = connectionsState; s.auditLoaded = true;
@@ -7071,28 +7093,28 @@
   }
   function connectionAuditSection() {
     const s = connectionsState; if (!s.loaded && !s.loading && !s.error) void loadConnections(); if (!s.auditLoaded) void loadConnectionAudit();
-    const connection = h("select", { class: "connection-select", "aria-label": "按连接筛选", onchange: (ev) => { s.filterConnection = ev.target.value; connectionRerender(); } }, h("option", { value: "" }, "全部账号"), s.connections.map((c) => h("option", { value: c.id, selected: s.filterConnection === c.id }, c.label)));
-    const session = h("select", { class: "connection-select", "aria-label": "按会话筛选", onchange: (ev) => { s.filterSession = ev.target.value; connectionRerender(); } }, h("option", { value: "" }, "全部会话"), s.sessions.map((x) => h("option", { value: x.id, selected: s.filterSession === x.id }, x.title || x.id)));
-    const names = { "connection.connect": "连接账号", "connection.import": "导入连接", "connection.switch": "切换连接", "connection.disconnect": "断开连接", "connection.verify": "验证账号", "grant.create": "新增授权", "grant.revoke": "撤销授权", "approval.request": "请求确认", "approval.decision": "确认决定", invoke: "使用能力" };
-    const outcomes = { connected: { text: "已连接", cls: "ok" }, disconnected: { text: "已断开", cls: "" }, succeeded: { text: "成功", cls: "ok" }, failed: { text: "失败", cls: "bad" }, denied: { text: "已拒绝", cls: "bad" }, pending: { text: "等待确认", cls: "warn" }, approved: { text: "已确认", cls: "ok" }, AUTH_FAILED: { text: "凭据无效", cls: "bad" }, TIMEOUT: { text: "请求超时", cls: "bad" } };
+    const connection = h("select", { class: "connection-select", "aria-label": _t("按连接筛选"), onchange: (ev) => { s.filterConnection = ev.target.value; connectionRerender(); } }, h("option", { value: "" }, _t("全部账号")), s.connections.map((c) => h("option", { value: c.id, selected: s.filterConnection === c.id }, c.label)));
+    const session = h("select", { class: "connection-select", "aria-label": _t("按会话筛选"), onchange: (ev) => { s.filterSession = ev.target.value; connectionRerender(); } }, h("option", { value: "" }, _t("全部会话")), s.sessions.map((x) => h("option", { value: x.id, selected: s.filterSession === x.id }, x.title || x.id)));
+    const names = { "connection.connect": _t("连接账号"), "connection.import": _t("导入连接"), "connection.switch": _t("切换连接"), "connection.disconnect": _t("断开连接"), "connection.verify": _t("验证账号"), "grant.create": _t("新增授权"), "grant.revoke": _t("撤销授权"), "approval.request": _t("请求确认"), "approval.decision": _t("确认决定"), invoke: _t("使用能力") };
+    const outcomes = { connected: { text: _t("已连接"), cls: "ok" }, disconnected: { text: _t("已断开"), cls: "" }, succeeded: { text: _t("成功"), cls: "ok" }, failed: { text: _t("失败"), cls: "bad" }, denied: { text: _t("已拒绝"), cls: "bad" }, pending: { text: _t("等待确认"), cls: "warn" }, approved: { text: _t("已确认"), cls: "ok" }, AUTH_FAILED: { text: _t("凭据无效"), cls: "bad" }, TIMEOUT: { text: _t("请求超时"), cls: "bad" } };
     const rows = s.audit.filter((a) => (!s.filterConnection || a.connectionId === s.filterConnection) && (!s.filterSession || a.actor === s.filterSession));
     return h("div", { class: "connections-view" },
-      !phone.matches ? h("a", { class: "btn-link connection-back-inline", href: "#/settings/enhancement" }, "‹ 返回服务连接") : null,
+      !phone.matches ? h("a", { class: "btn-link connection-back-inline", href: "#/settings/enhancement" }, _t("‹ 返回服务连接")) : null,
       h("div", { class: "connection-filters" }, connection, session),
-      h("p", { class: "settings-note" }, "仅记录账号、资源、操作类型和结果，不包含凭据与正文内容。"),
+      h("p", { class: "settings-note" }, _t("仅记录账号、资源、操作类型和结果，不包含凭据与正文内容。")),
       s.error ? h("div", { role: "alert", class: "connection-banner is-bad" }, h("div", { class: "connection-banner-text" }, h("strong", {}, s.error))) : null,
       !rows.length
-        ? h("section", { class: "card settings-card empty" }, h("strong", {}, "暂无使用记录"), h("p", { class: "muted small" }, "连接账号或在会话中使用外部服务后，记录会出现在这里。"))
-        : h("section", { class: "card settings-rows", "aria-label": "使用记录列表" }, rows.map((a) => {
-          const out = outcomes[a.outcome] || { text: ["grant.create", "grant.revoke"].includes(a.event) ? "已记录" : (a.outcome || "已记录"), cls: "" };
+        ? h("section", { class: "card settings-card empty" }, h("strong", {}, _t("暂无使用记录")), h("p", { class: "muted small" }, _t("连接账号或在会话中使用外部服务后，记录会出现在这里。")))
+        : h("section", { class: "card settings-rows", "aria-label": _t("使用记录列表") }, rows.map((a) => {
+          const out = outcomes[a.outcome] || { text: ["grant.create", "grant.revoke"].includes(a.event) ? _t("已记录") : (a.outcome || _t("已记录")), cls: "" };
           const acctLabel = s.connections.find((c) => c.id === a.connectionId)?.label || "";
-          const capTitle = s.catalog.find((c) => c.id === a.capabilityId)?.title || names[a.event] || "连接操作";
+          const capTitle = s.catalog.find((c) => c.id === a.capabilityId)?.title || names[a.event] || _t("连接操作");
           const metaParts = [acctLabel, a.resource ? connectionResourceLabel(a.resource) : ""].filter(Boolean);
           return h("div", { class: "settings-row connection-audit-row" },
             h("div", { class: "settings-row-text" },
               h("b", {}, capTitle),
               metaParts.length ? h("p", {}, metaParts.join(" · ")) : null,
-              a.actor && a.actor !== "platform-owner" ? h("a", { class: "connection-audit-session", href: `#/rt/${encodeURIComponent(a.actor)}` }, `会话：${s.sessions.find((x) => x.id === a.actor)?.title || "查看会话"} ›`) : null),
+              a.actor && a.actor !== "platform-owner" ? h("a", { class: "connection-audit-session", href: `#/rt/${encodeURIComponent(a.actor)}` }, _t("会话：{v1} ›", { v1: s.sessions.find((x) => x.id === a.actor)?.title || _t("查看会话") })) : null),
             h("div", { class: "connection-audit-side" },
               h("span", { class: `badge ${out.cls}` }, out.text),
               h("span", { class: "connection-audit-time" }, when(a.at))));
@@ -7109,30 +7131,30 @@
       const dialog=h("dialog",{class:"connection-picker","aria-labelledby":"connection-picker-title",closedby:"any"});
       const content=h("div",{class:"connection-picker-body"});
       const close=()=>dialog.close();
-      dialog.append(h("div",{class:"connection-heading"},h("h2",{id:"connection-picker-title"},"选择账号与资源"),h("button",{class:"btn small",type:"button","aria-label":"关闭连接选择",onclick:close},"关闭")),content);
+      dialog.append(h("div",{class:"connection-heading"},h("h2",{id:"connection-picker-title"},_t("选择账号与资源")),h("button",{class:"btn small",type:"button","aria-label":_t("关闭连接选择"),onclick:close},_t("关闭"))),content);
       window.addEventListener("hashchange",close);
       dialog.addEventListener("close",()=>{window.removeEventListener("hashchange",close);dialog.remove();if(previous?.isConnected)previous.focus();},{once:true});
       document.body.append(dialog);dialog.showModal();
-      const management=()=>h("a",{class:"btn",href:"#/settings/enhancement",onclick:()=>{state().returnHash=location.hash;resetConnectionsHomeState();close();}},"连接或管理账号");
+      const management=()=>h("a",{class:"btn",href:"#/settings/enhancement",onclick:()=>{state().returnHash=location.hash;resetConnectionsHomeState();close();}},_t("连接或管理账号"));
       const load=async()=>{
-        content.replaceChildren(h("p",{class:"muted",role:"status"},"正在检查当前会话可用的连接…"));
+        content.replaceChildren(h("p",{class:"muted",role:"status"},_t("正在检查当前会话可用的连接…")));
         try{
           const query=new URLSearchParams(context);
           const data=await api(`/api/capabilities/availability?${query}`);
           if(!dialog.isConnected)return;
-          if(!data.available){content.replaceChildren(h("p",{class:"connection-note",role:"status"},data.reason||"当前会话暂不可用"),h("a",{class:"btn primary",href:"#/rt/new",onclick:close},"新建会话"),management());return;}
+          if(!data.available){content.replaceChildren(h("p",{class:"connection-note",role:"status"},data.reason||_t("当前会话暂不可用")),h("a",{class:"btn primary",href:"#/rt/new",onclick:close},_t("新建会话")),management());return;}
           const connections=Array.isArray(data.connections)?data.connections:[];
-          content.replaceChildren(h("p",{class:"muted small"},"选择本次要用的账号与资源，会在输入框中加入明确说明。不会修改会话权限，也不会自动发送。"));
-          if(!connections.length)content.append(h("p",{class:"connection-note"},"还没有已连接的账号。先连接一个常用服务，再回到这里使用。"));
+          content.replaceChildren(h("p",{class:"muted small"},_t("选择本次要用的账号与资源，会在输入框中加入明确说明。不会修改会话权限，也不会自动发送。")));
+          if(!connections.length)content.append(h("p",{class:"connection-note"},_t("还没有已连接的账号。先连接一个常用服务，再回到这里使用。")));
           for(const c of connections){
             let resource=c.resources.length===1?c.resources[0]:"";
-            const selectedResource=h("p",{class:"connection-selected-resource muted small"},resource?connectionResourceLabel(resource):"请明确选择本次资源");
-            const select=h("select",{"aria-label":`选择 ${c.label} 的资源`,onchange:ev=>{resource=ev.target.value;use.disabled=!resource;selectedResource.textContent=connectionResourceLabel(resource);}},h("option",{value:"",disabled:true,selected:!resource},c.resources.length?"选择资源":"当前会话没有可用的授权范围"),c.resources.map(r=>h("option",{value:r,selected:r===resource},connectionResourceLabel(r))));
-            const use=h("button",{class:"btn primary",disabled:!resource,onclick:()=>{if(!resource)return;onSelect({connection:c,resource,reference:connectionReference(c,resource)});close();}},"使用此账号");
+            const selectedResource=h("p",{class:"connection-selected-resource muted small"},resource?connectionResourceLabel(resource):_t("请明确选择本次资源"));
+            const select=h("select",{"aria-label":_t("选择 {label} 的资源", { label: c.label }),onchange:ev=>{resource=ev.target.value;use.disabled=!resource;selectedResource.textContent=connectionResourceLabel(resource);}},h("option",{value:"",disabled:true,selected:!resource},c.resources.length?_t("选择资源"):_t("当前会话没有可用的授权范围")),c.resources.map(r=>h("option",{value:r,selected:r===resource},connectionResourceLabel(r))));
+            const use=h("button",{class:"btn primary",disabled:!resource,onclick:()=>{if(!resource)return;onSelect({connection:c,resource,reference:connectionReference(c,resource)});close();}},_t("使用此账号"));
             content.append(connectionCard(c.label,[h("p",{class:"muted small"},`${connectionLabel(c.provider)} · ${c.account}`),select,selectedResource,h("div",{class:"connection-actions"},use)]));
           }
           content.append(management());
-        }catch(error){if(dialog.isConnected)content.replaceChildren(h("p",{role:"alert",class:"connection-error"},connectionError(error)),h("button",{class:"btn",onclick:()=>void load()},"重试"),management());}
+        }catch(error){if(dialog.isConnected)content.replaceChildren(h("p",{role:"alert",class:"connection-error"},connectionError(error)),h("button",{class:"btn",onclick:()=>void load()},_t("重试")),management());}
       };
       await load();
     },
@@ -7155,10 +7177,12 @@
     connections: connectionsSection,
     remote: remoteSection,
     theme: themeSection,
+    language: languageSection,
     selfheal: selfHealSection,
     runtimeupdates: runtimeUpdatesSection,
     version: versionSection,
     appversion: appVersionSection,
+    quality: qualitySection,
     // 二级页（不在目录里，只能从父页进入）
     connectionaudit: connectionAuditSection,
   };
@@ -7187,7 +7211,7 @@
     }
     const root = rootSection();
     const nav = settingsNavigation();
-    return h("section", { class: `settings-app settings-refined ${root ? "settings-home" : "settings-detail"}`, "aria-label": "系统设置" },
+    return h("section", { class: `settings-app settings-refined ${root ? "settings-home" : "settings-detail"}`, "aria-label": _t("系统设置") },
       settingsHeader(nav),
       h("div", { class: "settings-app-body" },
         settingsNav(true),

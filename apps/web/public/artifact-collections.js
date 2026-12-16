@@ -1,4 +1,6 @@
 "use strict";
+// 多语言（v4.36）：正式页面由 i18n.js 提供；单独加载本文件时（测试）退回中文与北京时间。
+var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
 /*
  * 产物 · 我的内容：把会话里看到的图片、视频、md / html 文档打标签收进「产物」。
  *
@@ -59,7 +61,7 @@
         apply(data);
         return STATE.data;
       } catch (error) {
-        STATE.error = error?.message || "产物分类读取失败";
+        STATE.error = error?.message || _t("产物分类读取失败");
         throw error;
       } finally {
         STATE.loading = null;
@@ -84,7 +86,7 @@
     for (const category of categories()) map.set(category.id, items().filter((item) => matchesCategory(item, category.id)).length + categories().filter((c) => scopeIds(category.id).includes(c.id)).flatMap((c) => c.catalogRefs || []).length);
     return map;
   }
-  const kindLabel = (kind) => kind === "document" ? "文档" : kind === "video" ? "视频" : "图片";
+  const kindLabel = (kind) => kind === "document" ? _t("文档") : kind === "video" ? _t("视频") : _t("图片");
 
   function sourceKey(source) {
     if (!source || typeof source !== "object") return "";
@@ -179,14 +181,14 @@
 
   /** 把当前显示的图片等比缩到模型上限内（不裁切），交给打标调用。 */
   async function captureImageElement(img, limit = 1600) {
-    if (!img || !img.complete || !img.naturalWidth) throw new Error("图片还没加载完");
+    if (!img || !img.complete || !img.naturalWidth) throw new Error(_t("图片还没加载完"));
     const scale = Math.min(1, limit / img.naturalWidth, limit / img.naturalHeight);
     const width = Math.max(1, Math.round(img.naturalWidth * scale));
     const height = Math.max(1, Math.round(img.naturalHeight * scale));
     const canvas = document.createElement("canvas");
     canvas.width = width; canvas.height = height;
     const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("图片无法读取");
+    if (!ctx) throw new Error(_t("图片无法读取"));
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, width, height);
     ctx.drawImage(img, 0, 0, width, height);
@@ -220,7 +222,7 @@
       class: "artifact-collect-control" + (options.variant === "dark" ? " is-dark" : "") + (compact ? " is-compact" : ""),
       "data-source-kind": kind,
     });
-    const tagsBox = hh("div", { class: "artifact-collect-tags", role: "group", "aria-label": "这条产物的标签", hidden: true });
+    const tagsBox = hh("div", { class: "artifact-collect-tags", role: "group", "aria-label": _t("这条产物的标签"), hidden: true });
     const undoBox = hh("p", { class: "artifact-collect-undo", role: "status", hidden: true });
     const actions = hh("div", { class: "artifact-collect-actions" });
     const main = hh("button", { type: "button", class: "artifact-collect-main" });
@@ -231,7 +233,7 @@
     const name = hh("strong", { class: "artifact-preview-name", hidden: true });
     const editButton = hh("button", { type: "button", class: "artifact-collect-extra", hidden: true, onclick: () => {
       if (item) edit(item, { onDone: (data, next) => { item = next || findBySource(source); draw(); options.onDone?.(data, item); } });
-    } }, "名称与分类");
+    } }, _t("名称与分类"));
     actions.prepend(editButton);
     root.append(name, tagsBox, undoBox, actions);
 
@@ -247,7 +249,7 @@
       if (!item || busy) return;
       openTagEditor(item, { onChange: (data, next) => { item = next; draw(); options.onDone?.(data, next); } });
     };
-    const addTag = hh("button", { type: "button", class: "artifact-compact-add", "aria-label": "添加标签", title: "添加标签", onclick: editTags }, "＋");
+    const addTag = hh("button", { type: "button", class: "artifact-compact-add", "aria-label": _t("添加标签"), title: _t("添加标签"), onclick: editTags }, "＋");
     if (compact) root.insertBefore(addTag, actions);
 
     async function removeTag(id) {
@@ -260,7 +262,7 @@
         });
         item = data.item || findBySource(source);
         options.onDone?.(data, item);
-      } catch (error) { toast(error?.message || "标签移除失败，请重试", { tone: "error" }); }
+      } catch (error) { toast(error?.message || _t("标签移除失败，请重试"), { tone: "error" }); }
       finally { busy = false; draw(); }
     }
 
@@ -268,14 +270,14 @@
       name.hidden = !item; name.textContent = item?.title || ""; editButton.hidden = !item;
       const tags = item ? itemTags(item) : [];
       tagsBox.replaceChildren(...tags.map((tag) => hh("button", {
-        type: "button", class: "artifact-collect-tag", title: `${tag.path} · 点击修改标签`,
+        type: "button", class: "artifact-collect-tag", title: _t("{path} · 点击修改标签", { path: tag.path }),
         onclick: () => openTagEditor(item, { onChange: (data, next) => { item = next; draw(); options.onDone?.(data, next); } }),
       }, tag.label)));
       if (item && !tags.length) {
         tagsBox.append(hh("button", {
-          type: "button", class: "artifact-collect-tag is-empty", title: "这条产物还没有标签，点击添加",
+          type: "button", class: "artifact-collect-tag is-empty", title: _t("这条产物还没有标签，点击添加"),
           onclick: () => openTagEditor(item, { onChange: (data, next) => { item = next; draw(); options.onDone?.(data, next); } }),
-        }, "未分类"));
+        }, _t("未分类")));
       }
       tagsBox.hidden = !item;
 
@@ -286,28 +288,28 @@
           const tag = tags[0];
           tagsBox.append(hh("span", { class: "artifact-compact-tag" },
             hh("span", { title: tag.path }, tag.label),
-            hh("button", { type: "button", disabled: busy, "aria-label": `删除标签 ${tag.label}`, onclick: () => void removeTag(tag.category.id) }, "×")));
+            hh("button", { type: "button", disabled: busy, "aria-label": _t("删除标签 {label}", { label: tag.label }), onclick: () => void removeTag(tag.category.id) }, "×")));
           if (tags.length > 1) tagsBox.append(hh("button", { type: "button", class: "artifact-compact-more", disabled: busy,
-            "aria-label": `查看全部 ${tags.length} 个标签`, onclick: editTags }, `+${tags.length - 1}`));
-        } else tagsBox.append(hh("span", { class: "artifact-compact-empty" }, item ? "暂无标签" : removed ? "已移出产物" : "未加入产物"));
+            "aria-label": _t("查看全部 {length} 个标签", { length: tags.length }), onclick: editTags }, `+${tags.length - 1}`));
+        } else tagsBox.append(hh("span", { class: "artifact-compact-empty" }, item ? _t("暂无标签") : removed ? _t("已移出产物") : _t("未加入产物")));
         tagsBox.hidden = false;
         addTag.hidden = !item;
         addTag.disabled = busy;
       }
 
       undoBox.hidden = compact || !removed;
-      if (removed) undoBox.replaceChildren(document.createTextNode("已移出产物 "), hh("button", { type: "button", class: "artifact-collect-undo-btn", onclick: () => void undo() }, "撤销"));
+      if (removed) undoBox.replaceChildren(document.createTextNode(_t("已移出产物 ")), hh("button", { type: "button", class: "artifact-collect-undo-btn", onclick: () => void undo() }, _t("撤销")));
 
       main.disabled = busy;
       main.className = "artifact-collect-main" + (item ? " is-added" : "") + (errorText ? " is-error" : "") + (busy ? " is-busy" : "");
-      main.setAttribute("aria-label", item ? "已加入产物，点击移出" : busy ? "正在打标" : errorText ? "打标失败，点击重试" : "加入产物");
-      main.title = item ? "已加入产物 · 点击移出" : errorText || "按内容自动打标，加入产物";
-      if (busy) main.replaceChildren(hh("span", { class: "artifact-collect-spinner", "aria-hidden": "true" }), "打标中…");
-      else if (item) main.replaceChildren(hh("span", { class: "artifact-collect-check", "aria-hidden": "true" }, piMark("check")), "已加入");
-      else if (errorText) main.replaceChildren("打标失败 · 重试");
-      else main.replaceChildren("＋ 加入产物");
+      main.setAttribute("aria-label", item ? _t("已加入产物，点击移出") : busy ? _t("正在打标") : errorText ? _t("打标失败，点击重试") : _t("加入产物"));
+      main.title = item ? _t("已加入产物 · 点击移出") : errorText || _t("按内容自动打标，加入产物");
+      if (busy) main.replaceChildren(hh("span", { class: "artifact-collect-spinner", "aria-hidden": "true" }), _t("打标中…"));
+      else if (item) main.replaceChildren(hh("span", { class: "artifact-collect-check", "aria-hidden": "true" }, piMark("check")), _t("已加入"));
+      else if (errorText) main.replaceChildren(_t("打标失败 · 重试"));
+      else main.replaceChildren(_t("＋ 加入产物"));
       if (options.compact || (compact && removed)) {
-        main.textContent = busy ? "处理中…" : item ? "移出产物" : removed ? "撤销移出" : "加入产物";
+        main.textContent = busy ? _t("处理中…") : item ? _t("移出产物") : removed ? _t("撤销移出") : _t("加入产物");
         main.setAttribute("aria-label", main.textContent);
       }
     }
@@ -320,7 +322,7 @@
         let image = null;
         if (kind === "image" && typeof options.capture === "function") {
           try { image = await options.capture(); }
-          catch { throw new Error("图片还没加载完，稍后再试"); }
+          catch { throw new Error(_t("图片还没加载完，稍后再试")); }
         }
         const excerpt = typeof options.excerpt === "function" ? String(options.excerpt() || "") : "";
         const data = await apiJson("/api/artifact-collections/items/auto", {
@@ -328,10 +330,10 @@
           body: JSON.stringify({ title, source, ...(excerpt ? { excerpt } : {}), ...(image?.data ? { image } : {}) }),
         });
         item = data.item || null;
-        window.announce?.("已加入产物");
+        window.announce?.(_t("已加入产物"));
         options.onDone?.(data, item);
       } catch (error) {
-        errorText = error?.message || "打标失败，请重试";
+        errorText = error?.message || _t("打标失败，请重试");
         toast(errorText, { tone: "error" });
       } finally { busy = false; draw(); }
     }
@@ -344,12 +346,12 @@
         const data = await apiJson(`/api/artifact-collections/items/${encodeURIComponent(snapshot.id)}`, { method: "DELETE" });
         item = null;
         removed = snapshot;
-        window.announce?.("已移出产物");  // 撤销入口就在卡片上（「已移出产物 撤销」/ 紧凑态的「撤销移出」），不再重复弹条
+        window.announce?.(_t("已移出产物"));  // 撤销入口就在卡片上（「已移出产物 撤销」/ 紧凑态的「撤销移出」），不再重复弹条
         options.onDone?.(data, null);
         clearTimeout(undoTimer);
         undoTimer = setTimeout(() => { removed = null; draw(); }, 6000);
       } catch (error) {
-        errorText = error?.message || "移出失败";
+        errorText = error?.message || _t("移出失败");
         toast(errorText, { tone: "error" });
       } finally { busy = false; draw(); }
     }
@@ -365,10 +367,10 @@
         });
         item = data.item || null;
         clearUndo();
-        window.announce?.("已恢复产物");
+        window.announce?.(_t("已恢复产物"));
         options.onDone?.(data, item);
       } catch (error) {
-        errorText = error?.message || "撤销失败";
+        errorText = error?.message || _t("撤销失败");
         toast(errorText, { tone: "error" });
       } finally { busy = false; draw(); }
     }
@@ -388,7 +390,7 @@
     const existing = findBySource(options.source);
     if (existing) {
       const names = itemTags(existing).map((tag) => tag.label);
-      toast(names.length ? `已在产物里：${names.join("、")}` : "已在产物里");
+      toast(names.length ? _t("已在产物里：{v1}", { v1: names.join(_t("、")) }) : _t("已在产物里"));
       return existing;
     }
     try {
@@ -401,11 +403,11 @@
         body: JSON.stringify({ title: options.title || "", source: options.source, ...(options.excerpt ? { excerpt: options.excerpt } : {}), ...(image?.data ? { image } : {}) }),
       });
       const names = (data.tags || []).map((tag) => tag.secondary || tag.primary).filter(Boolean);
-      toast(names.length ? `已加入产物：${names.join("、")}` : "已加入产物");
+      toast(names.length ? _t("已加入产物：{v1}", { v1: names.join(_t("、")) }) : _t("已加入产物"));
       options.onDone?.(data, data.item || null);
       return data.item || null;
     } catch (error) {
-      toast(error?.message || "打标失败，请重试", { tone: "error" });
+      toast(error?.message || _t("打标失败，请重试"), { tone: "error" });
       return null;
     }
   }
@@ -413,7 +415,7 @@
   /** 修改标签：和待办编辑态同款——已选是 chips，＋添加分类展开左一级 / 右二级两列，可多选、可新建。 */
   function openTagEditor(target, options = {}) {
     if (!target) return null;
-    const dialog = hh("dialog", { class: "artifact-tag-sheet", "aria-label": "修改标签", closedby: "any" });
+    const dialog = hh("dialog", { class: "artifact-tag-sheet", "aria-label": _t("修改标签"), closedby: "any" });
     const head = hh("header", { class: "artifact-tag-head" });
     const body = hh("div", { class: "artifact-tag-body" });
     const foot = hh("footer", { class: "artifact-tag-foot" });
@@ -444,10 +446,10 @@
 
     function drawHead() {
       head.replaceChildren(
-        hh("strong", {}, "修改标签"),
+        hh("strong", {}, _t("修改标签")),
         hh("div", { class: "artifact-tag-head-actions" },
-          hh("button", { type: "button", class: "btn small ghost", onclick: () => window.piArtifactCategoryBrowser?.openManager({ onChange: () => { for (const id of [...state.selected]) if (!categoryById(id)) state.selected.delete(id); draw(); } }) }, "管理分类"),
-          hh("button", { type: "button", class: "btn small", onclick: close, "aria-label": "关闭" }, "关闭")),
+          hh("button", { type: "button", class: "btn small ghost", onclick: () => window.piArtifactCategoryBrowser?.openManager({ onChange: () => { for (const id of [...state.selected]) if (!categoryById(id)) state.selected.delete(id); draw(); } }) }, _t("管理分类")),
+          hh("button", { type: "button", class: "btn small", onclick: close, "aria-label": _t("关闭") }, _t("关闭"))),
       );
     }
 
@@ -455,7 +457,7 @@
       return hh("span", { class: "artifact-tag-chip" },
         hh("span", { class: "artifact-tag-chip-label" }, selectedPath(id)),
         hh("button", {
-          type: "button", class: "artifact-tag-chip-x", "aria-label": `移除标签：${selectedPath(id)}`, title: "移除",
+          type: "button", class: "artifact-tag-chip-x", "aria-label": _t("移除标签：{v1}", { v1: selectedPath(id) }), title: _t("移除"),
           onclick: () => { if (state.busy) return; state.selected.delete(id); state.notice = ""; draw(); },
         }, "×"));
     }
@@ -464,7 +466,7 @@
       if (state.busy) return;
       state.notice = "";
       if (state.selected.has(category.id)) state.selected.delete(category.id);
-      else if (state.selected.size >= 4) state.notice = "一条产物最多 4 个标签，先去掉一个再选";
+      else if (state.selected.size >= 4) state.notice = _t("一条产物最多 4 个标签，先去掉一个再选");
       else state.selected.add(category.id);
       draw();
     }
@@ -472,17 +474,17 @@
     async function create() {
       const name = (state.newName || "").trim();
       if (!name || state.busy) return;
-      if (!state.primaryId) { state.error = "先选一个一级分类"; draw(); return; }
-      if (state.selected.size >= 4) { state.notice = "一条产物最多 4 个标签，先去掉一个再新建"; draw(); return; }
+      if (!state.primaryId) { state.error = _t("先选一个一级分类"); draw(); return; }
+      if (state.selected.size >= 4) { state.notice = _t("一条产物最多 4 个标签，先去掉一个再新建"); draw(); return; }
       state.busy = true; state.error = ""; draw();
       try {
         await categoryApi.create(name, state.primaryId);
         const created = categories().find((c) => c.parentId === state.primaryId && c.name === name);
         if (created) state.selected.add(created.id);
         state.newName = "";
-        state.notice = created ? "" : "分类已建立，请再选一次";
+        state.notice = created ? "" : _t("分类已建立，请再选一次");
       } catch (error) {
-        state.error = error?.message || "新建失败";
+        state.error = error?.message || _t("新建失败");
       } finally { state.busy = false; draw(); }
     }
 
@@ -496,10 +498,10 @@
         });
         state.item = data.item || state.item;
         close();
-        window.announce?.("标签已更新");
+        window.announce?.(_t("标签已更新"));
         options.onChange?.(data, state.item);
       } catch (error) {
-        state.error = error?.message || "保存失败";
+        state.error = error?.message || _t("保存失败");
         draw();
       } finally { state.busy = false; }
     }
@@ -507,25 +509,25 @@
     function drawBody() {
       syncPrimary();
       const chosen = [...state.selected].filter((id) => categoryById(id));
-      const tags = hh("div", { class: "artifact-tag-selected", role: "group", "aria-label": "这条产物的标签" },
+      const tags = hh("div", { class: "artifact-tag-selected", role: "group", "aria-label": _t("这条产物的标签") },
         ...chosen.map(chip),
-        !chosen.length ? hh("span", { class: "artifact-tag-empty" }, "还没有标签") : null,
-        hh("button", { type: "button", class: "artifact-tag-add", "aria-expanded": String(state.picker), onclick: () => { state.picker = !state.picker; state.error = ""; draw(); } }, "＋ 添加分类"));
+        !chosen.length ? hh("span", { class: "artifact-tag-empty" }, _t("还没有标签")) : null,
+        hh("button", { type: "button", class: "artifact-tag-add", "aria-expanded": String(state.picker), onclick: () => { state.picker = !state.picker; state.error = ""; draw(); } }, _t("＋ 添加分类")));
 
       let picker = null;
       if (state.picker) {
         const primary = primaries().find((c) => c.id === state.primaryId) || null;
         const children = primary ? childrenOf(primary.id) : [];
-        const primaryColumn = hh("div", { class: "artifact-tag-column", "data-level": "primary", role: "group", "aria-label": "一级分类" },
-          hh("p", { class: "artifact-tag-column-title" }, "一级分类"),
+        const primaryColumn = hh("div", { class: "artifact-tag-column", "data-level": "primary", role: "group", "aria-label": _t("一级分类") },
+          hh("p", { class: "artifact-tag-column-title" }, _t("一级分类")),
           primaries().length
             ? primaries().map((category) => hh("button", {
               type: "button", class: "artifact-tag-row" + (category.id === state.primaryId ? " active" : ""), "aria-pressed": String(category.id === state.primaryId),
               onclick: () => { state.primaryId = category.id; state.error = ""; state.notice = ""; draw(); },
             }, category.name))
-            : hh("p", { class: "muted small" }, "还没有一级分类"));
-        const secondaryColumn = hh("div", { class: "artifact-tag-column", "data-level": "secondary", role: "group", "aria-label": "二级分类" },
-          hh("p", { class: "artifact-tag-column-title" }, primary ? `${primary.name} · 二级标签` : "二级标签"),
+            : hh("p", { class: "muted small" }, _t("还没有一级分类")));
+        const secondaryColumn = hh("div", { class: "artifact-tag-column", "data-level": "secondary", role: "group", "aria-label": _t("二级分类") },
+          hh("p", { class: "artifact-tag-column-title" }, primary ? _t("{name} · 二级标签", { name: primary.name }) : _t("二级标签")),
           children.length
             ? children.map((category) => {
               const on = state.selected.has(category.id);
@@ -534,26 +536,26 @@
                 onclick: () => toggle(category),
               }, hh("span", { class: "artifact-tag-check", "aria-hidden": "true" }, on ? piMark("check") : ""), category.name);
             })
-            : hh("p", { class: "muted small" }, primary ? "还没有二级标签，在下面新建一个" : "先选一个一级分类"),
+            : hh("p", { class: "muted small" }, primary ? _t("还没有二级标签，在下面新建一个") : _t("先选一个一级分类")),
           primary ? hh("div", { class: "artifact-tag-create" },
             hh("input", {
-              type: "text", maxlength: "30", value: state.newName, placeholder: "新建二级标签", "aria-label": "新建二级标签名称",
+              type: "text", maxlength: "30", value: state.newName, placeholder: _t("新建二级标签"), "aria-label": _t("新建二级标签名称"),
               oninput: (event) => { state.newName = event.currentTarget.value; },
               onkeydown: (event) => { if (event.key === "Enter") { event.preventDefault(); void create(); } },
             }),
-            hh("button", { type: "button", class: "btn small", disabled: state.busy, onclick: () => void create() }, "新建")) : null);
+            hh("button", { type: "button", class: "btn small", disabled: state.busy, onclick: () => void create() }, _t("新建"))) : null);
         picker = hh("div", { class: "artifact-tag-picker" },
           hh("div", { class: "artifact-tag-columns" }, primaryColumn, secondaryColumn),
           state.notice ? hh("p", { class: "artifact-tag-notice", role: "status" }, state.notice) : null,
           state.error ? hh("p", { class: "field-error", role: "alert" }, state.error) : null);
       }
-      body.replaceChildren(tags, ...(picker ? [picker] : []), hh("p", { class: "muted small artifact-tag-hint" }, "最多 4 个标签；和待办分类一样，左列一级、右列二级，可多选、可新建。"));
+      body.replaceChildren(tags, ...(picker ? [picker] : []), hh("p", { class: "muted small artifact-tag-hint" }, _t("最多 4 个标签；和待办分类一样，左列一级、右列二级，可多选、可新建。")));
     }
 
     function drawFoot() {
       foot.replaceChildren(
-        hh("button", { type: "button", class: "btn", disabled: state.busy, onclick: close }, "取消"),
-        hh("button", { type: "button", class: "btn primary", disabled: state.busy, onclick: () => void save() }, state.busy ? "保存中…" : "保存"),
+        hh("button", { type: "button", class: "btn", disabled: state.busy, onclick: close }, _t("取消")),
+        hh("button", { type: "button", class: "btn primary", disabled: state.busy, onclick: () => void save() }, state.busy ? _t("保存中…") : _t("保存")),
       );
     }
 
@@ -583,7 +585,7 @@
     };
     if (!ctx.item && ctx.source) ctx.item = findBySource(ctx.source);
 
-    const dialog = hh("dialog", { class: "artifact-collect-sheet", "aria-label": "加入产物", closedby: "any" });
+    const dialog = hh("dialog", { class: "artifact-collect-sheet", "aria-label": _t("加入产物"), closedby: "any" });
     const head = hh("header", { class: "artifact-collect-head" });
     const body = hh("div", { class: "artifact-collect-body" });
     const foot = hh("footer", { class: "artifact-collect-foot" });
@@ -604,7 +606,7 @@
         ctx.onChange?.(STATE.data);
         return data;
       } catch (error) {
-        ctx.error = error?.message || "保存失败";
+        ctx.error = error?.message || _t("保存失败");
         draw();
         return null;
       } finally { ctx.busy = false; draw(); }
@@ -612,8 +614,8 @@
 
     function drawHead() {
       head.replaceChildren(
-        hh("strong", {}, ctx.item ? "编辑产物" : "加入产物"),
-        hh("button", { class: "btn small", type: "button", onclick: close, "aria-label": "关闭" }, "关闭"),
+        hh("strong", {}, ctx.item ? _t("编辑产物") : _t("加入产物")),
+        hh("button", { class: "btn small", type: "button", onclick: close, "aria-label": _t("关闭") }, _t("关闭")),
       );
     }
 
@@ -623,7 +625,7 @@
       const presetTitle = ctx.title || item?.title || source?.name || "";
       const titleInput = hh("input", {
         type: "text", name: "artifact-title", value: presetTitle, maxlength: "120", autocomplete: "off",
-        placeholder: "给这个产物起个名字", oninput: (ev) => { ctx.title = ev.currentTarget.value; },
+        placeholder: _t("给这个产物起个名字"), oninput: (ev) => { ctx.title = ev.currentTarget.value; },
       });
       /* 打过的分类被删 / 合并后不再存在：重画时顺手清掉，免得保存时带上无效标签 */
       for (const id of [...ctx.selected]) if (!categoryById(id)) ctx.selected.delete(id);
@@ -635,7 +637,7 @@
             if (ctx.busy) return;
             ctx.notice = "";
             if (on) ctx.selected.delete(category.id);
-            else if (ctx.selected.size >= 4) ctx.notice = "一条产物最多 4 个标签，先取消一个再选";
+            else if (ctx.selected.size >= 4) ctx.notice = _t("一条产物最多 4 个标签，先取消一个再选");
             else ctx.selected.add(category.id);
             draw();
           },
@@ -647,35 +649,35 @@
           chip(primary, " is-primary"),
           kids.length ? hh("div", { class: "artifact-cat-subchips" }, kids.map((kid) => chip(kid, " is-secondary"))) : null);
       });
-      if (!groups.length) groups.push(hh("span", { class: "muted small" }, "还没有分类，保存时会按类型自动建「" + (ctx.kind === "document" ? "文档" : ctx.kind === "video" ? "视频" : "图片") + "」。"));
+      if (!groups.length) groups.push(hh("span", { class: "muted small" }, _t("还没有分类，保存时会按类型自动建「") + (ctx.kind === "document" ? _t("文档") : ctx.kind === "video" ? _t("视频") : _t("图片")) + "」。"));
       if (ctx.newParent && !categoryById(ctx.newParent)) ctx.newParent = "";
       const createRow = hh("div", { class: "artifact-cat-create" },
-        hh("select", { class: "artifact-cat-parent", "aria-label": "新分类放在", onchange: (ev) => { ctx.newParent = ev.currentTarget.value; } },
-          hh("option", { value: "", selected: !ctx.newParent }, "一级"),
-          primaries().map((primary) => hh("option", { value: primary.id, selected: ctx.newParent === primary.id }, "「" + primary.name + "」下"))),
+        hh("select", { class: "artifact-cat-parent", "aria-label": _t("新分类放在"), onchange: (ev) => { ctx.newParent = ev.currentTarget.value; } },
+          hh("option", { value: "", selected: !ctx.newParent }, _t("一级")),
+          primaries().map((primary) => hh("option", { value: primary.id, selected: ctx.newParent === primary.id }, "「" + primary.name + _t("」下")))),
         hh("input", {
-          type: "text", value: ctx.newName, maxlength: "30", placeholder: "新分类名称", "aria-label": "新分类名称",
+          type: "text", value: ctx.newName, maxlength: "30", placeholder: _t("新分类名称"), "aria-label": _t("新分类名称"),
           oninput: (ev) => { ctx.newName = ev.currentTarget.value; }, onkeydown: (ev) => { if (ev.key === "Enter") { ev.preventDefault(); void createCategory(); } },
         }),
-        hh("button", { class: "btn small", type: "button", disabled: ctx.busy, onclick: () => void createCategory() }, "新建并选中"));
+        hh("button", { class: "btn small", type: "button", disabled: ctx.busy, onclick: () => void createCategory() }, _t("新建并选中")));
       const sourceLine = source
-        ? (sourceTitle(source) ? "来自会话：" + sourceTitle(source) : "来自会话") + " · " + kindLabel(ctx.kind)
-        : "点击按钮加入";
+        ? (sourceTitle(source) ? _t("来自会话：") + sourceTitle(source) : _t("来自会话")) + " · " + kindLabel(ctx.kind)
+        : _t("点击按钮加入");
       body.replaceChildren(...[
         hh("div", { class: "artifact-collect-preview" },
           item ? thumbNode(item) : hh("span", { class: "artifact-collect-thumb is-doc", "aria-hidden": "true" }, ctx.kind === "document" ? "📄" : ctx.kind === "video" ? "▶" : "▣"),
           hh("div", { class: "artifact-collect-meta" },
             hh("strong", {}, presetTitle || kindLabel(ctx.kind)),
             hh("span", { class: "muted small" }, sourceLine))),
-        hh("label", { class: "artifact-collect-field" }, hh("span", {}, "标题"), titleInput),
+        hh("label", { class: "artifact-collect-field" }, hh("span", {}, _t("标题")), titleInput),
         hh("div", { class: "artifact-collect-field" },
           hh("div", { class: "artifact-collect-field-head" },
-            hh("span", {}, "分类（可多选）"),
-            hh("button", { class: "btn small ghost", type: "button", onclick: () => window.piArtifactCategoryBrowser?.openManager({ onChange: () => { if (dialog.isConnected) draw(); ctx.onChange?.(STATE.data); } }) }, "管理分类")),
+            hh("span", {}, _t("分类（可多选）")),
+            hh("button", { class: "btn small ghost", type: "button", onclick: () => window.piArtifactCategoryBrowser?.openManager({ onChange: () => { if (dialog.isConnected) draw(); ctx.onChange?.(STATE.data); } }) }, _t("管理分类"))),
           hh("div", { class: "artifact-cat-groups" }, groups),
           ctx.notice ? hh("p", { class: "artifact-tag-notice", role: "status" }, ctx.notice) : null,
           createRow),
-        hh("p", { class: "muted small" }, "分类就是标签：可选一级或二级，一个产物可以同时放在多个分类里；不会复制或移动原文件。"),
+        hh("p", { class: "muted small" }, _t("分类就是标签：可选一级或二级，一个产物可以同时放在多个分类里；不会复制或移动原文件。")),
         ctx.error ? hh("p", { class: "field-error", role: "alert" }, ctx.error) : null,
       ].filter(Boolean));
     }
@@ -683,10 +685,10 @@
     function drawFoot() {
       const editing = !!ctx.item;
       const buttons = [
-        editing ? hh("button", { class: "btn small danger", type: "button", disabled: ctx.busy, onclick: () => void removeItem() }, "移出产物") : null,
+        editing ? hh("button", { class: "btn small danger", type: "button", disabled: ctx.busy, onclick: () => void removeItem() }, _t("移出产物")) : null,
         hh("span", { class: "artifact-collect-spacer" }),
-        hh("button", { class: "btn", type: "button", disabled: ctx.busy, onclick: close }, "取消"),
-        hh("button", { class: "btn primary", type: "button", disabled: ctx.busy, onclick: () => void save() }, ctx.busy ? "保存中…" : editing ? "保存" : "加入产物"),
+        hh("button", { class: "btn", type: "button", disabled: ctx.busy, onclick: close }, _t("取消")),
+        hh("button", { class: "btn primary", type: "button", disabled: ctx.busy, onclick: () => void save() }, ctx.busy ? _t("保存中…") : editing ? _t("保存") : _t("加入产物")),
       ].filter(Boolean);
       foot.replaceChildren(...buttons);
     }
@@ -694,25 +696,25 @@
     async function save() {
       if (ctx.busy) return;
       const title = (ctx.title || "").trim();
-      if (!title) { ctx.error = "先给这个产物起个名字"; draw(); return; }
+      if (!title) { ctx.error = _t("先给这个产物起个名字"); draw(); return; }
       const categoryIds = [...ctx.selected];
       if (ctx.item) {
         const data = await mutate(() => apiJson(`/api/artifact-collections/items/${encodeURIComponent(ctx.item.id)}`, {
           method: "PATCH", body: JSON.stringify({ title, categoryIds }),
-        }), "产物已更新");
+        }), _t("产物已更新"));
         if (data) { close(); ctx.onDone?.(STATE.data); }
       } else {
         const data = await mutate(() => apiJson("/api/artifact-collections/items", {
           method: "POST", body: JSON.stringify({ title, categoryIds, source: ctx.source }),
-        }), "已加入产物");
+        }), _t("已加入产物"));
         if (data) { close(); ctx.onDone?.(STATE.data); }
       }
     }
 
     async function removeItem() {
       if (!ctx.item || ctx.busy) return;
-      if (!confirm(`把「${ctx.item.title}」移出产物？不会删除原文件。`)) return;
-      const data = await mutate(() => apiJson(`/api/artifact-collections/items/${encodeURIComponent(ctx.item.id)}`, { method: "DELETE" }), "已移出产物");
+      if (!confirm(_t("把「{title}」移出产物？不会删除原文件。", { title: ctx.item.title }))) return;
+      const data = await mutate(() => apiJson(`/api/artifact-collections/items/${encodeURIComponent(ctx.item.id)}`, { method: "DELETE" }), _t("已移出产物"));
       if (data) { close(); ctx.onDone?.(STATE.data); }
     }
 
@@ -720,7 +722,7 @@
       const name = (ctx.newName || "").trim();
       if (!name || ctx.busy) return;
       const parentId = ctx.newParent || undefined;
-      const data = await mutate(() => categoryApi.create(name, parentId), "分类已建立");
+      const data = await mutate(() => categoryApi.create(name, parentId), _t("分类已建立"));
       if (!data) return;
       const created = categories().find((c) => c.name === name && (c.parentId || undefined) === parentId);
       if (created) ctx.selected.add(created.id);
@@ -744,7 +746,7 @@
           if (ctx.item) ctx.selected = new Set(ctx.item.categoryIds || []);
         }
         if (!ctx.item && !ctx.selected.size) {
-          const preferred = ctx.kind === "document" ? "文档" : ctx.kind === "video" ? "视频" : "图片";
+          const preferred = ctx.kind === "document" ? _t("文档") : ctx.kind === "video" ? _t("视频") : _t("图片");
           const found = primaries().find((category) => category.name === preferred);
           if (found) ctx.selected.add(found.id);
         }
@@ -772,19 +774,19 @@
 
   async function returnToSession(value) {
     const source = value?.source || value;
-    if (!source?.sessionId) { toast("这条产物没有会话位置", { tone: "warn" }); return false; }
+    if (!source?.sessionId) { toast(_t("这条产物没有会话位置"), { tone: "warn" }); return false; }
     try {
       await api(`/api/runtime-sessions/${encodeURIComponent(source.sessionId)}?detail=summary`);
     } catch (error) {
-      toast(error?.status === 404 ? "原会话已删除，产物仍然保留" : "会话暂时打不开，请稍后重试", { tone: "warn" });
+      toast(error?.status === 404 ? _t("原会话已删除，产物仍然保留") : _t("会话暂时打不开，请稍后重试"), { tone: "warn" });
       return false;
     }
     if (typeof window.piRevealSessionEvent === "function") {
       try {
         const ok = await window.piRevealSessionEvent(source.sessionId, eventTarget(source) || {});
-        if (!ok) toast("已打开会话，但没有找到那条消息", { tone: "warn" });
+        if (!ok) toast(_t("已打开会话，但没有找到那条消息"), { tone: "warn" });
         return !!ok;
-      } catch { toast("已打开会话，但没有找到那条消息", { tone: "warn" }); return false; }
+      } catch { toast(_t("已打开会话，但没有找到那条消息"), { tone: "warn" }); return false; }
     }
     location.hash = "#/rt/" + encodeURIComponent(source.sessionId);
     return true;
@@ -823,7 +825,7 @@
     merge: false, mergeIds: [], mergeTarget: "", adding: null, addDraft: "", draft: null, focus: null,
   };
   /** 当前面板的使用方：getFilter() 取选中项，onSelect(id, {keepOpen}) 通知产物页，onClose 给独立弹层用。 */
-  let HOST = { getFilter: () => "", onSelect: null, onClose: null, title: "分类 · 我的产物" };
+  let HOST = { getFilter: () => "", onSelect: null, onClose: null, title: _t("分类 · 我的产物") };
 
   const collect = () => window.piArtifactCollect;
   const tree = () => collect().categories();
@@ -892,7 +894,7 @@
       STATE.notice = typeof notice === "function" ? notice() : notice || "";
       ok = true;
     } catch (error) {
-      STATE.error = error?.message || "保存失败";
+      STATE.error = error?.message || _t("保存失败");
       // 失败后目录可能已被别的设备改过：重取一次，别让界面停在旧版本上。
       try { await collect().load({ force: true }); } catch { /* 保留原目录 */ }
     } finally {
@@ -904,35 +906,35 @@
 
   function confirmDelete(category, categories, count) {
     const kids = category.parentId ? 0 : categories.filter((c) => c.parentId === category.id).length;
-    const lines = [`删除分类「${category.name}」${kids ? `及其下 ${kids} 个二级分类` : ""}？`];
-    lines.push(count ? `其中 ${count} 个产物会去掉这个标签（不会删除产物和原文件）。` : "这个分类下没有产物。");
-    lines.push("此操作不可撤销。");
+    const lines = [_t("删除分类「{name}」{v2}？", { name: category.name, v2: kids ? _t("及其下 {kids} 个二级分类", { kids }) : "" })];
+    lines.push(count ? _t("其中 {count} 个产物会去掉这个标签（不会删除产物和原文件）。", { count }) : _t("这个分类下没有产物。"));
+    lines.push(_t("此操作不可撤销。"));
     if (!window.confirm(lines.join("\n"))) return;
-    void run(() => collect().categoryApi.remove(category.id), "已删除。");
+    void run(() => collect().categoryApi.remove(category.id), _t("已删除。"));
   }
 
   function mergeSelected(categories) {
     const picked = STATE.mergeIds.map((id) => categories.find((c) => c.id === id)).filter(Boolean);
-    if (picked.length < 2) { STATE.error = "至少勾选 2 个同级分类"; refresh(); return; }
+    if (picked.length < 2) { STATE.error = _t("至少勾选 2 个同级分类"); refresh(); return; }
     const target = picked.find((c) => c.id === STATE.mergeTarget) || picked[0];
     const sources = picked.filter((c) => c.id !== target.id);
     const label = (c) => (c.parentId ? `${categories.find((x) => x.id === c.parentId)?.name || ""} / ${c.name}` : c.name);
-    if (!window.confirm(`把 ${sources.map((c) => `「${label(c)}」`).join("、")} 合并到「${label(target)}」？\n这些分类下的产物会一起改打「${target.name}」，此操作不可撤销。`)) return;
-    void run(async () => { for (const source of sources) await collect().categoryApi.merge(source.id, target.id); }, `已合并 ${picked.length} 个分类到「${target.name}」。`);
+    if (!window.confirm(_t("把 {v1} 合并到「{v2}」？\n这些分类下的产物会一起改打「{name}」，此操作不可撤销。", { v1: sources.map((c) => `「${label(c)}」`).join(_t("、")), v2: label(target), name: target.name }))) return;
+    void run(async () => { for (const source of sources) await collect().categoryApi.merge(source.id, target.id); }, _t("已合并 {length} 个分类到「{name}」。", { length: picked.length, name: target.name }));
   }
 
   /** 新增：一级只要名字，二级挂在当前一级下；同级同名直接提示。 */
   function addCategory(level, parentId, name, categories) {
     const text = String(name || "").trim();
-    if (!text) { STATE.error = "分类名称不能为空"; refresh(); return; }
+    if (!text) { STATE.error = _t("分类名称不能为空"); refresh(); return; }
     if (categories.some((c) => (level === "primary" ? !c.parentId : c.parentId === parentId) && c.name === text)) {
-      STATE.error = `同级已有「${text}」`; refresh(); return;
+      STATE.error = _t("同级已有「{text}」", { text }); refresh(); return;
     }
     void run(async () => {
       await collect().categoryApi.create(text, level === "primary" ? undefined : parentId);
       // 新增的一级直接选中，右列马上可以往里加二级。
       if (level === "primary") { const created = tree().find((c) => !c.parentId && c.name === text); if (created) STATE.primaryId = created.id; }
-    }, `已新增「${text}」。`);
+    }, _t("已新增「{text}」。", { text }));
   }
 
   /** 构造面板。同一时刻页面上只会有一个（产物页的筛选面板或「分类管理」弹层）。 */
@@ -963,7 +965,7 @@
 
     const root = h("div", {
       class: "notes-category-directory notes-category-browser artifact-category-directory", id: ID,
-      role: "group", "aria-label": "产物分类",
+      role: "group", "aria-label": _t("产物分类"),
       oncontextmenu: (e) => { if (drag) e.preventDefault(); },
     });
 
@@ -1125,7 +1127,7 @@
       if (state.editingId === category.id) {
         const input = h("input", {
           type: "text", value: state.editDraft, maxlength: "30", disabled: state.busy,
-          "aria-label": level === "primary" ? "一级分类名称" : "二级分类名称",
+          "aria-label": level === "primary" ? _t("一级分类名称") : _t("二级分类名称"),
           "data-category-focus": `category-browser-${category.id}`,
           oninput: (e) => { state.editDraft = e.target.value; },
           onkeydown: (e) => { if (e.key === "Escape") { e.preventDefault(); state.editingId = null; state.editDraft = ""; state.error = ""; refresh(); } },
@@ -1135,13 +1137,13 @@
           onsubmit: (e) => {
             e.preventDefault();
             const name = input.value.trim();
-            if (!name) { state.error = "分类名称不能为空"; refresh(); return; }
-            void run(() => collect().categoryApi.rename(category.id, name), "分类名称已更新。");
+            if (!name) { state.error = _t("分类名称不能为空"); refresh(); return; }
+            void run(() => collect().categoryApi.rename(category.id, name), _t("分类名称已更新。"));
           },
         }, input,
           h("div", { class: "category-browser-edit-actions" },
-            h("button", { type: "submit", class: "btn small primary", disabled: state.busy }, "保存"),
-            h("button", { type: "button", class: "btn small", disabled: state.busy, onclick: () => { state.editingId = null; state.editDraft = ""; state.error = ""; refresh(); } }, "取消")));
+            h("button", { type: "submit", class: "btn small primary", disabled: state.busy }, _t("保存")),
+            h("button", { type: "button", class: "btn small", disabled: state.busy, onclick: () => { state.editingId = null; state.editDraft = ""; state.error = ""; refresh(); } }, _t("取消"))));
       }
       const active = filter === category.id;
       const merging = state.editing && state.merge;
@@ -1150,33 +1152,33 @@
         class: `category-browser-row${active ? " active" : ""}${picked ? " merge-picked" : ""}${state.editing && level === "primary" && category.id === state.primaryId ? " shown" : ""}`,
         "data-category-row-id": category.id,
         "data-category-level": level,
-        ...(merging ? { title: "勾选后一起合并" } : state.editing ? { title: level === "primary" ? "点击查看二级分类" : "点击名称修改" } : {}),
+        ...(merging ? { title: _t("勾选后一起合并") } : state.editing ? { title: level === "primary" ? _t("点击查看二级分类") : _t("点击名称修改") } : {}),
       },
         merging ? h("input", {
           type: "checkbox", class: "category-browser-check", checked: picked, disabled: state.busy,
-          "aria-label": `选择 ${category.name}`,
+          "aria-label": _t("选择 {name}", { name: category.name }),
           onclick: (ev) => ev.stopPropagation(),
           onchange: () => toggleMerge(category, level),
         }) : !state.editing ? null : h("span", {
-          class: "category-browser-handle", "aria-hidden": "true", "data-category-handle": category.id, title: "按住拖动排序",
+          class: "category-browser-handle", "aria-hidden": "true", "data-category-handle": category.id, title: _t("按住拖动排序"),
           onclick: (ev) => { ev.stopPropagation(); },
           onpointerdown: (ev) => { ev.stopPropagation(); startPress(ev, row, category, level); },
         }, "⋮⋮"),
         h("button", {
           type: "button", class: "category-browser-name",
-          "aria-label": merging ? (level === "primary" ? `查看二级分类：${category.name}` : `合并选择：${category.name}`)
-            : state.editing ? (level === "primary" ? `查看二级分类：${category.name}` : category.name)
+          "aria-label": merging ? (level === "primary" ? _t("查看二级分类：{name}", { name: category.name }) : _t("合并选择：{name}", { name: category.name }))
+            : state.editing ? (level === "primary" ? _t("查看二级分类：{name}", { name: category.name }) : category.name)
             : `${category.name} ${count(category.id)}`,
           "aria-pressed": String(active),
         }, h("span", { class: "category-browser-label" }, category.name)),
         state.editing && !merging ? h("button", {
           type: "button", class: "category-browser-pencil", disabled: state.busy,
-          "aria-label": `编辑分类：${category.name}`, title: "改名",
+          "aria-label": _t("编辑分类：{name}", { name: category.name }), title: _t("改名"),
           onclick: (ev) => { ev.stopPropagation(); startEdit(category.id); },
         }, PENCIL) : null,
         state.editing && !merging ? h("button", {
           type: "button", class: "category-browser-delete", disabled: state.busy,
-          "aria-label": `删除分类：${category.name}`, title: "删除分类",
+          "aria-label": _t("删除分类：{name}", { name: category.name }), title: _t("删除分类"),
           onclick: (ev) => { ev.stopPropagation(); confirmDelete(category, stored, count(category.id)); },
         }, "🗑") : null,
         h("span", { class: "category-browser-count" }, String(count(category.id))));
@@ -1218,7 +1220,7 @@
     const closeAdd = () => { state.adding = null; state.addDraft = ""; state.error = ""; refresh(); };
     const addButton = (level, parentId) => {
       if (!state.editing || state.merge) return null;
-      const label = level === "primary" ? "新增一级分类" : "新增二级分类";
+      const label = level === "primary" ? _t("新增一级分类") : _t("新增二级分类");
       return h("button", {
         type: "button", class: `category-browser-edit-toggle category-browser-title-add${isAdding(level, parentId) ? " active" : ""}`,
         "aria-label": label, "aria-expanded": String(isAdding(level, parentId)), title: label, disabled: state.busy,
@@ -1229,13 +1231,13 @@
           refresh();
           document.querySelectorAll(`#${ID} [data-category-column]`).forEach((el) => { el.scrollTop = 0; });
         },
-      }, "＋ 新增");
+      }, _t("＋ 新增"));
     };
     const addForm = (level, parentId) => {
       if (!state.editing || state.merge || !isAdding(level, parentId)) return null;
       const input = h("input", {
         type: "text", value: state.addDraft, maxlength: "30", disabled: state.busy,
-        "aria-label": level === "primary" ? "新增一级分类名称" : "新增二级分类名称",
+        "aria-label": level === "primary" ? _t("新增一级分类名称") : _t("新增二级分类名称"),
         "data-category-focus": "category-browser-add",
         oninput: (e) => { state.addDraft = e.target.value; },
         onkeydown: (e) => { if (e.key === "Escape") { e.preventDefault(); closeAdd(); } },
@@ -1245,28 +1247,28 @@
         onsubmit: (e) => { e.preventDefault(); addCategory(level, parentId, input.value, stored); },
       }, input,
         h("div", { class: "category-browser-edit-actions" },
-          h("button", { type: "submit", class: "btn small primary", disabled: state.busy }, "添加"),
-          h("button", { type: "button", class: "btn small", disabled: state.busy, onclick: closeAdd }, "取消")));
+          h("button", { type: "submit", class: "btn small primary", disabled: state.busy }, _t("添加")),
+          h("button", { type: "button", class: "btn small", disabled: state.busy, onclick: closeAdd }, _t("取消"))));
     };
     const columnTitle = (level, action) => h("h2", {
       class: `category-browser-column-title category-browser-column-title-${level}`,
-      ...(level === "secondary" && selected ? { title: `${selected.name} 下的二级分类` } : {}),
-    }, h("span", { class: "category-browser-column-title-text" }, level === "secondary" ? "二级分类" : "一级分类"), action || null);
+      ...(level === "secondary" && selected ? { title: _t("{name} 下的二级分类", { name: selected.name }) } : {}),
+    }, h("span", { class: "category-browser-column-title-text" }, level === "secondary" ? _t("二级分类") : _t("一级分类")), action || null);
 
     const mergeBar = () => {
       const picked = state.mergeIds.map((id) => categories.find((c) => c.id === id)).filter(Boolean);
       const label = (c) => (c.parentId ? `${categories.find((x) => x.id === c.parentId)?.name || ""} / ${c.name}` : c.name);
       const target = picked.find((c) => c.id === state.mergeTarget) || picked[0];
       const select = picked.length >= 2 ? h("select", {
-        "aria-label": "合并后保留", onchange: (e) => { state.mergeTarget = e.target.value; },
+        "aria-label": _t("合并后保留"), onchange: (e) => { state.mergeTarget = e.target.value; },
       }, picked.map((c) => h("option", { value: c.id }, label(c)))) : null;
       if (select && target) select.value = target.id;
-      return h("div", { class: "category-browser-merge-bar", role: "region", "aria-label": "合并操作" },
-        h("span", { class: "muted small" }, picked.length < 2 ? `已选 ${picked.length} 个，至少勾选 2 个同级分类` : "已选 " + picked.length + " 个，合并后保留："),
+      return h("div", { class: "category-browser-merge-bar", role: "region", "aria-label": _t("合并操作") },
+        h("span", { class: "muted small" }, picked.length < 2 ? _t("已选 {length} 个，至少勾选 2 个同级分类", { length: picked.length }) : _t("已选 ") + picked.length + _t(" 个，合并后保留：")),
         select,
         h("div", { class: "category-browser-edit-actions" },
-          h("button", { type: "button", class: "btn small primary", disabled: state.busy || picked.length < 2, onclick: () => mergeSelected(stored) }, "合并"),
-          h("button", { type: "button", class: "btn small", disabled: state.busy, onclick: () => { state.merge = false; state.mergeIds = []; state.mergeTarget = ""; state.error = ""; refresh(); } }, "取消")));
+          h("button", { type: "button", class: "btn small primary", disabled: state.busy || picked.length < 2, onclick: () => mergeSelected(stored) }, _t("合并")),
+          h("button", { type: "button", class: "btn small", disabled: state.busy, onclick: () => { state.merge = false; state.mergeIds = []; state.mergeTarget = ""; state.error = ""; refresh(); } }, _t("取消"))));
     };
 
     const leaveEditing = () => { resetEditing(); state.draft = null; state.editing = false; refresh(); };
@@ -1276,19 +1278,19 @@
         h("div", { class: "category-browser-heading" },
           h("strong", {}, HOST.title),
           h("span", { class: "muted small" }, state.editing
-            ? (state.merge ? "勾选要合并的同级分类，选好保留哪一个再提交"
-              : dirty ? "顺序已调整：点「保存」生效，「取消」放弃"
-              : "点一级看二级，✎ 改名，🗑 删除，拖抓手调顺序")
-            : HOST.onSelect ? "点一级选整个分类，点二级筛选；点「编辑」整理分类" : "点「编辑」新增、改名、合并、拖动排序")),
+            ? (state.merge ? _t("勾选要合并的同级分类，选好保留哪一个再提交")
+              : dirty ? _t("顺序已调整：点「保存」生效，「取消」放弃")
+              : _t("点一级看二级，✎ 改名，🗑 删除，拖抓手调顺序"))
+            : HOST.onSelect ? _t("点一级选整个分类，点二级筛选；点「编辑」整理分类") : _t("点「编辑」新增、改名、合并、拖动排序"))),
         h("div", { class: "category-browser-head-actions" },
           state.editing ? h("button", {
             type: "button", class: `category-browser-edit-toggle${state.merge ? " active" : ""}`,
             "aria-pressed": String(state.merge), disabled: state.busy,
             onclick: () => { const on = !state.merge; resetEditing(); state.merge = on; refresh(); },
-          }, "合并") : null,
+          }, _t("合并")) : null,
           state.editing && dirty ? h("button", {
             type: "button", class: "category-browser-edit-toggle", disabled: state.busy, onclick: leaveEditing,
-          }, "取消") : null,
+          }, _t("取消")) : null,
           h("button", {
             type: "button", class: `category-browser-edit-toggle${state.editing ? " active" : ""}`,
             "aria-pressed": String(state.editing), disabled: state.busy,
@@ -1298,29 +1300,29 @@
               if (!dirty) { if (!HOST.onSelect && HOST.onClose) HOST.onClose(); else leaveEditing(); return; }
               // 保存排序：整份草稿一次提交；失败就留在编辑态显示原因，草稿作废、回到服务端顺序。
               const view = applyDraft(stored, state.draft);
-              const ok = await run(() => collect().categoryApi.reorder(view.map((c) => c.id), Object.fromEntries(view.filter((c) => c.parentId).map((c) => [c.id, c.parentId]))), "排序已保存。");
+              const ok = await run(() => collect().categoryApi.reorder(view.map((c) => c.id), Object.fromEntries(view.filter((c) => c.parentId).map((c) => [c.id, c.parentId]))), _t("排序已保存。"));
               state.draft = null;
               if (ok) state.editing = false;
               refresh();
             },
-          }, state.editing ? (dirty ? "保存" : "完成") : "编辑"))),
+          }, state.editing ? (dirty ? _t("保存") : _t("完成")) : _t("编辑")))),
       state.error ? h("p", { class: "category-browser-feedback error", role: "alert" }, state.error) : null,
       state.notice ? h("p", { class: "category-browser-feedback success", role: "status" }, state.notice) : null,
       h("div", { class: "category-browser-columns" },
-        h("section", { class: "category-browser-column", "data-category-column": "primary", "aria-label": "一级分类" },
+        h("section", { class: "category-browser-column", "data-category-column": "primary", "aria-label": _t("一级分类") },
           columnTitle("primary", addButton("primary", "")),
           addForm("primary", ""),
-          pinnedRow("全部分类", "", { countKey: "all" }),
-          uncategorized ? pinnedRow("未分类", "uncategorized") : null,
+          pinnedRow(_t("全部分类"), "", { countKey: "all" }),
+          uncategorized ? pinnedRow(_t("未分类"), "uncategorized") : null,
           ...primaries.map((c) => rowFor(c, "primary")),
-          !primaries.length && !state.editing ? h("p", { class: "muted small category-browser-empty" }, "还没有分类：点「编辑」新增，或在加入产物时新建。") : null),
-        h("section", { class: "category-browser-column", "data-category-column": "secondary", "aria-label": "二级分类" },
+          !primaries.length && !state.editing ? h("p", { class: "muted small category-browser-empty" }, _t("还没有分类：点「编辑」新增，或在加入产物时新建。")) : null),
+        h("section", { class: "category-browser-column", "data-category-column": "secondary", "aria-label": _t("二级分类") },
           columnTitle("secondary", selected ? addButton("secondary", selected.id) : null),
           selected ? addForm("secondary", selected.id) : null,
-          selected ? pinnedRow("全部二级", selected.id, { keepOpen: true, primaryId: selected.id }) : null,
+          selected ? pinnedRow(_t("全部二级"), selected.id, { keepOpen: true, primaryId: selected.id }) : null,
           ...children.map((c) => rowFor(c, "secondary")),
-          selected && !children.length && !state.editing ? h("p", { class: "muted small category-browser-empty" }, "这个一级分类下还没有二级分类。") : null,
-          !selected ? h("p", { class: "muted small category-browser-empty" }, "先选一个一级分类。") : null)),
+          selected && !children.length && !state.editing ? h("p", { class: "muted small category-browser-empty" }, _t("这个一级分类下还没有二级分类。")) : null,
+          !selected ? h("p", { class: "muted small category-browser-empty" }, _t("先选一个一级分类。")) : null)),
       state.editing && state.merge ? mergeBar() : null,
     ].filter(Boolean));
     return root;
@@ -1328,7 +1330,7 @@
 
   /** 产物页的筛选面板：host 提供选中项与选择回调。 */
   function create(host = {}) {
-    HOST = { getFilter: () => "", onSelect: null, onClose: null, title: "分类 · 我的产物", ...host };
+    HOST = { getFilter: () => "", onSelect: null, onClose: null, title: _t("分类 · 我的产物"), ...host };
     return directory();
   }
 
@@ -1344,11 +1346,11 @@
     reset({ editing: true });
     const dialog = document.createElement("dialog");
     dialog.className = "artifact-collect-sheet artifact-category-manager";
-    dialog.setAttribute("aria-label", "产物分类管理");
+    dialog.setAttribute("aria-label", _t("产物分类管理"));
     dialog.setAttribute("closedby", "any");
     const close = () => { try { dialog.close(); } catch { /* 已关闭 */ } dialog.remove(); onChange?.(); };
     dialog.addEventListener("cancel", (ev) => { ev.preventDefault(); close(); });
-    HOST = { getFilter: () => "", onSelect: null, onClose: close, title: "分类 · 我的产物" };
+    HOST = { getFilter: () => "", onSelect: null, onClose: close, title: _t("分类 · 我的产物") };
     dialog.append(directory());
     document.body.append(dialog);
     dialog.showModal();

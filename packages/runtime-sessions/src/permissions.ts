@@ -37,7 +37,9 @@ const PI: PermissionOption[] = [
 ];
 export function defaultPermissionMode(kind: RuntimeKind): PermissionMode { return kind === "codex" ? "ask" : kind === "pi" ? "pi-native" : kind === "antigravity" || kind === "qodercn" ? "auto" : "default"; }
 /** Legacy dedicated contexts retain their guarded default. */
-export function effectivePermissionMode(context: { runtimeKind: RuntimeKind; permissionMode?: PermissionMode; evaluation?: unknown; projectRef?: unknown; role?: unknown; comparisonRef?: unknown; roomRef?: unknown }): PermissionMode {
+export function effectivePermissionMode(context: { runtimeKind: RuntimeKind; permissionMode?: PermissionMode; mode?: string; evaluation?: unknown; projectRef?: unknown; role?: unknown; comparisonRef?: unknown; roomRef?: unknown }): PermissionMode {
+  // 问答会话（v4.37）只读档是固定的：要改文件只能走「开始改」换会话，旧数据里存了别的权限也按只读跑
+  if (context.mode === "chat") return readOnlyPermissionMode(context.runtimeKind);
   const protectedPi = context.runtimeKind === "pi" && (context.evaluation || context.projectRef || context.role || context.comparisonRef || context.roomRef);
   if (context.permissionMode) return context.permissionMode;
   if (protectedPi) return "pi-ask";

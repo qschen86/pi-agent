@@ -83,3 +83,4 @@ export type { PlatformLookupItem, RecalledEntry, IndexOp, IndexRead, LookupKind,
 
 export { visibleTurns, visibleBinding, presentRounds } from "./turn-presentation.js";
 export { TURN_GATE_META, turnGate, withTurnGate, settleTurnGates, turnGatesRunning, type TurnGate, type TurnGateId, type TurnGateState } from "./turn-gates.js";
+export * from "./chat-draft.js";

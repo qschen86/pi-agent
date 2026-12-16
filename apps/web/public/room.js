@@ -1,3 +1,7 @@
+// 多语言（v4.36）：正式页面由 i18n.js 提供；单独加载本文件时（测试）退回中文与北京时间。
+var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
+var _tzone = () => (window.i18n ? window.i18n.timeZone() : "Asia/Shanghai");
+var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
 /* Shared room state and directory actions; detail UI loads on its route. */
 /* V3.3 群聊：群聊式界面。只有发送才发出人类投递；@、引用、快捷指令和建议都只改草稿。 */
 const ROOM_SIDE_STORAGE = "pi-agent-room-members-collapsed";
@@ -84,7 +88,7 @@ function roomFold(entries) {
   for (const e of entries) {
     if (!e.roomRef) { out.push(e); continue; }
     const id = e.roomRef.roomId; let g = groups.get(id);
-    if (!g) { g = { ...e, id, room: true, title: e.roomTitle || e.title.split(" · @")[0] || "群聊", href: `#/rt/room/${id}`, archived: true, members: [] }; groups.set(id, g); out.push(g); }
+    if (!g) { g = { ...e, id, room: true, title: e.roomTitle || e.title.split(" · @")[0] || _t("群聊"), href: `#/rt/room/${id}`, archived: true, members: [] }; groups.set(id, g); out.push(g); }
     g.members.push(e); if (!e.archived) g.archived = false;
     if ((e.lastTurnEndedAt || "") > (g.lastTurnEndedAt || "")) g.lastTurnEndedAt = e.lastTurnEndedAt;
     if ((e.lastActivityAt || "") > (g.lastActivityAt || "")) g.lastActivityAt = e.lastActivityAt;
@@ -99,18 +103,18 @@ async function roomConfirmArchive(roomId) {
   const v = ui.room.id === roomId && ui.room.view ? ui.room.view : await api(`/api/rooms/${roomId}?limit=1`).catch(() => null);
   const wt = v && v.room.worktree, writers = v ? v.members.filter((m) => m.worktree && !m.removedAt) : [];
   if (!wt || wt.cleanedAt || !writers.length) return true;
-  return confirm(`归档会删除 ${writers.map((m) => `@${m.alias}`).join("、")} 的 worktree，还没采用到原目录的改动会丢失（恢复群聊时从起点重新切出）。确定归档？`);
+  return confirm(_t("归档会删除 {v1} 的 worktree，还没采用到原目录的改动会丢失（恢复群聊时从起点重新切出）。确定归档？", { v1: writers.map((m) => `@${m.alias}`).join("、") }));
 }
 async function roomArchive(g, archived) {
   if (archived && !(await roomConfirmArchive(g.id))) return;
   try {
     await api(`/api/rooms/${g.id}/archive`, { method: "POST", body: JSON.stringify({ archived }) });
     rtArchiveInvalidate();
-    announce(archived ? `已归档群聊：${g.title}` : `已恢复群聊：${g.title}`);
+    announce(archived ? _t("已归档群聊：{title}", { title: g.title }) : _t("已恢复群聊：{title}", { title: g.title }));
     // 成功不弹顶部提示（群聊归档没有撤销入口），只保留失败提示。
     if (ui.room.id === g.id && ui.room.view) ui.room.view.room.archived = archived;
     await rtLoadDir(); renderMain();
-  } catch (err) { rtArchiveNotice({ tone: "error", text: `${archived ? "归档" : "恢复"}失败：${err.message}` }); }
+  } catch (err) { rtArchiveNotice({ tone: "error", text: _t("{v1}失败：{message}", { v1: archived ? _t("归档") : _t("恢复"), message: err.message }) }); }
 }
 function roomListItem(e, a = ui.rt.access) {
   const active = ui.view === "rt-room" && ui.room.id === e.id;
@@ -120,15 +124,15 @@ function roomListItem(e, a = ui.rt.access) {
   const item = h("a", { class: `rt-item room-item${active ? " active" : ""}${unread ? " unread" : ""}`, href: e.href, "aria-current": active ? "page" : null, onclick: () => { ui.rt.listOpen = false; } },
       rtAvatarUnread(roomGroupAvatar(e.members.map((m) => ({ kind: m.runtimeKind, model: m.model })), 40), rtUnreadCount(e), e.members.reduce((n, m) => n + (m.pendingApprovals || 0), 0), e.members.some((m) => m.status === "waiting-input")),
       h("span", { class: "rt-item-main" },
-        h("span", { class: "rt-item-top" }, h("span", { class: "rt-item-title" }, unread ? h("span", { class: "sr-only" }, "未读：") : null, e.title),
+        h("span", { class: "rt-item-top" }, h("span", { class: "rt-item-title" }, unread ? h("span", { class: "sr-only" }, _t("未读：")) : null, e.title),
           orderAt ? h("time", { class: "rt-item-time", datetime: orderAt }, rtAgo(orderAt).replace(" 分钟前", " 分钟").replace(" 小时前", " 小时")) : null),
-        h("span", { class: "rt-item-sub" }, h("span", { class: "rt-item-model" }, `群聊 · ${e.members.length} 名成员`), rtGroupStateBadge(e.members, { room: true }), e.deploy ? rtDeployBadge(e.deploy) : null)));
+        h("span", { class: "rt-item-sub" }, h("span", { class: "rt-item-model" }, _t("群聊 · {length} 名成员", { length: e.members.length })), rtGroupStateBadge(e.members, { room: true }), e.deploy ? rtDeployBadge(e.deploy) : null)));
   const act = a && a.control && !busy ? h("button", {
-    type: "button", class: `rt-item-act ${e.archived ? "restore" : "archive"}`, title: e.archived ? "恢复到列表" : "归档群聊", "aria-label": `${e.archived ? "恢复" : "归档"}群聊：${e.title}`,
+    type: "button", class: `rt-item-act ${e.archived ? "restore" : "archive"}`, title: e.archived ? _t("恢复到列表") : _t("归档群聊"), "aria-label": _t("{v1}群聊：{title}", { v1: e.archived ? _t("恢复") : _t("归档"), title: e.title }),
     // 点左滑露出的入口直接归档
     onclick: (ev) => { ev.preventDefault(); ev.stopPropagation(); void roomArchive(e, !e.archived); }
-  }, e.archived ? "恢复" : "归档") : null;
+  }, e.archived ? _t("恢复") : _t("归档")) : null;
   // 群聊里有人在运行：左滑照样露出入口，点它给一句提示，而不是没反应
-  const note = a && a.control && busy ? "群聊里有会话正在运行，停止后才能归档" : "";
+  const note = a && a.control && busy ? _t("群聊里有会话正在运行，停止后才能归档") : "";
   return rtSessionRow(e.id, item, act, note);
 }

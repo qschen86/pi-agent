@@ -1,4 +1,6 @@
 // 公开版空桩：该应用不在公开版里（见 apps/web/src/app-manifest.mjs）。
+export function releaseHistory(){return undefined}
+export const AUTO_DETECT_DELAY_MS = undefined;
 export const LONG_STEP_MS = undefined;
 export const isTransientNetworkError = undefined;
 export function isShutdownInterruption(){return undefined}

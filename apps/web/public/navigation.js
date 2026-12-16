@@ -1,4 +1,6 @@
 "use strict";
+// 多语言（v4.36）：正式页面由 i18n.js 提供；单独加载本文件时（测试）退回中文与北京时间。
+var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
 /* Display-only bounded GET cache. Writes never enter this cache or retry path. */
 const navigationReads = { cache: new Map(), flights: new Map(), bytes: 0, epoch: new Map(), maxEntries: 128, maxBytes: 16 * 1024 * 1024 };
 function readCacheStats() { return { entries: navigationReads.cache.size, bytes: navigationReads.bytes, inFlight: navigationReads.flights.size, versionTokens: navigationReads.epoch.size }; }
@@ -86,11 +88,11 @@ function sessionCachesClear(storageAlreadyInvalidated = false) {
   if (ui.room) { ui.room.diskDisplay = null; ui.room.diskAuthorized = false; }
   sessionSnapshots.cache.clear(); sessionSnapshots.bytes = 0; invalidateReads();
   if (ui.rt) { rtStop(); ui.rt.gen++; ui.rt.view = null; ui.rt.events = []; ui.rt.messagesFor = null; ui.rt.statusConfirmed = false; }
-  if (ui.room) { roomStop(); ui.room.generation++; ui.room.view = null; ui.room.statusConfirmed = false; ui.room.error = '访问状态已变化，请重新读取'; }
-  if (ui.rt) ui.rt.viewError = '访问状态已变化，请重新读取';
+  if (ui.room) { roomStop(); ui.room.generation++; ui.room.view = null; ui.room.statusConfirmed = false; ui.room.error = _t('访问状态已变化，请重新读取'); }
+  if (ui.rt) ui.rt.viewError = _t('访问状态已变化，请重新读取');
   if (ui.view === 'rt' || ui.view === 'rt-room') {
     // Authentication invalidation also clears visible private DOM, including during IME composition.
-    document.getElementById('main')?.replaceChildren(h('p', {class:'field-error',role:'alert'}, '访问状态已变化，请重新读取'));
+    document.getElementById('main')?.replaceChildren(h('p', {class:'field-error',role:'alert'}, _t('访问状态已变化，请重新读取')));
     if (typeof renderMain === 'function') renderMain();
   }
 }
@@ -101,10 +103,10 @@ function sessionResourceClear(resource) {
   const state=resource.kind==='rt'?ui.rt:ui.room;
   if(!state||state.id!==resource.id)return;
   state.diskDisplay=null;state.diskAuthorized=false;state.view=null;state.statusConfirmed=false;
-  if(resource.kind==='rt'){rtStop();state.gen++;state.events=[];state.messagesFor=null;state.viewError='访问状态已变化，请重新读取';}
-  else {roomStop();state.generation++;state.error='访问状态已变化，请重新读取';}
+  if(resource.kind==='rt'){rtStop();state.gen++;state.events=[];state.messagesFor=null;state.viewError=_t('访问状态已变化，请重新读取');}
+  else {roomStop();state.generation++;state.error=_t('访问状态已变化，请重新读取');}
   if(ui.view===(resource.kind==='rt'?'rt':'rt-room')){
-    document.getElementById('main')?.replaceChildren(h('p',{class:'field-error',role:'alert'},'访问状态已变化，请重新读取'));
+    document.getElementById('main')?.replaceChildren(h('p',{class:'field-error',role:'alert'},_t('访问状态已变化，请重新读取')));
     if(typeof renderMain==='function')renderMain();
   }
 }
@@ -183,7 +185,7 @@ function sessionPullEarlier(box, opts) {
   if (!box || typeof onLoad !== 'function') return box;
   const hasMore = () => (typeof opts.hasMore === 'function' ? !!opts.hasMore() : !!opts.hasMore);
   const THRESHOLD = 56, MAX = 46;
-  const text = h('span', { class: 'session-pull-text' }, opts.idle || '下拉加载更早的消息');
+  const text = h('span', { class: 'session-pull-text' }, opts.idle || _t('下拉加载更早的消息'));
   const hint = h('div', { class: 'session-pull', 'aria-hidden': 'true' },
     h('span', { class: 'session-pull-label' },
       h('span', { class: 'session-pull-arrow' }, '↓'),
@@ -198,9 +200,9 @@ function sessionPullEarlier(box, opts) {
     hint.classList.toggle('active', active);
     hint.classList.toggle('ready', active && state === 'ready');
     hint.classList.toggle('loading', active && state === 'loading');
-    text.textContent = state === 'ready' ? (opts.ready || '松开加载更早的消息')
-      : state === 'loading' ? (opts.loading || '正在加载更早的消息')
-      : (opts.idle || '下拉加载更早的消息');
+    text.textContent = state === 'ready' ? (opts.ready || _t('松开加载更早的消息'))
+      : state === 'loading' ? (opts.loading || _t('正在加载更早的消息'))
+      : (opts.idle || _t('下拉加载更早的消息'));
   };
   const atTop = () => box.scrollTop <= 1;
   // 触摸和滚轮不会同时进行；只有两边都没有手势时才收起提示，避免互相清掉。
@@ -264,8 +266,8 @@ function sessionPullEarlier(box, opts) {
 function sessionSyncNote(state, retry, id) {
   const failed = !!state.syncError;
   return h('p', { id, class: 'rt-banner warn', role: 'status', hidden: !state.syncing && !failed },
-    failed ? '更新失败，当前为上次内容：' + state.syncError : state.syncing ? '正在同步…' : '',
-    failed ? h('button', { class: 'btn small', onclick: retry }, '重试更新') : null);
+    failed ? _t('更新失败，当前为上次内容：') + state.syncError : state.syncing ? _t('正在同步…') : '',
+    failed ? h('button', { class: 'btn small', onclick: retry }, _t('重试更新')) : null);
 }
 
 let sessionAuthPrincipal;

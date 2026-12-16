@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { PLATFORM_SKILLS_ROOT, USER_MESSAGE_MARK, expandPlatformSkills, listPlatformSkills, mentionedPlatformSkills, platformSkillIndex, preparePlatformPrompt, userVisiblePrompt } from "../src/platform-skills.js";
+import { PLATFORM_SKILLS_ROOT, USER_MESSAGE_MARK, expandPlatformSkills, listPlatformSkills, mentionedPlatformSkills, platformSkillIndex, preparePlatformPrompt, prependPlatformPreamble, userVisiblePrompt } from "../src/platform-skills.js";
+import { LOCALE_INSTRUCTIONS_EN } from "../src/locale-instructions.js";
 import { RuntimeStore } from "../src/store.js";
 import { LIMITS } from "../src/redact.js";
 import { RuntimeSessionManager } from "../src/manager.js";
@@ -387,5 +388,11 @@ describe("dispatch", () => {
     await until(() => driver.turns.length === 3);
     expect(driver.turns[2]!.args.prompt).toContain("【平台技能：产品宣传视频】");
     expect(driver.turns[2]!.args.prompt.endsWith("【用户消息】\n/product-promo-video 再来一版竖屏")).toBe(true);
+  });
+});
+
+describe("英文会话的平台前言（多语言 v4.36）", () => {
+  it("英文语言说明走前言时，展示层只显示用户原文，不把平台段当成用户说的话", () => {
+    expect(userVisiblePrompt(prependPlatformPreamble(LOCALE_INSTRUCTIONS_EN, "hello"))).toBe("hello");
   });
 });

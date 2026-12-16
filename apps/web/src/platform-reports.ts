@@ -21,7 +21,14 @@ const ID = /^[A-Za-z0-9_-]{1,120}$/;
 const KEY = /^[A-Za-z0-9_-]{8,80}$/;
 const fail = (message: string, status: 400 | 404 | 409, code: string): never => { throw new RuntimeError(message, status, code); };
 
-interface Planned { session: string; key: string; prompt: string; origin: MessageOrigin; actor: string }
+interface Planned { session: string; key: string; prompt: string; origin: MessageOrigin; actor: string; deployOutcome?: "success" | "failed" }
+
+/** 守候进程的部署结局 → 阶段计划口径；门禁自动重试还没出结局，不算 */
+function deployPhaseOutcome(outcome: unknown): "success" | "failed" | undefined {
+  if (outcome === "ok" || outcome === "already-live") return "success";
+  if (outcome === "failed" || outcome === "rejected" || outcome === "expired") return "failed";
+  return undefined;
+}
 
 function plan(body: Record<string, unknown>, sources: PlatformReportSources): Planned {
   const type = String(body["type"] ?? "");
@@ -50,7 +57,8 @@ function plan(body: Record<string, unknown>, sources: PlatformReportSources): Pl
       return {
         session: rec.session, key: deployNotifyKey(requestId), prompt: notifyPrompt(f as never),
         origin: originOf(gate ? "harness.deploy-gate-retry" : "harness.deploy-result", { channel: "internal", causedBy: `deploy:${requestId}` }),
-        actor: gate ? "system:deploy-gate-retry" : "system:deploy-result"
+        actor: gate ? "system:deploy-gate-retry" : "system:deploy-result",
+        ...(deployPhaseOutcome(f["outcome"]) ? { deployOutcome: deployPhaseOutcome(f["outcome"])! } : {})
       };
     }
     if (f["stage"] !== "integration" || !Array.isArray(f["conflicts"]) || !Number.isInteger(f["attempt"]) || !KEY.test(String(rec.key ?? ""))) fail("部署集成冲突记录不完整", 409, "RT_STATE");
@@ -67,5 +75,10 @@ export async function deliverPlatformReport(mgr: RuntimeSessionManager, body: Re
   const claimed = body["session"];
   if (claimed !== undefined && claimed !== p.session) fail("上报的会话与记录不一致", 409, "RT_STATE");
   const b = mgr.store.binding(p.session) ?? fail("会话不存在", 404, "RT_NOT_FOUND");
-  return mgr.sendTurn(p.session, { idempotencyKey: p.key, prompt: p.prompt, expectedRevision: b.bindingRevision, origin: p.origin }, p.actor);
+  const result = await mgr.sendTurn(p.session, { idempotencyKey: p.key, prompt: p.prompt, expectedRevision: b.bindingRevision, origin: p.origin }, p.actor);
+  // 唤醒会话的部署结果（失败、带红上线）同样按事实推进阶段计划，和纯通知同一口径
+  if (p.deployOutcome && !result.replayed) {
+    mgr.applyDeploymentOutcomeToPhasePlan(p.session, p.deployOutcome, { ...(result.session.turns.at(-1)?.turnNo !== undefined ? { turnNo: result.session.turns.at(-1)!.turnNo } : {}) });
+  }
+  return result;
 }

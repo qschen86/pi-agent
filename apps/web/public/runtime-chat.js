@@ -1,6 +1,10 @@
 "use strict";
 
 /** The directory only needs the outcome and target commit, never the commit subject or live baseline. */
+// 多语言（v4.36）：正式页面由 i18n.js 提供；单独加载本文件时（测试）退回中文与北京时间。
+var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
+var _tzone = () => (window.i18n ? window.i18n.timeZone() : "Asia/Shanghai");
+var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
 function rtDeploymentIndexSummary(notice) {
   const commit = /(?:^已上线：|^不用部署：|^没有部署 |^部署 |放弃部署 )([a-f0-9]{7,40})(?![a-f0-9])/i.exec(notice.summary)?.[1];
   return notice.title + (commit ? ` · ${commit.slice(0, 7)}` : "");
@@ -23,12 +27,12 @@ function rtDeploymentNotice(event) {
   const match = /^\[pi-agent 自动部署通知\] ([^\n]+)(?:\n([\s\S]*))?$/.exec(event.text || "");
   if (!match) return null;
   const summary = match[1].trim();
-  const result = summary.startsWith("已上线：") ? ["部署成功", "ok"]
-    : summary.startsWith("不用部署：") ? ["已在线上", "ok"]
-    : /^部署 .*没有成功/.test(summary) ? ["部署失败", "bad"]
-    : /^部署 [a-f0-9]{7,40} 门禁未通过，自动重试/.test(summary) ? ["自动重试", "warn"]
-    : summary.startsWith("等空闲超时") ? ["部署超时", "warn"]
-    : summary.startsWith("没有部署 ") ? ["未部署", "warn"] : ["部署结果", ""];
+  const result = summary.startsWith("已上线：") ? [_t("部署成功"), "ok"]
+    : summary.startsWith("不用部署：") ? [_t("已在线上"), "ok"]
+    : /^部署 .*没有成功/.test(summary) ? [_t("部署失败"), "bad"]
+    : /^部署 [a-f0-9]{7,40} 门禁未通过，自动重试/.test(summary) ? [_t("自动重试"), "warn"]
+    : summary.startsWith("等空闲超时") ? [_t("部署超时"), "warn"]
+    : summary.startsWith("没有部署 ") ? [_t("未部署"), "warn"] : [_t("部署结果"), ""];
   const body = (match[2] || "").trim();
   // The worker always appends the log as its final line. Do not consume similar text in diagnostics.
   const log = /(?:^|\n)部署日志：([^\n]+)$/.exec(body);
@@ -38,7 +42,7 @@ function rtDeploymentNotice(event) {
     detail: (log ? body.slice(0, log.index) : body).trim(), log: log?.[1].trim() || "" };
 }
 /** 用户手动触发部署的时间线记录（服务端在登记部署时写入）：画成部署段的第一行「用户触发部署 · 几分钟前」。 */
-const RT_DEPLOY_START_MARK = "[pi-agent 部署开始]";
+const RT_DEPLOY_START_MARK = "[pi-agent 部署开始]"; // i18n-ok: 服务端写入的消息前缀，按原文识别
 function rtDeploymentStart(event) {
   if (event?.kind !== "notice" || event.source !== "platform" || !String(event.text || "").startsWith(RT_DEPLOY_START_MARK)) return null;
   const text = String(event.text);
@@ -100,7 +104,7 @@ function rtDeploymentWithMerged(e, hidden) {
  * 它是平台的旁白，不是用户的发言，和部署通知一样画成居中的系统消息；完整正文收进「详情」。
  * 只认整条用户消息；被引用的、助手转述的仍是普通对话。
  */
-const RT_ENFORCEMENT_MARK = "\u3010\u5e73\u53f0\u5f3a\u7ea6\u675f\u68c0\u67e5\u672a\u901a\u8fc7\u3011";
+const RT_ENFORCEMENT_MARK = "\u3010\u5e73\u53f0\u5f3a\u7ea6\u675f\u68c0\u67e5\u672a\u901a\u8fc7\u3011"; // i18n-ok: 服务端写入的消息前缀，按原文识别
 function rtEnforcementFeedback(event) {
   return event?.kind === "message" && event.role === "user" && !event.attachments?.length && String(event.text || "").startsWith(RT_ENFORCEMENT_MARK);
 }
@@ -121,26 +125,26 @@ function rtEnforcementNotice(event) {
   if (event.kind === "notice" && event.enforcement) {
     const groups = event.enforcementGroups || [event];
     const counts = rtEnforcementCounts(groups);
-    const labels = { skipped: "跳过", passed: "通过", failed: "未通过", exhausted: "未通过（已停止自动提醒）" };
+    const labels = { skipped: _t("跳过"), passed: _t("通过"), failed: _t("未通过"), exhausted: _t("未通过（已停止自动提醒）") };
     const details = groups.map(e => {
-      if (rtEnforcementFeedback(e)) return `自动补救指令：\n${e.text}`;
+      if (rtEnforcementFeedback(e)) return _t("自动补救指令：\n{text}", { text: e.text });
       const check = e.enforcement;
       return [e.text, ...check.rules.map(r => [
         `${labels[check.phase] || check.phase} · ${r.title}`,
-        `记忆「${r.topic}」：${r.statement}`,
-        r.note ? `原因：${r.note}` : null,
-        r.problem ? `问题：${r.problem}` : null,
-        r.fix ? `怎么改：${r.fix}` : null
+        _t("记忆「{topic}」：{statement}", { topic: r.topic, statement: r.statement }),
+        r.note ? _t("原因：{note}", { note: r.note }) : null,
+        r.problem ? _t("问题：{problem}", { problem: r.problem }) : null,
+        r.fix ? _t("怎么改：{fix}", { fix: r.fix }) : null
       ].filter(Boolean).join("\n"))].filter(Boolean).join("\n\n");
     });
-    return { title: groups.some(e => e.remediation) ? "本轮自动补齐" : "强约束校验", counts, tone: counts.failed ? "warn" : "", summary: `通过 ${counts.passed} · 未通过 ${counts.failed} · 跳过 ${counts.skipped}${groups.some(rtEnforcementFeedback) ? " · 本轮内自动补齐" : ""}`, detail: details.join("\n\n") };
+    return { title: groups.some(e => e.remediation) ? _t("本轮自动补齐") : _t("强约束校验"), counts, tone: counts.failed ? "warn" : "", summary: _t("通过 {passed} · 未通过 {failed} · 跳过 {skipped}{v4}", { passed: counts.passed, failed: counts.failed, skipped: counts.skipped, v4: groups.some(rtEnforcementFeedback) ? _t(" · 本轮内自动补齐") : "" }), detail: details.join("\n\n") };
   }
   if (event.kind !== "message" || event.role !== "user" || event.attachments?.length) return null;
   const text = String(event.text || "");
   if (!text.startsWith(RT_ENFORCEMENT_MARK)) return null;
   // 自动补救消息只携带失败项；没有通过和跳过的数据时不把未知数量写成零。
   const count = [...text.matchAll(/(?:^|\n)（\d+）记忆「/g)].length;
-  return { title: event.remediation ? "本轮自动补齐" : "强约束检测", tone: "warn", summary: count ? `未通过 ${count}` : "未通过", detail: text.slice(RT_ENFORCEMENT_MARK.length).trim() };
+  return { title: event.remediation ? _t("本轮自动补齐") : _t("强约束检测"), tone: "warn", summary: count ? _t("未通过 {count}", { count }) : _t("未通过"), detail: text.slice(RT_ENFORCEMENT_MARK.length).trim() };
 }
 /**
  * 平台自动消息（会话流 V3.2 §9）：原生里是用户输入、来源是平台（origin.kind = harness）的消息，
@@ -148,29 +152,29 @@ function rtEnforcementNotice(event) {
  * 只认服务端写入的来源；没有来源的历史消息保持原来的显示（部署通知、强约束反馈仍按正文识别）。
  */
 const RT_HARNESS_TITLES = {
-  "harness.quota-resume": "额度恢复 · 自动继续",
-  "harness.deploy-auto-resolve": "自动部署 · 合并冲突交回",
-  "harness.deploy-gate-retry": "自动部署 · 门禁修复",
-  "harness.deploy-follow-up": "部署后续",
-  "harness.deploy-result": "自动部署 · 结果通知",
-  "harness.verify-notify": "验证服务 · 结果通知",
-  "harness.self-heal": "会话自愈 · 自动修复",
-  "harness.runtime-upgrade": "运行时 · 自动升级",
-  "harness.handoff": "会话接续 · 交接说明",
-  "harness.room-delivery": "群聊 · 转来你的指令",
-  "harness.recommendation": "推荐任务 · 任务说明",
-  "harness.enforcement.memory": "强约束检查 · 自动补齐",
-  "harness.enforcement.ui-report": "界面报告检查 · 自动补齐",
-  "harness.enforcement.deliverable": "交付检查 · 自动补齐",
-  "harness.enforcement.design-drift": "设计漂移检查 · 自动补齐",
-  "harness.enforcement.design-polish": "设计打磨检查 · 自动补齐",
-  "harness.enforcement.combined": "综合检查 · 自动补齐"
+  "harness.quota-resume": _t("额度恢复 · 自动继续"),
+  "harness.deploy-auto-resolve": _t("自动部署 · 合并冲突交回"),
+  "harness.deploy-gate-retry": _t("自动部署 · 门禁修复"),
+  "harness.deploy-follow-up": _t("部署后续"),
+  "harness.deploy-result": _t("自动部署 · 结果通知"),
+  "harness.verify-notify": _t("验证服务 · 结果通知"),
+  "harness.self-heal": _t("会话自愈 · 自动修复"),
+  "harness.runtime-upgrade": _t("运行时 · 自动升级"),
+  "harness.handoff": _t("会话接续 · 交接说明"),
+  "harness.room-delivery": _t("群聊 · 转来你的指令"),
+  "harness.recommendation": _t("推荐任务 · 任务说明"),
+  "harness.enforcement.memory": _t("强约束检查 · 自动补齐"),
+  "harness.enforcement.ui-report": _t("界面报告检查 · 自动补齐"),
+  "harness.enforcement.deliverable": _t("交付检查 · 自动补齐"),
+  "harness.enforcement.design-drift": _t("设计漂移检查 · 自动补齐"),
+  "harness.enforcement.design-polish": _t("设计打磨检查 · 自动补齐"),
+  "harness.enforcement.combined": _t("综合检查 · 自动补齐")
 };
 function rtHarnessCard(producer, text) {
   text = String(text || "").trim();
   // 摘要只取第一行，去掉「[pi-agent 自动部署]」「【平台接续】」这类机器前缀；全文在详情里
   const first = (text.split("\n").find(line => line.trim()) || "").replace(/^\s*(?:\[[^\]\n]{1,30}\]|【[^】\n]{1,20}】)\s*/, "").trim();
-  return { title: RT_HARNESS_TITLES[producer] || "平台自动消息", tone: "", summary: first || "平台自动发送", detail: text, harness: true, producer };
+  return { title: RT_HARNESS_TITLES[producer] || _t("平台自动消息"), tone: "", summary: first || _t("平台自动发送"), detail: text, harness: true, producer };
 }
 /**
  * 群聊投递（格式见 apps/web/src/room-prompts.ts renderRoomDelivery）：写明真实作者——指令是你在群里发的，
@@ -186,12 +190,12 @@ function rtRoomDeliveryCard(text) {
   const authors = [...new Set(quotes.map(q => q.from))];
   const more = /## 需要更多上下文时按需查阅[^\n]*\n([\s\S]*)$/.exec(text)?.[1]?.trim();
   const detail = [
-    `你在群聊「${title}」里 @${alias} 发出这条指令${roster ? `（成员：${roster}）` : ""}`,
-    ...quotes.map(q => `引用 ${q.from} 的发言（#${q.seq}，仅供参考）：\n${q.text}`),
-    more ? `需要更多上下文时查阅：\n${more}` : ""
+    _t("你在群聊「{title}」里 @{alias} 发出这条指令{v3}", { title, alias, v3: roster ? _t("（成员：{roster}）", { roster }) : "" }),
+    ...quotes.map(q => _t("引用 {from} 的发言（#{seq}，仅供参考）：\n{text}", { from: q.from, seq: q.seq, text: q.text })),
+    more ? _t("需要更多上下文时查阅：\n{more}", { more }) : ""
   ].filter(Boolean).join("\n\n");
   return { title: RT_HARNESS_TITLES["harness.room-delivery"], tone: "", harness: true, producer: "harness.room-delivery", detail,
-    summary: `你在「${title}」里 @${alias}${authors.length ? ` · 引用 ${authors.join("、")}${quotes.length === 1 ? ` #${quotes[0].seq}` : ` 共 ${quotes.length} 条`}` : ""}` };
+    summary: _t("你在「{title}」里 @{alias}{v3}", { title, alias, v3: authors.length ? _t(" · 引用 {v1}{v2}", { v1: authors.join(_t("、")), v2: quotes.length === 1 ? ` #${quotes[0].seq}` : _t(" 共 {length} 条", { length: quotes.length }) }) : "" }) };
 }
 /**
  * 混合消息（平台说明 + 用户原话，§9）：用户段是用户的话，平台段（接续说明、推荐任务说明等）收进平台卡片。
@@ -476,6 +480,7 @@ function rtSessionReference(entry) {
   // Escape delimiters only when needed, keeping ordinary references readable to the runtime.
   const field = value => /[；（）\r\n"\\]/.test(String(value))
     ? JSON.stringify(String(value)).replace(/[；（）]/g, char => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`) : String(value);
+  // i18n-ok: 写进消息的引用格式，发送后由 rtMessageSessionRefs 按原文解析回来（不随界面语言变）
   const details = [`会话 ID：${field(entry.id)}`, `运行时：${field(entry.runtimeKind)}`, ...(entry.nativeSessionId ? [`原生会话 ID：${field(entry.nativeSessionId)}`] : []), ...(entry.workspace ? [`工作目录：${field(entry.workspace)}`] : [])];
   return `[@${label}](${url})（${details.join("；")}）`;
 }
@@ -523,7 +528,7 @@ function rtNoteQuoteOne(text) {
   const tail = noteHead ? /^\n+（这条记录附带的图片见附件）/.exec(rest) : null;
   if (tail) { block += tail[0]; rest = rest.slice(tail[0].length); }
   const quote = quoted.map((line) => line.replace(/^>\s?/, "")).join("\n");
-  const label = quote.split("\n").find((line) => line.trim()) || "（无正文）";
+  const label = quote.split("\n").find((line) => line.trim()) || _t("（无正文）");
   const base = { block, quote, label, rest: rest.replace(/^\n+/, "") };
   return memoryHead ? { ...base, kind: "memory", topicId: memoryHead[1], scope: memoryHead[2] } : { ...base, kind: "note", stamp: head[1] };
 }
@@ -605,7 +610,7 @@ function rtSessionMentionInput(attrs, currentId = "") {
     onkeyup: ev => { if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(ev.key)) update(); }
   });
   const panel = h("div", { class: "rt-session-mentions", hidden: true });
-  const chips = h("div", { class: "rt-session-chips", "aria-label": "引用的待办、记忆与会话" });
+  const chips = h("div", { class: "rt-session-chips", "aria-label": _t("引用的待办、记忆与会话") });
   const host = h("div", { class: "rt-mention-input",
     ondragover: ev => {
       if (ev.dataTransfer?.types.includes(RT_SESSION_DRAG_TYPE)) {
@@ -631,14 +636,14 @@ function rtSessionMentionInput(attrs, currentId = "") {
     attrs.oninput?.({ target: { value: parts.join("\n") }, currentTarget: input, originalEvent: ev });
   }
   function noteChip(note) {
-    const memory = note.kind === "memory", noun = memory ? "记忆" : "待办";
+    const memory = note.kind === "memory", noun = memory ? _t("记忆") : _t("待办");
     const label = `${noun}：${note.label}`;
     return h("span", { class: `rt-note-chip${memory ? " rt-memory-chip" : ""}`, title: note.block },
       typeof rtMiniIcon === "function"
         ? rtMiniIcon(RT_MINI_PATHS.link, { className: "rt-note-chip-link", size: 15 })
         : h("span", { class: "rt-note-chip-link", "aria-hidden": "true" }, "🔗"),
       h("span", { class: "rt-note-chip-label" }, label),
-      h("button", { type: "button", disabled: input.disabled, "aria-label": `移除${noun}引用：${note.label}`, onclick: () => {
+      h("button", { type: "button", disabled: input.disabled, "aria-label": _t("移除{noun}引用：{label}", { noun, label: note.label }), onclick: () => {
         noteQuotes.splice(noteQuotes.indexOf(note), 1);
         // 告诉调用方还剩下几条待办引用（调用方据此决定要不要解除会话与待办的关联；记忆引用不关联任何待办）
         attrs.onNoteRemove?.(noteQuotes.some(q => q.kind !== "memory")); paintChips(); changed(); input.focus();
@@ -650,7 +655,7 @@ function rtSessionMentionInput(attrs, currentId = "") {
       h("span", { class: "rt-session-chip-at", "aria-hidden": "true" }, "@"),
       rtAvatar(ref.entry.runtimeKind, ref.entry.model, "sm"),
       h("span", { class: "rt-session-chip-title" }, ref.entry.title || ref.entry.id),
-      h("button", { type: "button", disabled: input.disabled, "aria-label": `移除会话引用：${ref.entry.title || ref.entry.id}`, onclick: () => {
+      h("button", { type: "button", disabled: input.disabled, "aria-label": _t("移除会话引用：{v1}", { v1: ref.entry.title || ref.entry.id }), onclick: () => {
         references.splice(references.indexOf(ref), 1); paintChips(); changed(); input.focus();
       } }, "×"))));
   }
@@ -673,13 +678,13 @@ function rtSessionMentionInput(attrs, currentId = "") {
   }
   function status(text) { panel.replaceChildren(h("p", { class: "muted small", role: "status" }, text)); }
   function paint() {
-    const list = h("div", { id: listId, role: "listbox", "aria-label": "未归档会话" }, entries.map((entry, i) =>
+    const list = h("div", { id: listId, role: "listbox", "aria-label": _t("未归档会话") }, entries.map((entry, i) =>
       h("button", { type: "button", role: "option", id: `${listId}-${i}`, tabindex: "-1", "aria-selected": String(i === selected),
         class: `rt-session-mention${i === selected ? " selected" : ""}`, onmousedown: ev => ev.preventDefault(), onclick: () => choose(entry) },
         rtSessionListContent(entry))));
-    panel.replaceChildren(h("p", { class: "muted small rt-mention-hint" }, "引用会话 · ↑↓ 选择，Enter 确认"), list);
-    if (!entries.length) list.append(h("p", { class: "muted small", role: "status" }, "没有匹配的未归档会话"));
-    if (nextCursor) panel.append(h("button", { type: "button", class: "btn small", onmousedown: ev => ev.preventDefault(), onclick: () => void load(generation, nextCursor) }, "更多会话"));
+    panel.replaceChildren(h("p", { class: "muted small rt-mention-hint" }, _t("引用会话 · ↑↓ 选择，Enter 确认")), list);
+    if (!entries.length) list.append(h("p", { class: "muted small", role: "status" }, _t("没有匹配的未归档会话")));
+    if (nextCursor) panel.append(h("button", { type: "button", class: "btn small", onmousedown: ev => ev.preventDefault(), onclick: () => void load(generation, nextCursor) }, _t("更多会话")));
     if (entries.length) { input.setAttribute("aria-activedescendant", `${listId}-${selected}`); list.children[selected]?.scrollIntoView({ block: "nearest" }); }
     else input.removeAttribute("aria-activedescendant");
   }
@@ -694,7 +699,7 @@ function rtSessionMentionInput(attrs, currentId = "") {
       const allowed = candidates(result.entries || []);
       entries = cursor ? [...entries, ...allowed.filter(e => !entries.some(old => old.id === e.id))] : allowed;
       nextCursor = result.nextCursor || ""; paint();
-    } catch (error) { if (gen === generation && input.isConnected && match) { entries = []; input.removeAttribute("aria-activedescendant"); status(`会话加载失败：${error.message}，重新输入 @ 可重试`); } }
+    } catch (error) { if (gen === generation && input.isConnected && match) { entries = []; input.removeAttribute("aria-activedescendant"); status(_t("会话加载失败：{message}，重新输入 @ 可重试", { message: error.message })); } }
   }
   function slashToken() {
     if (input.disabled || input.readOnly || composingMention || input.selectionStart !== input.selectionEnd) return null;
@@ -703,11 +708,11 @@ function rtSessionMentionInput(attrs, currentId = "") {
     return hit ? { start: end - hit[1].length - 1, end, query: hit[1] } : null;
   }
   function paintSkills() {
-    const list = h("div", { id: listId, role: "listbox", "aria-label": "平台技能" }, skillEntries.map((k, i) =>
+    const list = h("div", { id: listId, role: "listbox", "aria-label": _t("平台技能") }, skillEntries.map((k, i) =>
       h("button", { type: "button", role: "option", id: `${listId}-${i}`, tabindex: "-1", "aria-selected": String(i === selected),
         class: `rt-session-mention rt-skill-option${i === selected ? " selected" : ""}`, onmousedown: ev => ev.preventDefault(), onclick: () => chooseSkill(k) },
         h("span", { class: "rt-skill-name" }, k.trigger), h("span", { class: "rt-skill-desc muted small" }, k.description))));
-    panel.replaceChildren(h("p", { class: "muted small rt-mention-hint" }, "平台技能 · ↑↓ 选择，Enter 确认；所有 runtime 通用"), list);
+    panel.replaceChildren(h("p", { class: "muted small rt-mention-hint" }, _t("平台技能 · ↑↓ 选择，Enter 确认；所有 runtime 通用")), list);
     if (skillEntries.length) { input.setAttribute("aria-activedescendant", `${listId}-${selected}`); list.children[selected]?.scrollIntoView({ block: "nearest" }); }
     else input.removeAttribute("aria-activedescendant");
   }
@@ -740,7 +745,7 @@ function rtSessionMentionInput(attrs, currentId = "") {
     close(); match = found; selected = 0; panel.hidden = false; input.setAttribute("aria-expanded", "true");
     const local = rtMentionLocalEntries(found.query);
     if (local) { entries = candidates(local); paint(); return; }
-    status("正在查找未归档会话…");
+    status(_t("正在查找未归档会话…"));
     const gen = generation; timer = setTimeout(() => void load(gen), 120);
   }
   function choose(entry) {
@@ -783,11 +788,11 @@ const RT_FAMILIES = [
   { id: "claude", label: "Claude", test: /claude|anthropic/i },
   { id: "openai", label: "OpenAI", test: /^(openai\/)?(gpt|o\d|codex|chatgpt)|openai/i },
   { id: "deepseek", label: "DeepSeek", test: /deepseek|^dmodel\b|^dfmodel\b/i },
-  { id: "zhipu", label: "智谱 GLM", test: /glm|zhipu|z-ai|chatglm|^gmodel|^gfmodel\b/i },
-  { id: "qwen", label: "通义千问", test: /qwen|dashscope|tongyi|alibaba|^qmodel|^qfmodel\b/i },
+  { id: "zhipu", label: _t("智谱 GLM"), test: /glm|zhipu|z-ai|chatglm|^gmodel|^gfmodel\b/i },
+  { id: "qwen", label: _t("通义千问"), test: /qwen|dashscope|tongyi|alibaba|^qmodel|^qfmodel\b/i },
   { id: "kimi", label: "Kimi", test: /kimi|moonshot|^kmodel/i },
   { id: "gemini", label: "Gemini", test: /gemini|google/i },
-  { id: "doubao", label: "豆包", test: /doubao|volc|bytedance/i }
+  { id: "doubao", label: _t("豆包"), test: /doubao|volc|bytedance/i }
 ];
 /** 没有模型信息时按运行时推断：Codex 一定是 OpenAI，Claude Code 一定是 Claude；Pi 不推断 */
 const RT_DEFAULT_FAMILY = { codex: "openai", "claude-code": "claude", antigravity: "gemini" };
@@ -828,7 +833,7 @@ function rtAvatar(kind, model, size, session = false) {
   } else {
     logo = f ? h("img", { class: "rt-avatar-logo", src: rtLogoSrc(f.id), alt: "", draggable: "false" }) : h("span", { class: "rt-avatar-mono" }, mono);
   }
-  return h("span", { class: `rt-avatar${size ? ` ${size}` : ""}${gold ? " rt-avatar-gold" : ""}`, title: `${f ? f.label : rtModelShort(model) || "模型未知"} · ${RT_KIND[kind] || kind}`, "aria-hidden": "true" },
+  return h("span", { class: `rt-avatar${size ? ` ${size}` : ""}${gold ? " rt-avatar-gold" : ""}`, title: `${f ? f.label : rtModelShort(model) || _t("模型未知")} · ${RT_KIND[kind] || kind}`, "aria-hidden": "true" },
     logo,
     h("span", { class: `rt-runtime-badge ${kind}` },
       kind === "codex" ? h("img", { src: rtLogoSrc("codexmark"), alt: "", draggable: "false" })
@@ -842,7 +847,7 @@ function rtAvatar(kind, model, size, session = false) {
  */
 function rtAvatarUnread(avatar, unread, approvals = 0, waiting = false) {
   const pending = approvals > 0 || waiting;
-  const label = approvals > 0 ? `${approvals} 个待审批` : "等待你处理";
+  const label = approvals > 0 ? _t("{approvals} 个待审批", { approvals }) : _t("等待你处理");
   // unread：未读轮数（数字红点；99 以上显示 99+）；传 true 视为 1
   const count = unread === true ? 1 : Math.max(0, Math.floor(Number(unread) || 0));
   return h("span", { class: "rt-avatar-wrap" }, avatar,
@@ -905,7 +910,7 @@ function rtGroupByWorkspace(entries) {
   return [...map.entries()]
     .map(([key, list]) => ({
       key, path: key === "\0service" ? "" : key, entries: rtSortEntries(list),
-      label: key === "\0service" ? "通知服务" : !key ? "未知目录" : counts.get(base(key)) > 1 ? parts(key).slice(-2).join("/") : base(key)
+      label: key === "\0service" ? _t("通知服务") : !key ? _t("未知目录") : counts.get(base(key)) > 1 ? parts(key).slice(-2).join("/") : base(key)
     }))
     .sort((a, b) => Number(pinned(b.entries)) - Number(pinned(a.entries)) || latest(b.entries) - latest(a.entries));
 }
@@ -961,10 +966,10 @@ function rtAnchorLink(rawTarget, children) {
 function rtMarkdownImage(alt, rawTarget) {
   const { url, title } = rtParseLinkTarget(rawTarget);
   const ctx = typeof fileRenderContext === "undefined" ? undefined : fileRenderContext;
-  if (!url) return h("span", { class: "rt-md-imgref" }, "▣ ", alt || "图片");
+  if (!url) return h("span", { class: "rt-md-imgref" }, "▣ ", alt || _t("图片"));
   if (RT_DIRECT_IMG_URL.test(url)) {
     const cleanAlt = String(alt || "").replace(/\\([\\[\]])/g, "$1").trim();
-    const fallbackName = cleanAlt || title || url.split("?")[0].split("/").pop() || "图片";
+    const fallbackName = cleanAlt || title || url.split("?")[0].split("/").pop() || _t("图片");
     if (ctx?.thumbs === false || ctx?.inert) {
       return h("span", { class: "rt-md-imgref", title: url }, "▣ ", fallbackName);
     }
@@ -983,7 +988,7 @@ function rtMarkdownImage(alt, rawTarget) {
       "data-md-img-src": url,
       "data-md-img-name": fallbackName,
       title: title || cleanAlt || url,
-      "aria-label": `放大查看图片：${fallbackName}`,
+      "aria-label": _t("放大查看图片：{fallbackName}", { fallbackName }),
       onclick: (ev) => {
         if (typeof openMarkdownImageZoom === "function") openMarkdownImageZoom(ev.currentTarget);
         else if (typeof openImageZoom === "function") openImageZoom([{ src: url, name: fallbackName }], 0);
@@ -991,11 +996,11 @@ function rtMarkdownImage(alt, rawTarget) {
     }, img, captionText ? h("span", { class: "md-inline-image-cap" }, captionText) : null);
     img.addEventListener("error", () => {
       const link = /^https?:\/\//i.test(url) && !rtLocalOnlyUrl(url)
-        ? h("a", { class: "md-image-fallback-link", href: url, target: "_blank", rel: "noopener noreferrer" }, "原图链接 ↗")
+        ? h("a", { class: "md-image-fallback-link", href: url, target: "_blank", rel: "noopener noreferrer" }, _t("原图链接 ↗"))
         : null;
       btn.replaceWith(h("span", { class: "md-image-fallback", "data-md-img-failed": "true", title: url },
         h("span", { class: "md-image-fallback-icon", "aria-hidden": "true" }, "🖼"),
-        h("span", { class: "md-image-fallback-text" }, `${fallbackName}（图片加载失败）`),
+        h("span", { class: "md-image-fallback-text" }, _t("{fallbackName}（图片加载失败）", { fallbackName })),
         link));
     }, { once: true });
     return btn;
@@ -1005,7 +1010,7 @@ function rtMarkdownImage(alt, rawTarget) {
     const cleanAlt = String(alt || "").replace(/\\([\\[\]])/g, "$1").trim();
     return fileChip({ ...ref, ...(cleanAlt ? { label: cleanAlt } : {}), isImageSyntax: true });
   }
-  return h("span", { class: "rt-md-imgref", title: url }, "▣ ", alt || url.split("/").pop() || "图片");
+  return h("span", { class: "rt-md-imgref", title: url }, "▣ ", alt || url.split("/").pop() || _t("图片"));
 }
 /** 本机 / 局域网地址：只有开着平台的那台机器（或同一局域网）能打开，手机走公网入口点了必然打不开 */
 const RT_LOCAL_HOST = /^(?:localhost|0\.0\.0\.0|\[::1?\]|127(?:\.\d{1,3}){3}|10(?:\.\d{1,3}){3}|192\.168(?:\.\d{1,3}){2}|172\.(?:1[6-9]|2\d|3[01])(?:\.\d{1,3}){2}|[^.]+\.local)$/i;
@@ -1037,7 +1042,7 @@ function rtFaceHref(href) {
  *  只有站内路由在 App 里改成端内换页（同一处路由，不在系统浏览器里另开一个网页）。 */
 function rtExternalLink(href, children) {
   if (/^mailto:/i.test(href)) return h("a", { href }, children);
-  if (rtLocalOnlyUrl(href)) return h("span", { class: "rt-local-link", "data-local-only": "true", title: `仅开着平台的那台电脑能打开：${href}` }, children);
+  if (rtLocalOnlyUrl(href)) return h("span", { class: "rt-local-link", "data-local-only": "true", title: _t("仅开着平台的那台电脑能打开：{href}", { href }) }, children);
   const face = rtFaceHref(href);
   if (face !== href) return h("a", { href: face }, children);
   return h("a", { href, target: "_blank", rel: "noopener noreferrer" }, children);
@@ -1076,7 +1081,7 @@ function rtMessageSessionChip(ref) {
   const avatar = rtAvatar(kind, entry?.model, "sm");
   if (!kind) {
     avatar.querySelector(".rt-runtime-badge")?.remove();
-    avatar.title = "模型未知";
+    avatar.title = _t("模型未知");
   }
   const link = h("a", { class: "rt-message-session-chip-link", href: ref.href, title: ref.label,
     "aria-label": ref.label,
@@ -1084,12 +1089,12 @@ function rtMessageSessionChip(ref) {
     h("span", { class: "rt-message-session-chip-at", "aria-hidden": "true" }, "@"),
     avatar,
     h("span", { class: "rt-message-session-chip-label" }, name));
-  const info = h("button", { type: "button", class: "rt-message-session-chip-info", "aria-label": `查看会话引用详情：${name}`, title: "会话引用详情", onclick: ev => {
+  const info = h("button", { type: "button", class: "rt-message-session-chip-info", "aria-label": _t("查看会话引用详情：{name}", { name }), title: _t("会话引用详情"), onclick: ev => {
     const trigger = ev.currentTarget;
     const close = () => { dialog.close(); dialog.remove(); if (trigger.isConnected) trigger.focus(); };
-    const dialog = h("dialog", { class: "file-preview-dialog rt-session-reference-dialog", "aria-label": "会话引用详情" },
-      h("header", { class: "file-preview-head" }, h("strong", {}, name), h("button", { type: "button", class: "btn small", onclick: close }, "关闭")),
-      h("p", { class: "rt-text" }, ref.details || ref.href), h("p", { class: "muted small" }, "消息发送时的会话引用信息"));
+    const dialog = h("dialog", { class: "file-preview-dialog rt-session-reference-dialog", "aria-label": _t("会话引用详情") },
+      h("header", { class: "file-preview-head" }, h("strong", {}, name), h("button", { type: "button", class: "btn small", onclick: close }, _t("关闭"))),
+      h("p", { class: "rt-text" }, ref.details || ref.href), h("p", { class: "muted small" }, _t("消息发送时的会话引用信息")));
     dialog.addEventListener("cancel", ev => { ev.preventDefault(); close(); });
     document.body.append(dialog); dialog.showModal();
   } }, "ⓘ");
@@ -1104,15 +1109,15 @@ function rtMessageNoteChip(note, noteId) {
     const memoryIcon = typeof rtMiniIcon === "function"
       ? rtMiniIcon(RT_MINI_PATHS.link, { className: "rt-note-chip-link", size: 15 })
       : h("span", { class: "rt-note-chip-link", "aria-hidden": "true" }, "🔗");
-    return h("button", { type: "button", class: "rt-note-chip rt-memory-chip rt-note-chip-action", title: note.block, "aria-label": `查看记忆：${note.label}`,
-      onclick: () => { location.hash = `#/settings/memoryharness/t-${encodeURIComponent(note.topicId)}`; } }, memoryIcon, h("span", { class: "rt-note-chip-label" }, `记忆：${note.label}`));
+    return h("button", { type: "button", class: "rt-note-chip rt-memory-chip rt-note-chip-action", title: note.block, "aria-label": _t("查看记忆：{label}", { label: note.label }),
+      onclick: () => { location.hash = `#/settings/memoryharness/t-${encodeURIComponent(note.topicId)}`; } }, memoryIcon, h("span", { class: "rt-note-chip-label" }, _t("记忆：{label}", { label: note.label })));
   }
   const icon = typeof rtMiniIcon === "function"
     ? rtMiniIcon(RT_MINI_PATHS.link, { className: "rt-note-chip-link", size: 15 })
     : h("span", { class: "rt-note-chip-link", "aria-hidden": "true" }, "🔗");
-  const label = h("span", { class: "rt-note-chip-label" }, `待办：${note.label}`);
+  const label = h("span", { class: "rt-note-chip-label" }, _t("待办：{label}", { label: note.label }));
   if (!noteId) return h("span", { class: "rt-note-chip rt-note-chip-static", title: note.block }, icon, label);
-  return h("button", { type: "button", class: "rt-note-chip rt-note-chip-action", title: note.block, "aria-label": `查看待办：${note.label}`,
+  return h("button", { type: "button", class: "rt-note-chip rt-note-chip-action", title: note.block, "aria-label": _t("查看待办：{label}", { label: note.label }),
     onclick: () => { if (typeof rtViewLinkedNote === "function") rtViewLinkedNote(noteId); } }, icon, label);
 }
 
@@ -1121,7 +1126,7 @@ const RT_BARE_SESSION_ID = /(?<![\w#/.\-])(rt-[0-9a-f]{8,})(?![\w/\-])/g;
 
 function rtBareSessionLink(id) {
   const entry = ui.rt?.dir?.entries?.find(e => e.id === id);
-  return h("a", { class: "rt-session-id", href: `#/rt/${id}`, title: entry?.title ? `${entry.title}（${id}）` : `打开会话 ${id}` }, id);
+  return h("a", { class: "rt-session-id", href: `#/rt/${id}`, title: entry?.title ? `${entry.title}（${id}）` : _t("打开会话 {id}", { id }) }, id);
 }
 
 /** 纯文本按裸会话 ID 切开；每段再交给文件 chip 处理，两者不会互相吞掉。 */
@@ -1216,7 +1221,7 @@ async function rtWriteClipboard(text) {
  * 复制按钮：点击后按钮本身显示结果（对勾 + 已复制 / 复制失败）1.5 秒，再恢复原文字；同时读屏播报。
  * opts.class 追加样式类，opts.announce 是播报文案。
  */
-function rtCopyButton(getText, label = "复制", opts = {}) {
+function rtCopyButton(getText, label = _t("复制"), opts = {}) {
   let timer = null;
   return h("button", {
     type: "button", class: `rt-copy-btn ${opts.class || "rt-copy"}`, title: opts.title || label, "aria-label": opts.ariaLabel || label,
@@ -1225,9 +1230,9 @@ function rtCopyButton(getText, label = "复制", opts = {}) {
       let ok = true;
       try { await rtWriteClipboard(String(typeof getText === "function" ? getText() : getText ?? "")); } catch { ok = false; }
       clearTimeout(timer);
-      b.replaceChildren(...(ok ? piMark("check", "已复制") : ["复制失败"]));
+      b.replaceChildren(...(ok ? piMark("check", _t("已复制")) : [_t("复制失败")]));
       b.classList.toggle("copied", ok); b.classList.toggle("copy-failed", !ok);
-      if (typeof announce === "function") announce(ok ? opts.announce || "已复制" : "复制失败：浏览器不允许访问剪贴板");
+      if (typeof announce === "function") announce(ok ? opts.announce || _t("已复制") : _t("复制失败：浏览器不允许访问剪贴板"));
       timer = setTimeout(() => { b.textContent = label; b.classList.remove("copied", "copy-failed"); }, 1500);
     }
   }, label);
@@ -1253,7 +1258,7 @@ function rtCodeBlock(code, lang, context, block) {
 function rtPlainCodeBlock(code, lang, context) {
   const text = String(code ?? "");
   const name = lang || "text";
-  const copy = rtCopyButton(text, "复制", { announce: "已复制代码" });
+  const copy = rtCopyButton(text, _t("复制"), { announce: _t("已复制代码") });
   const pre = h("pre", {}, h("code", {}, text));
   const refs = typeof fileCodeReferences === "function" ? fileCodeReferences(text) : null;
   const lines = text ? text.split("\n").length : 0;
@@ -1263,10 +1268,10 @@ function rtPlainCodeBlock(code, lang, context) {
   if (!foldable || (lines <= RT_CODE_FOLD_LINES && text.length <= RT_CODE_FOLD_CHARS)) {
     return h("div", { class: "rt-codeblock" }, h("div", { class: "rt-codeblock-head" }, h("span", {}, name), copy), pre, refs);
   }
-  const meta = `${lines} 行`;
+  const meta = _t("{lines} 行", { lines });
   const preview = (text.split("\n").find((l) => l.trim()) || "").trim();
   const toggle = h("button", { type: "button", class: "rt-codeblock-toggle", "aria-expanded": "false",
-    "aria-label": `展开代码：${name}，共 ${meta}` },
+    "aria-label": _t("展开代码：{name}，共 {meta}", { name, meta }) },
   h("span", { class: "rt-codeblock-lang" }, name),
   h("span", { class: "rt-codeblock-meta" }, meta),
   preview ? h("span", { class: "rt-codeblock-preview", "aria-hidden": "true" }, preview) : null,
@@ -1277,7 +1282,7 @@ function rtPlainCodeBlock(code, lang, context) {
   toggle.addEventListener("click", () => {
     const open = toggle.getAttribute("aria-expanded") !== "true";
     toggle.setAttribute("aria-expanded", String(open));
-    toggle.setAttribute("aria-label", `${open ? "收起" : "展开"}代码：${name}，共 ${meta}`);
+    toggle.setAttribute("aria-label", _t("{v1}代码：{name}，共 {meta}", { v1: open ? _t("收起") : _t("展开"), name, meta }));
     box.classList.toggle("folded", !open);
     body.hidden = !open;
   });
@@ -1380,7 +1385,7 @@ function rtMarkdownBlocks(lines, context) {
     const fm = rtParseFrontmatter(lines);
     if (fm) {
       out.push(h("details", { class: "rt-md-frontmatter" },
-        h("summary", {}, `文档属性（${fm.entries.length} 项）`),
+        h("summary", {}, _t("文档属性（{length} 项）", { length: fm.entries.length })),
         h("dl", { class: "rt-md-frontmatter-list" }, ...fm.entries.flatMap(([k, v]) => [h("dt", {}, k), h("dd", {}, v || "—")]))));
       i = fm.end + 1;
     }
@@ -1508,7 +1513,7 @@ function rtQuestionAnswers(ap) {
  */
 function rtApprovalGate(access, statusConfirmed, syncError) {
   if (access && !access.control) return { canAct: false, confirming: false, note: "" };
-  if (!access || statusConfirmed === false) return { canAct: false, confirming: true, note: syncError ? "最新状态还没核对上，正在重试…" : "正在核对最新状态…" };
+  if (!access || statusConfirmed === false) return { canAct: false, confirming: true, note: syncError ? _t("最新状态还没核对上，正在重试…") : _t("正在核对最新状态…") };
   return { canAct: true, confirming: false, note: "" };
 }
 /** 卡片底部操作行：核对中显示禁用按钮 + 原因；没有控制权限时只留一行说明。buttons(disabled) 返回按钮数组。 */
@@ -1536,8 +1541,8 @@ function rtQuestionCard(ap, opts) {
   const submit = h("button", { type: "button", class: "btn primary", "data-rt-q-submit": ap.approvalId });
   const body = h("div", { class: "rt-q-body" });
   const progress = h("span", { class: "muted small", role: "status" });
-  const previous = h("button", { type: "button", class: "btn rt-q-step", "aria-label": "上一题", title: "上一题", onclick: () => { if (current > 0 && !busy) show(current - 1, true); } }, "‹");
-  const forward = h("button", { type: "button", class: "btn rt-q-step", "aria-label": "下一题", title: "下一题", onclick: () => {
+  const previous = h("button", { type: "button", class: "btn rt-q-step", "aria-label": _t("上一题"), title: _t("上一题"), onclick: () => { if (current > 0 && !busy) show(current - 1, true); } }, "‹");
+  const forward = h("button", { type: "button", class: "btn rt-q-step", "aria-label": _t("下一题"), title: _t("下一题"), onclick: () => {
     if (!busy && current < questions.length - 1 && !rtQuestionMissing(ap).includes(questions[current])) show(current + 1, true);
   } }, "›");
   const show = (index, focus = false) => {
@@ -1551,10 +1556,10 @@ function rtQuestionCard(ap, opts) {
   const refresh = () => {
     const last = current >= questions.length - 1;
     const missing = rtQuestionMissing(ap).filter((q) => last || q === questions[current]);
-    submit.textContent = last ? "提交" : "下一步";
+    submit.textContent = last ? _t("提交") : _t("下一步");
     submit.disabled = !!busy || !gate.canAct || !!missing.length;
-    submit.title = missing.length ? `还没回答：${missing.map((q) => q.header || q.question).join("、")}` : "";
-    progress.textContent = `${questions.length ? current + 1 : 0} / ${questions.length} 题 · 已答 ${questions.filter((q) => rtQuestionAnswer(ap, q).length).length} 题`;
+    submit.title = missing.length ? _t("还没回答：{v1}", { v1: missing.map((q) => q.header || q.question).join(_t("、")) }) : "";
+    progress.textContent = _t("{v1} / {length} 题 · 已答 {v3} 题", { v1: questions.length ? current + 1 : 0, length: questions.length, v3: questions.filter((q) => rtQuestionAnswer(ap, q).length).length });
     previous.disabled = !!busy || current === 0;
     forward.disabled = !!busy || last || rtQuestionMissing(ap).includes(questions[current]);
   };
@@ -1574,8 +1579,8 @@ function rtQuestionCard(ap, opts) {
     let otherRadio = null;
     const otherText = h(q.multiline ? "textarea" : "input", {
       ...(q.multiline ? { rows: "4" } : { type: q.secret ? "password" : "text" }), class: "rt-q-other", "data-key": otherKey, value: d.other,
-      placeholder: q.options.length ? "其他（自己写）" : q.placeholder || "在这里回答", disabled: !canFill || busy, autocomplete: "off",
-      "aria-label": q.options.length ? `${q.question}：其他` : q.question,
+      placeholder: q.options.length ? _t("其他（自己写）") : q.placeholder || _t("在这里回答"), disabled: !canFill || busy, autocomplete: "off",
+      "aria-label": q.options.length ? _t("{question}：其他", { question: q.question }) : q.question,
       oninput: (ev) => {
         d.other = ev.target.value;
         // 一开始输入就当作选了「其他」；清空则取消
@@ -1595,17 +1600,17 @@ function rtQuestionCard(ap, opts) {
       : null;
     return h("fieldset", { class: "rt-q", disabled: !canFill || busy },
       h("legend", { class: "rt-q-legend", tabindex: "-1" }, q.header ? h("span", { class: "badge accent" }, q.header) : null, h("span", { class: "rt-q-text" }, `${i + 1}. ${q.question}`),
-        q.multiSelect ? h("span", { class: "muted small" }, "可多选") : null, q.optional ? h("span", { class: "muted small" }, "可不填") : null),
+        q.multiSelect ? h("span", { class: "muted small" }, _t("可多选")) : null, q.optional ? h("span", { class: "muted small" }, _t("可不填")) : null),
       q.options.length ? h("div", { class: "rt-q-options" }, q.options.map((o) => pickBox(o.label, o.label, o.description)), other) : otherText);
   };
   const card = h("div", { class: "rt-approval rt-question", role: "group", "aria-label": `${label ? `${label} ` : ""}${ap.title}` },
-    h("div", { class: "rt-approval-head" }, h("strong", {}, `${label ? `${label} · ` : ""}${ap.title}`), h("span", { class: "muted small" }, ap.expiresAt ? "等你回答 · 到期后将自动跳过" : "等待你回答，不自动跳过")),
+    h("div", { class: "rt-approval-head" }, h("strong", {}, `${label ? `${label} · ` : ""}${ap.title}`), h("span", { class: "muted small" }, ap.expiresAt ? _t("等你回答 · 到期后将自动跳过") : _t("等待你回答，不自动跳过"))),
     // 详情单独滚动，操作区固定在卡片底部右侧。
     questions.length > 1 ? h("div", { class: "rt-q-navigation" },
-      progress, h("nav", { class: "rt-q-steps", "aria-label": "切换问题" }, previous, forward)) : null,
+      progress, h("nav", { class: "rt-q-steps", "aria-label": _t("切换问题") }, previous, forward)) : null,
     body,
-    rtApprovalActionRow(gate, "当前入口没有控制权限，不能回答", (waiting) => [
-      h("button", { type: "button", class: "btn", disabled: !!busy || waiting, title: "不回答，让它自己判断", onclick: () => onSkip() }, "跳过"),
+    rtApprovalActionRow(gate, _t("当前入口没有控制权限，不能回答"), (waiting) => [
+      h("button", { type: "button", class: "btn", disabled: !!busy || waiting, title: _t("不回答，让它自己判断"), onclick: () => onSkip() }, _t("跳过")),
       submit]));
   submit.addEventListener("click", () => {
     if (busy || !gate.canAct) return;

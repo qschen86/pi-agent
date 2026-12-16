@@ -54,6 +54,11 @@ export interface PiBoundaryOptions {
   nativeMemoryProfilePath?: string;
   webResearch?: PiWebResearchOptions;
   privacyProxy?: { baseUrl: string; placeholderApiKey: string };
+  /**
+   * 问答阶段出稿（只对 pi-read-only 生效）：开 write / edit / bash，工具闸门按草稿区规则放行，
+   * OS 沙箱只多放行 `dir` 这一个可写目录；`readRoots` 是出稿脚本所在的技能目录（只读）。
+   */
+  chatDraft?: { dir: string; readRoots?: string[] };
 }
 export interface PiChatBoundary {
   env: Record<string, string>;
@@ -74,10 +79,17 @@ export async function preparePiChatBoundary(options: PiBoundaryOptions): Promise
     throw new Error("Pi runtime and guard directories must be separate from the workspace");
   }
   const evaluation = options.evaluation;
+  const draft = options.mode === "pi-read-only" && !evaluation && options.chatDraft && isAbsolute(options.chatDraft.dir) ? options.chatDraft : undefined;
+  if (draft) mkdirSync(draft.dir, { recursive: true });
+  const draftDir = draft ? canonicalPath(draft.dir) : undefined;
+  const draftReads = draft ? (draft.readRoots ?? []).filter((p) => isAbsolute(p) && existsSync(p)) : [];
   const community = options.communityProfilePath && options.mode === "pi-ask" && !evaluation
     ? loadPiCommunityProfile(options.communityProfilePath, workspace) : undefined;
-  const nativeMemory = options.mode === "pi-native" && options.nativeMemoryProfilePath && !evaluation
-    ? loadPiCommunityProfile(options.nativeMemoryProfilePath, workspace).profile.memory : undefined;
+  // Pi 自带记忆：原生权限会话，以及问答阶段（只读会话带草稿区）都装上记忆工具
+  const nativeProfile = (options.mode === "pi-native" || draft) && options.nativeMemoryProfilePath && !evaluation
+    ? loadPiCommunityProfile(options.nativeMemoryProfilePath, workspace) : undefined;
+  const nativeMemory = nativeProfile?.profile.memory;
+  const memoryReads = nativeMemory && options.mode !== "pi-native" ? nativeProfile!.readable : [];
   const memory = community?.profile.memory ?? nativeMemory;
   const factsEnabled=!!memory&&existsSync(join(memory.storeRoot,'facts-policy.json'))&&loadEvidencePolicy(join(memory.storeRoot,'facts-policy.json')).enabled;
   if(memory)assertFactActivation(memory.storeRoot,factsEnabled);
@@ -109,6 +121,7 @@ export async function preparePiChatBoundary(options: PiBoundaryOptions): Promise
       HOME: runtime.homeDir, TMPDIR: runtime.tmpDir, PI_CODING_AGENT_DIR: runtime.agentDir, PI_CHAT_PERMISSION_MODE: evaluation ? "pi-evaluation" : options.mode,
       PI_SKIP_VERSION_CHECK: "1", PI_OFFLINE: "1",
       // 会话在自己的 worktree 里时，write/edit 不许落到主仓库的其他位置（原生权限没有 OS 沙箱兜底）
+      ...(draftDir ? { PI_CHAT_DRAFT_DIR: draftDir } : {}),
       ...(options.worktree && !evaluation ? { PI_CHAT_WORKTREE_GUARD: JSON.stringify({ cwd: workspace, allow: canonicalPath(options.worktree.path), repoRoot: canonicalPath(options.worktree.repoRoot) }) } : {}),
       // 每轮 HOME 是一次性的：让 Playwright 用宿主机上已装好的共享浏览器，而不是去沙箱 HOME 里找/下载
       ...(sharedBrowsers ? { PLAYWRIGHT_BROWSERS_PATH: sharedBrowsers } : {})
@@ -119,6 +132,7 @@ export async function preparePiChatBoundary(options: PiBoundaryOptions): Promise
     writeFileSync(extension, readFileSync(fileURLToPath(new URL("./pi-approval-extension.ts", import.meta.url))), { mode: 0o400 });
     writeFileSync(join(guardDir,"screenshot-policy.mjs"),readFileSync(fileURLToPath(new URL("./screenshot-policy.mjs",import.meta.url))),{mode:0o400});
     writeFileSync(join(guardDir,"scan-policy.mjs"),readFileSync(fileURLToPath(new URL("./scan-policy.mjs",import.meta.url))),{mode:0o400});
+    writeFileSync(join(guardDir,"chat-draft-policy.mjs"),readFileSync(fileURLToPath(new URL("./chat-draft-policy.mjs",import.meta.url))),{mode:0o400});
     // bash 后台运行：评测装配保持固定工具清单不加；只读会话没有 bash，也不加。
     let backgroundEntry: string | undefined;
     if (!evaluation && options.mode !== "pi-read-only") {
@@ -262,7 +276,9 @@ export default async function(pi) {
       if (!guard.available()) throw new Error("Pi guard unavailable: cannot enforce the requested boundary");
       const gitRead = evaluation ? [] : piWorktreeAccess(workspace, options.worktree)?.readRoots ?? [];
       const browserData=community?.profile.browser?.profileRoot?join(community.profile.browser.profileRoot,'data'):undefined;
-      const policy = compileRuntimeGuardPolicy({ workspaceRoot: workspace, writeSubPaths: report ? [relative(workspace, report)] : options.mode === "pi-read-only" ? [] : ["."], runtimeWritable: [...writable,...(browserData?[browserData]:[]), ...(community?.profile.memory ? [join(community.profile.memory.storeRoot, 'data')] : [])], runtimeReadable: [root, ...runtime.readable, ...(options.recordReadRoots ?? []), ...browserReads, ...(community?.readable ?? []), ...factsReads, guardDir, ...inputs, ...gitRead] });
+      // 问答出稿：草稿目录在工作区里按子目录放行，在工作区外（工作区是仓库子目录）按运行时可写目录放行
+      const draftInside = draftDir ? isWithin(draftDir, workspace) : false;
+      const policy = compileRuntimeGuardPolicy({ workspaceRoot: workspace, writeSubPaths: report ? [relative(workspace, report)] : options.mode === "pi-read-only" ? (draftDir && draftInside ? [relative(workspace, draftDir)] : []) : ["."], runtimeWritable: [...(draftDir && !draftInside ? [draftDir] : []), ...writable,...(browserData?[browserData]:[]), ...(memory ? [join(memory.storeRoot, 'data')] : [])], runtimeReadable: [root, ...runtime.readable, ...(options.recordReadRoots ?? []), ...browserReads, ...(community?.readable ?? []), ...memoryReads, ...factsReads, ...draftReads, guardDir, ...inputs, ...gitRead] });
       prepared = await guard.prepare({ policy, guardDir, runtimeTmp: runtime.tmpDir });
       const check = await verifyRuntimeGuard(prepared, { policy, runtimeTmp: runtime.tmpDir, guardDir });
       if (!check.passed) throw new Error(`Pi guard self-check failed: ${check.failures.join("; ")}`);
@@ -283,7 +299,7 @@ export default async function(pi) {
           socket.once('end',()=>{clearTimeout(timer);socket.destroy();if(reply==='closed\n')resolve();else reject(new Error('Browser state flush failed'));});
         });
       },
-      argsPrefix: [...roleArgs, ...PI_ISOLATION_ARGS, "--no-approve", ...(community?.profile.browser||community?.profile.testing ? ["--extension", "builtin:mcp"] : ["--no-mcp"]), "--extension", entry, ...(webEntry ? ["--extension", webEntry] : []), ...(browserEntry ? ["--extension", browserEntry] : []), ...(capabilityEntry ? ["--extension", capabilityEntry] : []), ...(backgroundEntry ? ["--extension", backgroundEntry] : []), ...(evaluation ? [] : ["--extension", PI_CODEMODE_EXTENSION]), "--tools", [...(options.mode === "pi-read-only" ? [...PI_TOOL_NAMES.slice(0, 4), ...extensionTools] : !evaluation && options.mode === "pi-ask" ? [...PI_TOOL_NAMES, "bash_escalated", ...(community?.tools ?? []), ...extensionTools] : [...PI_TOOL_NAMES, ...(nativeMemory ? [...HERMES_TOOLS,...(factsEnabled?FACT_TOOLS:[])] : []), ...extensionTools]), ...(evaluation ? [] : [PI_CODEMODE_TOOL])].join(",")],
+      argsPrefix: [...roleArgs, ...PI_ISOLATION_ARGS, "--no-approve", ...(community?.profile.browser||community?.profile.testing ? ["--extension", "builtin:mcp"] : ["--no-mcp"]), "--extension", entry, ...(webEntry ? ["--extension", webEntry] : []), ...(browserEntry ? ["--extension", browserEntry] : []), ...(capabilityEntry ? ["--extension", capabilityEntry] : []), ...(backgroundEntry ? ["--extension", backgroundEntry] : []), ...(evaluation ? [] : ["--extension", PI_CODEMODE_EXTENSION]), "--tools", [...(options.mode === "pi-read-only" ? [...(draftDir ? PI_TOOL_NAMES : PI_TOOL_NAMES.slice(0, 4)), ...(draftDir && nativeMemory ? [...HERMES_TOOLS,...(factsEnabled?FACT_TOOLS:[])] : []), ...extensionTools] : !evaluation && options.mode === "pi-ask" ? [...PI_TOOL_NAMES, "bash_escalated", ...(community?.tools ?? []), ...extensionTools] : [...PI_TOOL_NAMES, ...(nativeMemory ? [...HERMES_TOOLS,...(factsEnabled?FACT_TOOLS:[])] : []), ...extensionTools]), ...(evaluation ? [] : [PI_CODEMODE_TOOL])].join(",")],
       wrap: prepared ? prepared.wrap.bind(prepared) : async (command, args) => ({ command, args }),
       dispose: async () => { try{await prepared?.dispose();}finally{try{await web?.close();}finally{releaseBrowserProfile?.();rmSync(root, { recursive: true, force: true }); rmSync(guardDir, { recursive: true, force: true });}} }
     };

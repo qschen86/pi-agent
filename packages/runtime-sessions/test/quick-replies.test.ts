@@ -7,6 +7,7 @@ import type { ModelInvocationPort, ModelResponse, RoleModelConfig } from "@pi-ag
 import { RuntimeSessionManager } from "../src/manager.js";
 import { MAX_REPLIES, QUICK_REPLY_CONFIG, RETRY_REPLY, deploymentQuickReply, lastAssistantMessage, lastDeploymentOutcome, canonicalizeQuickActions, quickReplyPrompt, quotaInterruptedReplies, validateQuickReplies, withDeploymentPriority } from "../src/quick-replies.js";
 import type { ProjectedEvent } from "../src/types.js";
+import type { QuickReplyResult } from "../src/quick-replies.js";
 import { FakeDriver, ev, until, tick } from "./fake-driver.js";
 
 const usage = { input: 100, output: 20, reasoning: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 120 };
@@ -100,6 +101,25 @@ describe("quick reply contract", () => {
     ]);
     expect(quickReplyPrompt("要部署吗？")).toContain('"action":"deploy"');
     expect(quickReplyPrompt("要归档吗？")).toContain('"action":"archive"');
+  });
+
+  it("v4.37 问答会话：「开始改」只在问答会话里保留、排第一、label 统一；能改文件的会话里降为普通回复，问答会话不出部署/归档", () => {
+    const value = { replies: [{ label: "先看看", text: "先别改，再说说思路" }, { label: "好的改吧", text: "可以，开始改", action: "upgrade" }] } as { replies: Array<Record<string, unknown>> };
+    expect(validateQuickReplies(value)).toEqual([]);
+    expect(value.replies[1]!["action"]).toBe("upgrade");
+    const result = { state: "ready" as const, eventKey: "e", replies: [
+      { label: "先看看", text: "先别改，再说说思路" },
+      { label: "好的改吧", text: "可以，开始改", action: "upgrade" as const },
+      { label: "部署", text: "部署", action: "deploy" as const }
+    ] };
+    const chat = canonicalizeQuickActions(result, { chat: true }).replies;
+    expect(chat[0]).toMatchObject({ label: "开始改", action: "upgrade" });
+    expect(chat.find((r) => r.text === "部署")?.action).toBeUndefined();
+    const build = canonicalizeQuickActions(result, { worktree: true }).replies;
+    expect(build.find((r) => r.text === "可以，开始改")?.action).toBeUndefined();
+    expect(build.find((r) => r.action === "deploy")?.label).toBe("提交并部署");
+    expect(quickReplyPrompt("要我开始改吗？", undefined, { chat: true })).toContain('"action":"upgrade"');
+    expect(quickReplyPrompt("要我开始改吗？")).not.toContain('"action":"upgrade"（');
   });
 
   it("infers archive for replies whose whole intent is archiving", () => {
@@ -357,7 +377,7 @@ describe("manager quick replies", () => {
 
   it("precomputes the final result at turn end, stores it on the session and serves it without recomputing", async () => {
     const { id, t } = await finishedTurn("方案 A 还是 B？");
-    const finalizer = vi.fn(async (_id: string, raw: { state: "ready" | "none" | "unavailable"; eventKey?: string; replies: Array<{ label: string; text: string; action?: "deploy" | "archive" }> }) => ({
+    const finalizer = vi.fn(async (_id: string, raw: { state: "ready" | "none" | "unavailable"; eventKey?: string; replies: Array<{ label: string; text: string; action?: "deploy" | "archive" | "upgrade" }> }) => ({
       result: { ...raw, state: "ready" as const, replies: [{ label: "部署上线", text: "可以，空闲时部署。", action: "deploy" as const }, ...raw.replies] }, cacheable: true
     }));
     mgr.setQuickReplyFinalizer(finalizer);
@@ -393,6 +413,36 @@ describe("manager quick replies", () => {
     await until(() => mgr.store.binding(id)!.status === "idle");
     expect(await mgr.finalQuickReplies(id)).toMatchObject({ state: "ready", replies: [{ label: "继续" }] });
     expect(mgr.store.binding(id)!.quickReplies).toBeUndefined();
+  });
+
+  it("列表仍标「等待选择」：推荐因当前不能部署而没存下来时", async () => {
+    const { id, t } = await finishedTurn("示意图做好了，确认后再写代码。");
+    // 现场：worktree 有未部署提交、但部署预检不过（缺设计变更日志）→ 不补部署、结果标成不可缓存
+    const finalizer = vi.fn(async (_id: string, raw: QuickReplyResult) => ({ result: raw, cacheable: false }));
+    mgr.setQuickReplyFinalizer(finalizer);
+    quick.mockImplementation(async () => reply([{ label: "确认示意图", text: "确认，开始写代码。" }, { label: "改一下", text: "先改示意图。" }]));
+    t.finish({ status: "completed" });
+    await until(() => mgr.store.binding(id)!.status === "idle");
+    const choice = async () => (await mgr.directory({ source: "chat", includeHistory: false })).entries.find(e => e.id === id)?.waitingChoice;
+    // 一轮结束时的预计算
+    await until(() => quick.mock.calls.length > 0 && finalizer.mock.calls.length > 0);
+    await tick();
+    expect(await choice()).toBe("replies");
+    // 推荐本身照旧不存，打开会话仍重新计算
+    expect(mgr.store.binding(id)!.quickReplies).toBeUndefined();
+    finalizer.mockClear();
+    await mgr.finalQuickReplies(id);
+    expect(finalizer).toHaveBeenCalled();
+    expect(await choice()).toBe("replies");
+    // 重算时变成带部署操作的推荐：列表不再标「等待选择」
+    finalizer.mockImplementationOnce(async (_id: string, raw: QuickReplyResult) => ({ result: { ...raw, replies: [{ label: "部署", text: "部署。", action: "deploy" as const }, ...raw.replies] }, cacheable: false }));
+    await mgr.finalQuickReplies(id);
+    expect(await choice()).toBeUndefined();
+    // 用户发了新消息：标记清掉
+    await mgr.finalQuickReplies(id);
+    expect(await choice()).toBe("replies");
+    await mgr.sendTurn(id, { idempotencyKey: randomUUID(), prompt: "确认", expectedRevision: mgr.store.binding(id)!.bindingRevision }, "test");
+    expect(mgr.store.binding(id)!.choiceHint).toBeUndefined();
   });
 
   it("does not promote a lower-ranked archive action to the session-list tag", async () => {

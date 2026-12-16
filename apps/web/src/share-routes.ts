@@ -10,6 +10,34 @@ import { createHash } from "node:crypto";
 import { ARTIFACT_CSP, type ArtifactLibrary } from "./artifacts.js";
 import { ArtifactShares, SHARE_ID_RE, ShareInputError, type ArtifactShare } from "./artifact-shares.js";
 import { preferredOrigin } from "./entry-origin.js";
+import { registerDictionary, requestLocale, tr, visitorLocale, type Locale } from "./i18n.js";
+
+// 多语言（v4.36）：分享页给控制台之外的人看，按访问者浏览器的语言出（cookie heji_lang → Accept-Language → 中文）；
+// 管理接口的报错给控制台主人看，按主人的界面语言。
+registerDictionary("en", {
+  "分享": "Share",
+  "分享链接": "Shared link",
+  "这是一个私人分享，需要分享人告诉你的密码。": "This is a private share. You need the password from the person who shared it.",
+  "密码已带在链接里，点「进入」即可。": "The password is included in the link. Just tap \"Enter\".",
+  "访问密码": "Password",
+  "进入": "Enter",
+  "输对密码后，这个链接会和本机绑定，换别的设备需要分享人重新开放。": "Once the password is correct, this link is bound to this device. To use another device, ask the person who shared it to reopen access.",
+  "链接已失效": "Link expired",
+  "链接无效或已失效": "This link is invalid or has expired",
+  "这个分享链接不存在、已被撤销或已过期。请联系分享人。": "This shared link doesn't exist, was revoked or has expired. Please contact the person who shared it.",
+  "已在其他设备使用": "Already used on another device",
+  "这个链接已经在别的设备上打开过了": "This link has already been opened on another device",
+  "为了防止转发，这个分享只能在 {n} 台设备上使用。如果是你本人换了设备，请联系分享人重新开放。": "To prevent forwarding, this share works on only {n} device{n|s}. If you switched devices yourself, ask the person who shared it to reopen access.",
+  "密码错误次数太多，请约 {minutes} 分钟后再试": "Too many wrong passwords. Try again in about {minutes} minute{minutes|s}.",
+  "密码不对": "Wrong password",
+  "需要密码": "Password required",
+  "请求格式不对": "Invalid request format",
+  "没有这个产物": "Artifact not found",
+  "这个产物里有孩子的作业照片和成绩，不能分享": "This artifact contains a child's homework photos and grades and can't be shared",
+  "密码需要 4～64 个字符": "Password must be 4–64 characters",
+  "可用设备数只能是 1～5": "Allowed devices must be 1–5",
+  "有效期只能是 1～365 天，或不限": "Validity must be 1–365 days, or unlimited",
+});
 
 /**
  * 可选应用挂到分享页上的扩展（例如心愿挑战岛的打卡接口）。
@@ -25,7 +53,7 @@ export const isSharePath = (path: string) => path === "/share" || path.startsWit
 
 const COOKIE = "pi_share";
 const PAGE_CSP = "default-src 'none'; style-src 'self'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
-const PAGE_HEADERS = { "content-security-policy": PAGE_CSP, "cache-control": "no-store", "referrer-policy": "no-referrer" };
+const PAGE_HEADERS = { "content-security-policy": PAGE_CSP, "cache-control": "no-store", "referrer-policy": "no-referrer", vary: "Accept-Language, Cookie" };
 
 const SHARE_CSS = `*{box-sizing:border-box}body{margin:0;min-height:100dvh;display:grid;place-items:center;padding:20px;font-family:-apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",system-ui,sans-serif;color:#23304a;background:linear-gradient(170deg,#eaf6ff,#f7f0ff 55%,#fff6ea)}
 .card{width:100%;max-width:380px;background:#fff;border-radius:24px;padding:26px 22px;box-shadow:0 18px 48px rgba(35,48,74,.16);text-align:center}
@@ -40,8 +68,8 @@ small{display:block;margin-top:14px;color:#8b98b3;font-size:12px;line-height:1.5
 
 const esc = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]!);
 
-function page(title: string, body: string): string {
-  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow">
+function page(title: string, body: string, locale: Locale = "zh-CN"): string {
+  return `<!doctype html><html lang="${locale === "en" ? "en" : "zh-CN"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex,nofollow">
 <title>${esc(title)}</title><link rel="stylesheet" href="/share/_/share.css"></head><body><main class="card">${body}</main></body></html>`;
 }
 
@@ -66,11 +94,12 @@ export function mountShareRoutes(app: Hono, deps: { artifacts: ArtifactLibrary; 
 
   app.post("/api/artifact-shares", async (c) => {
     let body: { artifactId?: unknown; password?: unknown; label?: unknown; expiresInDays?: unknown; maxDevices?: unknown };
-    try { body = await c.req.json(); } catch { return c.json({ error: "请求格式不对" }, 400); }
+    const L = requestLocale({ header: (name) => c.req.header(name) });
+    try { body = await c.req.json(); } catch { return c.json({ error: tr(L, "请求格式不对") }, 400); }
     const artifactId = typeof body.artifactId === "string" ? body.artifactId : "";
     const target = nameOf(artifactId);
-    if (!target) return c.json({ error: "没有这个产物" }, 400);
-    if (target.private) return c.json({ error: "这个产物里有孩子的作业照片和成绩，不能分享" }, 400);
+    if (!target) return c.json({ error: tr(L, "没有这个产物") }, 400);
+    if (target.private) return c.json({ error: tr(L, "这个产物里有孩子的作业照片和成绩，不能分享") }, 400);
     try {
       const share = shares.create({
         artifactId,
@@ -81,7 +110,7 @@ export function mountShareRoutes(app: Hono, deps: { artifacts: ArtifactLibrary; 
       });
       return c.json({ share: { ...shares.toPublic(share), url: urlOf(c, share.id), inviteUrl: inviteUrlOf(c, share.id, share.password) } }, 201);
     } catch (e) {
-      if (e instanceof ShareInputError) return c.json({ error: e.message }, 400);
+      if (e instanceof ShareInputError) return c.json({ error: tr(L, e.message) }, 400);
       throw e;
     }
   });
@@ -95,15 +124,20 @@ export function mountShareRoutes(app: Hono, deps: { artifacts: ArtifactLibrary; 
 
   const secure = (c: Context) => c.req.header("x-forwarded-proto") === "https" || (c.req.header("cf-visitor") ?? "").includes("https") || new URL(c.req.url).protocol === "https:";
 
-  const lockedPage = (share: ArtifactShare | null, error?: string, prefill = "") => {
+  const visitor = (c: Context) => visitorLocale({ header: (name) => c.req.header(name) });
+  const lockedPage = (c: Context, share: ArtifactShare | null, error?: string, prefill = "") => {
+    const L = visitor(c), t = (zh: string) => esc(tr(L, zh));
     const item = share ? nameOf(share.artifactId) : null;
-    return page(item ? item.name : "分享", `<div class="emoji">${item ? esc(item.emoji) : "🔒"}</div><h1>${esc(item ? item.name : "分享链接")}</h1>
-<p>这是一个私人分享，需要分享人告诉你的密码。</p>${error ? `<p class="err">${esc(error)}</p>` : ""}${prefill ? '<p class="filled">密码已带在链接里，点「进入」即可。</p>' : ""}
-<form method="post" action="unlock"><label>访问密码<input type="password" name="password" autocomplete="off" required maxlength="64"${prefill ? ` value="${esc(prefill)}"` : " autofocus"}></label><button type="submit"${prefill ? " autofocus" : ""}>进入</button></form>
-<small>输对密码后，这个链接会和本机绑定，换别的设备需要分享人重新开放。</small>`);
+    return page(item ? item.name : tr(L, "分享"), `<div class="emoji">${item ? esc(item.emoji) : "🔒"}</div><h1>${item ? esc(item.name) : t("分享链接")}</h1>
+<p>${t("这是一个私人分享，需要分享人告诉你的密码。")}</p>${error ? `<p class="err">${esc(error)}</p>` : ""}${prefill ? `<p class="filled">${t("密码已带在链接里，点「进入」即可。")}</p>` : ""}
+<form method="post" action="unlock"><label>${t("访问密码")}<input type="password" name="password" autocomplete="off" required maxlength="64"${prefill ? ` value="${esc(prefill)}"` : " autofocus"}></label><button type="submit"${prefill ? " autofocus" : ""}>${t("进入")}</button></form>
+<small>${t("输对密码后，这个链接会和本机绑定，换别的设备需要分享人重新开放。")}</small>`, L);
   };
 
-  const gone = (c: Context) => c.html(page("链接已失效", `<div class="emoji">🔒</div><h1>链接无效或已失效</h1><p>这个分享链接不存在、已被撤销或已过期。请联系分享人。</p>`), 404, PAGE_HEADERS);
+  const gone = (c: Context) => {
+    const L = visitor(c), t = (zh: string) => esc(tr(L, zh));
+    return c.html(page(tr(L, "链接已失效"), `<div class="emoji">🔒</div><h1>${t("链接无效或已失效")}</h1><p>${t("这个分享链接不存在、已被撤销或已过期。请联系分享人。")}</p>`, L), 404, PAGE_HEADERS);
+  };
 
   app.get("/share/:id", (c) => {
     const id = c.req.param("id");
@@ -125,15 +159,16 @@ export function mountShareRoutes(app: Hono, deps: { artifacts: ArtifactLibrary; 
     }
     if (result.reason === "not-found") return gone(c);
     if (result.reason === "device-limit") {
-      return c.html(page("已在其他设备使用", `<div class="emoji">📵</div><h1>这个链接已经在别的设备上打开过了</h1>
-<p>为了防止转发，这个分享只能在 ${share.maxDevices} 台设备上使用。如果是你本人换了设备，请联系分享人重新开放。</p>`), 403, PAGE_HEADERS);
+      const L = visitor(c);
+      return c.html(page(tr(L, "已在其他设备使用"), `<div class="emoji">📵</div><h1>${esc(tr(L, "这个链接已经在别的设备上打开过了"))}</h1>
+<p>${esc(tr(L, "为了防止转发，这个分享只能在 {n} 台设备上使用。如果是你本人换了设备，请联系分享人重新开放。", { n: share.maxDevices }))}</p>`, L), 403, PAGE_HEADERS);
     }
     if (result.reason === "locked") {
       const minutes = Math.ceil((result.retryAfterSec ?? 900) / 60);
-      return c.html(lockedPage(share, `密码错误次数太多，请约 ${minutes} 分钟后再试`), 429, { ...PAGE_HEADERS, "retry-after": String(result.retryAfterSec ?? 900) });
+      return c.html(lockedPage(c, share, tr(visitor(c), "密码错误次数太多，请约 {minutes} 分钟后再试", { minutes })), 429, { ...PAGE_HEADERS, "retry-after": String(result.retryAfterSec ?? 900) });
     }
     await new Promise((r) => setTimeout(r, 800)); // 拖慢猜密码
-    return c.html(lockedPage(share, "密码不对"), 401, PAGE_HEADERS);
+    return c.html(lockedPage(c, share, tr(visitor(c), "密码不对")), 401, PAGE_HEADERS);
   });
 
   // 可选应用的分享扩展（如心愿挑战岛的打卡 / 兑换 / 照片）：只对各自产物的分享开放，凭分享 cookie 授权。
@@ -159,7 +194,7 @@ export function mountShareRoutes(app: Hono, deps: { artifacts: ArtifactLibrary; 
     if (!share) {
       if (!shares.get(id)) return gone(c);
       // 只有入口页给密码框；其他文件一律不给
-      return rel === "index.html" ? c.html(lockedPage(shares.get(id), undefined, pwPrefill(c)), 401, PAGE_HEADERS) : c.json({ error: "需要密码" }, 401, { "cache-control": "no-store" });
+      return rel === "index.html" ? c.html(lockedPage(c, shares.get(id), undefined, pwPrefill(c)), 401, PAGE_HEADERS) : c.json({ error: tr(visitor(c), "需要密码") }, 401, { "cache-control": "no-store" });
     }
     let payload: { body: Buffer; type: string } | null;
     if (rel === "version.json") {

@@ -1,4 +1,8 @@
 "use strict";
+// 多语言（v4.36）：正式页面由 i18n.js 提供；单独加载本文件时（测试）退回中文与北京时间。
+var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
+var _tzone = () => (window.i18n ? window.i18n.timeZone() : "Asia/Shanghai");
+var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
 const RT_IMAGE_DIAG_STORAGE = "pi-runtime-image-diagnostics-v1";
 let rtImageDiagQueue = [];
 try { rtImageDiagQueue = JSON.parse(localStorage.getItem(RT_IMAGE_DIAG_STORAGE) || "[]"); if (!Array.isArray(rtImageDiagQueue)) rtImageDiagQueue = []; } catch {}
@@ -110,7 +114,7 @@ function rtFileLabel(item) {
   const spec = rtMatchFileSpec(item?.mimeType, item?.originalName);
   if (spec) return spec.label;
   const ext = rtFileExt(item?.originalName).slice(1).toUpperCase();
-  return ext || "文件";
+  return ext || _t("文件");
 }
 function rtFormatAttachmentSize(bytes) {
   const n = Number(bytes || 0);
@@ -126,15 +130,15 @@ function rtImageError(key, kind, model) {
   const items = rtImageDraft(key).images;
   const hasFiles = items.some(rtIsFileAttachment);
   const onlyImages = items.filter(i => !rtIsFileAttachment(i));
-  if (items.some(i => i.state === "uploading")) return hasFiles ? "附件正在上传，请稍候" : "图片正在上传，请稍候";
-  if (items.some(i => i.state !== "ready")) return hasFiles ? "有附件上传失败或已过期，请重试或移除" : "有图片上传失败或已过期，请重试或移除";
+  if (items.some(i => i.state === "uploading")) return hasFiles ? _t("附件正在上传，请稍候") : _t("图片正在上传，请稍候");
+  if (items.some(i => i.state !== "ready")) return hasFiles ? _t("有附件上传失败或已过期，请重试或移除") : _t("有图片上传失败或已过期，请重试或移除");
   const totalBytes = items.reduce((n, i) => n + (i.byteSize || 0), 0);
   const totalLimit = hasFiles ? RT_FILE_TOTAL_BYTES : RT_IMAGE_TOTAL_BYTES;
-  if (totalBytes > totalLimit) return hasFiles ? "附件总大小不能超过 50 MiB，请移除部分附件" : "图片总大小不能超过 20 MiB，请移除部分图片";
-  if (onlyImages.length && !rtImageSupport(kind, model)) return "所选运行时或模型未确认支持图片输入，请更换模型或移除图片";
+  if (totalBytes > totalLimit) return hasFiles ? _t("附件总大小不能超过 50 MiB，请移除部分附件") : _t("图片总大小不能超过 20 MiB，请移除部分图片");
+  if (onlyImages.length && !rtImageSupport(kind, model)) return _t("所选运行时或模型未确认支持图片输入，请更换模型或移除图片");
   if (kind === "claude-code") for (const i of onlyImages) {
-    if (i.width > 8000 || i.height > 8000) return `${i.originalName}：Claude 图片单边不能超过 8000 像素`;
-    if (4 * Math.ceil(i.byteSize / 3) > 10_000_000) return `${i.originalName}：Claude 图片 base64 编码后不能超过 10 MB，请使用较小图片`;
+    if (i.width > 8000 || i.height > 8000) return _t("{originalName}：Claude 图片单边不能超过 8000 像素", { originalName: i.originalName });
+    if (4 * Math.ceil(i.byteSize / 3) > 10_000_000) return _t("{originalName}：Claude 图片 base64 编码后不能超过 10 MB，请使用较小图片", { originalName: i.originalName });
   }
   return "";
 }
@@ -177,16 +181,16 @@ async function rtReencodeImage(file) {
     const w = Math.max(1, Math.round(bmp.width * scale)), hgt = Math.max(1, Math.round(bmp.height * scale));
     const encoded = await rtEncodeImage(bmp, w, hgt);
     if (!encoded) return null;
-    const name = (file.name || "图片").replace(/\.[a-zA-Z0-9]{1,12}$/, "") + (encoded.type === "image/webp" ? ".webp" : ".jpg");
+    const name = (file.name || _t("图片")).replace(/\.[a-zA-Z0-9]{1,12}$/, "") + (encoded.type === "image/webp" ? ".webp" : ".jpg");
     return { blob: encoded.blob, name, width: w, height: hgt };
   } catch { return null; } finally { bmp?.close?.(); }
 }
 /** 优先 XHR（可上报传输字节进度）；无 XHR 的环境（诊断 vm）回退到 fetch。 */
 function rtImagePost(url, headers, body, onProgress, signal) {
-  if (signal?.aborted) return Promise.reject(new Error("图片导入已取消"));
+  if (signal?.aborted) return Promise.reject(new Error(_t("图片导入已取消")));
   if (typeof XMLHttpRequest !== "function") {
     return fetch(url, { method: "POST", headers, body, credentials: "same-origin", ...(signal ? { signal } : {}) }).then(async r => {
-      let meta; try { meta = await r.json(); } catch { throw new Error(`上传响应无法解析（HTTP ${r.status}），请重试`); }
+      let meta; try { meta = await r.json(); } catch { throw new Error(_t("上传响应无法解析（HTTP {status}），请重试", { status: r.status })); }
       return { ok: r.ok, status: r.status, meta };
     });
   }
@@ -198,7 +202,7 @@ function rtImagePost(url, headers, body, onProgress, signal) {
     xhr.timeout = 180000;
     xhr.upload.onprogress = ev => { if (ev.lengthComputable && ev.total) onProgress?.(ev.loaded / ev.total); };
     xhr.onload = () => {
-      let meta; try { meta = JSON.parse(xhr.responseText || "{}"); } catch { return reject(new Error(`上传响应无法解析（HTTP ${xhr.status}），请重试`)); }
+      let meta; try { meta = JSON.parse(xhr.responseText || "{}"); } catch { return reject(new Error(_t("上传响应无法解析（HTTP {status}），请重试", { status: xhr.status }))); }
       resolve({ ok: xhr.status >= 200 && xhr.status < 300, status: xhr.status, meta });
     };
     xhr.onerror = xhr.ontimeout = xhr.onabort = () => reject(new TypeError("network"));
@@ -276,7 +280,7 @@ async function rtUploadImage(key, item, file, { isCurrent = () => true, signal }
     const contentType = explicitMime || body.type || "application/octet-stream";
     const headers = { "content-type": contentType, "x-upload-id": id, ...(sourceHash ? { "x-source-sha256": sourceHash } : {}) };
     for (let attempt = 0; ; attempt++) {
-      if (!isCurrent()) throw new Error("附件导入已取消");
+      if (!isCurrent()) throw new Error(_t("附件导入已取消"));
       phase = "request"; status = undefined;
       rtImageDiag("request_started", { uploadId: id, mime: contentType, bytes: body.size, attempt });
       try {
@@ -295,7 +299,7 @@ async function rtUploadImage(key, item, file, { isCurrent = () => true, signal }
   };
   try {
     let reencoded = false;
-    let body = file, name = file.name || (isFile ? "文件" : "图片");
+    let body = file, name = file.name || (isFile ? _t("文件") : _t("图片"));
     // 图片统一转成 WebP；文档文件原样上传不压缩。
     // 同时查「这份附件传过没有」：命中就直接用；没命中时图片压缩已在进行，不多等。
     const encoding = !isFile && file.type !== "image/webp" ? reencode("format") : Promise.resolve(null);
@@ -319,13 +323,13 @@ async function rtUploadImage(key, item, file, { isCurrent = () => true, signal }
       if (re) ({ ok, status: code, meta } = await post(re.blob, re.name, uploadId + "-re"));
       // The phone's own browser cannot decode the bytes either: the picker handed over an
       // incomplete copy (e.g. a stale gallery size record), even if the gallery shows it fine.
-      else throw new Error("手机交给浏览器的图片数据不完整（相册里能看但浏览器读不全）。请在相册里编辑后另存一份、截图，或从「文件」里选原图再上传");
+      else throw new Error(_t("手机交给浏览器的图片数据不完整（相册里能看但浏览器读不全）。请在相册里编辑后另存一份、截图，或从「文件」里选原图再上传"));
     }
     if (!isCurrent()) return;
-    if (!ok) throw new Error(meta.error || `上传失败（${code}）`);
+    if (!ok) throw new Error(meta.error || _t("上传失败（{code}）", { code }));
     Object.assign(item, meta, { state: "ready", phase: undefined, progress: undefined }); rtImageFiles.delete(item.localId);
     rtImageDiag("ready", { uploadId: currentId, durationMs: Date.now() - started });
-  } catch (e) { if (!isCurrent()) return; item.state = "failed"; item.phase = undefined; item.error = e.name === "TypeError" && (phase === "request" || phase === "retry") ? "网络中断或上传超时，请重试" : e.message; rtImageDiag("failed", { uploadId: currentId, phase, status, errorName: e.name, durationMs: Date.now() - started }); }
+  } catch (e) { if (!isCurrent()) return; item.state = "failed"; item.phase = undefined; item.error = e.name === "TypeError" && (phase === "request" || phase === "retry") ? _t("网络中断或上传超时，请重试") : e.message; rtImageDiag("failed", { uploadId: currentId, phase, status, errorName: e.name, durationMs: Date.now() - started }); }
   rtSaveImageDraft(key); rtRefreshImages();
 }
 /** 手机上行是瓶颈，但串行上传让多图总时长成倍增长；服务端为 2 个并发预留，这里对齐。 */
@@ -338,13 +342,13 @@ async function rtRunLimited(items, limit, run) {
 async function rtAddImages(key, files, intake = {}) {
   const d = rtImageDraft(key), queue = [];
   for (const file of files) {
-    if (d.images.length >= RT_ATTACHMENT_MAX_COUNT) { announce("每条消息最多 5 个附件"); break; }
+    if (d.images.length >= RT_ATTACHMENT_MAX_COUNT) { announce(_t("每条消息最多 5 个附件")); break; }
     const classified = rtClassifyAttachmentFile(file);
     const isFile = classified?.kind === "file";
     const i = {
       ...(intake.intakeId ? { intakeId: intake.intakeId } : {}),
       localId: Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join(""),
-      originalName: file.name || (isFile ? "文档" : "粘贴图片"),
+      originalName: file.name || (isFile ? _t("文档") : _t("粘贴图片")),
       byteSize: file.size,
       ...(isFile ? { kind: "file", mimeType: classified.mime } : {}),
       state: "uploading"
@@ -356,14 +360,14 @@ async function rtAddImages(key, files, intake = {}) {
     rtImageDiag("selected", fields);
     if (!classified) {
       i.state = "failed";
-      i.error = String(file.type || "").startsWith("image/") ? "仅支持 PNG、JPEG、静态 WebP，单图最大 10 MiB" : "不支持的文件格式（支持图片及 PDF/PPT/Word/Excel/TXT/MD/CSV/JSON）";
+      i.error = String(file.type || "").startsWith("image/") ? _t("仅支持 PNG、JPEG、静态 WebP，单图最大 10 MiB") : _t("不支持的文件格式（支持图片及 PDF/PPT/Word/Excel/TXT/MD/CSV/JSON）");
       rtImageDiag("client_rejected", { ...fields, reason: "format" });
       rtSaveImageDraft(key); rtRefreshImages(); continue;
     }
     const maxBytes = isFile ? RT_FILE_SINGLE_BYTES : RT_IMAGE_SINGLE_BYTES;
     if (!file.size || file.size > maxBytes) {
       i.state = "failed";
-      i.error = !file.size ? "文件内容为空" : isFile ? "单个文件不能超过 30 MiB" : "仅支持 PNG、JPEG、静态 WebP，单图最大 10 MiB";
+      i.error = !file.size ? _t("文件内容为空") : isFile ? _t("单个文件不能超过 30 MiB") : _t("仅支持 PNG、JPEG、静态 WebP，单图最大 10 MiB");
       rtImageDiag("client_rejected", { ...fields, reason: "size" });
       rtSaveImageDraft(key); rtRefreshImages(); continue;
     }
@@ -387,8 +391,8 @@ async function rtAddNoteImages(key, images) {
   const d = rtImageDraft(key), jobs = [], rest = [];
   for (const image of images || []) {
     if (!image?.id) continue;
-    if (d.images.length >= RT_ATTACHMENT_MAX_COUNT) { announce("每条消息最多 5 张图片"); break; }
-    const i = { localId: Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join(""), originalName: image.name || "图片", byteSize: image.byteSize || 0, state: "uploading", phase: "upload" };
+    if (d.images.length >= RT_ATTACHMENT_MAX_COUNT) { announce(_t("每条消息最多 5 张图片")); break; }
+    const i = { localId: Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join(""), originalName: image.name || _t("图片"), byteSize: image.byteSize || 0, state: "uploading", phase: "upload" };
     i.uploadId = "upload-" + i.localId;
     d.images.push(i); rtImageFiles.set(i.localId, { noteImage: image.id });
     jobs.push({ i, image });
@@ -451,7 +455,7 @@ function rtPreviewAttachment(i, session) {
   const url = rtAttachmentUrl(i, session);
   if (typeof openImageZoom === "function") { openImageZoom([rtAttachmentZoomItem(i, session)], 0); return; }
   const dialog = h("dialog", { class: "rt-image-dialog", "aria-label": i.originalName, onclick: ev => { if (ev.target === dialog) dialog.close(); }, onclose: () => dialog.remove() },
-    h("button", { type: "button", class: "btn", onclick: () => dialog.close(), "aria-label": "关闭图片预览" }, "关闭"),
+    h("button", { type: "button", class: "btn", onclick: () => dialog.close(), "aria-label": _t("关闭图片预览") }, _t("关闭")),
     h("p", {}, i.originalName), h("img", { src: url, alt: i.originalName }));
   document.body.append(dialog); dialog.showModal();
 }
@@ -480,7 +484,7 @@ function rtAttachmentHistory(images, session) {
           ev.preventDefault();void rtOpenFileAttachment(i,session,ev.currentTarget);
         }} : {}),
         ...(spec?.inlinePreview ? { target: "_blank", rel: "noopener" } : { download: i.originalName || "file", rel: "noopener" }),
-        "aria-label": `${rtOfficeAttachment(i) ? "预览" : spec?.inlinePreview ? "打开" : "下载"}文件 ${i.originalName}`
+        "aria-label": _t("{v1}文件 {originalName}", { v1: rtOfficeAttachment(i) ? _t("预览") : spec?.inlinePreview ? _t("打开") : _t("下载"), originalName: i.originalName })
       },
         h("span", { class: "rt-file-badge" }, label),
         h("span", { class: "rt-attachment-name" }, i.originalName),
@@ -488,8 +492,8 @@ function rtAttachmentHistory(images, session) {
       );
     }
     const imgIndex = Math.max(0, onlyImages.indexOf(i));
-    return h("button", { type: "button", class: "rt-attachment-card", onclick: ev => rtPreviewAttachments(onlyImages, imgIndex, session, ev.currentTarget), "aria-label": `查看图片 ${i.originalName}` },
-      h("img", { src: rtAttachmentUrl(i, session, true), alt: i.originalName, loading: "lazy", onerror: ev => { ev.target.hidden = true; ev.target.parentElement.append(h("span", {}, "图片缺失或无权读取")); } }),
+    return h("button", { type: "button", class: "rt-attachment-card", onclick: ev => rtPreviewAttachments(onlyImages, imgIndex, session, ev.currentTarget), "aria-label": _t("查看图片 {originalName}", { originalName: i.originalName }) },
+      h("img", { src: rtAttachmentUrl(i, session, true), alt: i.originalName, loading: "lazy", onerror: ev => { ev.target.hidden = true; ev.target.parentElement.append(h("span", {}, _t("图片缺失或无权读取"))); } }),
       h("span", { class: "rt-attachment-name" }, i.originalName));
   }));
 }
@@ -498,7 +502,7 @@ function rtAttachmentHistory(images, session) {
  * node 放在输入框上方；addButton 由调用方放到输入框底部的动作行里（和发送按钮同一行、靠左）。
  * 没有草稿附件时 node 带 empty 类，由 CSS 隐藏，避免占一行高度。
  */
-function rtUploadLabel(i) { return i.phase === "encoding" ? "压缩中…" : i.progress > 0 && i.progress < 1 ? `上传中 ${Math.round(i.progress * 100)}%` : "上传中…"; }
+function rtUploadLabel(i) { return i.phase === "encoding" ? _t("压缩中…") : i.progress > 0 && i.progress < 1 ? _t("上传中 {v1}%", { v1: Math.round(i.progress * 100) }) : _t("上传中…"); }
 /**
  * 文件选择器常驻 body、不随输入区重绘：手机上输入区会被轮询 / 状态更新整块重绘，
  * 原先 input 放在会被重绘（或排队部署时根本不渲染）的节点里，点「＋」时 input.click() 落在已脱离页面的元素上，相册就拉不起来。
@@ -509,7 +513,7 @@ function rtOpenImagePicker(key) {
   if (!rtImagePickerInput || !rtImagePickerInput.isConnected) {
     const input = document.createElement("input");
     input.type = "file"; input.accept = "image/png,image/jpeg,image/webp"; input.multiple = true; input.tabIndex = -1;
-    input.setAttribute("aria-hidden", "true"); input.setAttribute("aria-label", "添加图片");
+    input.setAttribute("aria-hidden", "true"); input.setAttribute("aria-label", _t("添加图片"));
     input.dataset.pickerKind = "image";
     // 不用 display:none / hidden：个别手机浏览器对它们不弹选择器
     input.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden";
@@ -532,7 +536,7 @@ function rtOpenFilePicker(key) {
   if (!rtFilePickerInput || !rtFilePickerInput.isConnected) {
     const input = document.createElement("input");
     input.type = "file"; input.accept = RT_FILE_ACCEPT; input.multiple = true; input.tabIndex = -1;
-    input.setAttribute("aria-hidden", "true"); input.setAttribute("aria-label", "上传文件");
+    input.setAttribute("aria-hidden", "true"); input.setAttribute("aria-label", _t("上传文件"));
     input.dataset.pickerKind = "file";
     input.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden";
     input.addEventListener("change", () => {
@@ -562,7 +566,7 @@ function rtCameraInputNode() {
   input.type = "file"; input.accept = "image/png,image/jpeg,image/webp"; input.multiple = false;
   input.setAttribute("capture", "environment");
   input.dataset.pickerKind = "camera";
-  input.tabIndex = -1; input.setAttribute("aria-hidden", "true"); input.setAttribute("aria-label", "拍照");
+  input.tabIndex = -1; input.setAttribute("aria-hidden", "true"); input.setAttribute("aria-label", _t("拍照"));
   input.style.cssText = "position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden";
   input.addEventListener("change", () => {
     const files = Array.from(input.files || []), target = rtCameraKey;
@@ -583,20 +587,20 @@ function rtOpenCamera(key) {
 function rtAttachmentComposer(key, kind, model, disabled = false) {
   const d = rtImageDraft(key);
   for (const i of d.images) {
-    if (i.state === "uploading" && !rtImageFiles.has(i.localId)) { i.state = "failed"; i.error = "上传未完成，请重新添加"; }
-    if (!d.pending && i.expiresAt && Date.parse(i.expiresAt) < Date.now()) { i.state = "expired"; i.error = rtIsFileAttachment(i) ? "文件已过期，请重新添加" : "图片已过期，请重新添加"; }
+    if (i.state === "uploading" && !rtImageFiles.has(i.localId)) { i.state = "failed"; i.error = _t("上传未完成，请重新添加"); }
+    if (!d.pending && i.expiresAt && Date.parse(i.expiresAt) < Date.now()) { i.state = "expired"; i.error = rtIsFileAttachment(i) ? _t("文件已过期，请重新添加") : _t("图片已过期，请重新添加"); }
   }
   // 点击处理不捕获 key：输入区重绘时会沿用旧节点（rtAdoptAttachmentTools），目标会话从节点上读
   // 长按/上滑状态挂在节点自己的闭包上：输入区重绘沿用旧节点时，点击、长按与上滑仍然指向同一份状态。
   const hold = { timer: 0, camera: false, suppressClick: false, mode: "idle", swipeReady: false, key, x: 0, y: 0, pointerId: -1 };
   const full = d.images.length >= RT_ATTACHMENT_MAX_COUNT;
-  const addButton = h("button", { type: "button", class: "rt-attachment-add", "data-draft-key": key, disabled: disabled || full, title: full ? "最多 5 个附件" : "点按选图片，长按拍照，按住上滑选文件", "aria-label": "添加图片",
+  const addButton = h("button", { type: "button", class: "rt-attachment-add", "data-draft-key": key, disabled: disabled || full, title: full ? _t("最多 5 个附件") : _t("点按选图片，长按拍照，按住上滑选文件"), "aria-label": _t("添加图片"),
     onclick: ev => {
       if (hold.camera || hold.suppressClick) { hold.camera = false; hold.suppressClick = false; ev.preventDefault(); return; }
       rtImageDiag("picker_opened"); rtOpenImagePicker(ev.currentTarget.dataset.draftKey);
     } },
     h("span", { class: "rt-attachment-add-icon", "aria-hidden": "true" }, "＋"),
-    h("span", { class: "rt-attachment-add-text" }, "图片"));
+    h("span", { class: "rt-attachment-add-text" }, _t("图片")));
   rtHoldForCamera(addButton, hold);
   const readyImages = d.images.filter(x => x.state === "ready" && !rtIsFileAttachment(x));
   const node = h("div", { class: `rt-attachments${d.images.length ? "" : " empty"}` },
@@ -606,15 +610,15 @@ function rtAttachmentComposer(key, kind, model, disabled = false) {
       return h("div", { class: `rt-attachment-card rt-attachment-draft-card${isFile ? " rt-attachment-file-card" : ""}` },
         isFile
           ? (i.state === "ready"
-            ? h("button", { type: "button", class: "rt-file-thumb", onclick: () => rtOpenFileAttachment(i, null), "aria-label": `打开文件 ${i.originalName}` }, h("span", { class: "rt-file-badge" }, label))
+            ? h("button", { type: "button", class: "rt-file-thumb", onclick: () => rtOpenFileAttachment(i, null), "aria-label": _t("打开文件 {originalName}", { originalName: i.originalName }) }, h("span", { class: "rt-file-badge" }, label))
             : h("span", { class: "rt-file-badge" }, label))
           : (i.state === "ready"
-            ? h("button", { type: "button", class: "rt-image-thumb", onclick: () => rtPreviewAttachments(readyImages, Math.max(0, readyImages.indexOf(i)), null), "aria-label": `预览图片 ${i.originalName}` }, h("img", { src: rtAttachmentUrl(i, null, true), alt: i.originalName, onerror: () => { if (i.state === "ready") { i.state = "expired"; i.error = "图片已过期或无权读取，请重新添加"; rtSaveImageDraft(key); rtRefreshImages(); } } }))
+            ? h("button", { type: "button", class: "rt-image-thumb", onclick: () => rtPreviewAttachments(readyImages, Math.max(0, readyImages.indexOf(i)), null), "aria-label": _t("预览图片 {originalName}", { originalName: i.originalName }) }, h("img", { src: rtAttachmentUrl(i, null, true), alt: i.originalName, onerror: () => { if (i.state === "ready") { i.state = "expired"; i.error = _t("图片已过期或无权读取，请重新添加"); rtSaveImageDraft(key); rtRefreshImages(); } } }))
             : null),
         h("span", { class: "rt-attachment-name" }, i.originalName),
-        h("span", { class: "small" }, i.state === "uploading" ? rtUploadLabel(i) : i.state === "ready" ? rtFormatAttachmentSize(i.byteSize) : i.error || "上传失败"),
-        i.state === "failed" && rtImageFiles.has(i.localId) ? h("button", { type: "button", class: "btn small", disabled, onclick: () => void rtUploadImage(key, i, rtImageFiles.get(i.localId)) }, "重试上传") : null,
-        h("button", { type: "button", class: "btn small rt-attachment-remove", disabled, "aria-label": `移除${isFile ? "文件" : "图片"} ${i.originalName}`, onclick: () => { d.images = d.images.filter(x => x !== i); rtForgetImage(i.localId); ui.rt.sendKey = null; rtSaveImageDraft(key); rtRefreshImages(); } }, "移除"));
+        h("span", { class: "small" }, i.state === "uploading" ? rtUploadLabel(i) : i.state === "ready" ? rtFormatAttachmentSize(i.byteSize) : i.error || _t("上传失败")),
+        i.state === "failed" && rtImageFiles.has(i.localId) ? h("button", { type: "button", class: "btn small", disabled, onclick: () => void rtUploadImage(key, i, rtImageFiles.get(i.localId)) }, _t("重试上传")) : null,
+        h("button", { type: "button", class: "btn small rt-attachment-remove", disabled, "aria-label": _t("移除{v1} {originalName}", { v1: isFile ? _t("文件") : _t("图片"), originalName: i.originalName }), onclick: () => { d.images = d.images.filter(x => x !== i); rtForgetImage(i.localId); ui.rt.sendKey = null; rtSaveImageDraft(key); rtRefreshImages(); } }, _t("移除")));
     })),
     d.images.length ? h("p", { class: "small warn", role: "status" }, rtImageError(key, kind, model)) : null);
   return { node, addButton: h("span", { class: `rt-attachment-tools${rtClipboardSlotWanted() ? " has-slot" : ""}` }, addButton, rtClipboardShortcut(key, disabled)) };
@@ -745,7 +749,7 @@ let rtClipboardPreviewFile, rtClipboardPreviewUrl = '';
 const RT_CLIPBOARD_GLYPH = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#8a8a85" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="14" rx="2.5"/><circle cx="12" cy="13" r="3.5"/><path d="M8 6l1.4-2h5.2L16 6"/></svg>');
 // Update only these buttons when the clipboard changes: preserve focus, text and keyboard.
 function rtClipboardShortcut(key, disabled = false) {
-  const button = h("button", { type: "button", class: "rt-clipboard-shortcut", hidden: true, "aria-label": "上传剪贴板图片", title: "上传剪贴板图片", onclick: ev => void window.imageIntake?.importClipboard(ev.currentTarget.dataset.clipboardKey) });
+  const button = h("button", { type: "button", class: "rt-clipboard-shortcut", hidden: true, "aria-label": _t("上传剪贴板图片"), title: _t("上传剪贴板图片"), onclick: ev => void window.imageIntake?.importClipboard(ev.currentTarget.dataset.clipboardKey) });
   button.dataset.clipboardKey = key; button.dataset.clipboardDisabled = disabled ? '1' : '0';
   rtPaintClipboardShortcut(button);
   return button;
@@ -765,7 +769,7 @@ function rtPaintClipboardShortcut(button) {
   const item = pending?.kind === 'link' ? null : pending;
   button.replaceChildren(); button.hidden = !item;
   if (!item) return;
-  const label = item.imageSource === 'album' ? '上传最新照片' : '上传剪贴板图片';
+  const label = item.imageSource === 'album' ? _t('上传最新照片') : _t('上传剪贴板图片');
   button.setAttribute('aria-label', label); button.title = label;
   const key = button.dataset.clipboardKey;
   button.disabled = button.dataset.clipboardDisabled === '1' || item.importing || rtImageDraft(key).images.length >= 5 || !!rtImageDraft(key).pending;

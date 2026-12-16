@@ -36,6 +36,8 @@ export interface PiRuntimeSpec {
   expectedFingerprint?: string;
   roleInstructions?: string;
   recordReadRoots?: string[];
+  /** 问答阶段出稿（仅 pi-read-only）：草稿目录 + 出稿脚本所在技能目录（只读） */
+  chatDraft?: { dir: string; readRoots?: string[] };
   capabilityGateway?: {socketPath:string};
   platformBrowser?: {socketPath:string;bridgePath:string;hookPath:string};
   evaluation?: EvaluationBoundary;

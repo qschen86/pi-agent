@@ -1,4 +1,6 @@
 "use strict";
+// 多语言（v4.36）：正式页面由 i18n.js 提供；单独加载本文件时（测试）退回中文与北京时间。
+var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
 // One bounded startup per document. Internal targets never leave this closure.
 // Existing telemetry batches the milestones; neither readiness nor paint waits for load.
 (() => {
@@ -71,7 +73,7 @@
     panel.focus();
     const retry = panel.querySelector('button');
     retry?.addEventListener('click', () => {
-      retry.disabled = true; retry.textContent = '正在重新加载…';
+      retry.disabled = true; retry.textContent = _t('正在重新加载…');
       location.reload(); // explicit reload bypasses the stored shell, preserving the route
     }, { once: true });
   }

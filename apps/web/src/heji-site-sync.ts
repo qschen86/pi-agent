@@ -28,8 +28,11 @@ export interface SiteSyncRecord {
   /** 同一版本第几次开会话（重试换幂等键） */
   attempt: number;
   error?: string;
+  /** 常规同步的会话第一次被看到停下的时间：从这一刻起等官网生效，最多等 PUBLISH_WAIT_MS。 */
+  settledAt?: number;
 }
-export type SiteState = 'current' | 'behind' | 'judging' | 'updating' | 'waiting' | 'stalled' | 'failed' | 'unknown';
+/** publishing：常规同步会话已经正常结束（推送了官网），在等 Cloudflare 部署生效。 */
+export type SiteState = 'current' | 'behind' | 'judging' | 'updating' | 'publishing' | 'waiting' | 'stalled' | 'failed' | 'unknown';
 export interface SiteStatus {
   state: SiteState;
   /** 官网线上的开源版本（heji.pro/version.json） */
@@ -55,7 +58,8 @@ export interface SiteSyncDeps {
   /** 官网当前文案（中文）与「公开版还做不到」清单 */
   siteCopy(): Promise<{ copy: string; unreleased: string[] }>;
   launch(input: { key: string; title: string; prompt: string; visible: boolean }): Promise<{ sessionId: string }>;
-  session(id: string): { active: boolean; archived: boolean } | undefined;
+  /** failed：会话是出错 / 被打断停下的（不是正常做完一轮），这时不用再等官网生效。 */
+  session(id: string): { active: boolean; archived: boolean; failed?: boolean } | undefined;
   notify?(key: string, title: string, body: string, href: string): void;
   log(message: string): void;
   now?(): number;
@@ -72,6 +76,8 @@ export function newerVersion(a: string, b: string): boolean {
 /** 判断被服务重启打断的上限：结构化调用最多两次 × 2 分钟，留足余量。 */
 const JUDGING_STALE_MS = 10 * 60_000;
 const ONLINE_CACHE_MS = 30_000;
+/** 常规同步会话正常结束后等官网生效的上限：超过还没上线才算没走完。 */
+export const PUBLISH_WAIT_MS = 30 * 60_000;
 
 export class HejiSiteSync {
   private running?: Promise<SiteStatus>;
@@ -172,9 +178,21 @@ export class HejiSiteSync {
     }
     if (record.state === 'failed') return { state: 'failed', ...base, ...extra };
     const session = record.session ? this.deps.session(record.session) : undefined;
-    if (session?.active) return { state: 'updating', ...base, ...extra };
-    // 会话停下了但官网还没上线：要人确认的在等回复；常规同步停下说明没走完，要人看一眼。
+    if (session?.active) {
+      // 会话又被唤醒（比如收到部署结果）：等官网生效的计时从它再次停下时重新算。
+      if (record.settledAt) { delete record.settledAt; await this.save(record).catch(() => {}); }
+      return { state: 'updating', ...base, ...extra };
+    }
+    // 会话停下了但官网还没上线：要人确认的在等回复。
     if (session && !session.archived && record.mode === 'content') return { state: 'waiting', ...base, ...extra };
+    // 常规同步正常做完：官网已推送，Cloudflare 部署要一两分钟，最多等 30 分钟；出错停下或等超时才算没走完。
+    if (session && !session.failed && record.mode === 'routine') {
+      if (!record.settledAt) {
+        record.settledAt = this.now();
+        await this.save(record).catch(() => {});
+      }
+      if (this.now() - record.settledAt < PUBLISH_WAIT_MS) return { state: 'publishing', ...base, ...extra };
+    }
     return { state: 'stalled', ...base, ...extra };
   }
 }

@@ -175,6 +175,26 @@ export function handoffTail(events: ProjectedEvent[]): { user?: string; assistan
 /** 手动「接力干活」的首条消息：和额度恢复自动续聊同一种口气，不让用户填 */
 export const RELAY_PROMPT = "用户手动接力（需求与方案已在旧会话确认，本次属于既定任务续接，无需再次向用户确认方案）。请先看旧会话最近的几轮对话，再核对工作目录里的当前改动和进度，已经完成的部分不用重做，然后接着做完。";
 
+/** 问答整段直接带上的上限（字）：超过只给文件位置 + 最近一问一答 */
+const UPGRADE_INLINE_MAX = 12_000;
+
+/**
+ * 问答会话升级（v4.37）的首条前言：用户在问答阶段同意「开始改」，平台把问答交给能改文件的新会话。
+ * 用户看到的是同一个会话，所以要求模型直接接着做，不提会话切换。
+ */
+export function upgradePreamble(o: { transcriptPath: string; transcript: string; tail: { user?: string; assistant?: string } }): string {
+  const inline = Array.from(o.transcript).length <= UPGRADE_INLINE_MAX;
+  return [
+    "【平台交接】用户刚才在只读的问答阶段同意「开始改」：现在你可以改文件了（如果在独立 worktree 里，就只在这里改）。在用户看来这是同一个会话，直接接着做，不要提会话切换、升级或交接。用户同意的就是你在问答里最后提出的做法；需求和方案已经在问答里确认过。",
+    ...(inline
+      ? ["", "此前的问答（只含人的消息和助手的文字回复）：", o.transcript.trim()]
+      : [`此前的问答（只含人的消息和助手的文字回复）在：${o.transcriptPath}`, "不要整份读：先看最后几轮，需要某个细节时再 grep 关键词。",
+        ...(o.tail.user ? ["", "问答里用户最近一条消息：", o.tail.user] : []),
+        ...(o.tail.assistant ? ["", "问答里助手最近一条回复：", o.tail.assistant] : [])]),
+    "", "以下是用户这次的话："
+  ].join("\n");
+}
+
 export function handoffPreamble(o: { title: string; platformSessionId: string; transcriptPath: string; idleMs?: number; contextTokens?: number; largeContext?: boolean; relay?: { fromRuntime: string; toRuntime: string }; tail: { user?: string; assistant?: string }; phasePlan?: SessionPhasePlan }): string {
   const hours = o.idleMs !== undefined ? `（空闲约 ${o.idleMs >= 3_600_000 ? `${(o.idleMs / 3_600_000).toFixed(1)} 小时` : `${Math.round(o.idleMs / 60_000)} 分钟`}${o.contextTokens ? `，上下文约 ${Math.round(o.contextTokens / 1000)}k token` : ""}）` : "";
   const phaseBlock = o.phasePlan && remainingPhases(o.phasePlan).length > 0 ? formatPhasePlanForPrompt(o.phasePlan, "handoff") : undefined;

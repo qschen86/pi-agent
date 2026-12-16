@@ -65,7 +65,7 @@ export const APPS = [
     id: 'shell', name: '设置、导航与缓存（PWA）', tier: 'core',
     api: ['navigation', 'apps', 'platform', 'platform-skills', 'privacy', 'web-release', 'design-harness', 'security-harness', 'development-harness'], pages: ['/share-target'], views: [],
     routeModules: ['settings', 'design-harness', 'security-harness', 'dev-harness', 'memory-harness', 'version-share', 'share-image-renderer'],
-    assets: ['app.js', 'app-swipe.js', 'phone-subpage.js', 'app-back.js', 'router-stack.js', 'route-loader.js', 'navigation.js', 'nav-settings.js', 'nav-mode.js', 'settings.js', 'pwa.js', 'sw.js', 'theme.js',
+    assets: ['app.js', 'app-swipe.js', 'phone-subpage.js', 'app-back.js', 'router-stack.js', 'route-loader.js', 'navigation.js', 'nav-settings.js', 'nav-mode.js', 'settings.js', 'app-icons.js', 'pwa.js', 'sw.js', 'theme.js', 'i18n.js', 'i18n-en.js',
       'splash.js', 'splash.css', 'toast.js', 'keyboard.js', 'orientation.js', 'overlay-history.js', 'tab-history.js', 'seg-indicator.js', 'telemetry.js',
       'local-first.js', 'session-persistence.js', 'session-sync.js', 'version-share.js', 'share-image-renderer.js', 'element-remodel.js', 'styles.css',
       'design-harness.js', 'design-harness.css', 'security-harness.js', 'security-harness.css', 'dev-harness.js', 'dev-harness.css', 'memory-harness.js', 'memory-harness.css'],
@@ -98,7 +98,8 @@ export const APPS = [
   },
   {
     id: 'artifacts', name: '产物', tier: 'core',
-    api: ['artifacts', 'artifact-collections'], pages: ['/artifacts'], views: ['artifacts'], routeModules: [],
+    // artifact-samples、/samples：产物库「示例作品」（v4.35 A5），可选应用关着时试玩它的虚构数据版
+    api: ['artifacts', 'artifact-collections', 'artifact-samples'], pages: ['/artifacts', '/samples'], views: ['artifacts'], routeModules: [],
     assets: ['artifacts.js', 'artifact-collections.js'], sources: [],
     data: ['artifact-collections.json', 'artifact-images/']
   },
@@ -172,7 +173,8 @@ export const APPS = [
  */
 export const EDITIONS = {
   homebrew: {
-    optional: ['notes', 'calendar'],
+    // games / challenge / ring-toss：产物库里的三个示例作品，默认关，可在产物库试玩后正式启用（v4.35 A5）
+    optional: ['notes', 'calendar', 'games', 'challenge', 'ring-toss'],
     holdback: {},
     hideViews: ['resources']
   }
@@ -212,6 +214,9 @@ export function omittedPathPattern(edition, apps = APPS) {
   if (api.length) parts.push(`api/(?:${alt(api)})(?:/|$)`);
   // 页面前缀：保留已发布应用里更具体的路径（如 /artifacts/collections 属产物集合，仍要发布）
   for (const page of pages) parts.push(`${escape(page.replace(/^\//, ''))}(?:/|$)`);
+  // 没发布的应用的产物：/games 本身随示例作品发布了（v4.35 A5），这里逐个挡住其余产物
+  const artifacts = omitted.flatMap(app => app.artifacts ?? []);
+  if (artifacts.length) parts.push(`games/(?:${alt(artifacts)})(?:/|$)`);
   return parts.length ? new RegExp(`^/(?:${parts.join('|')})`) : never;
 }
 

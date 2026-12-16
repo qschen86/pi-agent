@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ClaudeDriver, claudeUsageLimits, projectSessionMessage } from "../src/claude.js";
 import type { ClaudeSdkPort } from "../src/claude.js";
+import { claudeProjectMemoryDirs } from "../src/chat-draft.js";
 import { CodexAppServerClient } from "../src/codex-client.js";
 import { CodexDriver, projectItem } from "../src/codex.js";
 import type { ApprovalDecision, DriverApproval, DriverEvent, TurnSink } from "../src/driver.js";
@@ -930,6 +931,82 @@ it('Claude registers the platform browser and denies screenshot scripts in PreTo
  expect(options.mcpServers.platform_browser.args).toEqual(['/host/bridge.mjs','/tmp/browser.sock']);
  const result=await options.hooks.PreToolUse[0].hooks[0]({hook_event_name:'PreToolUse',tool_name:'Write',tool_input:{file_path:'/tmp/capture.mjs',content:'await page.screenshot()'}},'call',{});
  expect(result.hookSpecificOutput.permissionDecision).toBe('deny');await handle.done;d.shutdown();
+});
+
+it('Claude 问答出稿：计划模式换成普通模式，写草稿区 / 跑出稿脚本由钩子直接放行，其余写入和命令拒绝',async()=>{
+ const sdk=fakeSdk(async function*(_prompt,options){yield {type:'system',subtype:'init',session_id:options.sessionId,model:'m'};yield {type:'result',subtype:'success',is_error:false,result:'ok'};});
+ const d=new ClaudeDriver({sdk}),{sink,out}=recordingSink(),approvals=out.approvals;
+ const ws=realpathSync(mkdtempSync(join(tmpdir(),'claude-draft-'))),draft=join(ws,'.ui-refinement-runs');
+ try{
+  const h=await d.startTurn({workspace:ws,prompt:'x',clientMessageId:'chat-draft',permissionMode:'plan',chatDraft:{dir:draft}},sink);await h.done;
+  const options=sdk.calls[0] as any;
+  expect(options.permissionMode).toBe('default');
+  const hook=(tool_name:string,tool_input:unknown)=>options.hooks.PreToolUse[0].hooks[0]({hook_event_name:'PreToolUse',tool_name,tool_input,cwd:ws},'call',{});
+  expect((await hook('Write',{file_path:join(draft,'ui-20261216-1300-ab12/proto/a.html'),content:'<p>'})).hookSpecificOutput.permissionDecision).toBe('allow');
+  expect((await hook('Bash',{command:'node /x/skills/platform/ui-design-refinement/scripts/draft.mjs --manifest m.json'})).hookSpecificOutput.permissionDecision).toBe('allow');
+  const denied=await hook('Edit',{file_path:join(ws,'apps/web/public/x.js')});
+  expect(denied.hookSpecificOutput.permissionDecision).toBe('deny');expect(denied.hookSpecificOutput.permissionDecisionReason).toMatch(/要我开始改吗/);
+  expect((await hook('Bash',{command:'git commit -am x'})).hookSpecificOutput.permissionDecision).toBe('deny');
+  expect(await hook('Read',{file_path:join(ws,'a.ts')})).toEqual({});
+  const ctl={toolUseID:'t1',signal:new AbortController().signal};
+  expect(await options.canUseTool('ExitPlanMode',{},ctl)).toMatchObject({behavior:'deny'});
+  expect(await options.canUseTool('Write',{file_path:join(ws,'a.ts'),content:''},ctl)).toMatchObject({behavior:'deny'});
+  expect(await options.canUseTool('Write',{file_path:join(draft,'a.html'),content:''},ctl)).toMatchObject({behavior:'allow'});
+  expect(approvals.length).toBe(0);
+ }finally{d.shutdown();rmSync(ws,{recursive:true,force:true});}
+});
+it('Claude 问答出稿：读技能目录、平台浏览器抽查不弹审批；点线上页面、读别处照常请人批准',async()=>{
+ const sdk=fakeSdk(async function*(_prompt,options){yield {type:'system',subtype:'init',session_id:options.sessionId,model:'m'};yield {type:'result',subtype:'success',is_error:false,result:'ok'};});
+ const {sink,out}=recordingSink(()=>({approve:false,reason:'人没批'})),approvals=out.approvals;
+ const d=new ClaudeDriver({sdk});
+ const ws=realpathSync(mkdtempSync(join(tmpdir(),'claude-draft-ro-'))),draft=join(ws,'.ui-refinement-runs'),skill=join(ws,'..','skills-x','ui-design-refinement');
+ try{
+  const h=await d.startTurn({workspace:ws,prompt:'x',clientMessageId:'chat-draft-ro',permissionMode:'plan',chatDraft:{dir:draft,readRoots:[skill]},platformBrowser:{socketPath:'/tmp/b.sock',bridgePath:'/tmp/b.mjs',hookPath:'/tmp/h.mjs'}},sink);await h.done;
+  const options=sdk.calls[0] as any;
+  const hook=(tool_name:string,tool_input:unknown)=>options.hooks.PreToolUse[0].hooks[0]({hook_event_name:'PreToolUse',tool_name,tool_input,cwd:ws},'call',{});
+  const ask=(tool:string,input:unknown)=>options.canUseTool(tool,input,{toolUseID:`t-${Math.random()}`,signal:new AbortController().signal});
+  expect(await ask('Read',{file_path:join(skill,'references','prototype.md')})).toMatchObject({behavior:'allow'});
+  expect(approvals.length).toBe(0);
+  await hook('mcp__platform_browser__browser',{action:'open',url:'https://console.example.com/#/rt'});
+  expect(await ask('mcp__platform_browser__browser',{action:'open',url:'https://console.example.com/#/rt'})).toMatchObject({behavior:'allow'});
+  expect(await ask('mcp__platform_browser__browser',{action:'screenshot'})).toMatchObject({behavior:'allow'});
+  expect(approvals.length).toBe(0);
+  // 线上页面上的点击：照常请人批准（这里人没批）
+  expect(await ask('mcp__platform_browser__browser',{action:'click',text:'部署'})).toMatchObject({behavior:'deny'});
+  expect(approvals.length).toBe(1);
+  await hook('mcp__platform_browser__browser',{action:'open',url:'http://127.0.0.1:4188/'});
+  expect(await ask('mcp__platform_browser__browser',{action:'click',text:'夜间'})).toMatchObject({behavior:'allow'});
+  expect(await ask('Read',{file_path:'/etc/hosts'})).toMatchObject({behavior:'deny'});
+  expect(approvals.length).toBe(2);
+ }finally{d.shutdown();rmSync(ws,{recursive:true,force:true});}
+});
+it('Claude 问答阶段能写本项目自动记忆目录里的 .md：worktree 归到主仓库，别的项目、非 .md、命令删都拒绝',async()=>{
+ const sdk=fakeSdk(async function*(_prompt,options){yield {type:'system',subtype:'init',session_id:options.sessionId,model:'m'};yield {type:'result',subtype:'success',is_error:false,result:'ok'};});
+ const d=new ClaudeDriver({sdk}),{sink}=recordingSink();
+ const root=realpathSync(mkdtempSync(join(tmpdir(),'claude-draft-mem-'))),repo=join(root,'repo'),wt=join(repo,'.pi-worktrees','rt-a'),config=join(root,'config');
+ mkdirSync(join(repo,'.git','worktrees','rt-a'),{recursive:true});mkdirSync(wt,{recursive:true});
+ writeFileSync(join(wt,'.git'),`gitdir: ${join(repo,'.git','worktrees','rt-a')}\n`);writeFileSync(join(repo,'.git','worktrees','rt-a','commondir'),'../..\n');
+ const saved=process.env.CLAUDE_CONFIG_DIR;process.env.CLAUDE_CONFIG_DIR=config;
+ try{
+  const memory=join(config,'projects',repo.replace(/[^a-zA-Z0-9]/g,'-'),'memory');
+  expect(claudeProjectMemoryDirs(wt)).toEqual([memory]);
+  const h=await d.startTurn({workspace:wt,prompt:'x',clientMessageId:'chat-draft-memory',permissionMode:'plan',chatDraft:{dir:join(wt,'.ui-refinement-runs')}},sink);await h.done;
+  const options=sdk.calls[0] as any;
+  const hook=async(tool_name:string,tool_input:unknown)=>(await options.hooks.PreToolUse[0].hooks[0]({hook_event_name:'PreToolUse',tool_name,tool_input,cwd:wt},'call',{})).hookSpecificOutput.permissionDecision;
+  expect(await hook('Write',{file_path:join(memory,'chat-readonly.md'),content:'x'})).toBe('allow');
+  expect(await hook('Edit',{file_path:join(memory,'MEMORY.md')})).toBe('allow');
+  expect(await hook('Write',{file_path:join(config,'projects','-other','memory','a.md')})).toBe('deny');
+  expect(await hook('Write',{file_path:join(memory,'a.json')})).toBe('deny');
+  expect(await hook('Bash',{command:`rm ${join(memory,'a.md')}`})).toBe('deny');
+  expect(await options.canUseTool('Write',{file_path:join(memory,'b.md'),content:''},{toolUseID:'t1',signal:new AbortController().signal})).toMatchObject({behavior:'allow'});
+ }finally{if(saved===undefined)delete process.env.CLAUDE_CONFIG_DIR;else process.env.CLAUDE_CONFIG_DIR=saved;d.shutdown();rmSync(root,{recursive:true,force:true});}
+});
+it('Claude 不带草稿区的计划模式照旧（问答出稿只在 chatDraft 时生效）',async()=>{
+ const sdk=fakeSdk(async function*(_prompt,options){yield {type:'system',subtype:'init',session_id:options.sessionId,model:'m'};yield {type:'result',subtype:'success',is_error:false,result:'ok'};});
+ const d=new ClaudeDriver({sdk}),{sink}=recordingSink();
+ try{const h=await d.startTurn({workspace:'/tmp',prompt:'x',clientMessageId:'plain-plan',permissionMode:'plan'},sink);await h.done;
+  const options=sdk.calls[0] as any;expect(options.permissionMode).toBe('plan');expect(options.hooks).toBeUndefined();
+ }finally{d.shutdown();}
 });
 
 it.each([['default',false,true],['plan',false,false],['default',true,false]] as const)('Claude gateway MCP preserves browser config and protected boundaries (%s, room=%s)',async(permissionMode,readOnlyRoom,enabled)=>{

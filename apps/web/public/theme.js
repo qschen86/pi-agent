@@ -1,4 +1,6 @@
 "use strict";
+// 多语言（v4.36）：正式页面由 i18n.js 提供（在本文件之前同步加载）；单独加载本文件时（测试）退回中文。
+var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
 /*
  * 夜间模式开关：放在竖栏底部「设置」上方。
  * 没手动选过就跟随系统（prefers-color-scheme）；点一下记住为浅色 / 深色，只存在本浏览器。
@@ -35,7 +37,8 @@
     const on = isDark();
     button.setAttribute("aria-pressed", String(on));
     button.classList.toggle("on", on);
-    button.title = `夜间模式：${on ? "开" : "关"}${saved() ? "" : "（跟随系统）"}——点一下${on ? "关闭" : "打开"}`;
+    const follow = saved() ? "" : _t("（跟随系统）");
+    button.title = on ? _t("夜间模式：开{follow}——点一下关闭", { follow }) : _t("夜间模式：关{follow}——点一下打开", { follow });
   }
   function toggle() {
     const next = isDark() ? "light" : "dark";
@@ -67,8 +70,8 @@
     button = document.createElement("button");
     button.type = "button";
     button.className = "tab-more theme-toggle";
-    button.setAttribute("aria-label", "夜间模式");
-    button.innerHTML = `${MOON}<span class="tab-label">夜间</span>`;
+    button.setAttribute("aria-label", _t("夜间模式"));
+    button.innerHTML = `${MOON}<span class="tab-label">${_t("夜间")}</span>`;
     button.addEventListener("click", toggle);
     const anchor = document.querySelector(".topbar .nav-settings-button") || document.getElementById("conn");
     if (anchor) anchor.before(button); else document.querySelector(".topbar").append(button);

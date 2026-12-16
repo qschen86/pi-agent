@@ -1,3 +1,7 @@
+// 多语言（v4.36）：正式页面由 i18n.js 提供；单独加载本文件时（测试）退回中文与北京时间。
+var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
+var _tzone = () => (window.i18n ? window.i18n.timeZone() : "Asia/Shanghai");
+var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
 (() => {
 /* ------------------------------ v2.5 F11：外部资源 ------------------------------ */
 // 全局只读状态页：模型、搜索、抓取各服务的凭据状态、最近调用、本机用量与余额；
@@ -6,28 +10,28 @@
 // 凭据只显示是否配置、来源类别与指纹；余额只在你点「刷新余额」时由服务端向服务商的只读接口读取。
 
 const RES_STATE = {
-  "not-configured": ["未配置", "bad"],
-  "configured-unverified": ["未验证", "warn"],
-  "last-ok": ["最近调用成功", "ok"],
-  "last-failed": ["最近调用失败", "bad"],
-  stale: ["状态过期／未知", "warn"],
-  "quota-ok": ["额度可读", "ok"],
-  "quota-stale": ["额度快照过期", "warn"],
-  "quota-unavailable": ["额度不可用", "bad"]
+  "not-configured": [_t("未配置"), "bad"],
+  "configured-unverified": [_t("未验证"), "warn"],
+  "last-ok": [_t("最近调用成功"), "ok"],
+  "last-failed": [_t("最近调用失败"), "bad"],
+  stale: [_t("状态过期／未知"), "warn"],
+  "quota-ok": [_t("额度可读"), "ok"],
+  "quota-stale": [_t("额度快照过期"), "warn"],
+  "quota-unavailable": [_t("额度不可用"), "bad"]
 };
-const RES_KIND = [["model", "模型"], ["search", "搜索"], ["fetch", "抓取"], ["voice", "配音"], ["infra", "基础设施"]];
-const RES_FILTERS = [["all", "全部"], ["model", "大模型"], ["search", "搜索"], ["fetch", "抓取"], ["voice", "语音"], ["infra", "基础设施"], ["runtime", "运行时"], ["cli", "本机 CLI"]];
+const RES_KIND = [["model", _t("模型")], ["search", _t("搜索")], ["fetch", _t("抓取")], ["voice", _t("配音")], ["infra", _t("基础设施")]];
+const RES_FILTERS = [["all", _t("全部")], ["model", _t("大模型")], ["search", _t("搜索")], ["fetch", _t("抓取")], ["voice", _t("语音")], ["infra", _t("基础设施")], ["runtime", _t("运行时", { _ctx: "plural" })], ["cli", _t("本机 CLI")]];
 /** 基础设施行（自购 VPS）的状态说法：它是「读取」而不是「调用」，措辞不能和模型服务混用。 */
 const RES_STATE_INFRA = {
-  "not-configured": ["未配置", "bad"],
-  "configured-unverified": ["尚未读取", "warn"],
-  "last-ok": ["最近读取成功", "ok"],
-  "last-failed": ["最近读取失败", "bad"],
-  stale: ["状态过期／未知", "warn"]
+  "not-configured": [_t("未配置"), "bad"],
+  "configured-unverified": [_t("尚未读取"), "warn"],
+  "last-ok": [_t("最近读取成功"), "ok"],
+  "last-failed": [_t("最近读取失败"), "bad"],
+  stale: [_t("状态过期／未知"), "warn"]
 };
-const RES_CAPABILITY = { chat: "对话", search: "检索", read: "阅读", speech: "配音合成" };
-const CRED_SOURCE = { env: "环境变量", "local-file": "受权限保护的本机文件", "pi-config": "Pi 配置", runtime: "运行时订阅登录" };
-const ROLE_LABEL = { executor: "执行 Agent", planner: "填充 Agent", acceptanceJudge: "验收 Agent", contractCritic: "合约评审", voiceover: "视频配音" };
+const RES_CAPABILITY = { chat: _t("对话"), search: _t("检索"), read: _t("阅读"), speech: _t("配音合成") };
+const CRED_SOURCE = { env: _t("环境变量"), "local-file": _t("受权限保护的本机文件"), "pi-config": _t("Pi 配置"), runtime: _t("运行时订阅登录") };
+const ROLE_LABEL = { executor: _t("执行 Agent"), planner: _t("填充 Agent"), acceptanceJudge: _t("验收 Agent"), contractCritic: _t("合约评审"), voiceover: _t("视频配音") };
 
 // 设置页里的「外部资源」：它不再是一级导航页，渲染与重绘都由设置页的 content 触发。
 const resourcesEmbedded = () => ui.view === "settings" && ui.settings?.section === "resources";
@@ -52,14 +56,16 @@ function whenShort(iso) { return iso ? iso.replace("T", " ").slice(5, 16) : "—
 function compactNumber(value) {
   const n = Number(value);
   if (!Number.isFinite(n)) return String(value);
-  if (Math.abs(n) >= 1e8) return `${(n / 1e8).toFixed(1).replace(/\.0$/, "")}亿`;
-  if (Math.abs(n) >= 1e4) return `${(n / 1e4).toFixed(1).replace(/\.0$/, "")}万`;
+  // 英文用 K / M / B（万、亿是中文计数单位，不能逐字翻译）
+  if (_tlang() !== "zh-CN") return Math.abs(n) < 1e4 ? n.toLocaleString(_tlang()) : new Intl.NumberFormat(_tlang(), { notation: "compact", maximumFractionDigits: 1 }).format(n);
+  if (Math.abs(n) >= 1e8) return _t("{v1}亿", { v1: (n / 1e8).toFixed(1).replace(/\.0$/, "") });
+  if (Math.abs(n) >= 1e4) return _t("{v1}万", { v1: (n / 1e4).toFixed(1).replace(/\.0$/, "") });
   return n.toLocaleString();
 }
 
 /** 手机卡片的主指标：一行说清余额 / 订阅额度；完整明细仍在「详情」里。 */
 function quotaShortLabel(label) {
-  return label.replace("小时窗口", "h").replace(" 窗口", "").replace("窗口", "");
+  return _t(label.replace("小时窗口", "h").replace(" 窗口", "").replace("窗口", ""));
 }
 /**
  * 额度百分比一律向下取整（与 runtime.js 的 rtQuotaUsedPct 同口径，不四舍五入）：
@@ -68,7 +74,7 @@ function quotaShortLabel(label) {
  */
 function quotaUsedPctText(pct) {
   const n = Number(pct);
-  if (pct == null || !Number.isFinite(n)) return "未知";
+  if (pct == null || !Number.isFinite(n)) return _t("未知");
   return `${Math.max(0, Math.min(100, Math.floor(n + 1e-6)))}%`;
 }
 function quotaShortValue(w) {
@@ -90,22 +96,22 @@ function mobileAmount(s) {
   const q = s.quota, b = s.balance, infra = s.infra;
   if (infra) {
     // 基础设施的主指标是到期日：它比流量更需要被一眼看到
-    if (!infra.nextDue) return { text: "到期日待登记", tone: "warn", due: true };
-    return { text: `到期 ${infra.nextDue}`, tone: infra.nextDueUnverified ? "warn" : "", due: true };
+    if (!infra.nextDue) return { text: _t("到期日待登记"), tone: "warn", due: true };
+    return { text: _t("到期 {nextDue}", { nextDue: infra.nextDue }), tone: infra.nextDueUnverified ? "warn" : "", due: true };
   }
   if (q) {
-    if (!q.available) return { text: "额度不可用", tone: "warn" };
+    if (!q.available) return { text: _t("额度不可用"), tone: "warn" };
     const windows = resourceQuotaWindows(q);
-    if (!windows.length) return { text: "额度尚未读取", tone: "muted" };
+    if (!windows.length) return { text: _t("额度尚未读取"), tone: "muted" };
     return { text: quotaShortValue(windows[0]), tone: "" };
   }
   if (b.status === "ok") {
     // 常见配置同时有 CNY / USD 或账户余额 / 累计充值：手机上只突出第一笔非零金额。
     const main = b.amounts.find((a) => a.value !== 0) ?? b.amounts[0];
-    if (!main) return { text: "余额不可用", tone: "muted" };
-    return { text: `${main.value.toLocaleString()} ${main.unit}${b.stale ? " · 非实时" : ""}`, tone: b.stale ? "warn" : "" };
+    if (!main) return { text: _t("余额不可用"), tone: "muted" };
+    return { text: `${main.value.toLocaleString()} ${main.unit}${b.stale ? _t(" · 非实时") : ""}`, tone: b.stale ? "warn" : "" };
   }
-  return { text: b.status === "not-refreshed" ? "余额尚未读取" : "余额无法获取", tone: "muted" };
+  return { text: b.status === "not-refreshed" ? _t("余额尚未读取") : _t("余额无法获取"), tone: "muted" };
 }
 
 /** 手机卡片的第二行：本机用量 + 最近调用（订阅行换成其余额度窗口、计划与采样时间）。 */
@@ -121,18 +127,18 @@ function infraScope(scope) {
 function mobileMeta(s) {
   if (s.infra) {
     const b = s.balance;
-    const traffic = b.status === "ok" && b.amounts?.length ? b.amounts.map((a) => `${a.value.toLocaleString()} ${a.unit}`).join(" / ") : "流量尚未读取";
-    return [traffic, infraScope(b.scope), b.fetchedAt ? `读取 ${whenShort(b.fetchedAt)}` : "尚未读取"].filter(Boolean).join(" · ");
+    const traffic = b.status === "ok" && b.amounts?.length ? b.amounts.map((a) => `${a.value.toLocaleString()} ${a.unit}`).join(" / ") : _t("流量尚未读取");
+    return [traffic, infraScope(b.scope), b.fetchedAt ? _t("读取 {v1}", { v1: whenShort(b.fetchedAt) }) : _t("尚未读取")].filter(Boolean).join(" · ");
   }
   if (s.quota) {
     const q = s.quota;
     const rest = resourceQuotaWindows(q).slice(1).map(quotaShortValue).join(" · ");
-    return [rest, q.available ? "订阅额度" : "订阅额度不可用", q.plan ? `计划 ${q.plan}` : "", q.sampledAt ? `采样 ${whenShort(q.sampledAt)}` : "尚未采样"].filter(Boolean).join(" · ");
+    return [rest, q.available ? _t("订阅额度") : _t("订阅额度不可用"), q.plan ? _t("计划 {plan}", { plan: q.plan }) : "", q.sampledAt ? _t("采样 {v1}", { v1: whenShort(q.sampledAt) }) : _t("尚未采样")].filter(Boolean).join(" · ");
   }
-  const parts = [`${s.usage.calls.toLocaleString()} 次`];
-  if (s.usage.tokens != null) parts.push(`${compactNumber(s.usage.tokens)} token`);
-  if (s.usage.failures) parts.push(`失败 ${s.usage.failures}`);
-  parts.push(s.last ? `最近 ${whenShort(s.last.at)}` : "暂无调用");
+  const parts = [_t("{v1} 次", { v1: s.usage.calls.toLocaleString() })];
+  if (s.usage.tokens != null) parts.push(_t("{v1} token", { v1: compactNumber(s.usage.tokens) }));
+  if (s.usage.failures) parts.push(_t("失败 {failures}", { failures: s.usage.failures }));
+  parts.push(s.last ? _t("最近 {v1}", { v1: whenShort(s.last.at) }) : _t("暂无调用"));
   return parts.join(" · ");
 }
 
@@ -151,20 +157,20 @@ function resourceCounts(r) {
 
 function renderLocalClis(entries) {
   if (!entries?.length) return null;
-  return h("section", { class: "resource-section resource-local-clis", "aria-label": "本机 CLI" },
-    h("h2", {}, "本机 CLI"),
-    h("p", { class: "muted small" }, "本机命令行工具；已安装不代表已登录或已授权。"),
+  return h("section", { class: "resource-section resource-local-clis", "aria-label": _t("本机 CLI") },
+    h("h2", {}, _t("本机 CLI")),
+    h("p", { class: "muted small" }, _t("本机命令行工具；已安装不代表已登录或已授权。")),
     h("div", { class: "resource-cli-list" }, entries.map(cli =>
       h("article", { class: "resource-cli-card", "data-cli": cli.id },
         h("div", { class: "resource-cli-head" }, h("strong", {}, cli.label),
-          h("span", { class: `badge ${cli.installed ? "ok" : "warn"}` }, cli.installed ? "已安装" : "未找到")),
+          h("span", { class: `badge ${cli.installed ? "ok" : "warn"}` }, cli.installed ? _t("已安装") : _t("未找到"))),
         h("p", { class: "resource-cli-version small" }, h("code", {}, cli.command), " · ",
-          cli.version ? `版本 ${cli.version}` : cli.installed ? (cli.versionError || "版本未知") : "当前运行环境 PATH 中未找到"),
+          cli.version ? _t("版本 {version}", { version: cli.version }) : cli.installed ? (cli.versionError || _t("版本未知")) : _t("当前运行环境 PATH 中未找到")),
         h("p", { class: "resource-cli-purpose small" }, cli.purpose)))));
 }
 
 function renderResourceFilters(counts, filter) {
-  return h("div", { class: "resource-filters", role: "group", "aria-label": "资源分类筛选" },
+  return h("div", { class: "resource-filters", role: "group", "aria-label": _t("资源分类筛选") },
     RES_FILTERS.map(([id, label]) => h("button", {
       type: "button", class: `filter-chip resource-filter${filter === id ? " active" : ""}`,
       "aria-pressed": String(filter === id), "data-resource-filter": id,
@@ -174,16 +180,16 @@ function renderResourceFilters(counts, filter) {
 
 function renderQuickProviderSwitch(w) {
   const choices = [
-    { id: "auto", label: "自动", key: "0" },
+    { id: "auto", label: _t("自动"), key: "0" },
     { id: "brave", label: "Brave", key: "1" },
     { id: "deepseek", label: "DeepSeek", key: "2" }
   ];
-  return h("div", { class: "resource-quick-switch", role: "group", "aria-label": "平台默认联网供应商" },
-    h("span", { class: "resource-quick-label muted small" }, "平台默认"),
+  return h("div", { class: "resource-quick-switch", role: "group", "aria-label": _t("平台默认联网供应商") },
+    h("span", { class: "resource-quick-label muted small" }, _t("平台默认")),
     choices.map(({ id, label, key }) => {
       const option = w.options.find((o) => o.id === id);
       const disabled = !!ui.resourceSwitching || (id !== "auto" && !option?.ready);
-      const title = id === "auto" ? "按可用凭据自动选择（快捷键 0）" : `固定使用 ${option?.label ?? label}（快捷键 ${key}）`;
+      const title = id === "auto" ? _t("按可用凭据自动选择（快捷键 0）") : _t("固定使用 {v1}（快捷键 {key}）", { v1: option?.label ?? label, key });
       return h("button", {
         type: "button", class: `filter-chip resource-quick${w.preference === id ? " active" : ""}`,
         "aria-pressed": String(w.preference === id), "aria-keyshortcuts": key,
@@ -191,7 +197,7 @@ function renderQuickProviderSwitch(w) {
         onclick: () => switchWebProvider(id)
       }, label);
     }),
-    h("span", { class: "resource-shortcut-hint muted small", title: "在资源页按 0 自动、1 Brave、2 DeepSeek" }, "快捷键 0/1/2"));
+    h("span", { class: "resource-shortcut-hint muted small", title: _t("在资源页按 0 自动、1 Brave、2 DeepSeek") }, _t("快捷键 0/1/2")));
 }
 
 /** 快捷键挂在资源页根节点上：只在本页聚焦时生效，离开页面随 DOM 一起消失，不留全局监听。 */
@@ -230,35 +236,35 @@ function infraResourceDetail(s) {
   const infra = s.infra, c = s.credential, b = s.balance;
   let pendingDue = infra.nextDue || "";
   const saving = !!ui.infraSaving;
-  const dueBlock = h("div", {}, h("h3", {}, "到期日"),
+  const dueBlock = h("div", {}, h("h3", {}, _t("到期日")),
     h("p", { class: "muted small" }, infra.nextDueUnverified
-      ? "当前是手动登记的待核对值：服务商的 KiwiVM 接口不返回账单字段，请以控制台 My Services 的 Next Due Date 为准。"
-      : "服务商的 KiwiVM 接口不返回账单字段，这里显示的是本机登记值，以控制台 My Services 的 Next Due Date 为准。"),
+      ? _t("当前是手动登记的待核对值：服务商的 KiwiVM 接口不返回账单字段，请以控制台 My Services 的 Next Due Date 为准。")
+      : _t("服务商的 KiwiVM 接口不返回账单字段，这里显示的是本机登记值，以控制台 My Services 的 Next Due Date 为准。")),
     h("div", { class: "resource-due-editor" },
-      h("input", { type: "date", class: "input", value: infra.nextDue || "", "aria-label": `${s.label} 到期日`, disabled: saving,
+      h("input", { type: "date", class: "input", value: infra.nextDue || "", "aria-label": _t("{label} 到期日", { label: s.label }), disabled: saving,
         oninput: (e) => { pendingDue = e.currentTarget.value; } }),
       h("button", { class: "btn small", type: "button", disabled: saving,
-        onclick: () => saveInfraDue(pendingDue) }, saving ? "保存中…" : "保存到期日")),
+        onclick: () => saveInfraDue(pendingDue) }, saving ? _t("保存中…") : _t("保存到期日"))),
     h("dl", { class: "kv" },
-      h("dt", {}, "当前登记"), h("dd", {}, infra.nextDue ? `${infra.nextDue}${infra.nextDueUnverified ? "（待核对）" : ""}` : "未登记"),
-      infra.note ? [h("dt", {}, "账单周期"), h("dd", {}, infra.note)] : null));
-  const idBlock = h("div", {}, h("h3", {}, "身份与凭据"), h("dl", { class: "kv" },
+      h("dt", {}, _t("当前登记")), h("dd", {}, infra.nextDue ? `${infra.nextDue}${infra.nextDueUnverified ? _t("（待核对）") : ""}` : _t("未登记")),
+      infra.note ? [h("dt", {}, _t("账单周期")), h("dd", {}, infra.note)] : null));
+  const idBlock = h("div", {}, h("h3", {}, _t("身份与凭据")), h("dl", { class: "kv" },
     h("dt", {}, "VEID"), h("dd", { class: "mono" }, infra.veid),
-    h("dt", {}, "凭据来源"), h("dd", {}, c.configured ? `已配置 · ${CRED_SOURCE[c.source] || c.source || "本机配置"}${c.sourceDetail ? ` · ${c.sourceDetail}` : ""}` : "未配置"),
-    h("dt", {}, "指纹"), h("dd", { class: "mono" }, c.fingerprint || "—"),
-    h("dt", {}, "最近读取"), h("dd", {}, b.fetchedAt ? when(b.fetchedAt) : "尚未读取")));
-  const readBlock = h("div", {}, h("h3", {}, "只读接口"),
+    h("dt", {}, _t("凭据来源")), h("dd", {}, c.configured ? _t("已配置 · {v1}{v2}", { v1: CRED_SOURCE[c.source] || c.source || _t("本机配置"), v2: c.sourceDetail ? ` · ${c.sourceDetail}` : "" }) : _t("未配置")),
+    h("dt", {}, _t("指纹")), h("dd", { class: "mono" }, c.fingerprint || "—"),
+    h("dt", {}, _t("最近读取")), h("dd", {}, b.fetchedAt ? when(b.fetchedAt) : _t("尚未读取"))));
+  const readBlock = h("div", {}, h("h3", {}, _t("只读接口")),
     b.reason ? h("p", { class: b.stale ? "warn-text small" : "muted small" }, b.reason) : null,
     h("dl", { class: "kv" },
-      h("dt", {}, "读取时间"), h("dd", {}, when(b.fetchedAt)),
-      b.scope ? [h("dt", {}, "机房与套餐"), h("dd", {}, b.scope)] : null,
-      b.amounts?.length ? [h("dt", {}, "流量"), h("dd", {}, b.amounts.map((a) => `${a.label} ${a.value.toLocaleString()} ${a.unit}`).join(" / "))] : null,
-      b.period ? [h("dt", {}, "账期"), h("dd", {}, b.period)] : null,
-      b.source ? [h("dt", {}, "接口"), h("dd", { class: "mono" }, b.source)] : null),
-    h("div", { class: "resource-roles", tabindex: "0", "aria-label": `${s.label} 的使用位置` },
+      h("dt", {}, _t("读取时间")), h("dd", {}, when(b.fetchedAt)),
+      b.scope ? [h("dt", {}, _t("机房与套餐")), h("dd", {}, b.scope)] : null,
+      b.amounts?.length ? [h("dt", {}, _t("流量")), h("dd", {}, b.amounts.map((a) => `${_t(a.label)} ${a.value.toLocaleString()} ${a.unit}`).join(" / "))] : null,
+      b.period ? [h("dt", {}, _t("账期")), h("dd", {}, b.period)] : null,
+      b.source ? [h("dt", {}, _t("接口")), h("dd", { class: "mono" }, b.source)] : null),
+    h("div", { class: "resource-roles", tabindex: "0", "aria-label": _t("{label} 的使用位置", { label: s.label }) },
       h("div", { class: "resource-role small" }, s.roles.map((r) => r.role).join(" · "))),
-    h("p", { class: "muted small" }, "手动刷新只调 KiwiVM 的 getServiceInfo（只读），不会开关机或重装；60 秒内不重复请求。"),
-    b.consoleUrl ? h("a", { class: "small", href: b.consoleUrl, target: "_blank", rel: "noopener noreferrer" }, "服务商控制台 ↗") : "");
+    h("p", { class: "muted small" }, _t("手动刷新只调 KiwiVM 的 getServiceInfo（只读），不会开关机或重装；60 秒内不重复请求。")),
+    b.consoleUrl ? h("a", { class: "small", href: b.consoleUrl, target: "_blank", rel: "noopener noreferrer" }, _t("服务商控制台 ↗")) : "");
   return h("div", { class: "resource-detail-grid" }, idBlock, dueBlock, readBlock);
 }
 
@@ -271,7 +277,7 @@ async function saveInfraDue(value) {
   try {
     await api("/api/resources/bandwagon/next-due", { method: "POST", body: JSON.stringify({ date: value || undefined }) });
     await loadResources();
-  } catch (e) { ui.resourceMsg = `到期日：${e.message}`; }
+  } catch (e) { ui.resourceMsg = _t("到期日：{message}", { message: e.message }); }
   finally {
     ui.infraSaving = false;
     if (contextCurrent(context)) { if (resourcesHostVisible()) renderMain(); refreshResourceDrawer(); }
@@ -284,42 +290,42 @@ function resourceDetailGrid(s) {
   const c = s.credential;
   const b = s.balance;
   const q = s.quota;
-  const account = h("div", {}, h("h3", {}, q ? "订阅账号" : "凭据与调用"), h("dl", { class: "kv" },
+  const account = h("div", {}, h("h3", {}, q ? _t("订阅账号") : _t("凭据与调用")), h("dl", { class: "kv" },
     q
-      ? [h("dt", {}, "账号"), h("dd", {}, c.configured ? (c.sourceDetail || "已登录订阅") : "未登录"),
-        h("dt", {}, "额度采样"), h("dd", {}, when(q.sampledAt)),
-        h("dt", {}, "计划"), h("dd", {}, q.plan || "未知")]
-      : [h("dt", {}, "凭据来源"), h("dd", {}, c.configured
-          ? `已配置 · ${CRED_SOURCE[c.source] || c.source || "本机配置"}${c.sourceDetail && c.source === "env" ? ` · ${c.sourceDetail}` : ""}` : "未配置"),
-        h("dt", {}, "指纹"), h("dd", { class: "mono" }, c.fingerprint || "—"),
-        h("dt", {}, "最近调用"), h("dd", {}, s.last
-          ? `${when(s.last.at)} · ${RES_CAPABILITY[s.last.capability] || "阅读"} · ${ROLE_LABEL[s.last.role] || s.last.role}${s.last.model ? ` · ${s.last.model}` : ""}` : "还没有调用记录"),
-        s.last?.errorClass ? [h("dt", {}, "失败原因"), h("dd", { class: "bad-text" }, s.last.errorClass)] : null,
-        h("dt", {}, "用量起点"), h("dd", {}, s.usage.since ? when(s.usage.since) : "本机还没有记录")]));
-  const source = h("div", {}, h("h3", {}, q ? "额度来源" : "余额来源"),
+      ? [h("dt", {}, _t("账号")), h("dd", {}, c.configured ? (c.sourceDetail || _t("已登录订阅")) : _t("未登录")),
+        h("dt", {}, _t("额度采样")), h("dd", {}, when(q.sampledAt)),
+        h("dt", {}, _t("计划")), h("dd", {}, q.plan || _t("未知"))]
+      : [h("dt", {}, _t("凭据来源")), h("dd", {}, c.configured
+          ? _t("已配置 · {v1}{v2}", { v1: CRED_SOURCE[c.source] || c.source || _t("本机配置"), v2: c.sourceDetail && c.source === "env" ? ` · ${c.sourceDetail}` : "" }) : _t("未配置")),
+        h("dt", {}, _t("指纹")), h("dd", { class: "mono" }, c.fingerprint || "—"),
+        h("dt", {}, _t("最近调用")), h("dd", {}, s.last
+          ? `${when(s.last.at)} · ${RES_CAPABILITY[s.last.capability] || _t("阅读")} · ${ROLE_LABEL[s.last.role] || s.last.role}${s.last.model ? ` · ${s.last.model}` : ""}` : _t("还没有调用记录")),
+        s.last?.errorClass ? [h("dt", {}, _t("失败原因")), h("dd", { class: "bad-text" }, s.last.errorClass)] : null,
+        h("dt", {}, _t("用量起点")), h("dd", {}, s.usage.since ? when(s.usage.since) : _t("本机还没有记录"))]));
+  const source = h("div", {}, h("h3", {}, q ? _t("额度来源") : _t("余额来源")),
     q
       ? [q.reason ? h("p", { class: q.available ? "muted small" : "warn-text small" }, q.reason) : null,
         q.available && resourceQuotaWindows(q).length ? h("div", { class: "resource-quota-detail" },
           typeof rtRateLimit === "function" ? rtRateLimit(q, true, q.runtimeKind) : rtQuotaStripNode(q)) : null,
         h("dl", { class: "kv" },
-          h("dt", {}, "采样时间"), h("dd", {}, when(q.sampledAt)),
-          q.plan ? [h("dt", {}, "计划"), h("dd", {}, q.plan)] : null,
-          h("dt", {}, "接口"), h("dd", { class: "mono" }, q.source)),
-        q.canRefresh ? h("p", { class: "muted small" }, "手动刷新只读取 runtime 的账户额度，不执行模型任务。") : null]
+          h("dt", {}, _t("采样时间")), h("dd", {}, when(q.sampledAt)),
+          q.plan ? [h("dt", {}, _t("计划")), h("dd", {}, q.plan)] : null,
+          h("dt", {}, _t("接口")), h("dd", { class: "mono" }, q.source)),
+        q.canRefresh ? h("p", { class: "muted small" }, _t("手动刷新只读取 runtime 的账户额度，不执行模型任务。")) : null]
       : [b.reason ? h("p", { class: b.stale ? "warn-text small" : "muted small" }, b.reason) : null,
         h("dl", { class: "kv" },
-          h("dt", {}, "读取时间"), h("dd", {}, when(b.fetchedAt)),
-          b.scope ? [h("dt", {}, "账户范围"), h("dd", {}, b.scope)] : null,
-          b.period ? [h("dt", {}, "账期"), h("dd", {}, b.period)] : null,
-          b.source ? [h("dt", {}, "接口"), h("dd", { class: "mono" }, b.source)] : null),
-        b.consoleUrl ? h("a", { class: "small", href: b.consoleUrl, target: "_blank", rel: "noopener noreferrer" }, "服务商控制台 ↗") : null,
-        b.source && c.configured ? h("p", { class: "muted small" }, "手动刷新只读取余额，不产生费用；60 秒内不重复请求。") : null]);
+          h("dt", {}, _t("读取时间")), h("dd", {}, when(b.fetchedAt)),
+          b.scope ? [h("dt", {}, _t("账户范围")), h("dd", {}, b.scope)] : null,
+          b.period ? [h("dt", {}, _t("账期")), h("dd", {}, b.period)] : null,
+          b.source ? [h("dt", {}, _t("接口")), h("dd", { class: "mono" }, b.source)] : null),
+        b.consoleUrl ? h("a", { class: "small", href: b.consoleUrl, target: "_blank", rel: "noopener noreferrer" }, _t("服务商控制台 ↗")) : null,
+        b.source && c.configured ? h("p", { class: "muted small" }, _t("手动刷新只读取余额，不产生费用；60 秒内不重复请求。")) : null]);
   return h("div", { class: "resource-detail-grid" },
     account,
-    h("div", {}, h("h3", {}, `用在哪里 · ${s.roles.length} 项`),
-      h("div", { class: "resource-roles", tabindex: "0", "aria-label": `${s.label} 的使用位置` }, s.roles.length
+    h("div", {}, h("h3", {}, _t("用在哪里 · {length} 项", { length: s.roles.length })),
+      h("div", { class: "resource-roles", tabindex: "0", "aria-label": _t("{label} 的使用位置", { label: s.label }) }, s.roles.length
         ? s.roles.map((r) => h("div", { class: "resource-role small" }, `${r.role}${r.model ? ` · ${r.model}` : ""}${r.note ? `（${r.note}）` : ""}`))
-        : h("span", { class: "muted" }, "暂无使用位置"))),
+        : h("span", { class: "muted" }, _t("暂无使用位置")))),
     source);
 }
 
@@ -330,63 +336,63 @@ function renderResourceCard(s) {
   const q = s.quota;
   const infra = s.infra;
   const refreshing = ui.resourceRefreshing === s.service;
-  const toggle = h("button", { class: "btn small resource-detail-toggle", type: "button", "aria-haspopup": "dialog", "aria-label": `查看 ${s.label} 详情`, onclick: (e) => openResourceDrawer(s.service, e.currentTarget) }, "详情");
+  const toggle = h("button", { class: "btn small resource-detail-toggle", type: "button", "aria-haspopup": "dialog", "aria-label": _t("查看 {label} 详情", { label: s.label }), onclick: (e) => openResourceDrawer(s.service, e.currentTarget) }, _t("详情"));
   const recent = infra
-    ? (b.fetchedAt ? [h("div", {}, when(b.fetchedAt)), h("div", { class: "muted small" }, "只读接口读取")] : h("span", { class: "muted" }, "尚未读取"))
+    ? (b.fetchedAt ? [h("div", {}, when(b.fetchedAt)), h("div", { class: "muted small" }, _t("只读接口读取"))] : h("span", { class: "muted" }, _t("尚未读取")))
     : q
-    ? (q.sampledAt ? [h("div", {}, when(q.sampledAt)), h("div", { class: "muted small" }, `额度快照${q.plan ? ` · 计划 ${q.plan}` : ""}`)] : h("span", { class: "muted" }, "尚未读取"))
-    : (s.last ? [h("div", {}, when(s.last.at)), h("div", { class: "muted small resource-model", title: s.last.model || "" }, `${ROLE_LABEL[s.last.role] || s.last.role}${s.last.model ? ` · ${s.last.model}` : ""}`)] : h("span", { class: "muted" }, "暂无记录"));
+    ? (q.sampledAt ? [h("div", {}, when(q.sampledAt)), h("div", { class: "muted small" }, _t("额度快照{v1}", { v1: q.plan ? _t(" · 计划 {plan}", { plan: q.plan }) : "" }))] : h("span", { class: "muted" }, _t("尚未读取")))
+    : (s.last ? [h("div", {}, when(s.last.at)), h("div", { class: "muted small resource-model", title: s.last.model || "" }, `${ROLE_LABEL[s.last.role] || s.last.role}${s.last.model ? ` · ${s.last.model}` : ""}`)] : h("span", { class: "muted" }, _t("暂无记录")));
   const amountCell = infra
     ? (() => {
         const due = infra.nextDue
-          ? [h("div", { class: "resource-balance-value" }, h("span", { class: "muted small" }, "到期 "), h("strong", {}, infra.nextDue)),
-            infra.nextDueUnverified ? h("div", { class: "warn-text small", title: "服务商接口不返回账单日期，这个日期还没在面板核对" }, "待核对") : null]
-          : [h("span", { class: "warn-text", title: "服务商接口不提供账单日期，需要人工登记" }, "到期日待登记")];
+          ? [h("div", { class: "resource-balance-value" }, h("span", { class: "muted small" }, _t("到期 ")), h("strong", {}, infra.nextDue)),
+            infra.nextDueUnverified ? h("div", { class: "warn-text small", title: _t("服务商接口不返回账单日期，这个日期还没在面板核对") }, _t("待核对")) : null]
+          : [h("span", { class: "warn-text", title: _t("服务商接口不提供账单日期，需要人工登记") }, _t("到期日待登记"))];
         const usage = b.status === "ok"
-          ? h("div", { class: "resource-balance-secondary", title: b.amounts?.map((a) => `${a.label} ${a.value.toLocaleString()} ${a.unit}`).join(" · ") || "" }, b.amounts?.length
-            ? b.amounts.map((a, index) => index === 0 ? `${a.label} ${a.value.toLocaleString()} ${a.unit}` : `${a.value.toLocaleString()} ${a.unit}`).join(" / ")
-            : "接口没有返回流量")
-          : h("div", { class: "muted small", title: b.reason || "" }, b.status === "not-refreshed" ? "流量尚未读取" : "流量无法获取");
-        return [due, usage, b.stale ? h("span", { class: "warn-text small" }, b.reason ? "非实时 · 读取失败" : "非实时") : null];
+          ? h("div", { class: "resource-balance-secondary", title: b.amounts?.map((a) => `${_t(a.label)} ${a.value.toLocaleString()} ${a.unit}`).join(" · ") || "" }, b.amounts?.length
+            ? b.amounts.map((a, index) => index === 0 ? `${_t(a.label)} ${a.value.toLocaleString()} ${a.unit}` : `${a.value.toLocaleString()} ${a.unit}`).join(" / ")
+            : _t("接口没有返回流量"))
+          : h("div", { class: "muted small", title: b.reason || "" }, b.status === "not-refreshed" ? _t("流量尚未读取") : _t("流量无法获取"));
+        return [due, usage, b.stale ? h("span", { class: "warn-text small" }, b.reason ? _t("非实时 · 读取失败") : _t("非实时")) : null];
       })()
     : (q
     ? (q.available && resourceQuotaWindows(q).length
-      ? [h("div", { class: "resource-quota-cell" }, rtQuotaStripNode(q, q?.runtimeKind)), q.stale ? h("span", { class: "warn-text small" }, q.reason ? "非实时 · 读取失败" : "非实时") : null]
-      : h("span", { class: q.available ? "muted" : "warn-text", title: q.reason || "" }, q.available ? "尚未读取" : "无法获取"))
+      ? [h("div", { class: "resource-quota-cell" }, rtQuotaStripNode(q, q?.runtimeKind)), q.stale ? h("span", { class: "warn-text small" }, q.reason ? _t("非实时 · 读取失败") : _t("非实时")) : null]
+      : h("span", { class: q.available ? "muted" : "warn-text", title: q.reason || "" }, q.available ? _t("尚未读取") : _t("无法获取")))
     : (b.status === "ok"
       ? [b.amounts.map((a, index) => index === 0
           ? h("div", { title: a.label }, a.unit !== "CNY" && a.unit !== "USD" ? h("div", { class: "muted small" }, a.label) : null,
             h("span", { class: "resource-balance-value" }, h("strong", { class: "resource-number" }, a.value.toLocaleString()), h("span", { class: "small" }, ` ${a.unit}`)))
           : h("div", { class: "resource-balance-secondary", title: a.label },
-            `${a.unit !== "CNY" && a.unit !== "USD" ? `${a.label} · ` : ""}${a.value.toLocaleString()} ${a.unit}`)),
-        b.stale ? h("span", { class: "warn-text small" }, b.reason ? "非实时 · 读取失败" : "非实时") : null]
-      : h("span", { class: b.status === "not-refreshed" ? "muted" : "warn-text", title: b.reason || "" }, b.status === "not-refreshed" ? "尚未读取" : "无法获取")));
+            `${a.unit !== "CNY" && a.unit !== "USD" ? `${_t(a.label)} · ` : ""}${a.value.toLocaleString()} ${a.unit}`)),
+        b.stale ? h("span", { class: "warn-text small" }, b.reason ? _t("非实时 · 读取失败") : _t("非实时")) : null]
+      : h("span", { class: b.status === "not-refreshed" ? "muted" : "warn-text", title: b.reason || "" }, b.status === "not-refreshed" ? _t("尚未读取") : _t("无法获取"))));
   const row = h("tr", { class: "resource-row" },
-    h("td", { "data-label": "服务", class: "resource-service" },
+    h("td", { "data-label": _t("服务"), class: "resource-service" },
       h("div", { class: "resource-mobile" },
         h("div", { class: "resource-mobile-head" },
           h("div", { class: "resource-mobile-title" }, h("span", { class: "resource-mobile-name" }, s.label), badge(stateLabel, stateKind),
-            s.infra?.nextDueUnverified ? badge("到期未核对", "warn") : null),
+            s.infra?.nextDueUnverified ? badge(_t("到期未核对"), "warn") : null),
           (() => { const amount = mobileAmount(s); return h("div", { class: `resource-mobile-amount ${amount.due ? "resource-due" : ""} ${amount.tone === "warn" ? "warn-text" : amount.tone === "muted" ? "muted" : ""}`.trim() }, amount.text); })()),
         h("div", { class: "resource-mobile-meta muted small" }, mobileMeta(s))),
       h("strong", {}, s.label),
       h("div", { class: "muted small resource-service-sub", title: infra ? [b.scope, infra.note].filter(Boolean).join(" · ") : undefined }, infra
-        ? `VEID ${infra.veid}${b.status === "ok" && b.scope ? ` · ${infraScope(b.scope)}` : " · 机房尚未读取"}`
+        ? `VEID ${infra.veid}${b.status === "ok" && b.scope ? ` · ${infraScope(b.scope)}` : _t(" · 机房尚未读取")}`
         : q
-          ? `${c.configured ? "订阅登录" : "未登录"}${q.plan ? ` · ${q.plan}` : ""} · 账户额度`
-          : `${c.configured ? "凭据已配置" : "凭据未配置"} · ${s.roles.length} 个使用位置`)),
-    h("td", { "data-label": "状态" }, badge(stateLabel, stateKind)),
-    h("td", { "data-label": "最近调用" }, recent),
-    h("td", { "data-label": "本机用量" }, infra
-      ? h("span", { class: "muted", title: "自购 VPS 不按平台调用次数统计；流量在上面的余额列" }, "—")
+          ? _t("{v1}{v2} · 账户额度", { v1: c.configured ? _t("订阅登录") : _t("未登录"), v2: q.plan ? ` · ${q.plan}` : "" })
+          : _t("{v1} · {length} 个使用位置", { v1: c.configured ? _t("凭据已配置") : _t("凭据未配置"), length: s.roles.length }))),
+    h("td", { "data-label": _t("状态") }, badge(stateLabel, stateKind)),
+    h("td", { "data-label": _t("最近调用") }, recent),
+    h("td", { "data-label": _t("本机用量") }, infra
+      ? h("span", { class: "muted", title: _t("自购 VPS 不按平台调用次数统计；流量在上面的余额列") }, "—")
       : q
-      ? h("span", { class: "muted", title: "订阅按账户额度窗口计，不按平台调用次数统计" }, "—")
-      : h("div", {}, h("strong", { class: "resource-number" }, s.usage.calls.toLocaleString()), " 次",
+      ? h("span", { class: "muted", title: _t("订阅按账户额度窗口计，不按平台调用次数统计") }, "—")
+      : h("div", {}, h("strong", { class: "resource-number" }, s.usage.calls.toLocaleString()), _t(" 次"),
         s.usage.tokens != null ? h("div", { class: "small" }, h("strong", {}, s.usage.tokens.toLocaleString()), " token") : null,
-        s.usage.failures ? h("div", { class: "bad-text small" }, `失败 ${s.usage.failures} 次`) : null)),
-    h("td", { "data-label": infra ? "到期 / 流量" : "余额 / 额度" }, amountCell),
-    h("td", { "data-label": "操作", class: "resource-actions-cell" }, h("div", { class: "resource-actions" }, toggle,
-      (q ? q.canRefresh : (b.source && c.configured)) ? h("button", { class: "btn small", type: "button", disabled: !!ui.resourceRefreshing, onclick: () => refreshResource(s), "aria-label": `刷新 ${s.label} ${infra ? "状态" : q ? "额度" : "余额"}` }, refreshing ? "正在读取…" : (infra ? "刷新状态" : q ? "刷新额度" : "刷新余额")) : null)));
+        s.usage.failures ? h("div", { class: "bad-text small" }, _t("失败 {failures} 次", { failures: s.usage.failures })) : null)),
+    h("td", { "data-label": infra ? _t("到期 / 流量") : _t("余额 / 额度") }, amountCell),
+    h("td", { "data-label": _t("操作"), class: "resource-actions-cell" }, h("div", { class: "resource-actions" }, toggle,
+      (q ? q.canRefresh : (b.source && c.configured)) ? h("button", { class: "btn small", type: "button", disabled: !!ui.resourceRefreshing, onclick: () => refreshResource(s), "aria-label": _t("刷新 {label} {v2}", { label: s.label, v2: infra ? _t("状态") : q ? _t("额度") : _t("余额") }) }, refreshing ? _t("正在读取…") : (infra ? _t("刷新状态") : q ? _t("刷新额度") : _t("刷新余额"))) : null)));
   return row;
 }
 
@@ -395,15 +401,15 @@ function renderResourceCard(s) {
 // 复用「新建会话」的紧凑额度条（rtQuotaStrip），保证两处展示一致；runtime.js 未加载时退回纯文本。
 function rtQuotaStripNode(rl, kind = "") {
   if (typeof rtQuotaStrip === "function") return rtQuotaStrip(rl, "short", "", "", kind || rl?.runtimeKind || "");
-  return h("span", { class: "muted small" }, resourceQuotaWindows({ windows: rl.windows, runtimeKind: kind || rl?.runtimeKind }).map((w) => `${w.label} ${quotaUsedPctText(w.usedPercent) === "未知" ? "未知" : `已用 ${quotaUsedPctText(w.usedPercent)}`}`).join(" · "));
+  return h("span", { class: "muted small" }, resourceQuotaWindows({ windows: rl.windows, runtimeKind: kind || rl?.runtimeKind }).map((w) => `${_t(w.label)} ${quotaUsedPctText(w.usedPercent) === _t("未知") ? _t("未知") : _t("已用 {v1}", { v1: quotaUsedPctText(w.usedPercent) })}`).join(" · "));
 }
 
 function resourceSection(title, list, extra, className = "") {
   return h("section", { class: `resource-section ${className}`.trim(), "aria-label": title },
     h("h2", {}, title, h("span", { class: "muted small" }, ` · ${list.length}`)),
     extra || null,
-    h("div", { class: "resource-table-wrap" }, h("table", { class: "resource-table", "aria-label": `${title}服务` },
-      h("thead", {}, h("tr", {}, ["服务", "状态", "最近调用", "本机用量", "余额 / 额度", "操作"].map((label) => h("th", { scope: "col" }, label)))),
+    h("div", { class: "resource-table-wrap" }, h("table", { class: "resource-table", "aria-label": _t("{title}服务", { title }) },
+      h("thead", {}, h("tr", {}, [_t("服务"), _t("状态"), _t("最近调用"), _t("本机用量"), _t("余额 / 额度"), _t("操作")].map((label) => h("th", { scope: "col" }, label)))),
       h("tbody", {}, list.map(renderResourceCard)))));
 }
 
@@ -422,113 +428,113 @@ const RUNTIME_CAPABILITY_TONE = { pi: "platform", codex: "native", "claude-code"
 // cells[i] = { stance?, special: 特色能力, details: [[标签, 指令 / 接口]] }，详情进悬停 / 点按浮层。
 const RUNTIME_CAPABILITY_ROWS = [
   {
-    name: "支持模型",
+    name: _t("支持模型"),
     models: true,
-    basic: ["新建会话时可选模型和推理强度", "可手动设置新建会话的默认配置"],
+    basic: [_t("新建会话时可选模型和推理强度"), _t("可手动设置新建会话的默认配置")],
     cells: [
-      { stance: "平台可调", special: ["跨服务商的模型表，可自由挑选", "推理强度随模型提供"], details: [["来源", "Pi 模型表与各服务商配置"], ["默认", "新建会话时用所选模型；运行时不另设默认"]] },
-      { special: ["模型由 Codex 上报", "可用范围随 ChatGPT 订阅变化"], details: [["来源", "Codex app-server 上报的模型列表"], ["强度", "按所选模型提供的推理强度档位"]] },
-      { special: ["Claude 系列模型", "可用范围随订阅或账号变化"], details: [["来源", "Claude Agent SDK 上报的模型列表"], ["强度", "按所选模型提供的推理强度档位"]] }
+      { stance: _t("平台可调"), special: [_t("跨服务商的模型表，可自由挑选"), _t("推理强度随模型提供")], details: [[_t("来源"), _t("Pi 模型表与各服务商配置")], [_t("默认"), _t("新建会话时用所选模型；运行时不另设默认")]] },
+      { special: [_t("模型由 Codex 上报"), _t("可用范围随 ChatGPT 订阅变化")], details: [[_t("来源"), _t("Codex app-server 上报的模型列表")], [_t("强度"), _t("按所选模型提供的推理强度档位")]] },
+      { special: [_t("Claude 系列模型"), _t("可用范围随订阅或账号变化")], details: [[_t("来源"), _t("Claude Agent SDK 上报的模型列表")], [_t("强度"), _t("按所选模型提供的推理强度档位")]] }
     ]
   },
   {
-    name: "上下文管理（组装/压缩/查询）",
-    basic: ["沿原会话续聊", "变长自动压缩", "可手动压缩", "压缩后可回查历史", "角色设定附加到系统提示"],
+    name: _t("上下文管理（组装/压缩/查询）"),
+    basic: [_t("沿原会话续聊"), _t("变长自动压缩"), _t("可手动压缩"), _t("压缩后可回查历史"), _t("角色设定附加到系统提示")],
     cells: [
       {
-        stance: "平台可调",
-        special: ["压缩松紧可调（输出预留、近期保留量）", "自动压缩可开关", "沿活动分支续聊", "直接读记录文件回查"],
+        stance: _t("平台可调"),
+        special: [_t("压缩松紧可调（输出预留、近期保留量）"), _t("自动压缩可开关"), _t("沿活动分支续聊"), _t("直接读记录文件回查")],
         details: [
-          ["角色设定", "--append-system-prompt"],
-          ["压缩", "RPC compact（手动）、set_auto_compaction（自动开关）"],
-          ["参数", "compaction.reserveTokens（输出预留）、compaction.keepRecentTokens（近期保留量）"],
-          ["回查", "会话 JSONL、read / grep"]
+          [_t("角色设定"), "--append-system-prompt"],
+          [_t("压缩"), _t("RPC compact（手动）、set_auto_compaction（自动开关）")],
+          [_t("参数"), _t("compaction.reserveTokens（输出预留）、compaction.keepRecentTokens（近期保留量）")],
+          [_t("回查"), _t("会话 JSONL、read / grep")]
         ]
       },
       {
-        stance: "原生托管",
-        special: ["压缩全交给 Codex，平台不设阈值", "平台只记录压缩事件", "靠线程历史 + 搜索回查"],
+        stance: _t("原生托管"),
+        special: [_t("压缩全交给 Codex，平台不设阈值"), _t("平台只记录压缩事件"), _t("靠线程历史 + 搜索回查")],
         details: [
-          ["角色设定", "developerInstructions"],
-          ["续聊", "thread/resume"],
-          ["压缩", "thread/compact/start（手动）、thread/compacted（完成事件）"],
-          ["回查", "thread/read、命令执行 / rg"]
+          [_t("角色设定"), "developerInstructions"],
+          [_t("续聊"), "thread/resume"],
+          [_t("压缩"), _t("thread/compact/start（手动）、thread/compacted（完成事件）")],
+          [_t("回查"), _t("thread/read、命令执行 / rg")]
         ]
       },
       {
-        stance: "自动 + 手动",
-        special: ["自动压缩 + 手动 /compact 并存", "每轮重新接上原会话", "压缩位置只记在事件里"],
+        stance: _t("自动 + 手动"),
+        special: [_t("自动压缩 + 手动 /compact 并存"), _t("每轮重新接上原会话"), _t("压缩位置只记在事件里")],
         details: [
-          ["角色设定", "Options.systemPrompt（preset + append）"],
-          ["续聊", "resume（每轮调用）"],
-          ["压缩", "/compact（手动）、compact_boundary（边界事件）"],
-          ["回查", "getSessionMessages、Read / Grep、会话 JSONL"]
+          [_t("角色设定"), "Options.systemPrompt（preset + append）"],
+          [_t("续聊"), _t("resume（每轮调用）")],
+          [_t("压缩"), _t("/compact（手动）、compact_boundary（边界事件）")],
+          [_t("回查"), _t("getSessionMessages、Read / Grep、会话 JSONL")]
         ]
       }
     ]
   },
   {
-    name: "权限管理",
-    basic: ["执行受权限边界约束", "需要时请你审批"],
+    name: _t("权限管理"),
+    basic: [_t("执行受权限边界约束"), _t("需要时请你审批")],
     cells: [
-      { special: ["规则判断 + 进程沙箱 + 平台审批"], details: [["机制", "permission-system、macOS Seatbelt、平台审批"]] },
-      { special: ["原生文件沙箱 + 审批策略"], details: [["机制", "sandbox、approval policy、工具权限"]] },
-      { special: ["原生权限规则，与平台审批衔接", "实际边界随会话模式变化"], details: [["机制", "permission mode、Agent SDK canUseTool"]] }
+      { special: [_t("规则判断 + 进程沙箱 + 平台审批")], details: [[_t("机制"), _t("permission-system、macOS Seatbelt、平台审批")]] },
+      { special: [_t("原生文件沙箱 + 审批策略")], details: [[_t("机制"), _t("sandbox、approval policy、工具权限")]] },
+      { special: [_t("原生权限规则，与平台审批衔接"), _t("实际边界随会话模式变化")], details: [[_t("机制"), "permission mode、Agent SDK canUseTool"]] }
     ]
   },
   {
-    name: "文件与代码操作",
-    basic: ["读取、搜索、修改文件", "执行命令", "受权限模式约束"],
+    name: _t("文件与代码操作"),
+    basic: [_t("读取、搜索、修改文件"), _t("执行命令"), _t("受权限模式约束")],
     cells: [
-      { special: [], details: [["工具", "read / grep / find / ls / write / edit / bash"]] },
-      { special: ["以补丁方式改文件", "工具名随接口变化"], details: [["工具", "命令执行、apply_patch、rg"]] },
-      { special: [], details: [["工具", "Read / Glob / Grep / Write / Edit / Bash"]] }
+      { special: [], details: [[_t("工具"), "read / grep / find / ls / write / edit / bash"]] },
+      { special: [_t("以补丁方式改文件"), _t("工具名随接口变化")], details: [[_t("工具"), _t("命令执行、apply_patch、rg")]] },
+      { special: [], details: [[_t("工具"), "Read / Glob / Grep / Write / Edit / Bash"]] }
     ]
   },
   {
-    name: "搜索和抓取",
-    basic: ["联网查资料", "读取网页"],
+    name: _t("搜索和抓取"),
+    basic: [_t("联网查资料"), _t("读取网页")],
     cells: [
-      { special: ["由平台检索服务或搜索扩展提供", "未装配则不可用"], details: [["工具", "平台联网检索（Brave Search / Firecrawl）、搜索扩展"]] },
-      { special: ["原生联网搜索", "受网络策略和审批约束"], details: [["工具", "内置联网搜索、网页读取（名称随版本变化）"]] },
-      { special: ["原生联网搜索", "可按工具或域名收紧权限"], details: [["工具", "WebSearch / WebFetch"]] }
+      { special: [_t("由平台检索服务或搜索扩展提供"), _t("未装配则不可用")], details: [[_t("工具"), _t("平台联网检索（Brave Search / Firecrawl）、搜索扩展")]] },
+      { special: [_t("原生联网搜索"), _t("受网络策略和审批约束")], details: [[_t("工具"), _t("内置联网搜索、网页读取（名称随版本变化）")]] },
+      { special: [_t("原生联网搜索"), _t("可按工具或域名收紧权限")], details: [[_t("工具"), "WebSearch / WebFetch"]] }
     ]
   },
   {
-    name: "浏览器自动化测试",
-    basic: ["运行项目测试"],
+    name: _t("浏览器自动化测试"),
+    basic: [_t("运行项目测试")],
     cells: [
-      { special: ["有专用通道：列出并运行测试", "也可用命令跑其他测试"], details: [["测试通道", "Playwright Test：test_list / test_run"], ["其他", "bash"]] },
-      { special: ["命令跑测试，再用浏览器工具检查交互", "依赖项目测试环境"], details: [["工具", "命令执行工具、项目测试框架、浏览器工具"]] },
-      { special: ["命令跑测试", "浏览器测试依赖服务和项目环境"], details: [["工具", "Bash、项目测试框架"]] }
+      { special: [_t("有专用通道：列出并运行测试"), _t("也可用命令跑其他测试")], details: [[_t("测试通道"), "Playwright Test：test_list / test_run"], [_t("其他"), "bash"]] },
+      { special: [_t("命令跑测试，再用浏览器工具检查交互"), _t("依赖项目测试环境")], details: [[_t("工具"), _t("命令执行工具、项目测试框架、浏览器工具")]] },
+      { special: [_t("命令跑测试"), _t("浏览器测试依赖服务和项目环境")], details: [[_t("工具"), _t("Bash、项目测试框架")]] }
     ]
   },
   {
-    name: "浏览器操作",
-    basic: ["观察和操作网页", "依赖插件或服务已加载"],
+    name: _t("浏览器操作"),
+    basic: [_t("观察和操作网页"), _t("依赖插件或服务已加载")],
     cells: [
-      { special: ["可选隔离状态或专用持久状态"], details: [["工具", "Playwright MCP · browser_*"]] },
-      { special: ["还能走电脑操作通道"], details: [["工具", "Browser / Chrome / Computer Use · cua_repl"]] },
-      { special: ["需确认 Playwright 插件已启用"], details: [["工具", "Playwright MCP · browser_*"]] }
+      { special: [_t("可选隔离状态或专用持久状态")], details: [[_t("工具"), "Playwright MCP · browser_*"]] },
+      { special: [_t("还能走电脑操作通道")], details: [[_t("工具"), "Browser / Chrome / Computer Use · cua_repl"]] },
+      { special: [_t("需确认 Playwright 插件已启用")], details: [[_t("工具"), "Playwright MCP · browser_*"]] }
     ]
   },
   {
-    name: "子 Agent / 任务委派",
-    basic: ["把子任务委派出去", "接收状态和结果"],
+    name: _t("子 Agent / 任务委派"),
+    basic: [_t("把子任务委派出去"), _t("接收状态和结果")],
     basicFor: "Codex、Claude Code",
     cells: [
-      { special: ["暂无，当前装配未接入委派入口"], details: [["工具", "无专用委派入口"]] },
-      { special: ["子 Agent 使用独立上下文", "受会话配置和委派规则约束"], details: [["工具", "spawn_agent / send_message / wait_agent（名称随接口变化）"]] },
-      { special: ["只读群聊等模式可能禁用"], details: [["工具", "Agent / Task、Agent SDK 任务事件"]] }
+      { special: [_t("暂无，当前装配未接入委派入口")], details: [[_t("工具"), _t("无专用委派入口")]] },
+      { special: [_t("子 Agent 使用独立上下文"), _t("受会话配置和委派规则约束")], details: [[_t("工具"), _t("spawn_agent / send_message / wait_agent（名称随接口变化）")]] },
+      { special: [_t("只读群聊等模式可能禁用")], details: [[_t("工具"), _t("Agent / Task、Agent SDK 任务事件")]] }
     ]
   },
   {
-    name: "长期记忆",
-    basic: ["跨会话保留信息"],
+    name: _t("长期记忆"),
+    basic: [_t("跨会话保留信息")],
     cells: [
-      { special: ["结构化记忆，可增删改查", "需装配记忆存储，仅适用于普通 pi-ask"], details: [["工具", "pi-hermes-memory：memory_add / memory_replace / memory_remove / memory_search"]] },
-      { special: ["原生记忆机制 + 本地文件", "加载和更新受配置、权限约束"], details: [["工具", "memories、MEMORY.md、文件读写工具"]] },
-      { special: ["靠项目记忆文件", "自动加载和写入需在目标会话确认"], details: [["工具", "memory/MEMORY.md、Read / Write / Edit"]] }
+      { special: [_t("结构化记忆，可增删改查"), _t("需装配记忆存储，仅适用于普通 pi-ask")], details: [[_t("工具"), "pi-hermes-memory：memory_add / memory_replace / memory_remove / memory_search"]] },
+      { special: [_t("原生记忆机制 + 本地文件"), _t("加载和更新受配置、权限约束")], details: [[_t("工具"), _t("memories、MEMORY.md、文件读写工具")]] },
+      { special: [_t("靠项目记忆文件"), _t("自动加载和写入需在目标会话确认")], details: [[_t("工具"), "memory/MEMORY.md、Read / Write / Edit"]] }
     ]
   }
 ];
@@ -544,7 +550,7 @@ let capabilityPopCell = null;
 
 function capabilityLayer() {
   if (capabilityPop?.isConnected) return capabilityPop;
-  capabilityPop = h("div", { class: "resource-capability-pop", id: "resource-capability-pop", role: "dialog", "aria-label": "运行时能力详情", hidden: true });
+  capabilityPop = h("div", { class: "resource-capability-pop", id: "resource-capability-pop", role: "dialog", "aria-label": _t("运行时能力详情"), hidden: true });
   document.body.append(capabilityPop);
   return capabilityPop;
 }
@@ -598,7 +604,7 @@ function openCapabilityPop(button, cellEl, row, cell, runtimeLabel, tone, index)
         h("div", { class: "resource-capability-pop-head-actions" },
           h("span", { class: "muted small" }, runtimeLabel),
           h("button", {
-            type: "button", class: "resource-capability-pop-close", "aria-label": "关闭能力详情", title: "关闭",
+            type: "button", class: "resource-capability-pop-close", "aria-label": _t("关闭能力详情"), title: _t("关闭"),
             onclick: (event) => { event.stopPropagation(); closeCapabilityPop(true); }
           }, "×"))),
       cell.stance ? h("div", { class: "resource-capability-stance", "data-tone": tone }, cell.stance) : null,
@@ -621,8 +627,8 @@ function renderCapabilityCell(row, cell, index) {
   const button = h("button", {
     type: "button", class: "resource-capability-detail", "aria-expanded": "false",
     "aria-controls": "resource-capability-pop",
-    "aria-label": `${row.name} · ${runtimeLabel}：指令与接口${row.models ? "与模型清单" : ""}`
-  }, "详情");
+    "aria-label": _t("{name} · {runtimeLabel}：指令与接口{v3}", { name: row.name, runtimeLabel, v3: row.models ? _t("与模型清单") : "" })
+  }, _t("详情"));
   const show = () => openCapabilityPop(button, td, row, cell, runtimeLabel, tone, index);
   // 再点一次同一个「详情」收起；点别的格子的「详情」直接换成那一格的内容
   let fromPointer = false;
@@ -641,7 +647,7 @@ function renderCapabilityCell(row, cell, index) {
     show();
   });
   const td = h("td", { class: "resource-capability-cell", "data-runtime": RUNTIME_CAPABILITY_KINDS[index] },
-    h("div", { class: "resource-capability-section-label" }, "特色能力"),
+    h("div", { class: "resource-capability-section-label" }, _t("特色能力")),
     cell.stance ? h("div", { class: "resource-capability-stance", "data-tone": tone }, cell.stance) : null,
     cell.special.length
       ? h("ul", { class: "resource-capability-list" }, cell.special.map((text) => h("li", {}, text)))
@@ -667,7 +673,7 @@ function renderCapabilityCell(row, cell, index) {
 function modelDefaultsSummary(p, d) {
   const mo = rtModelOption(p, d.model);
   const perm = (p?.permissionOptions || []).find((x) => x.id === d.permissionMode);
-  return [d.model ? (mo?.label || d.model) : "默认模型", d.effort ? (RT_EFFORT[d.effort] || d.effort).split("（")[0] : "默认强度", perm ? rtPermissionShort(perm) : d.permissionMode || "默认审批"].join(" · ");
+  return [d.model ? (mo?.label || d.model) : _t("默认模型"), d.effort ? (RT_EFFORT[d.effort] || d.effort).split("（")[0] : _t("默认强度"), perm ? rtPermissionShort(perm) : d.permissionMode || _t("默认审批")].join(" · ");
 }
 function openDefaultsEditor(kind, p) {
   const cur = ui.rt.settings?.defaultSessionByRuntime?.[kind];
@@ -687,7 +693,7 @@ async function saveDefaults(draft, clear) {
     ui.rt.settings = await api(`/api/runtime-profiles/${kind}/session-defaults`, { method: "PUT", body: JSON.stringify({ defaults: clear ? null : { model: draft.model, effort: draft.effort, permissionMode: draft.permissionMode } }) });
     if (typeof rtWriteCache === "function") rtWriteCache();
     ui.rt.defaultsDraft = null;
-    announce(clear ? `${RT_KIND[kind]} 新建默认配置已清除` : `${RT_KIND[kind]} 新建默认配置已保存`);
+    announce(clear ? _t("{v1} 新建默认配置已清除", { v1: RT_KIND[kind] }) : _t("{v1} 新建默认配置已保存", { v1: RT_KIND[kind] }));
   } catch (e) { ui.rt.defaultsError = e.message; }
   ui.rt.defaultsBusy = ""; renderMain();
 }
@@ -703,42 +709,42 @@ function renderDefaultsEditorRow() {
   const busy = ui.rt.defaultsBusy === kind;
   const saved = ui.rt.settings?.defaultSessionByRuntime?.[kind];
   return h("tr", { class: "resource-capability-defaults-row" },
-    h("th", { scope: "row" }, "新建默认配置"),
+    h("th", { scope: "row" }, _t("新建默认配置")),
     h("td", { colspan: String(RUNTIME_CAPABILITY_LABELS.length), class: "resource-capability-defaults-cell" },
-      h("div", { class: "resource-defaults-editor", role: "group", "aria-label": `${RT_KIND[kind]} 新建会话默认配置` },
-        h("div", { class: "resource-defaults-title" }, h("strong", {}, `${RT_KIND[kind]} 的新建会话默认配置`),
-          h("span", { class: "muted small" }, "只在这台浏览器没有你最近一次选择时使用；你在新建页改过的项以你的选择为准。")),
+      h("div", { class: "resource-defaults-editor", role: "group", "aria-label": _t("{v1} 新建会话默认配置", { v1: RT_KIND[kind] }) },
+        h("div", { class: "resource-defaults-title" }, h("strong", {}, _t("{v1} 的新建会话默认配置", { v1: RT_KIND[kind] })),
+          h("span", { class: "muted small" }, _t("只在这台浏览器没有你最近一次选择时使用；你在新建页改过的项以你的选择为准。"))),
         h("div", { class: "resource-defaults-fields" },
-          h("label", {}, h("span", {}, "模型"),
-            h("select", { "aria-label": "默认模型", "data-key": "rt-defaults-model", disabled: busy, onchange: (ev) => { draft.model = ev.target.value; const m = rtModelOption(p, draft.model); if (!m || !(m.efforts || []).includes(draft.effort)) draft.effort = ""; renderMain(); } },
-              sel.defaultAllowed ? h("option", { value: "", selected: !draft.model }, "运行时默认模型") : null,
+          h("label", {}, h("span", {}, _t("模型")),
+            h("select", { "aria-label": _t("默认模型"), "data-key": "rt-defaults-model", disabled: busy, onchange: (ev) => { draft.model = ev.target.value; const m = rtModelOption(p, draft.model); if (!m || !(m.efforts || []).includes(draft.effort)) draft.effort = ""; renderMain(); } },
+              sel.defaultAllowed ? h("option", { value: "", selected: !draft.model }, _t("运行时默认模型")) : null,
               sel.models.map((m) => h("option", { value: m.id, selected: draft.model === m.id }, m.label)))),
-          h("label", {}, h("span", {}, "推理强度"),
-            h("select", { "aria-label": "默认推理强度", "data-key": "rt-defaults-effort", disabled: busy || !(mo?.efforts || []).length, onchange: (ev) => { draft.effort = ev.target.value; } },
+          h("label", {}, h("span", {}, _t("推理强度")),
+            h("select", { "aria-label": _t("默认推理强度"), "data-key": "rt-defaults-effort", disabled: busy || !(mo?.efforts || []).length, onchange: (ev) => { draft.effort = ev.target.value; } },
               h("option", { value: "", selected: !draft.effort }, rtDefaultEffortLabel(mo)),
               (mo?.efforts || []).map((e) => h("option", { value: e, selected: draft.effort === e }, `${RT_EFFORT[e] || e}（${e}）`)))),
-          h("label", {}, h("span", {}, "审批模式"),
-            h("select", { "aria-label": "默认审批模式", "data-key": "rt-defaults-permission", disabled: busy, onchange: (ev) => { draft.permissionMode = ev.target.value; } },
+          h("label", {}, h("span", {}, _t("审批模式")),
+            h("select", { "aria-label": _t("默认审批模式"), "data-key": "rt-defaults-permission", disabled: busy, onchange: (ev) => { draft.permissionMode = ev.target.value; } },
               permissions.map((x) => h("option", { value: x.id, selected: draft.permissionMode === x.id, title: x.detail || "" }, x.label))))),
         ui.rt.defaultsError ? h("p", { class: "field-error small", role: "alert" }, ui.rt.defaultsError) : null,
         h("div", { class: "resource-defaults-actions" },
-          h("button", { type: "button", class: "btn small primary", "data-key": "rt-defaults-save", disabled: busy || (!draft.model && !sel.defaultAllowed), onclick: () => saveDefaults(draft, false) }, busy ? "保存中…" : "保存"),
-          h("button", { type: "button", class: "btn small", disabled: busy, onclick: () => { ui.rt.defaultsDraft = null; ui.rt.defaultsError = ""; renderMain(); } }, "取消"),
-          saved ? h("button", { type: "button", class: "btn-link small", disabled: busy, onclick: () => saveDefaults(draft, true) }, "清除默认") : null))));
+          h("button", { type: "button", class: "btn small primary", "data-key": "rt-defaults-save", disabled: busy || (!draft.model && !sel.defaultAllowed), onclick: () => saveDefaults(draft, false) }, busy ? _t("保存中…") : _t("保存")),
+          h("button", { type: "button", class: "btn small", disabled: busy, onclick: () => { ui.rt.defaultsDraft = null; ui.rt.defaultsError = ""; renderMain(); } }, _t("取消")),
+          saved ? h("button", { type: "button", class: "btn-link small", disabled: busy, onclick: () => saveDefaults(draft, true) }, _t("清除默认")) : null))));
 }
 
 /** 具体模型清单：不占表格格子，放进「支持模型」一行的详情浮层里 */
 function renderModelsDetail(kind) {
   const p = (ui.rt.profiles || []).find((x) => x.runtimeKind === kind);
-  if (!p) return h("p", { class: "muted small" }, ui.rt.profiles ? "还没检查连接，先到「运行时」页检查" : "读取中…");
+  if (!p) return h("p", { class: "muted small" }, ui.rt.profiles ? _t("还没检查连接，先到「运行时」页检查") : _t("读取中…"));
   const allowed = ui.rt.settings?.enabledModelsByRuntime?.[kind];
   const saved = ui.rt.settings?.defaultSessionByRuntime?.[kind];
   const off = (m) => allowed && !allowed.includes(m.id);
   return h("section", { class: "resource-capability-pop-models" },
-    h("div", { class: "resource-capability-section-label" }, `当前上报 ${p.models.length} 个模型`),
+    h("div", { class: "resource-capability-section-label" }, _t("当前上报 {length} 个模型", { length: p.models.length })),
     p.models.length
-      ? h("div", { class: "resource-model-chips" }, p.models.map((m) => h("span", { class: `rt-chip${saved?.model === m.id ? " default" : ""}${off(m) ? " off" : ""}`, title: `${m.id}${off(m) ? "（运行时配置里未勾选，新建会话不可选）" : ""}` }, m.label, saved?.model === m.id ? h("span", { class: "rt-chip-tag" }, "默认") : null)))
-      : h("p", { class: "muted small" }, "未读取到"));
+      ? h("div", { class: "resource-model-chips" }, p.models.map((m) => h("span", { class: `rt-chip${saved?.model === m.id ? " default" : ""}${off(m) ? " off" : ""}`, title: `${m.id}${off(m) ? _t("（运行时配置里未勾选，新建会话不可选）") : ""}` }, m.label, saved?.model === m.id ? h("span", { class: "rt-chip-tag" }, _t("默认")) : null)))
+      : h("p", { class: "muted small" }, _t("未读取到")));
 }
 
 /** 「支持模型」一行里每个运行时的实时部分：上报模型数量 + 新建默认配置入口（接在特色能力下面） */
@@ -746,14 +752,14 @@ function renderModelsExtra(kind) {
   const control = !!ui.rt.access?.control;
   const editing = ui.rt.defaultsDraft?.kind;
   const p = (ui.rt.profiles || []).find((x) => x.runtimeKind === kind);
-  if (!p) return h("p", { class: "muted small" }, ui.rt.profiles ? "还没检查连接，先到「运行时」页检查" : "读取中…");
+  if (!p) return h("p", { class: "muted small" }, ui.rt.profiles ? _t("还没检查连接，先到「运行时」页检查") : _t("读取中…"));
   const saved = ui.rt.settings?.defaultSessionByRuntime?.[kind];
   return h("div", { class: "resource-model-live" },
     // 模型名字太多，主体只留数量（具体清单在「详情」里）
-    h("div", { class: "resource-capability-section-label" }, p.models.length ? `当前上报 ${p.models.length} 个模型` : "当前上报 0 个模型"),
+    h("div", { class: "resource-capability-section-label" }, p.models.length ? _t("当前上报 {length} 个模型", { length: p.models.length }) : _t("当前上报 0 个模型")),
     h("div", { class: "resource-model-default small" },
-      h("span", { class: "muted" }, saved ? `新建默认：${modelDefaultsSummary(p, saved)}` : "新建默认：沿用上次选择"),
-      control ? h("button", { type: "button", class: "btn-link small", "data-key": `rt-defaults-edit-${kind}`, "aria-expanded": String(editing === kind), "aria-label": `设置 ${RT_KIND[kind]} 的新建会话默认配置`, onclick: () => { if (editing === kind) { ui.rt.defaultsDraft = null; renderMain(); } else openDefaultsEditor(kind, p); } }, editing === kind ? "收起设置" : "设置默认") : null));
+      h("span", { class: "muted" }, saved ? _t("新建默认：{v1}", { v1: modelDefaultsSummary(p, saved) }) : _t("新建默认：沿用上次选择")),
+      control ? h("button", { type: "button", class: "btn-link small", "data-key": `rt-defaults-edit-${kind}`, "aria-expanded": String(editing === kind), "aria-label": _t("设置 {v1} 的新建会话默认配置", { v1: RT_KIND[kind] }), onclick: () => { if (editing === kind) { ui.rt.defaultsDraft = null; renderMain(); } else openDefaultsEditor(kind, p); } }, editing === kind ? _t("收起设置") : _t("设置默认")) : null));
 }
 
 function renderRuntimeCapabilities() {
@@ -761,28 +767,28 @@ function renderRuntimeCapabilities() {
   const block = h("div", { class: "resource-capability-block" },
     // 需要横向滚动时真正的表头会跟着滚走；这里放一份只用于显示的副本，吸在顶栏下面
     h("div", { class: "resource-capability-pinned", "aria-hidden": "true" }, h("div", { class: "resource-capability-pinned-scroll" })),
-    h("div", { class: "resource-capability-scroll", role: "region", "aria-label": "运行时能力对比，可横向滚动", "aria-describedby": "runtime-capability-scroll-hint", tabindex: "0" },
-      h("table", { class: "resource-capability-table", "aria-label": "运行时能力对比" },
-        h("thead", {}, h("tr", {}, ["能力", ...RUNTIME_CAPABILITY_LABELS].map((label, i) => h("th", { scope: "col", ...(i ? { "data-runtime": RUNTIME_CAPABILITY_KINDS[i - 1] } : {}) }, label)))),
+    h("div", { class: "resource-capability-scroll", role: "region", "aria-label": _t("运行时能力对比，可横向滚动"), "aria-describedby": "runtime-capability-scroll-hint", tabindex: "0" },
+      h("table", { class: "resource-capability-table", "aria-label": _t("运行时能力对比") },
+        h("thead", {}, h("tr", {}, [_t("能力"), ...RUNTIME_CAPABILITY_LABELS].map((label, i) => h("th", { scope: "col", ...(i ? { "data-runtime": RUNTIME_CAPABILITY_KINDS[i - 1] } : {}) }, label)))),
         rows.map((row) => h("tbody", { class: `resource-capability-group${row.models ? " resource-capability-models-group" : ""}` },
           h("tr", { class: "resource-capability-basic-row" },
             h("th", { scope: "row", rowspan: "2" }, row.name),
             h("td", { class: "resource-capability-basic", colspan: String(RUNTIME_CAPABILITY_LABELS.length) },
               h("div", { class: "resource-capability-basic-body" },
-                h("div", { class: "resource-capability-section-label" }, "基础能力", row.basicFor ? h("span", { class: "muted" }, `（${row.basicFor}）`) : null),
+                h("div", { class: "resource-capability-section-label" }, _t("基础能力"), row.basicFor ? h("span", { class: "muted" }, `（${row.basicFor}）`) : null),
                 h("ul", { class: "resource-capability-list" }, row.basic.map((text) => h("li", {}, text)))))),
           h("tr", { class: "resource-capability-special-row" },
             row.cells.map((cell, i) => renderCapabilityCell(row, cell, i))),
           row.models && ui.rt.defaultsDraft ? renderDefaultsEditorRow() : null)))));
   scheduleCapabilitySticky(block);
   const root = h("div", { class: "resource-runtime-capabilities" },
-    h("h2", {}, "运行时能力对比"),
-    h("p", { class: "muted small" }, "资源页未绑定具体会话，以下为机制与工具说明，不代表当前会话实际可用。"),
-    h("p", { class: "muted small resource-capability-hint", id: "runtime-capability-scroll-hint" }, "左右滑动查看三个运行时，左侧能力名称固定。"),
-    h("p", { class: "muted small resource-capability-detail-hint" }, "每行先列三者共有的基础能力，再分列各自的特色能力；点按「详情」查看指令、接口与模型清单，再点一次、点浮层外或点「关闭」收起。"),
+    h("h2", {}, _t("运行时能力对比")),
+    h("p", { class: "muted small" }, _t("资源页未绑定具体会话，以下为机制与工具说明，不代表当前会话实际可用。")),
+    h("p", { class: "muted small resource-capability-hint", id: "runtime-capability-scroll-hint" }, _t("左右滑动查看三个运行时，左侧能力名称固定。")),
+    h("p", { class: "muted small resource-capability-detail-hint" }, _t("每行先列三者共有的基础能力，再分列各自的特色能力；点按「详情」查看指令、接口与模型清单，再点一次、点浮层外或点「关闭」收起。")),
     block,
-    h("p", { class: "muted small" }, "普通会话首轮附平台技能目录，技能正文按需读取；项目、角色、评估与群聊只读会话的注入范围另受规则约束。历史记录可用于回查，不等于每轮全部送入模型。"),
-    h("p", { class: "muted small" }, "记忆用于跨会话保留信息；上下文压缩用于当前会话变长后继续工作。表中的原生命令、接口与事件用于说明机制，不表示平台提供对应操作按钮。工具名称随 runtime 版本和接入方式变化。"));
+    h("p", { class: "muted small" }, _t("普通会话首轮附平台技能目录，技能正文按需读取；项目、角色、评估与群聊只读会话的注入范围另受规则约束。历史记录可用于回查，不等于每轮全部送入模型。")),
+    h("p", { class: "muted small" }, _t("记忆用于跨会话保留信息；上下文压缩用于当前会话变长后继续工作。表中的原生命令、接口与事件用于说明机制，不表示平台提供对应操作按钮。工具名称随 runtime 版本和接入方式变化。")));
   // 从新建页的「运行时能力对比 →」跳来：滚到这张表（只滚一次）
   if (ui.resourceScrollTo === "capabilities") {
     ui.resourceScrollTo = "";
@@ -897,7 +903,7 @@ if (typeof document !== "undefined" && !globalThis.__capabilityPopBound) {
 // 由能力对比自己的标题当节标题，不再在它上面留一个没有内容的「运行时配置」空壳标题。
 function renderRuntimeConfigs(rc) {
   if (!rc) return null;
-  return h("section", { class: "resource-section resource-runtimes", "aria-label": "运行时能力对比" },
+  return h("section", { class: "resource-section resource-runtimes", "aria-label": _t("运行时能力对比") },
     renderRuntimeCapabilities());
 }
 
@@ -908,7 +914,7 @@ const DS_SERVICE = "model:deepseek";
 const DS_STATS_HREF = "#/stats/cost?m=tokens&focus=trend";
 
 function dsMoney(cost) {
-  return cost ? `${dsUsd(cost.total)}${cost.partial ? " 起" : ""}` : "—";
+  return cost ? `${dsUsd(cost.total)}${cost.partial ? _t(" 起") : ""}` : "—";
 }
 
 /** 单独一个金额：带币种标，避免被当成人民币或余额。 */
@@ -924,12 +930,12 @@ function dsUsd(value) {
 function renderDeepSeekUsage(u) {
   if (!u) return null;
   const details = h("details", { class: "resource-reading-notes muted small ds-reading-notes" },
-    h("summary", {}, "价格、来源与统计口径"),
-    h("p", {}, `价格版本 ${u.price?.version || "未知"}（${u.price?.currency || "USD"}，${u.price?.unit || "每百万 token"}）：${(u.price?.models || []).map((m) => `${m.label} 峰时 输入 US$${m.input} / 输出 US$${m.output} / 缓存读 US$${m.cacheRead} / 缓存写 US$${m.cacheWrite}${m.offPeak ? `，波谷 输入 US$${m.offPeak.input} / 输出 US$${m.offPeak.output} / 缓存读 US$${m.offPeak.cacheRead}` : ""}`).join("；") || "未登记"}`),
-    h("p", {}, u.price?.peakRule ? `计费时段：${u.price.peakRule}。` : "计费时段未登记：金额一律按峰时价估算。"),
-    h("p", {}, `平台账本 ${compactNumber(u.coverage?.ledgerCalls || 0)} 次调用${u.coverage?.ledgerSince ? `，最早 ${when(u.coverage.ledgerSince)}` : ""}；Pi 受管会话 ${compactNumber(u.coverage?.runtimeSessionsWithDeepSeek || 0)} 个有 DeepSeek 用量。更新时间 ${when(u.generatedAt)}（${u.timeZone || "本机时区"}）。`),
+    h("summary", {}, _t("价格、来源与统计口径")),
+    h("p", {}, _t("价格版本 {v1}（{v2}，{v3}）：{v4}", { v1: u.price?.version || _t("未知"), v2: u.price?.currency || "USD", v3: u.price?.unit || _t("每百万 token"), v4: (u.price?.models || []).map((m) => _t("{label} 峰时 输入 US${input} / 输出 US${output} / 缓存读 US${cacheRead} / 缓存写 US${cacheWrite}{v6}", { label: m.label, input: m.input, output: m.output, cacheRead: m.cacheRead, cacheWrite: m.cacheWrite, v6: m.offPeak ? _t("，波谷 输入 US${input} / 输出 US${output} / 缓存读 US${cacheRead}", { input: m.offPeak.input, output: m.offPeak.output, cacheRead: m.offPeak.cacheRead }) : "" })).join("；") || _t("未登记") })),
+    h("p", {}, u.price?.peakRule ? _t("计费时段：{peakRule}。", { peakRule: u.price.peakRule }) : _t("计费时段未登记：金额一律按峰时价估算。")),
+    h("p", {}, _t("平台账本 {v1} 次调用{v2}；Pi 受管会话 {v3} 个有 DeepSeek 用量。更新时间 {v4}（{v5}）。", { v1: compactNumber(u.coverage?.ledgerCalls || 0), v2: u.coverage?.ledgerSince ? _t("，最早 {v1}", { v1: when(u.coverage.ledgerSince) }) : "", v3: compactNumber(u.coverage?.runtimeSessionsWithDeepSeek || 0), v4: when(u.generatedAt), v5: u.timeZone || _t("本机时区") })),
     h("ul", {}, (u.notes || []).map((n) => h("li", {}, n))));
-  return h("section", { class: "resource-deepseek ds-usage", "aria-label": "DeepSeek 价格与口径" }, details);
+  return h("section", { class: "resource-deepseek ds-usage", "aria-label": _t("DeepSeek 价格与口径") }, details);
 }
 
 /** DeepSeek 详情浮层顶部的统计入口：今日 / 昨日的 token 与金额；点一张卡跳到统计应用看占比、趋势和热力图。 */
@@ -941,19 +947,19 @@ function renderDeepSeekStats(u) {
     const t = r.totals || {};
     return h("a", {
       class: "ds-stat ds-stat-tile", href: DS_STATS_HREF, "data-ds-tile": id,
-      "aria-label": `${r.label} DeepSeek 消耗，在统计应用查看详情`,
+      "aria-label": _t("{label} DeepSeek 消耗，在统计应用查看详情", { label: r.label }),
       // 浮层是模态的：先关掉它，再让链接跳转
       onclick: () => closeResourceDrawer(false)
     },
       h("span", { class: "ds-stat-label" }, `${r.label}${r.from ? ` · ${r.from.slice(5)}` : ""}`),
-      h("strong", { class: "ds-stat-value" }, `${compactNumber(t.totalTokens || 0)} token`, h("span", { class: "ds-stat-money" }, dsMoney(t.cost))),
-      h("span", { class: "ds-stat-sub" }, `${compactNumber(t.calls || 0)} 次调用 · 点击查看统计`));
+      h("strong", { class: "ds-stat-value" }, _t("{v1} token", { v1: compactNumber(t.totalTokens || 0) }), h("span", { class: "ds-stat-money" }, dsMoney(t.cost))),
+      h("span", { class: "ds-stat-sub" }, _t("{v1} 次调用 · 点击查看统计", { v1: compactNumber(t.calls || 0) })));
   };
-  return h("div", { class: "ds-stats-module", role: "group", "aria-label": "DeepSeek 消耗统计" },
+  return h("div", { class: "ds-stats-module", role: "group", "aria-label": _t("DeepSeek 消耗统计") },
     h("div", { class: "ds-stats-head" },
-      h("strong", {}, "DeepSeek 消耗"),
-      h("a", { class: "ds-stats-link", href: DS_STATS_HREF, onclick: () => closeResourceDrawer(false) }, "统计应用 ›")),
-    h("p", { class: "muted small ds-stats-note" }, "估算金额（USD）。按应用 / 功能的占比、日趋势和月度热力图都在统计应用里。"),
+      h("strong", {}, _t("DeepSeek 消耗")),
+      h("a", { class: "ds-stats-link", href: DS_STATS_HREF, onclick: () => closeResourceDrawer(false) }, _t("统计应用 ›"))),
+    h("p", { class: "muted small ds-stats-note" }, _t("估算金额（USD）。按应用 / 功能的占比、日趋势和月度热力图都在统计应用里。")),
     h("div", { class: "ds-summary ds-stats-tiles" }, tile("today"), tile("yesterday")));
 }
 
@@ -973,7 +979,7 @@ function closeResourceDrawer(restoreFocus = true) {
 
 function openResourceDrawer(service, trigger) {
   closeResourceDrawer(false);
-  const dialog = h("dialog", { class: "resource-drawer", "aria-label": "资源详情" });
+  const dialog = h("dialog", { class: "resource-drawer", "aria-label": _t("资源详情") });
   dialog.addEventListener("cancel", (e) => { e.preventDefault(); closeResourceDrawer(); });
   // 点浮层外的遮罩关闭（dialog 自己没有内边距，点到它就是点在遮罩上）
   dialog.addEventListener("click", (e) => { if (e.target === dialog) closeResourceDrawer(); });
@@ -994,18 +1000,18 @@ function refreshResourceDrawer() {
   const infra = s.infra;
   const canRefresh = q ? q.canRefresh : (s.balance?.source && s.credential?.configured);
   const refreshing = ui.resourceRefreshing === s.service;
-  const refreshLabel = infra ? "状态" : q ? "额度" : "余额";
+  const refreshLabel = infra ? _t("状态") : q ? _t("额度") : _t("余额");
   const scroll = d.dialog.querySelector(".resource-drawer-body")?.scrollTop ?? 0;
   const head = h("header", { class: "resource-drawer-head" },
     h("div", { class: "resource-drawer-title" }, h("strong", { title: s.label }, s.label), badge(stateLabel, stateKind)),
     h("div", { class: "resource-drawer-tools" },
-      canRefresh ? h("button", { type: "button", class: "btn small ghost", disabled: !!ui.resourceRefreshing, "aria-label": `刷新 ${s.label} ${refreshLabel}`, onclick: () => refreshResource(s) }, refreshing ? "正在读取…" : `刷新${refreshLabel}`) : null,
-      h("button", { type: "button", class: "btn small ghost", "aria-label": "关闭", onclick: () => closeResourceDrawer() }, "关闭")),
+      canRefresh ? h("button", { type: "button", class: "btn small ghost", disabled: !!ui.resourceRefreshing, "aria-label": _t("刷新 {label} {refreshLabel}", { label: s.label, refreshLabel }), onclick: () => refreshResource(s) }, refreshing ? _t("正在读取…") : _t("刷新{refreshLabel}", { refreshLabel })) : null,
+      h("button", { type: "button", class: "btn small ghost", "aria-label": _t("关闭"), onclick: () => closeResourceDrawer() }, _t("关闭"))),
     h("p", { class: "resource-drawer-sub muted small" }, infra
-      ? `${s.credential?.configured ? "凭据已配置" : "凭据未配置"} · VEID ${infra.veid} · ${infra.nextDue ? `到期 ${infra.nextDue}${infra.nextDueUnverified ? "（待核对）" : ""}` : "到期日待登记"}`
+      ? `${s.credential?.configured ? _t("凭据已配置") : _t("凭据未配置")} · VEID ${infra.veid} · ${infra.nextDue ? _t("到期 {nextDue}{v2}", { nextDue: infra.nextDue, v2: infra.nextDueUnverified ? _t("（待核对）") : "" }) : _t("到期日待登记")}`
       : q
-        ? `${s.credential?.configured ? "订阅登录" : "未登录"}${q.plan ? ` · ${q.plan}` : ""} · 账户额度`
-        : `${s.credential?.configured ? "凭据已配置" : "凭据未配置"} · ${s.roles.length} 个使用位置`));
+        ? _t("{v1}{v2} · 账户额度", { v1: s.credential?.configured ? _t("订阅登录") : _t("未登录"), v2: q.plan ? ` · ${q.plan}` : "" })
+        : _t("{v1} · {length} 个使用位置", { v1: s.credential?.configured ? _t("凭据已配置") : _t("凭据未配置"), length: s.roles.length })));
   const body = h("div", { class: "resource-drawer-body" },
     ui.resourceMsg ? h("p", { class: "warn-text small", role: "status" }, ui.resourceMsg) : null,
     s.service === DS_SERVICE ? [renderDeepSeekStats(ui.resources?.deepseekUsage), renderDeepSeekUsage(ui.resources?.deepseekUsage)] : null,
@@ -1030,10 +1036,10 @@ async function switchWebProvider(provider) {
     const result = await api("/api/resources/web-research/provider", { method: "POST", body: JSON.stringify({ provider }) });
     await loadResources();
     const option = result?.options?.find((o) => o.id === result.selected);
-    const label = option ? option.label : "没有可用配置";
-    if (contextCurrent(context)) ui.resourceMsg = provider === "auto" ? `已恢复自动选择：${label}` : `已切换到 ${label}`;
+    const label = option ? option.label : _t("没有可用配置");
+    if (contextCurrent(context)) ui.resourceMsg = provider === "auto" ? _t("已恢复自动选择：{label}", { label }) : _t("已切换到 {label}", { label });
   } catch (e) {
-    if (contextCurrent(context)) ui.resourceMsg = `切换联网供应商失败：${e.message}`;
+    if (contextCurrent(context)) ui.resourceMsg = _t("切换联网供应商失败：{message}", { message: e.message });
   } finally {
     ui.resourceSwitching = null;
     if (contextCurrent(context)) renderMain();
@@ -1043,13 +1049,13 @@ async function switchWebProvider(provider) {
 function renderWebResearch(w, r, filter = "all") {
   const selected = w.options.find((o) => o.id === w.selected);
   const preferenceLabel = w.preference === "auto"
-    ? `自动选择${selected ? `（当前 ${selected.label}）` : "（没有可用配置）"}`
-    : `手动选择：${selected?.label ?? w.options.find((o) => o.id === w.preference)?.label ?? w.preference}`;
-  const intro = h("section", { class: "resource-section resource-web-research", "aria-label": "联网检索供应商" },
-    h("div", { class: "resource-provider-title" }, h("h2", {}, "联网检索供应商"), h("span", { class: "muted small" }, preferenceLabel)),
-    h("p", { class: "muted small" }, "两套配置实现同一套 web.search / web.open 契约；手动选择保存在本机数据目录，切换后对之后新启动的联网调用生效。"),
+    ? _t("自动选择{v1}", { v1: selected ? _t("（当前 {label}）", { label: selected.label }) : _t("（没有可用配置）") })
+    : _t("手动选择：{v1}", { v1: selected?.label ?? w.options.find((o) => o.id === w.preference)?.label ?? w.preference });
+  const intro = h("section", { class: "resource-section resource-web-research", "aria-label": _t("联网检索供应商") },
+    h("div", { class: "resource-provider-title" }, h("h2", {}, _t("联网检索供应商")), h("span", { class: "muted small" }, preferenceLabel)),
+    h("p", { class: "muted small" }, _t("两套配置实现同一套 web.search / web.open 契约；手动选择保存在本机数据目录，切换后对之后新启动的联网调用生效。")),
     renderQuickProviderSwitch(w),
-    w.error ? h("p", { class: "warn-text small" }, `当前选择无法解析：${w.error}`) : null);
+    w.error ? h("p", { class: "warn-text small" }, _t("当前选择无法解析：{error}", { error: w.error })) : null);
   return [intro, ...w.options.map((o) => {
     const list = r.services.filter((s) => (s.service === o.services.search || s.service === o.services.fetch) && (filter === "all" || s.kind === filter));
     if (!list.length) return null;
@@ -1057,11 +1063,11 @@ function renderWebResearch(w, r, filter = "all") {
     const fixed = w.preference === o.id;
     const busy = ui.resourceSwitching === o.id;
     const action = fixed && active
-      ? h("button", { class: "btn small", type: "button", disabled: true }, "当前使用")
+      ? h("button", { class: "btn small", type: "button", disabled: true }, _t("当前使用"))
       : h("button", {
           class: "btn small", type: "button", disabled: !o.ready || !!ui.resourceSwitching,
-          "aria-label": `切换到 ${o.label}`, onclick: () => switchWebProvider(o.id)
-        }, busy ? "切换中…" : active ? "固定使用这一套" : "切换到这一套");
+          "aria-label": _t("切换到 {label}", { label: o.label }), onclick: () => switchWebProvider(o.id)
+        }, busy ? _t("切换中…") : active ? _t("固定使用这一套") : _t("切换到这一套"));
     const head = h("div", { class: "resource-provider-head" },
       h("p", { class: o.ready ? "muted small" : "warn-text small" }, o.ready ? o.description : `${o.description} ${o.reason || ""}`.trim()),
       h("div", { class: "resource-actions" }, action));
@@ -1076,10 +1082,10 @@ function renderWebResearch(w, r, filter = "all") {
 
 const MODEL_NAME_BY_SERVICE = { "model:deepseek": "DeepSeek", "model:openrouter": "OpenRouter" };
 const QUOTA_KIND_COPY = {
-  codex: { name: "OpenAI", sub: "ChatGPT 订阅" },
-  "claude-code": { name: "Claude", sub: "Claude 订阅" },
-  antigravity: { name: "Google", sub: "AI Pro 订阅" },
-  qodercn: { name: "QoderCN", sub: "订阅" },
+  codex: { name: "OpenAI", sub: _t("ChatGPT 订阅") },
+  "claude-code": { name: "Claude", sub: _t("Claude 订阅") },
+  antigravity: { name: "Google", sub: _t("AI Pro 订阅") },
+  qodercn: { name: "QoderCN", sub: _t("订阅") },
 };
 const SEARCH_MARKS = { brave: "BS", firecrawl: "FC", "deepseek-search": "DS", "deepseek-fetch": "DS" };
 
@@ -1087,7 +1093,7 @@ function resourceTime(iso) {
   if (!iso) return "";
   const date = new Date(String(iso).replace(" ", "T"));
   if (Number.isNaN(date.getTime())) return "";
-  return date.toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit" });
+  return date.toLocaleTimeString(_tlang(), { hour12: false, hour: "2-digit", minute: "2-digit" });
 }
 /** 相对今天的短时间：今天 12:40 / 昨日 12:40 / 其它日期沿用 MM-DD HH:mm。 */
 function resourceWhenDay(iso) {
@@ -1097,8 +1103,8 @@ function resourceWhenDay(iso) {
   const today = new Date();
   const dayStart = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const days = Math.round((dayStart(today) - dayStart(date)) / 86400000);
-  if (days === 0) return `今天 ${resourceTime(iso)}`;
-  if (days === 1) return `昨日 ${resourceTime(iso)}`;
+  if (days === 0) return _t("今天 {v1}", { v1: resourceTime(iso) });
+  if (days === 1) return _t("昨日 {v1}", { v1: resourceTime(iso) });
   return whenShort(iso);
 }
 function modelResourceName(s) {
@@ -1111,30 +1117,30 @@ function modelResourceName(s) {
 function modelResourceBadge(s) {
   if (s.quota) {
     if (s.state === "quota-ok") return null;
-    if (s.state === "quota-stale") return ["额度快照过期", "warn"];
-    return ["额度不可用", "bad"];
+    if (s.state === "quota-stale") return [_t("额度快照过期"), "warn"];
+    return [_t("额度不可用"), "bad"];
   }
-  if (s.state === "not-configured") return ["未配置", "bad"];
-  if (s.state === "configured-unverified") return ["凭据未验证", "warn"];
-  if (s.state === "stale") return ["余额过期", "warn"];
-  if (s.state === "last-failed") return ["余额读取失败", "bad"];
+  if (s.state === "not-configured") return [_t("未配置"), "bad"];
+  if (s.state === "configured-unverified") return [_t("凭据未验证"), "warn"];
+  if (s.state === "stale") return [_t("余额过期"), "warn"];
+  if (s.state === "last-failed") return [_t("余额读取失败"), "bad"];
   return RES_STATE[s.state] || [s.state, ""];
 }
 function modelResourceMetric(s) {
   const q = s.quota, b = s.balance || {};
   if (q) {
     const windows = resourceQuotaWindows(q);
-    if (!q.available || !windows.length) return { label: "已用", empty: q.available ? "尚未读取" : "无法获取", muted: true };
-    return { label: "已用", chips: windows.map((w) => ({
+    if (!q.available || !windows.length) return { label: _t("已用"), empty: q.available ? _t("尚未读取") : _t("无法获取"), muted: true };
+    return { label: _t("已用"), chips: windows.map((w) => ({
       label: quotaShortLabel(w.label), text: quotaUsedPctText(w.usedPercent),
       warn: Number(w.usedPercent) >= 80
     })) };
   }
   if (b.status === "ok" && Array.isArray(b.amounts) && b.amounts.length) {
     const main = b.amounts.find((a) => a.value !== 0) ?? b.amounts[0];
-    return { label: "余额", amount: `${main.value.toLocaleString()} ${main.unit}` };
+    return { label: _t("余额"), amount: `${main.value.toLocaleString()} ${main.unit}` };
   }
-  return { label: "余额", amount: b.status === "not-refreshed" ? "尚未读取" : "无法获取", muted: true };
+  return { label: _t("余额"), amount: b.status === "not-refreshed" ? _t("尚未读取") : _t("无法获取"), muted: true };
 }
 function renderModelResourceRow(s) {
   const q = s.quota, b = s.balance || {}, c = s.credential || {}, usage = s.usage || {};
@@ -1145,33 +1151,33 @@ function renderModelResourceRow(s) {
   if (q) {
     const parts = [];
     const kind = QUOTA_KIND_COPY[q.runtimeKind];
-    let kindText = kind?.sub || "订阅";
-    if (q.runtimeKind === "qodercn" && q.plan) kindText = `${q.plan} 订阅`;
+    let kindText = kind?.sub || _t("订阅");
+    if (q.runtimeKind === "qodercn" && q.plan) kindText = _t("{plan} 订阅", { plan: q.plan });
     parts.push(kindText);
-    if (q.plan && q.runtimeKind !== "qodercn" && !kindText.toLowerCase().includes(String(q.plan).toLowerCase())) parts.push(`计划 ${q.plan}`);
+    if (q.plan && q.runtimeKind !== "qodercn" && !kindText.toLowerCase().includes(String(q.plan).toLowerCase())) parts.push(_t("计划 {plan}", { plan: q.plan }));
     const windows = resourceQuotaWindows(q);
-    if (q.available && windows.length > 2) parts.push(`另有 ${windows.length - 2} 个额度窗口`);
-    if (!q.available) parts.push(q.reason || "额度不可用");
-    parts.push(q.sampledAt ? `采样 ${resourceTime(q.sampledAt)}` : "尚未采样");
+    if (q.available && windows.length > 2) parts.push(_t("另有 {v1} 个额度窗口", { v1: windows.length - 2 }));
+    if (!q.available) parts.push(q.reason || _t("额度不可用"));
+    parts.push(q.sampledAt ? _t("采样 {v1}", { v1: resourceTime(q.sampledAt) }) : _t("尚未采样"));
     sub = parts.filter(Boolean).join(" · ");
   } else {
     const parts = [];
-    if (b.fetchedAt) parts.push(`${resourceWhenDay(b.fetchedAt)} 读取`);
-    else if (b.status === "not-refreshed") parts.push("余额尚未读取");
-    else if (!c.configured) parts.push("凭据未配置");
-    else if (s.state === "configured-unverified") parts.push("凭据未验证");
-    parts.push(s.last ? `最近调用 ${whenShort(s.last.at)}` : "还没有调用记录");
+    if (b.fetchedAt) parts.push(_t("{v1} 读取", { v1: resourceWhenDay(b.fetchedAt) }));
+    else if (b.status === "not-refreshed") parts.push(_t("余额尚未读取"));
+    else if (!c.configured) parts.push(_t("凭据未配置"));
+    else if (s.state === "configured-unverified") parts.push(_t("凭据未验证"));
+    parts.push(s.last ? _t("最近调用 {v1}", { v1: whenShort(s.last.at) }) : _t("还没有调用记录"));
     sub = parts.filter(Boolean).join(" · ");
   }
   const chips = metric.chips
     ? h("span", { class: "model-chips" }, metric.chips.map((chip) => h("span", { class: `model-chip${chip.warn ? " is-warn" : ""}` }, `${chip.label} `, h("b", {}, chip.text))))
     : h("span", { class: `model-amount${metric.muted ? " muted" : ""}` }, metric.empty || metric.amount);
   const metaParts = [];
-  if (q) metaParts.push(q.runtimeKind === "qodercn" ? "额度按账户资源包分别计算，数字为已用比例" : "额度按账户窗口计算，数字为已用比例");
+  if (q) metaParts.push(q.runtimeKind === "qodercn" ? _t("额度按账户资源包分别计算，数字为已用比例") : _t("额度按账户窗口计算，数字为已用比例"));
   else {
-    metaParts.push(`${Number(usage.calls || 0).toLocaleString()} 次调用`);
+    metaParts.push(_t("{v1} 次调用", { v1: Number(usage.calls || 0).toLocaleString() }));
     if (usage.tokens != null) metaParts.push(`${compactNumber(usage.tokens)} token`);
-    if (usage.failures) metaParts.push(`失败 ${usage.failures}`);
+    if (usage.failures) metaParts.push(_t("失败 {failures}", { failures: usage.failures }));
   }
   const refreshing = ui.resourceRefreshing === s.service;
   const canRefresh = q ? q.canRefresh : (b.source && c.configured);
@@ -1179,12 +1185,12 @@ function renderModelResourceRow(s) {
   const actions = [];
   if (canRefresh && !q) actions.push(h("button", {
     type: "button", class: `model-action${warnRefresh ? " is-warn" : ""}`, disabled: !!ui.resourceRefreshing,
-    "aria-label": `刷新 ${name} 余额`, onclick: () => refreshResource(s)
-  }, refreshing ? "正在读取…" : "刷新余额"));
+    "aria-label": _t("刷新 {name} 余额", { name }), onclick: () => refreshResource(s)
+  }, refreshing ? _t("正在读取…") : _t("刷新余额")));
   actions.push(h("button", {
     type: "button", class: "model-action", "aria-haspopup": "dialog",
-    "aria-label": `查看 ${s.label} 详情`, onclick: (event) => openResourceDrawer(s.service, event.currentTarget)
-  }, "详情"));
+    "aria-label": _t("查看 {label} 详情", { label: s.label }), onclick: (event) => openResourceDrawer(s.service, event.currentTarget)
+  }, _t("详情")));
   return h("article", { class: "model-row", "data-resource-service": s.service },
     h("div", { class: "model-row-top" },
       h("div", { class: "model-id" },
@@ -1204,66 +1210,66 @@ function renderModelResourcesPanel() {
   const r = ui.resources;
   const models = (r?.services || []).filter((s) => s.kind === "model" && s.service !== "model:zhipu");
   const head = h("div", { class: "settings-group-head" },
-    h("h2", { class: "settings-group-label" }, "模型资源"),
-    h("span", { class: "connection-group-meta" }, `${models.length} 项 · 余额与订阅额度`));
-  const note = h("p", { class: "model-tab-note" }, "原「账户资源」里的模型账户移到这个页签；余额只在点「刷新余额」时读取，订阅额度按账户窗口显示已用比例。");
+    h("h2", { class: "settings-group-label" }, _t("模型资源")),
+    h("span", { class: "connection-group-meta" }, _t("{length} 项 · 余额与订阅额度", { length: models.length })));
+  const note = h("p", { class: "model-tab-note" }, _t("原「账户资源」里的模型账户移到这个页签；余额只在点「刷新余额」时读取，订阅额度按账户窗口显示已用比例。"));
   const error = ui.resourcesError ? h("div", { class: "error", role: "alert" }, ui.resourcesError) : null;
   const message = ui.resourceMsg ? h("p", { class: "warn-text small", role: "status" }, ui.resourceMsg) : null;
   if (!r) {
-    return h("section", { class: "resource-model-panel", "aria-label": "模型资源" }, head, note, error, message,
-      h("section", { class: "card settings-rows model-list", "aria-label": "模型账户" },
+    return h("section", { class: "resource-model-panel", "aria-label": _t("模型资源") }, head, note, error, message,
+      h("section", { class: "card settings-rows model-list", "aria-label": _t("模型账户") },
         h("div", { class: "settings-row" },
-          h("p", { class: "muted small", role: "status", "aria-busy": ui.resourcesLoading ? "true" : null }, ui.resourcesLoading ? "正在读取模型资源…" : "还没有模型账户数据。"))));
+          h("p", { class: "muted small", role: "status", "aria-busy": ui.resourcesLoading ? "true" : null }, ui.resourcesLoading ? _t("正在读取模型资源…") : _t("还没有模型账户数据。")))));
   }
   const loadingNote = ui.resourcesLoading
-    ? h("p", { class: "muted small", role: "status", "aria-busy": "true" }, "正在读取本机状态…")
+    ? h("p", { class: "muted small", role: "status", "aria-busy": "true" }, _t("正在读取本机状态…"))
     : null;
   const foot = h("div", { class: "model-foot" },
-    h("span", { class: "model-foot-meta" }, `更新于 ${resourceTime(r.generatedAt) || when(r.generatedAt)} · 余额与额度为最近一次读取结果`),
-    h("button", { type: "button", class: "btn small", disabled: !!ui.resourcesLoading, onclick: () => loadResources() }, "重新读取本机状态"));
-  return h("section", { class: "resource-model-panel", "aria-label": "模型资源" },
+    h("span", { class: "model-foot-meta" }, _t("更新于 {v1} · 余额与额度为最近一次读取结果", { v1: resourceTime(r.generatedAt) || when(r.generatedAt) })),
+    h("button", { type: "button", class: "btn small", disabled: !!ui.resourcesLoading, onclick: () => loadResources() }, _t("重新读取本机状态")));
+  return h("section", { class: "resource-model-panel", "aria-label": _t("模型资源") },
     head, note, error, message,
-    h("section", { class: "card settings-rows model-list", "aria-label": "模型账户" },
-      models.length ? models.map(renderModelResourceRow) : h("div", { class: "settings-row" }, h("p", { class: "muted small" }, "还没有模型账户。"))),
+    h("section", { class: "card settings-rows model-list", "aria-label": _t("模型账户") },
+      models.length ? models.map(renderModelResourceRow) : h("div", { class: "settings-row" }, h("p", { class: "muted small" }, _t("还没有模型账户。")))),
     foot, loadingNote);
 }
 
 /* ---------- 能力增强 → 模型搜索增强 ---------- */
 function searchResourceBadge(s) {
   const b = s.balance || {};
-  if (s.state === "not-configured") return ["未配置", "bad"];
-  if (s.state === "configured-unverified") return ["未验证", "warn"];
-  if (s.state === "last-failed") return ["最近调用失败", "bad"];
-  if (s.state === "stale") return b.status === "ok" ? ["已配置", "ok"] : ["需处理", "warn"];
-  if (s.state === "last-ok") return ["已配置", "ok"];
+  if (s.state === "not-configured") return [_t("未配置"), "bad"];
+  if (s.state === "configured-unverified") return [_t("未验证"), "warn"];
+  if (s.state === "last-failed") return [_t("最近调用失败"), "bad"];
+  if (s.state === "stale") return b.status === "ok" ? [_t("已配置"), "ok"] : [_t("需处理"), "warn"];
+  if (s.state === "last-ok") return [_t("已配置"), "ok"];
   return RES_STATE[s.state] || [s.state, ""];
 }
 function searchResourceSub(s) {
   const b = s.balance || {}, c = s.credential || {};
-  const parts = ["API 接入"];
-  if (b.status === "ok" && b.stale) parts.push("余额非实时");
-  if (!c.configured) parts.push("凭据未配置");
-  else if (s.state === "configured-unverified") parts.push("凭据未验证");
-  if (s.last) parts.push(`最近调用 ${whenShort(s.last.at)}`);
-  else if (c.configured && s.state !== "configured-unverified") parts.push("暂无调用");
+  const parts = [_t("API 接入")];
+  if (b.status === "ok" && b.stale) parts.push(_t("余额非实时"));
+  if (!c.configured) parts.push(_t("凭据未配置"));
+  else if (s.state === "configured-unverified") parts.push(_t("凭据未验证"));
+  if (s.last) parts.push(_t("最近调用 {v1}", { v1: whenShort(s.last.at) }));
+  else if (c.configured && s.state !== "configured-unverified") parts.push(_t("暂无调用"));
   return parts.join(" · ");
 }
 function searchResourceBalance(s) {
   const b = s.balance || {}, c = s.credential || {};
-  if (!c.configured) return { text: "无法获取", warn: true };
+  if (!c.configured) return { text: _t("无法获取"), warn: true };
   if (b.status === "ok" && Array.isArray(b.amounts) && b.amounts.length) {
     const main = b.amounts.find((a) => a.value !== 0) ?? b.amounts[0];
     return { text: `${main.value.toLocaleString()} ${main.unit}`, warn: false };
   }
-  if (b.status === "not-refreshed") return { text: "尚未读取", warn: false };
-  if (/共用/.test(b.reason || "")) return { text: "不确定", warn: false };
-  return { text: "无法获取", warn: true };
+  if (b.status === "not-refreshed") return { text: _t("尚未读取"), warn: false };
+  if (/共用/.test(b.reason || "")) return { text: _t("不确定"), warn: false };
+  return { text: _t("无法获取"), warn: true };
 }
 function searchResourceExpires(s) {
   const value = s.expiresAt || s.balance?.expiresAt || s.credential?.expiresAt || s.quota?.expiresAt;
-  if (!value) return "未登记";
+  if (!value) return _t("未登记");
   const date = new Date(String(value).replace(" ", "T"));
-  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleDateString("zh-CN", { year: "numeric", month: "2-digit", day: "2-digit" });
+  return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleDateString(_tlang(), { year: "numeric", month: "2-digit", day: "2-digit" });
 }
 function renderSearchResourceRow(s) {
   const badgeInfo = searchResourceBadge(s);
@@ -1279,10 +1285,10 @@ function renderSearchResourceRow(s) {
       h("p", {}, searchResourceSub(s)),
       h("div", { class: "svc-credit-line" },
         h("span", { class: "svc-credit-item" },
-          h("span", { class: "svc-credit-label" }, "余额"),
+          h("span", { class: "svc-credit-label" }, _t("余额")),
           h("span", { class: `svc-credit-value${credit.warn ? " is-warn" : ""}` }, credit.text)),
         h("span", { class: "svc-credit-item" },
-          h("span", { class: "svc-credit-label" }, "过期时间"),
+          h("span", { class: "svc-credit-label" }, _t("过期时间")),
           h("span", { class: "svc-credit-value" }, searchResourceExpires(s))))),
     h("div", { class: "connection-row-tail" }, h("span", { class: "settings-row-chev", "aria-hidden": "true" }, "›")));
 }
@@ -1291,7 +1297,7 @@ function renderSearchEnhancementGroup() {
   const w = r?.webResearch;
   const list = (r?.services || []).filter((s) => s.kind === "search" || s.kind === "fetch");
   const choices = [
-    { id: "auto", label: "自动" },
+    { id: "auto", label: _t("自动") },
     { id: "brave", label: "Brave" },
     { id: "deepseek", label: "DeepSeek" }
   ];
@@ -1299,7 +1305,7 @@ function renderSearchEnhancementGroup() {
   const switchButtons = choices.map((choice) => {
     const option = w?.options?.find((o) => o.id === choice.id);
     const disabled = !w || !!ui.resourceSwitching || (choice.id !== "auto" && !option?.ready);
-    const title = choice.id === "auto" ? "按可用凭据自动选择" : `固定使用 ${option?.label || choice.label}`;
+    const title = choice.id === "auto" ? _t("按可用凭据自动选择") : _t("固定使用 {v1}", { v1: option?.label || choice.label });
     return h("button", {
       type: "button", class: "filter-chip resource-quick" + (preference === choice.id ? " active" : ""),
       "aria-pressed": String(preference === choice.id), disabled, title,
@@ -1309,42 +1315,42 @@ function renderSearchEnhancementGroup() {
   const rows = list.length
     ? list.map(renderSearchResourceRow)
     : h("div", { class: "settings-row" },
-        h("p", { class: "muted small", role: "status", "aria-busy": ui.resourcesLoading ? "true" : null }, ui.resourcesLoading ? "正在读取搜索与抓取服务…" : "还没有搜索或抓取服务。"));
+        h("p", { class: "muted small", role: "status", "aria-busy": ui.resourcesLoading ? "true" : null }, ui.resourcesLoading ? _t("正在读取搜索与抓取服务…") : _t("还没有搜索或抓取服务。")));
   return h("div", { class: "svc-group", "data-settings-search-enhancement": "" },
     h("div", { class: "settings-group-head" },
-      h("h2", { class: "settings-group-label" }, "模型搜索增强"),
-      h("span", { class: "connection-group-meta" }, `API 接入 · ${list.length} 项`)),
+      h("h2", { class: "settings-group-label" }, _t("模型搜索增强")),
+      h("span", { class: "connection-group-meta" }, _t("API 接入 · {length} 项", { length: list.length }))),
     ui.resourcesError ? h("div", { class: "error", role: "alert" }, ui.resourcesError) : null,
     ui.resourceMsg ? h("p", { class: "warn-text small", role: "status" }, ui.resourceMsg) : null,
-    h("section", { class: "card settings-rows", "aria-label": "模型搜索增强服务" },
+    h("section", { class: "card settings-rows", "aria-label": _t("模型搜索增强服务") },
       h("div", { class: "settings-row default-service-row" },
         h("div", { class: "settings-row-text default-service-copy" },
-          h("b", {}, "默认服务"),
-          h("p", {}, "新会话联网检索默认调用")),
-        h("div", { class: "default-service-switch resource-quick-switch", role: "group", "aria-label": "默认服务" }, ...switchButtons)),
+          h("b", {}, _t("默认服务")),
+          h("p", {}, _t("新会话联网检索默认调用"))),
+        h("div", { class: "default-service-switch resource-quick-switch", role: "group", "aria-label": _t("默认服务") }, ...switchButtons)),
       ...(Array.isArray(rows) ? rows : [rows])));
 }
 
 /* ---------- 网络及设备 → 网络资源 ---------- */
 function networkDueMeta(dateStr) {
-  if (!dateStr) return "到期日待登记";
+  if (!dateStr) return _t("到期日待登记");
   const due = new Date(`${dateStr}T00:00:00`);
   if (Number.isNaN(due.getTime())) return "";
   const now = new Date();
   const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const days = Math.round((due.getTime() - today.getTime()) / 86400000);
-  if (days < 0) return `已过期 ${Math.abs(days)} 天`;
-  if (days === 0) return "今天到期";
-  return `${days} 天后`;
+  if (days < 0) return _t("已过期 {v1} 天", { v1: Math.abs(days) });
+  if (days === 0) return _t("今天到期");
+  return _t("{days} 天后", { days });
 }
 function renderNetworkResourceRow(s) {
   const infra = s.infra || {}, b = s.balance || {}, c = s.credential || {};
   const stateInfo = RES_STATE_INFRA[s.state] || [s.state, ""];
-  const badgeInfo = infra.nextDueUnverified ? ["到期日待核对", "warn"] : (s.state === "not-configured" ? ["未配置", "bad"] : stateInfo);
+  const badgeInfo = infra.nextDueUnverified ? [_t("到期日待核对"), "warn"] : (s.state === "not-configured" ? [_t("未配置"), "bad"] : stateInfo);
   const traffic = b.status === "ok" && b.amounts?.length
     ? b.amounts.map((a) => `${a.value.toLocaleString()} ${a.unit}`).join(" / ")
-    : "流量尚未读取";
-  const sub = ["VPS", traffic, b.fetchedAt ? `${whenShort(b.fetchedAt)} 读取` : "尚未读取"].join(" · ");
+    : _t("流量尚未读取");
+  const sub = ["VPS", traffic, b.fetchedAt ? _t("{v1} 读取", { v1: whenShort(b.fetchedAt) }) : _t("尚未读取")].join(" · ");
   const due = infra.nextDue || "";
   const open = (event) => openResourceDrawer(s.service, event.currentTarget);
   return h("article", { class: "settings-row network-row", "data-resource-service": s.service },
@@ -1352,37 +1358,37 @@ function renderNetworkResourceRow(s) {
       h("div", { class: "connection-title-line" }, h("b", {}, s.label), badge(badgeInfo[0], badgeInfo[1])),
       h("p", {}, sub),
       h("div", { class: "network-actions" },
-        h("button", { type: "button", class: `model-action${infra.nextDueUnverified ? " is-warn" : ""}`, onclick: open }, "核对到期日"),
-        h("button", { type: "button", class: "model-action", onclick: open }, "查看详情"))),
+        h("button", { type: "button", class: `model-action${infra.nextDueUnverified ? " is-warn" : ""}`, onclick: open }, _t("核对到期日")),
+        h("button", { type: "button", class: "model-action", onclick: open }, _t("查看详情")))),
     h("div", { class: "model-metric" },
-      h("span", { class: "model-amount-label" }, "到期"),
-      h("span", { class: "model-amount" }, due || "未登记"),
+      h("span", { class: "model-amount-label" }, _t("到期")),
+      h("span", { class: "model-amount" }, due || _t("未登记")),
       h("span", { class: "network-due" }, networkDueMeta(due))));
 }
 function renderNetworkResourcesPanel() {
   const r = ui.resources;
   const vpsList = (r?.services || []).filter((s) => s.kind === "infra");
   const slots = [
-    ["IP", "留位 · 还没有登记公网 IP 或绑定关系"],
-    ["域名", "留位 · 还没有登记域名与到期日"],
-    ["Relay", "留位 · 还没有登记中继入口与在线状态"]
+    ["IP", _t("留位 · 还没有登记公网 IP 或绑定关系")],
+    [_t("域名"), _t("留位 · 还没有登记域名与到期日")],
+    ["Relay", _t("留位 · 还没有登记中继入口与在线状态")]
   ];
   const head = h("div", { class: "settings-group-head" },
-    h("h2", { class: "settings-group-label" }, "网络资源"),
-    h("span", { class: "connection-group-meta" }, `VPS ${vpsList.length} 项 · 其他先留位`));
-  const note = h("p", { class: "model-tab-note" }, "原「账户资源」里的基础设施移到这里；IP、域名、Relay 先留位，之后再接入数据来源。");
+    h("h2", { class: "settings-group-label" }, _t("网络资源")),
+    h("span", { class: "connection-group-meta" }, _t("VPS {length} 项 · 其他先留位", { length: vpsList.length })));
+  const note = h("p", { class: "model-tab-note" }, _t("原「账户资源」里的基础设施移到这里；IP、域名、Relay 先留位，之后再接入数据来源。"));
   const rows = [];
   if (vpsList.length) rows.push(...vpsList.map(renderNetworkResourceRow));
   else rows.push(h("div", { class: "settings-row" },
-    h("p", { class: "muted small", role: "status", "aria-busy": ui.resourcesLoading ? "true" : null }, r ? "还没有登记 VPS。" : ui.resourcesLoading ? "正在读取网络资源…" : "还没有网络资源数据。")));
+    h("p", { class: "muted small", role: "status", "aria-busy": ui.resourcesLoading ? "true" : null }, r ? _t("还没有登记 VPS。") : ui.resourcesLoading ? _t("正在读取网络资源…") : _t("还没有网络资源数据。"))));
   rows.push(...slots.map(([name, desc]) => h("div", { class: "settings-row network-slot" },
     h("div", { class: "settings-row-text" }, h("b", {}, name), h("p", {}, desc)),
-    h("span", { class: "badge" }, "待接入"))));
-  return h("section", { class: "network-section", "aria-label": "网络资源" },
+    h("span", { class: "badge" }, _t("待接入")))));
+  return h("section", { class: "network-section", "aria-label": _t("网络资源") },
     head, note,
     ui.resourcesError ? h("div", { class: "error", role: "alert" }, ui.resourcesError) : null,
     ui.resourceMsg ? h("p", { class: "warn-text small", role: "status" }, ui.resourceMsg) : null,
-    h("div", { class: "card settings-rows", "aria-label": "网络资源" }, ...rows));
+    h("div", { class: "card settings-rows", "aria-label": _t("网络资源") }, ...rows));
 }
 
 function renderResources(embedded = false) {
@@ -1396,22 +1402,22 @@ function renderResources(embedded = false) {
   const counts = resourceCounts(r);
   const show = (kind) => filter === "all" || filter === kind;
   const models = r ? r.services.filter((s) => s.kind === "model" && s.service !== "model:zhipu") : [];
-  const refresh = h("button", { class: "btn small resource-page-refresh", type: "button", "aria-label": "重新读取本机状态", title: "重新读取本机状态", onclick: () => loadResources().then(renderMain) }, "重新读取本机状态");
+  const refresh = h("button", { class: "btn small resource-page-refresh", type: "button", "aria-label": _t("重新读取本机状态"), title: _t("重新读取本机状态"), onclick: () => loadResources().then(renderMain) }, _t("重新读取本机状态"));
   // 嵌在设置页里时，标题和说明由设置页头自己给，这里只留刷新按钮。
   const head = embedded
-    ? h("div", { class: "resource-embed-head" }, h("p", { class: "muted small" }, "本机只读：CLI 安装状态与版本，模型、搜索、抓取、配音的凭据状态、用量、余额。"), refresh)
-    : h("div", { class: "resource-page-head" }, h("div", {}, h("h1", {}, "外部资源"),
-      h("p", { class: "muted small" }, "运行时、本机 CLI、模型（含 Claude / OpenAI 订阅账号）、DeepSeek token 消耗渠道、联网检索、配音与各服务的状态、用量和账户余额。")), refresh);
+    ? h("div", { class: "resource-embed-head" }, h("p", { class: "muted small" }, _t("本机只读：CLI 安装状态与版本，模型、搜索、抓取、配音的凭据状态、用量、余额。")), refresh)
+    : h("div", { class: "resource-page-head" }, h("div", {}, h("h1", {}, _t("外部资源")),
+      h("p", { class: "muted small" }, _t("运行时、本机 CLI、模型（含 Claude / OpenAI 订阅账号）、DeepSeek token 消耗渠道、联网检索、配音与各服务的状态、用量和账户余额。"))), refresh);
   return h("div", { class: `resources${embedded ? " resources-embedded" : ""}`, onkeydown: resourceShortcut },
     head,
-    ui.resourcesLoading ? h("p", {role:"status", "aria-busy":"true"}, "正在读取本机状态…") : null,
+    ui.resourcesLoading ? h("p", {role:"status", "aria-busy":"true"}, _t("正在读取本机状态…")) : null,
     ui.resourcesError ? h("div", { class: "error" }, ui.resourcesError) : null,
     ui.resourceMsg ? h("div", { class: "warn-text", role: "status" }, ui.resourceMsg) : null,
-    r ? h("p", { class: "muted small resource-meta" }, h("span", { class: "resource-meta-scope" }, `${r.scope} · ${r.timezone} · `), `更新于 ${when(r.generatedAt)}`) : null,
+    r ? h("p", { class: "muted small resource-meta" }, h("span", { class: "resource-meta-scope" }, `${r.scope} · ${r.timezone} · `), _t("更新于 {v1}", { v1: when(r.generatedAt) })) : null,
     r ? renderResourceFilters(counts, filter) : null,
     r && show("cli") ? renderLocalClis(r.localClis) : null,
     r && show("runtime") ? renderRuntimeConfigs(r.runtimeConfigs) : null,
-    r && show("model") && models.length ? resourceSection("模型", models) : null,
+    r && show("model") && models.length ? resourceSection(_t("模型"), models) : null,
     r && r.webResearch && (show("search") || show("fetch")) ? renderWebResearch(r.webResearch, r, filter) : null,
     r && r.webResearch && show("voice") ? RES_KIND.filter(([kind]) => kind === "voice").map(([kind, title]) => {
       const list = r.services.filter((s) => s.kind === kind);
@@ -1419,21 +1425,21 @@ function renderResources(embedded = false) {
     }) : null,
     r && show("infra") ? (() => {
       const list = r.services.filter((s) => s.kind === "infra");
-      return list.length ? resourceSection("基础设施", list) : null;
+      return list.length ? resourceSection(_t("基础设施"), list) : null;
     })() : null,
     r && !r.webResearch && filter !== "model" ? RES_KIND.filter(([kind]) => kind !== "model" && show(kind)).map(([kind, title]) => {
       const list = r.services.filter((s) => s.kind === kind && s.service !== "model:zhipu");
       return list.length ? resourceSection(title, list) : null;
     }) : null,
-    r && filter !== "all" && counts[filter] === 0 ? h("p", { class: "muted resource-empty" }, `没有${RES_FILTERS.find(([id]) => id === filter)?.[1] ?? ""}资源`) : null,
-    h("details", { class: "resource-reading-notes muted small" }, h("summary", {}, "统计口径与状态说明"),
-      h("p", {}, "凭据已配置只说明本机有配置；最近调用结果只代表该时间、能力和模型，不代表所有操作都可用。密钥从不显示。"),
-      h("p", {}, "本机用量包含失败调用，不是服务商账单，也不能推算余额。"),
-      h("p", {}, "DeepSeek token 消耗按应用-功能统计；金额是按 Pi 模型表单价反算的估算，未定价模型只计 token，不写 0 元。"),
-      h("p", {}, "运行时订阅额度是 runtime 报告的账户级快照（与「新建会话」同源），和模型服务同在「模型」表；订阅按账户额度窗口计，不按本机调用次数统计，也不从 token 数反推。"),
-      h("p", {}, "联网供应商只影响之后新启动的联网调用；已开始的运行不受影响。"),
-      h("p", {}, "基础设施（自购 VPS）的到期日由本机登记：服务商的只读接口不返回账单字段，标「待核对」表示还没在面板核对过。"),
-      h("p", {}, "本页不修改模型选择或授权；账户余额仅在手动刷新时读取，过期或读取失败会标为非实时。")));
+    r && filter !== "all" && counts[filter] === 0 ? h("p", { class: "muted resource-empty" }, _t("没有{v1}资源", { v1: RES_FILTERS.find(([id]) => id === filter)?.[1] ?? "" })) : null,
+    h("details", { class: "resource-reading-notes muted small" }, h("summary", {}, _t("统计口径与状态说明")),
+      h("p", {}, _t("凭据已配置只说明本机有配置；最近调用结果只代表该时间、能力和模型，不代表所有操作都可用。密钥从不显示。")),
+      h("p", {}, _t("本机用量包含失败调用，不是服务商账单，也不能推算余额。")),
+      h("p", {}, _t("DeepSeek token 消耗按应用-功能统计；金额是按 Pi 模型表单价反算的估算，未定价模型只计 token，不写 0 元。")),
+      h("p", {}, _t("运行时订阅额度是 runtime 报告的账户级快照（与「新建会话」同源），和模型服务同在「模型」表；订阅按账户额度窗口计，不按本机调用次数统计，也不从 token 数反推。")),
+      h("p", {}, _t("联网供应商只影响之后新启动的联网调用；已开始的运行不受影响。")),
+      h("p", {}, _t("基础设施（自购 VPS）的到期日由本机登记：服务商的只读接口不返回账单字段，标「待核对」表示还没在面板核对过。")),
+      h("p", {}, _t("本页不修改模型选择或授权；账户余额仅在手动刷新时读取，过期或读取失败会标为非实时。"))));
 }
 
 // Standalone embedders retain their existing entry points.

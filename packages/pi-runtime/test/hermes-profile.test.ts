@@ -69,6 +69,33 @@ it('includes Hermes code and scope in the assembly identity and only exposes aut
   expect(communityPermissionConfig(assembled.tools).permission).toMatchObject({ memory_add: 'allow' });
 });
 
+it('问答阶段（只读会话带草稿区）装上 Pi 自带记忆：开记忆工具，Seatbelt 里记忆库可写、工作区仍不可写', async () => {
+  const t = fixture(), modules = join(t.root, 'node_modules');
+  const permission = join(modules, '@gotgenes/pi-permission-system'), hermes = join(modules, 'pi-hermes-memory');
+  for (const pkg of [permission, hermes]) mkdirSync(join(pkg, 'src'), { recursive: true });
+  writeFileSync(join(permission, 'package.json'), JSON.stringify({ name: '@gotgenes/pi-permission-system', version: '40.2.2' }));
+  writeFileSync(join(permission, 'src/index.ts'), ''); writeFileSync(join(permission, 'src/service.ts'), '');
+  writeFileSync(join(hermes, 'package.json'), JSON.stringify({ name: 'pi-hermes-memory', version: '0.9.10' }));
+  writeFileSync(join(hermes, 'src/index.ts'), 'export default function(){}');
+  const file = join(t.root, 'profile.json');
+  writeFileSync(file, JSON.stringify({ version: 1, permissionPackage: permission, memory: { packageRoot: hermes, storeRoot: t.memory } }));
+  const source = join(t.root, 'source'); mkdirSync(source); writeFileSync(join(source, 'auth.json'), '{}');
+  const draft = join(t.workspace, '.ui-refinement-runs');
+  const chat = await preparePiChatBoundary({ workspace: t.workspace, sourceAgentDir: source, runtimeRoot: join(t.root, 'runtime'), guardDir: join(t.root, 'guard'), mode: 'pi-read-only', provider: 'fixture', nativeMemoryProfilePath: file, chatDraft: { dir: draft } });
+  try {
+    const tools = chat.argsPrefix[chat.argsPrefix.indexOf('--tools') + 1]!.split(',');
+    expect(tools).toEqual(expect.arrayContaining(['write', 'bash', 'memory_add', 'memory_search']));
+    expect(readFileSync(chat.argsPrefix[chat.argsPrefix.indexOf('--extension') + 1]!, 'utf8')).toContain('installHermesProvenance');
+    const script = "const fs=require('node:fs');const [mem,ws]=process.argv.slice(1);const out={};try{fs.writeFileSync(mem+'/probe','x');out.memory=true}catch(e){out.memory=e.code}try{fs.writeFileSync(ws+'/a.js','x');out.code=true}catch(e){out.code=e.code}console.log(JSON.stringify(out));";
+    const { execFile } = await import('node:child_process'); const { promisify } = await import('node:util');
+    const wrapped = await chat.wrap(process.execPath, ['-e', script, join(realpathSync(t.memory), 'data'), t.workspace]);
+    const out = JSON.parse((await promisify(execFile)(wrapped.command, wrapped.args, { cwd: t.workspace, env: { ...chat.env, ...wrapped.env } })).stdout);
+    expect(out.memory).toBe(true); expect(['EPERM', 'EACCES']).toContain(out.code);
+  } finally { await chat.dispose(); }
+  const plain = await preparePiChatBoundary({ workspace: t.workspace, sourceAgentDir: source, runtimeRoot: join(t.root, 'runtime2'), guardDir: join(t.root, 'guard2'), mode: 'pi-read-only', provider: 'fixture', nativeMemoryProfilePath: file });
+  try { expect(plain.argsPrefix[plain.argsPrefix.indexOf('--tools') + 1]!.split(',')).not.toContain('memory_add'); } finally { await plain.dispose(); }
+}, 30_000);
+
 it('detects shared Git/worktree scope and respects the existing migration directory without writing', () => {
   const t=fixture(), repo=join(t.root,'repo'), child=join(repo,'src'), worktree=join(t.root,'feature');
   mkdirSync(join(repo,'.git','worktrees','feature'),{recursive:true}); mkdirSync(child); mkdirSync(worktree);

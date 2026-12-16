@@ -12,6 +12,7 @@ import {
   applyPhasePlanPatches,
   formatPhasePlanForPrompt,
   nextActivePhase,
+  phasePatchPrompt,
   phasePlanStats,
   shouldAttemptPhasePlanCreate
 } from "../src/phase-plan.js";
@@ -108,6 +109,36 @@ describe("phase-plan core rules", () => {
     expect(rAuto.changed).toBe(false);
     expect(rAuto.plan.phases).toHaveLength(3);
     expect(rAuto.plan.phases[2]!.status).toBe("pending");
+  });
+
+  it("只做完一部分、回复说要等别的做完再一起上线时，不标待部署；直说可以部署时照常", () => {
+    const plan = samplePlan({
+      phases: [
+        { id: "p1", title: "代理脱敏失败不发原文", status: "done" },
+        { id: "p2", title: "门禁故障阻断与授权绕过", status: "pending", note: "A2+A3+N1，待①部署后开始" }
+      ]
+    });
+    const ctx = { turnNo: 7, userTurn: true, userText: "先改后端。", hasUndeployedCode: true, turnFailedOrInterrupted: false, now: "2026-12-15T11:35:00.000Z" };
+    // 线上真实回复（rt-e22cd1ccc38c4efa 第 7 轮）：后端提交了，前端卡片还没做
+    const partial = applyPhasePlanPatches(plan, [
+      { action: "set_status", id: "p2", status: "ready_to_deploy", evidence: "②的后端改完并提交了（f31c73a32），还没部署", note: "后端已提交，部署卡片待做" }
+    ], { ...ctx, assistantText: "②的后端改完并提交了（`f31c73a32`），**还没部署**。我建议等部署卡片上的授权按钮做好后一起上线，原因见下面。" });
+    expect(partial.plan.phases[1]!.status).toBe("in_progress");
+    expect(partial.plan.phases[1]!.note).toBe("后端已提交，部署卡片待做");
+
+    const whole = applyPhasePlanPatches(plan, [
+      { action: "set_status", id: "p2", status: "ready_to_deploy", evidence: "已提交" }
+    ], { ...ctx, assistantText: "②已经修好并提交，还没部署。现在用 --when-idle 登记部署吗？" });
+    expect(whole.plan.phases[1]!.status).toBe("ready_to_deploy");
+  });
+
+  it("增量更新提示词带上各阶段备注，并要求只做完一部分时标进行中", () => {
+    const prompt = phasePatchPrompt({
+      plan: samplePlan({ phases: [{ id: "p2", title: "门禁故障阻断与授权绕过", status: "pending", note: "待①部署后开始" }] }),
+      userTurn: true, user: "先改后端", assistant: "后端改完了", hasUndeployedCode: true, turnFailedOrInterrupted: false
+    });
+    expect(prompt).toContain("待①部署后开始");
+    expect(prompt).toContain("只做完一部分");
   });
 
   it("supports split into 2A/2B/2C without losing sibling phases and rolls up parent status", () => {

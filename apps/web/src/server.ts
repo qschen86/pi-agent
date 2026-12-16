@@ -104,7 +104,7 @@ import { designContracts, loadRevisionsModule, mountDesignContracts } from "./de
 import { mountDesignOverview, readAcceptedFindings } from "./design-overview.js";
 import { appendDesignTurn } from "./design-sessions.js";
 import { aiJobViews, mountDesignAiJobs, reconcileAiJobs, watchAiJobs, type AiJobRevisions, type AiJobSession, type AiJobSessions } from "./design-ai-jobs.js";
-import { grantLandingText, mountDesignGrants, sessionGrantViews, watchDesignGrants, type GrantRevisions } from "./design-grants.js";
+import { carryUpgradeGrants, grantLandingText, mountDesignGrants, sessionGrantViews, watchDesignGrants, type GrantRevisions, type UpgradeAwareSessions } from "./design-grants.js";
 import { auditTurn, watchDeployGrantAudit, type DeployRequestLike } from "./design-grant-audit.js";
 import { RevisionShots, mountRevisionShots } from "./design-revision-shots.js";
 import { mountSecurityHarness } from "./security-harness.js";
@@ -142,6 +142,8 @@ import { AppSwitchError, AppSwitches } from './app-switches.js';
 import { appOfArtifact, isPathOfApps } from './app-manifest.mjs';
 import { ChallengeStore } from './challenge-store.js';
 import { mountChallengeRoutes } from './challenge-routes.js';
+import { ChallengeSample } from './challenge-sample.js';
+import { ARTIFACT_SAMPLES, SAMPLE_MODE_JS, sampleOf, withSampleScript } from './artifact-samples.js';
 import { FootprintStore, mountFootprintRoutes } from './footprints-store.js';
 import { ChallengeIconService } from './challenge-icon.js';
 import { ChallengePoemService } from './challenge-poem.js';
@@ -161,6 +163,8 @@ import { RepairSessions, type RuntimeLike as RepairRuntime } from './diagnostics
 import { managedRepairRequiresWorktree } from './development-harness/managed-worktree.js';
 import { mountDevelopmentHarness } from './development-harness/routes.js';
 import { resolveRepoRoot } from './repo-root.js';
+import { SHOT_NAME as SITE_SHOT_NAME } from './heji-site-history.js';
+import { markEdition } from './i18n.js';
 
 const PUBLIC_DIR = join(dirname(fileURLToPath(import.meta.url)), "../public");
 
@@ -285,6 +289,8 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
   openSourceRelease?: ReleaseService;
   /** 开源发布 → 官网 heji.pro 同步（只在维护实例里有） */
   hejiSiteSync?: Pick<import('./heji-site-sync.js').HejiSiteSync, 'status' | 'sync'>;
+  /** 官网 heji.pro 发布记录与前后对比（只在维护实例里有） */
+  hejiSiteHistory?: import('./heji-site-history.js').SiteHistoryService;
   appSwitches?: { edition: 'full' | 'homebrew' };
   /** 产物智能打标：点「加入产物」时按内容选标签；不传则接口返回 503。 */
   artifactTagPort?: ModelInvocationPort;
@@ -544,8 +550,9 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     await next();
     // 把「已关闭清单」放进一个小 Cookie（只含应用 / 入口 / 路由模块的标识，不是凭据）：页面脚本同步读到，
     // 首次进入新设备时首帧就按它隐藏入口，不用先加载再刷新。清单变了才重写。
+    // 公开版额外带上 edition，页面首帧就知道要按公开版收纳入口；完整实例的 Cookie 内容不变。
     const wanted = appSwitches.get().disabled;
-    const value = JSON.stringify(wanted);
+    const value = JSON.stringify(appSwitchEdition === 'homebrew' ? { ...wanted, edition: appSwitchEdition } : wanted);
     const current = getCookie(c, 'pi_apps_off');
     const quiet = JSON.stringify({ apps: [], views: [], routeModules: [] });
     // setCookie / getCookie 自己做 URL 编解码，这里直接用原文
@@ -619,7 +626,11 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
   const grantNotify = (sessionId: string, key: string, text: string) => { try { options.runtime?.recordSystemNotice(sessionId, { idempotencyKey: key.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 80), text }, 'platform'); } catch { /* 会话不在了就不提示 */ } };
   mountDesignGrants(app, designControl, { candidatesDir: ledgerDir ? join(diagnosticsDir(ledgerDir), "design-candidates") : null, storeRoot: contractStore, sessions: aiJobSessions, revisions: grantRevisions, actor: (c) => authId(c) ?? (isPublic(c) ? 'public' : 'local'), notify: grantNotify });
   if (options.runtime && aiJobSessions && contractStore) {
-    if (typeof options.runtime.setDesignGrantsProvider === 'function') options.runtime.setDesignGrantsProvider((id) => sessionGrantViews(contractStore, id));
+    if (typeof options.runtime.setDesignGrantsProvider === 'function') options.runtime.setDesignGrantsProvider((id) => {
+      // 问答阶段确认的稿子：「开始改」后授权跟到新会话（v4.37 问答出稿）
+      try { carryUpgradeGrants(contractStore, id, aiJobSessions as unknown as UpgradeAwareSessions); } catch { /* 迁不动就按原会话读 */ }
+      return sessionGrantViews(contractStore, id);
+    });
     const stopGrants = watchDesignGrants(options.runtime as unknown as Parameters<typeof watchDesignGrants>[0], { storeRoot: contractStore, sessions: aiJobSessions, revisions: grantRevisions,
       onLanding: (l) => { grantNotify(l.grant.sessionId, `${l.grant.id}-${l.event}`, grantLandingText(l)); if (l.grant.contract.revision) void contractShots?.request(l.grant.appId, l.grant.contract.revision, "draft"); else if (l.grant.contract.draftRevision) void contractShots?.request(l.grant.appId, l.grant.contract.draftRevision, "draft"); } });
     options.shutdownSignal?.addEventListener('abort', stopGrants, { once: true });
@@ -783,6 +794,24 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     if (siteSync) {
       app.get('/api/open-source-release/site', c => releaseRequest(c, () => siteSync.status()));
       app.post('/api/open-source-release/site/sync', c => releaseRequest(c, () => siteSync.sync()));
+    }
+    const siteHistory = options.hejiSiteHistory;
+    if (siteHistory) {
+      app.get('/api/open-source-release/site/releases', c => releaseRequest(c, async () => ({ releases: await siteHistory.summaries() })));
+      app.get('/api/open-source-release/site/releases/:sha', c => releaseRequest(c, () => siteHistory.diff(c.req.param('sha'))));
+      // 对比里的改前 / 改后截图：经本服务转发公开仓里那次提交的图，浏览器不直连 GitHub（CSP 也只放同源）
+      app.get('/api/open-source-release/site/shot', async c => {
+        if (!authorizeRelease(c)) return c.json({ error: '请使用管理员登录访问开源发布' }, 403);
+        const ref = c.req.query('ref') ?? '', name = c.req.query('name') ?? '';
+        if (!/^[0-9a-f]{40}$/.test(ref) || !SITE_SHOT_NAME.test(name)) return c.json({ error: '截图参数不对' }, 400);
+        try {
+          const bytes = await siteHistory.shot(ref, name);
+          const type = name.endsWith('.png') ? 'image/png' : name.endsWith('.jpg') ? 'image/jpeg' : 'image/webp';
+          // 同一提交里的图永远不变：可以放心缓存
+          c.header('Cache-Control', 'private, max-age=604800, immutable');
+          return c.body(new Uint8Array(bytes), 200, { 'Content-Type': type, 'X-Content-Type-Options': 'nosniff' });
+        } catch (error) { return c.json({ error: String((error as Error).message).split('\n')[0]?.slice(0, 200) }, 404); }
+      });
     }
   }
 
@@ -1897,6 +1926,41 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     return c.body(new Uint8Array(payload.body), 200, headers);
   });
 
+  // 产物库「示例作品」（v4.35 A5）：可选应用关着时也能试玩，数据是虚构的，关掉就还原。只在有应用开关的实例上提供。
+  const challengeSample = appSwitches ? new ChallengeSample() : null;
+  if (challengeSample) {
+    options.shutdownSignal?.addEventListener('abort', () => challengeSample.dispose(), { once: true });
+    challengeSample.mount(app);
+  }
+  app.get('/api/artifact-samples', (c) => {
+    c.header('Cache-Control', 'private, no-store');
+    const off = appSwitches?.disabledIds();
+    const items = off ? ARTIFACT_SAMPLES.filter((sample) => off.has(sample.app) && artifacts.read(sample.id, 'index.html')) : [];
+    return c.json({ items: items.map(({ id, app: owner, category, name, emoji, summary }) => ({ id, app: owner, category, name, emoji, summary })) });
+  });
+  app.get('/samples/sample-mode.js', (c) => c.body(SAMPLE_MODE_JS, 200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'private, no-cache', 'x-content-type-options': 'nosniff' }));
+  app.get('/samples/*', (c) => {
+    if (!challengeSample) return c.json({ error: 'not found' }, 404);
+    const parts = new URL(c.req.url).pathname.slice('/samples/'.length).split('/').filter(Boolean);
+    const sample = sampleOf(parts.shift() ?? '');
+    if (!sample) return c.json({ error: 'not found' }, 404);
+    let rel = 'index.html';
+    try { rel = decodeURIComponent(parts.join('/')) || 'index.html'; } catch { return c.json({ error: 'not found' }, 404); }
+    const payload = artifacts.read(sample.id, rel);
+    if (!payload) return c.json({ error: 'not found' }, 404);
+    const page = rel === 'index.html';
+    // 每次打开试玩首页都换一份全新的虚构账本
+    if (page && sample.app === 'challenge') challengeSample.reset();
+    const body = page ? Buffer.from(withSampleScript(payload.body.toString('utf8'))) : payload.body;
+    return c.body(new Uint8Array(body), 200, {
+      'content-type': payload.type,
+      'cache-control': page ? 'private, no-store' : 'private, no-cache',
+      'content-security-policy': ARTIFACT_CSP,
+      'x-frame-options': 'SAMEORIGIN',
+      'x-content-type-options': 'nosniff',
+    });
+  });
+
   app.get("/games/*", (c) => {
     const pathname = new URL(c.req.url).pathname;
     const parts = pathname.slice("/games/".length).split("/").filter(Boolean);
@@ -1933,7 +1997,9 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     const file = archived ? url.pathname : STATIC[url.pathname] ?? BRAND_LOGO_STATIC[url.pathname];
     if (!file) return c.json({ error: "not found" }, 404);
     const ext = file.slice(file.lastIndexOf(".") + 1);
-    const content = archived ?? (url.pathname==='/' ? staticRelease.html : url.pathname==='/sw.js' ? staticRelease.worker : undefined) ?? readFileSync(join(PUBLIC_DIR, file));
+    const raw = archived ?? (url.pathname==='/' ? staticRelease.html : url.pathname==='/sw.js' ? staticRelease.worker : undefined) ?? readFileSync(join(PUBLIC_DIR, file));
+    // 公开版在 <html> 上标 data-edition：i18n.js 据此决定没手动选语言时是否跟随系统语言（完整实例默认中文）。
+    const content = url.pathname === '/' && appSwitchEdition === 'homebrew' ? markEdition(raw, appSwitchEdition) : raw;
     if(url.pathname==='/' && staticRelease.manifest)c.header('X-Pi-Web-Release',staticRelease.manifest.release);
     const digest = createHash("sha256").update(content).digest("hex");
     const representations=staticEncodings.get(digest,content);

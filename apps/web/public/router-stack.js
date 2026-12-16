@@ -1,4 +1,6 @@
 "use strict";
+// 多语言（v4.36）：正式页面由 i18n.js 提供；单独加载本文件时（测试）退回中文与北京时间。
+var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
 /*
  * 统一页面路由栈与小程序运行时（2026-12 重构）：
  *
@@ -323,8 +325,8 @@
       const fallbackExit = document.createElement("button");
       fallbackExit.type = "button";
       fallbackExit.className = "artifact-exit";
-      fallbackExit.setAttribute("aria-label", "离开小程序");
-      fallbackExit.title = "离开小程序（保留当前状态）";
+      fallbackExit.setAttribute("aria-label", _t("离开小程序"));
+      fallbackExit.title = _t("离开小程序（保留当前状态）");
       fallbackExit.innerHTML =
         '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg>';
       fallbackExit.addEventListener("click", () => leaveMiniApp());
@@ -370,13 +372,13 @@
       leftBarEl.className = "pi-miniapp-leftbar";
       leftBarEl.hidden = true;
       leftBarEl.setAttribute("role", "group");
-      leftBarEl.setAttribute("aria-label", "小程序导航");
+      leftBarEl.setAttribute("aria-label", _t("小程序导航"));
 
       leftBackBtn = document.createElement("button");
       leftBackBtn.type = "button";
       leftBackBtn.className = "pi-miniapp-leftbar__btn pi-miniapp-leftbar__back";
-      leftBackBtn.setAttribute("aria-label", "返回上一页");
-      leftBackBtn.title = "返回上一页";
+      leftBackBtn.setAttribute("aria-label", _t("返回上一页"));
+      leftBackBtn.title = _t("返回上一页");
       leftBackBtn.innerHTML =
         '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>';
       leftBackBtn.addEventListener("click", () => back());
@@ -388,8 +390,8 @@
       leftHomeBtn = document.createElement("button");
       leftHomeBtn.type = "button";
       leftHomeBtn.className = "pi-miniapp-leftbar__btn pi-miniapp-leftbar__home";
-      leftHomeBtn.setAttribute("aria-label", "返回小程序主页");
-      leftHomeBtn.title = "返回小程序主页";
+      leftHomeBtn.setAttribute("aria-label", _t("返回小程序主页"));
+      leftHomeBtn.title = _t("返回小程序主页");
       leftHomeBtn.innerHTML =
         '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5.5 9.5V20a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9.5"/></svg>';
       leftHomeBtn.addEventListener("click", () => miniAppHome());
@@ -403,8 +405,8 @@
       rightCapsuleEl.id = "pi-miniapp-capsule";
       rightCapsuleEl.className = "pi-miniapp-capsule";
       rightCapsuleEl.hidden = true;
-      rightCapsuleEl.setAttribute("aria-label", "离开小程序");
-      rightCapsuleEl.title = "离开小程序（回到发起入口，保留当前状态）";
+      rightCapsuleEl.setAttribute("aria-label", _t("离开小程序"));
+      rightCapsuleEl.title = _t("离开小程序（回到发起入口，保留当前状态）");
       rightCapsuleEl.innerHTML =
         '<span class="pi-miniapp-dot" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg></span>';
       rightCapsuleEl.addEventListener("click", () => leaveMiniApp());
@@ -852,7 +854,7 @@
         result: "failure",
         error_type: "unknown",
         reason,
-        error_detail: `${reason}（栈深 ${cursor + 1} / ${timeline.length}）`,
+        error_detail: _t("{reason}（栈深 {v2} / {length}）", { reason, v2: cursor + 1, length: timeline.length }),
         extra: { ...extra, depth: cursor + 1, entries: timeline.length },
       });
     } catch { /* 诊断本身出错不影响导航 */ }
@@ -1048,7 +1050,7 @@
         error_type: "unknown",
         reason: "rt-back-stuck",
         // 不写具体地址：route_template 已经带了路由形状（#/rt/:id），这里只留层数，不把会话 id 带进诊断
-        error_detail: `返回没离开（历史条目 ${info.entries}，浮层层数 ${info.overlays}）`,
+        error_detail: _t("返回没离开（历史条目 {entries}，浮层层数 {overlays}）", { entries: info.entries, overlays: info.overlays }),
         extra: { entries: info.entries, overlays: info.overlays, steps: info.steps },
       });
     } catch { /* 诊断本身出错不影响返回 */ }

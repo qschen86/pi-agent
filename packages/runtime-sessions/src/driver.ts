@@ -68,6 +68,12 @@ export interface StartTurnArgs {
   effort?: string;
   permissionMode?: PermissionMode;
   readOnlyRoom?: boolean;
+  /**
+   * 问答阶段出稿（v4.37）：会话仍是只读权限，但允许往 `dir`（仓库的 .ui-refinement-runs）写设计稿、
+   * 跑界面打磨的出稿脚本。只有 Pi（pi-read-only）和 Claude（plan → default + 草稿闸门）认这个字段。
+   * `readRoots`：出稿脚本所在的技能目录（Pi 沙箱只读放行）。
+   */
+  chatDraft?: { dir: string; readRoots?: string[] };
   prompt: string;
   images?: import("./attachments.js").DriverImage[];
   /**

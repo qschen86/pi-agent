@@ -122,6 +122,28 @@ export function grantView(g: DesignGrantRecord, activeNow: string | null): Sessi
   };
 }
 
+/**
+ * 问答阶段出稿（v4.37）：在问答会话里确认的高保真稿，「开始改」之后跟到能改文件的新会话——用户看来是同一个会话。
+ * 新会话（handoff.reason = upgrade）第一次读授权时，把来源问答会话的有效授权改记到新会话名下（新会话已有同应用授权的不动）。幂等。
+ */
+export interface UpgradeAwareSessions { binding(id: string): { handoff?: { reason?: string; from?: { platformSessionId?: string } } } | undefined }
+export function carryUpgradeGrants(storeRoot: string, sessionId: string, sessions: UpgradeAwareSessions | null | undefined): number {
+  if (!storeRoot || !sessions) return 0;
+  const handoff = sessions.binding(sessionId)?.handoff;
+  const from = handoff?.reason === 'upgrade' ? handoff.from?.platformSessionId : undefined;
+  if (!from || from === sessionId) return 0;
+  const grants = readGrants(storeRoot);
+  const own = new Set(grants.filter((g) => g.sessionId === sessionId && g.status === 'active').map((g) => g.appId));
+  let moved = 0;
+  const next = grants.map((g) => {
+    if (g.sessionId !== from || g.status !== 'active' || own.has(g.appId)) return g;
+    moved++;
+    return { ...g, sessionId };
+  });
+  if (moved) writeGrants(storeRoot, next);
+  return moved;
+}
+
 /** 会话的授权（每个应用只留最新一条有效的）。 */
 export function sessionGrantViews(storeRoot: string, sessionId: string): SessionDesignGrant[] {
   if (!storeRoot) return [];

@@ -84,3 +84,13 @@ export function runtimeRecordInstructions(access:{contextFile:string;clientPath:
 
 /** 注入给所有非只读/非评测会话的进程清理规范，避免 macOS/BSD pkill 误杀代理与后台服务。 */
 export const PROCESS_CLEANUP_INSTRUCTIONS = `进程清理规范：停止临时预览或测试进程时，优先按启动时记录的 PID 或精确监听端口（如 lsof -tiTCP:<port> -sTCP:LISTEN）停止，不要宽泛按路径或用户名批量杀进程。macOS/BSD 下的 pkill/pgrep 选项必须写在匹配词之前，严禁写成 pkill -f <pattern> -u $USER 这类把选项放在匹配词之后的命令（后面的 -u、$USER 会被当成 OR 匹配词，误杀本机代理、隧道和后台服务）。`;
+
+/** 问答会话里 AI 提交「执行计划」（Claude ExitPlanMode）时平台自动拒绝，回给 AI 的说明 */
+export const CHAT_PLAN_EXIT_DENIED = "这是问答阶段，平台不批准「执行计划」，也不能在这里改文件。需要改文件时，先在回复里说清楚要做什么，并在末尾问用户「要我开始改吗？」；用户同意后平台会换成能改文件的状态。";
+/** 问答会话（mode=chat，v4.37）：只读，需要改文件时先问用户；用户同意后平台在后台换成能改文件的会话。 */
+export const CHAT_MODE_INSTRUCTIONS = `【会话状态】这是问答阶段：你只能读文件、搜索、查资料，不能修改任何文件，也不要尝试修改、提交或部署，不要提交「执行计划」类请求。需要改文件才能完成时（出设计稿 / 原型也要写文件，同样算），先把要做什么说清楚，再在回复末尾问一句「要我开始改吗？」；用户同意后，平台会自动换成能改文件的状态并把这段对话交过去，你不用解释这个过程，也不要提「会话切换」「升级」之类的词。`;
+/**
+ * 问答会话可出稿的版本（Pi / Claude，v4.37 问答出稿）：唯一能写的是仓库根目录的 .ui-refinement-runs/，
+ * 只能跑界面打磨的出稿脚本；平台闸门见 packages/pi-runtime/src/chat-draft-policy.mjs。
+ */
+export const CHAT_MODE_DRAFT_INSTRUCTIONS = `【会话状态】这是问答阶段：你可以读文件、搜索、查资料。唯一能写的地方是仓库根目录下的 .ui-refinement-runs/（设计稿草稿区，不入库）：用户要设计稿 / 原型 / 方案时，按「界面打磨」技能把屏文件和 manifest 写在这里，再用技能自带的出稿脚本（draft / preview / start-target / capture-page / style read·audit / resolve-target）生成 preview.html，出稿不用先问。用户要你记住长期偏好时，照常写你自己的长期记忆（本项目记忆目录里的 .md，或自带的记忆工具），也不用先问。除此之外不能修改任何文件，也不要尝试改代码、提交或部署，不要提交「执行计划」类请求；草稿区以外的写入和出稿脚本以外的命令会被平台拦下（只读命令照常可用）。需要改代码才能完成时，先把要做什么说清楚，再在回复末尾问一句「要我开始改吗？」；用户同意后，平台会自动换成能改文件的状态并把这段对话交过去，你不用解释这个过程，也不要提「会话切换」「升级」之类的词。`;

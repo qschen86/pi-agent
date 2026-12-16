@@ -1,5 +1,6 @@
 import {screenshotViolation} from "./screenshot-policy.mjs";
 import {scanViolation} from "./scan-policy.mjs";
+import {chatDraftViolation} from "./chat-draft-policy.mjs";
 /** Standalone extension copied into a host-owned, read-only guard directory. */
 import { realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -50,7 +51,13 @@ export function worktreeWriteViolation(guard: PiWorktreeWriteGuard, input: Recor
 }
 
 export interface PiCommunityGate { tools: string[]; ready(): boolean }
-export function createPiToolGate(mode: string, community?: PiCommunityGate, nativeMemory = false, factsEnabled=false, worktreeGuard?: PiWorktreeWriteGuard | "invalid") {
+/** 问答阶段的草稿区（只读会话专用）：write / edit / bash 只能落在这个目录，规则见 chat-draft-policy.mjs；OS 沙箱另外只放行这个目录。 */
+export interface PiChatDraftGuard { cwd: string; draftDir: string }
+export function parsePiChatDraftGuard(raw: string | undefined, cwd: string): PiChatDraftGuard | undefined {
+  if (!raw || !isAbsolute(raw)) return;
+  return { cwd, draftDir: canon(raw) };
+}
+export function createPiToolGate(mode: string, community?: PiCommunityGate, nativeMemory = false, factsEnabled=false, worktreeGuard?: PiWorktreeWriteGuard | "invalid", chatDraft?: PiChatDraftGuard) {
   const seen = new Set<string>();
   return async (event: ToolCall, ctx: ToolContext): Promise<Block | undefined> => {
     const deny = (reason: string): Block => ({ block: true, reason });
@@ -73,10 +80,18 @@ export function createPiToolGate(mode: string, community?: PiCommunityGate, nati
       if (!event.toolCallId || seen.has(event.toolCallId) || !ctx.hasUI) return deny("Duplicate, missing or unavailable host execution request");
       seen.add(event.toolCallId); return;
     }
-    if (!MUTATION_TOOLS.has(event.toolName) && !community?.tools.includes(event.toolName) && !(nativeMemory && mode === "pi-native" && (MEMORY_TOOLS.has(event.toolName)||factsEnabled&&event.toolName==='memory_fact_submit'))) return deny("Unrecognized tool is not authorized");
-    if (mode === "pi-read-only") return deny("Read-only conversation");
+    // Pi 自带记忆：原生权限会话放行；问答阶段（只读会话带草稿区）也放行，记忆库写入由 OS 沙箱单独放开
+    const memoryTool = nativeMemory && (MEMORY_TOOLS.has(event.toolName) || factsEnabled && event.toolName === 'memory_fact_submit');
+    if (!MUTATION_TOOLS.has(event.toolName) && !community?.tools.includes(event.toolName) && !(memoryTool && (mode === "pi-native" || mode === "pi-read-only" && chatDraft))) return deny("Unrecognized tool is not authorized");
+    if (mode === "pi-read-only" && !(chatDraft && (MUTATION_TOOLS.has(event.toolName) || memoryTool))) return deny("Read-only conversation");
     if (!event.toolCallId || seen.has(event.toolCallId)) return deny("Duplicate or missing tool call ID");
     seen.add(event.toolCallId);
+    // 问答出稿：只读会话里的写入与命令只认草稿区规则，通过就直接执行（不弹审批，OS 沙箱兜底）
+    if (mode === "pi-read-only") {
+      if (memoryTool) return;
+      const reason = chatDraftViolation(event.toolName, event.input ?? {}, chatDraft!);
+      return reason ? deny(reason) : undefined;
+    }
     if (worktreeGuard && WRITE_PATH_TOOLS.has(event.toolName)) {
       const reason = worktreeGuard === "invalid" ? "Worktree write guard configuration is invalid" : worktreeWriteViolation(worktreeGuard, event.input ?? {});
       if (reason) return deny(reason);
@@ -132,7 +147,9 @@ export default function install(pi: {
     if (!pi.registerTool) throw new Error("Pi host execution requires registerTool support");
     pi.registerTool(createPiEscalationTool());
   }
-  pi.on("tool_call", createPiToolGate(process.env["PI_CHAT_PERMISSION_MODE"] ?? "pi-read-only", community, nativeMemory,factsEnabled, parsePiWorktreeWriteGuard(process.env["PI_CHAT_WORKTREE_GUARD"])));
+  const gateMode = process.env["PI_CHAT_PERMISSION_MODE"] ?? "pi-read-only";
+  const chatDraft = gateMode === "pi-read-only" ? parsePiChatDraftGuard(process.env["PI_CHAT_DRAFT_DIR"], process.cwd()) : undefined;
+  pi.on("tool_call", createPiToolGate(gateMode, community, nativeMemory,factsEnabled, parsePiWorktreeWriteGuard(process.env["PI_CHAT_WORKTREE_GUARD"]), chatDraft));
   pi.on("session_start", (_event, ctx) => {
     if(process.env.PI_CAPABILITY_SOCKET && ["capability_search","capability_describe","capability_invoke"].some(name=>!pi.getActiveTools?.().includes(name)))throw new Error("Capability gateway tools missing from active Pi inventory");
     if(process.env.PI_PLATFORM_BROWSER_SOCKET&&!pi.getActiveTools?.().includes("platform_browser"))throw new Error("Platform browser tool missing from active Pi inventory");

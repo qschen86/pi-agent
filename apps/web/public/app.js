@@ -1,4 +1,6 @@
 "use strict";
+// 多语言（v4.36）：正式页面由 i18n.js 提供；单独加载本文件时（测试）退回中文与北京时间。
+var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
 /*
  * pi-agent 控制台前端（无框架）。
  * 安全约定：所有动态内容一律经 h() 以 textContent 写入，从不拼接 HTML 字符串——
@@ -108,21 +110,21 @@ const piHarness = {
    * 待你处理：有待办时是一张入口卡（件数 + 类别标签 + 去处理），逐条处理在二级页；没有时只占一行「一切正常」。
    * kinds: [[标签, 件数, tone]]；okTitle / okText 是没有待办时的那一行。
    */
-  todo({ id = "dvh-todo", count, href, onclick, attrs = {}, detail, kinds = [], okTitle = "一切正常", okText = "", okTone = "ok", okBadge = "正常" }) {
+  todo({ id = "dvh-todo", count, href, onclick, attrs = {}, detail, kinds = [], okTitle = _t("一切正常"), okText = "", okTone = "ok", okBadge = _t("正常") }) {
     const body = count > 0
       ? h("div", { class: "card settings-rows dvh-rows" },
           h(href ? "a" : "button", { ...attrs, ...(href ? { href } : { type: "button" }), class: "settings-row settings-row-link dvh-row dvh-todo-entry", onclick },
             h("span", { class: "settings-row-text" },
-              h("span", { class: "dvh-row-title" }, h("b", {}, `有 ${count} 件事等你处理`)),
+              h("span", { class: "dvh-row-title" }, h("b", {}, _t("有 {count} 件事等你处理", { count }))),
               detail ? h("p", { class: "dvh-reason" }, detail) : null,
               kinds.length ? h("span", { class: "dvh-tags" }, ...kinds.map(([label, n, tone]) => piHarness.badge(tone, `${label} ${n}`))) : null),
-            h("span", { class: "dvh-count" }, "去处理"), piHarness.chev()))
+            h("span", { class: "dvh-count" }, _t("去处理")), piHarness.chev()))
       : h("div", { class: "card settings-rows dvh-rows" },
           h("div", { class: "settings-row dvh-row dvh-todo-ok", role: "status" },
             h("span", { class: "settings-row-text" },
               h("span", { class: "dvh-row-title" }, h("b", {}, okTitle), okBadge ? piHarness.badge(okTone, okBadge) : null),
               okText ? h("p", { class: "dvh-reason" }, okText) : null)));
-    return piHarness.section(id, "待你处理", "", body);
+    return piHarness.section(id, _t("待你处理"), "", body);
   },
   /** 概况：固定三格（标签 / 数字 / 对比），下面最多一行灰字补充；note 可以是节点（如可点的说明行）。 */
   stats(cells, note) {
@@ -144,7 +146,7 @@ async function api(path, options = {}) {
     const ticket = result.ticket;
     options.onDeploymentWait?.();
     // 排队状态在输入区就地展示，读屏播报不受 toast 场景开关影响。
-    announce("消息已排队，部署完成后自动发送");
+    announce(_t("消息已排队，部署完成后自动发送"));
     // Only poll an accepted durable ticket. Never blindly retry an uncertain POST.
     while (result?.deploymentQueued) {
       await new Promise(resolve => setTimeout(resolve, 1500));
@@ -492,9 +494,9 @@ const readAbortError = () => new DOMException("Aborted", "AbortError");
 // 前者保留原始错误、按瞬时失败重试（status 502 仍走 retryTransientRead），后者说明响应确实不完整。
 // 遥测用 code 区分两者，不再都记成同一条「响应内容不完整」。
 function incompleteReadError(read, cause) {
-  if (!read) return new Error("提交响应不完整，请核对真实状态");
+  if (!read) return new Error(_t("提交响应不完整，请核对真实状态"));
   const invalid = cause instanceof SyntaxError;
-  const error = new Error(invalid ? "响应格式错误，请重新读取" : "响应读取中断，请重新读取");
+  const error = new Error(invalid ? _t("响应格式错误，请重新读取") : _t("响应读取中断，请重新读取"));
   error.code = invalid ? "RESPONSE_INVALID" : "READ_INTERRUPTED";
   error.status = 502;
   error.cause = cause;
@@ -571,7 +573,7 @@ async function requestJsonOnce(path, options = {}) {
   const failTimeout = () => {
     if (timeoutSettled || timedOut) return;
     timedOut = true; timeoutSettled = true; clearReadTimer();
-    const error = new Error("读取超时，请局部重试"); error.status = 408;
+    const error = new Error(_t("读取超时，请局部重试")); error.status = 408;
     rejectTimeout?.(error);
     controller?.abort();
   };
@@ -649,7 +651,7 @@ async function requestJsonOnce(path, options = {}) {
       if (res.status === 401) {
         if (typeof window.dispatchEvent === "function") window.dispatchEvent(new Event("pi-gui-auth-failure"));
         noteGuiAuthFailure(path);
-        const error = new Error("登录已失效，请重新登录"); error.status = 401; throw error;
+        const error = new Error(_t("登录已失效，请重新登录")); error.status = 401; throw error;
       }
       // 响应体读取仍属于网络阶段；读完立即停表，后面的 JSON 解析是本地 CPU 成本。
       const bodyAt=performance.now();
@@ -674,7 +676,7 @@ async function requestJsonOnce(path, options = {}) {
         finally { bodyMs = 0; decodeMs=performance.now()-bodyAt; stopReadTimer(); }
       }
       if (!res.ok) {
-        const err = new Error(body.error || `请求失败（${res.status}）`);
+        const err = new Error(body.error || _t("请求失败（{status}）", { status: res.status }));
         err.code = body.code;
         err.details = body.details;
         err.status = res.status;
@@ -782,11 +784,11 @@ if (typeof window !== 'undefined' && window.addEventListener) {
   });
 }
 function minutesLeft(iso) {
-  if (!iso) return "等待你处理，不自动超时";
+  if (!iso) return _t("等待你处理，不自动超时");
   const ms = Date.parse(iso) - Date.now();
-  if (!(ms > 0)) return "即将按拒绝处理";
+  if (!(ms > 0)) return _t("即将按拒绝处理");
   const m = Math.floor(ms / 60000), s = Math.floor((ms % 60000) / 1000);
-  return `${m} 分 ${String(s).padStart(2, "0")} 秒内未处理将按拒绝`;
+  return _t("{m} 分 {v2} 秒内未处理将按拒绝", { m, v2: String(s).padStart(2, "0") });
 }
 
 /**
@@ -797,7 +799,7 @@ function pickButton(key, label, body, onPicked) {
   const busy = ui.picking === key;
   const btn = h("button", {
     class: "btn small-btn", type: "button", disabled: Boolean(ui.picking),
-    title: "打开本机的文件夹选择器",
+    title: _t("打开本机的文件夹选择器"),
     onclick: async () => {
       ui.picking = key;
       delete ui.pickError[key];
@@ -809,7 +811,7 @@ function pickButton(key, label, body, onPicked) {
       ui.picking = "";
       renderMain();
     }
-  }, busy ? "等待选择…" : label);
+  }, busy ? _t("等待选择…") : label);
   const err = ui.pickError[key];
   return [btn, err ? h("span", { class: "field-error" }, err) : null];
 }
@@ -946,10 +948,10 @@ function route() {
     if (raw === "memory" && extra === "pipeline") { location.replace("#/settings/memoryharness/config"); return; }
     if (raw === "memory") { location.replace("#/settings/memoryharness/library"); return; }
     // 平台设置（三组）与应用设置（每个应用一页）；extra 只对运行时详情、安装历史、部署历史和具体应用放行。
-    const extraOk = !extra || (raw === "runtimes" && extra === "models") || (raw === "enhancement" && (extra === "skills" || /^account-[A-Za-z0-9_-]+$/.test(extra) || /^connect-[a-z0-9-]+$/.test(extra))) || (raw === "upgrades" && ["runtime", "app", "frontend"].includes(extra)) || (raw === "version" && extra === "all") || (raw === "appversion" && extra === "installs") || (raw === "runtimeupdates" && ["pi", "claude-code", "codex", "antigravity", "qodercn"].includes(extra)) || raw === "selfheal" || (raw === "designharness" && (/^(layer|file|quote)-\d+(-from-\d+)?$/.test(extra) || /^(rules|records|todos|app-[a-z][a-z0-9-]*|approve-[a-z][a-z0-9-]*-r\d{4,})$/.test(extra))) || (raw === "securityharness" && /^(?:file-\d+|switches|lexicon|allowlist|rules|pipeline)$/.test(extra)) || (raw === "devharness" && /^(?:stuck|trend|rework|quality|all|c-[A-Za-z0-9_-]{1,80})$/.test(extra)) || (raw === "memoryharness" && /^(?:library|config|todos|rules|t-[A-Za-z0-9_-]{1,80}|r-[A-Za-z0-9-]{1,80}__[A-Za-z0-9_-]{1,80})$/.test(extra)) || (raw === "application" && /^[a-z][a-z0-9-]*$/.test(extra));
+    const extraOk = !extra || (raw === "runtimes" && extra === "models") || (raw === "enhancement" && (extra === "skills" || /^account-[A-Za-z0-9_-]+$/.test(extra) || /^connect-[a-z0-9-]+$/.test(extra))) || (raw === "upgrades" && ["runtime", "app", "frontend"].includes(extra)) || (raw === "version" && extra === "all") || (raw === "appversion" && extra === "installs") || (raw === "runtimeupdates" && ["pi", "claude-code", "codex", "antigravity", "qodercn"].includes(extra)) || raw === "selfheal" || (raw === "designharness" && (/^(layer|file|quote)-\d+(-from-\d+)?$/.test(extra) || /^(rules|records|todos|app-[a-z][a-z0-9-]*|approve-[a-z][a-z0-9-]*-r\d{4,})$/.test(extra))) || (raw === "securityharness" && /^(?:file-\d+|switches|lexicon|allowlist|rules|pipeline)$/.test(extra)) || (raw === "devharness" && /^(?:stuck|trend|rework|quality|all|c-[A-Za-z0-9_-]{1,80})$/.test(extra)) || (raw === "memoryharness" && /^(?:library|config|todos|rules|more|t-[A-Za-z0-9_-]{1,80}|r-[A-Za-z0-9-]{1,80}__[A-Za-z0-9_-]{1,80})$/.test(extra)) || (raw === "application" && /^[a-z][a-z0-9-]*$/.test(extra));
     // 旧的「MCP 服务」子页已经并入服务连接；跳到旧地址时回到服务连接页，而不是空白路由。
     if (raw === "enhancement" && extra === "mcp") { location.replace("#/settings/enhancement"); return; }
-    if (!["home", "enhancement", "upgrades", "reply", "notifications", "permissions", "login", "connectionaudit", "collections", "apps", "runtimes", "skills", "remote", "theme", "stats", "selfheal", "designharness", "securityharness", "devharness", "memoryharness", "scheduled", "runtimeupdates", "version", "appversion", "application", "pages"].includes(raw) || !extraOk) { location.replace("#/settings"); return; }
+    if (!["home", "enhancement", "upgrades", "reply", "notifications", "permissions", "login", "connectionaudit", "collections", "apps", "runtimes", "skills", "remote", "theme", "language", "stats", "selfheal", "designharness", "securityharness", "devharness", "memoryharness", "quality", "scheduled", "runtimeupdates", "version", "appversion", "application", "pages"].includes(raw) || !extraOk) { location.replace("#/settings"); return; }
     const wanted = raw;
     if (previousView !== "settings") {
       // 来路只在「向前进入设置」时记。从设置里点出去的页面（如新建会话）按返回退回设置时不改它，
@@ -989,7 +991,7 @@ function route() {
   else if (hash === "#/artifacts/apps/position-guard") { location.replace("#/position-guard"); return; }
   else if (hash === "#/position-guard") { ui.view = "position-guard"; }
   else if (hash === "#/ledger") { ui.view = "ledger"; }
-  else if (/^#\/open-source-release(?:\/(?:flow|detail\/[^/?#]+))?$/.test(hash) && window.piRouteModules?.has("open-source-release")) { ui.view = "open-source-release"; }
+  else if (/^#\/open-source-release(?:\/(?:flow|site(?:\/[0-9a-f]{40})?|detail\/[^/?#]+))?$/.test(hash) && window.piRouteModules?.has("open-source-release")) { ui.view = "open-source-release"; }
   else if (hash === "#/footprints" && window.piRouteModules?.has("footprints")) { ui.view = "footprints"; }
   else if (/^#\/web-x(?:\/(?:settings|records))?$/.test(hash)) { ui.view = "web-x"; }
   else if (artifactEval) { ui.view = "artifacts"; ui.artifactGame = null; ui.artifactEval = { suite: artifactEval[1], case: artifactEval[2], compare: artifactEval[3] ? artifactEval[3].split("+") : null }; }
@@ -1223,9 +1225,9 @@ function renderRouteFeature(view, fallback) {
   const state = loader.state(view);
   if (state === 'ready') return loader.module(view).render();
   if (view === 'rt-detail' && state !== 'error') return renderRtLoadingWorkbench();
-  return h('section', { class: 'card route-loading', 'aria-label': '页面加载' },
-    h('p', { role: state === 'error' ? 'alert' : 'status' }, state === 'error' ? '页面未能加载，请重试。若版本已过期，请先保存草稿再更新页面。' : '正在打开页面…'),
-    state === 'error' ? h('button', { class: 'btn', type: 'button', onclick: () => { ui.pageError = ''; void refresh({ main: true }); } }, '重试加载') : null);
+  return h('section', { class: 'card route-loading', 'aria-label': _t('页面加载') },
+    h('p', { role: state === 'error' ? 'alert' : 'status' }, state === 'error' ? _t('页面未能加载，请重试。若版本已过期，请先保存草稿再更新页面。') : _t('正在打开页面…')),
+    state === 'error' ? h('button', { class: 'btn', type: 'button', onclick: () => { ui.pageError = ''; void refresh({ main: true }); } }, _t('重试加载')) : null);
 }
 
 function renderMain() {
@@ -1256,23 +1258,23 @@ function renderMain() {
   if (typeof rtDisposeMessageNavigators === 'function') rtDisposeMessageNavigators();
   const next =
     ui.view === "resources" ? renderRouteFeature("resources", () => renderResources())
-      : ui.view === "artifacts" ? (typeof renderArtifacts === "function" ? renderArtifacts() : h("div", { class: "empty" }, "加载中…"))
-      : ui.view === "communications" ? renderRouteFeature("communications", () => h("div", {class:"empty"}, "正在打开通讯录…"))
-      : ui.view === "position-guard" ? renderRouteFeature("position-guard", () => window.renderPositionGuard ? window.renderPositionGuard() : h("div", { class: "empty" }, "加载中…"))
-      : ui.view === "ledger" ? renderRouteFeature("ledger", () => typeof renderLedger === "function" ? renderLedger() : h("div", { class: "empty" }, "加载中…"))
-      : ui.view === "open-source-release" ? renderRouteFeature("open-source-release", () => h("div", { class: "empty" }, "加载中…"))
-      : ui.view === "footprints" ? renderRouteFeature("footprints", () => h("div", { class: "empty" }, "正在打开年度足迹…"))
-      : ui.view === "web-x" ? renderRouteFeature("web-x", () => h("div", { class: "empty" }, "加载中…"))
-      : ui.view === "stats" ? renderRouteFeature("stats", () => h("div", { class: "empty" }, "加载中…"))
-      : ui.view === "memory" ? renderRouteFeature("memory", () => h("div", { class: "empty" }, "加载中…"))
-      : ui.view === "note-relations" ? renderRouteFeature("note-relations", () => typeof renderNoteRelations === "function" ? renderNoteRelations() : h("p", {}, "加载中…"))
-      : ui.view === "notes" ? renderRouteFeature("notes", () => typeof renderNotes === "function" ? renderNotes() : h("div", { class: "empty" }, "加载中…"))
+      : ui.view === "artifacts" ? (typeof renderArtifacts === "function" ? renderArtifacts() : h("div", { class: "empty" }, _t("加载中…")))
+      : ui.view === "communications" ? renderRouteFeature("communications", () => h("div", {class:"empty"}, _t("正在打开通讯录…")))
+      : ui.view === "position-guard" ? renderRouteFeature("position-guard", () => window.renderPositionGuard ? window.renderPositionGuard() : h("div", { class: "empty" }, _t("加载中…")))
+      : ui.view === "ledger" ? renderRouteFeature("ledger", () => typeof renderLedger === "function" ? renderLedger() : h("div", { class: "empty" }, _t("加载中…")))
+      : ui.view === "open-source-release" ? renderRouteFeature("open-source-release", () => h("div", { class: "empty" }, _t("加载中…")))
+      : ui.view === "footprints" ? renderRouteFeature("footprints", () => h("div", { class: "empty" }, _t("正在打开年度足迹…")))
+      : ui.view === "web-x" ? renderRouteFeature("web-x", () => h("div", { class: "empty" }, _t("加载中…")))
+      : ui.view === "stats" ? renderRouteFeature("stats", () => h("div", { class: "empty" }, _t("加载中…")))
+      : ui.view === "memory" ? renderRouteFeature("memory", () => h("div", { class: "empty" }, _t("加载中…")))
+      : ui.view === "note-relations" ? renderRouteFeature("note-relations", () => typeof renderNoteRelations === "function" ? renderNoteRelations() : h("p", {}, _t("加载中…")))
+      : ui.view === "notes" ? renderRouteFeature("notes", () => typeof renderNotes === "function" ? renderNotes() : h("div", { class: "empty" }, _t("加载中…")))
       : ui.view === "rt-new" ? renderRouteFeature("rt-new", () => renderRtNewWorkbench())
       : ui.view === "rt-room" ? renderRouteFeature("room", () => renderRoom())
       : ui.view === "rt-room-new" ? renderRouteFeature("room", () => renderRoomNew())
       : ui.view === "rt-compare" ? renderRouteFeature("rt-compare", () => renderRtCompareWorkbench())
       : ui.view === "runtimes" ? renderRouteFeature("runtimes", () => renderRuntimes())
-      : ui.view === "settings" ? renderRouteFeature("settings", () => h("div", { class: "empty" }, "正在打开设置…"))
+      : ui.view === "settings" ? renderRouteFeature("settings", () => h("div", { class: "empty" }, _t("正在打开设置…")))
       : renderRouteFeature(pageModule("rt"), () => renderRtWorkbench());
   // 游戏播放层会返回已经在页面上的同一个节点：摘下再装回 iframe 会重新加载，游戏状态就丢了
   if (!(main.childNodes.length === 1 && main.firstChild === next)) main.replaceChildren(next);
@@ -1324,12 +1326,12 @@ function syncPageStatus() {
   const modulePending = window.piRouteModules?.has(pageModule(ui.view)) && window.piRouteModules.state(pageModule(ui.view)) !== 'ready';
   const alert = ui.authRequired || (!modulePending && ui.pageError);
   const loading = !alert && !rtMode && !modulePending && (ui.pageLoading || ui.pageStale);
-  const label = ui.pageStale ? "正在更新；当前为之前读取的内容" : "正在读取…";
+  const label = ui.pageStale ? _t("正在更新；当前为之前读取的内容") : _t("正在读取…");
   const next = alert
     ? h("div", { class: `page-status error${rtMode ? " page-status-float" : " page-status-toast"}${ui.authRequired ? " auth-required" : ""}`, role: ui.authRequired ? "alert" : "status" },
-      ui.authRequired ? "登录已失效；请在新标签页重新登录，当前输入仍保留。" : `${ui.pageStale ? "保留之前内容；" : ""}读取失败：${ui.pageError}`,
-      ui.authRequired ? h("a", {class:"btn small",href:location.href,target:"_blank",rel:"noopener"},"重新登录") : null,
-      h("button", {class:"btn small",onclick:()=>refresh({main:true,force:true})},ui.authRequired ? "已登录，重试" : "重试读取"))
+      ui.authRequired ? _t("登录已失效；请在新标签页重新登录，当前输入仍保留。") : _t("{v1}读取失败：{pageError}", { v1: ui.pageStale ? _t("保留之前内容；") : "", pageError: ui.pageError }),
+      ui.authRequired ? h("a", {class:"btn small",href:location.href,target:"_blank",rel:"noopener"},_t("重新登录")) : null,
+      h("button", {class:"btn small",onclick:()=>refresh({main:true,force:true})},ui.authRequired ? _t("已登录，重试") : _t("重试读取")))
     : loading ? h("span", { class: "page-status page-status-inline", role: "status", title: label }, h("span", { class: "sr-only" }, label)) : null;
   // 同一种提示还在就不动它，免得每次局部重绘都重播入场动画
   const same = old && next && old.className === next.className && old.textContent === next.textContent && old.getAttribute("aria-label") === next.getAttribute("aria-label") && old.title === next.title;
@@ -1401,10 +1403,10 @@ function connect() {
     const menuStatus = document.querySelector('.nav-connection-status');
     if (menuStatus) menuStatus.textContent = label;
     conn.title = label;
-    conn.setAttribute("aria-label", conn.disabled ? label : `${label}，查看连接说明`);
+    conn.setAttribute("aria-label", conn.disabled ? label : _t("{label}，查看连接说明", { label }));
     detailText.textContent = explanation;
   };
-  setStatus("connecting", "连接中…", "连接中：正在建立实时连接。");
+  setStatus("connecting", _t("连接中…"), _t("连接中：正在建立实时连接。"));
   detail.addEventListener("beforetoggle", event => {
     conn.setAttribute("aria-expanded", String(event.newState === "open"));
     if (event.newState === "open") {
@@ -1419,14 +1421,14 @@ function connect() {
     closedProbe?.controller.abort(); closedProbe = null;
     loggedOut = true; clearTimeout(retryTimer); retryTimer = null; conn.dataset.lost = "1";
     es?.close?.();
-    setStatus("reconnecting", "需要重新登录", "登录已失效；在新标签页重新登录后，回到此页恢复连接，当前输入仍保留。");
+    setStatus("reconnecting", _t("需要重新登录"), _t("登录已失效；在新标签页重新登录后，回到此页恢复连接，当前输入仍保留。"));
   };
   document.addEventListener("gui-auth-required", requireLogin);
   document.addEventListener("gui-auth-restored", () => { if (loggedOut) { loggedOut = false; open(); } });
   const markLost = () => {
-    if (!conn.dataset.lost) announce("实时连接中断，正在重连；已输入的内容不会丢");
+    if (!conn.dataset.lost) announce(_t("实时连接中断，正在重连；已输入的内容不会丢"));
     conn.dataset.lost = "1";
-    setStatus("reconnecting", "连接中断，重连中…", "实时连接中断，正在自动重连；已输入的内容不会丢失。");
+    setStatus("reconnecting", _t("连接中断，重连中…"), _t("实时连接中断，正在自动重连；已输入的内容不会丢失。"));
   };
   /*
    * 断线恢复后的核对只做一次。回前台、浏览器的自动重连和这里的退避可能在同一两秒内
@@ -1459,9 +1461,9 @@ function connect() {
       clearTimeout(handoffTimer); handoffTimer = null;
       const reconnecting = !!conn.dataset.lost || handoffReconcile;
       handoffReconcile = false;
-      if (reconnecting) announce("实时连接已恢复");
+      if (reconnecting) announce(_t("实时连接已恢复"));
       delete conn.dataset.lost;
-      setStatus("live", "实时连接", "实时连接正常：页面会自动接收最新状态。");
+      setStatus("live", _t("实时连接"), _t("实时连接正常：页面会自动接收最新状态。"));
       // 首次打开由 route() 加载；只有真断过才重新核对，避免启动时拉取两轮。
       // 多次 open 在冷却窗口内只核对一次，不再让目录 / 会话 / 待办各自重读。
       if (reconnecting) void reconcileAfterReconnect();
@@ -1498,8 +1500,8 @@ function connect() {
       // 切网/回前台可能已替换了流；旧连接的迟到 401 不能影响新连接。
       if (stream !== es || closedProbe !== probe || loggedOut) return;
       if (res.status === 401) {
-        if (typeof noteGuiAuthFailure === "function") noteGuiAuthFailure("/api/auth/sessions（实时连接）");
-        else window.sessionNotifications?.noteAuthFailure?.("/api/auth/sessions（实时连接）");
+        if (typeof noteGuiAuthFailure === "function") noteGuiAuthFailure(_t("/api/auth/sessions（实时连接）"));
+        else window.sessionNotifications?.noteAuthFailure?.(_t("/api/auth/sessions（实时连接）"));
         requireLogin();
         return;
       }

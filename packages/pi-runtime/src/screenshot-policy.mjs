@@ -1,6 +1,8 @@
 /** Shared pre-execution policy. Heuristic prevention, not an adversarial code sandbox. */
 import {readFileSync, statSync} from 'node:fs';
 import {resolve,relative,isAbsolute} from 'node:path';
+// 英文会话用的同一条规则（多语言 v4.36，见 runtime-sessions/src/platform-prompts-en.ts）；改中文版时同步改这里。
+export const SCREENSHOT_INSTRUCTIONS_EN = `Platform browser acceptance: you must use the platform_browser tool (see its description); do not write or run ad-hoc Playwright/Puppeteer/capture scripts or work around it with shell/code (the project's existing regression tests are the exception); if the tool is unavailable, say so truthfully. Opening console.example.com signs in for acceptance automatically, so never ask for a password; if it stops at the sign-in page, report that truthfully. Captured images in your report must cite the original path and receiptId (the platform verifies the hash).`;
 export const SCREENSHOT_INSTRUCTIONS = `平台浏览器验收：必须用 platform_browser 工具（用法见工具描述），禁止临时写/跑 Playwright/Puppeteer/截图脚本或用 shell/代码绕过（项目既有回归测试除外）；工具不可用时如实报告。打开 console.example.com 已自动带验收登录，勿要密码，停在登录页如实报告。汇报截图须引用原始路径与 receiptId（平台校验哈希）。`;
 const capture = /(?:\.screenshot\s*\(|\[\s*["']screenshot["']\s*\]\s*\(|\bsave_screenshot\s*\(|\bget_screenshot_as_\w+|\bPage\.captureScreenshot\b|\bcapture_screenshot\s*\(|\b(?:playwright|puppeteer)\b[^\n]*\bscreenshot\b|\bscreencapture\b|--screenshot(?:=|\s))/i;
 const runner = /\b(?:node|tsx|ts-node|python[\d.]*|bash|sh|zsh|deno|bun)\b([^\n;&|]*)/g;
