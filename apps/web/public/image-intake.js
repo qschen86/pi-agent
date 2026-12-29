@@ -8,6 +8,8 @@
   const active = new Map(), releases = new Map(), sessionUploads = new Set();
   let renewTimer, dismissTimer, dismissTick, dismissAt = 0, previewUrl;
   let linkPreview;
+  /** 笔记（含待办）关着或没带：图片和链接只能放进新会话，不给「记录待办」。 */
+  const notesOff = () => window.piApps?.isOff?.('notes') === true;
   const LINK_GLYPH = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="#8a8a85" stroke-width="1.8" stroke-linecap="round"><path d="m10 14 4-4M8 16l-1 1a4 4 0 0 1-6-6l5-5a4 4 0 0 1 6 0M16 8l1-1a4 4 0 0 1 6 6l-5 5a4 4 0 0 1-6 0"/></svg>');
   function linkIcon(item) {
     const img = document.createElement('img'); img.alt = ''; img.src = item.favicon || LINK_GLYPH;
@@ -107,12 +109,14 @@
       content.append(title, host); preview.append(mark, content); panel.append(preview);
       if (notice) { const message = document.createElement('p'); message.textContent = notice; panel.append(message); }
       const actions = document.createElement('div'); actions.className = 'link-intake-actions';
-      const todo = button('记录待办', () => act('notes')); todo.classList.add('primary');
-      actions.append(todo, button('发起会话', () => act('session')), button('忽略', ignorePending)); panel.append(actions);
+      // 笔记（含待办）关着时不给「记录待办」，发起会话升为主按钮
+      if (notesOff()) { const start = button('发起会话', () => act('session')); start.classList.add('primary'); actions.append(start, button('忽略', ignorePending)); }
+      else { const todo = button('记录待办', () => act('notes')); todo.classList.add('primary'); actions.append(todo, button('发起会话', () => act('session')), button('忽略', ignorePending)); }
+      panel.append(actions);
       document.body.append(panel); updateCountdown(); return;
     }
     const text = document.createElement('p'); text.setAttribute('role', 'status'); text.setAttribute('aria-live', 'polite');
-    text.textContent = pending.append ? '已有未保存内容，是否追加图片？' : pending.source === 'share' ? '收到一张系统分享图片，确认后加入待办草稿' : pending.imageSource === 'album' ? '📷 发现新的相册图片' : '📷 发现新的剪贴板图片';
+    text.textContent = pending.append ? '已有未保存内容，是否追加图片？' : pending.source === 'share' ? (notesOff() ? '收到一张系统分享图片，确认后放进新会话' : '收到一张系统分享图片，确认后加入待办草稿') : pending.imageSource === 'album' ? '📷 发现新的相册图片' : '📷 发现新的剪贴板图片';
     panel.append(text);
     const previewSrc = pending.source === 'clipboard' ? (pending.thumb || (pending.file ? (previewUrl = URL.createObjectURL(pending.file)) : '')) : '';
     if (previewSrc) {
@@ -120,8 +124,11 @@
       preview.src = previewSrc; panel.append(preview);
     }
     if (notice) { const message = document.createElement('p'); message.setAttribute('role', 'status'); message.textContent = notice; panel.append(message); }
-    if (pending.source === 'clipboard' && !pending.append) panel.append(button('新建会话', () => importPending(true, 'session')));
-    panel.append(button(pending.append ? '追加到当前草稿' : pending.source === 'share' ? '导入此次分享' : '创建待办', () => importPending(pending?.source === 'clipboard' || !!pending?.append)));
+    if (notesOff() && !pending.append) panel.append(button(pending.source === 'share' ? '导入此次分享' : '新建会话', () => importPending(true, 'session')));
+    else {
+      if (pending.source === 'clipboard' && !pending.append) panel.append(button('新建会话', () => importPending(true, 'session')));
+      panel.append(button(pending.append ? '追加到当前草稿' : pending.source === 'share' ? '导入此次分享' : '创建待办', () => importPending(pending?.source === 'clipboard' || !!pending?.append)));
+    }
     panel.append(button(pending.append ? '稍后处理' : '忽略', ignorePending));
     document.body.append(panel);
     updateCountdown();
@@ -141,6 +148,7 @@
   async function act(action) {
     if (pending?.source !== 'clipboard' || importing) return false;
     if (action === 'ignore') { ignorePending(); return true; }
+    if (action === 'notes' && notesOff()) return false;
     if (pending.kind === 'link') {
       if (action === 'open') { await openLink(pending); return true; }
       if (action === 'session' || action === 'notes') { await importLink(action); return true; }
@@ -160,6 +168,9 @@
     if (item.expiresAt <= Date.now()) throw new Error('链接提示已过期，请重新复制');
     await openUrl(item.url);
   }
+  function openSessionDraft() {
+    rtOpenSessionOrb({ entry: 'image' });
+  }
   async function importLink(target) {
     const item = pending, epoch = generation;
     if (!item || importing || item.expiresAt <= Date.now()) return;
@@ -174,15 +185,15 @@
       if (target === 'session') {
         if (ui.rt?.busy || ui.rt?.launch || ui.rt?.confirm || rtImageDraft('new').pending) throw new Error('请先处理正在发起的会话');
         const form = rtForm(); form.prompt = form.prompt?.trim() ? form.prompt + '\n\n' + text : text;
-        if (typeof rtMarkNewEntry === 'function') rtMarkNewEntry('image');
-        rtSaveImageDraft('new', form.prompt); location.hash = '#/rt/new';
+        rtSaveImageDraft('new', form.prompt);
+        openSessionDraft();
       } else {
         if (ui.notesBusy) throw new Error('待办正在保存，请稍后重试');
         ui.notesDraft = ui.notesDraft?.trim() ? ui.notesDraft + '\n\n' + text : text;
         ui.notesDraftKind = 'todo'; ui.notesDraftRevision = (ui.notesDraftRevision || 0) + 1;
         ui.notesComposerOpen = true; ui.notesStandaloneOnce = true; location.hash = '#/notes';
       }
-      if (typeof route === 'function') route();
+      if (target === 'notes' && typeof route === 'function') route();
       if (target === 'notes') { if (typeof notePatchComposer === 'function') notePatchComposer(); noteOpenComposer(); }
       detector?.imported(item.intakeId); advance(item); hidden = false; notice = ''; linkPreview?.abort();
     } catch (error) { status(error.message || '链接导入失败，请重试', 'warn'); }
@@ -238,14 +249,15 @@
         if (epoch !== generation) return;
         if (typeof rtAddImages !== 'function' || typeof rtImageDraft !== 'function') throw new Error('会话编辑器尚未就绪，请重试');
         if (rtImageDraft('new').images.length >= 5 || ui.rt?.busy || ui.rt?.launch?.req) throw new Error('会话附件已满或正在创建，请处理后重试');
-        // 从图片导入 / 分享进入：不是会话列表的入口，提交后要问用户去哪
-        if (typeof rtMarkNewEntry === 'function') rtMarkNewEntry('image');
-        location.hash = '#/rt/new';
-        if (typeof route === 'function') route();
+        openSessionDraft();
         (item.imageSource === 'album' ? photoDetector : detector)?.imported(item.intakeId); advance(item); hidden = false; notice = ''; paint();
         const controller = new AbortController(); sessionUploads.add(controller);
         try { await rtAddImages('new', [file], { intakeId: item.intakeId, isCurrent: () => epoch === generation, signal: controller.signal, cancel: () => controller.abort() }); }
-        finally { sessionUploads.delete(controller); }
+        finally {
+          sessionUploads.delete(controller);
+          // 系统分享的图片已经交给会话：清掉临时记录、放开编辑锁（待办那条路在保存后才清）
+          if (item.source === 'share') { try { await store.finish(item.shareId, claimant); } catch { /* 过期后自动删除 */ } releaseShare(item.shareId); }
+        }
         return;
       }
       if (window.piRouteModules?.has('notes')) await window.piRouteModules.ensure('notes');
@@ -330,19 +342,20 @@
           queuedShares = [...new Set(previousPending.filter(id => store.validId(id) && id !== ids[0] && !active.has(id)))];
           pending = { source: 'share', intakeId: ids[0], shareId: ids[0] };
           remember();
-          url.searchParams.delete('shareId'); url.hash = '#/notes'; history.replaceState(null, '', url.pathname + url.search + url.hash);
-          paint(); await importPending(true); return;
+          // 笔记关着：系统分享的图片直接放进新会话
+          url.searchParams.delete('shareId'); url.hash = notesOff() ? (url.hash || '#/rt') : '#/notes'; history.replaceState(null, '', url.pathname + url.search + url.hash);
+          paint(); await importPending(true, notesOff() ? 'session' : 'notes'); return;
         }
         const errors = { invalid: '未收到有效图片，请重新分享 PNG、JPEG、WebP，或从相册上传（单张不超过 10 MiB）', full: '临时图片已满，请先保存或取消之前的分享', storage: '临时图片接收失败，请重新分享或从相册上传' };
         const error = url.searchParams.get('shareError');
-        if (errors[error]) { status(errors[error]); url.searchParams.delete('shareError'); history.replaceState(null, '', url.pathname + url.search + '#/notes'); return; }
+        if (errors[error]) { status(errors[error]); url.searchParams.delete('shareError'); history.replaceState(null, '', url.pathname + url.search + (notesOff() ? '#/rt' : '#/notes')); return; }
         if (!pending && previousPending.length) {
           queuedShares = previousPending.filter(id => store.validId(id) && !active.has(id));
           const id = queuedShares.shift();
           if (id) pending = { source: 'share', intakeId: id, shareId: id };
         }
         remember(); paint();
-        if (pending?.source === 'share') await importPending(true);
+        if (pending?.source === 'share') await importPending(true, notesOff() ? 'session' : 'notes');
       } catch { /* No live authorization: retain local data without exposing it. Manual paste remains available. */ }
     })().finally(() => { startFlight = null; });
     return startFlight;

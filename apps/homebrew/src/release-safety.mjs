@@ -5,9 +5,9 @@ import { join } from 'node:path';
 // Reviewed upstream declaration files contain documentation-only example credentials.
 // Exact path AND bytes must match; dependency upgrades require a new review.
 const reviewedDeclarations = {
-  "node_modules/@aws-sdk/nested-clients/dist-types/submodules/sso-oidc/commands/CreateTokenCommand.d.ts": "8fe8f076a7acd3ce108c090daff013c07dfe23fe89113408caa789f7c7fcedb5",
-  "node_modules/@aws-sdk/nested-clients/dist-types/submodules/sts/commands/AssumeRoleCommand.d.ts": "3d7ab66995737862524d4d9d43da48e60a915fc673042f644dc24db5b0cd03fe",
-  "node_modules/@aws-sdk/nested-clients/dist-types/submodules/sts/commands/AssumeRoleWithWebIdentityCommand.d.ts": "fcd637ca89b240cc3a7271fcffdbf58c33c87489d92348135d8147649f3bc0b7",
+  "node_modules/@aws-sdk/nested-clients/dist-types/submodules/sso-oidc/commands/CreateTokenCommand.d.ts": ["8fe8f076a7acd3ce108c090daff013c07dfe23fe89113408caa789f7c7fcedb5", "2ef32c49f5e3689932fa2b313f8104e074cb1dad9559c597f65a84b36b6bbcf6"],
+  "node_modules/@aws-sdk/nested-clients/dist-types/submodules/sts/commands/AssumeRoleCommand.d.ts": ["3d7ab66995737862524d4d9d43da48e60a915fc673042f644dc24db5b0cd03fe", "774d4ad9be9ac63139ad5c27b6a44d6d3bc4c576a1c93cc611a52dff9bdcc98a"],
+  "node_modules/@aws-sdk/nested-clients/dist-types/submodules/sts/commands/AssumeRoleWithWebIdentityCommand.d.ts": ["fcd637ca89b240cc3a7271fcffdbf58c33c87489d92348135d8147649f3bc0b7", "56ae343e9ea638b55ce9084aa6ebfc59195a44ab9e557092a400ac36a62952a4"],
   "node_modules/@types/node/http.d.ts": "ad50512520720d10294c629cb4e2df23891c3fcbeaca00fbfb9e6bbea65f3dd6",
   "node_modules/@types/node/https.d.ts": "2c2bdaa1d8ead9f68628d6d9d250e46ee8e81aa4898b4769a36956ae15e060fe",
   "node_modules/@types/node/url.d.ts": "9027194484de015bd82294dd0eba2253afaca834e314b514fdfe56623a877488"
@@ -53,7 +53,7 @@ export function assertSafeTree(root, { skipDependencies = false } = {}) {
       else {
         files++;
         const bytes = readFileSync(path);
-        if (reviewedDeclarations[file] === createHash('sha256').update(bytes).digest('hex')) continue;
+        if ([reviewedDeclarations[file]].flat().includes(createHash('sha256').update(bytes).digest('hex'))) continue;
         // Scan printable material inside binaries/images too; a NUL byte must not hide a token.
         findings.push(...scanSecrets(file, bytes.toString('utf8')));
       }

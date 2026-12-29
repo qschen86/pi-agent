@@ -23,8 +23,8 @@ export function previewUrl(value: string): URL {
   return url;
 }
 type Page = { url: string; type: string; body: Buffer };
-export type PreviewReader = (url: string, maxBytes: number, signal: AbortSignal) => Promise<Page>;
-export const readPublicPage: PreviewReader = async (value, maxBytes, signal) => {
+export type PreviewReader = (url: string, maxBytes: number, signal: AbortSignal, userAgent?: string) => Promise<Page>;
+export const readPublicPage: PreviewReader = async (value, maxBytes, signal, userAgent = 'pi-agent-link-preview/1') => {
   let url = previewUrl(value);
   for (let redirects = 0; redirects <= 3; redirects++) {
     signal.throwIfAborted();
@@ -41,7 +41,7 @@ export const readPublicPage: PreviewReader = async (value, maxBytes, signal) => 
       const req = (url.protocol === 'https:' ? httpsRequest : httpRequest)(url, {
         signal, family: 4,
         lookup: (_host, _options, callback) => callback(null, address, 4),
-        headers: { 'user-agent': 'pi-agent-link-preview/1', accept: 'text/html,image/*;q=0.8', 'accept-encoding': 'identity' },
+        headers: { 'user-agent': userAgent, accept: 'text/html,image/*;q=0.8', 'accept-encoding': 'identity' },
       }, response => {
         const status = response.statusCode || 0;
         const type = String(response.headers['content-type'] || '').split(';')[0]!.toLowerCase();
@@ -116,6 +116,28 @@ export async function loadLinkPreview(value: string, read: PreviewReader = readP
     }
     return { title, favicon };
   } catch { return fallback; }
+}
+// 微信公众号等站点对非浏览器请求只回「未知错误」页；抓笔记里链接的标题时按普通浏览器请求。
+const TITLE_USER_AGENT = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15';
+// 拦截页、登录页、站点首页的通用标题不是文章标题：当作没抓到，笔记里继续显示短链接。
+const GENERIC_TITLE = /^(?:未知错误|环境异常|参数错误|验证|安全验证|访问验证|人机验证|登录|请登录|404|403|not found|page not found|access denied|forbidden|error|just a moment\.*|attention required!?.*|sign in|log in|login|youtube|bilibili|哔哩哔哩.*|notion|notion \| .*|飞书.*|微信公众平台|来看看这段聊天|flomo.*|x|twitter)$/i;
+export function usefulLinkTitle(title: string, url: string): string {
+  const clean = title.replace(/\s+/g, ' ').trim();
+  if (!clean || GENERIC_TITLE.test(clean)) return '';
+  const host = new URL(url).hostname.toLowerCase().replace(/^www\./, '');
+  const bare = clean.toLowerCase().replace(/^www\./, '');
+  // 标题就是域名或站名（flomo / github.com），等于没抓到。
+  if (bare === host || host.split('.').includes(bare)) return '';
+  return clean;
+}
+/** 只要文章标题：抓不到、拿到拦截页或站点通用标题时返回空串（不像预览接口那样退回域名）。 */
+export async function loadLinkTitle(value: string, read: PreviewReader = readPublicPage, timeoutMs = 8000): Promise<string> {
+  const url = previewUrl(value);
+  try {
+    const page = await read(url.href, 256 * 1024, AbortSignal.timeout(timeoutMs), TITLE_USER_AGENT);
+    if (!['text/html', 'application/xhtml+xml'].includes(page.type)) return '';
+    return usefulLinkTitle(htmlPreview(page.body.toString('utf8'), page.url).title, url.href);
+  } catch { return ''; }
 }
 export function mountLinkPreviewRoutes(app: Hono, load = loadLinkPreview) {
   let running = 0;

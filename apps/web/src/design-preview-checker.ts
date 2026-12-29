@@ -4,10 +4,10 @@ import { dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import type { Context, Hono } from "hono";
 import {
-  MAX_CARD_SHOTS, RUNS_DIRNAME, deriveCandidateState, designL0Line, designL1Line, previewProblem, readDesignRegistry, resolveDesignContext,
+  MAX_CARD_SHOTS, RUNS_DIRNAME, deriveCandidateState, designL0Line, designL1Line, previewProblem, designSourceRoot, readDesignRegistry, resolveDesignContext,
   type DesignCandidateCheckResult, type DesignCandidateChecker, type DesignCandidateState, type DesignCandidateSummary, type DesignL0Finding, type DesignL1Finding, type DesignL2Summary, type DesignLayerEvidence, type DesignQualityMode,
 } from "@pi-agent/runtime-sessions";
-import { actionablePreviewFindings, designSystemExcerpt, pickPreviewShots, previewReviewLayer, shotLabel, type PreviewReviewResult, type PreviewReviewShot, type PreviewReviewer } from "./design-preview-review.js";
+import { combineReviews, reviewDirections, type DirectionReview, type PreviewReviewInput, actionablePreviewFindings, designSystemExcerpt, pickPreviewShots, previewReviewLayer, shotLabel, type PreviewReviewResult, type PreviewReviewShot, type PreviewReviewer } from "./design-preview-review.js";
 
 /**
  * 原型候选检查器（v4.30 P0-a，docs/requirements/v4.30-design-quality-loop）：
@@ -21,7 +21,7 @@ import { actionablePreviewFindings, designSystemExcerpt, pickPreviewShots, previ
  *      没评成 / 结论不确定都记为没跑成，不是通过。
  */
 const HOST_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-export const CANDIDATE_SCHEMA = 1;
+export const CANDIDATE_SCHEMA = 2;
 export const QUALITY_POLICY_VERSION = "v4.30-p0c";
 const MAX_JSON_BYTES = 32 * 1024 * 1024;
 const MAX_L0_RECORDED = 50;
@@ -73,11 +73,15 @@ export interface StoredCandidate {
   policy: { version: string; mode: DesignQualityMode };
   sourceFingerprint: string;
   baseline: string | null;
-  targets: Array<{ direction: string; screen: string; viewport: string; theme: string; state: string }>;
+  requirementKey?: string;
+  fidelity?: "sketch" | "hifi";
+  /** state 是截图位置（首屏 / 滚底），pageState 是业务状态（空数据 / 加载等）。 */
+  targets: Array<PreviewTarget & { state: string; route?: string; pageState?: string }>;
   state: DesignCandidateState;
   reasons: string[];
   layers: StoredLayer[];
   l0: DesignL0Finding[];
+  styleNotes?: DesignL0Finding[];
   /** L1 阻断类问题（跨组合合并）与只记录类（含渲染规则 off-token-*）。 */
   l1: DesignL1Finding[];
   l1Advisories: DesignL1Finding[];
@@ -86,6 +90,7 @@ export interface StoredCandidate {
   uncovered: Array<PreviewTarget & { reason: string }>;
   /** L2 完整结果（评审没配 / 没截图时为空）。 */
   l2?: PreviewReviewResult;
+  directionReviews?: DirectionReview[];
   root: string;
   session?: string;
   turnNo?: number;
@@ -95,7 +100,7 @@ export interface StoredCandidate {
 }
 
 export interface PreviewContractChange { path: string; change: "set" | "removed"; value?: string | number; note?: string }
-export interface PreviewMeta { runId: string; appId: string; fidelity?: unknown; realScreens?: unknown; noCurrentPage?: unknown; viewports?: unknown; themes?: unknown; baseline?: { runId?: string } | null; current?: Array<{ id: string; label?: string }>; directions: Array<{ id: string; name?: string; screens: Array<{ id: string }>; contractChanges?: PreviewContractChange[] }> }
+export interface PreviewMeta { runId: string; appId: string; requirementKey?: string; requirementId?: string; recommendation?: string; fidelity?: unknown; realScreens?: unknown; noCurrentPage?: unknown; viewports?: unknown; themes?: unknown; baseline?: { runId?: string } | null; current?: Array<{ id: string; label?: string }>; directions: Array<{ id: string; name?: string; screens: Array<{ id: string; route?: string; state?: string }>; contractChanges?: PreviewContractChange[] }> }
 export interface ScreensSnapshot { runId: string; appId: string; directions: Array<{ id: string; screens: Array<{ id: string; html: string }> }>; current?: Array<{ id: string; html: string }> }
 /** 线上现状屏的「方向」名（与 preview.mjs 的 CURRENT_DIRECTION 一致）：它不是方案，只出截图给看图评审当「线上真实页面」对照。 */
 export const CURRENT_DIRECTION = "现状";
@@ -187,11 +192,11 @@ export async function createDesignPreviewChecker(opts: PreviewCheckerOptions): P
 
 /** 一份原型现在的内容与身份：校验交付物、读清单与各屏、绑定应用合同、算平台指纹。检查和「确认这版」共用同一口径。 */
 export interface CandidateSource {
-  root: string; dir: string; meta: PreviewMeta; metaRaw: string; screens: ScreensSnapshot; screensRaw: string;
+  root: string; appRoot: string; dir: string; meta: PreviewMeta; metaRaw: string; screens: ScreensSnapshot; screensRaw: string;
   reg: ReturnType<typeof registeredAppOf>; contract: string; tokensRaw: string; fingerprint: string;
 }
 const registeredAppOf = (root: string, appId: string) => readDesignRegistry(root)?.apps.find((a) => a.appId === appId && a.mode !== "off");
-export function readCandidateSource(root: string, runId: string, designRevisionsRoot?: string): CandidateSource | { invalid: string } {
+export function readCandidateSource(root: string, runId: string, designRevisionsRoot?: string, hostRoot = HOST_ROOT): CandidateSource | { invalid: string } {
   if (!RUN_ID.test(runId)) return { invalid: "运行编号不合法" };
   const dir = join(root, RUNS_DIRNAME, runId);
   const bad = previewProblem(join(dir, "preview.html"));
@@ -204,26 +209,41 @@ export function readCandidateSource(root: string, runId: string, designRevisions
   if (screens.runId !== runId || meta.runId !== runId || screens.appId !== meta.appId) return { invalid: "screens.json 与 preview.json 的运行编号或应用对不上" };
 
   // 身份与合同
-  const reg = registeredAppOf(root, meta.appId);
+  const appRoot = designSourceRoot(root, hostRoot);
+  const reg = registeredAppOf(appRoot, meta.appId);
   let contract = "临时范围", contractFp = "provisional";
-  let tokensRaw = "";
+  let tokensRaw = "", authority = reg?.tokenAuthority;
   if (reg) {
     let ctx;
     // 只解析这一个应用：不给 appIds 时只展开注册表前几个（提示词预算），排在后面的应用会被当成「未签发」
-    try { ctx = resolveDesignContext(root, { appIds: [reg.appId], ...(designRevisionsRoot ? { storeRoot: designRevisionsRoot } : {}) }).contexts.find((c) => c.appId === reg.appId); } catch { ctx = undefined; }
+    try { ctx = resolveDesignContext(appRoot, { appIds: [reg.appId], ...(designRevisionsRoot ? { storeRoot: designRevisionsRoot } : {}) }).contexts.find((c) => c.appId === reg.appId); } catch { ctx = undefined; }
+    authority = ctx?.authority ?? authority;
     contract = ctx?.revision ? ctx.revision.revision : "未签发";
     contractFp = ctx?.revision ? `${ctx.revision.revision}:${ctx.revision.digest}` : `unsigned:${ctx?.state ?? "unknown"}`;
-    try { tokensRaw = readFileSync(join(root, reg.workspace, ".design/design-tokens.css"), "utf8"); } catch { tokensRaw = ""; }
+    try { tokensRaw = readFileSync(join(appRoot, reg.workspace, ".design/design-tokens.css"), "utf8"); } catch { tokensRaw = ""; }
   }
-  const fingerprint = sha(`candidate@${CANDIDATE_SCHEMA}`, metaRaw, screensRaw, tokensRaw, contractFp);
-  return { root, dir, meta, metaRaw, screens, screensRaw, reg, contract, tokensRaw, fingerprint };
+  // 首次签发也要复核规范正文。按登记的相对路径和内容绑定，换槽不因绝对路径不同而误判换稿。
+  const identity = reg ? JSON.stringify([reg.appId, reg.workspace, reg.adapterId, reg.primaryCss, reg.policyVersion, reg.tokenAuthority]) : "";
+  const docs = reg ? ["DESIGN.md", authority === "design-md" ? "token-map.json" : "design-system.md"].map(name => {
+    const file = join(appRoot, reg.workspace, ".design", name);
+    return existsSync(file) ? readSmall(file) : "";
+  }) : [];
+  const fingerprint = sha(`candidate@${CANDIDATE_SCHEMA}`, metaRaw, screensRaw, identity, tokensRaw, ...docs, contractFp);
+  return { root, appRoot, dir, meta, metaRaw, screens, screensRaw,
+    reg: reg && authority ? { ...reg, tokenAuthority: authority } : reg, contract, tokensRaw, fingerprint };
 }
 
 /** 卡片上「确认这版」要用的：稿件类型与方案（含每个方案带来几处合同改动）。 */
-export function candidateConfirmInfo(meta: PreviewMeta): { fidelity: "sketch" | "hifi"; directions: Array<{ id: string; name: string; contractChanges: number }> } {
+export function candidateConfirmInfo(meta: PreviewMeta, reviews?: DirectionReview[]) {
+  function outcome(id: string) {
+    const r = reviews?.find((v) => v.id === id)?.result;
+    if (!r) return {};
+    return { fidelity: r.status === "ok" ? r.fidelityCheck ?? { verdict: "uncertain" as const, evidence: "未核对", gaps: [] }
+      : { verdict: "uncertain" as const, evidence: r.reason, gaps: [] } };
+  }
   return {
-    fidelity: meta.fidelity === "hifi" ? "hifi" : "sketch",
-    directions: (meta.directions ?? []).map((d) => ({ id: String(d.id), name: String(d.name ?? d.id), contractChanges: Array.isArray(d.contractChanges) ? d.contractChanges.length : 0 })),
+    fidelity: meta.fidelity === "hifi" ? "hifi" as const : "sketch" as const,
+    directions: (meta.directions ?? []).map((d) => ({ ...outcome(d.id), id: String(d.id), name: String(d.name ?? d.id), ...(d.id === meta.recommendation ? { recommended: true } : {}), contractChanges: Array.isArray(d.contractChanges) ? d.contractChanges.length : 0 })),
   };
 }
 
@@ -231,16 +251,18 @@ async function checkOne(runId: string, input: Parameters<DesignCandidateChecker>
   if (!RUN_ID.test(runId)) return { status: "invalid", runId, reason: "运行编号不合法" };
   const root = input.roots.find((r) => existsSync(join(r, RUNS_DIRNAME, runId, "preview.json")));
   if (!root) return { status: "invalid", runId, reason: "工作区里找不到这份原型的 preview.json" };
-  const src = readCandidateSource(root, runId, opts.designRevisionsRoot);
+  const src = readCandidateSource(root, runId, opts.designRevisionsRoot, opts.hostRoot);
   if ("invalid" in src) return { status: "invalid", runId, reason: src.invalid };
   const { dir, meta, screens, reg, contract, fingerprint } = src;
   const registered = !!reg;
-  const confirm = candidateConfirmInfo(meta);
 
+  const requirementKey = typeof meta.requirementKey === "string" && /^[a-f0-9]{64}$/.test(meta.requirementKey) ? meta.requirementKey : undefined;
   // 目标：方案 × 屏 × 设备 × 主题（L1 每个目标都看首屏 + 滚到底）
   const viewports = asList(meta.viewports, ["phone"]).map(normViewport);
   const themes = asList(meta.themes, ["light"]);
-  const targets = (meta.directions ?? []).flatMap((d) => (d.screens ?? []).flatMap((s) => viewports.flatMap((viewport) => themes.map((theme) => ({ direction: d.id, screen: s.id, viewport, theme, state: "initial" })))));
+  const targets = (meta.directions ?? []).flatMap((d) => (d.screens ?? []).flatMap((s) => viewports.flatMap((viewport) => themes.map((theme) => ({
+    direction: d.id, screen: s.id, viewport, theme, state: "initial", route: s.route, pageState: s.state ?? "initial",
+  })))));
 
   const policy = readQualityPolicy(opts.storeDir);
   const file = join(opts.storeDir, "candidates", `${runId}.json`);
@@ -249,32 +271,46 @@ async function checkOne(runId: string, input: Parameters<DesignCandidateChecker>
   const at = (opts.now ?? (() => new Date()))().toISOString();
 
   // 内容没变就沿用证据；但上次评审没跑成（额度、登录、超时）而现在配了评审器时要重试，不能永远卡在「没跑成」
-  const retryReview = !!opts.reviewer && prev?.layers?.find((l) => l.layer === "L2")?.status === "skipped";
-  if (prev && !retryReview && prev.sourceFingerprint === fingerprint && prev.policy?.version === policy.version && prev.policy?.mode === policy.preview.mode) {
-    return { status: "ok", candidate: { ...summaryOf(prev, true), ...confirm } };
+  const retryReview = prev?.layers?.some((l) => l.layer === "L1" && l.status === "skipped") || !!opts.reviewer && (prev?.layers?.find((l) => l.layer === "L2")?.status === "skipped"
+    || prev?.directionReviews?.some((d) => previewReviewLayer(d.result).status === "skipped"));
+  if (prev && prev.v === CANDIDATE_SCHEMA && prev.session === input.platformSessionId && !retryReview && prev.sourceFingerprint === fingerprint && prev.policy?.version === policy.version && prev.policy?.mode === policy.preview.mode) {
+    return { status: "ok", candidate: { ...summaryOf(prev, true), ...candidateConfirmInfo(meta, prev.directionReviews) } };
   }
 
   const appCss = reg ? [reg.primaryCss, `${reg.workspace}/.design/design-tokens.css`].filter((x): x is string => !!x) : [];
-  const l0 = previewL0(screens, ratchet, { registered, appCss });
-  const l0Layer: StoredLayer = l0.errors.length && !l0.scanned
+  const scan = previewL0(screens, ratchet, { registered, appCss });
+  const sketch = meta.fidelity !== "hifi";
+  const l0 = sketch ? { ...scan, findings: [], errors: [] } : scan;
+  const l0Layer: StoredLayer = l0.errors.length && !l0.findings.length
     ? { layer: "L0", status: "skipped", reason: l0.errors[0]!, at }
     : { layer: "L0", status: l0.findings.length ? "failed" : "passed", findings: l0.findings.length, ...(l0.errors.length ? { reason: `${l0.errors.length} 段样式解析失败，未检查` } : {}), at };
   const currentTargets = (screens.current ?? []).flatMap((s) => viewports.flatMap((viewport) => themes.map((theme) => ({ direction: CURRENT_DIRECTION, screen: s.id, viewport, theme, state: "initial" }))));
   const l1 = await previewL1({ runner, screens, targets, currentTargets, shellHtml: readShell(dir), shotsDir: join(opts.storeDir, "shots", runId), storeDir: opts.storeDir, tokenCheck: registered, ...(opts.l1TimeoutMs ? { timeoutMs: opts.l1TimeoutMs } : {}) });
+  let directionReviews: DirectionReview[] | undefined;
   let l2: PreviewReviewResult | undefined, l2Why: string | undefined;
   if (!opts.reviewer) l2Why = "宿主没有配置看图评审";
   else if (!l1.shots.length) l2Why = "浏览器检查没有留下截图，无法评审";
   else {
     const abs = (s: StoredCandidate["shots"][number]): PreviewReviewShot => ({ ...s, file: join(opts.storeDir, s.file) });
-    l2 = await opts.reviewer({
+    const request: PreviewReviewInput = {
       runId, appId: meta.appId, scope: registered ? "registered" : "provisional", contract, requirement: String((meta as { requirement?: unknown }).requirement ?? ""),
-      fidelity: (meta as { fidelity?: unknown }).fidelity === "sketch" ? "sketch" : "hifi",
+      fidelity: sketch ? "sketch" : "hifi",
       ...realScreensOf(meta),
+      ...(currentTargets.length ? { noCurrentPage: undefined } : {}),
       ...(input.userText ? { userText: input.userText } : {}),
-      ...(reg ? { designSystem: designSystemExcerpt(root, reg.workspace) } : {}),
-      shots: l1.shots.map(abs), baselineShots: baselineShots(opts.storeDir, meta.baseline?.runId).map(abs),
+      ...(reg ? { designSystem: designSystemExcerpt(src.appRoot, reg.workspace, reg.tokenAuthority) } : {}),
+      shots: l1.shots.map(abs), baselineShots: baselineShots(opts.storeDir, meta, targets, root, input.platformSessionId).map(abs),
       l0: l0.findings.map(designL0Line), l1: l1.findings.map(designL1Line),
-    });
+    };
+    if (sketch) l2 = await opts.reviewer(request);
+    else {
+      directionReviews = await reviewDirections(request, meta.directions, (r) => {
+        const id = r.shots[0]!.direction;
+        return opts.reviewer!({ ...r, l0: l0.findings.filter((f) => f.screens.some((s) => s.startsWith(id + "/"))).map(designL0Line),
+          l1: l1.findings.filter((f) => f.screen.startsWith(id + "/") || f.screen === "外壳").map(designL1Line) });
+      });
+      l2 = combineReviews(directionReviews.map((d) => d.result));
+    }
   }
   const layers: StoredLayer[] = [
     l0Layer,
@@ -285,26 +321,38 @@ async function checkOne(runId: string, input: Parameters<DesignCandidateChecker>
   const record: StoredCandidate = {
     v: CANDIDATE_SCHEMA, id: runId, kind: "preview", appId: meta.appId, scope: registered ? "registered" : "provisional", contract,
     policy: { version: policy.version, mode: policy.preview.mode }, sourceFingerprint: fingerprint, baseline: meta.baseline?.runId ?? null,
-    targets, state, reasons, layers, l0: l0.findings.slice(0, MAX_L0_RECORDED),
-    l1: l1.findings.slice(0, MAX_L1_RECORDED), l1Advisories: l1.advisories.slice(0, MAX_L1_RECORDED), shots: l1.shots, uncovered: l1.uncovered, ...(l2 ? { l2 } : {}), root,
+    ...(requirementKey ? { requirementKey } : {}), fidelity: sketch ? "sketch" : "hifi",
+    targets, state, reasons, layers, ...(sketch ? { styleNotes: scan.findings.slice(0, MAX_L0_RECORDED) } : {}), l0: l0.findings.slice(0, MAX_L0_RECORDED),
+    l1: l1.findings.slice(0, MAX_L1_RECORDED), l1Advisories: l1.advisories.slice(0, MAX_L1_RECORDED), shots: l1.shots, uncovered: l1.uncovered, ...(l2 ? { l2 } : {}), ...(directionReviews ? { directionReviews } : {}), root,
     ...(input.platformSessionId ? { session: input.platformSessionId } : {}), ...(input.turnNo !== undefined ? { turnNo: input.turnNo } : {}),
     firstSeenAt: prev?.firstSeenAt ?? at, at,
     history: prev ? [...(prev.history ?? []), { fingerprint: prev.sourceFingerprint, state: prev.state, at: prev.at }].slice(-MAX_HISTORY) : [],
   };
   writeAtomic(file, `${JSON.stringify(record, null, 2)}\n`);
   try {
-    appendFileSync(join(opts.storeDir, "events.jsonl"), `${JSON.stringify({ at, runId, appId: record.appId, scope: record.scope, mode: record.policy.mode, state, fingerprint, session: record.session, turnNo: record.turnNo, screens: l0.screens, targets: targets.length, l0: { status: l0Layer.status, findings: l0.findings.length, rules: countRules(l0.findings) }, l1: { status: l1.layer.status, ...(l1.layer.reason ? { reason: l1.layer.reason } : {}), findings: l1.findings.length, kinds: countKinds(l1.findings), advisories: countKinds(l1.advisories), shots: l1.shots.length, uncovered: l1.uncovered.length, durationMs: l1.durationMs }, l2: l2Stats(l2, layers[2]!) })}\n`);
+    appendFileSync(join(opts.storeDir, "events.jsonl"), `${JSON.stringify({ at, runId, requirementKey, fidelity: record.fidelity, appId: record.appId, scope: record.scope, mode: record.policy.mode, state, fingerprint, session: record.session, turnNo: record.turnNo, screens: l0.screens, targets: targets.length, l0: { status: l0Layer.status, findings: l0.findings.length, rules: countRules(l0.findings) }, l1: { status: l1.layer.status, ...(l1.layer.reason ? { reason: l1.layer.reason } : {}), findings: l1.findings.length, kinds: countKinds(l1.findings), advisories: countKinds(l1.advisories), shots: l1.shots.length, uncovered: l1.uncovered.length, durationMs: l1.durationMs }, l2: l2Stats(l2, layers[2]!) })}\n`);
   } catch { /* 统计记不下来不影响结论 */ }
   pruneShots(opts.storeDir);
-  return { status: "ok", candidate: { ...summaryOf(record, false, l0.findings), ...confirm } };
+  return { status: "ok", candidate: { ...summaryOf(record, false, l0.findings), ...candidateConfirmInfo(meta, directionReviews) } };
 }
 
 /** 上一版候选在宿主目录里的截图（被清理了就没有，不影响这次评审）。 */
-function baselineShots(storeDir: string, baseline: string | undefined): StoredCandidate["shots"] {
-  if (!baseline || !RUN_ID.test(baseline)) return [];
+function baselineShots(storeDir: string, meta: PreviewMeta, targets: StoredCandidate["targets"], root: string, session?: string): StoredCandidate["shots"] {
+  const baseline = meta.baseline?.runId;
+  if (!baseline || !RUN_ID.test(baseline) || baseline === meta.runId || !meta.requirementKey) return [];
   try {
     const prev = JSON.parse(readFileSync(join(storeDir, "candidates", `${baseline}.json`), "utf8")) as StoredCandidate;
-    return (prev.shots ?? []).filter((s) => existsSync(join(storeDir, s.file)));
+    if (prev.root !== root || prev.session !== session || prev.appId !== meta.appId || prev.requirementKey !== meta.requirementKey || prev.fidelity !== meta.fidelity) return [];
+    // 多屏稿可能只有一屏沿用旧路由与业务状态，不能把同 run 其余页面混进上一版。
+    const key = (t: PreviewTarget) => JSON.stringify([t.direction, t.screen, t.viewport, t.theme]);
+    const wanted = new Map(targets.map(t => [key(t), t]));
+    const matched = new Set(prev.targets.filter(t => {
+      const next = wanted.get(key(t));
+      return next && next.route === t.route && next.pageState === t.pageState;
+    }).map(key));
+    const prefix = `shots/${baseline}/`;
+    return (prev.shots ?? []).filter(s => matched.has(key(s)) && s.file.startsWith(prefix)
+      && CARD_SHOT_NAME.test(s.file.slice(prefix.length)) && existsSync(join(storeDir, s.file)));
   } catch { return []; }
 }
 
@@ -360,7 +408,16 @@ async function previewL1(o: { runner: PreviewRunner | undefined; screens: Screen
   const shellItems: ProbeItem[] = (r.shell?.problems ?? []).map((p) => ({ direction: "外壳", screen: "", viewport: "pc", theme: "light", state: "initial", ...p }));
   const findings = mergeProbeItems([...r.problems, ...shellItems]).map((f) => (f.screen === "外壳/" ? { ...f, screen: "外壳" } : f));
   const advisories = mergeProbeItems(r.advisories);
-  const notChecked = r.coverage.filter((c) => c.status === "skipped");
+  const key = ({ direction, screen, viewport, theme }: PreviewTarget) => JSON.stringify([direction, screen, viewport, theme]);
+  const receipts = new Map(r.coverage.map((c) => [key(c), c]));
+  const uncovered = new Set(r.uncovered.map(key));
+  const captured = new Set(r.shots.filter((s) => s.state === "initial" && existsSync(s.file)).map(key));
+  const notChecked = o.targets.flatMap((t) => {
+    const receipt = receipts.get(key(t));
+    if (uncovered.has(key(t))) return [];
+    if (!receipt || receipt.status !== "passed") return [receipt?.reason || "没有通过回执"];
+    return captured.has(key(t)) ? [] : ["没有首屏截图"];
+  });
   const shots = r.shots.map((s) => ({ ...s, file: relative(o.storeDir, s.file).split("\\").join("/") }));
   // 线上现状屏单独截图（不进外壳检查的屏数，问题也不算候选稿的）：只为看图评审拿到「线上真实页面」对照；截不成就没有对照，不影响其他检查
   if (o.currentTargets?.length && o.screens.current?.length) {
@@ -372,7 +429,7 @@ async function previewL1(o: { runner: PreviewRunner | undefined; screens: Screen
   const layer: DesignLayerEvidence = findings.length
     ? { layer: "L1", status: "failed", findings: findings.length }
     : notChecked.length || r.uncovered.length || (o.shellHtml && !r.shell)
-      ? { layer: "L1", status: "skipped", reason: [notChecked.length ? `${notChecked.length} 个目标没检查成（${notChecked[0]!.reason ?? "未知原因"}）` : "", r.uncovered.length ? `${r.uncovered.length} 个目标未覆盖（${r.uncovered[0]!.reason}）` : ""].filter(Boolean).join("；") || "预览外壳没检查" }
+      ? { layer: "L1", status: "skipped", reason: [notChecked.length ? `${notChecked.length} 个目标没检查成（${notChecked[0]}）` : "", r.uncovered.length ? `${r.uncovered.length} 个目标未覆盖（${r.uncovered[0]!.reason}）` : ""].filter(Boolean).join("；") || "预览外壳没检查" }
       : { layer: "L1", status: "passed", findings: 0 };
   return { layer, findings, advisories, shots, uncovered: r.uncovered, durationMs: r.durationMs };
 }

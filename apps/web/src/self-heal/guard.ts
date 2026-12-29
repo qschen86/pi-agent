@@ -1,91 +1,96 @@
 /**
- * 自动上线之后的兜底（docs/requirements/self-heal「上线后自动撤回」）：
- * 没经人确认就上线的修复，上线后 24 小时内盯着「新出现、而且和这次改动有关」的报错；够数就自动撤回这次修复。
- *
- * 「新出现」：上线前 14 天里没见过的报错指纹（错误统计），或上线后才第一次出现的前端 / 链路结论。
- * 「和这次改动有关」：报错的指纹、样例或组件里提到了这次改动的某个模块名（文件名去掉扩展名，太通用的名字不算）。
- * 只看证据、不猜：关联不上的新报错不算这次修复的账（交给正常的夜检处理）。
+ * 上线监护只使用线上链路的结构化证据。工具、部署、规则、测试的统计桶没有生产异常栈，
+ * 仍走原来的夜检。分诊文字只用来提示修复会话复核，不能授权撤回。
  */
-import { beijingDateKey } from "../platform-time.js";
+import type { Finding, FixGuard } from "./store.js";
+import type { IntakeItem } from "./intake.js";
 
-/** 自动上线后盯多久。 */
 export const GUARD_MS = 24 * 3_600_000;
-/** 上线后多久之内的报错不算（切换瞬间的在途请求、还没刷新的旧页面）。 */
 export const GUARD_GRACE_MS = 30 * 60_000;
-/** 新报错累计到几次才撤回。 */
+/** 同一新指纹的最低次数，不跨指纹或 episode 相加。 */
 export const GUARD_MIN_ERRORS = 3;
-/** 往回看多少天判「以前没见过」。 */
-const LOOKBACK_DAYS = 14;
+const LOOKBACK_MS = 14 * 86_400_000;
 
-/** 太通用、到处都会出现的文件名：拿它们关联报错会误伤。 */
+const sourceFile = (path: string) => /\.[cm]?[jt]sx?$/.test(path)
+  && !/(^|\/)(?:test|tests|__tests__|docs|fixtures)\/|\.(?:test|spec)\./.test(path);
+
+/** 仅供二次诊断提示，不能用作撤回依据。 */
 const GENERIC = new Set(["index", "main", "service", "store", "routes", "route", "utils", "util", "types", "type", "test", "app", "server", "client", "config", "common", "shared", "helpers", "helper", "styles", "style", "constants", "readme", "changelog", "settings", "schema", "schemas"]);
-
-/** 改动文件 → 用来关联报错的模块名（测试、文档不算）。 */
 export function moduleTokens(files: readonly string[]): string[] {
   const out = new Set<string>();
-  for (const f of files) {
-    if (/(^|\/)(test|tests|__tests__)\/|\.(test|spec)\.|^docs\/|\.md$/.test(f)) continue;
+  for (const f of files.filter(sourceFile)) {
     const base = f.split("/").pop()!.replace(/\.[^.]+$/, "").toLowerCase();
     if (base.length >= 5 && !GENERIC.has(base)) out.add(base);
   }
   return [...out];
 }
 
-export interface BucketEntry { n: number; last: number; sample?: string; kind?: string }
+/** 用已有的链路修复任务核查因果，不另外开会话、不改变预算和分诊结论。 */
+export function withGuardReview(item: IntakeItem, findings: readonly Finding[], nowMs: number, faultFrame?: string): IntakeItem {
+  if (item.source !== "trace" || !item.impact?.firstSeen) return item;
+  const first = Date.parse(item.impact.firstSeen);
+  if (!Number.isFinite(first) || first > nowMs) return item;
+  const terms = new Set([item.title, item.plan.rootCause, ...item.plan.proposal].join(" ").toLowerCase()
+    .match(/[\w-]+(?:\.[\w-]+)*/g)?.map((word) => word.replace(/\.[cm]?[jt]sx?$/, "")));
+  const keys = new Set([item.key, ...(item.members ?? [])]);
+  const file = faultFrame?.replace(/:\d+$/, "");
+  const refs: string[] = [];
+  for (const f of findings) {
+    const g = f.guard;
+    if (g?.status !== "watching" || !g.head || f.result !== "fixed" || f.parentId
+        || first < Date.parse(g.since) + GUARD_GRACE_MS || nowMs >= Date.parse(g.until)
+        || keys.has(f.key) || f.members?.some((k) => keys.has(k))) continue;
+    const token = file && g.files.includes(file) ? faultFrame : moduleTokens(g.files).find((t) => terms.has(t));
+    if (token) refs.push(`${g.head.slice(0, 12)}（${token}）`);
+  }
+  if (!refs.length) return item;
+  const check = `二次诊断：核对近期上线的 ${refs.slice(0, 3).join("、")} 与异常栈、复现结果及改动行，确认因果再修复。仅名称相关不得撤回。`;
+  return { ...item, analysis: [...item.analysis, check], plan: { ...item.plan, proposal: [check, ...item.plan.proposal] } };
+}
+
+export interface GuardTrace {
+  fingerprint: string;
+  /** 分诊按真实事件栈顶生成，格式为仓库相对路径:行。 */
+  faultFrame?: string;
+  firstSeen?: string;
+  lastSeen: string;
+  occurrences: number;
+  triage?: { verdict: string; confidence: string };
+  status?: string;
+}
+
 export interface GuardInput {
-  /** 修复上线（记成已修复）的时刻 */
   sinceMs: number;
   nowMs: number;
   files: readonly string[];
-  /** 这条结论自己的去重键 / 成员：它们再出现是「复发」，不归这里管 */
   ownKeys: readonly string[];
-  /** 错误统计的按天分桶：日期 → 「runtime\u0001指纹」→ 次数 */
-  buckets: Record<string, Record<string, BucketEntry>>;
-  /** 前端 / 链路结论 */
-  traces?: ReadonlyArray<{ fingerprint: string; component?: string; summary?: string; firstSeen?: string; occurrences: number }>;
+  traces?: readonly GuardTrace[];
+  /** 同文件在多个监护窗口内有改动，不能把同一故障归给其中任何一次。 */
+  others?: readonly FixGuard[];
 }
 
-export interface GuardHit { reason: string; count: number }
+export interface GuardHit { fingerprint: string; reason: string; count: number }
 
-/** 上线后的新报错里，能关联到这次改动的有哪些；累计不够数返回空。 */
 export function regressionSignals(input: GuardInput): GuardHit[] {
-  const tokens = moduleTokens(input.files);
-  if (!tokens.length) return [];
   const from = input.sinceMs + GUARD_GRACE_MS;
-  const sinceDate = beijingDateKey(input.sinceMs);
-  const lookback = beijingDateKey(input.sinceMs - LOOKBACK_DAYS * 86_400_000);
-  const own = new Set(input.ownKeys);
-  const related = (text: string) => tokens.find((t) => text.toLowerCase().includes(t));
-  const before = new Set<string>();
-  const after = new Map<string, { n: number; token: string; sample: string }>();
-  for (const [date, day] of Object.entries(input.buckets)) {
-    if (date < lookback) continue;
-    for (const [k, v] of Object.entries(day)) {
-      const fp = k.includes("\u0001") ? k.slice(k.indexOf("\u0001") + 1) : k;
-      if (own.has(fp)) continue;
-      // 上线那天的桶里只有「最近一次」的时间：最近一次在上线前就算见过；落在宽限期里的两头都不算
-      if (date < sinceDate || (date === sinceDate && v.last < input.sinceMs)) { before.add(fp); continue; }
-      if (v.last < from || v.last > input.nowMs + 60_000) continue;
-      const token = related(`${fp} ${v.sample ?? ""}`);
-      if (!token) continue;
-      const cur = after.get(fp) ?? { n: 0, token, sample: v.sample ?? fp };
-      cur.n += v.n; after.set(fp, cur);
-    }
-  }
-  const hits: GuardHit[] = [];
-  for (const [fp, v] of after) {
-    if (before.has(fp)) continue;
-    hits.push({ reason: `上线后新出现的报错「${clip(v.sample, 60)}」（${v.n} 次，和改动的 ${v.token} 有关）`, count: v.n });
-  }
+  if (!(input.nowMs >= from && input.nowMs < input.sinceMs + GUARD_MS)) return [];
+  const files = new Set(input.files.filter(sourceFile));
+  if (!files.size) return [];
+  const excluded = new Set(input.ownKeys);
+  const hits = new Map<string, GuardHit>();
   for (const t of input.traces ?? []) {
     const first = Date.parse(t.firstSeen ?? "");
-    if (!Number.isFinite(first) || first < from || first > input.nowMs + 60_000 || own.has(t.fingerprint)) continue;
-    const token = related(`${t.fingerprint} ${t.component ?? ""} ${t.summary ?? ""}`);
-    if (!token) continue;
-    hits.push({ reason: `上线后新出现的页面报错「${clip(t.summary || t.fingerprint, 60)}」（${t.occurrences} 次，和改动的 ${token} 有关）`, count: t.occurrences });
+    const last = Date.parse(t.lastSeen);
+    // 同一指纹可能有旧 episode。上线前或宽限期内见过的指纹，不因另开一条而变新。
+    if (first < from && last >= input.sinceMs - LOOKBACK_MS) excluded.add(t.fingerprint);
+    if (!(first >= from && last >= first && last <= input.nowMs) || !t.fingerprint
+        || !Number.isSafeInteger(t.occurrences) || t.occurrences < GUARD_MIN_ERRORS) continue;
+    if (t.status !== "fix_proposed" || t.triage?.verdict !== "fix" || !["high", "medium"].includes(t.triage.confidence)) continue;
+    const frame = /^([\w./-]+):[1-9]\d*$/.exec(t.faultFrame ?? "");
+    if (!frame || !files.has(frame[1]!)) continue;
+    if (input.others?.some(g => Date.parse(g.since) <= last && first < Date.parse(g.until) && g.files.includes(frame[1]!))) continue;
+    hits.set(t.fingerprint, { fingerprint: t.fingerprint, count: t.occurrences, reason: `上线后新异常 ${t.fingerprint} 在 ${t.faultFrame} 出现 ${t.occurrences} 次，栈顶命中改动文件` });
   }
-  const total = hits.reduce((n, h) => n + h.count, 0);
-  return total >= GUARD_MIN_ERRORS ? hits.sort((a, b) => b.count - a.count) : [];
+  for (const fp of excluded) hits.delete(fp);
+  return [...hits.values()].sort((a, b) => b.count - a.count);
 }
-
-const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n)}…` : t);

@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>潮汐之间 · 合己画布</title>
+    <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="glass-kit.css" />
+    <link rel="stylesheet" href="glass-lab.css" />
+    <script src="theme.js"></script>
+  </head>
+  <body id="lab">
+    <div id="benchbar">
+      <strong><img alt="" src="favicon.svg" />合己画布</strong>
+      <div class="inpage-tabs ind-ready" role="group" aria-label="材质" id="levels">
+        <button aria-pressed="false">实色</button><button aria-pressed="true">毛玻璃</button
+        ><button aria-pressed="false">液态玻璃</button>
+      </div>
+      <button id="meter" aria-label="测速">
+        <svg
+          viewBox="0 0 24 24"
+          fill="none"
+          stroke="currentColor"
+          stroke-linejoin="round"
+          stroke-linecap="round"
+          stroke-width="1.9"
+          aria-hidden="true"
+        >
+          <path d="M3 18a10 10 0 1 1 18 0M12 14l5-6M6 18h12" /></svg
+        ><span>测速</span>
+      </button>
+    </div>
+    <main id="scene" data-glass-level="1">
+      <canvas class="poster-art" aria-label="帆船驶过群山环抱的海湾，可拖动画面"></canvas>
+      <div id="sky" data-glass-tabs class="inpage-tabs" role="group" aria-label="海报时段">
+        <i data-lg-lens></i><button aria-pressed="false">日出</button><button aria-pressed="true">黄昏</button
+        ><button aria-pressed="false">月夜</button>
+      </div>
+      <div id="actions">
+        <div id="tools" data-glass-group data-lg-lens role="toolbar" aria-label="画布缩放">
+          <button id="minus" aria-label="缩小">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-linejoin="round"
+              stroke-linecap="round"
+              stroke-width="1.9"
+              aria-hidden="true"
+            >
+              <path d="M5 12h14" />
+            </svg></button
+          ><button id="reset" aria-label="恢复原位">100%</button
+          ><button id="plus" aria-label="放大">
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-linejoin="round"
+              stroke-linecap="round"
+              stroke-width="1.9"
+              aria-hidden="true"
+            >
+              <path d="M5 12h14M12 5v14" />
+            </svg>
+          </button>
+        </div>
+        <button id="make" data-glass-action>
+          <span data-lg-lens><b aria-live="polite">生成海报</b></span
+          ><i data-lg-lens
+            ><svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-linejoin="round"
+              stroke-linecap="round"
+              stroke-width="1.9"
+              aria-hidden="true"
+            >
+              <path d="M5 12h14m-6-6 6 6-6 6" /></svg
+          ></i>
+        </button>
+      </div>
+      <form aria-label="修改海报标题" id="ask" data-glass-orb data-lg-lens data-lg-role="lens">
+        <button type="button" id="orb" aria-expanded="false" aria-label="智能球，修改标题" title="修改标题">
+          <i></i>
+        </button>
+        <input hidden aria-label="海报标题" placeholder="输入海报标题" maxlength="20" required /><button
+          hidden
+          id="apply"
+          type="submit"
+          aria-label="应用标题"
+        >
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-linejoin="round"
+            stroke-linecap="round"
+            stroke-width="1.9"
+            aria-hidden="true"
+          >
+            <path d="m4 12 5 5L20 6" />
+          </svg>
+        </button>
+      </form>
+      <output hidden id="note"></output>
+    </main>
+    <dialog id="report" aria-labelledby="reportTitle" closedby="any">
+      <div class="dh">
+        <h2 id="reportTitle">画布测速</h2>
+        <button type="button" commandfor="report" command="close" aria-label="关闭">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-linejoin="round"
+            stroke-linecap="round"
+            stroke-width="1.9"
+            aria-hidden="true"
+          >
+            <path d="M6 6l12 12M18 6 6 18" />
+          </svg>
+        </button>
+      </div>
+      <p id="status"></p>
+      <table>
+        <thead>
+          <tr>
+            <th>材质</th>
+            <th>帧率</th>
+            <th>P95</th>
+            <th>慢帧</th>
+          </tr>
+        </thead>
+        <tbody></tbody>
+      </table>
+      <p>
+        每档预热后，沿相同轨迹平移 2 秒。P95 为第 95 百分位帧间隔，慢帧为间隔超过 33.3
+        毫秒的帧数。结果受当前窗口和设备影响，无法反映 GPU 占用或耗电。
+      </p>
+      <button id="test" class="btn primary">开始测速</button>
+    </dialog>
+    <dialog id="poster" aria-labelledby="posterTitle" closedby="any">
+      <div class="dh">
+        <h2 id="posterTitle">海报预览</h2>
+        <button type="button" commandfor="poster" command="close" aria-label="关闭">
+          <svg
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-linejoin="round"
+            stroke-linecap="round"
+            stroke-width="1.9"
+            aria-hidden="true"
+          >
+            <path d="M6 6l12 12M18 6 6 18" />
+          </svg>
+        </button>
+      </div>
+      <img alt="生成的海报" />
+    </dialog>
+    <script src="liquid-glass.js"></script>
+    <script src="glass-kit.js"></script>
+    <script src="glass-lab.js"></script>
+  </body>
+</html>

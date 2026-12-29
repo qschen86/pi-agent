@@ -11,9 +11,10 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { DESIGN_CONTEXT_MARK } from "../src/design-drift.js";
 import { ENFORCEMENT_PROMPT_MARK } from "../src/memory-enforcement.js";
-import { PLATFORM_SKILLS_ROOT } from "../src/platform-skills.js";
+import { PLATFORM_SKILLS_ROOT, USER_MESSAGE_MARK } from "../src/platform-skills.js";
 import { RuntimeSessionManager } from "../src/manager.js";
 import { UI_CLARIFY_DECLARATION, UI_DRAFT_INTENT, UI_REPORT_OPT_OUT, UI_REVIEW_INTENT, uiReportProblems, usedUiSkill } from "../src/ui-report-check.js";
 import type { ProjectedEvent } from "../src/types.js";
@@ -36,6 +37,9 @@ const lockEvent = (turnNo: number, seq: number, sha = PLAN_SHA, run = RUN) =>
   ev({ turnNo, seq, tool: { name: "bash", input: JSON.stringify({ command: `node ${DEPLOYED}/scripts/inspection-plan.mjs --run ${run} --lock` }), output: JSON.stringify({ locked: "x", sha256: sha }), status: "completed", exitCode: 0 } });
 const captureEvent = (turnNo: number, seq: number, run = RUN, extra = "") =>
   ev({ turnNo, seq, tool: { name: "bash", input: JSON.stringify({ command: `node ${DEPLOYED}/scripts/record-capture.mjs --run ${run} --phase before ${extra}` }), status: "completed", exitCode: 0 } });
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe("usedUiSkill", () => {
   it("counts slash invocation, reading deployed SKILL.md, or running deployed script; ignores worktree dev copies", () => {
@@ -134,6 +138,23 @@ describe("uiReportProblems", () => {
     expect(uiReportProblems({ events: draftRun, since: 1, turnNo: 1, assistantText: `[预览](${good})`, workspace: ws })![0]).toContain("被改过");
   });
 
+  it("新交付的低保真少于三个方向须能在本轮用户消息里找到数量要求，旧稿仍可回看", () => {
+    const data = { schemaVersion: 3, mode: "preview", runId: RUN, fidelity: "sketch", directions: [{ id: "A" }] };
+    const cite = (text: string, draft = true) => uiReportProblems({
+      events: [userSays(1, "只要一个方案"), readSkill(2), userSays(2, text), ...(draft ? [runScript(2, "draft.mjs --manifest m.json")] : [])],
+      since: 2, turnNo: 2, assistantText: "[查看](demo/preview.html)", workspace: ws,
+    });
+    writePreview("demo", data);
+    expect(cite("出设计稿")?.[0]).toContain("至少 3 个不同方向");
+    expect(cite("找回之前的文件", false)).toEqual([]);
+    writePreview("demo", { ...data, sketchDirectionRequest: "只要一个方案" });
+    expect(cite("先出设计稿")?.[0]).toContain("用户原话");
+    expect(cite("出设计稿，只要一个方案")).toEqual([]);
+    writePreview("demo", { ...data, sketchDirectionRequest: "一个方案" });
+    expect(cite("别再只给一个方案")?.[0]).toContain("用户原话");
+    expect(cite("为什么又只给我一个方案？")?.[0]).toContain("用户原话");
+  });
+
   it("validates report.html for review and deliver modes", () => {
     const rev = writeReport(`.ui-refinement-runs/${RUN}`, planned("review"));
     const del = writeReport(`deliver/${RUN}`, planned("deliver"));
@@ -215,7 +236,7 @@ describe("contract: preview.mjs & generate-report.mjs pass platform check", () =
     mkdirSync(protoDir, { recursive: true });
     writeFileSync(join(protoDir, "a.html"), "<!doctype html><html><body><h1>方案 A</h1></body></html>");
     writeFileSync(join(protoDir, "manifest.json"), JSON.stringify({
-      appId: "heji-web", appName: "Heji 主界面", title: "顶栏微调", requirement: "更清爽", viewports: ["mobile", "desktop"], themes: ["light", "dark"],
+      appId: "heji-web", appName: "Heji 主界面", title: "顶栏微调", requirement: "更清爽", sketchDirectionRequest: "只要一个方案", viewports: ["mobile", "desktop"], themes: ["light", "dark"],
       directions: [{ id: "A", name: "克制风", screens: [{ id: "home", label: "首页", file: "a.html" }] }]
     }));
     const r = node("preview.mjs", ["build", "--run", RUN, "--manifest", join(protoDir, "manifest.json")]);
@@ -223,7 +244,7 @@ describe("contract: preview.mjs & generate-report.mjs pass platform check", () =
     const out = JSON.parse(r.stdout) as { previewHtml: string };
     expect(existsSync(out.previewHtml)).toBe(true);
     expect(git("status", "--porcelain")).toBe("");
-    const events = [readSkill(1), runScript(1, `preview.mjs build --run ${RUN} --manifest m.json`)];
+    const events = [readSkill(1), userSays(1, "顶栏微调，只要一个方案"), runScript(1, `preview.mjs build --run ${RUN} --manifest m.json`)];
     expect(uiReportProblems({ events, since: 1, turnNo: 1, assistantText: `请点开预览：[preview.html](${out.previewHtml})`, workspace: repo })).toEqual([]);
   });
 
@@ -334,15 +355,21 @@ describe("manager: enforceUiReport", () => {
     expect(driver.turns).toHaveLength(1);
     await mgr.sendTurn(pid, { idempotencyKey: `ui-auto-${Math.random().toString(36).slice(2, 10)}`, prompt: "给出设计稿", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
     await until(() => driver.turns.length === 2);
-    expect(driver.turns[1]!.args.prompt.startsWith("【平台技能：界面打磨】")).toBe(true);
-    expect(mgr.store.events(pid).some((e) => e.key.startsWith("platform-skill:") && e.text?.includes("界面打磨"))).toBe(true);
+    // 通用工作区只读借用宿主的设计规范。首轮已涉及导航，续轮先提醒规范，再展开技能并保留用户原文。
+    const events = mgr.store.events(pid);
+    const design = events.find((e) => e.key === "platform-design:2")?.injection;
+    const skill = events.find((e) => e.key === "platform-skill:2");
+    expect(design?.text.startsWith(DESIGN_CONTEXT_MARK)).toBe(true);
+    expect(skill?.text).toContain("界面打磨");
+    expect(skill?.injection?.text.startsWith("【平台技能：界面打磨】")).toBe(true);
+    expect(driver.turns[1]!.args.prompt).toBe(`${design?.text}\n\n${skill?.injection?.text}${USER_MESSAGE_MARK}给出设计稿`);
     say(1, "设计稿在这里：designs/footprints-nav/index.html");
     await until(() => driver.turns.length === 3);
     const feedback = driver.turns[2]!.args.prompt;
     expect(feedback.startsWith(ENFORCEMENT_PROMPT_MARK)).toBe(true);
     expect(feedback).toContain("draft.mjs");
     // 检查反馈本身带「原型」字样，但不会再自动展开技能
-    expect(feedback.startsWith("【平台技能")).toBe(false);
+    expect(feedback).not.toContain("【平台技能");
   });
 
   it("asks for a real draft when the user wants one but the turn neither delivers nor declares clarification", async () => {
@@ -355,5 +382,69 @@ describe("manager: enforceUiReport", () => {
     expect(feedback).toContain("用户这一轮要的是设计稿");
     expect(feedback).toContain("本轮只澄清需求");
     expect(feedback).toContain("draft.mjs");
+  });
+
+  it("skips ui-report enforcement on pure read-only sessions without chatDraft (no contradiction), while still enforcing chat sessions that have chatDraft", async () => {
+    // 1) Codex 问答会话草稿档案不可用（退回纯只读）：用户要高保真设计稿，模型遵守只读问「要我开始改吗？」→ 不得强约束打回
+    (driver as unknown as { chatDraftAvailable: () => boolean }).chatDraftAvailable = () => false;
+    const pidRo = (await mgr.create({
+      idempotencyKey: "ui-ro-codex-chat", runtimeKind: "codex", workspace: ws, title: "t",
+      prompt: "好的，先做高保真设计稿", confirmedProfileVersion: mgr.profile("codex")!.checkedAt, mode: "chat"
+    }, "test")).session.platformSessionId;
+    await until(() => driver.turns.length === 1);
+    expect(driver.turns[0]!.args.chatDraft).toBeUndefined();
+    say(0, "我先整理好三个方向的设计方案，要我开始改吗？");
+    await until(() => mgr.store.binding(pidRo)?.status === "idle" && !mgr.store.binding(pidRo)?.turns.at(-1)?.completionPending);
+    await tick(60);
+    expect(driver.turns).toHaveLength(1);
+    expect(mgr.store.events(pidRo).some((e) => e.key.startsWith("ui-report-enforce:"))).toBe(false);
+
+    // 2) 非问答的纯只读模式会话（如 read-only）：同样不能写文件，不得强逼出稿
+    (driver as unknown as { chatDraftAvailable: () => boolean }).chatDraftAvailable = () => true;
+    const pidRoNormal = (await mgr.create({
+      idempotencyKey: "ui-ro-codex-normal", runtimeKind: "codex", workspace: ws, title: "t",
+      prompt: "给我出一版首页设计稿", confirmedProfileVersion: mgr.profile("codex")!.checkedAt, permissionMode: "read-only"
+    }, "test")).session.platformSessionId;
+    await until(() => driver.turns.length === 2);
+    say(1, "当前只读模式无法生成文件，请切到可写模式。");
+    await until(() => mgr.store.binding(pidRoNormal)?.status === "idle" && !mgr.store.binding(pidRoNormal)?.turns.at(-1)?.completionPending);
+    await tick(60);
+    expect(driver.turns).toHaveLength(2);
+
+    // 3) QoderCN 问答会话（不在草稿区名单内）：同样纯只读，不得强逼出稿
+    const qDriver = new FakeDriver("qodercn");
+    const qMgr = new RuntimeSessionManager({ dataDir: join(dir, "data-qoder"), drivers: { qodercn: qDriver }, skipRecovery: true, platformSkills: { switchesFile: join(dir, "switches.json") } });
+    try {
+      qMgr.updateSettings({ workspaceRoots: [ws] }, "test"); await qMgr.probe("qodercn");
+      const qPid = (await qMgr.create({
+        idempotencyKey: "ui-ro-qoder-chat", runtimeKind: "qodercn", workspace: ws, title: "t",
+        prompt: "给我出一版高保真设计稿", confirmedProfileVersion: qMgr.profile("qodercn")!.checkedAt, mode: "chat"
+      }, "test")).session.platformSessionId;
+      await until(() => qDriver.turns.length === 1);
+      expect(qDriver.turns[0]!.args.chatDraft).toBeUndefined();
+      qDriver.turns[0]!.sink.event({ key: "q-msg-0", kind: "message", role: "assistant", text: "问答阶段只读，先把方案列清楚，要我开始改吗？", source: "stream", parserVersion: "t", availability: "recorded" });
+      qDriver.turns[0]!.finish({ status: "completed" });
+      await until(() => qMgr.store.binding(qPid)?.status === "idle" && !qMgr.store.binding(qPid)?.turns.at(-1)?.completionPending);
+      await tick(60);
+      expect(qDriver.turns).toHaveLength(1);
+    } finally { qMgr.shutdown(); }
+
+    // 4) 对照：Antigravity 问答会话（已接草稿区）仍正常执行界面打磨交付校验
+    const aDriver = new FakeDriver("antigravity");
+    const aMgr = new RuntimeSessionManager({ dataDir: join(dir, "data-agy"), drivers: { antigravity: aDriver }, skipRecovery: true, platformSkills: { switchesFile: join(dir, "switches.json") } });
+    try {
+      aMgr.updateSettings({ workspaceRoots: [ws] }, "test"); await aMgr.probe("antigravity");
+      await aMgr.create({
+        idempotencyKey: "ui-draft-agy-chat", runtimeKind: "antigravity", workspace: ws, title: "t",
+        prompt: "给我出一版高保真设计稿", confirmedProfileVersion: aMgr.profile("antigravity")!.checkedAt, mode: "chat"
+      }, "test");
+      await until(() => aDriver.turns.length === 1);
+      expect(aDriver.turns[0]!.args.chatDraft).toBeDefined();
+      aDriver.turns[0]!.sink.event({ key: "a-msg-0", kind: "message", role: "assistant", text: "我先看了下组件结构。", source: "stream", parserVersion: "t", availability: "recorded" });
+      aDriver.turns[0]!.finish({ status: "completed" });
+      await until(() => aDriver.turns.length === 2);
+      expect(aDriver.turns[1]!.args.prompt.startsWith(ENFORCEMENT_PROMPT_MARK)).toBe(true);
+      expect(aDriver.turns[1]!.args.prompt).toContain("draft.mjs");
+    } finally { aMgr.shutdown(); }
   });
 });

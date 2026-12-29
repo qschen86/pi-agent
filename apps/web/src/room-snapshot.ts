@@ -6,6 +6,7 @@ import { bounded, redact, RuntimeError } from "@pi-agent/runtime-sessions";
 import type { RuntimeSessionManager } from "@pi-agent/runtime-sessions";
 import type { Room } from "./room-types.js";
 import { sourceLabel } from "./room-prompts.js";
+import { renderBoardSnapshot } from "./room-board.js";
 
 export function roomSnapshotRoot(room: Pick<Room, "workspace" | "roomId">): string { return join(room.workspace, ".pi-room", room.roomId); }
 export function checkSnapshotPath(workspace: string, roomId: string, existing = false): void {
@@ -52,6 +53,7 @@ export function writeRoomSnapshot(room: Room, mgr: RuntimeSessionManager): void 
   const hidden = openRoundsHidden(room);
   const visible = room.messages.filter((m) => !hidden.messages.has(m.seq));
   atomicReadonly(join(root, "timeline.md"), `# ${room.title}\n群聊 ${room.roomId}；截止 #${room.messages.at(-1)?.seq ?? 0}${hidden.messages.size ? `\n独立作答中：有 ${hidden.messages.size} 条回复在这一轮所有成员答完后放出` : ""}\n\n${visible.map((m) => `## #${m.seq} ${m.author}${sourceLabel(m.source, anonymous)}\n${m.replyTo ? `回应 #${m.replyTo}\n` : ""}${m.quotes.length ? `引用：${m.quotes.map((q) => `#${q.seq}${q.span ? `[${q.span.start}:${q.span.end})` : ""}`).join("、")}\n` : ""}${m.text}`).join("\n\n")}`);
+  atomicReadonly(join(root, "board.md"), renderBoardSnapshot(room, hidden.messages));
   for (const member of room.members) {
     const hideTurns = hidden.turns.get(member.memberId);
     const events = mgr.store.events(member.platformSessionId).filter((e) => !(hideTurns && e.turnNo !== undefined && hideTurns.has(e.turnNo)));
@@ -72,7 +74,7 @@ export function writeRoomSnapshot(room: Room, mgr: RuntimeSessionManager): void 
     checkSnapshotPath(m.worktree.workspace, room.roomId, true);
     const copy = join(m.worktree.workspace, ".pi-room", room.roomId);
     mkdirSync(join(copy, "members"), { recursive: true });
-    for (const rel of [".room-owner", "timeline.md", ...room.members.map((x) => join("members", `${x.alias}.md`))]) {
+    for (const rel of [".room-owner", "timeline.md", "board.md", ...room.members.map((x) => join("members", `${x.alias}.md`))]) {
       if (existsSync(join(root, rel))) atomicReadonly(join(copy, rel), readFileSync(join(root, rel), "utf8"));
     }
   }

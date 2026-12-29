@@ -1,7 +1,7 @@
 // Durable negative receipts. A failure is never evidence that a deployment passed.
 import { createHash, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, delimiter } from 'node:path';
 import { platform, arch, release } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -90,7 +90,7 @@ export function deploymentIdentity({ repo, sha, root, base, branch = 'main', env
   const tree = ref => ref ? git(repo, 'rev-parse', `${ref}^{tree}`) : null;
   const common = realpathSync(git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'));
   const installed = join(root, 'control'), source = dirname(fileURLToPath(import.meta.url));
-  const policy = ['deploy-failure-policy.mjs', 'deploy-when-idle.mjs', 'deploy-gui.sh', 'run-test-gate.mjs', 'test-plan.mjs', 'test-graph.mjs', 'flaky-quarantine.mjs', 'prepare-dependencies.mjs'].map(name => {
+  const policy = ['deploy-failure-policy.mjs', 'deploy-when-idle.mjs', 'deploy-gui.sh', 'run-test-gate.mjs', 'test-plan.mjs', 'test-graph.mjs', 'flaky-quarantine.mjs', 'gate-differential-policy.mjs', 'prepare-dependencies.mjs'].map(name => {
     const f = join(existsSync(join(installed, name)) ? installed : source, name);
     return hash(readFileSync(f));
   });
@@ -115,4 +115,14 @@ export function blockedDeployment(root, key) {
 }
 export function unchangedFailure(record) {
   return Object.assign(new Error(`相同代码及检查输入已失败，未重复入队：${record.failures?.map(f => `${f.file || f.phase || record.phase}: ${f.test || f.kind}`).join('；') || record.phase}。请修复后再部署。日志：${record.logFile ?? '-'}`), { code: 'RT_DEPLOY_FAILED_UNCHANGED', failure: record });
+}
+
+// 只记检查身份、计时和匿名文件凭据，不保存会话正文或测试输出。观察数据不能改变门禁结果。
+export function recordQueueEvent(root, event, at = Date.now()) {
+  try {
+    const day = new Date(at).toISOString().slice(0, 10).replaceAll('-', '');
+    const dir = join(root, 'when-idle');
+    mkdirSync(dir, { recursive: true });
+    appendFileSync(join(dir, `queue-${day}.jsonl`), JSON.stringify({ ...event, at }) + '\n', { mode: 0o600 });
+  } catch (error) { console.warn('部署队列统计写入失败：' + error.message); }
 }

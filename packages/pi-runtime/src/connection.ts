@@ -35,11 +35,11 @@ export async function prepareRuntimeConnection(options:{spec:PiRuntimeSpec;contr
     const registered=options.invocation?undefined:registeredRuntimeExecutable();
     if(registered&&isWithin(canonicalPath(registered),canonicalPath(spec.workspace)))throw new Error('Registered runtime executable must be outside the workspace');
     const invocation=options.invocation??resolveRuntimeInvocation();
-    return {endpoint:{binaryPath:invocation.binaryPath,args:[...(invocation.args??[]),'--mode','rpc','--launch-spec',file],cwd:spec.workspace,env:Object.fromEntries(Object.entries(process.env).filter((pair):pair is [string,string]=>typeof pair[1]==='string')),exitGraceMs:25000,gracefulShutdown:true},supervised:true,control:()=>false,cancel:async()=>{},dispose:async()=>{}};
+    return {endpoint:{binaryPath:invocation.binaryPath,args:[...(invocation.args??[]),'--mode','rpc','--launch-spec',file],cwd:spec.workspace,env:{...Object.fromEntries(Object.entries(process.env).filter((pair):pair is [string,string]=>typeof pair[1]==='string')),...(spec.env??{})},exitGraceMs:25000,gracefulShutdown:true},supervised:true,control:()=>false,cancel:async()=>{},dispose:async()=>{}};
   }
   // Embedded transport exists for deterministic adapter tests / injected guard conformance tests.
   const boundary=await preparePiChatBoundary({workspace:spec.workspace,mode:spec.mode,provider:spec.provider,model:spec.model,memorySource:spec.memorySource,sourceAgentDir:spec.sourceAgentDir,runtimeRoot:join(controlRoot,'runtime'),guardDir:join(controlRoot,'guard'),guard:options.embedded.guard,evaluation:spec.evaluation,roleInstructions:spec.roleInstructions,recordReadRoots:spec.recordReadRoots,...(spec.chatDraft?{chatDraft:spec.chatDraft}:{}),capabilityGateway:spec.capabilityGateway,platformBrowser:spec.platformBrowser,worktree:spec.worktree,...(spec.privacyProxy?{privacyProxy:spec.privacyProxy}:{}),...(spec.webResearch?{webResearch:{sourceDomains:spec.webResearch.sourceDomains,...(spec.webResearch.budget?{budget:spec.webResearch.budget}:{})}}:{})});
-  boundary.env.PI_CHAT_GATE_TOKEN=options.embedded.token;
+  boundary.env.PI_CHAT_GATE_TOKEN=options.embedded.token; if(spec.env)Object.assign(boundary.env,spec.env);
   const args:string[]=[];
   if(spec.sessionFile){const file=join(boundary.env.TMPDIR,'session.jsonl');copyFileSync(spec.sessionFile,file);args.push('--session',file);}
   else args.push('--session-id',spec.sessionId,'--session-dir',join(boundary.env.TMPDIR,'sessions'));

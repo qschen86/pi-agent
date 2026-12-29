@@ -249,6 +249,7 @@ export function preparePiRuntime(
     sourceAgentDir?: string;
     provider?: string;
     model?: string;
+    outputBudget?: { model: string; tokens: number };
     /** 给 DeepSeek 会话叠加平台的压缩默认值（评测装配不要开） */
     compactionDefaults?: boolean;
     /** 宿主机本地隐私脱敏 Proxy：启用时改写 baseUrl 并只带占位 Key，真实 API Key 留在宿主机不进沙箱 */
@@ -286,9 +287,17 @@ export function preparePiRuntime(
     const providers = models?.["providers"] as Record<string, Record<string, unknown>> | undefined;
     const entry = providers?.[provider];
     // 本轮模型的图片预算压到平台帧限额内；内置 provider 只有模型目录里的定义，所以用 modelOverrides。
-    const overrides = options.model
-      ? { ...(entry?.["modelOverrides"] as Record<string, unknown> | undefined), [options.model]: { inputLimits: PI_IMAGE_INPUT_LIMITS } }
-      : entry?.["modelOverrides"];
+    const previous = entry?.["modelOverrides"] as Record<string, Record<string, unknown>> | undefined;
+    let overrides = options.model
+      ? { ...previous, [options.model]: { inputLimits: PI_IMAGE_INPUT_LIMITS } }
+      : previous;
+    // 无工具评审只调整输出预算，保留截图输入精度和用户已有的更低上限。
+    if (options.outputBudget) {
+      const { model, tokens } = options.outputBudget;
+      const current = previous?.[model]?.["maxTokens"];
+      const maxTokens = typeof current === "number" && current > 0 ? Math.min(current, tokens) : tokens;
+      overrides = { ...overrides, [model]: { ...overrides?.[model], maxTokens } };
+    }
     if (options.privacyProxy) {
       // 隐私脱敏 Proxy 模式：把本轮 provider 的 baseUrl 指向宿主机本地 Proxy，并用占位 API Key，
       // 真实密钥留在宿主机（不再把真实密钥环境变量放行进沙箱）。

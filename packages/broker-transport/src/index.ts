@@ -9,19 +9,20 @@ export function object(value:unknown):Record<string,unknown>{
 export function boundedJSON(value:unknown,maxBytes=256*1024):string{
  const text=JSON.stringify(value);if(typeof text!=='string'||Buffer.byteLength(text)>maxBytes)throw new TransportError('RESULT_TOO_LARGE');return text;
 }
-export async function serveJSON(socketPath:string,handle:(value:unknown,signal:AbortSignal)=>Promise<unknown>,options:{maxRequestBytes?:number;maxResponseBytes?:number;timeoutMs?:number}={}){
+export async function serveJSON(socketPath:string,handle:(value:unknown,signal:AbortSignal)=>Promise<unknown>,options:{maxRequestBytes?:number;maxResponseBytes?:number;timeoutMs?:number;processingTimeoutMs?:number;abortOnClientClose?:boolean}={}){
  const clients=new Set<Socket>();let closed=false;
  const server=createServer(s=>{
   clients.add(s);const abort=new AbortController();s.setEncoding('utf8');let buffer='',busy=false;
   const error=(code:string)=>{if(!s.destroyed)s.end(JSON.stringify({ok:false,code,text:code})+'\n');};
   s.setTimeout(options.timeoutMs??120000,()=>s.destroy());
-  s.on('close',()=>{abort.abort();clients.delete(s);});s.on('error',()=>{});
+  s.on('close',()=>{if(options.abortOnClientClose!==false)abort.abort();clients.delete(s);});s.on('error',()=>{});
   s.on('data',(c:string)=>{
    if(busy)return;buffer+=c;
    if(Buffer.byteLength(buffer)>(options.maxRequestBytes??65536)){error('INVALID_INPUT');return;}
    if(!buffer.includes('\n'))return;busy=true;
    void(async()=>{try{
     const req=JSON.parse(buffer.slice(0,buffer.indexOf('\n')));object(req);
+    if(options.processingTimeoutMs!==undefined)s.setTimeout(options.processingTimeoutMs);
     const result=await handle(req,abort.signal);if(!closed&&!s.destroyed)s.end(boundedJSON(result,options.maxResponseBytes)+'\n');
    }catch(e){error(e instanceof TransportError?e.code:'INTERNAL_ERROR');}})();
   });

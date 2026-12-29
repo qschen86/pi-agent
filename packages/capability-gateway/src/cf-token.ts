@@ -20,7 +20,10 @@ const PERMISSION_GROUPS=[
  {name:'DNS Write',scope:'zone'},
  {name:'Workers Scripts Read',scope:'account'},
  {name:'Pages Read',scope:'account'},
- {name:'Pages Write',scope:'account'}
+ {name:'Pages Write',scope:'account'},
+ // 账号级读 Web Analytics（真人访客），区域级读请求统计。
+ {name:'Account Analytics Read',scope:'account'},
+ {name:'Analytics Read',scope:'zone'}
 ] as const;
 
 export interface CfLogin {authenticated:boolean;email?:string}

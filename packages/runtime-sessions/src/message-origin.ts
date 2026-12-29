@@ -71,6 +71,8 @@ export const PRODUCERS = {
   // 进程内：提交部署时的冲突（deploy-auto-resolve.ts）；internal：部署前集成冲突（部署守候进程上报）
   "harness.deploy-auto-resolve": harness("部署冲突自动解决", { channels: ["in-process", "internal"], legacyActors: ["deploy-auto-resolve"] }),
   "harness.self-heal": harness("会话自愈", { legacyActors: ["self-heal"] }),
+  // 记忆对齐（docs/requirements/memory-alignment）：交给 runtime 自己改私有记忆的修正 / 核查会话
+  "harness.memory-align": harness("记忆对齐", { legacyActors: ["memory-align"] }),
   "harness.runtime-upgrade": harness("运行时自动升级", { legacyActors: ["runtime-updates"] }),
   "harness.heji-site-sync": harness("官网同步"),
   "harness.handoff": harness("会话接续说明"),
@@ -78,6 +80,7 @@ export const PRODUCERS = {
   "harness.upgrade": harness("问答转动手交接说明"),
   "harness.room-delivery": harness("群聊投递说明"),
   "harness.recommendation": harness("推荐任务说明"),
+  "harness.ui-evidence": harness("宿主界面截图证据", { legacyActors: ["platform"] }),
   // ---- 平台：外部脚本只报记录 id，服务端核对后生成（POST /api/platform/reports） ----
   "harness.deploy-gate-retry": harness("部署门禁修复", { channels: ["internal"] }),
   "harness.deploy-follow-up": harness("部署后续", { channels: ["internal"], userTurn: true }),
@@ -85,6 +88,7 @@ export const PRODUCERS = {
   "harness.verify-notify": harness("验证结果通知", { channels: ["internal"] }),
   // 纯通知：只写时间线事件，不触发执行（/system-notices）
   "harness.system-notice": harness("平台通知", { channels: ["in-process"], runs: false }),
+  "harness.codex-selection": harness("模型与推理强度自动决策", { runs: false }),
   // ---- Agent ----
   "agent.reply": { kind: "agent", label: "Agent 回复", channels: ["runtime"], runs: false, userTurn: false, remediation: false },
   "agent.subagent": { kind: "agent", label: "子 Agent 消息", channels: ["runtime"], runs: false, userTurn: false, remediation: false },
@@ -134,6 +138,7 @@ export function reservedOriginField(body: unknown): string | undefined {
  */
 const LEGACY_AUTO_PREFIXES = [
   "【平台强约束检查未通过】",
+  "【宿主界面改动截图证据",
   "额度已恢复（平台自动",
   "[pi-agent 自动",
   "[自愈 · ",

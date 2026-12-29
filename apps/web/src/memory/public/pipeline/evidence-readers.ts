@@ -32,6 +32,7 @@ export function evidenceReaders(opts: { releaseDir?: string; guiRoot?: string })
     'deploy-request': async (ctx) => {
       const sessionId = ctx?.sessionId;
       if (!sessionId) return null;
+      const ids = new Set([sessionId, ...(ctx?.nativeSessionId ? [ctx.nativeSessionId] : [])]);
       const queued: Array<{ id: string; sha: string; requestedAt: string }> = [];
       const reqDir = join(guiRoot, 'when-idle', 'requests');
       try {
@@ -39,7 +40,7 @@ export function evidenceReaders(opts: { releaseDir?: string; guiRoot?: string })
         for (const f of files) {
           try {
             const raw = JSON.parse(await readFile(join(reqDir, f), 'utf8')) as { id?: unknown; sha?: unknown; requestedAt?: unknown; notifySession?: unknown };
-            if (raw.notifySession === sessionId && typeof raw.id === 'string' && typeof raw.sha === 'string') {
+            if (typeof raw.notifySession === 'string' && ids.has(raw.notifySession) && typeof raw.id === 'string' && typeof raw.sha === 'string') {
               queued.push({ id: raw.id, sha: raw.sha.slice(0, 12), requestedAt: typeof raw.requestedAt === 'string' ? raw.requestedAt : '' });
             }
           } catch { /* 跳过半写入或损坏文件 */ }
@@ -57,7 +58,7 @@ export function evidenceReaders(opts: { releaseDir?: string; guiRoot?: string })
           const cols = lines[i]!.split('\t');
           if (cols.length < 4) continue;
           const [at, sha, rawOutcome, notifySession] = cols;
-          if (notifySession !== sessionId) continue;
+          if (!notifySession || !ids.has(notifySession)) continue;
           const out = (rawOutcome ?? '').trim();
           if (out === 'ok' || out === 'already-live') {
             latest = { sha: (sha ?? '').slice(0, 12), outcome: 'ok', rawOutcome: out, at: at ?? '' };

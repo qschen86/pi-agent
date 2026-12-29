@@ -11,12 +11,14 @@
 import { execFile } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname } from "node:path";
-import { reverseSummary, type ReverseCheckResult, type ReverseVerdict } from "./reverse-check.js";
+import { reverseSummary, validProof, type ReverseCheckResult, type ReverseVerdict } from "./reverse-check.js";
 
 export interface AutoReverseRecord {
   at: string;
   sessionId: string;
   head: string;
+  base: string;
+  scriptHash: string;
   /** 命中「看起来是修复」的那条提交标题（截短） */
   subject: string;
   verdict: ReverseVerdict;
@@ -43,7 +45,8 @@ export interface AutoReverseCheckOptions {
   /** 记录文件：<诊断目录>/reverse-check/auto.jsonl */
   logFile: string;
   /** 跑反向验证（ReverseCheckService.run）；不可用时不跑 */
-  run: (head: string) => Promise<ReverseCheckResult>;
+  run: (head: string, base: string) => Promise<ReverseCheckResult>;
+  scriptHash?: () => string;
   available?: () => boolean;
   /** 读提交标题和改动文件（测试注入）；默认读主仓库的 git */
   inspect?: (base: string, head: string) => Promise<{ subjects: string[]; files: string[] }>;
@@ -68,9 +71,9 @@ export class AutoReverseCheck {
     if (this.opts.inspect) return this.opts.inspect(base, head);
     const [log, diff] = await Promise.all([
       git(this.opts.repoRoot, ["log", "--no-merges", "--format=%s", "-n", "30", `${base}..${head}`]),
-      git(this.opts.repoRoot, ["diff", "--name-only", "--no-renames", `${base}...${head}`])
+      git(this.opts.repoRoot, ["diff", "--name-only", "-z", "--no-renames", "--diff-filter=AMT", base, head, "--"])
     ]);
-    return { subjects: log.split("\n").filter(Boolean), files: diff.split("\n").map((x) => x.trim()).filter(Boolean) };
+    return { subjects: log.split("\n").filter(Boolean), files: diff.split("\0").filter(Boolean) };
   }
 
   /**
@@ -81,25 +84,35 @@ export class AutoReverseCheck {
     try {
       if (!SHA.test(e.sha) || !SHA.test(e.base) || e.sha === e.base) return undefined;
       if (this.opts.available && !this.opts.available()) return undefined;
-      if (this.inFlight.has(e.sha) || this.records().some((r) => r.head === e.sha)) return undefined;
-      this.inFlight.add(e.sha);
+      const hash = this.opts.scriptHash?.();
+      const key = [e.sha, e.base, hash].join("-");
+      if (this.inFlight.has(key) || this.records().some(r => r.head === e.sha && r.base === e.base && (!hash || r.scriptHash === hash))) return undefined;
+      this.inFlight.add(key);
       try {
         const { subjects, files } = await this.inspect(e.base, e.sha);
         const subject = fixSubject(subjects);
         if (!subject) return undefined;
-        const result = await this.opts.run(e.sha);
+        const result = await this.opts.run(e.sha, e.base);
         // 没跑成 / 没结论是基础设施问题：不记成证据，下次同一提交再登记时重试
         if (result.verdict === "error" || result.verdict === "inconclusive") { this.opts.log?.(`修复提交 ${e.sha.slice(0, 8)} 的反向验证没跑出结论：${result.reason.slice(0, 160)}`); return undefined; }
+        const tests = files.filter(path => /\.test\.(?:ts|mjs)$/.test(path));
+        if (result.head !== e.sha || result.base !== e.base || (hash && hash !== result.scriptHash) || (result.verdict === "proven"
+          && (!validProof(result) || !tests.length || tests.length !== result.files.length
+            || tests.some(path => !result.files.some(f => f.path === path))))) {
+          this.opts.log?.("反向验证基线或目标测试不匹配，未计入证明：" + e.sha.slice(0, 8));
+          return undefined;
+        }
         const record: AutoReverseRecord = {
+          base: e.base, scriptHash: result.scriptHash,
           at: (this.opts.now?.() ?? new Date()).toISOString(), sessionId: e.sessionId, head: e.sha, subject: subject.slice(0, 120),
-          verdict: result.verdict, summary: reverseSummary(result).slice(0, 400), tests: files.filter(isTestFile).length
+          verdict: result.verdict, summary: reverseSummary(result).slice(0, 400), tests: tests.length
         };
         mkdirSync(dirname(this.opts.logFile), { recursive: true });
         appendFileSync(this.opts.logFile, `${JSON.stringify(record)}\n`);
         this.cache = undefined;
         this.opts.log?.(`修复提交 ${e.sha.slice(0, 8)}（${e.sessionId}）反向验证：${record.verdict}`);
         return record;
-      } finally { this.inFlight.delete(e.sha); }
+      } finally { this.inFlight.delete(key); }
     } catch (err) {
       this.opts.log?.(`修复提交的反向验证没做成：${(err as Error).message}`);
       return undefined;
@@ -117,7 +130,7 @@ export class AutoReverseCheck {
     const records: AutoReverseRecord[] = [];
     for (const line of text.split("\n")) {
       if (!line) continue;
-      try { const r = JSON.parse(line) as AutoReverseRecord; if (r && typeof r.sessionId === "string" && SHA.test(String(r.head)) && typeof r.verdict === "string") records.push(r); } catch { /* 写到一半的行：跳过 */ }
+      try { const r = JSON.parse(line) as AutoReverseRecord; if (r && typeof r.sessionId === "string" && SHA.test(String(r.head)) && SHA.test(String(r.base)) && !!r.scriptHash && typeof r.verdict === "string") records.push(r); } catch { /* 写到一半的行：跳过 */ }
     }
     this.cache = { key, records };
     return records;

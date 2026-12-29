@@ -289,7 +289,7 @@
 }
 #rt-desk .desk-day-col {
   position: relative;
-  height: 784px;
+  height: calc(var(--desk-hours, 14) * 56px);
   border-left: 1px solid var(--border);
   background: repeating-linear-gradient(
     to bottom,
@@ -669,6 +669,9 @@
 }
 #rt-desk .desk-pin-pill:hover { background: var(--accent-soft-strong); color: var(--accent); }
 #rt-desk .desk-pin-pill svg { width: 13px; height: 13px; }
+/* 正文里的链接沿用 styles.css 的 .note-link（灰字 + 浅灰虚线）；标题行、抽屉正文是 16 号字，短链接小一号 = 14 号 */
+#rt-desk .desk-openrow strong .note-link.is-plain,
+dialog.rt-desk-drawer .desk-drawer-prose .note-link.is-plain { font-size: var(--fs-base); }
 #rt-desk .desk-openrow-time { flex: none; font-size: var(--fs-sm); color: var(--muted); font-variant-numeric: tabular-nums; padding-top: 2px; }
 #rt-desk .desk-openrow p {
   color: var(--muted);

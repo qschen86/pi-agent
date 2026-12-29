@@ -65,3 +65,79 @@ export function nextBeijingRunAt(now: Date = new Date(), hour = 3, minute = 0): 
   if (today.getTime() > now.getTime()) return today;
   return new Date(today.getTime() + 86_400_000);
 }
+
+/*
+ * ───── 任意 IANA 时区（v4.36 多语言 · 日程时区）─────
+ * 待办 / 日程的「实例日程时区」可以不是北京时间（公开版英文默认首次进入设备的时区）。
+ * 这些函数按时区换算墙上时间，处理夏令时；时区是 Asia/Shanghai 时走固定 UTC+8 的快速路径，结果与上面的北京函数一致。
+ */
+export type ZoneParts = BeijingParts;
+
+const zoneFormatters = new Map<string, Intl.DateTimeFormat>();
+function zoneFormatter(zone: string): Intl.DateTimeFormat {
+  let fmt = zoneFormatters.get(zone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat("en-US", { timeZone: zone, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", weekday: "short" });
+    zoneFormatters.set(zone, fmt);
+  }
+  return fmt;
+}
+const WEEKDAY_INDEX: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+
+/** 合法的 IANA 时区名；不合法返回 undefined。 */
+export function validTimeZone(value: unknown): string | undefined {
+  if (typeof value !== "string" || !value || value.length > 64) return undefined;
+  try { return new Intl.DateTimeFormat("en-US", { timeZone: value }).resolvedOptions().timeZone; } catch { return undefined; }
+}
+
+/** 绝对时刻 → 某时区墙上时间的各字段。 */
+export function zoneParts(value: Date | number | string, zone: string): ZoneParts | null {
+  if (zone === PLATFORM_TIME_ZONE) return beijingParts(value);
+  const ms = value instanceof Date ? value.getTime() : typeof value === "number" ? value : Date.parse(value);
+  if (!Number.isFinite(ms)) return null;
+  const p = Object.fromEntries(zoneFormatter(zone).formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+  return { year: Number(p.year), month: Number(p.month), day: Number(p.day), hour: Number(p.hour) % 24, minute: Number(p.minute), second: Number(p.second), weekday: WEEKDAY_INDEX[p.weekday ?? ""] ?? 0 };
+}
+
+/** 某时区在这一刻相对 UTC 的偏移（毫秒，东八区为 +8h）。 */
+export function zoneOffsetMs(ms: number, zone: string): number {
+  if (zone === PLATFORM_TIME_ZONE) return BEIJING_OFFSET_MS;
+  const p = zoneParts(ms, zone);
+  if (!p) return 0;
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(ms / 1000) * 1000;
+}
+
+/**
+ * 某时区的墙上时间 → 绝对时刻。月、日可以越界（Date.UTC 会进位），方便按天 / 月推进。
+ * 夏令时：跳过的那一小时（不存在的时刻）落到跳变之后；重复的那一小时取第一次。
+ */
+export function zoneWallMs(zone: string, year: number, month: number, day: number, hour = 0, minute = 0, second = 0): number {
+  const wall = Date.UTC(year, month - 1, day, hour, minute, second);
+  if (zone === PLATFORM_TIME_ZONE) return wall - BEIJING_OFFSET_MS;
+  const first = wall - zoneOffsetMs(wall, zone);
+  const second2 = wall - zoneOffsetMs(first, zone);
+  if (second2 === first) return first;
+  // 两次猜测不一致：说明跨了夏令时跳变，取较早且换算回来仍是这个墙上时间的那个；都不是（落在跳过的一小时里）就取较晚的。
+  const back = (ms: number) => { const p = zoneParts(ms, zone); return p ? Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) : NaN; };
+  const hits = [first, second2].filter((ms) => back(ms) === wall).sort((a, b) => a - b);
+  return hits[0] ?? Math.max(first, second2);
+}
+
+/** 某时区的日期键 YYYY-MM-DD。 */
+export function zoneDateKey(value: Date | number | string, zone: string): string {
+  const p = zoneParts(value, zone);
+  return p ? `${p.year}-${pad2(p.month)}-${pad2(p.day)}` : "";
+}
+
+/** 某时区的「YYYY-MM-DD HH:mm」。 */
+export function zoneStamp(value: Date | number | string, zone: string): string {
+  const p = zoneParts(value, zone);
+  return p ? `${p.year}-${pad2(p.month)}-${pad2(p.day)} ${pad2(p.hour)}:${pad2(p.minute)}` : "";
+}
+
+/** 某时区某天零点对应的绝对时刻（day = YYYY-MM-DD）。 */
+export function zoneDayStartMs(day: string, zone: string): number {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(day);
+  if (!m) return NaN;
+  return zoneWallMs(zone, Number(m[1]), Number(m[2]), Number(m[3]));
+}

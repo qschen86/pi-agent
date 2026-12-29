@@ -14,9 +14,10 @@ import {FileVault} from '../vault.js';
 import {GatewayError,text,type AuthCustody,type BoundConnectionContext,type CliName,type Connection,type DriverId,type Provider,type ServiceMode,type VerifiedIdentity} from '../contracts.js';
 import {CUSTODY} from './derive.js';
 import {GoogleOAuth,googleOAuthDriver} from './google-oauth.js';
+import {BingWebmaster} from '../bing-webmaster.js';
 
 export interface DriverDeps {
- adapters:RestAdapters;cli:CliCredentials;cf:CloudflareCliTokens;workspace:WorkspaceCli;aliyun:AliyunCli;vault:FileVault;googleOAuth:GoogleOAuth;
+ adapters:RestAdapters;cli:CliCredentials;cf:CloudflareCliTokens;workspace:WorkspaceCli;aliyun:AliyunCli;vault:FileVault;googleOAuth:GoogleOAuth;bing:BingWebmaster;
 }
 export interface VerifyInput {connection:Connection;token?:string;signal?:AbortSignal}
 export interface ConnectionDriver {
@@ -58,6 +59,40 @@ function restDriver(deps:DriverDeps,id:DriverId,label:string,provider:Provider,m
   async listResources(input){
    if(provider==='cloudflare')return input.connection?deps.cf.listResources():deps.adapters.listResources('cloudflare',await tokenOf({connection:input.connection!,token:input.token}));
    return deps.adapters.listResources(provider,await tokenOf({connection:input.connection!,token:input.token}),input.signal);
+  },
+ };
+}
+
+/**
+ * Bing 站长平台：平台持有用户生成的 API Key（凭据库）。资源是站点域名；
+ * 验证时确认每个域名都是这把 Key 名下已验证的站点，调用时按域名查回 Bing 登记的原始地址。
+ */
+function bingDriver(deps:DriverDeps):ConnectionDriver{
+ const keyOf=(input:{connection:Connection;token?:string})=>{
+  const key=input.token??(input.connection.credentialRef?deps.vault.read(input.connection.credentialRef):undefined);
+  if(!key)throw new GatewayError('NOT_A_TOKEN_CONNECTION');
+  return key.trim();
+ };
+ const hostOf=(resource:string)=>resource.slice('site:'.length);
+ return {
+  id:'bing-key',label:'Bing API Key',providers:['bing'],mode:'api',custody:CUSTODY['bing-key'],
+  async verify(input){
+   const key=keyOf(input),sites=await deps.bing.sites(key,input.signal);
+   for(const resource of input.connection.resources)if(!sites.some(s=>s.verified&&s.host===hostOf(resource)))throw new GatewayError('INVALID_RESOURCE');
+   // Bing API 不暴露账号名：用站点域名当可读的账号标识。
+   return {account:'Bing · '+input.connection.resources.map(hostOf).join('、').slice(0,60),stable:true,verifiedAt:now()};
+  },
+  async run(context){
+   if(context.capability.id!=='bing.traffic.read')throw new GatewayError('UNKNOWN_CAPABILITY');
+   const key=keyOf({connection:context.connection});
+   return scrub(await deps.bing.traffic(key,hostOf(context.resource),context.signal),key);
+  },
+  async listResources(input){
+   // 建连前（向导里刚粘贴 Key）没有连接，直接用传进来的 Key 列站点。
+   const key=input.token?input.token.trim():input.connection?keyOf({connection:input.connection}):undefined;
+   if(!key)throw new GatewayError('NOT_A_TOKEN_CONNECTION');
+   const sites=await deps.bing.sites(key,input.signal);
+   return [...new Set(sites.filter(s=>s.verified).map(s=>'site:'+s.host))];
   },
  };
 }
@@ -142,6 +177,7 @@ export function buildDrivers(deps:DriverDeps):ConnectionDriver[]{
   googleDriver(deps),
   googleOAuthConnectionDriver(deps),
   aliyunDriver(deps),
+  bingDriver(deps),
  ];
 }
 /** 驱动注册表：按 id 或按「服务 + 连接方式 + 导入的 CLI」查。 */
@@ -155,6 +191,7 @@ export class DriverRegistry {
   if(provider==='cloudflare')return this.get('cf-rest');
   if(provider==='google')return this.get(mode==='cli'||cli==='gwscli'?'gwscli':'google-oauth');
   if(provider==='aliyun')return this.get('aliyun-cli');
+  if(provider==='bing')return this.get('bing-key');
   throw new GatewayError('INVALID_PROVIDER');
  }
  /** 展示用：驱动名与托管方，不含任何凭据。 */

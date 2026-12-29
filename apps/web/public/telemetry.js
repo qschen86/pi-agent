@@ -428,10 +428,24 @@
     return 'unknown';
   }
   const NETWORK_WINDOW_MS = 30000;
-  const networkKeys = ['api_started','api_dispatched','api_finished','api_failed','api_cancelled','api_timeouts','inflight_start','inflight_end','peak_inflight','network_start','network_end','peak_network','resource_count','zero_transfer_resources','transfer_bytes','encoded_bytes','decoded_bytes','headers_ms','queue_ms','sse_created','sse_opens','sse_reconnects','sse_errors','sse_messages','sse_data_bytes','sse_open','sse_connecting','sse_untracked'];
+  const networkKeys = ['api_started','api_dispatched','api_finished','api_failed','api_cancelled','api_timeouts','inflight_start','inflight_end','peak_inflight','network_start','network_end','peak_network','resource_count','zero_transfer_resources','transfer_bytes','encoded_bytes','decoded_bytes','headers_ms','queue_ms','sse_created','sse_opens','sse_reconnects','sse_expected_reconnects','sse_errors','sse_messages','sse_data_bytes','sse_open','sse_connecting','sse_untracked'];
   let networkEpoch = 0, networkLive = 0, networkActive = 0, networkTimer = null, networkDirty = false, networkSince = Date.now(), networkAfter = 0;
   let networkCounters = Object.fromEntries(networkKeys.map(k => [k,0]));
   let networkStreams = new Set(), networkSeenStreams = new WeakSet();
+  // 浏览器自动重连不一定都是线路异常：手机切后台被冻结后的恢复重连、部署切换时的计划内交接
+  // （服务端发 handoff 后按 retryMs 自动重连）都不是用户可感知的断线。单独计入 sse_expected_reconnects，
+  // 不算进 sse_reconnects——后者是「Web / 自有域名 SSE」中断指标的口径，混进来会把正常重连报成线路故障。
+  let networkExpectedUntil = 0, networkHiddenSince = 0;
+  function networkNoteHandoff(retryMs) {
+    const wait = Math.min(10_000, Math.max(0, Number(retryMs) || 0));
+    networkExpectedUntil = Math.max(networkExpectedUntil, Date.now() + wait + 6000);
+  }
+  function networkNoteVisibility(visible) {
+    if (visible) {
+      if (networkHiddenSince) networkExpectedUntil = Math.max(networkExpectedUntil, Date.now() + 10_000);
+      networkHiddenSince = 0;
+    } else networkHiddenSince = Date.now();
+  }
   const networkEncoder = typeof TextEncoder === 'function' ? new TextEncoder() : null;
   function networkAdd(key, value = 1) {
     if (T.disabled || !Number.isFinite(value) || value < 0) return;
@@ -481,7 +495,11 @@
     const record={es,opens:0,epoch:networkEpoch};networkStreams.add(record);networkAdd('sse_created');
     es.addEventListener('open',()=>{
       if (record.epoch !== networkEpoch) return;
-      networkAdd('sse_opens');if (record.opens++) networkAdd('sse_reconnects');
+      networkAdd('sse_opens');
+      if (record.opens++) {
+        const expected = document.visibilityState !== 'visible' || networkHiddenSince > 0 || Date.now() < networkExpectedUntil;
+        networkAdd(expected ? 'sse_expected_reconnects' : 'sse_reconnects');
+      }
     });
     es.addEventListener('error',()=>{if(record.epoch === networkEpoch)networkAdd('sse_errors');});
     // Do not wake an otherwise idle page solely to report heartbeat traffic.
@@ -563,15 +581,16 @@
   document.addEventListener('visibilitychange', () => {
     networkFlush();
     const visible = document.visibilityState === 'visible';
+    networkNoteVisibility(visible);
     for (const o of T.ops.values()) { tick(o, T.visible); o.lastTick = performance.now(); }
     T.visible = visible;
     emit('app_visibility_changed', { extra: { visible } });
     T.vis.push({ at: nowIso(), visible }); if (T.vis.length > 20) T.vis.shift();
     if (!visible) { void persist(true); void flush(true); }
   });
-  addEventListener('pageshow', (ev) => { if (ev.persisted) emit('app_resumed', { reason: 'bfcache' }); });
-  document.addEventListener('resume', () => emit('app_resumed', { reason: 'resume' }));
-  addEventListener('pagehide', (ev) => { networkFlush(); if (!ev.persisted) markClosed(true); void persist(true, !ev.persisted); void flush(true); });
+  addEventListener('pageshow', (ev) => { if (ev.persisted) { emit('app_resumed', { reason: 'bfcache' }); networkNoteVisibility(true); } });
+  document.addEventListener('resume', () => { networkNoteVisibility(true); emit('app_resumed', { reason: 'resume' }); });
+  addEventListener('pagehide', (ev) => { networkNoteVisibility(false); networkFlush(); if (!ev.persisted) markClosed(true); void persist(true, !ev.persisted); void flush(true); });
   // 从往返缓存恢复：页面还活着，取消「已关闭」标记
   addEventListener('pageshow', (ev) => { if (ev.persisted) { markClosed(false); void persist(true, false); } });
   addEventListener('online', () => { T.nextAt = 0; void flush(); });
@@ -656,7 +675,7 @@
   }
 
   window.piTelemetry = {
-    requestBegin: networkBegin, requestDispatched: networkDispatched, requestFinished: networkFinish, trackStream: networkStream,
+    requestBegin: networkBegin, requestDispatched: networkDispatched, requestFinished: networkFinish, trackStream: networkStream, noteHandoff: networkNoteHandoff,
     op, opTimeoutMs, requestDone, setIdentity, flush, persist, pageEnter,
     requestId: rid, event: (name, fields) => (SUCCESS_CLASS.has(name) ? emit(name, fields) : null),
     // 失败类事件（op_failure 等）：只排队上报，不触发证据包、不弹提示。

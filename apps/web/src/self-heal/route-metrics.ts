@@ -7,7 +7,7 @@
  *    - 网速：大响应（≥16 KB）实测传输速率（KB/s）；
  *    - 延迟：每 30 秒探测的往返延迟 RTT 中位数（ms）。
  * 2. Web / 自有域名 SSE（前端诊断 network_window，排除 localhost 本机回环）：
- *    - 中断次数：近 1 小时去重后的 sse_reconnects 之和；
+ *    - 中断次数：近 1 小时去重后的 sse_reconnects 之和（不含 sse_expected_reconnects：手机切后台冻结恢复、部署计划内交接的浏览器自动重连）；
  *    - 延迟参考：近 1 小时 API 首字节响应均值（headers_ms / api_finished）；按请求访问不测连续吞吐。
  *
  * 按不同网络环境分别设定异常阈值：局域网最严、P2P 与自建中继次之、跨境公共中继与 Web/自有域名 SSE 适当放宽。
@@ -277,6 +277,14 @@ export class RouteMetricStore {
  */
 export const WEB_HEADERS_MS_PER_REQUEST_CAP = 60_000;
 
+/**
+ * 上报窗口时长的可信上限。前端每 30 s 上报一个 network_window；窗口时长远超它（实测 90 分钟～2 小时）
+ * 说明该页面在后台被冻结、恢复时才把整段冻结期补记成一个窗口，其中的请求首字节耗时（如 1 个请求
+ * 40,293 ms、5 个请求合计 201,371 ms，每请求均值 ~40 s 低于上面的每请求上限）是冻结时长而不是网络慢。
+ * 这类窗口同样不计入首字节均值；上限是正常 30 s 窗口的 4 倍，真实慢接口的窗口不会被它吞掉。
+ */
+export const WEB_WINDOW_MS_CAP = 120_000;
+
 export interface WebDomainSseWindow {
   windowCount: number;
   sseReconnects: number;
@@ -304,6 +312,8 @@ interface CachedSseRow {
   opens: number;
   apiDone: number;
   hMs: number;
+  /** 上报窗口时长（缺省 0 = 未知，不据此判离群） */
+  winMs: number;
 }
 const sseDayCache = new Map<string, { mtimeMs: number; size: number; rows: CachedSseRow[] }>();
 
@@ -344,6 +354,7 @@ function readSseDayRows(file: string): CachedSseRow[] {
     const opens = num("sse_opens");
     const apiDone = num("api_finished");
     const hMs = num("headers_ms");
+    const winMs = num("window_ms");
     const sseLive = num("sse_open") + num("sse_connecting");
     // 只把实际有 SSE 或公网 API 活动的窗口计入样本
     if (reconn === 0 && errs === 0 && opens === 0 && sseLive === 0 && apiDone === 0) continue;
@@ -359,6 +370,7 @@ function readSseDayRows(file: string): CachedSseRow[] {
       opens,
       apiDone,
       hMs,
+      winMs,
     });
   }
   if (sseDayCache.size >= 16) {
@@ -407,7 +419,7 @@ export function readWebDomainSseWindow(diagnosticsDir: string, now: Date, window
       sseErrors += row.errs;
       sseOpens += row.opens;
       apiFinished += row.apiDone;
-      if (row.hMs > 0 && row.apiDone > 0 && row.hMs / row.apiDone > WEB_HEADERS_MS_PER_REQUEST_CAP) {
+      if (row.hMs > 0 && row.apiDone > 0 && (row.hMs / row.apiDone > WEB_HEADERS_MS_PER_REQUEST_CAP || row.winMs > WEB_WINDOW_MS_CAP)) {
         headersOutlierWindows++;
       } else {
         headersMsSum += row.hMs;

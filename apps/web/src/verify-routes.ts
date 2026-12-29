@@ -23,6 +23,7 @@ export interface VerifyReportSummary {
 }
 
 export interface SessionVerifyView {
+  turnNo?: number | null;
   jobId: string;
   profile: string;
   target: string;
@@ -154,4 +155,9 @@ export function mountVerifyRoutes(app: Hono, service: VerifyService): void {
       return handleVerifyError(c, e);
     }
   });
+}
+
+/** 预检属于触发轮次；旧任务缺轮次时不把它挂在当前对话底部。 */
+export function verifyForTurn(v: SessionVerifyView | null | undefined, turnNo: number | undefined): SessionVerifyView | null {
+  return v && (v.profile !== "platform-preflight" || (v.turnNo != null && v.turnNo === turnNo)) ? v : null;
 }

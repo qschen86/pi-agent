@@ -7,8 +7,8 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
  * 加载：点开就用 iframe 装进控制台，小游戏自己注册 Service Worker，
  *       第一次打开后缓存到本机，断网也能玩。
  * 更新：沿用顶栏那套前端更新策略——服务端给出版本号（运行时文件的内容哈希），
- *       页面把它和上次玩过的版本比对，不一致就在右上角冒出「游戏更新」，
- *       点了才更新，不会打断正在进行的操作。
+ *       页面比对已打开和手动下载的版本，在右上角提示「应用更新」或「游戏更新」，
+ *       蓝蓝抓娃娃还会在重进时核对缓存，不会打断正在进行的操作。
  */
 (() => {
   const _t = globalThis._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
@@ -19,7 +19,7 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
   const POLL_MS = 300000;
   const CHECK_MIN_MS = 30000;
 
-  const STATE = { tab: "", mineFilter: null, panelOpen: false, catalog: null, collections: null, samples: [], enabling: "", enableError: "", loading: false, error: "", applying: false, pending: null, dismissed: null, lastCheck: 0, entered: false };
+  const STATE = { tab: "", mineFilter: null, panelOpen: false, catalog: null, collections: null, samples: [], enabling: "", enableError: "", loading: false, error: "", applying: false, pending: null, dismissed: new Set(), lastCheck: 0, entered: false };
   const LIBRARY = { query: "", sort: "updated", view: "cards" };
   try { if (localStorage.getItem(VIEW_KEY) === "list") LIBRARY.view = "list"; } catch { /* 隐私模式仍可切换 */ }
 
@@ -36,7 +36,11 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
     try { localStorage.setItem(RECENT_KEY, JSON.stringify([{ kind, id, at: Date.now() }, ...recent.filter((r) => r.kind !== kind || r.id !== id)].slice(0, 12))); } catch { /* 存储不可用不阻挡打开 */ }
     syncRecent();
   }
-  function syncRecent() { const old = document.querySelector(".artifact-recent"); if (old) old.replaceWith(renderRecent()); }
+  function syncRecent() {
+    document.querySelector(".artifact-desktop")?.refreshRecent?.();
+    const old = document.querySelector(".artifact-recent");
+    if (old) old.replaceWith(renderRecent());
+  }
   const matchesSearch = (...parts) => !LIBRARY.query.trim() || parts.filter(Boolean).join(" ").toLocaleLowerCase().includes(LIBRARY.query.trim().toLocaleLowerCase());
   function orderItems(list, kind, title = (item) => item.title || item.name || "") {
     const recent = recentVisits();
@@ -158,9 +162,21 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
   const panelBusy = () => !!document.querySelector(".artifact-category-directory.pressing, .artifact-category-directory.dragging");
   const repaint = () => { if (typeof ui !== "undefined" && ui.view === "artifacts" && !playerShown() && !panelBusy()) renderMain(); };
 
-  const seenKey = (id) => CACHE_PREFIX + id;
-  function seenVersion(id) { try { return localStorage.getItem(seenKey(id)); } catch { return null; } }
-  function markSeen(id, version) { try { localStorage.setItem(seenKey(id), version); } catch { /* 隐私模式下忽略 */ } }
+  const preparedKey = (id) => "pi-artifact-prepared:" + id;
+  const unsavedVersions = new Map();
+  function readVersion(key) {
+    if (unsavedVersions.has(key)) return unsavedVersions.get(key);
+    try { return localStorage.getItem(key); } catch { return null; }
+  }
+  function writeVersion(key, version) {
+    try {
+      if (version) localStorage.setItem(key, version);
+      else localStorage.removeItem(key);
+      unsavedVersions.delete(key);
+    } catch { unsavedVersions.set(key, version); }
+  }
+  const seenVersion = (id) => readVersion(CACHE_PREFIX + id);
+  const markSeen = (id, version) => writeVersion(CACHE_PREFIX + id, version);
 
   /* 分类不再是导航条：首页把所有分类铺成一段段，「全部 N」才进单分类页。聚焦只记在内存里，
    * 刷新 / 重新进产物库都先看到首页，不会停在上次点开的那个分类。 */
@@ -200,7 +216,7 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
   /* 没有「全部」页签：一级分类各自一页；还没打分类的产物放在最后的「未分类」页签（有才出现），不会丢。 */
   const uncategorizedItems = () => collectionItems().filter((item) => !(item.categoryIds || []).length);
   /* 「应用」放在最前：待办 / 通讯录 / 股票 / AI浏览器等内置应用也是产物；在这里（和小游戏卡片上）置顶，置顶的常驻导航的产物区。
-   * category 为 "apps" 的工具型产物（股票持仓）也住在这一页，跟内置应用同一张网格，不再单独成组。 */
+   * category 为 "apps" 的工具型产物（持仓）也住在这一页，跟内置应用同一张网格，不再单独成组。 */
   const APPS_CATEGORY = { id: "apps", name: _t("应用"), kind: "apps" };
   // 内置 / 按类型自动建的分类名由服务端按中文给出，英文界面下换成复数的分类名（「文档」词条已用于单个产物的类型标签 Document）；用户自建的分类名原样显示。
   const CATEGORY_NAME_EN = { "小游戏": "Mini games", "评测产物": "Evaluation artifacts", "文档": "Documents", "图片": "Images", "视频": "Videos" }; // i18n-ok: 按服务端给的中文分类名查表
@@ -238,10 +254,15 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
 
   /* 多语言（v4.36）：内置应用、小游戏、示例作品的名称与一句话简介由服务端按中文给出，读进来时统一过 _t()：
    * 页面上几十处显示和搜索都直接用英文；用户自己的产物名查不到词条，原样保留。中文界面下 _t() 原样返回。
-   * 分类（categories）不在这里换：分类名按 catName() 查表显示。长篇 description 暂不翻译。 */
+   * 分类（categories）不在这里换：分类名按 catName() 查表显示。长篇 description 也一起换（P2 第四批），用户自己的产物查不到词条照旧。 */
   function localizeEntry(entry) {
     if (!entry || typeof entry !== "object") return entry;
-    return { ...entry, name: entry.name ? _t(entry.name) : entry.name, summary: entry.summary ? _t(entry.summary) : entry.summary };
+    return {
+      ...entry,
+      name: entry.name ? _t(entry.name) : entry.name,
+      summary: entry.summary ? _t(entry.summary) : entry.summary,
+      description: entry.description ? _t(entry.description) : entry.description,
+    };
   }
   function localizeCatalog(catalog) {
     if (!catalog || !Array.isArray(catalog.items)) return catalog;
@@ -277,32 +298,43 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
     }
   }
 
-  /* 本地玩过、但服务端版本已经变了的产物 */
-  function outdated() {
-    return items().filter((item) => { const local = seenVersion(item.id); return !!local && local !== item.version; });
+  // 已经下载、尚未安全切换的新版不再提示。顶栏和应用角标使用同一个判断。
+  function hasUpdate(item) {
+    const local = seenVersion(item.id);
+    return !!local && local !== item.version && readVersion(preparedKey(item.id)) !== item.version;
   }
+  const outdated = () => items().filter(hasUpdate);
 
   /* ------------------------------ 顶栏更新提示 ------------------------------ */
   const make = (tag, text, cls) => { const el = document.createElement(tag); if (text) el.textContent = text; if (cls) el.className = cls; return el; };
   const button = (text, cls) => { const el = make("button", text, cls); el.type = "button"; return el; };
 
-  const trigger = button(_t("游戏更新"), "btn small pwa-update-trigger artifact-update-trigger");
+  const trigger = button("", "btn small pwa-update-trigger artifact-update-trigger");
   trigger.hidden = true;
-  trigger.setAttribute("aria-label", _t("小游戏有新版本，查看更新"));
   trigger.setAttribute("popovertarget", "artifact-update-panel");
   const panel = make("aside", "", "pwa-update-panel");
   panel.id = "artifact-update-panel";
   panel.setAttribute("popover", "auto");
-  panel.setAttribute("aria-label", _t("小游戏更新"));
-  const heading = make("strong", _t("小游戏更新"));
+  const heading = make("strong");
+  heading.id = "artifact-update-title";
+  panel.setAttribute("aria-labelledby", heading.id);
   const status = make("p", "", "");
+  status.id = "artifact-update-status";
   status.setAttribute("role", "status");
   const confirmUpdate = button(_t("立即更新"), "btn primary");
+  confirmUpdate.setAttribute("aria-describedby", status.id);
   const later = button(_t("稍后"), "btn");
   const actions = make("div", "", "pwa-update-actions");
   actions.append(confirmUpdate, later);
   panel.append(heading, status, actions);
-  const closePanel = () => { panel.hidePopover?.(); if (!panel.showPopover) panel.hidden = true; };
+  const panelIsOpen = () => panel.showPopover ? panel.matches(":popover-open") : panel.hidden === false;
+  const closePanel = () => {
+    if (!panel.showPopover) panel.hidden = true;
+    else if (panelIsOpen()) panel.hidePopover();
+  };
+  const updateKey = (item) => item.id + ":" + item.version;
+  let displayedKey = null;
+  let failedUpdate = null;
 
   function toast(text, options) {
     window.piToast(text, { scene: "action", ...options });
@@ -310,66 +342,185 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
 
   function syncTrigger() {
     const list = outdated();
-    const candidate = STATE.pending || list.find((item) => item.id !== STATE.dismissed) || null;
-    trigger.hidden = !STATE.applying && !candidate;
-    heading.textContent = candidate ? _t("小游戏更新 · ") + candidate.name : _t("小游戏更新");
-    status.textContent = STATE.applying
-      ? _t("正在把新版本缓存到本机…")
-      : candidate
-        ? _t("服务端有新版本（") + candidate.version + _t("）。更新后本机缓存换成新版，断网时也能玩到新内容。")
-        : "";
-    confirmUpdate.textContent = STATE.applying ? _t("正在更新…") : _t("立即更新");
+    const failed = failedUpdate && list.find((item) => updateKey(item) === failedUpdate.key);
+    if (!failed) failedUpdate = null;
+    const candidate = STATE.pending || failed || list.find((item) => !STATE.dismissed.has(updateKey(item))) || null;
+    displayedKey = candidate && updateKey(candidate);
+    trigger.hidden = !candidate;
+    if (!candidate) closePanel();
+    const app = isInlineArtifact(candidate);
+    trigger.textContent = app ? _t("应用更新") : _t("游戏更新");
+    const title = app ? _t("应用更新") : _t("小游戏更新");
+    heading.textContent = candidate ? title + " · " + candidate.name : title;
+    trigger.setAttribute("aria-label", heading.textContent);
+    let message = "";
+    if (STATE.applying) message = _t("正在把新版本缓存到本机…");
+    else if (failedUpdate) message = failedUpdate.message;
+    else if (candidate) message = app
+      ? _t("有新版本（{version}）。更新不会打断当前操作。", { version: candidate.version })
+      : _t("服务端有新版本（") + candidate.version + _t("）。更新后本机缓存换成新版，断网时也能玩到新内容。");
+    if (status.textContent !== message) status.textContent = message;
+    confirmUpdate.textContent = STATE.applying ? _t("正在更新…") : failedUpdate ? _t("重试") : _t("立即更新");
     confirmUpdate.disabled = STATE.applying || !candidate;
     later.hidden = STATE.applying;
     return { candidate, list };
   }
 
-  const artifactScope = (item) => new URL(item.entry || "/games/" + item.id + "/", location.origin).pathname;
-
-  /**
-   * 直接让小游戏自己的 Service Worker 按最新清单重建缓存。
-   * 只发 postMessage 给页面是不够的：旧页面的代码可能根本没有「问 SW 要新版本」这一步，
-   * 而且浏览器对 sw.js 的更新检查会被节流（最长 24 小时），于是发版后手机一直用旧页面。
-   * 守在这里重建成 buff，页面一重载就是新版。
-   */
-  async function syncArtifactCache(item, timeoutMs = 6000) {
-    if (!("serviceWorker" in navigator)) return false;
-    let registrations = [];
-    try { registrations = await navigator.serviceWorker.getRegistrations(); } catch { return false; }
-    const scope = artifactScope(item);
-    const reg = registrations.find((r) => { try { return new URL(r.scope).pathname === scope; } catch { return false; } });
-    const worker = reg && (reg.active || reg.waiting);
-    if (!worker) return false;
-    let settled = false;
-    const done = new Promise((resolve) => {
-      const finish = () => { if (!settled) { settled = true; resolve(true); } };
-      const timer = setTimeout(finish, timeoutMs);
-      const listener = (event) => {
-        if (event.data && event.data.type === "version-synced") { clearTimeout(timer); navigator.serviceWorker.removeEventListener("message", listener); finish(); }
-      };
-      navigator.serviceWorker.addEventListener("message", listener);
-    });
-    try { worker.postMessage({ type: "sync-version" }); } catch { return false; }
-    return done;
+  // 另一标签页可能已更新这一项，不能把这次点击转给下一项。
+  function selectedUpdate() {
+    const key = displayedKey;
+    const { candidate } = syncTrigger();
+    return key === displayedKey ? candidate : null;
   }
 
-  async function applyUpdate(item) {
-    if (!item || STATE.applying) return;
-    STATE.applying = true; STATE.pending = item; syncTrigger();
+  const artifactScope = (item) => new URL(item.entry || "/games/" + item.id + "/", location.origin).pathname;
+
+  const usesVersionedFrame = item => item.id === "blue-claw";
+
+  // Only the active worker for this exact game can confirm a download.
+  // null = no worker (normal network navigation), false = sync failed, string = confirmed version.
+  async function syncArtifactCache(item, timeoutMs = 6000) {
+    const sw = navigator.serviceWorker;
+    if (!sw) return null;
+    const scope = new URL(artifactScope(item), location.origin).href;
+    let worker;
+    try { worker = (await sw.getRegistrations()).find((reg) => reg.scope === scope)?.active; }
+    catch { return false; }
+    if (!worker) return null;
+    const requestId = crypto.randomUUID();
+    const result = await new Promise((resolve) => {
+      const finish = (value) => {
+        clearTimeout(timer);
+        sw.removeEventListener("message", listener);
+        resolve(value);
+      };
+      const listener = ({ source, data }) => {
+        if (source !== worker || !data || (data.requestId != null && data.requestId !== requestId)) return;
+        if (data.type === "version-sync-failed") finish(false);
+        if (data.type === "version-synced") finish(data);
+      };
+      const timer = setTimeout(() => finish(false), timeoutMs);
+      sw.addEventListener("message", listener);
+      try { worker.postMessage({ type: "sync-version", requestId }); } catch { finish(false); }
+    });
+    if (!result) return false;
+    if (!usesVersionedFrame(item)) return result.version || item.version;
+    if (result.requestId === requestId) return typeof result.version === "string" && result.version ? result.version : false;
+    // Legacy workers reply without an ID or version. Verify the actual cached entry.
     try {
-      // 先让 SW 把缓存换成新版（旧页面没有这个能力也照样生效），再让页面重载。
-      const synced = await syncArtifactCache(item);
-      const frame = document.querySelector(".artifact-frame");
-      frame?.contentWindow?.postMessage({ type: "pi-artifact-update" }, location.origin);
-      await new Promise((resolve) => setTimeout(resolve, synced ? 800 : 1500));
-      markSeen(item.id, item.version);
-      toast(item.name + _t(" 已更新到新版本"));
-    } catch {
-      toast(_t("更新失败，可以稍后重试"), { tone: "error" });
-    } finally {
-      STATE.applying = false; STATE.pending = null; syncTrigger();
-      repaint();
+      const entry = await caches.match(scope, { cacheName: "blue-claw-shell-v1" });
+      return entry?.headers.get("X-Pi-Artifact-Version") || false;
+    } catch { return false; }
+  }
+
+  // An offline cold start may still load the original game, which has no idle-state API.
+  // Only replace that document if the player has not interacted with the game.
+  const untouchedLegacyGames = new WeakSet();
+  function loadedVersion(frame, item) {
+    const doc = frame.contentDocument;
+    if (!doc) return "";
+    return doc.documentElement.dataset.artifactVersion || "";
+  }
+
+  function trackFrameLoad(frame, item) {
+    const doc = frame.contentDocument;
+    if (!doc || doc.URL === "about:blank") return;
+    const actual = loadedVersion(frame, item);
+    if (actual) {
+      const prepared = readVersion(preparedKey(item.id));
+      // 旧页迟到的 load 不能清掉刚手动下载的新版。
+      if (prepared && (actual === prepared || actual === findItem(item.id)?.version)) writeVersion(preparedKey(item.id), null);
+      markSeen(item.id, actual);
+      syncTrigger();
+    } else if (item.id === "blue-claw") {
+      untouchedLegacyGames.add(doc);
+      const interacted = (event) => {
+        if (!event.target.closest?.(".pi-capsule")) untouchedLegacyGames.delete(doc);
+      };
+      doc.addEventListener("pointerdown", interacted, true);
+      doc.addEventListener("keydown", interacted, true);
     }
+  }
+
+  const launches = new WeakMap();
+  async function enterVersionedFrame(entry, retry = true) {
+    const { frame, section, item, src } = entry;
+    launches.get(frame)?.cancelRetry?.();
+    const launch = {};
+    launches.set(frame, launch);
+    const active = () => launches.get(frame) === launch && section.isConnected && !section.hidden;
+    const first = !frame.hasAttribute("src");
+    const original = frame.contentDocument;
+    const safe = () => original && frame.contentDocument === original && ((frame.contentWindow?.piArtifactCanReload?.() ?? untouchedLegacyGames.has(original)));
+    if (!first && !safe()) return;
+    let version;
+    try {
+      version = navigator.onLine === false ? false : await syncArtifactCache(item);
+      if (version === null && !first) {
+        version = false;
+        const manifest = await fetch(new URL("version.json", frame.src), { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(5500) });
+        const remote = manifest.ok && (await manifest.json()).version;
+        if (typeof remote === "string" && remote) version = remote;
+      }
+    } catch { /* Offline: open the last shell or keep the suspended page. */ }
+    if (!active()) return;
+    // The library may still have the previous catalog during its 30 second throttle.
+    if (version && findItem(item.id) === item && item.version !== version) {
+      item.version = version;
+      syncTrigger();
+    }
+    const url = new URL(src, location.origin);
+    if (version) url.searchParams.set("v", version);
+    if (first) {
+      if (frame.hasAttribute("src")) return;
+      frame.addEventListener("load", () => {
+        trackFrameLoad(frame, item);
+        const current = launches.get(frame);
+      });
+      frame.src = url.href;
+    } else if (version && version !== loadedVersion(frame, item) && safe()) {
+      // 下载期间可能已经开始编辑或开局。最后一刻检查，且返回键不应回到旧文档。
+      frame.contentWindow.location.replace(url.href);
+    }
+  }
+
+  async function applyUpdate(candidate) {
+    if (!candidate || STATE.applying) return;
+    // 重进时的缓存检查也可能改写目录版本。只确认点击时看到的那一版。
+    const item = { ...candidate };
+    failedUpdate = null;
+    STATE.applying = true; STATE.pending = item; syncTrigger();
+    let version;
+    try {
+      version = navigator.onLine === false ? false : await syncArtifactCache(item);
+      if (!version || version !== item.version) throw new Error("Game cache not confirmed");
+      if (!usesVersionedFrame(item)) {
+        const frame = [...document.querySelectorAll(".artifact-frame")].find((f) =>
+          new URL(f.src, location.origin).pathname === artifactScope(item));
+        frame?.contentWindow?.postMessage({ type: "pi-artifact-update" }, location.origin);
+      }
+      markSeen(item.id, version);
+    } catch {
+      let message = _t("更新失败，未能确认新版已缓存，请重试。");
+      if (navigator.onLine === false) message = _t("更新失败，网络已断开，请联网后重试。");
+      else if (version === null) message = _t("更新失败，离线缓存未就绪，请先打开一次再重试。");
+      else if (version && version !== item.version) message = _t("更新失败，版本已变化，请保存后刷新再试。");
+      failedUpdate = { key: updateKey(item), message };
+    }
+    const failure = failedUpdate;
+    STATE.applying = false;
+    STATE.pending = null;
+    if (failure) {
+      // 目录已换版时不把旧错误留给下一项，也不能让弹窗挡住结果。
+      const { candidate: current } = syncTrigger();
+      if (!current || updateKey(current) !== failure.key) closePanel();
+      if (!panelIsOpen()) toast(failure.message, { tone: "error" });
+    } else {
+      closePanel();
+      syncTrigger();
+      toast(item.name + (usesVersionedFrame(item) ? _t(" 新版已缓存，空闲时重新进入生效") : _t(" 已更新到新版本")));
+    }
+    repaint();
   }
 
   /* ------------------------------ 页面 ------------------------------ */
@@ -377,7 +528,7 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
 
   /* 点开小游戏就是全屏：先在这次点击里请求浏览器全屏（iPhone 不支持也没关系，下面的沉浸层照样铺满屏幕），
    * 再切路由渲染沉浸式播放层。退出按钮在游戏自己的顶栏里（postMessage 通知这里）。
-   * 「应用」里的产物（股票持仓等，category = "apps"）不是小游戏：它像待办那样是一级页里的普通应用，
+   * 「应用」里的产物（持仓等，category = "apps"）不是小游戏：它像待办那样是一级页里的普通应用，
    * 不请求全屏、不盖住控制台，页面跟着整体滚动，底栏随滚动收放。 */
   const IMMERSIVE_RE = /^#\/artifacts\/(?!evals\/|apps\/)[a-z][a-z0-9-]*\/[a-z][a-z0-9-]*$/;
   /** 工具型产物（category "apps"）：住在「应用」里，按普通页面打开 */
@@ -574,10 +725,9 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
   }
   if (window.piNav) window.piNav.onChange(() => repaint());
 
-  /** 所有类应用产物（小游戏 / 工具 / 错题本等）统一使用高屏效 Icon 宫格项；长按或右键打开管理/分享菜单。 */
+  /** 所有类应用产物（小游戏 / 工具 / 练习册等）统一使用高屏效 Icon 宫格项；长按或右键打开管理/分享菜单。 */
   function renderCard(item) {
-    const local = seenVersion(item.id);
-    const stale = !!local && local !== item.version;
+    const stale = hasUpdate(item);
     const miniId = `artifact:${item.category}/${item.id}`;
     const alive = !!window.piRouter?.isSuspended?.(miniId);
     const tile = h("div", { class: "artifact-icon-tile", "data-game-id": item.id },
@@ -625,22 +775,25 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
       id: item.id, category: item.category, name: item.name, emoji: item.emoji || "▣"
     }).catch(() => {});
     const cached = seenVersion(item.id);
-    if (cached && cached !== item.version) void syncArtifactCache(item);
+    const onEnter = usesVersionedFrame(item) ? enterVersionedFrame : null;
+    if (!onEnter && cached && cached !== item.version) void syncArtifactCache(item);
     const allow = item.id === "wrong-book" ? "fullscreen; autoplay; camera" : "fullscreen; autoplay";
 
     // 独立 iframe 小程序统一挂在 piRouter 的保活舞台（#pi-miniapp-stage）：
-    // 离开时只隐藏不摘除 DOM，iframe 状态 100% 保留，下次进入秒恢复。
+    // 离开只隐藏，不摘除 DOM。支持更新的游戏仅在安全重入时替换旧文档。
     if (window.piRouter?.activateIframe) {
       const miniId = `artifact:${item.category}/${item.id}`;
-      const entry = window.piRouter.activateIframe(miniId, item, src, allow);
+      const entry = window.piRouter.activateIframe(miniId, item, src, allow, onEnter);
       livePlayer = { src, section: entry.section };
       return h("div", { class: "artifact-stage-placeholder", "aria-hidden": "true" });
     }
 
     if (livePlayer && livePlayer.src === src && livePlayer.section.isConnected) return livePlayer.section;
+    const frame = h("iframe", { class: "artifact-frame", src: onEnter ? null : src, title: item.name, allow, loading: "eager" });
     const player = h("section", { class: "artifact-player artifact-player--immersive", "aria-label": item.name },
-      h("iframe", { class: "artifact-frame", src, title: item.name, allow, loading: "eager" }),
+      frame,
       h("button", { class: "artifact-exit", type: "button", "aria-label": _t("离开小程序"), onclick: exitGame }, "◉"));
+    if (onEnter) queueMicrotask(() => onEnter({ frame, section: player, item, src }));
     livePlayer = { src, section: player };
     return player;
   }
@@ -823,7 +976,7 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
     menu.style.top = `${Math.round(r.bottom + gap)}px`;
     menu.style.maxHeight = `${Math.max(160, window.innerHeight - pad - (r.bottom + gap))}px`;
   }
-  function filterControl() {
+  function filterControl(fill = fillFilterMenu) {
     const icon = h("span", { "aria-hidden": "true" });
     icon.innerHTML = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="2.5" fill="var(--surface)"/><circle cx="15" cy="17" r="2.5" fill="var(--surface)"/></svg>';
     const menu = h("div", { id: "artifact-filter-menu", class: "pi-menu artifact-filter-menu", popover: "auto", role: "menu", "aria-label": _t("筛选与排序") });
@@ -832,18 +985,18 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
     if (menu.showPopover) {
       button.setAttribute("popovertarget", "artifact-filter-menu");
       // 点击监听先于 popovertarget 的默认动作执行：打开前按当前分类现画菜单
-      button.addEventListener("click", () => { if (!menu.matches(":popover-open")) fillFilterMenu(menu, close); });
+      button.addEventListener("click", () => { if (!menu.matches(":popover-open")) fill(menu, close); });
       menu.addEventListener("toggle", (ev) => {
         const open = ev.newState === "open";
         button.setAttribute("aria-expanded", String(open));
         if (!open) return;
         placeFilterMenu(button, menu);
-        menu.querySelector('[aria-checked="true"], .pi-menu-item')?.focus({ preventScroll: true });
+        menu.querySelector('select, [aria-checked="true"], .pi-menu-item')?.focus({ preventScroll: true });
       });
     } else {
       menu.hidden = true;
       button.addEventListener("click", () => {
-        if (menu.hidden) { fillFilterMenu(menu, close); menu.hidden = false; button.setAttribute("aria-expanded", "true"); placeFilterMenu(button, menu); } else close();
+        if (menu.hidden) { fill(menu, close); menu.hidden = false; button.setAttribute("aria-expanded", "true"); placeFilterMenu(button, menu); } else close();
       });
     }
     return [button, menu];
@@ -1015,6 +1168,384 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
     ];
   }
 
+  // PC 与手机共用目录、打开记录及原文件查看器。桌面独立记住布局，避免把手机默认卡片改成列表。
+  const desktopWidth = window.matchMedia?.("(min-width: 761px)");
+  const DESK_VIEW_KEY = "pi-artifact-desktop-view:v1";
+  const desk = { category: "", child: "", query: "", view: "list", sort: "updated", expanded: new Set(), selected: "" };
+  try { if (localStorage.getItem(DESK_VIEW_KEY) === "cards") desk.view = "cards"; } catch { /* 仅本页有效 */ }
+
+  // 每个产物只生成一个条目。一级分类同时索引子类，目录里的游戏和评测按用户整理后的引用归属。
+  function desktopCatalog() {
+    const tree = collections().categories || [];
+    const byId = new Map(tree.map(c => [c.id, c]));
+    const refs = new Map();
+    for (const c of tree) for (const ref of c.catalogRefs || []) {
+      if (!refs.has(ref)) refs.set(ref, []);
+      refs.get(ref).push(c.id);
+    }
+    const tabs = categories();
+    const labels = new Map([...tree, ...tabs].map(c => [c.id, catName(c)]));
+    const entries = [];
+    const counts = new Map();
+    const query = desk.query.trim().toLocaleLowerCase();
+    const recent = new Map(recentVisits().map(r => [r.kind + ":" + r.id, r.at]));
+    function add(kind, item, ids, group, ...terms) {
+      if (!ids?.length) return;
+      const groups = new Set(ids);
+      for (const id of ids) {
+        const parent = byId.get(id)?.parentId;
+        if (parent) groups.add(parent);
+      }
+      const title = item.name || item.title;
+      if (query && ![title, item.summary, ...terms, ...Array.from(groups, id => labels.get(id))]
+        .filter(Boolean).join(" ").toLocaleLowerCase().includes(query)) return;
+      for (const id of groups) counts.set(id, (counts.get(id) || 0) + 1);
+      const key = kind + ":" + item.id;
+      entries.push({ kind, item, groups, group, key, title, opened: recent.get(key) || 0,
+        updated: Date.parse(item.updatedAt || item.createdAt) || 0 });
+    }
+    const apps = navApps();
+    for (const app of apps) add("app", app, ["apps"], "apps", app.title);
+    const managed = !!collections().catalogRefsSeen;
+    for (const game of items()) {
+      const tool = game.category === "apps";
+      if (tool && apps.some(app => app.id === game.id)) continue;
+      const ids = tool || !managed ? [game.category] : refs.get("game:" + game.id);
+      add("game", game, ids, tool ? "apps" : game.category, ...(game.tags || []));
+    }
+    for (const file of collectionItems()) {
+      add("collection", file, file.categoryIds?.length ? file.categoryIds : ["uncategorized"], "files",
+        file.source?.sessionTitle, window.piArtifactCollect?.kindLabel?.(file.kind));
+    }
+    const evalTab = tabs.find(c => c.kind === "eval");
+    const evaluations = window.piEvalArtifacts?.state();
+    const hasEvals = managed ? [...refs.keys()].some(k => k.startsWith("eval:")) : !!evalTab;
+    if (hasEvals && evaluations && !evaluations.data && !evaluations.error && !evaluations.loading) void window.piEvalArtifacts.load();
+    for (const suite of evaluations?.data?.suites || []) {
+      const ids = managed ? refs.get("eval:" + suite.id) : evalTab && [evalTab.id];
+      for (const task of suite.cases) {
+        const updatedAt = (task.results || []).reduce((last, result) => result.createdAt > last ? result.createdAt : last, "");
+        add("eval", { ...task, id: suite.id + "/" + task.id, suiteName: suite.name, updatedAt }, ids, "evals", suite.name);
+      }
+    }
+    if (!labels.has(desk.category)) desk.category = "";
+    const children = tree.filter(c => c.parentId && c.parentId === desk.category && counts.has(c.id));
+    if (!children.some(c => c.id === desk.child)) desk.child = "";
+    const scope = desk.child || desk.category;
+    const visible = entries.filter(entry => !scope || entry.groups.has(scope));
+    visible.sort((a, b) => desk.sort === "name" ? a.title.localeCompare(b.title, _tlang())
+      : desk.sort === "opened" ? b.opened - a.opened : b.updated - a.updated);
+    return { tabs, children, counts, visible, total: entries.length, evalState: hasEvals ? evaluations : null };
+  }
+
+  function desktopTime() {
+    const options = { timeZone: _tzone(), month: "numeric", day: "numeric" };
+    const day = new Intl.DateTimeFormat(_tlang(), { ...options, year: "numeric" });
+    const short = new Intl.DateTimeFormat(_tlang(), options);
+    const clock = new Intl.DateTimeFormat(_tlang(), { timeZone: _tzone(), hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+    const today = day.format(Date.now()), yesterday = day.format(Date.now() - 86400000);
+    return at => !at ? "—" : day.format(at) === today ? _t("今天") + " " + clock.format(at)
+      : day.format(at) === yesterday ? _t("昨天") + " " + clock.format(at) : short.format(at);
+  }
+
+  function desktopRecent(open) {
+    const visits = recentVisits().map(resolveRecent).filter(Boolean);
+    const card = item => {
+      const game = item.kind === "game" && findItem(item.id);
+      const app = item.kind === "app" || game?.category === "apps";
+      const miniId = game ? "artifact:" + game.category + "/" + game.id : app ? item.id : "";
+      const tile = h("button", { type: "button", class: "artifact-desk-visit", title: item.title, onclick: event => {
+        if (afterNavHold()) return;
+        event.currentTarget.closest("dialog")?.close();
+        if (item.fileKind && open(item.kind + ":" + item.id)) return;
+        item.open();
+      } },
+      h("span", { class: "artifact-icon-wrap" }, makeAppGlyph(item),
+        miniId && window.piRouter?.isSuspended?.(miniId) ? h("span", { class: "artifact-icon-dot is-alive", title: _t("后台保活中") }) : null),
+      h("span", {}, h("b", { class: "artifact-desk-long" }, item.title), h("small", { class: "artifact-desk-long" }, app ? _t("应用") : item.label)));
+      if (miniId) attachNavHold(tile, { kind: item.kind, id: item.id, item: game });
+      return tile;
+    };
+    const section = h("section", { class: "artifact-desk-recent", hidden: !visits.length });
+    const history = () => {
+      const dialog = h("dialog", { class: "pi-dialog artifact-desk-history", closedby: "any", "aria-label": _t("最近打开") },
+        h("div", { class: "artifact-desk-line" }, h("h2", {}, _t("最近打开")),
+          h("button", { type: "button", autofocus: "", onclick: () => dialog.close() }, _t("关闭"))),
+        visits.map(card));
+      if (!("closedBy" in dialog)) dialog.addEventListener("click", event => {
+        if (event.target !== dialog) return;
+        const rect = dialog.getBoundingClientRect();
+        if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) dialog.close();
+      });
+      dialog.addEventListener("close", () => {
+        dialog.remove();
+        if (section.isConnected && dialog.hasAttribute("data-refresh")) section.closest(".artifact-desktop")?.refreshCatalog();
+      }, { once: true });
+      section.append(dialog);
+      dialog.showModal();
+    };
+    section.append(h("div", { class: "artifact-desk-line" }, h("h2", {}, _t("最近打开")),
+      h("button", { type: "button", onclick: history }, _t("查看全部"))),
+    h("div", { class: "artifact-desk-visits" }, visits.slice(0, 4).map(card)));
+    return section;
+  }
+
+  function desktopFiles(list, open) {
+    const cards = desk.view === "cards";
+    const full = h("div", { class: cards ? "artifact-desk-cards" : "artifact-desk-rows" });
+    if (!cards) full.append(h("div", { class: "artifact-desk-row artifact-desk-labels", "aria-hidden": "true" },
+      h("span", {}, _t("类型")), h("span", {}, _t("名称")), h("span", { class: "artifact-desk-source" }, _t("来源会话")), h("span", {}, _t("更新时间"))));
+    for (const entry of list) {
+      const { item, title, key, source, time } = entry;
+      const thumb = cards && item.kind === "image" ? window.piArtifactCollect?.itemUrl?.(item, "thumb") : "";
+      const type = entry.kind === "eval" ? _t("评测") : window.piArtifactCollect?.kindLabel?.(item.kind);
+      const node = h("button", { type: "button", class: cards ? "artifact-desk-card" : "artifact-desk-row", "data-artifact-key": key,
+        title, "aria-label": [type, title, source, time].filter(Boolean).join(" · "), "aria-pressed": "false", onclick: () => open(key) },
+      makeAppGlyph({ fileKind: entry.kind === "eval" ? "eval" : item.kind, thumb }),
+      h("span", { class: "artifact-desk-long" }, title), h("small", { class: "artifact-desk-source artifact-desk-long" }, source), h("small", {}, time));
+      entry.node = node;
+      full.append(node);
+    }
+    return full;
+  }
+
+  // 每次切换创建独立内容节点，异步返回的旧文档不会写到当前文件里。
+  function desktopContent(entry) {
+    const { item, source, time, title } = entry;
+    const body = h("div", { class: "artifact-desk-body" });
+    const article = h("article", {}, h("h2", { class: "artifact-desk-long" }, title),
+      h("small", { class: "artifact-desk-long" }, [source, time].filter(Boolean).join(" · ")), body);
+    const failed = () => body.replaceChildren(h("p", { role: "status" }, _t("预览暂不可用")));
+    if (entry.kind === "eval") {
+      body.append(h("p", {}, item.summary), h("p", {}, item.prompt));
+      return article;
+    }
+    const collect = window.piArtifactCollect;
+    const url = collect?.itemUrl?.(item, item.kind === "video" ? "preview" : "view");
+    if (!url) failed();
+    else if (item.kind === "image") body.append(h("img", { src: url, alt: title, onerror: failed }));
+    else if (item.kind === "video") body.append(h("video", { src: url, controls: "", playsinline: "", preload: "metadata", onerror: failed }));
+    else {
+      const ref = collect.sourceRef(item.source);
+      const context = { sessionId: item.source.sessionId, artifactSource: item.source };
+      if (!ref || typeof docThumbUrl !== "function") failed();
+      else if (/\.html?$/i.test(ref.path)) {
+        body.append(h("iframe", { title, sandbox: "allow-scripts", referrerpolicy: "no-referrer", src: collect.itemUrl(item) }));
+      } else {
+        body.append(h("small", { role: "status" }, _t("预览中…")));
+        api(docThumbUrl(ref, context, "/file-preview")).then(data => {
+          if (!body.isConnected) return;
+          if (data?.mode !== "text" || typeof data.text !== "string") return failed();
+          const dir = ref.path.includes("/") ? ref.path.slice(0, ref.path.lastIndexOf("/")) || "/" : "";
+          const doc = typeof rtMarkdown === "function"
+            ? rtMarkdown(data.text, { ...context, baseDir: dir, foldCode: false, docThumbs: false, document: true })
+            : h("p", {}, data.text);
+          body.replaceChildren(doc);
+          if (data.truncated) body.prepend(h("small", {}, _t("文件较大，仅显示前 1 MB")));
+        }).catch(failed);
+      }
+    }
+    return article;
+  }
+
+  function desktopLibrary() {
+    const tabs = h("div", { class: "artifact-desk-tabs inpage-tabs", role: "group", "aria-label": _t("分类") });
+    const stream = h("div", { class: "artifact-desk-stream artifact-groups" });
+    const content = h("div", { class: "artifact-desk-content" });
+    const position = h("span", { "aria-live": "polite" });
+    const move = delta => show(files[index + delta]?.key);
+    const prev = h("button", { type: "button", onclick: () => move(-1) }, _t("上一份"));
+    const next = h("button", { type: "button", onclick: () => move(1) }, _t("下一份"));
+    const preview = h("aside", { class: "artifact-desk-preview", hidden: "", "aria-label": _t("文件预览") },
+      h("div", { class: "artifact-desk-line" }, h("button", { type: "button", onclick: enlarge }, _t("放大查看")),
+        h("button", { type: "button", onclick: () => show("") }, _t("关闭预览"))),
+      content, h("div", { class: "artifact-desk-line artifact-desk-pager" }, prev, position, next));
+    const searchText = _t("搜索产物、分类或来源会话");
+    const input = h("input", { type: "search", "data-key": "artifact-desk-search", value: desk.query, placeholder: searchText, "aria-label": searchText, autocomplete: "off",
+      oninput: event => { if (!event.isComposing) search(); }, oncompositionend: search,
+      onkeydown: event => {
+        if (event.key !== "Escape" || event.isComposing || !input.value) return;
+        event.preventDefault();
+        input.value = "";
+        search();
+      } });
+    const searchIcon = h("span", { "aria-hidden": "true" });
+    searchIcon.innerHTML = '<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 5.25 5.25"/></svg>';
+    const [filter, menu] = filterControl(fillOptions);
+    filter.append(h("span", {}, _t("筛选与排序")));
+    filter.setAttribute("aria-haspopup", "dialog");
+    menu.setAttribute("role", "dialog");
+    const root = h("section", { class: "artifacts-page artifact-library artifact-desktop" },
+      h("header", { class: "artifact-page-head page-navigation-head" },
+        h("div", { class: "artifact-page-lead" }, h("h1", {}, _t("产物库"))),
+        h("search", {}, h("label", { class: "artifact-library-search" }, searchIcon, input)), filter, menu),
+      tabs, h("div", { class: "artifact-desk-work" }, stream, preview));
+    let files = [], index = -1, previewVersion = "";
+    function search() {
+      if (desk.query === input.value) return;
+      desk.query = input.value;
+      desk.child = desk.selected = "";
+      draw();
+      window.scrollTo(0, 0);
+    }
+    function choose(id, child = false) {
+      desk.selected = "";
+      desk.child = child ? id : "";
+      if (!child) desk.category = id;
+      desk.expanded.clear();
+      draw();
+      window.scrollTo(0, 0);
+      const target = (child ? stream : tabs).querySelector('button[aria-pressed="true"]');
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+    function setView(view) {
+      desk.view = view;
+      try { localStorage.setItem(DESK_VIEW_KEY, view); } catch { /* 仅本页有效 */ }
+      draw();
+    }
+    function fillOptions(panel, close) {
+      const select = (label, choices, value, pick) => h("label", {}, label,
+        h("select", { onchange: event => { close(); pick(event.target.value); } },
+          choices.map(o => h("option", { value: o.id, selected: o.id === value }, o.name))));
+      const rows = [select(_t("排序"), SORTS, desk.sort, value => { desk.sort = value; draw(); })];
+      if (files.length) rows.push(select(_t("文件视图"), VIEWS, desk.view, setView));
+      rows.push(h("button", { type: "button", class: "pi-menu-item", onclick: () => { close(); window.piArtifactCategoryBrowser?.openManager?.(); } }, _t("管理分类")));
+      panel.replaceChildren(...rows);
+    }
+    function enlarge() {
+      const entry = files[index];
+      if (!entry) return;
+      content.querySelector("video")?.pause();
+      if (entry.kind === "eval") location.hash = "#/artifacts/evals/" + entry.item.id;
+      else openCollectionItem(entry.item, files.filter(f => f.kind === "collection").map(f => f.item));
+    }
+    function show(key, restore = false) {
+      const target = files.findIndex(f => f.key === key);
+      if (key && target < 0) return false;
+      const entry = files[target], old = files[index];
+      const anchor = entry?.node || old?.node;
+      const y = anchor?.getBoundingClientRect().top;
+      old?.node.setAttribute("aria-pressed", "false");
+      index = target;
+      desk.selected = key;
+      preview.hidden = !entry;
+      if (entry) {
+        entry.node.setAttribute("aria-pressed", "true");
+        position.textContent = (index + 1) + " / " + files.length;
+        prev.disabled = index === 0;
+        next.disabled = index === files.length - 1;
+        const version = JSON.stringify([key, entry.title, entry.source, entry.updated]);
+        if (previewVersion !== version) {
+          content.replaceChildren(desktopContent(entry));
+          previewVersion = version;
+          content.scrollTop = 0;
+        }
+        if (!restore) {
+          noteRecent(entry.kind, entry.item.id);
+          // 从最近打开进入时，原入口会因排序而被换掉。
+          if (document.activeElement === document.body) entry.node.focus({ preventScroll: true });
+        }
+      } else {
+        content.replaceChildren();
+        previewVersion = "";
+      }
+      // 列表、卡片或缩窄的应用区会因分栏重排。以当前行锚定滚动，翻页只在必要时跟随。
+      if (!restore && anchor) {
+        const desired = entry ? Math.max(80, Math.min(y, innerHeight - anchor.offsetHeight - 48)) : y;
+        window.scrollBy(0, anchor.getBoundingClientRect().top - desired);
+        if (!entry) anchor.focus({ preventScroll: true });
+      }
+      return true;
+    }
+    function draw() {
+      const { tabs: cats, children, counts, visible, total, evalState } = desktopCatalog();
+      const home = !desk.category && !desk.query.trim();
+      const tab = (c, child = false) => h("button", { type: "button", "data-group": c.id,
+        "aria-pressed": String(c.id === (child ? desk.child : desk.category)), onclick: () => choose(c.id, child) },
+        catName(c), c.id && !child ? h("span", {}, counts.get(c.id) || 0) : null);
+      tabs.replaceChildren(tab({ id: "", name: _t("全部") }), ...cats.map(c => tab(c)));
+      const blocks = [];
+      if (children.length) blocks.push(h("div", { class: "inpage-tabs artifact-desk-sub", role: "group", "aria-label": _t("二级分类") },
+        tab({ id: "", name: _t("全部子类") }, true), children.map(c => tab(c, true))));
+      if (home) blocks.push(desktopRecent(show));
+      const samples = !desk.category ? renderSamples(desk.query) : null;
+      const size = visible.length + (samples?.querySelectorAll("[data-sample-id]").length || 0);
+      if (desk.query.trim() && size) blocks.push(h("div", { role: "status", class: "artifact-desk-result" }, _t("找到 {n} 项", { n: size })));
+      const groups = new Map();
+      for (const entry of visible) {
+        if (!groups.has(entry.group)) groups.set(entry.group, []);
+        groups.get(entry.group).push(entry);
+      }
+      const time = desktopTime();
+      files = [...(groups.get("files") || []), ...(groups.get("evals") || [])];
+      for (const entry of files) {
+        entry.source = entry.item.source?.sessionTitle || entry.item.suiteName || "";
+        entry.time = time(entry.updated);
+      }
+      function group(id, title, fileGroup = false) {
+        let rows = groups.get(id);
+        if (!rows) return;
+        const head = !desk.category || groups.size > 1 ? h("div", { class: "artifact-desk-line" }, h("h2", {}, title)) : null;
+        if (fileGroup && head && (id === "files" || !groups.has("files"))) {
+          head.append(h("button", { type: "button", onclick: () => setView(desk.view === "list" ? "cards" : "list") },
+            desk.view === "list" ? _t("卡片视图") : _t("列表视图")));
+        }
+        if (home && !fileGroup && rows.length > 8) {
+          const expanded = desk.expanded.has(id);
+          head.append(h("button", { type: "button", "aria-expanded": String(expanded), onclick: () => {
+            if (expanded) desk.expanded.delete(id); else desk.expanded.add(id);
+            draw();
+            root.querySelector("#artifact-group-" + CSS.escape(id) + " .artifact-desk-line button")?.focus({ preventScroll: true });
+          } }, expanded ? _t("收起") : _t("展开全部")));
+          if (!expanded) rows = rows.slice(0, 8);
+        }
+        const body = fileGroup ? desktopFiles(rows, show)
+          : h("div", { class: "artifact-icon-grid" + (id === "apps" ? " artifact-app-grid" : "") },
+            rows.map(e => e.kind === "app" ? renderAppTile(e.item) : renderCard(e.item)));
+        blocks.push(h("section", { class: "artifact-group", id: "artifact-group-" + id, "aria-label": title }, head, body));
+      }
+      group("apps", _t("应用"));
+      group("files", _t("文件"), true);
+      for (const category of catalogCategories()) {
+        if (category.kind !== "eval" && category.id !== "apps") group(category.id, catName(category));
+      }
+      group("evals", _t("评测产物"), true);
+      if (samples) blocks.push(samples);
+      const focus = cats.find(c => c.id === desk.category);
+      if (evalState && !evalState.data && (!focus || focus.kind === "eval" || catalogRefs(focus, desk.child).some(ref => ref.startsWith("eval:")))) {
+        blocks.push(evalState.error ? h("div", { role: "alert" }, _t("评测产物加载失败：") + evalState.error,
+          h("button", { type: "button", onclick: () => window.piEvalArtifacts.load({ force: true }) }, _t("重试")))
+          : h("small", { role: "status" }, _t("正在加载评测产物…")));
+      } else if (!size) {
+        const other = desk.category && total;
+        blocks.push(h("div", { class: "artifact-desk-result", role: "status" },
+          desk.query.trim() ? _t("没有找到匹配的产物。") : _t("这个分类下还没有产物。"),
+          other ? h("button", { type: "button", onclick: () => choose("") }, _t("查看全部分类"))
+            : desk.query.trim() ? h("button", { type: "button", onclick: () => { input.value = ""; search(); input.focus(); } }, _t("清空搜索")) : null));
+      }
+      stream.replaceChildren(...blocks);
+      if (root.isConnected) window.piSegSync?.();
+      index = -1;
+      if (!show(desk.selected, true)) show("", true);
+    }
+    root.refreshRecent = () => {
+      const recent = stream.querySelector(".artifact-desk-recent");
+      if (recent && !recent.querySelector("dialog[open]")) recent.replaceWith(desktopRecent(show));
+    };
+    root.refreshCatalog = () => {
+      const history = root.querySelector("dialog[open]");
+      if (history) history.setAttribute("data-refresh", "");
+      else draw();
+    };
+    root.addEventListener("keydown", event => {
+      if (event.key === "Escape" && !event.defaultPrevented && !event.isComposing && !preview.hidden &&
+        !root.querySelector("dialog[open], [aria-expanded=true].artifact-filter-btn") && !event.target.closest("input,select,textarea")) show("");
+    });
+    draw();
+    return root;
+  }
+
   function renderArtifacts() {
     syncEnterRefresh();
     if (!STATE.collections && window.piArtifactCollect && !STATE.loading) {
@@ -1041,6 +1572,13 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
     }
     if (!STATE.catalog) return h("section", { class: "artifacts-page" }, ...artifactPageHead(), h("p", { class: "card", role: "status" }, _t("正在加载产物…")));
 
+    if (desktopWidth?.matches) {
+      // 目录轮询只更新列表。保持同一节点，避免打断视频、网页预览或正在输入的搜索。
+      const mounted = document.querySelector("#main > .artifact-desktop");
+      if (!mounted) return desktopLibrary();
+      mounted.refreshCatalog();
+      return mounted;
+    }
     const cats = categories();
     const focus = activeCategory(cats);
     if (recentVisits().some((r) => r.kind === "eval") && !window.piEvalArtifacts?.state().data) void window.piEvalArtifacts?.load();
@@ -1057,8 +1595,9 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
   let samplePlayer = null;
   const sampleById = (id) => STATE.samples.find((sample) => sample.id === id) || null;
 
-  function renderSamples() {
-    const list = STATE.samples.filter((sample) => matchesSearch(sample.name, sample.summary));
+  function renderSamples(query = LIBRARY.query) {
+    const q = query.trim().toLocaleLowerCase();
+    const list = STATE.samples.filter(sample => [sample.name, sample.summary].join(" ").toLocaleLowerCase().includes(q));
     if (!list.length) return null;
     return h("section", { class: "artifact-section artifact-group artifact-samples", id: "artifact-group-samples", "aria-label": _t("示例作品"), "data-artifact-samples": "" },
       h("div", { class: "artifact-section__head artifact-group-head" },
@@ -1262,6 +1801,9 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
   }
 
   function start() {
+    desktopWidth?.addEventListener?.("change", () => {
+      if (document.querySelector(".artifact-library")) repaint();
+    });
     window.addEventListener("message", onFrameMessage);
     window.addEventListener("hashchange", () => { syncImmersive(); noteRoute(); });
     noteRoute();
@@ -1285,12 +1827,13 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
       trigger.addEventListener("click", () => { panel.hidden = !panel.hidden; syncTrigger(); });
     }
     confirmUpdate.addEventListener("click", () => {
-      const list = outdated();
-      void applyUpdate(STATE.pending || list[0]);
+      void applyUpdate(selectedUpdate());
     });
     later.addEventListener("click", () => {
-      const list = outdated();
-      STATE.dismissed = list[0]?.id ?? null;
+      const candidate = selectedUpdate();
+      if (!candidate || STATE.applying) return;
+      STATE.dismissed.add(updateKey(candidate));
+      failedUpdate = null;
       closePanel();
       syncTrigger();
     });

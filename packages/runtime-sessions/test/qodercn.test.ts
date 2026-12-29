@@ -1,4 +1,5 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { checkDriverStop } from "./driver-contract.js";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -29,11 +30,13 @@ afterEach(() => {
 });
 
 /** 构造一个本地假 qodercn CLI（支持 status -o json、--version 和 --acp JSON-RPC）。 */
-function makeFakeQoderCn(dir: string, opts: { loggedIn?: boolean; needPermission?: boolean } = {}): string {
+function makeFakeQoderCn(dir: string, opts: { loggedIn?: boolean; needPermission?: boolean; browserPermission?: "platform_browser" | "other_mcp" } = {}): string {
   const loggedIn = opts.loggedIn ?? true;
   const needPermission = opts.needPermission ?? false;
+  const browserPermission = opts.browserPermission ?? "";
   const bin = join(dir, "qodercn");
   const script = `#!/usr/bin/env node
+const fs = require("node:fs");
 const readline = require("node:readline");
 const args = process.argv.slice(2);
 if (args[0] === "--version") { console.log("1.1.103"); process.exit(0); }
@@ -49,6 +52,7 @@ if (args[0] === "status") {
   process.exit(0);
 }
 if (args[0] === "--acp") {
+  fs.writeFileSync(${JSON.stringify(join(dir, "acp-argv.json"))}, JSON.stringify(args));
   const rl = readline.createInterface({ input: process.stdin });
   const send = (obj) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", ...obj }) + "\\n");
   let currentMode = "default";
@@ -117,6 +121,47 @@ if (args[0] === "--acp") {
         return;
       }
       send({ method: "session/update", params: { sessionId: sid, update: { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "思考一下" } } } });
+      if (${JSON.stringify(browserPermission)}) {
+        const isPb = ${JSON.stringify(browserPermission)} === "platform_browser";
+        const toolName = isPb ? "mcp__platform_browser__browser" : "mcp__other_mcp__run";
+        pendingPrompt = { id: msg.id, sid, mode: currentMode, model: currentModel };
+        // 前置 tool_call 带 _meta.qoder.toolName，随后的 request_permission 故意不带工具名，验证按 toolCallId 补全
+        send({
+          method: "session/update",
+          params: {
+            sessionId: sid,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-mcp-1",
+              status: "pending",
+              title: isPb ? "platform_browser" : "other_mcp",
+              kind: "other",
+              rawInput: { action: "open" },
+              _meta: { qoder: { toolName } }
+            }
+          }
+        });
+        send({
+          id: 901,
+          method: "session/request_permission",
+          params: {
+            sessionId: sid,
+            options: [
+              { optionId: "proceed_always", name: "Allow for this session", kind: "allow_always" },
+              { optionId: "proceed_once", name: "Allow", kind: "allow_once" },
+              { optionId: "cancel", name: "Reject", kind: "reject_once" }
+            ],
+            toolCall: {
+              toolCallId: "tc-mcp-1",
+              status: "pending",
+              title: "MCP call",
+              kind: "other",
+              rawInput: { action: "open" }
+            }
+          }
+        });
+        return;
+      }
       if (${needPermission ? "true" : "false"}) {
         pendingPrompt = { id: msg.id, sid, mode: currentMode, model: currentModel };
         send({
@@ -419,8 +464,7 @@ describe("QoderCnDriver ACP lifecycle", () => {
         prompt: "HOLD_FOR_CANCEL",
         clientMessageId: "22222222-2222-4222-8222-222222222222"
       }, sink);
-      await cancelHandle.interrupt();
-      const cancelRes = await cancelHandle.done;
+      const cancelRes = await checkDriverStop(driver.kind, cancelHandle);
       expect(cancelRes.status).toBe("cancelled");
     } finally {
       driver.shutdown();
@@ -457,7 +501,11 @@ describe("QoderCnDriver ACP lifecycle", () => {
     }
   });
 
-  it("bridges session/request_permission to platform approval sink", async () => {
+  it.each([
+    [{ approve: true, scope: "session", reason: "allowed" }, "proceed_always"],
+    [{ approve: true, reason: "once" }, "proceed_once"],
+    [{ approve: false, reason: "denied" }, "cancel"]
+  ] as const)("bridges session/request_permission to platform approval sink: %j", async (decision, expected) => {
     const dir = makeTmp("qodercn-perm-");
     const bin = makeFakeQoderCn(dir, { loggedIn: true, needPermission: true });
     const driver = new QoderCnDriver({ binaryPath: bin, home: dir, stateDir: join(dir, "state") });
@@ -468,7 +516,7 @@ describe("QoderCnDriver ACP lifecycle", () => {
       nativeTurn: () => {},
       event: (e) => events.push(e),
       usage: () => {},
-      approval: async (req) => { approvals.push(req); return { approve: true, scope: "session", reason: "allowed" }; },
+      approval: async (req) => { approvals.push(req); return decision; },
       rateLimit: () => {},
       status: () => {}
     };
@@ -483,7 +531,7 @@ describe("QoderCnDriver ACP lifecycle", () => {
       expect(res.status).toBe("completed");
       expect(approvals.length).toBe(1);
       expect(approvals[0]?.kind).toBe("file-change");
-      expect(events.some((e) => e.kind === "message" && !e.partial && e.text === "approval=proceed_always")).toBe(true);
+      expect(events.some((e) => e.kind === "message" && !e.partial && e.text === "approval=" + expected)).toBe(true);
     } finally {
       driver.shutdown();
     }
@@ -549,5 +597,58 @@ describe("QoderCnDriver ACP lifecycle", () => {
       withQuota.shutdown();
       withoutQuota.shutdown();
     }
+  });
+
+  it("auto-allows platform_browser permission when mounted, while keeping other MCP / unmounted / readOnlyRoom guarded", async () => {
+    const browser = { socketPath: "/tmp/q-pb.sock", bridgePath: "/tmp/q-pb.mjs", hookPath: "/tmp/q-hook.mjs" };
+    const runCase = async (browserPermission: "platform_browser" | "other_mcp", extra: { platformBrowser?: typeof browser; readOnlyRoom?: boolean }) => {
+      const dir = makeTmp("qodercn-pb-");
+      const bin = makeFakeQoderCn(dir, { loggedIn: true, browserPermission });
+      const driver = new QoderCnDriver({ binaryPath: bin, home: dir, stateDir: join(dir, "state") });
+      const approvals: DriverApproval[] = [];
+      const events: DriverEvent[] = [];
+      const sink: TurnSink = {
+        nativeSession: () => {},
+        nativeTurn: () => {},
+        event: (e) => events.push(e),
+        usage: () => {},
+        approval: async (req) => { approvals.push(req); return { approve: false, reason: "denied" }; },
+        rateLimit: () => {},
+        status: () => {}
+      };
+      try {
+        const h = await driver.startTurn({
+          workspace: dir,
+          prompt: "open page",
+          permissionMode: extra.readOnlyRoom ? "dontAsk" : "default",
+          clientMessageId: "44444444-4444-4444-8444-444444444444",
+          ...extra
+        }, sink);
+        expect((await h.done).status).toBe("completed");
+        const argv = JSON.parse(readFileSync(join(dir, "acp-argv.json"), "utf8")) as string[];
+        const msg = events.find((e) => e.kind === "message" && !e.partial)?.text;
+        return { approvals, argv, msg };
+      } finally {
+        driver.shutdown();
+      }
+    };
+
+    const mounted = await runCase("platform_browser", { platformBrowser: browser });
+    expect(mounted.argv).toEqual(["--acp", "--allowed-tools", "mcp__platform_browser__browser", "--allowed-tools", "mcp__platform_browser__platform_ui",
+        "--allowed-tools", "mcp__capability_gateway__capability_search", "--allowed-tools", "mcp__capability_gateway__capability_describe", "--allowed-tools", "mcp__capability_gateway__capability_invoke"]);
+    expect(mounted.approvals).toHaveLength(0);
+    expect(mounted.msg).toBe("approval=proceed_always");
+
+    const unmounted = await runCase("platform_browser", {});
+    expect(unmounted.approvals).toHaveLength(1);
+    expect(unmounted.msg).toBe("approval=cancel");
+
+    const ro = await runCase("platform_browser", { platformBrowser: browser, readOnlyRoom: true });
+    expect(ro.approvals).toHaveLength(1);
+    expect(ro.msg).toBe("approval=cancel");
+
+    const other = await runCase("other_mcp", { platformBrowser: browser });
+    expect(other.approvals).toHaveLength(1);
+    expect(other.msg).toBe("approval=cancel");
   });
 });

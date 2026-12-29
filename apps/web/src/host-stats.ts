@@ -5,7 +5,7 @@ import type { Context } from "hono";
 import type { Hono } from "hono";
 
 /**
- * 主机（Mac Mini）资源状态：CPU / GPU / 内存 / 硬盘占比 + 最近的网速，给「连接状态」弹层展示。
+ * 主机资源状态：CPU / GPU / 内存 / 硬盘占比 + 最近的网速，给「连接状态」弹层展示。
  *
  * 取舍：
  * - 只在有人读取时才采样（没有后台定时器）；两次读取之间至少隔 MIN_INTERVAL_MS，同时到达的读取共用一次采样，

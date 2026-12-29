@@ -59,6 +59,16 @@ export interface DeployHistoryEntry {
   confirmationElapsedMs?: number;
   /** 部署耗时（毫秒）：从开始准备到上线完成，扣掉等待会话的时间；有流程存档时由部署接口补上 */
   durationMs?: number;
+  /** 失败步骤（merge、typecheck、vitest、node-tests、旧版 web test、排空、健康检查、持锁后复核候选、同步 main 等）；旧日志没有 */
+  failureStep?: string;
+  /** 失败步骤输出尾部（固定行数，已截断）；旧日志没有 */
+  failureTail?: string;
+  /** 失败时的线上基线提交；与 failureCandidate、failureStep 一起判断是否确定性失败 */
+  failureBase?: string;
+  /** 失败的候选提交（完整 SHA） */
+  failureCandidate?: string;
+  /** 同候选、同基线、同步骤第二次及以后失败 */
+  failureDeterministic?: boolean;
 }
 
 export interface DeployActiveEntry {
@@ -145,6 +155,19 @@ export function parseDeployHistoryLine(line: string, index = 0): DeployHistoryEn
   const [at = "", sha = "", outcome = "", session = "", ...rest] = parts;
   if (!at.trim() || !sha.trim() || !outcome.trim()) return undefined;
   const state = stateOf(outcome);
+  const failureStep = clean(rest[7] ?? "");
+  let failureTail: string | undefined;
+  if (rest[8] !== undefined && rest[8] !== "") {
+    try {
+      const parsed: unknown = JSON.parse(rest[8]);
+      if (typeof parsed === "string" && parsed.trim()) failureTail = parsed.replace(/\r/g, "").slice(0, 2000);
+    } catch {
+      const text = rest[8].trim();
+      if (text) failureTail = text.slice(0, 2000);
+    }
+  }
+  const failureBase = clean(rest[9] ?? "");
+  const failureCandidate = clean(rest[10] ?? "");
   return {
     id: `${at}-${sha}-${index}`,
     at,
@@ -161,12 +184,18 @@ export function parseDeployHistoryLine(line: string, index = 0): DeployHistoryEn
     ...(clean(rest[4] ?? "") ? { requestId: clean(rest[4] ?? "") } : {}),
     ...(/^\d{1,15}$/.test(rest[6] ?? "") ? { confirmationElapsedMs: Number(rest[6]) } : {}),
     ...(/^[a-f0-9]{7,40}$/i.test(rest[5] ?? "") ? { deployedSha: rest[5] } : {}),
+    ...(failureStep ? { failureStep: failureStep.slice(0, 40) } : {}),
+    ...(failureTail ? { failureTail } : {}),
+    ...(failureBase ? { failureBase } : {}),
+    ...(failureCandidate ? { failureCandidate } : {}),
+    ...(failureStep && (rest[11] === "1" || rest[11] === "0") ? { failureDeterministic: rest[11] === "1" } : {}),
   };
 }
 
 /** 这个会话最近一次结束的部署；只从日志末尾往前找，不等整份历史解析完。 */
-export function readLatestDeployForSession(sessionId: string, root?: string): DeployHistoryEntry | undefined {
+export function readLatestDeployForSession(sessionId: string, root?: string, aliases: readonly string[] = []): DeployHistoryEntry | undefined {
   if (!sessionId) return undefined;
+  const ids = new Set([sessionId, ...aliases.filter(Boolean)]);
   const resolvedRoot = root ?? process.env["PI_AGENT_GUI_ROOT"] ?? join(homedir(), ".pi-agent-gui");
   const file = join(whenIdleDirs(resolvedRoot).home, "history.log");
   if (!existsSync(file)) return undefined;
@@ -174,7 +203,7 @@ export function readLatestDeployForSession(sessionId: string, root?: string): De
     const lines = readFileSync(file, "utf8").split("\n");
     for (let i = lines.length - 1; i >= 0; i--) {
       const entry = parseDeployHistoryLine(lines[i]!, i);
-      if (entry?.sessionId === sessionId) return entry;
+      if (entry?.sessionId && ids.has(entry.sessionId)) return entry;
     }
   } catch { /* 读不到日志时页面只少一条部署结果，不影响接口其他字段 */ }
   return undefined;

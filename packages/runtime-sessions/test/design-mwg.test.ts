@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DESIGN_AESTHETIC_TIER_LINE, DESIGN_CONTEXT_MARK, DESIGN_MWG_LINE, MAX_LEGACY_SHOWN, designContextBlock, designLegacyReminderBlock, type DesignLegacyFinding, type DesignLegacyResult } from "../src/design-drift.js";
 import { designAppOf, isRegisteredUiFile, readDesignRegistry, relativeInApp } from "../src/design-contract.js";
 import { ENFORCEMENT_PROMPT_MARK } from "../src/memory-enforcement.js";
@@ -13,6 +13,9 @@ import { FakeDriver, until, tick } from "./fake-driver.js";
 import { appOfUiFile, readRegistryApps } from "../../../scripts/lib/mwg.mjs";
 
 const finding = (file: string, guideId = "ime-safe-enter-submit", line = 3): DesignLegacyFinding => ({ file, line, guideId, ruleId: guideId, message: "Enter without isComposing" });
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe("现代网页写法（WP4）：纯逻辑", () => {
   it("规范入口只在扫描器可用时多一行 MWG 说明，并写清「视觉以本规范为准、只提醒不拦」", () => {

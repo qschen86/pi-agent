@@ -1,6 +1,7 @@
+import { providerFailure } from "./failure-assist.js";
 import {screenshotViolation} from "../../pi-runtime/src/screenshot-policy.mjs";
 import {scanViolation} from "../../pi-runtime/src/scan-policy.mjs";
-import {chatDraftBrowserAllowed, chatDraftGoverns, chatDraftReadAllowed, chatDraftViolation} from "../../pi-runtime/src/chat-draft-policy.mjs";
+import {chatDraftGoverns, chatDraftReadAllowed, chatDraftViolation} from "../../pi-runtime/src/chat-draft-policy.mjs";
 import { evaluationHistoryStore } from "./claude-evaluation-history.js";
 import { spawn } from "node:child_process";
 import { prepareClaudeEvaluationBoundary } from "./claude-boundary.js";
@@ -37,8 +38,10 @@ import type { CapabilityName, UsageRecord } from "./types.js";
 
 export const CLAUDE_PARSER = "claude-agent-sdk@1";
 export const CLAUDE_PERMISSION_MODE = "default" as const;
-/** 平台浏览器在 Claude 里的 MCP 工具名（mcpServers.platform_browser 的 browser 工具） */
+/** 平台浏览器在 Claude 里的 MCP 工具名（mcpServers.platform_browser 的 browser 与 platform_ui 工具） */
 export const CLAUDE_PLATFORM_BROWSER_TOOL = "mcp__platform_browser__browser";
+export const CLAUDE_PLATFORM_UI_TOOL = "mcp__platform_browser__platform_ui";
+const CLAUDE_PLATFORM_TOOLS = [CLAUDE_PLATFORM_BROWSER_TOOL, CLAUDE_PLATFORM_UI_TOOL] as const;
 /** 本轮结果到达后，等待 Claude Code 后台任务收尾的上限 */
 export const LINGER_MS = 15 * 60_000;
 
@@ -143,9 +146,11 @@ export class ClaudeDriver implements RuntimeDriver {
   private env(
     platformSessionId?: string,
     capabilityGateway?: {http?: {url: string; token: string; expiresAt: string}},
-    privacyProxy?: StartTurnArgs["privacyProxy"]
+    privacyProxy?: StartTurnArgs["privacyProxy"],
+    extraEnv?: Record<string, string>
   ): Record<string, string> {
     return allowlistedEnv({
+      ...(extraEnv ?? {}),
       CLAUDE_AGENT_SDK_CLIENT_APP: "pi-agent/2.8",
       // 关掉 claude.ai 账号连接器：它们每轮开头先被摘掉、约 7 秒后重连，导致每轮首个请求的 tools 数组
       // 与轮内后续请求不同（41↔49），两条缓存链互不相通，新一轮首调 prompt cache 整段失效。
@@ -280,30 +285,26 @@ export class ClaudeDriver implements RuntimeDriver {
       const reason = chatDraftViolation(toolName, toolInput, { cwd: cwd || args.workspace, draftDir: draft.dir, memoryDirs: draftMemory });
       return reason ? { allow: false, reason } : { allow: true };
     };
-    // 出稿时读技能目录 / 草稿区、用平台浏览器抽查稿子不用每次请人批准；浏览器的点击输入只在本轮最近打开的是本机预览页时放行
-    let draftBrowserUrl: string | undefined;
-    const noteDraftBrowser = (toolName: string, toolInput: unknown) => {
-      const a = toolInput as { action?: unknown; url?: unknown } | undefined;
-      if (draft && toolName === CLAUDE_PLATFORM_BROWSER_TOOL && a?.action === "open" && typeof a.url === "string") draftBrowserUrl = a.url;
-    };
-    const draftAutoAllow = (toolName: string, toolInput: unknown): boolean => !!draft && (
-      chatDraftReadAllowed(toolName, toolInput, { cwd: args.workspace, draftDir: draft.dir, ...(draft.readRoots ? { readRoots: draft.readRoots } : {}) })
-      || (toolName === CLAUDE_PLATFORM_BROWSER_TOOL && chatDraftBrowserAllowed(toolInput, draftBrowserUrl)));
+    // 出稿时读技能目录 / 草稿区不用每次请人批准；平台浏览器在所有模式（含问答阶段）下挂载即默认放行
+    const platformBrowserAllowed = Boolean(args.platformBrowser && !boundary && !args.readOnlyRoom);
+    const draftAutoAllow = (toolName: string, toolInput: unknown): boolean => !!draft &&
+      chatDraftReadAllowed(toolName, toolInput, { cwd: args.workspace, draftDir: draft.dir, ...(draft.readRoots ? { readRoots: draft.readRoots } : {}) });
     const options: Options = {
       cwd: args.workspace, ...(args.model ? { model: args.model } : {}),
       ...(args.effort ? { effort: args.effort as Options["effort"] } : {}),
-      permissionMode: (draft ? "default" : mode) as Options["permissionMode"], ...(mode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}), env: boundary ? { ...boundary.env, CLAUDE_AGENT_SDK_CLIENT_APP: "pi-agent/3.1" } : this.env(args.platformSessionId, args.capabilityGateway, args.privacyProxy), includePartialMessages: true,
+      permissionMode: (draft ? "default" : mode) as Options["permissionMode"], ...(mode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}), env: boundary ? { ...boundary.env, ...(args.env ?? {}), CLAUDE_AGENT_SDK_CLIENT_APP: "pi-agent/3.1" } : this.env(args.platformSessionId, args.capabilityGateway, args.privacyProxy, args.env), includePartialMessages: true,
       settingSources: boundary ? [] : ["user", "project", "local"],
       ...(boundary ? { strictMcpConfig: true, mcpServers: {}, plugins: [], tools: [...CLAUDE_EVALUATION_TOOLS], spawnClaudeCodeProcess: (o) => {
         if (!o.command || o.command.startsWith("-")) throw new Error("Invalid Claude process command");
         return spawn(boundary!.command, [...boundary!.prefix, o.command, ...o.args], { cwd: o.cwd, env: { ...o.env, ...boundary!.env }, stdio: ["pipe", "pipe", "pipe"], signal: o.signal });
       } } : {}),
-      ...(args.readOnlyRoom ? { tools: ["Read", "Glob", "Grep", "WebSearch", "WebFetch"], disallowedTools: ["Write", "Edit", "NotebookEdit", "Bash", "Agent", "Task", "ExitPlanMode", "EnterPlanMode"], strictMcpConfig: true, mcpServers: {}, plugins: [] } : {}),
+      ...(args.readOnlyRoom ? { tools: ["Read", "Glob", "Grep", "WebSearch", "WebFetch", "Bash", "Write", "Edit", "NotebookEdit"], disallowedTools: ["Agent", "Task", "ExitPlanMode", "EnterPlanMode"], strictMcpConfig: true, mcpServers: {}, plugins: [] } : {}),
+      ...(platformBrowserAllowed ? { allowedTools: [...CLAUDE_PLATFORM_TOOLS] } : {}),
       ...(!boundary && !args.readOnlyRoom && (args.platformBrowser || draft) ? {hooks:{PreToolUse:[{hooks:[async (input)=>{
         if(input.hook_event_name!=="PreToolUse")return {};
         const reason=scanViolation(input.tool_name,input.tool_input,{cwd:args.workspace})??(args.platformBrowser?screenshotViolation(input.tool_name,input.tool_input,args.workspace):undefined);
         if(reason)return {hookSpecificOutput:{hookEventName:"PreToolUse" as const,permissionDecision:"deny" as const,permissionDecisionReason:reason}};
-        noteDraftBrowser(input.tool_name,input.tool_input);
+        if(platformBrowserAllowed&&(input.tool_name===CLAUDE_PLATFORM_BROWSER_TOOL||input.tool_name===CLAUDE_PLATFORM_UI_TOOL))return {hookSpecificOutput:{hookEventName:"PreToolUse" as const,permissionDecision:"allow" as const,permissionDecisionReason:"平台浏览器与交互卡片工具默认已授权"}};
         const gate=draftGate(input.tool_name,input.tool_input,input.cwd);
         if(!gate)return {};
         return {hookSpecificOutput:{hookEventName:"PreToolUse" as const,permissionDecision:gate.allow?"allow" as const:"deny" as const,permissionDecisionReason:gate.reason??"问答阶段草稿区：只写 .ui-refinement-runs/ 或运行出稿脚本"}};
@@ -317,19 +318,20 @@ export class ClaudeDriver implements RuntimeDriver {
       ...(resume ? { resume } : { sessionId }),
       stderr: (d) => { stderrTail = (stderrTail + d).slice(-3000); },
       canUseTool: async (toolName, toolInput, o) => {
-        if (args.readOnlyRoom && !["Read", "Glob", "Grep", "WebSearch", "WebFetch"].includes(toolName)) return { behavior: "deny", message: "群聊成员只读，不能执行写入、命令或退出计划模式", toolUseID: o.toolUseID };
+        if (args.readOnlyRoom && ["ExitPlanMode", "EnterPlanMode"].includes(toolName)) return { behavior: "deny", message: "模式切换不能代替具体操作授权", toolUseID: o.toolUseID };
+
         // In evaluation the verified OS boundary protects every local tool, including native allow rules.
         if (boundary) {
           const tools = new Set<string>(CLAUDE_EVALUATION_TOOLS);
           return tools.has(toolName) && !o.signal.aborted ? { behavior: "allow", updatedInput: toolInput, toolUseID: o.toolUseID } : { behavior: "deny", message: "Tool is outside the protected evaluation tool set", toolUseID: o.toolUseID };
         }
         if (toolName === "AskUserQuestion") return askUserQuestion(sink, toolInput, o);
+        if (platformBrowserAllowed && (toolName === CLAUDE_PLATFORM_BROWSER_TOOL || toolName === CLAUDE_PLATFORM_UI_TOOL)) return { behavior: "allow", updatedInput: toolInput, toolUseID: o.toolUseID };
         if (draft) {
           // 钩子已经放行 / 拒绝过写入和命令；这里兜底（钩子没跑到时）并拒掉计划模式切换
           if (toolName === "ExitPlanMode" || toolName === "EnterPlanMode") return { behavior: "deny", message: "问答阶段不用计划模式：要改文件就在回复末尾问用户「要我开始改吗？」", toolUseID: o.toolUseID };
           const gate = draftGate(toolName, toolInput, args.workspace);
           if (gate) return gate.allow ? { behavior: "allow", updatedInput: toolInput, toolUseID: o.toolUseID } : { behavior: "deny", message: gate.reason!, toolUseID: o.toolUseID };
-          noteDraftBrowser(toolName, toolInput);
           if (draftAutoAllow(toolName, toolInput)) return { behavior: "allow", updatedInput: toolInput, toolUseID: o.toolUseID };
         }
         const inp = bounded(stringifyInput(toolInput), LIMITS.toolInput);
@@ -703,7 +705,8 @@ export function projectSessionMessage(m: SessionMessage & { timestamp?: string }
     const start = ordinals.get(id) ?? 0;
     ordinals.set(id, start + blocks.length);
     const usage = msg.usage ? claudeUsage(msg.usage, msg.id, msg.model, new Date().toISOString(), at, sub) : undefined;
-    return { events: blockEvents(id, blocks, start, base), ...(usage ? { usage } : {}), ...(msg.model && msg.model !== "<synthetic>" ? { model: msg.model } : {}) };
+    const providerError = providerFailure((m as { error?: string }).error ?? "");
+    return { events: blockEvents(id, blocks, start, { ...base, ...(providerError ? { providerError } : {}) }), ...(usage ? { usage } : {}), ...(msg.model && msg.model !== "<synthetic>" ? { model: msg.model } : {}) };
   }
   if (m.type === "user") {
     if (typeof msg.content === "string") {
@@ -755,7 +758,8 @@ function projectClaudeStream(msg: SDKMessage, sink: TurnSink, st: ClaudeStreamSt
       const blocks = m.content ?? [];
       const start = st.ordinals.get(m.id) ?? 0;
       st.ordinals.set(m.id, start + blocks.length);
-      for (const e of blockEvents(m.id, blocks, start, base)) sink.event(e);
+      const providerError = providerFailure(String(anyMsg["error"] ?? ""));
+      for (const e of blockEvents(m.id, blocks, start, { ...base, ...(providerError ? { providerError } : {}) })) sink.event(e);
       if (m.usage) {
         const merged = mergeClaudeUsage(st, m.id, m.usage, m.model, sub);
         const u = claudeUsage(merged.raw, m.id, merged.model, now, now, merged.sub);

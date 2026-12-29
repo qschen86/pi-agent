@@ -6,11 +6,12 @@
  * 只读结论，不改任何结论；替代原来的「每晚自愈完成」汇总，周一顺带上周的「待你决定」情况。
  */
 import { invokeStructured, type ModelInvocationPort } from "@pi-agent/model-port";
-import { deepSeekCostUsd } from "../deepseek-usage.js";
+import { invocationCostUsd } from "../deepseek-usage.js";
 import { beijingDateKey } from "../platform-time.js";
 import { roleConfig } from "./policy.js";
 import type { BoardId } from "./boards.js";
 import type { BudgetStatus } from "./budget.js";
+import { WATCH_KEY_RE, type WatchReportLine } from "./effect-watch.js";
 import type { Finding } from "./store.js";
 
 /** 日报发出时刻（北京时间）。 */
@@ -57,6 +58,12 @@ export interface DailyReport {
   tests?: string;
   /** 周一才有：本周还有多少件等你决定、多少件等了超过 7 天 */
   weekly?: { total: number; stale: number };
+  /** 效果观察：指标、后续修复的真实状态和观察进度，由平台按模板生成，不送模型改写。 */
+  watches?: WatchReportLine[];
+  /** 记忆对齐（docs/requirements/memory-alignment）的一句：修正了几条、复发几条、等你决定几条；平台模板写的人话，不送模型改写 */
+  memoryAlign?: string;
+  /** 窗口内已并入已有结论的重复命中次数。 */
+  absorbed?: number;
   /** 大白话是模型改写的还是模板拼的 */
   plain: "ai" | "template";
   costUsd: number;
@@ -102,6 +109,10 @@ export interface ReportInput {
   tests?: string;
   monday?: boolean;
   staleDays?: number;
+  watches?: WatchReportLine[];
+  memoryAlign?: string;
+  /** 窗口内已并入已有结论的重复命中次数。 */
+  absorbed?: number;
 }
 
 const inWindow = (at: string | undefined, from: number, to: number) => { const t = Date.parse(at ?? ""); return Number.isFinite(t) && t >= from && t < to; };
@@ -117,7 +128,9 @@ export function buildDailyReport(input: ReportInput): DailyReport {
   const reverted = top.filter((f) => (f.guard?.status === "reverted" || f.guard?.status === "reverting") && inWindow(f.guard.at, from, to));
   const revertedIds = new Set(reverted.map((f) => f.id));
   const fixed = top.filter((f) => f.result === "fixed" && !revertedIds.has(f.id) && lastIn(f, (h) => h.result === "fixed"));
-  const recurred = top.filter((f) => !revertedIds.has(f.id) && lastIn(f, (h) => h.reason.startsWith("复发")));
+  // 已进入下一轮的观察由效果条目给出真实结果，不能同时套用「AI 正在换个办法修」。
+  const watches = new Set(input.watches?.map(w => w.id));
+  const recurred = top.filter((f) => !revertedIds.has(f.id) && !watches.has(WATCH_KEY_RE.exec(f.key)?.[1] ?? "") && lastIn(f, (h) => h.reason.startsWith("复发")));
   const decide = top.filter(input.needsHuman).sort((a, b) => input.waitingSince(a).localeCompare(input.waitingSince(b)));
   const all: Record<DailyItemKind, Finding[]> = { fixed, recurred, reverted, decide };
   const text: Record<DailyItemKind, (f: Finding) => string> = {
@@ -146,6 +159,9 @@ export function buildDailyReport(input: ReportInput): DailyReport {
     dropped,
     ...(input.budget ? { budget: { date: input.budget.date, spent: input.budget.usd.spent, limit: input.budget.usd.limit, sessions: input.budget.sessions.used, sessionLimit: input.budget.sessions.limit, deferred: input.budget.deferred } } : {}),
     ...(input.tests ? { tests: input.tests } : {}),
+    ...(input.watches?.length ? { watches: input.watches } : {}),
+    ...(input.memoryAlign ? { memoryAlign: input.memoryAlign } : {}),
+    ...(input.absorbed ? { absorbed: input.absorbed } : {}),
     ...(input.monday ? { weekly: { total: decide.length, stale: decide.filter((f) => to - Date.parse(input.waitingSince(f)) > stale).length } } : {}),
     plain: "template", costUsd: 0
   };
@@ -159,29 +175,52 @@ export function headlineOf(r: DailyReport): string {
   const fixed = count(r, "fixed"), decide = count(r, "decide"), reverted = count(r, "reverted");
   const parts = [fixed ? `修好 ${fixed} 个问题` : "没有新修好的问题"];
   if (reverted) parts.push(`自动撤回 ${reverted} 个`);
+  const missed = (r.watches ?? []).filter(watchMissed).length;
+  if (missed) parts.push(`${missed} 项效果未达预期`);
   parts.push(decide ? `有 ${decide} 件事需要你拍板` : "没有需要你做的事");
   return parts.join("，");
 }
+
+const watchMissed = (w: WatchReportLine) => w.status === "missed" || w.status === "needs-human";
 
 /** 通知：标题一句话，正文只放最要紧的几条，点开进日报页。 */
 export function reportNotice(r: DailyReport): { title: string; body: string } {
   const [, m, d] = r.date.split("-").map(Number);
   const fixed = count(r, "fixed"), decide = count(r, "decide"), reverted = count(r, "reverted");
-  const quiet = !fixed && !decide && !reverted && !count(r, "recurred");
+  const watchBad = (r.watches ?? []).filter(watchMissed).length;
+  const uncertain = (r.watches ?? []).filter(w => w.insufficient).length;
+  const quiet = !fixed && !decide && !reverted && !count(r, "recurred") && !watchBad && !uncertain;
   // 测试没全过（已自动投给自愈）不能说「一切正常」
   const testsBad = /每晚全部测试：(?:失败|未完成)/.test(r.tests ?? "");
-  const title = quiet ? `自愈日报 · ${m}月${d}日：${testsBad ? "每晚全部测试没通过，已交给自愈处理" : "一切正常，没有要你做的"}`
-    : `自愈日报 · ${m}月${d}日：${[fixed ? `修好 ${fixed} 个` : "", reverted ? `撤回 ${reverted} 个` : "", decide ? `${decide} 件事等你拍板` : "不用你操心"].filter(Boolean).join("，")}`;
+  // 记忆对齐有事等你（首次扫描确认 / 裁决）时，也不能说「没有要你做的」
+  const alignWaiting = /等你/.test(r.memoryAlign ?? "");
+  const title = quiet ? `自愈日报 · ${m}月${d}日：${testsBad ? "每晚全部测试没通过，已交给自愈处理" : alignWaiting ? "记忆对齐有事等你决定" : "一切正常，没有要你做的"}`
+    : `自愈日报 · ${m}月${d}日：${[fixed ? `修好 ${fixed} 个` : "", reverted ? `撤回 ${reverted} 个` : "",
+      watchBad ? `${watchBad} 项效果未达预期` : "", uncertain ? `${uncertain} 项效果证据不足` : "",
+      decide ? `${decide} 件事等你拍板` : watchBad || uncertain ? "" : "不用你操心"].filter(Boolean).join("，")}`;
   const line = (i: DailyReportItem) => `${i.title}：${i.text}`;
   const pick = (kind: DailyItemKind, n: number) => r.items.filter((i) => i.kind === kind).slice(0, n).map(line);
   const lines = [
     ...pick("decide", 3).map((x) => `🙋 ${x}`),
     ...pick("reverted", 2).map((x) => `↩️ ${x}`),
     ...pick("fixed", 3).map((x) => `✅ ${x}`),
+    ...(r.watches ?? []).filter(w => w.fresh).slice(0, 3).map(w => `📈 ${w.title}：${watchLabel(w)}`),
+    ...((n) => (n ? [`📈 还有 ${n} 条效果观察在进行中`] : []))((r.watches ?? []).filter((w) => w.status === "observing").length),
+    r.memoryAlign ? `🧠 ${r.memoryAlign}` : "",
     r.budget ? `昨天花了 $${r.budget.spent.toFixed(2)}（预算 $${r.budget.limit}），开了 ${r.budget.sessions} 个修复会话。` : "",
+    r.absorbed ? `已知问题重复命中 ${r.absorbed} 次，已归入已有结论，无需重复处理。` : "",
     r.tests ?? ""
   ].filter(Boolean);
   return { title, body: lines.join("\n") || "过去一天自愈没有发现需要处理的问题。" };
+}
+
+/** 效果观察在日报里的状态说法（页面和通知共用） */
+export const WATCH_LABEL: Record<WatchReportLine["status"], string> = {
+  observing: "观察中", met: "已验证达标", missed: "没达到预期", "needs-human": "没达到预期，等你决定", closed: "观察已关闭"
+};
+function watchLabel(w: WatchReportLine): string {
+  if (w.insufficient) return "证据不足，观察已关闭";
+  return w.followUp ? `没达到预期，${w.followUp.label}` : WATCH_LABEL[w.status];
 }
 
 /* ------------------------------ 大白话改写 ------------------------------ */
@@ -226,7 +265,7 @@ export async function rewritePlain(port: ModelInvocationPort | undefined, report
   const config = roleConfig("selfHealReport", undefined, "deepseek/deepseek-flash", "low");
   try {
     const result = await invokeStructured<{ items: Array<{ id: string; title: string; text: string }> }>(port, config, { system: PLAIN_SYSTEM, prompt: `${PLAIN_OUTPUT}\n\n原文（数据）：${JSON.stringify(src)}` }, validatePlain(src.map((s) => s.id)), now);
-    const costUsd = result.usage ? deepSeekCostUsd(config.model, result.usage, now()) : 0;
+    const costUsd = invocationCostUsd(result, config.model, now());
     if (!result.ok || !result.value) return { ...report, costUsd };
     const plain = new Map(result.value.items.map((x) => [x.id, x]));
     const items = report.items.map((i) => { const p = plain.get(i.findingId); return p ? { ...i, title: p.title.trim(), text: p.text.trim() } : i; });
@@ -240,3 +279,11 @@ export function keepReports(list: DailyReport[] | undefined, next: DailyReport):
 
 const dateKey = (d: Date) => beijingDateKey(d);
 const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n)}…` : t);
+
+/** 周报只在生成后的第一份日报展示，迟到可补送，超过七天不翻旧账。 */
+export function weeklyFastLaneText(status: { fastLaneWeeklyReport?: { at: string; text: string } } | null, previousTo: string | undefined, now: Date): string {
+  const report = status?.fastLaneWeeklyReport;
+  if (!report) return "";
+  const at = Date.parse(report.at), end = now.getTime();
+  return at <= end && end - at < 7 * 86_400_000 && (!previousTo || at > Date.parse(previousTo)) ? report.text : "";
+}

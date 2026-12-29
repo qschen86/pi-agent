@@ -69,7 +69,7 @@ it('connects without a vault token, requires approval for management, and revoke
  await expect(t.gateway.invoke({sessionId:'session',turnId:'t'}, {...raw,resource:swas})).rejects.toMatchObject({code:'INVALID_RESOURCE'});
  await expect(t.gateway.invoke({sessionId:'session',turnId:'t'}, {...raw,input:{profile:'other'}})).rejects.toMatchObject({code:'INVALID_INPUT'});
  t.gateway.disconnect(c.id,'owner');
- await expect(t.gateway.invoke({sessionId:'session',turnId:'t',approve:async()=>true},raw)).rejects.toMatchObject({code:'POLICY_DENIED'});
+ await expect(t.gateway.invoke({sessionId:'session',turnId:'t',approve:async()=>true},raw)).rejects.toMatchObject({code:'CONNECTION_DISCONNECTED'});
 });
 it('rechecks account and connection after approval, refuses a profile switched externally',async()=>{
  const t=fixture();const c=await t.gateway.connectCli({provider:'aliyun',cli:'aliyun',profile:'work',resources:[ecs]},'owner');

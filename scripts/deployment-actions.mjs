@@ -15,6 +15,24 @@ export function withDeploymentActions(home, action) {
     return action();
   } finally { closeSync(fd); }
 }
+// A cancellation removes a request, not necessarily its commit. Only an active
+// request from this attempt for the identical commit can cover a removed one.
+function stillCovered(dir, requests) {
+  const active = new Set(), removed = new Set();
+  for (const q of requests) {
+    let current;
+    try { current = JSON.parse(readFileSync(join(dir, `${q.id}.json`), 'utf8')); }
+    catch (error) {
+      // Older progress files lack per-request SHAs. Require every original ID.
+      if (error.code !== 'ENOENT' || !/^[0-9a-f]{40}$/.test(q.sha ?? '')) return false;
+      removed.add(q.sha);
+      continue;
+    }
+    if (!q.startedAt || current?.id !== q.id || current.startedAt !== q.startedAt || (q.sha && current.sha !== q.sha)) return false;
+    active.add(q.sha);
+  }
+  return [...removed].every(sha => active.has(sha));
+}
 export function transitionDeployment(file, sha, phase) {
   return withDeploymentActions(dirname(file), () => {
     const p = JSON.parse(readFileSync(file, 'utf8'));
@@ -22,11 +40,8 @@ export function transitionDeployment(file, sha, phase) {
       if (p.requests?.length) throw new Error('部署版本已变化');
       return true; // An optional progress file for an unrelated manual run is not ours to update.
     }
-    // A cancelled request cannot be revived by retry or cutover. Other covered requests may continue.
     if (['preparing', 'idle', 'waiting', 'switching'].includes(phase) && Array.isArray(p.requests) && p.requests.length &&
-        !p.requests.some(q => {
-          try { const r = JSON.parse(readFileSync(join(dirname(file), 'requests', `${q.id}.json`), 'utf8')); return r.startedAt === q.startedAt; } catch { return false; }
-        })) return false;
+        !stillCovered(join(dirname(file), 'requests'), p.requests)) return false;
     if (p.phase !== phase) {
       const at = new Date().toISOString(); p.phase = phase; p.since = at;
       p.steps.push({ phase, at }); writeFileSync(file + '.tmp', JSON.stringify(p)); renameSync(file + '.tmp', file);

@@ -5,7 +5,8 @@ import type { DeployActivity } from "./deploy-queue.js";
 
 export type DeploymentPhase = "preparing" | "idle" | "waiting" | "switching" | "ready" | "failed";
 export interface DeploymentTestPlan {
-  mode: "scoped" | "full";
+  /** fast = 小改动快车道（docs/requirements/small-change-fast-lane）。 */
+  mode: "scoped" | "full" | "fast";
   state: "running" | "passed" | "reused" | "failed";
   files: string[];
   reasons: Array<{ file: string; rule: string }>;
@@ -53,7 +54,7 @@ export function deploymentProgress(q: { id: string; startedAt?: string }, root =
       : p.phase === "ready" ? "新版本已上线并通过就绪检查" : "本次发布未完成，请查看部署结果";
     let testPlan: DeploymentTestPlan | undefined;
     const t = p.testPlan;
-    if (t && ["scoped", "full"].includes(t.mode) && ["running", "passed", "reused", "failed"].includes(t.state) && Array.isArray(t.files) && Array.isArray(t.reasons)) {
+    if (t && ["scoped", "full", "fast"].includes(t.mode) && ["running", "passed", "reused", "failed"].includes(t.state) && Array.isArray(t.files) && Array.isArray(t.reasons)) {
       testPlan = { mode: t.mode, state: t.state,
         files: t.files.filter((f: unknown) => typeof f === "string" && f.length <= 2048).slice(0, 1000),
         reasons: t.reasons.filter((r: any) => r && typeof r.file === "string" && typeof r.rule === "string" && r.file.length <= 2048 && r.rule.length <= 2048).slice(0, 1000).map((r: any) => ({ file: r.file, rule: r.rule })) };
@@ -99,7 +100,7 @@ export function readDeploymentRun(sha: string, root = process.env["PI_AGENT_GUI_
     if (!phases.has(p.phase) || typeof p.sha !== "string" || !p.sha.toLowerCase().startsWith(sha.slice(0, 7).toLowerCase()) || !Array.isArray(p.steps) || !Number.isFinite(Date.parse(p.since))) return undefined;
     let testPlan: DeploymentTestPlan | undefined;
     const t = p.testPlan;
-    if (t && ["scoped", "full"].includes(t.mode) && ["running", "passed", "reused", "failed"].includes(t.state) && Array.isArray(t.files) && Array.isArray(t.reasons)) {
+    if (t && ["scoped", "full", "fast"].includes(t.mode) && ["running", "passed", "reused", "failed"].includes(t.state) && Array.isArray(t.files) && Array.isArray(t.reasons)) {
       testPlan = { mode: t.mode, state: t.state,
         files: t.files.filter((f: unknown) => typeof f === "string" && f.length <= 2048).slice(0, 1000),
         reasons: t.reasons.filter((r: any) => r && typeof r.file === "string" && typeof r.rule === "string" && r.file.length <= 2048 && r.rule.length <= 2048).slice(0, 1000).map((r: any) => ({ file: r.file, rule: r.rule })) };

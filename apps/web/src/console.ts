@@ -13,6 +13,7 @@ import { NoteIterations } from "./note-iterations.js";
 import { NoteCategories } from "./note-categories.js";
 import { NoteKinds } from "./note-kind.js";
 import { queueLegacyScheduleTitles } from "./note-title-backfill.js";
+import { NoteLinkTitles, type LinkTitleLoader } from "./note-links.js";
 import { NOTE_MAX_CATEGORIES } from "./note-category-policy.js";
 import { alignLunarStart } from "./lunar.js";
 import { NoteStore, NOTE_MAX_LENGTH, NOTE_SCHEDULE_MAX_REPEATS, NoteImageError, NoteDocumentError, isNoteRepeat, isNoteRemind, normalizeNoteRepeat } from "./notes.js";
@@ -27,11 +28,11 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { providerCredential } from "@pi-agent/adapter-pi";
 import type { RuntimeKind } from "@pi-agent/runtime-sessions";
-import { resolveWebResearchKeys, resolveWebResearchProvider } from "@pi-agent/web-research";
+import { checkPublicHttpsUrl, createBraveSearchClient, createDeepSeekClient, createFirecrawlReader, resolveWebResearchKeys, resolveWebResearchProvider } from "@pi-agent/web-research";
 import type { WebResearchKeys, WebResearchProvider, WebResearchProviderPreference } from "@pi-agent/web-research";
 import { piModelPort } from "@pi-agent/model-port";
 import type { ModelInvocationPort } from "@pi-agent/model-port";
-import { BALANCE_ADAPTERS, BALANCE_AUTO_REFRESH_MS, BALANCE_MIN_REFRESH_MS, BalanceCache, ProviderCallLog, WebResearchProviderSettings, balanceViewOf, credentialView, isWebResearchProviderPreference, serviceStatus } from "./resources.js";
+import { BALANCE_ADAPTERS, BALANCE_AUTO_REFRESH_MS, BALANCE_MIN_REFRESH_MS, BalanceCache, PROBE_MIN_INTERVAL_MS, PROBE_SERVICES, ProviderCallLog, WebResearchProviderSettings, balanceViewOf, credentialView, isWebResearchProviderPreference, providerErrorClass, serviceStatus } from "./resources.js";
 import type { BalanceView, ResourceProvider, ServiceStatus, WebResearchProviderOption, WebResearchResource } from "./resources.js";
 import { BANDWAGON_SERVICE, BandwagonConfigStore, bandwagonServiceStatus, isDateOnly, readBandwagon } from "./vps-resources.js";
 import { pickFolderNative } from "./pick-folder.js";
@@ -48,10 +49,13 @@ export const PLATFORM_MODEL = { provider: "deepseek", model: "deepseek-flash" } 
 
 export interface ConsoleOptions {
   noteClassification?: {
+    route?: (port: ModelInvocationPort) => ModelInvocationPort;
     port?: ModelInvocationPort; enabled?: boolean; /** 推荐任务整理前的防抖等待（测试用 0）；默认 15 秒 */ iterationDebounceMs?: number;
     /** 大类判断（笔记 / 待办 / 日程）单独用的模型端口；false 关闭；缺省与分类共用 */
     kindPort?: ModelInvocationPort | false;
   };
+  /** 笔记正文里网址的标题：线上服务传 {} 开启后台抓取；缺省关闭（测试不联网） */
+  noteLinkTitles?: { load?: LinkTitleLoader; gapMs?: number };
   dataDir: string;
   repoRoot: string;
   /** 读服务商只读余额接口用的 fetch（测试注入；默认全局 fetch） */
@@ -240,6 +244,8 @@ export class ConsoleService extends EventEmitter {
   readonly noteIterations: NoteIterations;
   /** 笔记 / 待办 / 日程的大类判断（v3.17） */
   readonly noteKinds: NoteKinds;
+  /** 正文网址的标题（后台抓取）；没开启时为空 */
+  readonly noteLinkTitles: NoteLinkTitles | undefined;
   /** DeepSeek token 消耗账本：平台功能调用与历史审计；Pi 会话用量读取时另汇总 */
   readonly deepseekUsage: DeepSeekUsageLedger;
   /** 按天分桶的增量统计与缓存（今日/昨日/近 7 天/近 30 日/累计） */
@@ -251,6 +257,8 @@ export class ConsoleService extends EventEmitter {
   private readonly bandwagon: BandwagonConfigStore;
   /** 平台默认联网供应商的手动选择（数据目录持久化；默认 auto） */
   private readonly webProviderSettings: WebResearchProviderSettings;
+  /** 资源页「测一下」：每个服务上次发起的时间（同一服务 60 秒内不重复请求） */
+  private readonly probeAt = new Map<string, number>();
   /** 运行时页面触发的余额读取：同一服务同时只发一个 */
   private readonly balanceReads = new Map<string, Promise<unknown>>();
   /** 同一时刻只开一个选择器：对话框是模态的，叠开只会把人弄糊涂 */
@@ -270,12 +278,14 @@ export class ConsoleService extends EventEmitter {
       ...(pi.bin ? { bin: pi.bin } : {}), ...(pi.osSandbox === false ? { osSandbox: false } : {}),
       ...(pi.passEnv ? { passEnv: pi.passEnv } : {}), ...(pi.configDir ? { piConfigDir: pi.configDir } : {})
     }) : undefined);
-    const classificationPort = rawClassificationPort ? recordDeepSeekPort(rawClassificationPort, this.deepseekUsage) : undefined;
+    const recordedPort = rawClassificationPort ? recordDeepSeekPort(rawClassificationPort, this.deepseekUsage) : undefined;
+    const classificationPort = recordedPort && (options.noteClassification?.route?.(recordedPort) ?? recordedPort);
     this.noteCategories = new NoteCategories(appData(options.dataDir, "notes").path("note-categories.json"), this.notes, classificationPort, () => this.emit("update", { sessionId: "", kind: "notes" }));
     const kindPort = options.noteClassification?.kindPort === false ? undefined
       : options.noteClassification?.kindPort ? recordDeepSeekPort(options.noteClassification.kindPort, this.deepseekUsage) : classificationPort;
     this.noteKinds = new NoteKinds(this.notes, kindPort, () => this.emit("update", { sessionId: "", kind: "notes" }));
     this.noteIterations = new NoteIterations(appData(options.dataDir, "notes").path("note-iterations.json"), this.notes, classificationPort, () => this.emit("update", { sessionId: "", kind: "notes" }), { ...(options.noteClassification?.iterationDebounceMs !== undefined ? { debounceMs: options.noteClassification.iterationDebounceMs } : {}) });
+    this.noteLinkTitles = options.noteLinkTitles ? new NoteLinkTitles(this.notes, options.noteLinkTitles.load, () => this.emit("update", { sessionId: "", kind: "notes" }), { ...(options.noteLinkTitles.gapMs !== undefined ? { gapMs: options.noteLinkTitles.gapMs } : {}) }) : undefined;
     this.balances = new BalanceCache(appData(options.dataDir, "resources").path("resource-balances.json"));
     this.bandwagon = new BandwagonConfigStore(appData(options.dataDir, "resources").path("bandwagon.json"));
     this.webProviderSettings = new WebResearchProviderSettings(appData(options.dataDir, "resources").path("web-research-provider.json"));
@@ -472,6 +482,13 @@ export class ConsoleService extends EventEmitter {
     if (kind === "note" && (plannedSchedule || pendingSchedule)) throw new ConsoleError("笔记不能带日程时间");
     if (options.pinned !== undefined && typeof options.pinned !== "boolean") throw new ConsoleError("pinned 必须是布尔值");
     if (options.automation !== undefined && !isNoteAutomation(options.automation)) throw new ConsoleError("automation 必须包含有效的 taskId 和布尔值 needsHuman");
+    // 周报在创建与通知前去重；同步检查/写入之间没有 await，重试和并发请求复用原记录。
+    if (isNoteAutomation(options.automation) && /^fast-lane-weekly:\d{4}-\d{2}-\d{2}$/.test(options.automation.taskId)) {
+      const taskId = options.automation.taskId;
+      const existing = this.notes.list().find(n => n.automation?.taskId === taskId ||
+        (n.automation?.taskId === "fast-lane-weekly" && n.text.split("\n")[0] === body.split("\n")[0]));
+      if (existing) return this.noteRelations.decorate([this.noteCategories.decorate(existing)])[0];
+    }
     const isEvent = !!plannedSchedule || !!pendingSchedule;
     const meta = {
       ...(isNoteAutomation(options.automation) ? { automation: options.automation } : {}),
@@ -486,6 +503,7 @@ export class ConsoleService extends EventEmitter {
       catch (error) { console.error('自动任务服务通知写入失败', error); }
     }
     if (note.kindPending || note.writing?.state === "pending") this.noteKinds.enqueue(note.id, options.timeZone);
+    this.noteLinkTitles?.sync();
     this.emit("update", { sessionId: "", kind: "notes" });
     this.noteCategories.sync();
     this.noteIterations.sync();
@@ -545,6 +563,7 @@ export class ConsoleService extends EventEmitter {
       this.noteCategories.adoptImported(existing.filter((id) => id), "pending");
       this.noteCategories.sync();
     } else this.noteCategories.adoptImported(ids);
+    this.noteLinkTitles?.sync();
     this.emit("update", { sessionId: "", kind: "notes" });
     this.noteIterations.sync();
     return { imported: added.length, skipped, ids };
@@ -572,6 +591,7 @@ export class ConsoleService extends EventEmitter {
     if (text !== undefined && text.length > NOTE_MAX_LENGTH) throw new ConsoleError(`一条记录最多 ${NOTE_MAX_LENGTH} 个字符`);
     const note = this.notes.update(existing.id, { ...(text !== undefined ? { text } : {}), writing })!;
     if (writing?.state === "pending") this.noteKinds.enqueue(note.id);
+    this.noteLinkTitles?.sync();
     this.noteCategories.sync(); this.noteIterations.sync();
     this.emit("update", { sessionId: "", kind: "notes" });
     return this.noteRelations.decorate([this.noteCategories.decorate(note)])[0];
@@ -661,6 +681,7 @@ export class ConsoleService extends EventEmitter {
     const note = this.notes.update(String(id), next);
     if (!note) throw new ConsoleError("记录不存在，可能已被删除");
     if (note.kindPending || note.writing?.state === "pending") this.noteKinds.enqueue(note.id, patch.timeZone);
+    this.noteLinkTitles?.sync();
     this.emit("update", { sessionId: "", kind: "notes" });
     this.noteCategories.sync();
     this.noteIterations.sync();
@@ -715,8 +736,8 @@ export class ConsoleService extends EventEmitter {
       const id = String(raw);
       try {
         const existing = this.notes.get(id);
-        if (!existing || existing.done) continue;
-        if (this.notes.update(id, { done: true })) changed++;
+        if (!existing || existing.done || existing.kind === "note") continue;
+        if (this.notes.update(id, { done: true })?.done) changed++;
       } catch (e) {
         // 待办写入失败不能让启动/归档失败；记一笔供排查。
         console.error("标记关联待办失败：", e);
@@ -808,6 +829,33 @@ export class ConsoleService extends EventEmitter {
   /** 当前联网凭据：优先使用注入值；未注入时按环境变量、本机文件与 Pi 配置查找。 */
   private webResearchKeys(): WebResearchKeys {
     return this.options.webKeys ? this.options.webKeys() : resolveWebResearchKeys(this.options.pi?.configDir ? { piAgentDir: this.options.pi.configDir } : {});
+  }
+
+  /** 会话补读由宿主按请求取凭据，独立于小马伙伴的搜索配置。 */
+  async readPublicPage(service: "deepseek-fetch" | "firecrawl", url: string, signal: AbortSignal, format: "markdown" | "rawHtml" = "markdown") {
+    signal.throwIfAborted();
+    if (!checkPublicHttpsUrl(url).ok) return undefined;
+    const keys = this.webResearchKeys();
+    const found = service === "firecrawl" ? keys.firecrawl : keys.deepseek;
+    if (!found) return undefined;
+    const request: typeof fetch = (input, init) => (this.options.fetch ?? fetch)(input, {
+      ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal
+    });
+    const opts = { apiKey: found.key, fetch: request, timeoutMs: service === "firecrawl" ? 15_000 : 8_000 };
+    const client = service === "firecrawl"
+      ? createFirecrawlReader({ ...opts, format }) : createDeepSeekClient(opts);
+    const call = { service, capability: "read" as const, role: "read_link" };
+    try {
+      const { reader_result: page } = await client.read({
+        url, timeout: service === "firecrawl" ? 13 : 7, return_format: "markdown", retain_images: false
+      });
+      if (!page?.content?.trim() || !page.url) throw new Error("Empty page");
+      this.callLog.append({ ...call, at: new Date().toISOString(), ok: true });
+      return { url: page.url, content: page.content, ...(page.title ? { title: page.title } : {}) };
+    } catch (error) {
+      this.callLog.append({ ...call, at: new Date().toISOString(), ok: false, errorClass: providerErrorClass(error) });
+      throw error;
+    }
   }
 
   /** 两套配置的可用状态：资源页据此分组显示并决定能否切换。 */
@@ -995,6 +1043,46 @@ export class ConsoleService extends EventEmitter {
     this.balances.put(service, view);
     this.emit("update", { kind: "balances", service });
     return this.resources().services.find((s) => s.service === service)?.balance ?? view;
+  }
+
+  /**
+   * 资源页「测一下」：对联网搜索 / 抓取服务发一次最小请求（服务端发起，密钥不出服务端），
+   * 成败写进平台调用日志，「未验证」就变成「最近调用成功 / 失败」。同一服务 60 秒内不重复请求。
+   */
+  async probeService(service: string): Promise<ServiceStatus> {
+    if (!(PROBE_SERVICES as readonly string[]).includes(service)) throw new ConsoleError(`这个服务不支持测试：${service}`);
+    const keys = this.webResearchKeys();
+    const found = service === "brave" ? keys.brave : service === "firecrawl" ? keys.firecrawl : keys.deepseek;
+    if (!found) throw new ConsoleError("本机没有配置凭据，没法测试");
+    const last = this.probeAt.get(service);
+    if (last !== undefined && Date.now() - last < PROBE_MIN_INTERVAL_MS) {
+      throw new ConsoleConflict(`刚刚测过，${PROBE_MIN_INTERVAL_MS / 1000} 秒内不重复请求服务商`);
+    }
+    this.probeAt.set(service, Date.now());
+    const fetchImpl = this.options.fetch ?? fetch;
+    const timeoutMs = 15_000;
+    const search = { search_query: "example domain", search_engine: "search_std" as const, count: 1 };
+    const read = { url: "https://example.com/", return_format: "markdown" as const, retain_images: false as const, timeout: 15 };
+    const capability = service === "brave" || service === "deepseek-search" ? "search" as const : "read" as const;
+    let ok = true, errorClass: string | undefined;
+    try {
+      if (service === "brave") {
+        await createBraveSearchClient({ apiKey: found.key, fetch: fetchImpl, timeoutMs, reader: { read: async () => { throw new Error("只测搜索"); } } }).search(search);
+      } else if (service === "firecrawl") {
+        await createFirecrawlReader({ apiKey: found.key, fetch: fetchImpl, timeoutMs }).read(read);
+      } else {
+        const client = createDeepSeekClient({ apiKey: found.key, fetch: fetchImpl, timeoutMs });
+        if (capability === "search") await client.search(search); else await client.read(read);
+      }
+    } catch (error) {
+      ok = false;
+      errorClass = providerErrorClass(error);
+    }
+    this.callLog.append({ at: new Date().toISOString(), service, capability, role: "probe", ok, ...(errorClass ? { errorClass } : {}) });
+    this.emit("update", { kind: "resources" });
+    const status = this.resources().services.find((s) => s.service === service);
+    if (!status) throw new ConsoleError(`没有这个服务：${service}`);
+    return status;
   }
 
   /** 搬瓦工：凭据两段（VEID + API Key），参数走查询串；同一服务 60 秒内不重复请求。 */

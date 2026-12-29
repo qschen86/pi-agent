@@ -247,7 +247,7 @@ export class ArtifactCollections {
 
   /**
    * 目录里由系统产物同步出来的分类，引用的产物已经改归别处（或下线）时整枝移除。
-   * 例：股票持仓从独立分类「持仓」并进「应用」页签后，目录树里会留一个空壳「持仓」页签。
+   * 例：持仓从独立分类「持仓」并进「应用」页签后，目录树里会留一个空壳「持仓」页签。
    * 只动 syncCatalog 建的分组（带 catalogGroups），且整枝里不能有任何用户自己的产物。
    */
   pruneStaleCatalogGroups(liveRefs: Iterable<string>): void {

@@ -76,6 +76,8 @@ export async function deliverPlatformReport(mgr: RuntimeSessionManager, body: Re
   if (claimed !== undefined && claimed !== p.session) fail("上报的会话与记录不一致", 409, "RT_STATE");
   const b = mgr.store.binding(p.session) ?? fail("会话不存在", 404, "RT_NOT_FOUND");
   const result = await mgr.sendTurn(p.session, { idempotencyKey: p.key, prompt: p.prompt, expectedRevision: b.bindingRevision, origin: p.origin }, p.actor);
+  // 带红放行同样已上线。plan 已校验本机结果记录和会话归属。
+  if (p.deployOutcome === "success") mgr.confirmAutoDeployment(p.session, String(body["requestId"]));
   // 唤醒会话的部署结果（失败、带红上线）同样按事实推进阶段计划，和纯通知同一口径
   if (p.deployOutcome && !result.replayed) {
     mgr.applyDeploymentOutcomeToPhasePlan(p.session, p.deployOutcome, { ...(result.session.turns.at(-1)?.turnNo !== undefined ? { turnNo: result.session.turns.at(-1)!.turnNo } : {}) });

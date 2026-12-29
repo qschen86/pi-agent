@@ -80,7 +80,7 @@
     ['.dh-primary-tabs', '.dh-app', '.dh-content'],
     ['.dh-subnav', '.dh-content', '#section-panel'],
     ['.fp-city-tabs', '.fp-cities', ':scope > [role="tabpanel"]:not([hidden])'],
-    ['.com-tabs', '.communications', ':scope > :not(.com-heading):not(.com-tabs)'],
+    ['.com-tabs', '.com-book, .communications', ':scope > .com-results, :scope > .com-dashboard'],
     ['.pm-viewtabs', '.pm-page', '.pi-memory-content'],
     ['.resource-filters', '.resources', ':scope > .resource-section, :scope > .resource-empty'],
     ['.pi-memory-tabs', '.pi-memory-panel', '.pi-memory-layout'],

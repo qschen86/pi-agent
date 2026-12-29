@@ -3,9 +3,11 @@
  * 只放开一个草稿区：仓库根目录的 .ui-refinement-runs/（已在 .git/info/exclude，不入库），
  * 只能跑「界面打磨」的出稿脚本。闸门规则在 packages/pi-runtime/src/chat-draft-policy.mjs（Pi 与 Claude 共用）。
  *
- * 一期只有 Pi（Seatbelt 只放行草稿目录 + 工具闸门）和 Claude（plan 换 default + PreToolUse 闸门）；
- * Codex 的 workspace-write 一定让整个 cwd 可写、限不到子目录，问答阶段出稿仍要先「开始改」。
+ * Pi：Seatbelt 只放行草稿目录 + 工具闸门；Claude：plan 换 default + PreToolUse 闸门；
+ * Codex：权限档案（仓库只读、草稿目录可写）+ PreToolUse 钩子，自检没过就退回纯只读（codex-chat-draft.ts）；
+ * Antigravity：plan 换 default + session/request_permission 闸门（antigravity.ts）。
  */
+import { ACTIVE_RUNTIMES, INTEGRATIONS } from "./platform-capabilities.js";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -13,8 +15,9 @@ import { CHAT_DRAFT_DIRNAME } from "../../pi-runtime/src/chat-draft-policy.mjs";
 import { effectivePermissionMode, readOnlyPermissionMode } from "./permissions.js";
 import type { RuntimeKind, SessionBinding } from "./types.js";
 
-export const CHAT_DRAFT_RUNTIMES: readonly RuntimeKind[] = Object.freeze(["pi", "claude-code"]);
+export const CHAT_DRAFT_RUNTIMES: readonly RuntimeKind[] = Object.freeze(ACTIVE_RUNTIMES.filter(kind => INTEGRATIONS[kind].chatDraft));
 export const UI_DRAFT_SKILL_DIR = "ui-design-refinement";
+export const MWG_SKILL_DIR = "modern-web-guidance";
 
 /** 出稿脚本按 git 顶层找草稿目录：从工作目录往上找最近的 .git（目录或 worktree 的 .git 文件），找不到就用工作目录本身。 */
 export function chatDraftDir(workspace: string): string {
@@ -27,13 +30,28 @@ export function chatDraftDir(workspace: string): string {
   }
 }
 
+/** 宿主安装根下现代网页写法（MWG）只读查询所需路径（仅返回真实存在的路径，供沙箱与读取白名单使用）。 */
+export function mwgReadRoots(skillsRoot: string | undefined): string[] {
+  if (!skillsRoot) return [];
+  const mwgDir = join(skillsRoot, MWG_SKILL_DIR);
+  if (!existsSync(mwgDir)) return [];
+  const hostRoot = resolve(skillsRoot, "..", "..");
+  return [
+    mwgDir,
+    join(hostRoot, "scripts", "design-mwg.mjs"),
+    join(hostRoot, "scripts", "lib", "mwg.mjs"),
+    join(hostRoot, "node_modules", "modern-web-guidance")
+  ].filter((p) => existsSync(p));
+}
+
 /** 这个会话本轮能不能在问答阶段出稿；能就返回交给 driver 的草稿区。 */
 export function chatDraftFor(b: Pick<SessionBinding, "mode" | "runtimeKind" | "workspace" | "permissionMode">, opts: { skillsRoot?: string; uiSkillEnabled?: boolean } = {}): { dir: string; readRoots: string[] } | undefined {
   if (b.mode !== "chat" || !CHAT_DRAFT_RUNTIMES.includes(b.runtimeKind)) return undefined;
   if (effectivePermissionMode(b) !== readOnlyPermissionMode(b.runtimeKind)) return undefined;
   if (opts.uiSkillEnabled === false) return undefined;
   const skill = opts.skillsRoot ? join(opts.skillsRoot, UI_DRAFT_SKILL_DIR) : undefined;
-  return { dir: chatDraftDir(b.workspace), readRoots: skill ? [skill] : [] };
+  const extra = mwgReadRoots(opts.skillsRoot);
+  return { dir: chatDraftDir(b.workspace), readRoots: [...(skill ? [skill] : []), ...extra] };
 }
 
 /** 工作目录所属仓库的主检出目录：worktree 的 .git 文件顺着 gitdir / commondir 找回主仓库；不在仓库里返回 undefined。 */
@@ -55,6 +73,15 @@ function canonicalGitRoot(workspace: string): string | undefined {
     if (up === cur) return undefined;
     cur = up;
   }
+}
+
+/**
+ * 问答阶段 Codex 能写的私有记忆目录：`<CODEX_HOME 或 ~/.codex>/memories`。
+ * 仅用于放行该目录下的 `.md` 写入/更新（不包含 `.codex` 根目录下的 auth.json / config.toml / sqlite）。
+ */
+export function codexMemoryDirs(env: NodeJS.ProcessEnv = process.env): string[] {
+  const home = env["CODEX_HOME"] && isAbsolute(env["CODEX_HOME"]) ? env["CODEX_HOME"] : join(homedir(), ".codex");
+  return [join(home, "memories")];
 }
 
 /**

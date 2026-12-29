@@ -1,0 +1,281 @@
+#lab {
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  height: 100dvh;
+  min-height: 390px;
+  --glass-spring: 0.46s cubic-bezier(0.3, 1.35, 0.5, 1);
+}
+#lab :where(#benchbar, dialog) button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  background: none;
+  box-shadow: none;
+  color: inherit;
+  border: 0;
+  padding: 0;
+  border-radius: var(--r-pill);
+  min-height: var(--touch);
+  min-width: var(--touch);
+  font: inherit;
+  white-space: nowrap;
+  transition: transform var(--glass-spring);
+}
+#lab button:active {
+  transform: scale(0.92);
+}
+#lab button:disabled:not([aria-busy]) {
+  opacity: 0.45;
+  cursor: default;
+}
+#lab button:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 1px;
+}
+#lab svg {
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+}
+#lab [hidden] {
+  display: none !important;
+}
+#benchbar,
+#benchbar strong,
+#actions,
+.dh {
+  display: flex;
+  align-items: center;
+}
+#benchbar {
+  padding: 8px clamp(8px, 3vw, 38px);
+  position: relative;
+  justify-content: space-between;
+  background: var(--surface);
+  gap: 6px;
+}
+#benchbar strong {
+  font-size: var(--fs-title);
+  gap: 9px;
+  white-space: nowrap;
+}
+#benchbar img {
+  width: 28px;
+  border-radius: var(--r-sm);
+}
+#lab .inpage-tabs {
+  flex-wrap: nowrap;
+  gap: 0;
+  border: none;
+  padding: 0;
+}
+#lab #levels {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  --ind-h: 38px;
+  --ind-y: 3px;
+  --ind-o: 1;
+}
+#lab #levels button {
+  padding: 0 clamp(10px, 2vw, 20px);
+  font-size: var(--fs-base);
+  color: var(--muted);
+}
+#lab #levels button[aria-pressed="true"] {
+  color: var(--accent);
+  font-weight: 650;
+}
+#lab #meter {
+  gap: 6px;
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+#scene {
+  position: relative;
+  isolation: isolate;
+  overflow: clip;
+  width: 100%;
+  height: 100%;
+  user-select: none;
+  touch-action: manipulation;
+}
+#scene > .poster-art {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: calc(-2 * var(--z-content));
+  cursor: grab;
+  touch-action: none;
+  pointer-events: auto;
+}
+#scene canvas:active {
+  cursor: grabbing;
+}
+#lab [data-glass-tabs] {
+  position: absolute;
+  top: clamp(16px, 4vh, 38px);
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--shadow-ink);
+}
+#lab #scene.night [data-glass-tabs] {
+  color: var(--on-accent);
+}
+#lab [data-glass-tabs] button {
+  width: clamp(76px, 8vw, 108px);
+  font-weight: 550;
+  font-size: var(--fs-h2);
+}
+#actions {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  bottom: clamp(24px, 6vh, 66px);
+  gap: 20px;
+}
+#note {
+  position: absolute;
+  bottom: 28%;
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  color: var(--text);
+  padding: 9px 18px;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+}
+#lab dialog {
+  margin: auto;
+  width: min(92%, 410px);
+  max-height: 90dvh;
+  background: var(--surface);
+  color: var(--text);
+  border: none;
+  border-radius: var(--r-xl);
+  padding: 14px 20px 20px;
+  overscroll-behavior: contain;
+}
+#lab dialog::backdrop {
+  background: var(--scrim);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.dh {
+  justify-content: space-between;
+}
+.dh h2 {
+  font-size: var(--fs-title);
+  margin: 0;
+}
+#lab dialog img {
+  display: block;
+  margin: 10px auto 0;
+  max-height: 70dvh;
+  max-width: 100%;
+  border-radius: var(--r-md);
+}
+#lab table {
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+#lab td,
+#lab th {
+  padding: 8px 3px;
+  text-align: right;
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+}
+#lab :is(td, th):first-child {
+  text-align: left;
+}
+#lab dialog p {
+  color: var(--muted);
+  font-size: var(--fs-sm);
+}
+#lab #test {
+  background: var(--accent);
+  color: var(--surface);
+  width: 100%;
+}
+@media (max-width: 680px) {
+  #lab #benchbar strong {
+    font-size: 0;
+    gap: 0;
+  }
+  #lab #benchbar img {
+    width: 26px;
+  }
+  #lab #benchbar {
+    padding: 6px 12px;
+  }
+  #lab #meter span {
+    display: none;
+  }
+  #lab #actions {
+    gap: 12px;
+    bottom: clamp(48px, 7vh, 64px);
+  }
+}
+@media (max-width: 352px) {
+  #lab #actions {
+    gap: 6px;
+  }
+  #lab [data-glass-group] {
+    padding: 0;
+  }
+  #lab [data-glass-action] {
+    --action-width: 132px;
+    font-size: var(--fs-sm);
+  }
+  #lab #levels button {
+    padding-inline: 7px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #lab * {
+    transition: none !important;
+    animation: none !important;
+  }
+}
+@media (max-height: 550px) {
+  #lab [data-glass-tabs] {
+    top: 4px;
+  }
+  #lab #actions {
+    bottom: 16px;
+  }
+  #lab [data-glass-orb] {
+    bottom: 84px;
+  }
+}
+@media (min-width: 681px) {
+  #lab #actions {
+    bottom: 54px;
+  }
+  #lab [data-glass-orb] {
+    bottom: 54px;
+  }
+}
+@media (min-width: 681px) and (max-width: 1230px) {
+  #lab [data-glass-orb].open {
+    bottom: 132px;
+  }
+}
+#lab [data-glass-tabs] button[aria-pressed="false"] {
+  text-shadow: 0 0 6px var(--on-accent);
+}
+#lab #scene.night [data-glass-tabs] button[aria-pressed="false"] {
+  text-shadow: 0 0 8px var(--shadow-ink);
+}
+#lab #meter[aria-label="停止测速"] span {
+  display: block;
+}
+#lab #meter[aria-label="停止测速"] svg {
+  display: none;
+}

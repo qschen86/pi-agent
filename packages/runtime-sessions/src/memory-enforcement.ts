@@ -13,6 +13,7 @@ import { rule as entryDomainRule } from "./memory-rules/entry-domain.js";
 import { rule as pageAcceptanceScreenshotRule } from "./memory-rules/page-acceptance-screenshot.js";
 import { rule as turnNextRecommendationsRule } from "./memory-rules/turn-next-recommendations.js";
 import type { ProjectedEvent } from "./types.js";
+import { frontendFilesOf as sharedFrontendFilesOf, isOnlyAssetVersionBump as sharedIsOnlyAssetVersionBump } from "../../../scripts/lib/ui-change.mjs";
 
 /** 检测节点：turn-end 回合结束；deploy-request 部署登记（第三步 3B）。 */
 export type EnforcementNode = "turn-end" | "deploy-request";
@@ -32,6 +33,10 @@ export interface TurnEvidence {
   toolCalls?: string[];
   /** 取证项的事实（按规则声明的 probes 取）：changed-files 是路径数组，其余是 {before, after, changed}；模型判定的规则以它为准，回复里的措辞只作辅助 */
   facts?: Record<string, unknown>;
+  /** 宿主已注入会话的截图证据表：最终回复必须原样保留表里的图片行（R1 收紧条件） */
+  hostEvidence?: { tables: string[]; images: string[] };
+  /** 宿主经源码反向引用链分析后主动跳过自动截图的结论（unmounted=true 时免除截图表要求） */
+  hostEvidenceSkipped?: { unmounted?: boolean; reason?: string };
 }
 export interface RuleVerdict { pass: boolean; /** 不通过时：哪里不对 */ problem?: string; /** 不通过时：怎么改（具体步骤） */ fix?: string }
 /**
@@ -138,14 +143,7 @@ const BROWSER_TOOL = /browser|playwright|navigate|goto|浏览器/i;
 const URL_COMMAND = /\b(?:curl|wget|open|xdg-open)\b/;
 export const isUrlTool = (name: string | undefined, input: string): boolean => BROWSER_TOOL.test(name ?? "") || (SHELL_TOOL.test(name ?? "") && URL_COMMAND.test(input));
 
-export const frontendFilesOf = (inputs: readonly string[]): string[] => {
-  const out = new Set<string>();
-  for (const input of inputs) for (const m of input.match(FRONTEND_PATH) ?? []) {
-    const path = m.replace(/^[\w.-]+:(?=[^/])/, "").replace(/^\//, "");     // 去掉 HEAD: 这类 git 引用前缀
-    if (APP_PATH.test(path) && !SCRATCH_PATH.test(path) && !TEST_PATH.test(path) && !path.startsWith("../")) out.add(path);
-  }
-  return [...out];
-};
+export const frontendFilesOf = (inputs: readonly string[]): string[] => sharedFrontendFilesOf(inputs);
 
 const IMAGE_REF = /\[[^\]]*\]\([^)\s]+\.(?:png|jpe?g|webp|gif)(?:\?[^)\s]*)?\)/gi;
 /** 平台规范里的反引号或相对截图路径（如 `.platform-browser/.../xxx.png` 或 `docs/requirements/.../xxx.png`）；先剥掉 IMAGE_REF 再匹配避免重复计数。 */
@@ -154,10 +152,7 @@ const BARE_SHOT_PATH = /(?:^|[\s|（(])(?:\.platform-browser\/|docs\/requirement
 const NEW_PAGE_HINT = /新页面|新增页面|新建页面|没有[「"']?改前[」"']?|无改前|首次上线/;
 
 /** 仅因运行 version-web-assets 更新入口页资源版本号（无其他前端文件改动）不算界面视觉改动。 */
-const isOnlyAssetVersionBump = (ev: TurnEvidence, files: readonly string[]): boolean =>
-  files.length === 1
-  && /(?:^|\/)index\.html$/i.test(files[0]!)
-  && (ev.toolCalls ?? []).some((t) => /version-web-assets/i.test(t));
+const isOnlyAssetVersionBump = (ev: TurnEvidence, files: readonly string[]): boolean => sharedIsOnlyAssetVersionBump(files, ev.toolCalls ?? []);
 
 /** markdown 表格的数据行：`| a | b |` 形式，且不是分隔行。 */
 const tableRows = (text: string): string[][] => {
@@ -179,6 +174,38 @@ const imagesIn = (cell: string): number => {
   return md.length + bt.length + bare.length;
 };
 
+/** 宿主注入的截图证据表：从会话里的 ui-evidence 通知事件提取表格与图片引用（只读数据）。 */
+export function hostEvidenceFrom(events: readonly ProjectedEvent[], fromTurn?: number, toTurn?: number): { tables: string[]; images: string[] } | undefined {
+  const tables: string[] = [];
+  const images = new Set<string>();
+  let lastAssistantIndex = -1;
+  if (toTurn !== undefined) {
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i]!;
+      if (e.kind === "message" && e.role === "assistant" && e.turnNo === toTurn) { lastAssistantIndex = i; break; }
+    }
+  }
+  for (let i = 0; i < events.length; i++) {
+    const e = events[i]!;
+    if (e.kind !== "notice" || !String(e.key ?? "").startsWith("ui-evidence:")) continue;
+    if (fromTurn !== undefined && e.turnNo !== undefined && e.turnNo < fromTurn) continue;
+    if (toTurn !== undefined && e.turnNo !== undefined && e.turnNo > toTurn) continue;
+    // 本轮结束校验时刚落库的表格还没交给模型，不能要求本轮回复已引用；之前轮次已通过插话/前言送达。
+    if (lastAssistantIndex >= 0 && e.turnNo === toTurn && i > lastAssistantIndex) continue;
+    const text = typeof e.injection?.text === "string" && e.injection.text ? e.injection.text : e.text ?? "";
+    if (!text) continue;
+    tables.push(text);
+    for (const line of text.split("\n")) {
+      const t = line.trim();
+      if (!t.startsWith("|") || !t.endsWith("|")) continue;
+      for (const cell of t.slice(1, -1).split("|")) {
+        for (const m of cell.matchAll(/!?\[[^\]]*\]\(<?([^)\s]+?\.(?:png|jpe?g|webp))>?\)/gi)) images.add(m[1]!.replace(/^\.\//, ""));
+      }
+    }
+  }
+  return images.size ? { tables, images: [...images] } : undefined;
+}
+
 const uiScreenshotTable: EnforcementRule = {
   id: "ui-change-screenshot-table",
   title: "界面改动汇报：改前/改后截图对照表",
@@ -189,9 +216,11 @@ const uiScreenshotTable: EnforcementRule = {
       "什么时候查：本回合改过 App 前端文件（apps/<应用>/ 下的 js、css、html、svg、tsx、vue，或 public/ 下的前端文件）",
       "怎么认定改过：按结果。回合开始和结束各取一次工作区状态（git status 的未提交文件 + 文件修改时间，再加期间本分支自己的提交），期间新增或变化的文件都算，不管是编辑工具、apply_patch、sed、重定向、tee，还是 python / node 脚本、cp、mv 写的；编辑工具事件里的路径一并计入（取并集）；取不到工作区状态时只看工具事件",
       "中断的回合：额度 / 失败 / 被停止中断的前几轮也算，改动一直记到下一次正常结束并检查为止",
+      "宿主已注入证据表：若宿主在会话里注入了改前 / 改后截图对照表，回复必须原样保留表里的图片行",
       "不算改动：",
       "· docs/、designs/、skills/、videos/ 里的设计稿和示例页，以及各应用 .design/ 里的设计手册与合同页",
       "· 仅因运行 version-web-assets 更新入口页资源版本号（无其他前端文件改动）",
+      "· 宿主经源码反向引用链分析确认改动代码未挂载到任何页面（如未接入页面的 P0 组件或仅更新资源版本号）",
       "· 测试和脚本文件（test/、scripts/、*.test.*、*.config.*）、后端 .ts",
       "· tmp / temp / before / after / shots / evidence 等临时、对照、产物目录",
       "· ../ 上级路径"
@@ -202,6 +231,7 @@ const uiScreenshotTable: EnforcementRule = {
       "· 最终回复里有 Markdown 表格（| 开头并结尾的行，分隔行不算）",
       "· 至少一行里合计 2 张及以上截图（支持 Markdown 图片链接或平台反引号截图路径），改前、改后放同一行即通过",
       "· 或明确说明是「新页面 / 无改前」且表格里至少 2 行各带真实截图（如浅色 + 夜间或多宽度）",
+      "· 宿主已注入证据表时，最终回复必须原样保留该表的图片行（可加一两句说明），不得删图或改写成无图表格",
       "不校验：图注是否写了「改前 / 改后」，只数图"
     ].join("\n"),
   feedback:
@@ -214,16 +244,25 @@ const uiScreenshotTable: EnforcementRule = {
   fits: (statement) => !pageAcceptanceScreenshotRule.fits(statement) && /截图|对照|改前|改后/.test(statement),
   usesWorkspaceChanges: true,
   applies: (ev) => {
+    if (ev.hostEvidenceSkipped?.unmounted) return false;
     const files = frontendFilesOf(ev.editInputs);
     return files.length > 0 && !isOnlyAssetVersionBump(ev, files);
   },
-  // 只在「本会话改过界面、这一轮没改」时留痕：纯聊天会话不提，界面会话里能看出这一轮平台没查截图
-  skipNote: (ev) => frontendFilesOf(ev.sessionEditInputs ?? []).length > 0 ? "本回合（含被中断的前几轮）没有改界面文件，所以没有检查截图对照表；本会话之前改过的界面不在这一轮的检查范围内。" : undefined,
+  // 只在「本会话改过界面、这一轮没改」或「宿主源码分析确认未挂载」时留痕：纯聊天会话不提
+  skipNote: (ev) => {
+    if (ev.hostEvidenceSkipped?.unmounted) return ev.hostEvidenceSkipped.reason || "宿主经源码反向引用链分析确认本轮改动的前端代码未挂载到任何页面，本次不要求截图对照表。";
+    return frontendFilesOf(ev.sessionEditInputs ?? []).length > 0 ? "本回合（含被中断的前几轮）没有改界面文件，所以没有检查截图对照表；本会话之前改过的界面不在这一轮的检查范围内。" : undefined;
+  },
   check(ev) {
     const rows = tableRows(ev.assistantText);
     // 对照 = 同一行里至少两张图（改前一张、改后一张）；新页面无改前时，表格里至少 2 行各带真实截图即通过
     const compared = rows.filter((r) => r.reduce((n, c) => n + imagesIn(c), 0) >= 2).length;
-    if (compared > 0) return { pass: true };
+    if (compared > 0) {
+      // 收紧：宿主已注入证据表时，最终回复必须原样保留该表的图片行
+      const missing = (ev.hostEvidence?.images ?? []).filter((img) => !ev.assistantText.includes(img));
+      if (missing.length) return { pass: false, problem: `宿主已注入证据表，但最终回复删掉了其中的图片行：${missing.slice(0, 4).join("、")}。`, fix: "原样保留宿主注入的表格图片行（可加一两句说明），不得删图或改写成无图表格。" };
+      return { pass: true };
+    }
     const singleShotRows = rows.filter((r) => r.reduce((n, c) => n + imagesIn(c), 0) >= 1).length;
     if (singleShotRows >= 2 && NEW_PAGE_HINT.test(ev.assistantText)) return { pass: true };
     const files = frontendFilesOf(ev.editInputs).slice(0, 4).join("、");
@@ -280,7 +319,8 @@ export function turnEvidence(events: readonly ProjectedEvent[], turnNo: number, 
   const commandInputs = mine.filter((e) => e.kind === "tool" && e.tool?.input && isUrlTool(e.tool.name, e.tool.input)).map((e) => e.tool!.input!);
   const flat = (v: string | undefined, n: number): string => (v ?? "").replace(/\s+/g, " ").slice(0, n);
   const toolCalls = mine.filter((e) => e.kind === "tool" && e.tool?.name).slice(0, MODEL_RULE_MAX_TOOLS).map((e) => `${e.tool!.name}：${flat(e.tool!.input, MODEL_RULE_TOOL_CHARS)}${e.tool!.output ? ` ⇒ ${flat(e.tool!.output.slice(-MODEL_RULE_OUTPUT_CHARS), MODEL_RULE_OUTPUT_CHARS)}` : ""}`);
-  return { assistantText, editInputs, commandInputs, sessionEditInputs, toolCalls };
+  const hostEvidence = hostEvidenceFrom(events, sinceTurn, turnNo);
+  return { assistantText, editInputs, commandInputs, sessionEditInputs, toolCalls, ...(hostEvidence ? { hostEvidence } : {}) };
 }
 const MODEL_RULE_MAX_TOOLS = 40, MODEL_RULE_TOOL_CHARS = 300, MODEL_RULE_OUTPUT_CHARS = 200;
 

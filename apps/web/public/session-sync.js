@@ -12,8 +12,13 @@ function sessionSyncCacheDelete(key) {
 function sessionSyncKey(resource, window) { return JSON.stringify([resource.kind,resource.id,window]); }
 function sessionSyncCurrent(resource,generation,epoch) { return epoch===sessionDeltas.epoch && (generation === null ? sessionLiveHas(resource) : resource.kind==='rt'?rtReadCurrent(resource.id,generation):roomCurrent(resource.id,generation)); }
 function sessionSyncInvalidate(resource) {
-  sessionDeltas.epoch++;
+  sessionSyncResetWindow(resource);
   if (typeof sessionLiveStop === 'function') sessionLiveStop(resource);
+}
+// Pagination invalidates the cursor and in-flight reads, not the subscription.
+// Only removing access or clearing the session should block further notices.
+function sessionSyncResetWindow(resource) {
+  sessionDeltas.epoch++;
   if (!resource) {sessionDeltas.views.clear();sessionDeltas.sizes.clear();sessionDeltas.bytes=0;sessionDeltas.unsupported.clear();return;}
   const prefix=JSON.stringify([resource.kind,resource.id]).slice(0,-1)+',';
   for(const key of sessionDeltas.views.keys())if(key.startsWith(prefix))sessionSyncCacheDelete(key);
@@ -330,7 +335,7 @@ function sessionSyncCachePut(key,value) {
 }
 
 /* One addressed notice stream for the active and bounded background resources. */
-const sessionLive={es:null,key:'',targets:new Map(),blocked:new Set(),pending:new Map(),active:0,inflight:new Set(),timer:null,retry:null,epoch:0,enabled:false,shared:false,health:null,failed:new Set(),dirty:new Map(),retryAfter:new Map()};
+const sessionLive={es:null,key:'',targets:new Map(),blocked:new Set(),pending:new Map(),active:0,inflight:new Set(),timer:null,retry:null,dirTimer:null,dirWaitSince:null,epoch:0,enabled:false,shared:false,health:null,failed:new Set(),dirty:new Map(),retryAfter:new Map()};
 function sessionLiveHealthy(){
   if([...sessionLive.failed].some(key=>sessionLive.targets.has(key)&&sessionLiveCurrent(sessionLive.targets.get(key))))return false;
   for(const r of sessionLive.targets.values())if(sessionLiveCurrent(r)){const state=r.kind==='rt'?ui.rt:ui.room;if(state?.statusConfirmed===false||state?.syncError)return false;}
@@ -368,7 +373,7 @@ function sessionLiveResources() {
   const add=r=>{if(r.kind==='rt'&&r.id==='service-notifications')return;const key=sessionLiveKey(r);if(r.id&&!sessionLive.blocked.has(key)&&resources.size<12)resources.set(key,r);};
   if(ui.view==='rt'&&rtId())add({kind:'rt',id:rtId()});
   if(ui.view==='rt-room'&&ui.room?.id)add({kind:'room',id:ui.room.id});
-  for(const e of [...(ui.rt?.notifications || []), ...(ui.rt?.dir?.entries || [])]) if(['creating','running','waiting-input','stopping'].includes(e.status)&&!e.archived) {
+  for(const e of [...(ui.rt?.notifications || []), ...(ui.rt?.dir?.entries || [])]) if((['creating','running','waiting-input','stopping'].includes(e.status)||['queued','dispatching','running'].includes(e.roomDelivery))&&!e.archived&&!e.removedAt) {
     // Directory entries for comparison groups are not standalone transcript resources.
     if(e.roomRef?.roomId)add({kind:'room',id:e.roomRef.roomId});
     else if(e.href?.startsWith('#/rt-room/'))add({kind:'room',id:e.id});
@@ -425,6 +430,7 @@ async function sessionLiveConnect(force=false) {
 /** 把 sync-notice / ready / 目录 / profile 等监听器挂到一条流上（共享流与自建流共用）。 */
 function sessionLiveAttach(es,isCurrent) {
   const currentStream=typeof isCurrent==='function'?isCurrent:()=>sessionLive.es===es;
+  clearTimeout(sessionLive.dirTimer);sessionLive.dirTimer=null;sessionLive.dirWaitSince=null;
   sessionLive.es=es;sessionLive.health={es,ready:false,at:0};sessionLiveHealthChanged();
   es.addEventListener('sync-notice',event=>{
     if(!currentStream())return;
@@ -451,12 +457,21 @@ function sessionLiveAttach(es,isCurrent) {
     for(const r of sessionLive.targets.values())void sessionLiveReadyResource(r,barrier,currentStream);
     directory();
   });
+  const DIR_DEBOUNCE_MS=400,DIR_MAX_WAIT_MS=1000;
+  const runDirectory=()=>{
+    sessionLive.dirTimer=null;sessionLive.dirWaitSince=null;
+    if(!currentStream()||typeof rtLoadDir!=='function')return;
+    void rtLoadDir().then(()=>{if(typeof rtRenderListOnly==='function')rtRenderListOnly();});
+  };
   const directory=()=>{
     if(!currentStream()||typeof rtLoadDir!=='function')return;
     if(typeof rtServiceOpen==='function'&&rtServiceOpen())void rtLoadServiceNotices();
     if(ui.rt){ui.rt.dirDirty=true;ui.rt.dirNotice=(ui.rt.dirNotice||0)+1;}
     if(typeof rtDirectoryVisible==='function'&&!rtDirectoryVisible())return;
-    clearTimeout(sessionLive.dirTimer);sessionLive.dirTimer=setTimeout(()=>void rtLoadDir().then(()=>{if(typeof rtRenderListOnly==='function')rtRenderListOnly();}),400);
+    const now=Date.now();
+    if(sessionLive.dirWaitSince==null)sessionLive.dirWaitSince=now;
+    const wait=Math.max(0,Math.min(DIR_DEBOUNCE_MS,DIR_MAX_WAIT_MS-(now-sessionLive.dirWaitSince)));
+    clearTimeout(sessionLive.dirTimer);sessionLive.dirTimer=setTimeout(runDirectory,wait);
   };
   for(const name of ['directory','session'])es.addEventListener(name,directory);
   es.addEventListener('profiles',event=>{
@@ -515,7 +530,7 @@ async function sessionLiveRefresh(resource) {
 
 function sessionLiveStop(resource) {
   clearTimeout(sessionLive.timer);clearTimeout(sessionLive.retry);clearTimeout(sessionLive.dirTimer);
-  sessionLive.timer=null;
+  sessionLive.timer=null;sessionLive.dirTimer=null;sessionLive.dirWaitSince=null;
   sessionLive.epoch++;sessionLive.health=null;sessionLiveHealthChanged();
   if(resource){const key=sessionLiveKey(resource);sessionLive.blocked.add(key);sessionLive.targets.delete(key);sessionLive.pending.delete(key);sessionLive.failed.delete(key);sessionLive.dirty.delete(key);sessionLive.retryAfter.delete(key);if(sessionLive.enabled){
     // 共享流：只把该资源从 watch 里拿掉，不关顶栏连接。

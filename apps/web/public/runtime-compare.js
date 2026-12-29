@@ -51,7 +51,7 @@ function rtcListItem(g, a) {
   const unread = rtUnread(g);
   const orderAt = rtTurnOrderAt(g) || g.lastActivityAt;
   const item = h("a", { class: `rt-item rtc-item${current ? " active" : ""}${unread ? " unread" : ""}`, href: g.href, "aria-current": current ? "page" : null, onclick: () => { ui.rt.listOpen = false; } },
-      rtAvatarUnread(h("span", { class: "rtc-avatars", "aria-hidden": "true" }, g.lanes.slice(0, 4).map((l) => rtAvatar(l.runtimeKind, l.model, "sm"))), rtUnreadCount(g), g.pendingApprovals || 0, g.status === "waiting-input"),
+      rtAvatarUnread(h("span", { class: "rtc-avatars", "aria-hidden": "true" }, g.lanes.slice(0, 4).map((l) => rtAvatar(l.runtimeKind, l.model, "sm"))), rtUnreadCount(g), g.pendingApprovals || 0, g.status === "waiting-input", g.lanes.filter((l) => !l.archived && l.waitingChoice === "question").length),
       h("span", { class: "rt-item-main" },
         h("span", { class: "rt-item-top" },
           h("span", { class: "rt-item-title" }, unread ? h("span", { class: "sr-only" }, "未读：") : null, g.title),

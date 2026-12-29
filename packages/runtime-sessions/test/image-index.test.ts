@@ -3,7 +3,7 @@ import { sessionImageIndex } from '../src/image-index.js';
 import type { ProjectedEvent } from '../src/types.js';
 const event = (seq: number, extra: Partial<ProjectedEvent>): ProjectedEvent => ({ key: `event-${seq}`, seq, kind: 'message', role: 'assistant', recordedAt: '', source: 'history', parserVersion: 'test', availability: 'recorded', ...extra });
 
-it('indexes generated images, attachments, viewed images and file links across all event types, keeping source occurrences', () => {
+it('indexes generated images, attachments, viewed images and message file links, keeping source occurrences', () => {
   const events = [
     event(1, { attachments: [{ attachmentId: 'upload', originalName: '上传.jpg' } as any], text: '首条消息' }),
     event(2, { kind: 'image', image: { path: '/generated/a.png', status: 'completed' }, text: '[生成图](/generated/a.png)' }),
@@ -14,7 +14,7 @@ it('indexes generated images, attachments, viewed images and file links across a
     event(7, { kind: 'image', image: { path: '/generated/pending.png', status: 'inProgress' } })
   ];
   const index = sessionImageIndex(events);
-  expect(index.items.map(i => i.name)).toEqual(['上传.jpg', 'a.png', 'a b.png', '中文.webp', 'c.jpg', 'd.gif', 'tool.png', 'output.webp', 'viewed.jpg', 'a.png']);
+  expect(index.items.map(i => i.name)).toEqual(['上传.jpg', 'a.png', 'a b.png', '中文.webp', 'c.jpg', 'd.gif', 'viewed.jpg', 'a.png']);
   expect(index.items[1]).toMatchObject({ kind: 'generated', key: 'event-2', seq: 2 });
   expect(index.items[2].path).toBe('images/a b.png');
   expect(index.items.at(-1)?.id).not.toBe(index.items[1].id);
@@ -33,10 +33,10 @@ it('deduplicates file URL and normalized Markdown aliases only within the same s
 });
 
 
-it('ignores suffix constants, API URLs and shell commands while preserving paths inside commands', () => {
-  const result = sessionImageIndex([event(1, { kind: 'tool', tool: { name: 'bash', input: JSON.stringify({
+it('ignores suffix constants, API URLs and shell commands quoted in a message while preserving paths inside commands', () => {
+  const result = sessionImageIndex([event(1, { text: JSON.stringify({
     command: 'cd /tmp && sips -s format png /tmp/source.webp --out /tmp/crop-card.png >/dev/null 2>&1; ls -la /tmp/crop-card.png'
-  }), output: `const suffix = ".png"; const side = "-side.png"; const url = "/api/runtime-sessions/tiger/file-content?path=%2Fprivate%2Ftmp%2Fshot.png";\n"/tmp/a b.png" [relative](result.png)` } })]);
+  }) + `\nconst suffix = ".png"; const side = "-side.png"; const url = "/api/runtime-sessions/tiger/file-content?path=%2Fprivate%2Ftmp%2Fshot.png";\n"/tmp/a b.png" [relative](result.png)` })]);
   expect(result.items.map(i => i.path)).toEqual(['/tmp/source.webp', '/tmp/crop-card.png', '/tmp/a b.png', 'result.png']);
   expect(result.items.every(i => !i.path!.includes('2>&1') && !i.path!.includes('file-content'))).toBe(true);
 });
@@ -64,4 +64,13 @@ it('keeps legacy image attachments without mimeType while excluding document fil
     text: '混合附件'
   })]);
   expect(result.items.map(i => i.name)).toEqual(['旧图.jpg']);
+});
+
+it('leaves tool command / output paths and elided paths out of the gallery; only images a reader can see and open', () => {
+  const result = sessionImageIndex([
+    event(1, { kind: 'tool', tool: { name: 'bash', input: 'sips /tmp/source.webp --out /tmp/crop.png', output: '/tmp/out.png\n"/tmp/quoted.png"' } }),
+    event(2, { text: '截图都在 …/evidence/after-dark.png 和 .../evidence/before.png，完整路径 /tmp/evidence/final.png' }),
+    event(3, { kind: 'tool', tool: { name: 'view_image', input: '/tmp/viewed.png' }, image: { path: '/tmp/viewed.png', status: 'completed' } })
+  ]);
+  expect(result.items.map(i => [i.seq, i.path])).toEqual([[2, '/tmp/evidence/final.png'], [3, '/tmp/viewed.png']]);
 });

@@ -24,6 +24,9 @@ export interface RelayStateChangeDetail {
 
 export interface RelayClientOptions {
   relayUrl: string;
+  /** Optional fallback, used once if the preferred room has no peer. */
+  fallbackRelayUrl?: string;
+  fallbackDelayMs?: number;
   role: "host" | "client";
   roomSeed: Uint8Array;
   pingIntervalMs?: number;
@@ -42,6 +45,10 @@ export interface RelayClientOptions {
  */
 export class RelayWebSocketLink implements BinaryFrameLink {
   private ws: WebSocket | null = null;
+  private fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+  private fallbackUsed = false;
+  private activeRelayUrl: string;
+  get effectiveRelayUrl(): string { return this.activeRelayUrl; }
   private pingTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly listeners = new Set<(frame: Uint8Array) => void>();
@@ -52,7 +59,15 @@ export class RelayWebSocketLink implements BinaryFrameLink {
   private state: RelayConnectionState = "connecting";
 
   constructor(private readonly options: RelayClientOptions) {
+    this.activeRelayUrl = options.relayUrl;
     this.reconnectDelay = options.reconnectBaseMs ?? 1000;
+    if (options.fallbackRelayUrl && options.fallbackRelayUrl !== options.relayUrl) {
+      this.fallbackTimer = setInterval(() => {
+        if (this.closed || this.peerOnline || this.fallbackUsed) return;
+        this.fallbackUsed = true; this.activeRelayUrl = options.fallbackRelayUrl!;
+        this.ws?.close(1000, "preferred_relay_unavailable");
+      }, options.fallbackDelayMs ?? 8000);
+    }
     this.connect();
   }
 
@@ -77,6 +92,8 @@ export class RelayWebSocketLink implements BinaryFrameLink {
   }
 
   close(): void {
+    if (this.fallbackTimer) clearInterval(this.fallbackTimer);
+    this.fallbackTimer = null;
     if (this.closed) return;
     this.closed = true;
     this.clearTimers();
@@ -117,7 +134,7 @@ export class RelayWebSocketLink implements BinaryFrameLink {
     const period = currentRoomPeriod();
     this.currentPeriod = period;
     const ticket = createRoomTicket(this.options.roomSeed, period);
-    const base = this.options.relayUrl.replace(/\/$/, "");
+    const base = this.activeRelayUrl.replace(/\/$/, "");
     const url = `${base}/room/${ticket.roomId}?role=${this.options.role}&period=${ticket.period}&credential=${ticket.credential}`;
 
     this.setState(this.state === "reconnecting" ? "reconnecting" : "connecting");
@@ -189,6 +206,10 @@ export class RelayWebSocketLink implements BinaryFrameLink {
       const code = typeof ev?.code === "number" ? ev.code : 0;
       const reason = typeof ev?.reason === "string" ? ev.reason : "";
       if (code === RELAY_QUOTA_CLOSE_CODE) {
+        // An explicit quota decision is not an unavailable route. Keep retries
+        // on the same service rather than moving traffic to evade its limits.
+        if (this.fallbackTimer) clearInterval(this.fallbackTimer);
+        this.fallbackTimer = null;
         if (reason.includes("rate_limited")) {
           this.setState("reconnecting", { reason: reason || "rate_limited", code });
           this.reconnectDelay = Math.max(this.reconnectDelay, RATE_LIMIT_RECONNECT_MS);

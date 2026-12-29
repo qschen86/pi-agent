@@ -7,10 +7,11 @@ import type { PermissionMode, PermissionOption } from "./permissions.js";
  * 不写 TaskSession.aggregateVersion，不冒充合约门禁。所有原生 ID 都来自 runtime 的返回或原生记录。
  */
 
+/** Claude Code is retained only for decoding historical records; not an available runtime. */
 export type RuntimeKind = "codex" | "claude-code" | "pi" | "antigravity" | "qodercn";
-export const RUNTIME_KINDS: readonly RuntimeKind[] = ["codex", "claude-code", "pi", "antigravity", "qodercn"];
+export const RUNTIME_KINDS: readonly RuntimeKind[] = ["codex", "pi", "antigravity", "qodercn"];
 /** 会话区域运行时默认展示优先级：QoderCN 在 Pi 前面、其余之后 */
-export const DEFAULT_RUNTIME_PRIORITY: readonly RuntimeKind[] = ["codex", "antigravity", "claude-code", "qodercn", "pi"];
+export const DEFAULT_RUNTIME_PRIORITY: readonly RuntimeKind[] = ["codex", "antigravity", "qodercn", "pi"];
 export const RUNTIME_LABEL: Record<RuntimeKind, string> = { codex: "Codex Desktop", "claude-code": "Claude Code CLI", pi: "Pi", antigravity: "Antigravity CLI", qodercn: "QoderCN" };
 
 /** F01：每项能力单独判定，不把"发现 CLI"等同于"可执行" */
@@ -70,8 +71,10 @@ export interface RuntimeProfile {
   lastQuotaFailure?: { at: string; message: string; code?: string; platformSessionId: string };
 }
 
-/** runtime 报告的模型与它支持的推理强度（Codex reasoning effort / Claude effort） */
-export interface ModelOption { inputModalities?: string[]; id: string; label: string; isDefault?: boolean; efforts?: string[]; defaultEffort?: string }
+export type CodexSpeed = "standard" | "fast";
+
+/** supportsFast 由 Codex 按当前账号与模型报告，和推理强度无关。 */
+export interface ModelOption { inputModalities?: string[]; id: string; label: string; isDefault?: boolean; efforts?: string[]; defaultEffort?: string; supportsFast?: boolean }
 
 export type SourceMode = "platform-managed" | "external-discovered";
 export type ExecutionMode = "runtime-native" | "read-only";
@@ -86,6 +89,9 @@ export interface TimeValue { at: string; source: "runtime" | "platform" | "histo
 export interface TurnRecord {
   /** 原生执行已结束，但平台还在核验交付；此时用户轮次仍在运行。 */
   completionManaged?: boolean;
+  /** 正在核对自动部署，或属于静默部署链。保留在轮次上，推送恢复不会补发。 */
+  suppressNotification?: boolean;
+  deployFailure?: string;
   completionPending?: boolean;
   /** 自动补齐的原始执行轮次；仅平台内部 actor 可以建立关联。 */
   continuationOf?: number;
@@ -104,6 +110,7 @@ export interface TurnRecord {
   statusReason?: string;
   /** 这一轮因额度 / 限流中断：快捷回复可给平台兜底（不依赖模型提取） */
   quotaFailure?: boolean;
+  authFailure?: boolean;
   operationId: string;
   startedAt?: string;
   endedAt?: string;
@@ -113,6 +120,7 @@ export interface TurnRecord {
   clientMessageId: string;
   /** 这一轮请求的推理强度 */
   effort?: string;
+  speed?: CodexSpeed;
 }
 
 /** 用户手动触发的部署：在时间线上单独成一轮，占一个显示轮次号（不是执行轮次，不进审批、计费）。 */
@@ -124,6 +132,7 @@ export interface DeployRound {
   displayTurnNo?: number;
 }
 export interface SessionBinding {
+  codexSelection?: import("./codex-selection.js").CodexSelection;
   /** 用户手动触发的部署轮（按登记时间排列） */
   deployRounds?: DeployRound[];
   capabilityGateway?: boolean;
@@ -133,7 +142,8 @@ export interface SessionBinding {
   /** Opaque configuration ID owned and enforced by the runtime. */
   browserProfileId?: string;
   /** Human grant: every later approval request of this session is approved automatically until revoked. */
-  approvalGrant?: { grantedBy: string; at: string; approvalId: string };
+  /** carriedFrom：这份授权是接续时从哪个旧会话带过来的（同 runtime、同权限档的接续才带；见 handoffSession） */
+  approvalGrant?: { grantedBy: string; at: string; approvalId: string; carriedFrom?: string };
   /** 卡住看门狗：false 时只提醒、不自动中止（默认开，可在会话里改） */
   stallGuardAutoAbort?: boolean;
   platformSessionId: string;
@@ -152,10 +162,14 @@ export interface SessionBinding {
   effectiveModelSource?: string;
   /** 推理强度：请求值与 runtime 回报的生效值分开；回报不了就不填 */
   requestedEffort?: string;
+  /** 上一次请求的速度，旧会话没有该字段时使用标准。 */
+  requestedSpeed?: CodexSpeed;
   effectiveEffort?: string;
   effectiveEffortSource?: string;
   permissionLabel: string;
   permissionMode?: PermissionMode;
+  /** Codex chat 审批人独立于只读沙箱。 */
+  chatApprovalsReviewer?: "user" | "auto_review";
   /** Selected during an active turn; applied only before the next native dispatch. */
   pendingPermissionMode?: PermissionMode;
   /** The already accepted turn keeps its policy, even while waiting for an account slot. */
@@ -206,6 +220,8 @@ export interface SessionBinding {
   role?: RoleBinding;
   createdAt: TimeValue;
   lastActivityAt: TimeValue;
+  /** 最近人工发送或回答问询的时间，不受流式输出影响。 */
+  lastUserMessageAt?: string;
   bindingRevision: number;
   creationOperationId: string;
   status: SessionStatus;
@@ -234,8 +250,23 @@ export interface SessionBinding {
   turnDigests?: Record<string, import("./turn-digest.js").StoredTurnDigest>;
   /** 会话阶段计划：大项目拆分多阶段时的进度账本（仅平台元数据，跨接续继承，不改 bindingRevision） */
   phasePlan?: import("./phase-plan.js").SessionPhasePlan;
+  /** Last successful negative classification, keyed by policy, event and input. */
+  phasePlanNegative?: string;
+  phasePlanFollowUpTurn?: number;
   /** 本会话已自动触发「重新部署」的次数：服务端累计，最多 AUTO_REDEPLOY_LIMIT 次；手动点击不计入。 */
   autoRedeployCount?: number;
+  /** 只登记部署归属，保留原生会话目录。归档时不删除自行创建的工作区。 */
+  deployWorktree?: SessionBinding["worktree"];
+  /** 归属已核实，等待预发基线进入线上历史。只允许恢复这一轮和这份内容。 */
+  deployBaselineWait?: {
+    turnNo: number; since: number; startedAt: string; head: string; tree: string; retryRequest?: string;
+  };
+  /** 已自动部署的最后一轮，取消、刷新或重复回调都不再触发。 */
+  autoDeployTurnNo?: number;
+  /** 只记用户需要看到的终态。下一次登记不能覆盖尚未读过的结果。 */
+  deploymentResults?: { requestId: string; at: string; failed?: boolean }[];
+  /** 最近一次自动登记的请求，成功时间只由宿主核实后写入。 */
+  autoDeployment?: { requestId: string; sha: string; gateExhausted?: boolean; succeededAt?: string };
   observation: ObservationStatus;
   turns: TurnRecord[];
   /** 外部写入冲突（§4.3）：存在时平台暂停写入，只读观察 */
@@ -257,6 +288,8 @@ export interface SessionBinding {
   };
   /** 问答会话（v4.37）：只读、无 worktree；用户同意「开始改」后由 upgradeSession 换成能改文件的会话 */
   mode?: "chat";
+  /** 平台元素改造：问答只读，开始改时必须检出独立工作区。 */
+  elementRemodel?: true;
   archived?: boolean;
   /** 归档时刻（恢复时清掉）：当天会话统计据此区分「今天归档」 */
   archivedAt?: string;
@@ -288,6 +321,7 @@ export interface SessionBinding {
 }
 
 export interface OutboxMessage {
+  codexChoice?: import("./codex-selection.js").CodexChoice;
   /** 预约发送的最早时间（UTC）；保留此字段以区别普通排队消息。 */
   scheduledFor?: string;
   /** 客户端生成；出队时以 `q-${messageId}` 作为续聊幂等键 */
@@ -296,6 +330,7 @@ export interface OutboxMessage {
   /** 入队时已绑定到会话（不再受草稿 24 小时过期影响）；元数据用于预览 */
   attachments?: import("./attachments.js").ImageAttachment[];
   effort?: string;
+  speed?: CodexSpeed;
   /** 入队的人：出队时以其身份解析图片 */
   actor: string;
   /** 入队时认定的来源（V3.2）；出队发送时原样带过去。旧数据没有，按 actor 认定为用户 */
@@ -327,6 +362,7 @@ export interface RoleRuntimeCheck {
 }
 
 export interface OperationRecord {
+  upgradeInputHash?: string;
   inputHash?: string;
   imageInput?: { prompt: string; attachmentIds: string[]; owner: string; model?: string; effort?: string };
   operationId: string;
@@ -466,6 +502,8 @@ export type EventKind = "message" | "image" | "tool" | "turn-status" | "approval
 export type Availability = "recorded" | "not_applicable" | "not_collected" | "redacted";
 
 export interface ProjectedEvent {
+  authFailure?: boolean;
+  providerError?: "auth" | "quota";
   displayTurnNo?: number;
   /** 仅平台自动反馈携带；正文前缀不能替代执行归属证明。 */
   remediation?: { afterTurnNo: number; rootTurnNo: number };
@@ -741,9 +779,9 @@ export interface ApprovalRequest {
   action: string;
   scope: string;
   source: string;
-  /** A one-command expansion cannot inherit or create a session-wide grant. */
+  /** 真人提问要求单独应答。兼容旧记录的显式审批标记。 */
   requiresExplicitApproval?: boolean;
-  /** Runtime-owned scoped session decision; never creates a platform-wide grant. */
+  /** 原生范围提示，平台会话授权由用户的审批选择决定。 */
   runtimeSessionScope?: string;
   /** 参数摘要：答复必须携带，防止跨请求答复 */
   paramsDigest: string;
@@ -776,6 +814,8 @@ export interface RuntimeNewSessionPreferences {
   lastWorkspace?: string;
   /** 会话区域运行时展示优先级（各设备共用）；缺省时按 DEFAULT_RUNTIME_PRIORITY */
   runtimePriority?: RuntimeKind[];
+  /** 已停用的运行时（各设备共用）；缺省或空表示全部启用，至少保留 1 个开启 */
+  disabledRuntimes?: RuntimeKind[];
   drafts: Partial<Record<RuntimeKind, RuntimeDraftPref>>;
   updatedAt?: string;
 }
@@ -783,6 +823,10 @@ export interface RuntimeNewSessionPreferences {
 export interface QuotaLowPromptPref { off?: boolean; snoozeUntil?: string }
 
 export interface RuntimeSettings {
+  codexAutoSelection?: boolean;
+  codexSelectionRevision?: number;
+  /** 自动部署的开启时间（毫秒）。未设置或 null 时仅手动部署。 */
+  autoDeploySince?: number | null;
   /** 新建会话允许的工作目录根 */
   workspaceRoots: string[];
   /** 未配置继承全局根；显式 [] 禁止该运行时创建 */
@@ -837,6 +881,8 @@ export interface DirectoryEntry {
   /** 归档时刻（ISO）：按它统计「当日归档」；恢复后不再有 */
   archivedAt?: string;
   lastActivityAt?: string;
+  /** 最近人工发送或回答问询的时间，不受流式输出影响。 */
+  lastUserMessageAt?: string;
   /** 最近已结束轮次的时间；新一轮运行时保留上一轮的结束时间。 */
   lastTurnEndedAt?: string;
   nativeSessionId?: string;
@@ -856,8 +902,18 @@ export interface DirectoryEntry {
   pendingApprovals?: number;
   /** 列表等待选择的原因，不下发问题和推荐正文。 */
   waitingChoice?: "question" | "replies";
+  /** 与详情胶囊一致，仅统计已完成和全部叶子阶段。没有阶段时省略。 */
+  phaseProgress?: { done: number; total: number };
   /** 受管会话的最后一轮（页面据此按「已结束的轮次」算未读） */
-  latestTurn?: { turnNo: number; status: string; queuedAt?: string; startedAt?: string; endedAt?: string };
+  suppressNotification?: boolean;
+  /** 当前会话已读游标所用的显示轮次，不含接续前的问答偏移。 */
+  silentTurns?: number[];
+  /** 结果独立于对话轮次，按服务端毫秒时间与 readAt 合并。 */
+  deploymentTimes?: number[];
+  deploymentFailure?: { requestId: string; at: string };
+  deploymentSuccess?: { requestId: string; at: string };
+  /** turnNo 供本会话已读同步；「开始改」接上问答后，连续展示用 displayTurnNo。 */
+  latestTurn?: { turnNo: number; displayTurnNo?: number; status: string; queuedAt?: string; startedAt?: string; endedAt?: string };
   /** 受管会话的用途：chat = 用户在「新建运行时会话」里开的普通对话；project = 项目角色会话；probe = 宿主验收资格探针 */
   purpose?: SessionPurpose;
   projectRef?: string;
@@ -879,7 +935,7 @@ export interface DirectoryEntry {
 
 export interface StoredQuickReplies {
   eventKey: string;
-  replies: Array<{ label: string; text: string; detail?: string; action?: "deploy" | "archive" | "upgrade"; phaseId?: string }>;
+  replies: Array<{ label: string; text: string; detail?: string; action?: "deploy" | "archive" | "upgrade"; phaseId?: string; sourceModel?: string }>;
   /** 本轮一句话结论（deepseek-flash 异步生成，前端卡片标明「摘要」） */
   headline?: string;
   /** 仅当助手明确提出待拍板/确认事项时存在（宁漏勿误） */

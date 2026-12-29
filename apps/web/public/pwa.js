@@ -303,7 +303,7 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     if (key === shownTargets) return; shownTargets = key; where.replaceChildren();
     for (const t of list.slice(0, 4)) {
       const b = button(_t('前往：') + t.label, 'btn small pwa-update-target'); b.title = t.label;
-      b.addEventListener('click', () => { close(); if (location.hash !== t.hash) location.hash = t.hash; });
+      b.addEventListener('click', () => { close(); if (t.hash === '#/rt/new') return rtOpenSessionOrb(); if (location.hash !== t.hash) location.hash = t.hash; });
       where.append(b);
     }
     if (list.length > 4) where.append(make('span', _t("另有 {v1} 处", { v1: list.length - 4 }), 'muted small'));

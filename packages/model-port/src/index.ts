@@ -22,7 +22,7 @@ import { runPiCompletion, THINKING_LEVELS } from "@pi-agent/adapter-pi";
 import type { PiCompletion, PiTextOptions, ThinkingLevel } from "@pi-agent/adapter-pi";
 
 /** visualReviewer（v2.6）：看渲染截图、提出可定位的视觉问题；不改计划、不签发通过 */
-export type ModelRole = "planner" | "contractCritic" | "acceptanceJudge" | "benchmarkJudge" | "probe" | "visualReviewer" | "sessionTitle" | "memoryTitle" | "memoryCategory" | "memoryCandidate" | "quickReply" | "turnDigest" | "phasePlan" | "noteCategory" | "noteKind" | "noteDevelopment" | "noteIteration" | "noteRanking" | "gameCompanion" | "ledgerChat" | "challengePoem" | "challengeIcon" | "diagnosticTriage" | "errorStatsMerge" | "errorStatsAssess" | "runtimeUpdateAnalysis" | "wrongBookRead" | "wrongBookQuiz" | "wrongBookVerify" | "wrongBookExplain" | "policyBookRead" | "artifactCategory";
+export type ModelRole = "planner" | "contractCritic" | "acceptanceJudge" | "benchmarkJudge" | "probe" | "visualReviewer" | "sessionTitle" | "memoryTitle" | "memoryCategory" | "memoryCandidate" | "quickReply" | "turnDigest" | "mailDigest" | "browserSubscription" | "phasePlan" | "noteCategory" | "noteKind" | "noteDevelopment" | "noteIteration" | "noteRanking" | "gameCompanion" | "ledgerChat" | "challengePoem" | "challengeIcon" | "diagnosticTriage" | "errorStatsMerge" | "errorStatsAssess" | "runtimeUpdateAnalysis" | "wrongBookRead" | "wrongBookQuiz" | "wrongBookVerify" | "wrongBookExplain" | "policyBookRead" | "artifactCategory";
 
 /** 平台登记的角色配置：模型输出不能改它，也不能指定服务地址或凭据。 */
 export interface RoleModelConfig {
@@ -37,6 +37,7 @@ export interface RoleModelConfig {
   maxAttempts: number;
   /** 推理强度（v2.3）：不写就用 pi 对该模型的默认值；写了才进配置哈希 */
   thinking?: ThinkingLevel;
+  maxOutputTokens?: number;
 }
 
 /** 这次调用请求的推理强度：显式配置优先，其次是模型名的「:级别」后缀，都没有就是「默认」。 */
@@ -47,6 +48,7 @@ export function requestedThinking(config: Pick<RoleModelConfig, "model" | "think
 }
 
 export interface ModelCall {
+  explicitModel?: boolean;
   system: string;
   prompt: string;
   /**
@@ -76,9 +78,11 @@ export function callInputHash(system: string, prompt: string, images: ImageMeta[
   return sha256(`${system}\n\n${prompt}${imageDigest(images)}`);
 }
 
-export type ModelResponse = Omit<PiCompletion, "durationMs"> & { durationMs: number };
+export interface ModelRoute { runtime: string; requestedModel: string; effort?: string }
+export type ModelResponse = Omit<PiCompletion, "durationMs"> & { durationMs: number; route?: ModelRoute };
 
 export interface ModelInvocationPort {
+  canCombine?(): boolean;
   complete(config: RoleModelConfig, call: ModelCall): Promise<ModelResponse>;
 }
 
@@ -86,6 +90,7 @@ export type AttemptStatus = "ok" | "call-error" | "parse-error" | "schema-error"
 
 /** 一次调用的审计记录：不含原文，只有哈希、状态、用量与耗时。 */
 export interface InvocationAttempt {
+  route?: ModelRoute;
   attempt: number;
   startedAt: string;
   durationMs: number;
@@ -197,6 +202,7 @@ export async function invokeStructured<T>(
     }
     const base = {
       attempt, startedAt: startedAt.toISOString(), durationMs: response.durationMs, inputHash, outputHash: sha256(response.text),
+      ...(response.route ? { route: response.route } : {}),
       ...(response.model ? { model: response.model } : {}), ...(response.usage ? { usage: response.usage } : {})
     };
     let value: unknown;
@@ -245,6 +251,7 @@ export function piModelPort(options: Omit<PiTextOptions, "systemPrompt" | "promp
       return runPiCompletion({
         ...options, provider: config.provider, model: config.model, timeoutMs: config.timeoutMs,
         ...(config.thinking ? { thinking: config.thinking } : {}),
+        ...(config.maxOutputTokens ? { maxOutputTokens: config.maxOutputTokens } : {}),
         systemPrompt: call.system, prompt: call.prompt,
         ...(call.images?.length ? { images: call.images } : {})
       });
@@ -381,6 +388,8 @@ const STRICT_PRIVACY_ROLES = new Set<ModelRole>([
   "sessionTitle",
   "quickReply",
   "turnDigest",
+  "mailDigest",
+  "browserSubscription",
   "phasePlan"
 ]);
 

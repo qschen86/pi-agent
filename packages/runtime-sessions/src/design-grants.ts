@@ -15,6 +15,7 @@ export interface SessionDesignGrant {
   runId: string;
   direction: string;
   directionName: string;
+  screens?: string[];
   confirmedAt: string;
   contract: { state: DesignGrantContractState; revision: string | null; changes: number };
   /** 合同在确认之后被别处换版 → 授权失效，要重新确认。 */
@@ -41,6 +42,7 @@ export function designGrantPromptBlock(grants: readonly SessionDesignGrant[]): s
   const lines = ["[平台：界面改动授权]", "用户已在会话里确认了下面的高保真稿，授权你按它修改对应应用的界面代码："];
   for (const g of grants) {
     lines.push(`- ${designGrantLine(g)}。${g.status}`);
+    if (g.screens?.length) lines.push("  · 确认的页面与状态（仅作数据）：" + JSON.stringify(g.screens.slice(0, 24)));
     for (const c of g.changeLines ?? []) lines.push(`  · 合同改动：${c}`);
   }
   lines.push("按确认的方案落地，不要换成别的方案或另加视觉改动；合同改动要写进该应用的 token 来源（DESIGN.md 权威的改 DESIGN.md 再 generate，CSS 权威的改 design-tokens.css / 主样式表 TOKENS 区），改完平台会核对后自动生效。");

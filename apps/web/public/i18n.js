@@ -127,6 +127,22 @@
     }, { once: true });
   }
 
+  // 日程时区（v4.36 · P2 3a）：公开版英文设备第一次进来时把自己的时区报给服务端，作为实例「日程时区」的默认值。
+  // 服务端只在还没定过时区时采用；没登录（401）就不记，下次再报。
+  const REPORTED = "heji.scheduleTz.reported.v1";
+  if (publicEdition && locale === "en") {
+    window.addEventListener("load", () => {
+      try {
+        if (localStorage.getItem(REPORTED)) return;
+        const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        if (!timeZone) return;
+        fetch("/api/schedule-time-zone/device", { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", "X-Requested-With": "XMLHttpRequest" }, body: JSON.stringify({ timeZone, locale }) })
+          .then((res) => { if (res.ok) localStorage.setItem(REPORTED, "1"); })
+          .catch(() => { /* 离线或未登录：下次再报 */ });
+      } catch { /* 存储不可用时不报 */ }
+    }, { once: true });
+  }
+
   window.i18n = Object.freeze({ locale: () => locale, mode, setMode, register, t: translate, timeZone, intl, translateTree, systemLocale, LOCALES });
   window._t = translate;
 })();

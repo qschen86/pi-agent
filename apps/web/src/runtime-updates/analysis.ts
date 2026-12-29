@@ -3,8 +3,9 @@
  * 输入 = 已装版本 → 最新稳定版之间所有版本的更新日志 + 平台自己对这个 runtime 的依赖清单（COMPAT_NOTES）。
  * 平台只校验输出形状；升级由平台开一个会话交给另一个 runtime 执行，这里不会执行任何升级动作。
  */
+import { createHash } from "node:crypto";
 import { invokeStructured, type ModelInvocationPort, type RoleModelConfig } from "@pi-agent/model-port";
-import { deepSeekCostUsd } from "../deepseek-usage.js";
+import { invocationCostUsd } from "../deepseek-usage.js";
 import type { ReleaseRecord } from "./store.js";
 import type { UpdateKind } from "./sources.js";
 import { SOURCES } from "./sources.js";
@@ -102,12 +103,13 @@ export function validateAnalysis(v: unknown): string[] {
 }
 
 /** 已装版本之后的各版更新日志，按版本从新到旧拼成给模型的输入；总量有上限，版本多时每版取得更短。 */
-export function releaseNotesInput(releases: ReleaseRecord[]): { text: string; hash: string } {
+export function releaseNotesInput(releases: ReleaseRecord[], kind: UpdateKind): { text: string; hash: string } {
   const per = Math.max(600, Math.min(4000, Math.floor(36_000 / Math.max(1, releases.length))));
   const text = releases.map((r) => `### ${r.version}${r.publishedAt ? `（${r.publishedAt.slice(0, 10)}）` : ""}\n${(r.notes || "（没有更新日志正文）").slice(0, per)}`).join("\n\n");
-  let h = 5381;
-  for (const ch of releases.map((r) => `${r.version}\n${r.notes}`).join("\n")) h = ((h * 33) ^ ch.charCodeAt(0)) >>> 0;
-  return { text, hash: h.toString(16) };
+  const hash = createHash("sha256").update(JSON.stringify([
+    ANALYSIS_CONFIG, SYSTEM, OUTPUT, SOURCES[kind].label, COMPAT_NOTES[kind], releases.length, text
+  ])).digest("hex");
+  return { text, hash };
 }
 
 /** 模型偶尔会超出条数 / 把 low 也列进来：丢掉 low，再按重要程度排序（稳定排序，同级保持原顺序）。 */
@@ -121,11 +123,10 @@ export type AnalyzeResult = { ok: true; value: AnalysisValue; costUsd: number; m
 
 export async function analyzeUpdate(options: { port: ModelInvocationPort | undefined; kind: UpdateKind; installed: string; latest: string; pending: ReleaseRecord[]; now: () => Date }): Promise<AnalyzeResult> {
   if (!options.port) return { ok: false, error: "没有可用的模型", costUsd: 0 };
-  const notes = releaseNotesInput(options.pending);
+  const notes = releaseNotesInput(options.pending, options.kind);
   const prompt = `${OUTPUT}\n\n组件：${SOURCES[options.kind].label}\n平台现装版本：${options.installed}\n最新稳定版：${options.latest}（中间共 ${options.pending.length} 个稳定版）\n\n【平台对它的依赖清单】\n${COMPAT_NOTES[options.kind].map((l) => `- ${l}`).join("\n")}\n\n【各版本更新日志（新到旧）】\n${notes.text}`;
   const result = await invokeStructured<Record<string, any>>(options.port, ANALYSIS_CONFIG, { system: SYSTEM, prompt }, validateAnalysis, options.now);
-  const u = result.usage ?? { input: 0, output: 0, cacheRead: 0 };
-  const costUsd = deepSeekCostUsd(ANALYSIS_CONFIG.model, u, options.now());
+  const costUsd = invocationCostUsd(result, ANALYSIS_CONFIG.model, options.now());
   if (!result.ok) return { ok: false, error: (result.attempts ?? []).map((a) => a.error).filter(Boolean).join("; ").slice(0, 300) || "分析失败", costUsd };
   const v = result.value!;
   const model = result.attempts?.at(-1)?.model;

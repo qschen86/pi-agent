@@ -132,6 +132,7 @@ export interface RemoteConnectServiceOptions {
   iceServers?: readonly string[];
   /** 通道延迟探测间隔，默认 30 秒；0 关闭（测试用）。 */
   rttIntervalMs?: number;
+  webPairingOrigin?: string;
   /** 连接线路中断 / 测速 / 延迟事件监听（第 5 层指标自愈接入用）。 */
   onRouteMetric?: (event: RouteMetricEvent) => void;
 }
@@ -407,13 +408,15 @@ export class RemoteConnectService {
       psk,
       allowLocalRelay: this.options.store.allowsLocalRelay,
     });
-    const qrText = encodePairingQr(payload, this.options.store.allowsLocalRelay);
+    const encoded = encodePairingQr(payload, this.options.store.allowsLocalRelay);
+    const qrText = this.options.webPairingOrigin ? `${this.options.webPairingOrigin}/connect/#${encoded}` : encoded;
     const qrSvg = renderQrSvg(qrText);
     const pairId = `pair-${randomUUID().slice(0, 12)}`;
     const pairSeed = deriveRoomSeed(psk, Buffer.from("heji-pair-room-v1", "utf8"));
 
     const link = new RelayWebSocketLink({
       relayUrl,
+      fallbackRelayUrl: this.options.webPairingOrigin ? this.options.store.defaultRelayUrl : undefined,
       role: "host",
       roomSeed: pairSeed,
       pingIntervalMs: this.options.pingIntervalMs,
@@ -524,7 +527,7 @@ export class RemoteConnectService {
       platform: attempt.platform ?? "android",
       clientPublicKeyHex,
       roomSeedHex: Buffer.from(roomSeed).toString("hex"),
-      relayUrl: attempt.relayUrl,
+      relayUrl: attempt.link.effectiveRelayUrl,
       ...(installId ? { installId } : {}),
       authSessionId,
       deviceToken,
@@ -944,6 +947,7 @@ export class RemoteConnectService {
 
     const link = new RelayWebSocketLink({
       relayUrl: device.relayUrl,
+      fallbackRelayUrl: this.options.webPairingOrigin ? this.options.store.defaultRelayUrl : undefined,
       role: "host",
       roomSeed,
       pingIntervalMs: this.options.pingIntervalMs,

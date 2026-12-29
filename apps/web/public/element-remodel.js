@@ -16,7 +16,7 @@
   const EDITABLE = "input, textarea, [contenteditable=''], [contenteditable='true'], [contenteditable='plaintext-only']";
   const SKIP_CAPTURE = ".pi-remodel-busy, .pi-remodel-menu, .pi-remodel-editor, [data-pi-remodel-skip]";
   const PEN = "#ff3b30";
-  const VIEW_LABEL = { rt: "会话", notes: "待办记录", artifacts: "全部产物", resources: "外部资源", memory: "记忆", settings: "设置", ledger: "股票账户", communications: "通讯录", "web-x": "AI浏览器", "open-source-release": "开源发布", "position-guard": "股票策略" };
+  const VIEW_LABEL = { rt: "会话", notes: "待办记录", artifacts: "全部产物", resources: "外部资源", memory: "记忆", settings: "设置",      };
 
   const nextFrame = () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
   const selectionActive = () => { try { return !window.getSelection()?.isCollapsed; } catch { return false; } };
@@ -205,7 +205,7 @@
     const start = h("button", {
       type: "button", class: "pi-remodel-menu-item", role: at ? "menuitem" : null, "data-key": "pi-remodel-start",
       onclick: () => { close(); void piRemodelStart(el); }
-    }, "改造");
+    }, "改造/提问");
     const extra = piRemodelHostActions(piRemodelHost(el)).map((action) => h("button", {
       type: "button", class: "pi-remodel-menu-item", role: at ? "menuitem" : null, "data-key": action.key || null,
       disabled: !!action.disabled, onclick: () => { close(); action.run(); }
@@ -236,11 +236,62 @@
   function piRemodelScrollBox(el) {
     let node = el.parentElement;
     while (node && node !== document.body && node !== document.documentElement) {
-      const style = getComputedStyle(node);
-      if (/(auto|scroll)/.test(`${style.overflowY} ${style.overflow}`) && node.scrollHeight > node.clientHeight + 2) return node;
+      if (piRemodelIsScrollBox(node)) return node;
       node = node.parentElement;
     }
     return null;
+  }
+  function piRemodelIsScrollBox(node) {
+    if (!(node instanceof Element) || node === document.body || node === document.documentElement) return false;
+    const style = getComputedStyle(node);
+    return /(auto|scroll)/.test(`${style.overflowY} ${style.overflow}`) && node.scrollHeight > node.clientHeight + 2;
+  }
+
+  /* ------------------------- 标注期间页面重绘了 -------------------------
+     会话还在跑时，新消息一到会话页就整块重渲染，长按选中的那个节点被换成了新的。
+     打开标注时记下它的特征，确认时按特征找回新节点；找不回就截当前整屏。 */
+  const piRemodelText = (el) => String(el.textContent || "").replace(/\s+/g, " ").trim().slice(0, 200);
+  function piRemodelFingerprint(el) {
+    const rect = el.getBoundingClientRect();
+    const ancestors = [];
+    for (let p = el.parentElement; p && p !== document.body && p !== document.documentElement; p = p.parentElement) ancestors.push(p);
+    return {
+      tag: el.tagName, id: el.id || "", cls: el.getAttribute("class") || "", aria: el.getAttribute("aria-label") || "",
+      key: el.getAttribute("data-key") || "", text: piRemodelText(el),
+      x: rect.left, y: rect.top, w: rect.width, h: rect.height, ancestors
+    };
+  }
+  /** 按标签 + 类名 + 文字 + 原位置找回重渲染后的同一个元素；对不上就返回 null，不乱认。 */
+  function piRemodelRelocate(fp) {
+    if (fp.id) {
+      const byId = document.getElementById(fp.id);
+      if (byId && byId.tagName === fp.tag && !byId.closest(SKIP_CAPTURE)) return byId;
+    }
+    const classes = fp.cls.split(/\s+/).filter(Boolean);
+    let selector = fp.tag.toLowerCase();
+    try { selector = `${CSS.escape(fp.tag.toLowerCase())}${classes.map((c) => `.${CSS.escape(c)}`).join("")}`; } catch { /* 用标签兜底 */ }
+    let best = null, bestScore = Infinity;
+    const list = document.querySelectorAll(selector);
+    for (let i = 0; i < list.length && i < 3000; i++) {
+      const node = list[i];
+      if (node.closest(SKIP_CAPTURE)) continue;
+      if ((node.getAttribute("class") || "") !== fp.cls) continue;
+      if ((node.getAttribute("aria-label") || "") !== fp.aria || (node.getAttribute("data-key") || "") !== fp.key) continue;
+      const r = node.getBoundingClientRect();
+      if (!r.width || !r.height) continue;
+      const dist = Math.abs(r.left - fp.x) + Math.abs(r.top - fp.y);
+      const sameText = piRemodelText(node) === fp.text;
+      // 文字一样：同类里取离原位置最近的；文字变了（流式消息在长）：只认带类名、几乎原地、宽度没变的那个，
+      // 没类名的裸 div 只靠位置会认错（删掉后顶上来的下一块）
+      if (!sameText && (!fp.cls || dist > 24 || Math.abs(r.width - fp.w) > Math.max(8, fp.w * 0.15))) continue;
+      const score = dist + (sameText ? 0 : 1000);
+      if (score < bestScore) { best = node; bestScore = score; }
+    }
+    return best;
+  }
+  /** 整屏兜底的锚点：原元素最近一个还在页面上的祖先（决定截哪个滚动容器），都没了就整页。 */
+  function piRemodelScreenAnchor(fp) {
+    return fp.ancestors.find((node) => node.isConnected) || document.body;
   }
 
   /** 只往当前路径里加一段圆角矩形；beginPath 由调用方负责（压暗时要和整块画布组成 evenodd 洞）。 */
@@ -424,23 +475,25 @@
    * 顶栏 / 底栏 / 输入区等固定小条一起并入同一张图，html-to-image 只渲染一次。
    */
   async function piRemodelCapture(el, options = {}) {
+    // screen：el 只是「还在页面上的祖先」，用来找滚动容器，截当前整屏，不要求它可见、不滚动、不降级
+    const screen = options.screen === true;
     const captureStart = performance.now();
     const htmlToImage = await loadCapture();
     const loadDone = performance.now();
     if (!el.isConnected) throw new Error("这个元素已经不在页面上了，请重新长按");
     const view = el.getBoundingClientRect();
-    if (options.scroll !== false && (view.top < 8 || view.bottom > window.innerHeight - 8 || view.left < 0 || view.right > window.innerWidth)) {
+    if (!screen && options.scroll !== false && (view.top < 8 || view.bottom > window.innerHeight - 8 || view.left < 0 || view.right > window.innerWidth)) {
       el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
       await nextFrame();
     }
     if (!el.isConnected) throw new Error("这个元素已经不在页面上了，请重新长按");
     const rect = el.getBoundingClientRect();
-    if (!rect.width || !rect.height) throw new Error("这个元素现在不可见，换个地方长按试试");
+    if (!screen && (!rect.width || !rect.height)) throw new Error("这个元素现在不可见，换个地方长按试试");
     const prepareDone = performance.now();
 
     // 手机上按物理像素截，图在相册 / 模型眼里才不糊；上限 2 倍，别把大页面撑爆
     const ratio = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
-    const box = piRemodelScrollBox(el);
+    const box = screen && piRemodelIsScrollBox(el) ? el : piRemodelScrollBox(el);
     const canvasW = window.innerWidth, canvasH = window.innerHeight;
 
     const scanStart = performance.now();
@@ -498,6 +551,8 @@
       return { canvas, hole, scale: ratio };
     }
 
+    // 整屏兜底没有「元素本身」可退：直接报错，由调用方提示重试，不拿空底图凑数
+    if (screen) throw new Error(renderError || "这个页面暂时截不了图，请稍后再试");
     // 降级：这个页面截不了整屏（跨域图 / 画布 / 超长 DOM），就只把元素本身放到页面底色上
     remodelDiag("fallback", { durationMs: msSince(composeStart), reason: renderError || "empty_base" });
     const only = await htmlToImage.toCanvas(el, { pixelRatio: 1, skipFonts: true, fontEmbedCSS: "", skipAutoScale: true, backgroundColor: pageBg() });
@@ -656,6 +711,7 @@
     const label = options.label || piRemodelElementLabel(el);
     const page = options.page || piRemodelPageLabel();
     const ratio = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+    const fingerprint = piRemodelFingerprint(el);
     const actions = [];
     let stroke = null, noteAt = null, noteTimer = 0, pressAt = null;
 
@@ -984,7 +1040,7 @@
 
     /* --- 确认：这时才截一次图，把页面、蒙层、标注合成一张 ---
        截图要几秒：期间再点只会多截一张、多开一个新建会话，所以进行中直接忽略；
-       截不出来 / 超时就退回「元素 + 标注」，生成失败则放开按钮让用户重试，不留一个没反应的界面。 */
+       元素被重渲染就找回新节点，找不回截整屏；都截不到不发空图，放开按钮让用户重试，不留一个没反应的界面。 */
     let confirming = false;
     async function confirm() {
       if (confirming || closing) return;
@@ -994,16 +1050,10 @@
       const busy = piRemodelBusyOpen();
       try {
         commitNote();
-        let base = null;
-        const captureStart = performance.now();
-        try {
-          base = await withTimeout(piRemodelCapture(el, { mask: false, scroll: false }), CAPTURE_TIMEOUT_MS);
-          remodelDiag("confirm_capture", { durationMs: msSince(captureStart) });
-        } catch (error) {
-          remodelDiag("confirm_capture", { durationMs: msSince(captureStart), reason: String(error?.message || "截图失败").slice(0, 120) });
-          base = null;
-        }
+        const base = await captureBase();
         if (closing) { busy.close(); return; } // 截图期间用户已经取消
+        // 元素、整屏都截不到：不发一张只有蒙层的空图，留在标注界面让用户再点一次
+        if (!base) throw new Error("页面刚刷新，截图没成功，请再点一次确认");
         const composeStart = performance.now();
         const out = compose(base);
         remodelDiag("confirm_compose", { durationMs: msSince(composeStart), width: out.width, height: out.height });
@@ -1016,7 +1066,7 @@
         busy.close();
         if (typeof rtStartNewSession !== "function") throw new Error("会话页还没就绪，请稍后再试");
         close();
-        rtStartNewSession(context);
+        if (rtStartNewSession(context, { elementRemodel: true }) === false) return;
         const attachStart = performance.now();
         if (typeof rtAddImages === "function") await rtAddImages("new", [file]);
         else if (typeof announce === "function") announce("附件组件还没就绪，请手动把截图加进来");
@@ -1027,6 +1077,36 @@
         busy.close();
         if (typeof announce === "function") announce(error?.message || "生成图片失败，请重试");
         if (!closing) { confirming = false; confirmButton.disabled = false; }
+      }
+    }
+
+    /** 先截选中的元素（标注期间被重渲染了就按特征找回新节点）；找不回或截失败，退一步截当前整屏。
+     *  高亮框和标注都是按屏幕坐标画在蒙层上的，整屏图上位置照样对得上。都不行返回 null。 */
+    async function captureBase() {
+      const reason = (error) => String(error?.message || "截图失败").slice(0, 120);
+      let target = el.isConnected ? el : piRemodelRelocate(fingerprint);
+      if (target !== el) remodelDiag("confirm_relocate", { durationMs: 0, reason: target ? "found" : "missing" });
+      if (target) {
+        el = target;
+        const captureStart = performance.now();
+        try {
+          const base = await withTimeout(piRemodelCapture(target, { mask: false, scroll: false }), CAPTURE_TIMEOUT_MS);
+          remodelDiag("confirm_capture", { durationMs: msSince(captureStart) });
+          return base;
+        } catch (error) {
+          remodelDiag("confirm_capture", { durationMs: msSince(captureStart), reason: reason(error) });
+          // 截图库卡死（超时）时整屏也是同一个渲染器，不再等第二个 12 秒
+          if (error?.message === "截图超时" || closing) return null;
+        }
+      }
+      const screenStart = performance.now();
+      try {
+        const base = await withTimeout(piRemodelCapture(piRemodelScreenAnchor(fingerprint), { mask: false, scroll: false, screen: true }), CAPTURE_TIMEOUT_MS);
+        remodelDiag("confirm_screen", { durationMs: msSince(screenStart) });
+        return base;
+      } catch (error) {
+        remodelDiag("confirm_screen", { durationMs: msSince(screenStart), reason: reason(error) });
+        return null;
       }
     }
 

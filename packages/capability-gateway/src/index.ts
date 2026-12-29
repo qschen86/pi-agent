@@ -1,4 +1,5 @@
 export * from './contracts.js';
+export * from './local-data.js';
 export * from './catalog.js';
 export * from './store.js';
 export * from './vault.js';
@@ -10,3 +11,4 @@ export * from './gateway.js';
 export * from './mcp-server.js';
 export * from './aliyun-cli.js';
 export * from './drivers/google-oauth.js';
+export * from './bing-webmaster.js';

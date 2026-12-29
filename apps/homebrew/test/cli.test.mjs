@@ -74,3 +74,48 @@ test('live legacy instance refuses a second writer', { skip: process.platform !=
   assert.throws(() => command(['serve', '--data-parent', base]), /先停止旧服务/);
   assert.equal(JSON.parse(readFileSync(join(base, 'service.json'))).schema, 1);
 });
+
+test('custom worker startup error, crash and CLI rollback all recover to official', { skip: process.platform !== 'darwin' || process.arch !== 'arm64' }, async t => {
+  for (const mode of ['startup', 'crash', 'rollback']) {
+    const base = fixture(t);
+    const { mkdirSync } = await import('node:fs');
+    const { randomUUID } = await import('node:crypto');
+    const { digest } = await import('../src/self-mod-gates.mjs');
+    const dir = join(base, 'instance/self-mod'), id = randomUUID(), build = join(dir, 'builds', id);
+    mkdirSync(join(build, 'bundle'), { recursive: true });
+    mkdirSync(join(build, 'layout/apps/web/public'), { recursive: true });
+    writeFileSync(join(build, 'layout/apps/web/public/index.html'), '<html>');
+    writeFileSync(join(base, 'instance/installation.json'), JSON.stringify({ schema: 1, edition: 'mac-local-core' }));
+    const entry = join(build, 'bundle/core.mjs');
+    writeFileSync(entry, mode === 'startup' ? 'throw Error("broken")' : `
+      export function createCore() {
+        return { runtime: { activity: () => ({ active: [] }) }, close() {},
+          fetch(req) {
+            if (new URL(req.url).pathname === '/crash') setTimeout(() => process.exit(1), 10);
+            return new Response('<html>custom</html>');
+          }
+        }
+      }`);
+    const state = join(dir, 'active.json');
+    writeFileSync(state, JSON.stringify({ active: true, local: { id, hash: digest(entry) } }));
+    await launch(t, base);
+    const record = readControl(base);
+    const response = await fetch(record.origin + '/api/local/bootstrap', { method: 'POST', headers: { origin: record.origin, authorization: 'Bearer ' + record.token } });
+    const cookie = response.headers.get('set-cookie').split(';')[0];
+    const status = () => fetch(record.origin + '/api/local/self-mod', { headers: { cookie } }).then(r => r.json());
+    const first = await status();
+    if (mode !== 'startup') {
+      assert.equal(first.active, true);
+      if (mode === 'rollback') command(['rollback', '--data-parent', base]);
+      else assert.equal(await (await fetch(record.origin + '/crash', { headers: { cookie } })).text(), '<html>custom</html>');
+      for (let i = 0; i < 100; i++) {
+        const next = await status().catch(() => null);
+        if (next?.boot && next.boot !== first.boot) break;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      assert.notEqual((await status()).boot, first.boot);
+    }
+    assert.equal((await status()).active, false);
+    assert.equal(JSON.parse(readFileSync(state)).reason, mode === 'rollback' ? null : 'failed');
+  }
+});

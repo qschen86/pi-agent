@@ -6,7 +6,7 @@ import type {Auth,AuthCustody,Connection,DriverId,Provider,ServiceMode,CliName} 
 
 /** 哪些驱动是平台持有凭据的。其余是 CLI 自持（delegated）或 CLI 本机配置（cli-profile）。 */
 export const CUSTODY:Record<DriverId,AuthCustody>={
- 'manual-token':'vault','gh-rest':'vault','cf-rest':'vault',gwscli:'delegated','aliyun-cli':'cli-profile','google-oauth':'vault',
+ 'manual-token':'vault','gh-rest':'vault','cf-rest':'vault',gwscli:'delegated','aliyun-cli':'cli-profile','google-oauth':'vault','bing-key':'vault',
 };
 /**
  * 由「服务 + 连接方式 + 导入的 CLI」决定驱动。同一个服务可以有多条驱动，
@@ -17,6 +17,7 @@ export function driverIdOf(provider:Provider,mode:ServiceMode,cliName?:CliName):
  if(provider==='google')return mode==='cli'||cliName==='gwscli'?'gwscli':'google-oauth';
  if(provider==='aliyun')return 'aliyun-cli';
  if(provider==='cloudflare')return 'cf-rest';
+ if(provider==='bing')return 'bing-key';
  return cliName==='gh'?'gh-rest':'manual-token';
 }
 /** Auth 与连接 1:1：id 里带驱动与连接，所以结构上无法被另一条连接或另一个驱动复用。 */

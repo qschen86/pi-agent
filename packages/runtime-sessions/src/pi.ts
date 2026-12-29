@@ -21,6 +21,13 @@ import { listPiSessions, piInputHash, piSessionFiles, readPiSession, type PiSess
 import { object, piContentText, piMessageKey, piUsage, projectPiMessage } from "./pi-projection.js";
 import { bounded, LIMITS, stringifyInput } from "./redact.js";
 
+export class ProxyHandshakeError extends DriverStageError {
+  override name = "ProxyHandshakeError";
+  constructor() {
+    super("Pi runtime 尚未支持本机隐私脱敏代理，请先更新独立 runtime；本轮输入未发送", "spawn", undefined, true);
+  }
+}
+
 export interface PiDriverOptions {
   binaryPath?: string;
   sourceAgentDir?: string;
@@ -211,7 +218,7 @@ export class PiDriver implements RuntimeDriver {
     try {
       const runtimeExecutable = this.options.runtimeExecutable ?? process.env.PI_AGENT_PI_RUNTIME;
       connection = await prepareRuntimeConnection({controlRoot: temp,
-        spec: {version: 1, binary, workspace: args.workspace, browserProfileId: args.browserProfileId, worktree: args.worktree, mode: args.permissionMode ?? (args.evaluation ? "pi-ask" : defaultPermissionMode("pi")), provider, model: modelId, sessionId: id, memorySource:{platformSessionId:args.platformSessionId,turnId:args.clientMessageId}, sourceAgentDir: this.source, sessionFile: previous?.file, roleInstructions: args.roleInstructions, recordReadRoots: args.recordReadRoots, ...(args.chatDraft && !args.evaluation ? { chatDraft: args.chatDraft } : {}), platformBrowser:args.platformBrowser, ...(args.capabilityGateway&&!args.evaluation&&!args.readOnlyRoom?{capabilityGateway:args.capabilityGateway}:{}), evaluation: args.evaluation, expectedFingerprint: savedRuntime, ...(args.privacyProxy&&!args.evaluation?{privacyProxy:{baseUrl:args.privacyProxy.baseUrl,placeholderApiKey:args.privacyProxy.placeholderApiKey}}:{}), ...(webResearch ? {webResearch} : {})},
+        spec: {version: 1, binary, workspace: args.workspace, browserProfileId: args.browserProfileId, worktree: args.worktree, mode: args.permissionMode ?? (args.evaluation ? "pi-ask" : defaultPermissionMode("pi")), provider, model: modelId, sessionId: id, memorySource:{platformSessionId:args.platformSessionId,turnId:args.clientMessageId}, sourceAgentDir: this.source, sessionFile: previous?.file, roleInstructions: args.roleInstructions, recordReadRoots: args.recordReadRoots, ...(args.readOnlyRoom ? { readOnlyRoom: true } : {}), ...(args.chatDraft && !args.evaluation ? { chatDraft: args.chatDraft } : {}), platformBrowser:args.platformBrowser, ...(args.capabilityGateway&&!args.evaluation&&!args.readOnlyRoom?{capabilityGateway:args.capabilityGateway}:{}), evaluation: args.evaluation, expectedFingerprint: savedRuntime, ...(args.privacyProxy&&!args.evaluation?{privacyProxy:{baseUrl:args.privacyProxy.baseUrl,placeholderApiKey:args.privacyProxy.placeholderApiKey}}:{}), ...(webResearch ? {webResearch} : {}), ...((args.env && Object.keys(args.env).length) || args.platformSessionId ? { env: { ...(args.env ?? {}), ...(args.platformSessionId ? { PI_AGENT_RUNTIME_SESSION_ID: args.platformSessionId } : {}) } } : {})},
         ...(runtimeExecutable || this.options.runtimeArgs ? {invocation:resolveRuntimeInvocation({binaryPath:runtimeExecutable,args:this.options.runtimeArgs})} : {}),
         ...(this.options.clientFactory || this.options.guard ? {embedded:{guard:this.options.guard,sink,token:gateToken}} : {})});
       this.connections.add(connection);
@@ -267,9 +274,10 @@ export class PiDriver implements RuntimeDriver {
       client.on("event", (event: PiRpcEvent) => {
         if (connection.supervised && event.type === "runtime_ready") {
           if (event.version !== 1 || event.sessionId !== id || event.workspace !== realpathSync(args.workspace) || typeof event.sessionDirectory !== "string" || typeof event.fingerprint !== "string") { gateFailed(new Error("Invalid Pi runtime readiness response")); return; }
+          // 旧运行时可能同时缺多项能力，先让管理器收到代理握手失败的明确证据。
+          if(args.privacyProxy && event.privacyProxy!==1){gateFailed(new ProxyHandshakeError());return;}
           if(args.capabilityGateway && event.capabilityGateway!==1){gateFailed(new Error("Pi runtime 尚未支持外部能力网关；本轮输入未发送"));return;}
           if(args.platformBrowser && event.platformBrowser!==1){gateFailed(new Error("Pi runtime 尚未支持平台浏览器，请先更新独立 runtime；本轮输入未发送"));return;}
-          if(args.privacyProxy && event.privacyProxy!==1){gateFailed(new Error("Pi runtime 尚未支持本机隐私脱敏代理，请先更新独立 runtime；本轮输入未发送"));return;}
           connection.sessionDirectory = event.sessionDirectory; connection.fingerprint = event.fingerprint;
           const control=this.grantControl.get(id);if(control)control.supported=event.permissionGrantControl===1;
           entry.runtimeFingerprint = event.fingerprint;

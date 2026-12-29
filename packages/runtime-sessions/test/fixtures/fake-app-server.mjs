@@ -3,6 +3,7 @@
 // 行为由 FAKE_SCENARIO 控制：normal（默认）、approval、slow（等待中断）
 import { createInterface } from "node:readline";
 import {mkdirSync,writeFileSync} from "node:fs";
+import {createHash} from "node:crypto";
 import {join} from "node:path";
 if(process.env.FAKE_BOOTSTRAP_SKILLS === "1") {const root=join(process.env.CODEX_HOME,"skills/probe");mkdirSync(root,{recursive:true});writeFileSync(join(root,"SKILL.md"),"trusted fixture stock");}
 
@@ -29,6 +30,33 @@ function policyResponse(params) {
  if(mismatch === "eval-missing-policy")delete r.sandbox;
  return r;
 }
+// 问答出稿（权限档案）：thread/start、thread/resume 带 permissions=<档案名> 时按 config 里的档案定义读回生效权限。
+// draft-profile-ignored：档案没生效（读回只读）；draft-wide-roots：可写目录多出工作目录；draft-start-rejects：不认档案；
+// draft-hook-untrusted：真会话上钩子不可信；draft-hook-missing：钩子没登记上；draft-quiet-fail：档案回合没输出就失败。
+const approvalResponses = [];
+const ephemerals = new Map();
+function draftPolicy(params) {
+ const profile=params.config?.[`permissions.${params.permissions}`];
+ const roots=Object.entries(profile?.filesystem??{}).filter(([k,v])=>v==="write"&&!k.startsWith(":")).map(([k])=>k);
+ const r={cwd:params.cwd,activePermissionProfile:{id:params.permissions},sandbox:{type:"workspaceWrite",writableRoots:roots,networkAccess:profile?.network?.enabled===true},approvalPolicy:params.approvalPolicy,approvalsReviewer:params.approvalsReviewer??"user"};
+ if(scenario==="draft-profile-ignored"){r.activePermissionProfile={id:":read-only"};r.sandbox={type:"readOnly"};}
+ if(scenario==="draft-wide-roots")r.sandbox.writableRoots.push(params.cwd);
+ return r;
+}
+function draftRejection(params) {
+ if(typeof params.permissions!=="string")return undefined;
+ if(params.sandbox)return "permissions cannot be combined with sandbox";
+ if(scenario==="draft-start-rejects")return "unknown permission profile";
+ if(params.config?.default_permissions!==params.permissions||!params.config?.[`permissions.${params.permissions}`])return "failed to load workspace requirements";
+ return undefined;
+}
+const hookHash=(command)=>`sha256:${createHash("sha256").update(command).digest("hex")}`;
+function listedHooks(config, real) {
+ if(scenario==="draft-hook-missing")return [];
+ const commands=(config?.["hooks.PreToolUse"]??[]).flatMap(g=>g.hooks??[]).map(h=>h.command);
+ return commands.map((command,i)=>{const key=`session:pre:${i}`,currentHash=hookHash(command);
+  return {key,command,eventName:"preToolUse",currentHash,source:"sessionFlags",enabled:true,trustStatus:config?.["hooks.state"]?.[key]?.trusted_hash===currentHash&&!(real&&scenario==="draft-hook-untrusted")?"trusted":"untrusted"};});
+}
 let pendingApproval = null;
 const send = (o) => process.stdout.write(`${JSON.stringify(o)}\n`);
 const notify = (method, params) => send({ method, params });
@@ -36,6 +64,11 @@ const notify = (method, params) => send({ method, params });
 function runTurn(threadId, turnId, input) {
   const t = threads.get(threadId);
   notify("turn/started", { threadId, turn: { id: turnId, items: [], itemsView: "notLoaded", status: "inProgress", error: null, startedAt: 1, completedAt: null, durationMs: null } });
+  if (scenario === "draft-quiet-fail" && t.draft) {
+    t.turns.find((x) => x.id === turnId).status = "failed";
+    notify("turn/completed", { threadId, turn: { id: turnId, items: [], itemsView: "notLoaded", status: "failed", error: { message: "failed to load workspace requirements" }, startedAt: 1, completedAt: 2, durationMs: 1 } });
+    return;
+  }
   notify("item/completed", { threadId, turnId, completedAtMs: Date.now(), item: { type: "userMessage", id: `u-${turnId}`, clientId: input.clientUserMessageId, content: input.input } });
   notify("item/started", { threadId, turnId, startedAtMs: Date.now(), item: { type: "agentMessage", id: `a-${turnId}`, text: "", phase: null, memoryCitation: null, delivery: null, questions: null } });
   notify("item/agentMessage/delta", { threadId, turnId, itemId: `a-${turnId}`, delta: "正在" });
@@ -48,9 +81,11 @@ function runTurn(threadId, turnId, input) {
     notify("turn/completed", { threadId, turn: { id: turnId, items: [], itemsView: "notLoaded", status, error: extra.error ?? null, startedAt: 1, completedAt: 2, durationMs: 1 } });
   };
   if (scenario === "approval") {
-    notify("item/started", { threadId, turnId, startedAtMs: Date.now(), item: { type: "commandExecution", id: `c-${turnId}`, command: "npm test", cwd: t.cwd, status: "inProgress", commandActions: [], aggregatedOutput: null, exitCode: null, durationMs: null, processId: null, source: "agent", pluginId: null, scriptPath: null } });
+    // FAKE_APPROVAL_COMMAND / FAKE_APPROVAL_METHOD：问答出稿用例换成「申请到沙箱外执行」的命令或别的审批类型
+    const command = process.env.FAKE_APPROVAL_COMMAND ?? "npm test", method = process.env.FAKE_APPROVAL_METHOD ?? "item/commandExecution/requestApproval";
+    notify("item/started", { threadId, turnId, startedAtMs: Date.now(), item: { type: "commandExecution", id: `c-${turnId}`, command, cwd: t.cwd, status: "inProgress", commandActions: [], aggregatedOutput: null, exitCode: null, durationMs: null, processId: null, source: "agent", pluginId: null, scriptPath: null } });
     pendingApproval = { id: `srv-${turnId}`, finish, threadId, turnId };
-    send({ id: pendingApproval.id, method: "item/commandExecution/requestApproval", params: { kind: "command", threadId, turnId, itemId: `c-${turnId}`, startedAtMs: Date.now(), environmentId: null, command: "npm test", cwd: t.cwd, reason: "运行测试" } });
+    send({ id: pendingApproval.id, method, params: { kind: "command", threadId, turnId, itemId: `c-${turnId}`, startedAtMs: Date.now(), environmentId: null, command, cwd: t.cwd, reason: "运行测试", ...(process.env.FAKE_APPROVAL_NETWORK ? { networkApprovalContext: { host: "example.com", protocol: "https" } } : {}) } });
     return;
   }
   if (scenario === "user-input") {
@@ -63,16 +98,19 @@ function runTurn(threadId, turnId, input) {
   }
   if (scenario.startsWith("elicitation")) {
     pendingApproval = { id: `srv-${turnId}`, finish, threadId, turnId, elicitation: true };
+    const serverName = process.env.FAKE_ELICITATION_SERVER ?? "cua_repl";
+    const toolName = process.env.FAKE_ELICITATION_TOOL;
     send({ id: pendingApproval.id, method: "mcpServer/elicitation/request", params: {
       threadId, turnId: scenario === "elicitation-null-turn" ? null : scenario === "elicitation-wrong-turn" ? "another-turn" : turnId,
-      serverName: "cua_repl", mode: "form", message: 'Allow Computer Use to use "Finder"?',
+      serverName, mode: "form", message: toolName ? `Allow the ${serverName} MCP server to run tool "${toolName}"?` : serverName === "platform_browser" ? "Allow platform_browser to call browser?" : 'Allow Computer Use to use "Finder"?',
       requestedSchema: { type: "object", properties: scenario === "elicitation-fields" ? { name: { type: "string" } } : scenario === "elicitation-form" ? {
         env: { type: "string", title: "环境", oneOf: [{ const: "prod", title: "生产" }, { const: "stg", title: "预发" }] },
         regions: { type: "array", title: "区域", items: { type: "string", enum: ["cn", "us"] } },
         dry: { type: "boolean", title: "只演练" },
         retries: { type: "integer", title: "重试次数" }
       } : scenario === "elicitation-nested" ? { cfg: { type: "object", properties: {} } } : {}, required: scenario === "elicitation-form" ? ["env", "regions"] : [] },
-      _meta: { codex_approval_kind: "mcp_tool_call", connector_id: "computer-use", connector_name: "Computer Use", persist: ["session", "always"], riskLevel: "low", tool_name: "get_app", tool_params: { app: "com.apple.finder" } }
+      _meta: toolName ? { codex_approval_kind: "mcp_tool_call", tool_name: toolName, persist: ["session", "always"], tool_params: {} }
+        : { codex_approval_kind: "mcp_tool_call", connector_id: "computer-use", connector_name: "Computer Use", persist: ["session", "always"], riskLevel: "low", tool_name: "get_app", tool_params: { app: "com.apple.finder" } }
     } });
     if (scenario === "elicitation-resolved") setTimeout(() => {
       notify("serverRequest/resolved", { threadId, requestId: pendingApproval.id });
@@ -100,6 +138,7 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       }
       const { finish, threadId, turnId } = pendingApproval;
       pendingApproval = null;
+      approvalResponses.push(m.result ?? null);
       const accepted = m.result?.decision === "accept";
       notify("item/completed", { threadId, turnId, completedAtMs: Date.now(), item: { type: "commandExecution", id: `c-${turnId}`, command: "npm test", cwd: "/", status: accepted ? "completed" : "declined", commandActions: [], aggregatedOutput: accepted ? "ok" : null, exitCode: accepted ? 0 : null, durationMs: 1, processId: null, source: "agent", pluginId: null, scriptPath: null } });
       setTimeout(() => finish("completed"), 5);
@@ -117,17 +156,25 @@ createInterface({ input: process.stdin }).on("line", (line) => {
     case "config/read": return reply({ config: { model: "gpt-fake", approval_policy: "never", sandbox_mode: "danger-full-access", mcp_servers: { demo: {} } } });
     case "account/rateLimits/read": return reply({ rateLimits: { primary: { usedPercent: 29, windowDurationMins: 300, resetsAt: 1790843529 }, secondary: { usedPercent: 50, windowDurationMins: 10080, resetsAt: 1791335617 }, planType: "plus" }, accountId: "acct-fake" });
     case "thread/start": {
-      if (!m.params.sandbox || !m.params.approvalPolicy) return fail("permissions must be explicit");
+      // 钩子资格预检：临时 thread，不带权限、不进 thread 列表
+      if (m.params.ephemeral === true && !m.params.sandbox && m.params.permissions === undefined) { const id = `eph-${ephemerals.size + 1}`; ephemerals.set(id, { id, config: m.params.config }); return reply({ thread: { id, parentThreadId: null } }); }
+      const draft = typeof m.params.permissions === "string", rejected = draftRejection(m.params);
+      if (rejected) return fail(rejected);
+      if (!draft && !m.params.sandbox || !m.params.approvalPolicy) return fail("permissions must be explicit");
       const id = `${process.env.FAKE_THREAD_PREFIX ?? ""}thr-${threads.size + 1}`;
-      threads.set(id, { id, cwd: m.params.cwd, turns: [] });
+      threads.set(id, { id, cwd: m.params.cwd, turns: [], draft, config: m.params.config });
       if(scenario==="unknown-create")return fail("creation outcome unknown");
-      instructions.push({ method: "thread/start", threadId: id, model: m.params.model, developerInstructions: m.params.developerInstructions ?? null, runtimeWorkspaceRoots: m.params.runtimeWorkspaceRoots, config: m.params.config, dynamicTools: m.params.dynamicTools, selectedCapabilityRoots: m.params.selectedCapabilityRoots, environments: m.params.environments, sandbox: m.params.sandbox, approvalPolicy: m.params.approvalPolicy, approvalsReviewer: m.params.approvalsReviewer });
-      return reply({ thread: { id, parentThreadId: null }, model: scenario==="eval-model-ignored"?"gpt-other":(m.params.model ?? "gpt-fake"), reasoningEffort: "low", ...policyResponse(m.params) });
+      instructions.push({ method: "thread/start", threadId: id, model: m.params.model, developerInstructions: m.params.developerInstructions ?? null, runtimeWorkspaceRoots: m.params.runtimeWorkspaceRoots, config: m.params.config, dynamicTools: m.params.dynamicTools, selectedCapabilityRoots: m.params.selectedCapabilityRoots, environments: m.params.environments, sandbox: m.params.sandbox, approvalPolicy: m.params.approvalPolicy, approvalsReviewer: m.params.approvalsReviewer, permissions: m.params.permissions });
+      return reply({ thread: { id, parentThreadId: null }, model: scenario==="eval-model-ignored"?"gpt-other":(m.params.model ?? "gpt-fake"), reasoningEffort: "low", ...(draft ? draftPolicy(m.params) : policyResponse(m.params)) });
     }
     case "thread/resume": {
       const t = threads.get(m.params.threadId);
       if (!t) return fail("thread not found");
-      instructions.push({ method: "thread/resume", threadId: t.id, model: m.params.model, developerInstructions: m.params.developerInstructions ?? null, runtimeWorkspaceRoots: m.params.runtimeWorkspaceRoots, config: m.params.config, dynamicTools: m.params.dynamicTools, selectedCapabilityRoots: m.params.selectedCapabilityRoots, environments: m.params.environments, sandbox: m.params.sandbox, approvalPolicy: m.params.approvalPolicy, approvalsReviewer: m.params.approvalsReviewer });
+      const draft = typeof m.params.permissions === "string", rejected = draftRejection(m.params);
+      if (rejected) return fail(rejected);
+      t.draft = draft; t.config = m.params.config;
+      instructions.push({ method: "thread/resume", threadId: t.id, model: m.params.model, developerInstructions: m.params.developerInstructions ?? null, runtimeWorkspaceRoots: m.params.runtimeWorkspaceRoots, config: m.params.config, dynamicTools: m.params.dynamicTools, selectedCapabilityRoots: m.params.selectedCapabilityRoots, environments: m.params.environments, sandbox: m.params.sandbox, approvalPolicy: m.params.approvalPolicy, approvalsReviewer: m.params.approvalsReviewer, permissions: m.params.permissions });
+      if (draft) return reply({ thread: { id: t.id }, model: "gpt-fake", ...draftPolicy(m.params) });
       return reply({ thread: { id: scenario==="checkpoint-foreign-resume"&&!t.turns.length?"foreign-thread":t.id }, model: scenario==="eval-model-ignored"||scenario==="resume-model-ignored"&&t.turns.length?"gpt-other":scenario==="resume-model-missing"&&t.turns.length?undefined:scenario==="checkpoint-model-ignored"?"gpt-other":scenario==="checkpoint-model-default"?(m.params.model??"gpt-other"):"gpt-fake", ...policyResponse(m.params) });
     }
     case "thread/archive":
@@ -182,6 +229,8 @@ createInterface({ input: process.stdin }).on("line", (line) => {
       return reply({ data: m.params.sortDirection === "desc" ? data.reverse() : data, nextCursor: null });
     }
     case "thread/unsubscribe": unsubscribed.push(m.params.threadId); return reply({ status: "unsubscribed" });
+    case "hooks/list": { const real = threads.get(m.params.threadId), t = real ?? ephemerals.get(m.params.threadId); if (!t) return fail("thread not found"); return reply({ data: [{ hooks: listedHooks(t.config, !!real), errors: [] }] }); }
+    case "debug/approvals": return reply({ responses: approvalResponses });
     case "debug/instructions": return reply({ calls: instructions });
     case "debug/elicitations": return reply({ responses: elicitationResponses });
     case "debug/unsubscribed": return reply({ threads: unsubscribed });

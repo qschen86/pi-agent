@@ -428,6 +428,79 @@ export class AttachmentStore {
     }
     return out;
   }
+  /** Public metadata only; never includes another session's uploads or draft ownership. */
+  listSession(sessionId: string): ImageAttachment[] {
+    if (!sessionId) return [];
+    return this.all().filter(r => r.sessions.includes(sessionId)).map(r => this.public(r));
+  }
+  /** Host-only lookup. A known ID never substitutes for ownership or a durable session reference. */
+  ownedHistory(owner: string, currentSessionId: string, attachmentId?: string) {
+    if (!owner || !currentSessionId) return [];
+    const records = attachmentId === undefined ? this.all() : [this.record(attachmentId)];
+    return records.flatMap(r => {
+      if (r.owner !== owner || !r.sessions.length || r.sessions.includes(currentSessionId)) return [];
+      if (attachmentId === undefined && !existsSync(this.file(r.attachmentId, "bin"))) return [];
+      return [{ attachment: this.public(r), sessionIds: [...r.sessions] }];
+    });
+  }
+  /** 接续 / 升级（开始改）后将来源会话已关联的附件引用继承到新会话，同时物化文档附件供本地读取。 */
+  inheritSession(fromSessionId: string, toSessionId: string): ImageAttachment[] {
+    if (!fromSessionId || !toSessionId || fromSessionId === toSessionId) return [];
+    const inherited: ImageAttachment[] = [];
+    const fileIds: string[] = [];
+    for (const r of this.all()) {
+      if (!r.sessions.includes(fromSessionId)) continue;
+      if (!r.sessions.includes(toSessionId)) {
+        r.sessions.push(toSessionId);
+        this.save(r);
+      }
+      inherited.push(this.public(r));
+      if (isFileAttachment(r)) fileIds.push(r.attachmentId);
+    }
+    for (const id of fileIds) {
+      try { this.materializeSessionFiles([id], toSessionId); } catch { /* 缺失原件时不阻断其余附件继承 */ }
+    }
+    return inherited;
+  }
+  /** 兼容历史已发生的接续 / 升级会话：按 handoff 边集合一次性幂等补齐缺失的会话附件引用。 */
+  backfillHandoffReferences(edges: ReadonlyArray<{ from: string; to: string }>): number {
+    if (!edges.length) return 0;
+    const nextByFrom = new Map<string, string[]>();
+    for (const { from, to } of edges) {
+      if (!from || !to || from === to) continue;
+      const list = nextByFrom.get(from);
+      if (list) { if (!list.includes(to)) list.push(to); }
+      else nextByFrom.set(from, [to]);
+    }
+    if (!nextByFrom.size) return 0;
+    let added = 0;
+    for (const r of this.all()) {
+      if (!r.sessions.length) continue;
+      const seen = new Set(r.sessions);
+      const queue = [...r.sessions];
+      const appended: string[] = [];
+      while (queue.length) {
+        const cur = queue.shift()!;
+        for (const to of nextByFrom.get(cur) ?? []) {
+          if (seen.has(to)) continue;
+          seen.add(to);
+          r.sessions.push(to);
+          appended.push(to);
+          queue.push(to);
+        }
+      }
+      if (appended.length) {
+        this.save(r);
+        added += appended.length;
+        if (isFileAttachment(r)) {
+          for (const to of appended) {
+            try { this.materializeSessionFiles([r.attachmentId], to); } catch { /* 缺失原件时不阻断启动 */ }
+          }
+        }
+      }
+    }
+    return added;
+  }
   private remove(id: string): void { for (const ext of ["json","bin","webp"]) rmSync(this.file(id, ext), { force: true }); }
   cleanup(now = Date.now()): void {
     for (const r of this.all()) if (!r.sessions.length && Date.parse(r.expiresAt) < now) this.remove(r.attachmentId);

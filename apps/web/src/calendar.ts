@@ -8,7 +8,13 @@
 import type { Note, NoteRepeat } from "./notes.js";
 import { NOTE_REPEAT_WEEKDAYS, noteAutomation } from "./notes.js";
 import { lunarRepeatDay } from "./lunar.js";
-import { BEIJING_OFFSET_MS, beijingDayStartMs, beijingParts } from "./platform-time.js";
+import { zoneDayStartMs, zoneParts, zoneWallMs } from "./platform-time.js";
+import { scheduleTimeZone } from "./schedule-time-zone.js";
+
+// 日程按实例「日程时区」算（默认北京时间；见 schedule-time-zone.ts）：全天日程的零点、周期日程的墙上时间都在这个时区里推进，处理夏令时。
+const dayStartMs = (day: string) => zoneDayStartMs(day, scheduleTimeZone());
+const wallParts = (value: number | string) => zoneParts(value, scheduleTimeZone());
+const wallMs = (year: number, month: number, day: number, hour = 0, minute = 0, second = 0) => zoneWallMs(scheduleTimeZone(), year, month, day, hour, minute, second);
 import { noteRemindOffsetLabel, noteReminderInstant } from "./note-reminder.js";
 
 export type CalendarEventSource = "pi" | "google" | "agent";
@@ -86,7 +92,7 @@ export function noteEventTitle(text: string): string {
  * - 只有 end：end - 1h 到 end；
  * - 两者都有：按区间；如果历史数据里 end <= start，按 start + 1h 兜底。
  * - repeats 里的每一天各派生一条同日历块：时延沿用 start → end（没有 end 时 1h）；
- * - repeat 是周期安排：第一次照上面的规则，之后按北京时间墙上时间每天 / 每周 / 每月 / 每年推进；
+ * - repeat 是周期安排：第一次照上面的规则，之后按日程时区的墙上时间每天 / 每周 / 每月 / 每年推进；
  *   给了 range 时只展开与区间相交的那几次，没有 range 时最多展开两年（until / count 优先）；
  * - 没有可用时间：不形成日程。
  */
@@ -105,7 +111,7 @@ function withEventReminders(note: Note, events: CalendarEvent[]): CalendarEvent[
   if (!remind) return events;
   return events.map((event) => {
     const allDay = event.allDay === true;
-    const dayStart = allDay ? beijingDayStartMs(event.start.slice(0, 10)) : undefined;
+    const dayStart = allDay ? dayStartMs(event.start.slice(0, 10)) : undefined;
     // 只有截止时间的日程按截止提前（「周五 20:30 前」），其余按开始时间。
     const anchor = allDay ? dayStart! : Date.parse(note.schedule?.start ? event.start : event.end);
     const reminders = remind.offsets
@@ -175,7 +181,7 @@ function byDayOffsets(repeat: NoteRepeat): number[] {
   return [...new Set((repeat.byDay ?? []).map((day) => NOTE_REPEAT_WEEKDAYS.indexOf(day)).filter((o) => o >= 0))].sort((a, b) => a - b);
 }
 
-/** 北京日期（年 / 月 / 日）是周几，周一 = 0。 */
+/** 日程时区的日期（年 / 月 / 日）是周几，周一 = 0。 */
 function weekdayOffset(year: number, month: number, day: number): number {
   return (new Date(Date.UTC(year, month - 1, day)).getUTCDay() + 6) % 7;
 }
@@ -194,39 +200,40 @@ function byDayDelta(year: number, month: number, day: number, repeat: NoteRepeat
 function byDayStartIndex(year: number, month: number, day: number, repeat: NoteRepeat, fromMs: number): number {
   const offsets = byDayOffsets(repeat);
   const a = weekdayOffset(year, month, day);
-  const mondayMs = Date.UTC(year, month - 1, day) - BEIJING_OFFSET_MS - a * DAY_MS;
+  const mondayMs = wallMs(year, month, day - a);
   const week = Math.max(0, Math.floor((fromMs - mondayMs) / (7 * (repeat.interval ?? 1) * DAY_MS)) - 1);
   if (week === 0) return 0;
   return offsets.filter((o) => o >= a).length + (week - 1) * offsets.length;
 }
 
-/** 第 index 次（从 0 开始）的绝对时刻：按第一次的北京时间墙上时间推进。 */
+/** 第 index 次（从 0 开始）的绝对时刻：按第一次在日程时区里的墙上时间推进（跨夏令时仍是同一个钟点）。 */
 function repeatInstant(anchorMs: number, repeat: NoteRepeat, index: number): number {
-  const p = beijingParts(anchorMs);
+  const p = wallParts(anchorMs);
   if (!p) return NaN;
   if (repeat.lunar) {
     const day = lunarRepeatDay(`${String(p.year).padStart(4, "0")}-${String(p.month).padStart(2, "0")}-${String(p.day).padStart(2, "0")}`, repeat, index);
-    return Date.parse(`${day}T00:00:00Z`) + (p.hour * 3600 + p.minute * 60 + p.second) * 1000 - BEIJING_OFFSET_MS;
+    const [y, m, d] = day.split("-").map(Number) as [number, number, number];
+    return wallMs(y, m, d, p.hour, p.minute, p.second);
   }
-  if (repeat.byDay?.length) return Date.UTC(p.year, p.month - 1, p.day + byDayDelta(p.year, p.month, p.day, repeat, index), p.hour, p.minute, p.second) - BEIJING_OFFSET_MS;
+  if (repeat.byDay?.length) return wallMs(p.year, p.month, p.day + byDayDelta(p.year, p.month, p.day, repeat, index), p.hour, p.minute, p.second);
   const step = (repeat.interval ?? 1) * index;
-  if (repeat.freq === "daily") return Date.UTC(p.year, p.month - 1, p.day + step, p.hour, p.minute, p.second) - BEIJING_OFFSET_MS;
-  if (repeat.freq === "weekly") return Date.UTC(p.year, p.month - 1, p.day + 7 * step, p.hour, p.minute, p.second) - BEIJING_OFFSET_MS;
-  return addBeijingMonths(p.year, p.month, p.day, p.hour, p.minute, p.second, (repeat.freq === "monthly" ? step : 12 * step));
+  if (repeat.freq === "daily") return wallMs(p.year, p.month, p.day + step, p.hour, p.minute, p.second);
+  if (repeat.freq === "weekly") return wallMs(p.year, p.month, p.day + 7 * step, p.hour, p.minute, p.second);
+  return addZoneMonths(p.year, p.month, p.day, p.hour, p.minute, p.second, (repeat.freq === "monthly" ? step : 12 * step));
 }
 
-function addBeijingMonths(year: number, month: number, day: number, hour: number, minute: number, second: number, months: number): number {
+function addZoneMonths(year: number, month: number, day: number, hour: number, minute: number, second: number, months: number): number {
   const total = year * 12 + (month - 1) + months;
   const y = Math.floor(total / 12), m = total - y * 12;
   const last = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
-  return Date.UTC(y, m, Math.min(day, last), hour, minute, second) - BEIJING_OFFSET_MS;
+  return wallMs(y, m + 1, Math.min(day, last), hour, minute, second);
 }
 
 /** 估算第一次要检查的序号：从区间起点往前退一次，避免从很多年前的第一次开始空转。 */
 function repeatStartIndex(anchorMs: number, repeat: NoteRepeat, fromMs: number | undefined): number {
   if (fromMs === undefined || fromMs <= anchorMs || repeat.lunar) return 0;
   if (repeat.byDay?.length) {
-    const p = beijingParts(anchorMs);
+    const p = wallParts(anchorMs);
     return p ? byDayStartIndex(p.year, p.month, p.day, repeat, fromMs) : 0;
   }
   const interval = repeat.interval ?? 1;
@@ -234,7 +241,7 @@ function repeatStartIndex(anchorMs: number, repeat: NoteRepeat, fromMs: number |
     const stepMs = (repeat.freq === "daily" ? DAY_MS : 7 * DAY_MS) * interval;
     return Math.max(0, Math.floor((fromMs - anchorMs) / stepMs) - 1);
   }
-  const a = beijingParts(anchorMs), f = beijingParts(fromMs);
+  const a = wallParts(anchorMs), f = wallParts(fromMs);
   if (!a || !f) return 0;
   const stride = (repeat.freq === "monthly" ? 1 : 12) * interval;
   return Math.max(0, Math.floor(((f.year - a.year) * 12 + (f.month - a.month)) / stride) - 1);
@@ -242,7 +249,7 @@ function repeatStartIndex(anchorMs: number, repeat: NoteRepeat, fromMs: number |
 
 function repeatUntilMs(repeat: NoteRepeat): number | undefined {
   if (repeat.until === undefined) return undefined;
-  return dayPattern.test(repeat.until) ? beijingDayStartMs(repeat.until) + DAY_MS - 1 : Date.parse(repeat.until);
+  return dayPattern.test(repeat.until) ? dayStartMs(repeat.until) + DAY_MS - 1 : Date.parse(repeat.until);
 }
 
 function repeatCount(repeat: NoteRepeat): number {
@@ -291,17 +298,17 @@ function repeatedAllDayEvents(note: Note, repeat: NoteRepeat, window: CalendarWi
   if (!first) return [];
   const span = startDay && endDay && endDay >= startDay ? dayGap(startDay, endDay) + 1 : 1;
   const untilDay = repeat.until && dayPattern.test(repeat.until) ? repeat.until : undefined;
-  const untilMs = untilDay ? beijingDayStartMs(untilDay) + DAY_MS - 1 : undefined;
+  const untilMs = untilDay ? dayStartMs(untilDay) + DAY_MS - 1 : undefined;
   const limit = repeatCount(repeat);
   const events: CalendarEvent[] = [];
   const startIndex = repeatDayIndex(first, repeat, window?.fromMs);
-  const firstMs = beijingDayStartMs(first);
+  const firstMs = dayStartMs(first);
   const horizonMs = firstMs + REPEAT_HORIZON_MS;
   for (let index = startIndex; index < limit; index++) {
     const day = repeatDay(first, repeat, index);
-    const startMs = beijingDayStartMs(day);
+    const startMs = dayStartMs(day);
     const endDayExclusive = shiftDate(day, span);
-    const endMs = beijingDayStartMs(endDayExclusive);
+    const endMs = dayStartMs(endDayExclusive);
     if (untilDay !== undefined && day > untilDay) break;
     if (window) {
       if (endMs <= window.fromMs) continue;
@@ -331,7 +338,7 @@ function repeatDay(anchorDay: string, repeat: NoteRepeat, index: number): string
 }
 
 function repeatDayIndex(firstDay: string, repeat: NoteRepeat, fromMs: number | undefined): number {
-  const firstMs = beijingDayStartMs(firstDay);
+  const firstMs = dayStartMs(firstDay);
   if (fromMs === undefined || fromMs <= firstMs || repeat.lunar) return 0;
   if (repeat.byDay?.length) {
     const [y, m, d] = firstDay.split("-").map(Number) as [number, number, number];
@@ -343,7 +350,7 @@ function repeatDayIndex(firstDay: string, repeat: NoteRepeat, fromMs: number | u
     return Math.max(0, Math.floor((fromMs - firstMs) / stepMs) - 1);
   }
   const [year, month] = firstDay.split("-").map(Number) as [number, number];
-  const f = beijingParts(fromMs);
+  const f = wallParts(fromMs);
   if (!f) return 0;
   const stride = (repeat.freq === "monthly" ? 1 : 12) * interval;
   return Math.max(0, Math.floor(((f.year - year) * 12 + (f.month - month)) / stride) - 1);
@@ -362,7 +369,7 @@ function noteRepeatLastEnd(note: Note, repeat: NoteRepeat): number | undefined {
     const span = startDay && endDay && endDay >= startDay ? dayGap(startDay, endDay) + 1 : 1;
     const lastIndex = repeat.count !== undefined ? repeat.count - 1 : repeatLastIndex(first, repeat, untilMs!);
     if (lastIndex < 0) return undefined;
-    return beijingDayStartMs(shiftDate(repeatDay(first, repeat, lastIndex), span));
+    return dayStartMs(shiftDate(repeatDay(first, repeat, lastIndex), span));
   }
   const rawStart = schedule.start ? Date.parse(schedule.start) : NaN;
   const rawEnd = schedule.end ? Date.parse(schedule.end) : NaN;
@@ -389,7 +396,7 @@ function repeatLastIndex(firstDay: string, repeat: NoteRepeat, untilMs: number):
   const startIndex = repeatDayIndex(firstDay, repeat, untilMs);
   let last = startIndex - 1;
   for (let index = startIndex; index < MAX_REPEAT_OCCURRENCES * 20; index++) {
-    if (beijingDayStartMs(repeatDay(firstDay, repeat, index)) > untilMs) break;
+    if (dayStartMs(repeatDay(firstDay, repeat, index)) > untilMs) break;
     last = index;
   }
   return last;
@@ -402,7 +409,7 @@ export function noteCalendarEvent(note: Note): CalendarEvent | null {
 
 /**
  * 日程是否已经过去。日程没有「完成」概念，只看时间：最后一次结束时间不晚于现在就是已过期。
- * 全天日程的 end 是排他日期，跨过那一天（北京时间次日零点）才算过期。
+ * 全天日程的 end 是排他日期，跨过那一天（日程时区次日零点）才算过期。
  * 一直重复、没有 until / count 的周期日程不算过期。
  */
 export function noteScheduleExpired(note: Note, now = Date.now()): boolean {
@@ -448,9 +455,9 @@ function allDayEvents(note: Note): CalendarEvent[] {
 }
 
 function eventTime(value: string): number {
-  // 全天事件是 YYYY-MM-DD：按北京时间的零点参与区间比较（日历口径统一北京时间）。
+  // 全天事件是 YYYY-MM-DD：按日程时区的零点参与区间比较。
   const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value);
-  return dateOnly ? beijingDayStartMs(value) : Date.parse(value);
+  return dateOnly ? dayStartMs(value) : Date.parse(value);
 }
 
 /** 事件与 [from, to) 有交集；Google 全天事件的排他 end 仍按同一套时间比较。 */

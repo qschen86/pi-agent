@@ -1,11 +1,11 @@
-import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelInvocationPort, ModelResponse, RoleModelConfig } from "@pi-agent/model-port";
 import { RuntimeSessionManager } from "../src/manager.js";
-import { MAX_REPLIES, QUICK_REPLY_CONFIG, RETRY_REPLY, deploymentQuickReply, lastAssistantMessage, lastDeploymentOutcome, canonicalizeQuickActions, quickReplyPrompt, quotaInterruptedReplies, validateQuickReplies, withDeploymentPriority } from "../src/quick-replies.js";
+import { MAX_REPLIES, QUICK_REPLY_CONFIG, RETRY_REPLY, deploymentQuickReply, lastAssistantMessage, lastDeploymentOutcome, canonicalizeQuickActions, isUpgradeConsent, asksToStartChange, quickReplyPrompt, quotaInterruptedReplies, validateQuickReplies, withDeploymentPriority } from "../src/quick-replies.js";
 import type { ProjectedEvent } from "../src/types.js";
 import type { QuickReplyResult } from "../src/quick-replies.js";
 import { FakeDriver, ev, until, tick } from "./fake-driver.js";
@@ -40,6 +40,9 @@ async function finishedTurn(text = "有两个方案：A（推荐）复用标题�
 const ARCHIVE_REPLY = deploymentQuickReply({ kind: "success", eventKey: "", headline: "" });
 const REDEPLOY_REPLY = deploymentQuickReply({ kind: "failed", eventKey: "", headline: "" });
 const quickCalls = () => port.complete.mock.calls.filter(([c]) => (c as RoleModelConfig).role === "quickReply");
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe("quick reply contract", () => {
   it("clamps long fields, drops duplicates and keeps at most three", () => {
@@ -78,7 +81,7 @@ describe("quick reply contract", () => {
     const p = quickReplyPrompt("A 还是 B？");
     expect(p).toContain("- detail：");
     expect(p).toContain('"detail":"…"');
-    expect(QUICK_REPLY_CONFIG.promptVersion).toBe("quick-reply@7");
+    expect(QUICK_REPLY_CONFIG.promptVersion).toBe("quick-reply@8");
   });
 
   it("gives every platform-built reply a fixed detail", () => {
@@ -120,6 +123,61 @@ describe("quick reply contract", () => {
     expect(build.find((r) => r.action === "deploy")?.label).toBe("提交并部署");
     expect(quickReplyPrompt("要我开始改吗？", undefined, { chat: true })).toContain('"action":"upgrade"');
     expect(quickReplyPrompt("要我开始改吗？")).not.toContain('"action":"upgrade"（');
+  });
+
+  it("开始改的同意判定（2026-12-16 放宽）：助手问过要不要开始改时，带选择 / 附加要求的同意也算；推迟、否定、提问、助手没问都不算", () => {
+    const ask = "两种做法：1）运行中一直砸；2）只在开始时砸一下。你选哪一种？要我开始改吗？";
+    const none: [] = [];
+    const yes = (t: string, a = ask) => isUpgradeConsent(t, none, a);
+    // 线上那次：第 1 轮带选择的同意、第 2 轮「继续…改吧」都该直接换
+    expect(yes("选运行中一直砸，砸完停一下再继续；开始改吧，改完截图对比给我")).toBe(true);
+    expect(yes("继续按刚才定好的方案改吧。")).toBe(true);
+    expect(yes("开始改吧，就按你说的三项优先级来，三处代码都改好并补上回归测试。")).toBe(true);
+    expect(yes("好的")).toBe(true);
+    expect(yes("选 2，动手吧")).toBe(true);
+    expect(yes("按方案 A 来")).toBe(true);
+    // 不换：推迟 / 否定 / 提问 / 没有开工意思
+    expect(yes("开始改之前先看看设置页现在的代码")).toBe(false);
+    expect(yes("先别改，再说说别的做法")).toBe(false);
+    expect(yes("等等，我再想想")).toBe(false);
+    expect(yes("不用改了")).toBe(false);
+    expect(yes("可以开始改吗？会影响夜间模式吗")).toBe(false);
+    expect(yes("会影响夜间模式吗？")).toBe(false);
+    expect(yes("好的，顺便把标题也改了")).toBe(false);
+    // 助手没问要不要开始改、也没有「开始改」推荐：一律不换
+    expect(yes("开始改吧", "设置页的代码在 settings.js。")).toBe(false);
+    expect(yes("好的", "")).toBe(false);
+    // 有「开始改」推荐时不看助手原文；点带选择的推荐按原文匹配
+    const ups = [{ label: "选 1 开始改", text: "选方案 1：运行中一直砸，开始改", action: "upgrade" as const }];
+    expect(isUpgradeConsent("选方案 1：运行中一直砸，开始改", ups, "")).toBe(true);
+    expect(isUpgradeConsent("改吧", ups, "")).toBe(true);
+    // 助手问法
+    expect(asksToStartChange("……要我开始改吗？")).toBe(true);
+    expect(asksToStartChange("需要我动手实现吗？")).toBe(true);
+    expect(asksToStartChange("要我直接改吗")).toBe(true);
+    expect(asksToStartChange("你已经同意了，平台会把这段对话交给可以改文件的状态继续。")).toBe(false);
+  });
+
+  it("开始改的同意判定前后端同口径：runtime-detail.js 里的正则与 quick-replies.ts 逐字相同", () => {
+    const ts = readFileSync(new URL("../src/quick-replies.ts", import.meta.url), "utf8");
+    const js = readFileSync(new URL("../../../apps/web/public/runtime-detail.js", import.meta.url), "utf8");
+    for (const name of ["UPGRADE_YES", "UPGRADE_GO", "UPGRADE_HOLD", "UPGRADE_QUESTION", "ASK_TO_START"]) {
+      const a = ts.match(new RegExp(`^const ${name} = (.+);$`, "m"))?.[1];
+      const b = js.match(new RegExp(`^const RT_${name} = (.+);$`, "m"))?.[1];
+      expect(a, name).toBeTruthy();
+      expect(b, name).toBe(a);
+    }
+  });
+
+  it("问答会话里带方案选择的「开始改」推荐保留自己的名字、各自保留；单纯同意统一叫「开始改」", () => {
+    const result = { state: "ready" as const, eventKey: "e", replies: [
+      { label: "选 1 开始改", text: "选方案 1：运行中一直砸，开始改", action: "upgrade" as const },
+      { label: "选 2 开始改", text: "选方案 2：只在开始时砸一下，开始改", action: "upgrade" as const },
+      { label: "好", text: "好的，开始改", action: "upgrade" as const }
+    ] };
+    const chat = canonicalizeQuickActions(result, { chat: true }).replies;
+    expect(chat.map((r) => [r.label, r.action])).toEqual([["选 1 开始改", "upgrade"], ["选 2 开始改", "upgrade"], ["开始改", "upgrade"]]);
+    expect(quickReplyPrompt("选哪个？要我开始改吗？", undefined, { chat: true })).toContain("选方案 A，开始改");
   });
 
   it("infers archive for replies whose whole intent is archiving", () => {
@@ -216,16 +274,24 @@ describe("manager quick replies", () => {
     t.finish({ status: "completed" });
     await until(() => quickCalls().length === 1);
     const [config, call] = quickCalls()[0]!;
-    expect(config).toBe(QUICK_REPLY_CONFIG);
+    expect(config).toMatchObject({ role: QUICK_REPLY_CONFIG.role, schemaVersion: "turn-assist@1" });
     expect(config).toMatchObject({ provider: "deepseek", model: "deepseek-flash", thinking: "off" });
     expect((call as { prompt: string }).prompt).toContain("A（推荐）复用标题模型端口");
     const result = await mgr.quickReplies(id);
-    expect(result).toEqual({ state: "ready", eventKey: "codex:item:a1", replies: OPTIONS });
+    expect(result).toEqual({ state: "ready", eventKey: "codex:item:a1", replies: OPTIONS.map(r => ({ ...r, sourceModel: "deepseek-flash" })) });
     // 普通建议没有 action：列表不显示推荐操作标签
     expect((await mgr.directory({ source: "chat", includeHistory: false })).entries.find(e => e.id === id)?.quickAction).toBeUndefined();
     await mgr.quickReplies(id);
     expect(quickCalls()).toHaveLength(1);
     expect(mgr.store.binding(id)!.status).toBe("idle");
+  });
+
+  it("does not infer a source from the default config or generated text if the response has no model metadata", async () => {
+    const { id, t } = await finishedTurn();
+    quick.mockResolvedValueOnce({ text: JSON.stringify({ replies: [{ ...OPTIONS[0], sourceModel: "deepseek-flash" }] }), durationMs: 1 });
+    t.finish({ status: "completed" });
+    await until(() => quickCalls().length === 1);
+    expect((await mgr.quickReplies(id)).replies).toEqual([OPTIONS[0]]);
   });
 
   it("serves platform fallback replies after a quota interruption without calling DeepSeek Flash", async () => {
@@ -298,7 +364,7 @@ describe("manager quick replies", () => {
     expect(canonicalizeQuickActions({ ...model, deployment: "failed" }, { worktree: true }).replies[0]!.label).toBe("重新部署");
   });
 
-  it("列表标记本轮任意非空普通推荐，任意位置的部署或归档都排除", async () => {
+  it("列表「等待选择」只看第一条推荐：第一条是普通推荐就标，后面带部署或归档也不影响", async () => {
     const { id, t } = await finishedTurn("请选择下一步");
     t.finish({ status: "completed" });
     await until(() => mgr.store.binding(id)!.status === "idle");
@@ -315,9 +381,18 @@ describe("manager quick replies", () => {
     }
     mgr.noteQuickAction(id, { state: "unavailable", replies: [] }, { persist: true });
     expect(await choice()).toBe("replies");
+    // 现场：第一条普通推荐、第二条归档、第三条普通推荐 → 仍是「等待选择」，不能落回「本轮完成」
     for (const action of [undefined, "archive", "deploy"] as const) {
-      mgr.noteQuickAction(id, { state: "ready", eventKey: "codex:item:a1", replies: [...replies.slice(0, 2), { ...replies[2]!, ...(action ? { action } : {}) }] }, { persist: true });
-      expect(await choice()).toBe(action ? undefined : "replies");
+      mgr.noteQuickAction(id, { state: "ready", eventKey: "codex:item:a1", replies: [replies[0]!, { ...replies[1]!, ...(action ? { action } : {}) }, replies[2]!] }, { persist: true });
+      expect(await choice()).toBe("replies");
+      const entry = (await mgr.directory({ source: "chat", includeHistory: false })).entries.find(e => e.id === id);
+      expect(entry?.quickAction).toBeUndefined();
+    }
+    // 第一条本身带操作：列表显示该操作，不标「等待选择」
+    for (const action of ["archive", "deploy"] as const) {
+      mgr.noteQuickAction(id, { state: "ready", eventKey: "codex:item:a1", replies: [{ ...replies[0]!, action }, ...replies.slice(1)] }, { persist: true });
+      expect(await choice()).toBeUndefined();
+      expect((await mgr.directory({ source: "chat", includeHistory: false })).entries.find(e => e.id === id)?.quickAction?.action).toBe(action);
     }
   });
 
@@ -328,8 +403,8 @@ describe("manager quick replies", () => {
     await until(() => mgr.store.binding(id)!.status === "idle");
     const revision = mgr.store.binding(id)!.bindingRevision;
     expect(await mgr.quickReplies(id)).toEqual({ state: "ready", eventKey: "codex:item:a1", replies: [
-      { label: "归档会话", text: "归档这个会话。", action: "archive" },
-      { label: "继续", text: "继续验证这一版。" }
+      { sourceModel: "deepseek-flash", label: "归档会话", text: "归档这个会话。", action: "archive" },
+      { sourceModel: "deepseek-flash", label: "继续", text: "继续验证这一版。" }
     ] });
     // 第一条本身就是 action：列表标签只展示，不提升会话版本；新一轮开始后清除
     expect(mgr.store.binding(id)!.bindingRevision).toBe(revision);
@@ -381,7 +456,9 @@ describe("manager quick replies", () => {
       result: { ...raw, state: "ready" as const, replies: [{ label: "部署上线", text: "可以，空闲时部署。", action: "deploy" as const }, ...raw.replies] }, cacheable: true
     }));
     mgr.setQuickReplyFinalizer(finalizer);
-    quick.mockImplementationOnce(async () => reply([{ label: "采用方案 A", text: "用方案 A", detail: "复用标题模型端口，改动最小。" }]));
+    // The first response is invalid. Only the successful repair's model is authoritative.
+    quick.mockResolvedValueOnce({ ...reply([]), text: "not json", model: "deepseek-flash" })
+      .mockResolvedValueOnce({ ...reply([{ label: "采用方案 A", text: "用方案 A", detail: "复用标题模型端口，改动最小。", sourceModel: "spoof" }]), model: "gemini-3-pro" });
     const sessionEvents: string[] = [];
     mgr.on("session", (u: { platformSessionId: string }) => sessionEvents.push(u.platformSessionId));
     t.finish({ status: "completed" });
@@ -391,6 +468,8 @@ describe("manager quick replies", () => {
     await until(() => !!mgr.store.binding(id)!.quickReplies);
     const stored = mgr.store.binding(id)!.quickReplies!;
     expect(stored).toMatchObject({ eventKey: "codex:item:a1", replies: [{ label: "部署", action: "deploy" }, { label: "采用方案 A", text: "用方案 A", detail: "复用标题模型端口，改动最小。" }] });
+    expect(stored.replies[0]).not.toHaveProperty("sourceModel");
+    expect(stored.replies[1]).toHaveProperty("sourceModel", "gemini-3-pro");
     expect(mgr.store.binding(id)!.bindingRevision).toBe(revision);
     // 随会话详情带出，并推了一次会话更新
     expect((await mgr.view(id)).session.quickReplies?.eventKey).toBe("codex:item:a1");
@@ -455,8 +534,8 @@ describe("manager quick replies", () => {
     await until(() => mgr.store.binding(id)!.status === "idle");
     // 快捷回复里第二条才是归档：胶囊照常提供，但列表标签不能越过排第一的普通建议
     expect(await mgr.quickReplies(id)).toEqual({ state: "ready", eventKey: "codex:item:a1", replies: [
-      { label: "继续验证修复", text: "我继续验证这一版。" },
-      { label: "归档会话", text: "归档这个会话。", action: "archive" }
+      { sourceModel: "deepseek-flash", label: "继续验证修复", text: "我继续验证这一版。" },
+      { sourceModel: "deepseek-flash", label: "归档会话", text: "归档这个会话。", action: "archive" }
     ] });
     expect(mgr.store.binding(id)!.quickAction).toBeUndefined();
     expect((await mgr.directory({ source: "chat", includeHistory: false })).entries.find(e => e.id === id)?.quickAction).toBeUndefined();
@@ -478,7 +557,7 @@ describe("manager quick replies", () => {
     const { id, t } = await finishedTurn("已按请求停止，要继续吗？");
     t.finish({ status: "interrupted", reason: "已按请求停止" });
     await until(() => mgr.store.binding(id)!.status === "interrupted");
-    expect(await mgr.quickReplies(id)).toEqual({ state: "ready", eventKey: "codex:item:a1", replies: OPTIONS });
+    expect(await mgr.quickReplies(id)).toEqual({ state: "ready", eventKey: "codex:item:a1", replies: OPTIONS.map(r => ({ ...r, sourceModel: "deepseek-flash" })) });
     expect(quickCalls()).toHaveLength(1);
   });
 
@@ -494,7 +573,7 @@ describe("manager quick replies", () => {
     quick.mockImplementationOnce(async () => reply([{ label: "部署", text: "部署吧" }]));
     driver.turns[1]!.finish({ status: "completed" });
     await until(() => mgr.store.binding(id)!.status === "idle");
-    expect(await mgr.quickReplies(id)).toEqual({ state: "ready", eventKey: "codex:item:a2", replies: [{ label: "部署", text: "部署吧" }] });
+    expect(await mgr.quickReplies(id)).toEqual({ state: "ready", eventKey: "codex:item:a2", replies: [{ label: "部署", text: "部署吧", sourceModel: "deepseek-flash" }] });
     expect(quickCalls()).toHaveLength(2);
   });
 
@@ -526,8 +605,8 @@ describe("manager quick replies", () => {
     expect(result.eventKey).toBe("codex:item:a2");
     expect(result.replies).toEqual([
       ARCHIVE_REPLY,
-      { label: "继续验证", text: "我继续验证这一版。" },
-      { label: "总结", text: "总结这一轮改动。" }
+      { sourceModel: "deepseek-flash", label: "继续验证", text: "我继续验证这一版。" },
+      { sourceModel: "deepseek-flash", label: "总结", text: "总结这一轮改动。" }
     ]);
   });
 

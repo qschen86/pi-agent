@@ -143,7 +143,10 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   if (m.method === "initialize") return send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { sessionCapabilities: { resume: {} } } } });
   if (m.method === "session/new") return send({ id: m.id, result: { sessionId: "sess-0", modes: { currentModeId: "default" }, configOptions: [] } });
   if (m.method === "session/set_mode") return send({ id: m.id, result: {} });
-  if (m.method === "session/prompt") return send({ id: m.id, result: { stopReason: "end_turn", usage: { inputTokens: 1, outputTokens: 1 } } });
+  if (m.method === "session/prompt") {
+    send({method:"session/update",params:{sessionId:"sess-0",update:{sessionUpdate:"agent_message_chunk",content:{text:"后台任务已启动"}}}});
+    return send({ id: m.id, result: { stopReason: "end_turn", usage: { inputTokens: 1, outputTokens: 1 } } });
+  }
   send({ id: m.id, result: {} });
 });
 `);
@@ -226,6 +229,7 @@ readline.createInterface({input:process.stdin}).on("line", line => {
   if(m.method==="initialize") return send({id:m.id,result:{protocolVersion:1}});
   if(m.method==="session/new") return send({id:m.id,result:{sessionId:"sess-0",modes:{currentModeId:"default"},configOptions:[]}});
   if(m.method==="session/prompt") {
+    send({method:"session/update",params:{sessionId:"sess-0",update:{sessionUpdate:"agent_message_chunk",content:{text:"后台任务已启动"}}}});
     send({id:m.id,result:{stopReason:"end_turn"}});
     setTimeout(()=>send({method:"session/update",params:{sessionId:"sess-0",update:{sessionUpdate:"agent_message_chunk",content:{text:"全部通过"}}}}),20);
     return;
@@ -240,8 +244,8 @@ readline.createInterface({input:process.stdin}).on("line", line => {
     try {
       const h = await live.startTurn({workspace:f.home,prompt:"go",clientMessageId:"original"},sink);
       await h.done;
-      for(let i=0;i<80 && !events.length;i++) await new Promise(r=>setTimeout(r,10));
-      expect(events).toMatchObject([{text:"全部通过",source:"stream",partial:true}]);
+      for(let i=0;i<80 && !events.some(e => e.text === "全部通过");i++) await new Promise(r=>setTimeout(r,10));
+      expect(events.filter(e => e.text === "全部通过")).toMatchObject([{text:"全部通过",source:"stream",partial:true}]);
       // Even after native tasks finish, a snapshot without the streamed final reply cannot settle the channel.
       f.notify(5,1); f.reply(6,1,"第一项通过"); f.notify(7,3); f.reply(8,3,"旧回复");
       expect(await live.readContinuation("sess-0",{previous:"s5i4",toolCallIds:["call-1","call-3"],endedAt:"2026-11-22T06:00:00Z"})).toMatchObject({active:true});

@@ -40,11 +40,13 @@ describe("边界装配", () => {
     }
   });
 
-  it("只读会话没有 bash：不装配、不加工具", async () => {
+  it("只读会话保留读取命令的 bash，不装配后台扩展与控制工具", async () => {
     const boundary = await preparePiChatBoundary({ ...layout(), mode: "pi-read-only" });
     boundaries.push(boundary);
     expect(extensions(boundary.argsPrefix).some((e) => /background/.test(e))).toBe(false);
-    expect(toolList(boundary.argsPrefix).some((t) => /^bash/.test(t))).toBe(false);
+    expect(toolList(boundary.argsPrefix)).toContain("bash");
+    expect(toolList(boundary.argsPrefix)).not.toContain("bash_output");
+    expect(toolList(boundary.argsPrefix)).not.toContain("bash_kill");
   });
 });
 

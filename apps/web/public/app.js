@@ -77,6 +77,11 @@ function h(tag, attrs, ...children) {
   return el;
 }
 
+/** 会话目录首帧的标题。手机顶栏直接搬运这个节点，组件目录也从这里取样。 */
+function rtListTitleHead() {
+  return h("div", { class: "rt-list-head" }, h("h2", {}, _t("会话")));
+}
+
 /** 统一对勾 / 叉号（样式见 styles.css .pi-check / .pi-cross）：全平台不用对勾 / 叉号字符。带 text 时返回「图形 + 文字」两个节点。 */
 function piMark(kind = "check", text) {
   const icon = h("span", { class: kind === "cross" ? "pi-cross" : "pi-check", "aria-hidden": "true" });
@@ -885,9 +890,27 @@ window.addEventListener('pageshow', () => { if (document.visibilityState === 'vi
  */
 const HOME_ROUTE = "#/rt";
 
-function route() {
+function route(event) {
+  // 快速返回时，子页的 hashchange 可能在地址已回到父页后才送达。
+  // 旧导航忽略过期通知，避免重复渲染把已恢复的滚动位置清零。统一路由栈自行合并这些通知。
+  if (!window.piRouter && event?.newURL && event.newURL !== location.href) return;
   // 换地址会触发 hashchange，再走一次路由
   if (!location.hash || location.hash === "#" || location.hash === "#/") { location.replace(HOME_ROUTE); return; }
+  // 旧书签和站内深链只表达打开意图。保留已挂载的来源页，冷启动以会话列表为底。
+  // 手机列表的球形变和已提交的创建进度仍由工作台管理。
+  if (location.hash === "#/rt/new" && !ui.rt?.launch && !rtNewEntry?.orb &&
+      ui.view !== "rt-new" && (ui.currentHash || !rtPhone.matches)) {
+    const source = ui.currentHash || HOME_ROUTE;
+    history.replaceState(history.state, "", source);
+    if (!ui.currentHash) route();
+    rtOpenSessionOrb({ entry: source === HOME_ROUTE ? "list" : "ref" });
+    return;
+  }
+  // 系统返回已经移动了历史指针。让输入球先收完，再处理同一个地址，避免二次 back。
+  if (ui.view === "rt-new" && location.hash === "#/rt") {
+    const sheet = document.querySelector("#main .rt-orb-sheet");
+    if (sheet && !sheet.landed) { sheet.closeOrb(route); return; }
+  }
   // 统一路由栈与小程序保活恢复：如果重新打开了已挂起小程序且未指定子页，这里会直接恢复上次状态并重定向
   if (window.piRouter?.syncBeforeRoute?.(location.hash)) return;
   const hash = location.hash;
@@ -903,7 +926,7 @@ function route() {
   if (previousView === 'rt' && typeof rtRemember === 'function') rtRemember();
   if (previousView === 'rt-room' && typeof roomRemember === 'function') roomRemember();
   const rt = hash.match(/^#\/rt(?:\/(new|r[tx]-[a-z0-9]+|service-notifications))?$/);
-  const rtRoom = hash.match(/^#\/rt\/room\/(new|room-[a-z0-9]+)$/);
+  const rtRoom = hash.match(/^#\/rt\/room\/(new|room-[a-z0-9]+)(?:\?from=(rt-[a-z0-9]+))?$/);
   // 离开会话就掐掉它的在途读取（翻页、增量同步、详情）：它们对旧画面已无意义，只会占着连接让新页面排队。
   // 若目标仍是同一个会话（例如重复触发 route），不自杀它正在进行的读取。
   if (typeof abortReads === 'function') {
@@ -922,7 +945,7 @@ function route() {
   const artifactEval = hash.match(/^#\/artifacts\/evals\/([a-z][a-z0-9-]*)\/([a-z][a-z0-9-]*)(?:\/compare\/([a-z0-9][a-z0-9-]*(?:\+[a-z0-9][a-z0-9-]*){0,3}))?$/);
   const artifact = hash.match(/^#\/artifacts(?:\/([a-z][a-z0-9-]*)\/([a-z][a-z0-9-]*))?$/);
   // extra 允许数字与连接 ID：自愈用 round-<runId>，能力增强子页用 account-<id> / connect-<provider>。
-  const settingsRoute = hash.replace(/^(#\/settings\/selfheal\/round-[a-z0-9]+)\?focus=[^#]*$/, "$1").match(/^#\/settings(?:\/([a-z-]+))?(?:\/([A-Za-z0-9_-]+))?$/);
+  const settingsRoute = hash.replace(/^(#\/settings\/selfheal\/(?:round-[a-z0-9]+|pending))\?focus=[^#]*$/, "$1").match(/^#\/settings(?:\/([a-z-]+))?(?:\/([A-Za-z0-9_-]+))?$/);
   if (previousView === "notes" && !previousNotesManagement && notesManagement && typeof noteRememberManagementPosition === "function") noteRememberManagementPosition();
   ui.notesManagement = notesManagement ? (notesManagement[1] || "home") : null;
   ui.notesKeepPagesOnReturn = !!(previousNotesManagement && hash === "#/notes");
@@ -931,7 +954,7 @@ function route() {
   navigationMark("intent");
   // V2.8：外部 runtime 会话工作台、新建运行时会话、运行时配置
   if (rt && rt[1] === "new") { ui.view = "rt-new"; if (typeof rtTrackNewOrigin === "function") rtTrackNewOrigin(previousView, previousHash); }
-  else if (rtRoom) { ui.view = rtRoom[1] === "new" ? "rt-room-new" : "rt-room"; if (rtRoom[1] === "new" && typeof rtTrackNewOrigin === "function") rtTrackNewOrigin(previousView, previousHash); roomSelect(rtRoom[1] === "new" ? null : rtRoom[1], previousView !== "rt-room"); }
+  else if (rtRoom) { ui.view = rtRoom[1] === "new" ? "rt-room-new" : "rt-room"; if (rtRoom[1] === "new" && typeof rtTrackNewOrigin === "function") rtTrackNewOrigin(previousView, previousHash); roomSelect(rtRoom[1] === "new" ? null : rtRoom[1], previousView !== "rt-room", rtRoom[2]); }
   else if (rtCompare) { ui.view = "rt-compare"; rtcSelect(rtCompare[1]); }
   else if (rt) { ui.view = "rt"; if (ui.rt.id !== (rt[1] || null) || previousView !== "rt") rtSelect(rt[1] || null); }
   else if (hash === "#/runtimes") { ui.view = "runtimes"; ui.rt.settingsDraft = null; ui.rt.sheet = null; }
@@ -944,20 +967,21 @@ function route() {
     const managementAlias = { skills: "enhancement/skills", resources: "runtimes/models", runtimeupdates: "upgrades", appversion: "upgrades/app", version: "upgrades/frontend" }[raw];
     if (managementAlias && !extra) { location.replace(`#/settings/${managementAlias}`); return; }
     if (raw === "version" && extra === "installs") { location.replace("#/settings/appversion/installs"); return; }
-    // 老的「设置 → 记忆」与「提炼与注入」已合并进「Harness → 记忆」的「记忆库 / 配置」Tab。
+    // 旧记忆入口与设置目录打开同一首页，提炼与注入仍直达配置。
     if (raw === "memory" && extra === "pipeline") { location.replace("#/settings/memoryharness/config"); return; }
-    if (raw === "memory") { location.replace("#/settings/memoryharness/library"); return; }
-    // 平台设置（三组）与应用设置（每个应用一页）；extra 只对运行时详情、安装历史、部署历史和具体应用放行。
-    const extraOk = !extra || (raw === "runtimes" && extra === "models") || (raw === "enhancement" && (extra === "skills" || /^account-[A-Za-z0-9_-]+$/.test(extra) || /^connect-[a-z0-9-]+$/.test(extra))) || (raw === "upgrades" && ["runtime", "app", "frontend"].includes(extra)) || (raw === "version" && extra === "all") || (raw === "appversion" && extra === "installs") || (raw === "runtimeupdates" && ["pi", "claude-code", "codex", "antigravity", "qodercn"].includes(extra)) || raw === "selfheal" || (raw === "designharness" && (/^(layer|file|quote)-\d+(-from-\d+)?$/.test(extra) || /^(rules|records|todos|app-[a-z][a-z0-9-]*|approve-[a-z][a-z0-9-]*-r\d{4,})$/.test(extra))) || (raw === "securityharness" && /^(?:file-\d+|switches|lexicon|allowlist|rules|pipeline)$/.test(extra)) || (raw === "devharness" && /^(?:stuck|trend|rework|quality|all|c-[A-Za-z0-9_-]{1,80})$/.test(extra)) || (raw === "memoryharness" && /^(?:library|config|todos|rules|more|t-[A-Za-z0-9_-]{1,80}|r-[A-Za-z0-9-]{1,80}__[A-Za-z0-9_-]{1,80})$/.test(extra)) || (raw === "application" && /^[a-z][a-z0-9-]*$/.test(extra));
+    if (raw === "memory") { location.replace(extra ? "#/settings/memoryharness/library" : "#/settings/memoryharness"); return; }
+    // 平台设置（五组）与应用设置（每个应用一页）；extra 只对运行时详情、安装历史、部署历史和具体应用放行。
+    const extraOk = !extra || (raw === "runtimes" && (extra === "models" || extra === "background-models")) || (raw === "enhancement" && (extra === "skills" || /^mail-digest(?:-history|-(?:day|history)-\d{4}-\d{2}-\d{2})?$/.test(extra) || /^account-[A-Za-z0-9_-]+$/.test(extra) || /^connect-[a-z0-9-]+$/.test(extra))) || (raw === "upgrades" && ["runtime", "app", "frontend"].includes(extra)) || (raw === "version" && extra === "all") || (raw === "appversion" && extra === "installs") || (raw === "runtimeupdates" && ["pi", "codex", "antigravity", "qodercn"].includes(extra)) || raw === "selfheal" || (raw === "designharness" && (/^(layer|file|quote)-\d+(-from-\d+)?$/.test(extra) || /^(rules|records|todos|app-[a-z][a-z0-9-]*|approve-[a-z][a-z0-9-]*-r\d{4,})$/.test(extra))) || (raw === "securityharness" && /^(?:file-\d+|switches|lexicon|allowlist|rules|pipeline)$/.test(extra)) || (raw === "devharness" && /^(?:stuck|trend|rework|quality|all|c-[A-Za-z0-9_-]{1,80})$/.test(extra)) || (raw === "memoryharness" && /^(?:library|config|todos|rules|more|t-[A-Za-z0-9_-]{1,80}|r-[A-Za-z0-9-]{1,80}__[A-Za-z0-9_-]{1,80})$/.test(extra)) || (raw === "application" && /^[a-z][a-z0-9-]*$/.test(extra));
     // 旧的「MCP 服务」子页已经并入服务连接；跳到旧地址时回到服务连接页，而不是空白路由。
     if (raw === "enhancement" && extra === "mcp") { location.replace("#/settings/enhancement"); return; }
-    if (!["home", "enhancement", "upgrades", "reply", "notifications", "permissions", "login", "connectionaudit", "collections", "apps", "runtimes", "skills", "remote", "theme", "language", "stats", "selfheal", "designharness", "securityharness", "devharness", "memoryharness", "quality", "scheduled", "runtimeupdates", "version", "appversion", "application", "pages"].includes(raw) || !extraOk) { location.replace("#/settings"); return; }
+    if (!["home", "enhancement", "upgrades", "reply", "notifications", "permissions", "login", "connectionaudit", "collections", "apps", "runtimes", "skills", "remote", "theme", "language", "stats", "selfheal", "designharness", "securityharness", "devharness", "memoryharness", "quality", "selfmod", "scheduled", "runtimeupdates", "version", "appversion", "application", "pages"].includes(raw) || !extraOk) { location.replace("#/settings"); return; }
     const wanted = raw;
     if (previousView !== "settings") {
       // 来路只在「向前进入设置」时记。从设置里点出去的页面（如新建会话）按返回退回设置时不改它，
       // 否则「关闭」的落点会变成刚离开的那一页，关闭 → 那一页 → 返回 → 设置，来回弹。
       if (!arrivedByBack) ui.settings.returnHash = previousHash || "#/rt";
       // 每次从其它页面回到设置都重新读一次部署历史：先显示本机存的上次快照，再后台同步最新，避免空白等待。
+      if (ui.settings.lastRenderedSection === "maildigest") ui.settings.lastRenderedSection = null;
       ui.settings.authLoaded = false;
       ui.settings.rtLoaded = false;
       ui.settings.resourcesLoaded = false;
@@ -978,6 +1002,9 @@ function route() {
     ui.settings.section = wanted;
     ui.settings.extra = extra;
     ui.settings.shReportFocus = raw === "selfheal" && extra?.startsWith("round-") ? new URLSearchParams(hash.split("?")[1] || "").get("focus") : null;
+    // 「等你决定」页 ?focus=<结论编号>：从日报某一条点进来，滚到那张卡并短暂高亮（每次进来定位一次）
+    ui.settings.shPendingTarget = raw === "selfheal" && extra === "pending" ? new URLSearchParams(hash.split("?")[1] || "").get("focus") : null;
+    ui.settings.shPendingPositioned = "";
   }
   // 资源已按归属拆进设置；旧的 #/resources 仍然能直接打开完整资源页（兼容旧链接）。
   else if (hash === "#/resources") { ui.view = "resources"; }
@@ -987,15 +1014,17 @@ function route() {
     ui.stats ||= {};
     if (previousView !== "stats" && previousHash && !arrivedByBack) ui.stats.returnHash = previousHash;
   }
-  else if (/^#\/communications(?:\/contact\/[^/]+)?$/.test(hash)) { ui.view = "communications"; }
+  else if (/^#\/communications(?:\/(?:(?:contact|person)\/[^/]+|overview|sync))?$/.test(hash)) { ui.view = "communications"; }
   else if (hash === "#/artifacts/apps/position-guard") { location.replace("#/position-guard"); return; }
   else if (hash === "#/position-guard") { ui.view = "position-guard"; }
-  else if (hash === "#/ledger") { ui.view = "ledger"; }
-  else if (/^#\/open-source-release(?:\/(?:flow|site(?:\/[0-9a-f]{40})?|detail\/[^/?#]+))?$/.test(hash) && window.piRouteModules?.has("open-source-release")) { ui.view = "open-source-release"; }
+  else if (/^#\/ledger(?:\/(?:assets|spending(?:\/detail\/[^/?#]+)?|account\/[^/?#]+))?$/.test(hash)) { ui.view = "ledger"; }
+  else if (/^#\/open-source-release(?:\/(?:flow|site(?:\/(?:[0-9a-f]{40}|traffic))?|detail\/[^/?#]+))?$/.test(hash) && window.piRouteModules?.has("open-source-release")) { ui.view = "open-source-release"; }
   else if (hash === "#/footprints" && window.piRouteModules?.has("footprints")) { ui.view = "footprints"; }
-  else if (/^#\/web-x(?:\/(?:settings|records))?$/.test(hash)) { ui.view = "web-x"; }
+  // 周期订阅可带订阅 ID 和通知批次 ID，末段 edit 只用于修改，不当作 ID；add / new/x / clipboard 为子页。
+  else if (/^#\/web-x(?:\/(?:settings|records|clipboard))?$/.test(hash) ||
+    /^#\/web-x\/subscriptions(?:\/(?:add|new\/x)|(?:\/(?!edit(?:\/|$)|add(?:\/|$)|new(?:\/|$))[\w-]+){1,2}(?:\/edit)?)?$/.test(hash)) { ui.view = "web-x"; }
   else if (artifactEval) { ui.view = "artifacts"; ui.artifactGame = null; ui.artifactEval = { suite: artifactEval[1], case: artifactEval[2], compare: artifactEval[3] ? artifactEval[3].split("+") : null }; }
-  // 记忆设置与单条详情已合并进「Harness → 记忆」（#/settings/memoryharness）：旧地址转过去；架构页 #/memory/architecture 保留。
+  // 记忆设置与单条详情已合并进「平台能力 → 记忆」（#/settings/memoryharness）：旧地址转过去；架构页 #/memory/architecture 保留。
   else if (hash === "#/memory/settings") { location.replace("#/settings/memoryharness/config"); return; }
   else if (/^#\/memory\/t\/([\w-]+)$/.test(hash)) { location.replace(`#/settings/memoryharness/t-${encodeURIComponent(hash.slice(11))}`); return; }
   else if (hash === "#/memory" || hash === "#/memory/architecture") { ui.view = "memory"; }
@@ -1023,8 +1052,8 @@ function route() {
   if (ui.rt && ["rt", "rt-new", "rt-room", "rt-room-new", "rt-compare"].includes(ui.view)) ui.rt.lastChatHash = hash;
   routeRemember(false);
   window.piStartup?.target?.(hash, ui.view === "rt" ? (ui.rt?.id ? "single" : "list") : ui.view === "rt-room" ? "room" : "other");
-  // 「创建中」详情页只属于新建页或 PC 首页即用工作台；离开后不留着，免得下次点新建会话又看到它
-  if (ui.view !== "rt-new" && !(ui.view === "rt" && !ui.rt?.id) && ui.rt?.launch?.req) ui.rt.launch = null;
+  // PC 首页不再承载「创建中」详情，离开新建页就释放，手机回列表仍沿用原来的处理。
+  if (ui.view !== "rt-new" && ui.rt?.launch?.req && !(ui.view === "rt" && !ui.rt.id && rtPhone.matches)) ui.rt.launch = null;
   document.querySelector(".layout").classList.toggle("rt-mode", ui.view === "rt" || ui.view === "rt-new" || ui.view === "rt-compare" || ui.view === "rt-room" || ui.view === "rt-room-new");
   document.body.classList.toggle("settings-mode", ui.view === "settings");
   document.body.classList.toggle("stats-mode", ui.view === "stats");
@@ -1036,6 +1065,7 @@ function route() {
   if (ui.view !== "open-source-release" && window.piRouteModules?.has("open-source-release") && window.piRouteModules.state("open-source-release") === "ready") window.piRouteModules.module("open-source-release").deactivate();
   if (ui.view !== "footprints" && window.piRouteModules?.has("footprints") && window.piRouteModules.state("footprints") === "ready") window.piRouteModules.module("footprints").deactivate();
   if (ui.view !== "communications" && window.piRouteModules?.has("communications") && window.piRouteModules.state("communications") === "ready") window.piRouteModules.module("communications").deactivate();
+  if (previousView === "ledger" && ui.view !== "ledger") window.ledgerDeactivate?.();
   if (ui.view !== "notes" && typeof noteDeactivate === "function") noteDeactivate();
   window.navNoteVisit?.(tab);
   syncActiveNavTab(tab);
@@ -1050,6 +1080,13 @@ function route() {
 function syncActiveNavTab(explicitTab) {
   const tab = explicitTab || (ui.view === "note-relations" ? "notes" : ui.view?.startsWith("rt") || ui.view === "runtimes" ? "rt" : ui.view);
   document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("active", t.dataset.view === tab));
+  const orb = document.querySelector(".topbar .rt-orb-tab");
+  if (orb) {
+    const opens = typeof rtDesktopOrbAvailable === "function" && rtDesktopOrbAvailable();
+    orb.title = opens ? _t("单击新建会话，双击返回会话列表") : _t("智能球（合己多运行时对话）");
+    if (opens) orb.setAttribute("aria-haspopup", "dialog");
+    else orb.removeAttribute("aria-haspopup");
+  }
   if (typeof syncNavMore === "function") syncNavMore();
   window.navSyncActive?.();
 }
@@ -1112,7 +1149,9 @@ async function refreshPage({ force = false } = {}) {
     if (window.piRouteModules?.has(module)) {
       const firstLoad = window.piRouteModules.state(module) !== 'ready';
       const loading = window.piRouteModules.ensure(module);
-      if (firstLoad) renderMain();
+      // 列表代码和目录可以同时读。初次路由已画过加载壳，重试时才需要替换错误提示。
+      if (module === 'rt-list' && firstLoad && typeof rtRefreshDirectory === 'function') rtRefreshDirectory();
+      if (firstLoad && (module !== 'rt-list' || document.querySelector('#main .route-loading [role="alert"]'))) renderMain();
       await loading;
       if (!contextCurrent(c)) return;
       if (firstLoad) renderMain();
@@ -1144,7 +1183,8 @@ async function refreshPage({ force = false } = {}) {
       if (ui.view === 'notes' && document.querySelector('.notes') && !composing && !pointerHeld) { noteRefreshList(); if (typeof noteRefreshRecommended === 'function') noteRefreshRecommended(); }
       else if (ui.view === 'rt' && ui.rt.view && document.querySelector('.rt-center[data-ro]')) rtRenderSoft();
       else if (ui.view === 'rt-room' && ui.room.view && document.querySelector('.room-center')) roomRenderSoft(false);
-      else renderMain();
+      // 列表和工作台各自在数据到达时更新；刷新结束只需同步读取状态。
+      else if (ui.view !== 'rt' || ui.rt.id || ui.pageError || !document.querySelector('#main .rt-layout.no-session')) renderMain();
       syncPageStatus();
       navigationMark("target-data"); }
   }
@@ -1239,6 +1279,16 @@ function renderMain() {
     renderMain.todayTimer = setTimeout(renderMain, 200);
     return;
   }
+  // 智能球冷启动时保留当前列表和顶栏，模块就绪后直接展开。加载失败仍走通用重试页。
+  if (ui.view === "rt-new" && ui.rt.newOrigin?.orb && !ui.rt.newOrigin.orb.opened &&
+      window.piRouteModules?.has("rt-new") && !["ready", "error"].includes(window.piRouteModules.state("rt-new"))) {
+    const list = document.querySelector("#main .rt-list");
+    if (list) {
+      list.inert = true;
+      syncPageStatus();
+      return;
+    }
+  }
   // 手机详情页会隐藏全局顶栏：先切换 chrome，再量顶栏高度
   if (typeof rtSyncChrome === "function") rtSyncChrome();
   syncViewport();
@@ -1299,6 +1349,8 @@ function renderMain() {
   if (typeof rtSyncPageEffects === "function") rtSyncPageEffects();
   syncPageStatus();
   navigationMark("render-commit");
+  // 顶栏切换后的滚动范围可能已缩短，智能球背景沿用点按时的位置。
+  if (ui.view === "rt-new" && ui.rt.newOrigin?.orb?.list && next.classList?.contains("rt-orb-page")) scrolls["rt-items"] = ui.rt.newOrigin.orb.list.scroll;
   main.querySelectorAll("[data-keep-scroll]").forEach((el) => {
     if (scrolls[el.dataset.keepScroll] !== undefined) el.scrollTop = scrolls[el.dataset.keepScroll];
   });
@@ -1368,6 +1420,7 @@ function liveHandoffNote(event) {
   let retryMs = 0;
   try { retryMs = Number(JSON.parse(event?.data || "{}").retryMs) || 0; } catch { /* 没带间隔：用基础窗口 */ }
   window.piLiveHandoffUntil = Date.now() + Math.min(10_000, Math.max(0, retryMs)) + 6000;
+  try { window.piTelemetry?.noteHandoff?.(retryMs); } catch { /* 采集不到不影响连接 */ }
 }
 function liveHandoffActive() { return Date.now() < (window.piLiveHandoffUntil || 0); }
 
@@ -1590,8 +1643,19 @@ function notesDeskRedirect(previousNotesManagement) {
   return window.piRtDesk.show("todo", notesDeskHash());
 }
 
-document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", () => {
+// 指针移入或键盘聚焦时只准备列表代码，不改路由、不读会话内容。
+function prepareOrbList() {
+  const modules = window.piRouteModules;
+  if (modules?.has("rt-list") && modules.state("rt-list") === "idle" && rtDesktopHash() === "#/rt") {
+    void modules.ensure("rt-list").catch(() => {});
+  }
+}
+const orbTab = document.querySelector(".rt-orb-tab");
+orbTab?.addEventListener("pointerenter", prepareOrbList);
+orbTab?.addEventListener("focus", prepareOrbList);
+document.querySelectorAll(".tab").forEach((t) => t.addEventListener("click", (ev) => {
   const view = t.dataset.view;
+  if (view === "rt" && t.classList.contains("rt-orb-tab") && typeof rtTryDesktopOrb === "function" && rtTryDesktopOrb(ev)) return;
   if (!view) return;
   if (view === "notes" && window.piRtDesk?.show && !notesDeskPhone()) {
     const go = window.piRouter ? (dest) => window.piRouter.navigate(dest, { tab: true }) : (dest) => { location.hash = dest; };
@@ -1633,6 +1697,15 @@ function startConsole() {
   consoleStarted = true;
   restoreLaunchRoute();
   connect(); route();
+  // 产物首页是智力球的主要入口。初屏之后的空闲时间提前做原有的角标读取，
+  // 仅桌面准备列表模块；流量节省模式仍然按需加载。
+  if (ui.view === "artifacts" && !notesDeskPhone() && !navigator.connection?.saveData) {
+    window.requestIdleCallback?.(() => {
+      if (ui.view !== "artifacts" || document.hidden || rtDesktopHash() !== "#/rt") return;
+      prepareOrbList();
+      if (typeof rtPrepareDirectory === "function") rtPrepareDirectory();
+    });
+  }
 }
 if (document.readyState === "complete") startConsole();
 else {
@@ -1643,9 +1716,10 @@ else {
 /* 顶栏换行后的实际高度写进 --topbar-h，主体从实际底边开始。
    除了 resize 事件，每次重绘也核对一次（有的环境不派发这些事件）。 */
 function syncViewport() {
-  const bar = document.querySelector(".topbar");
+  const mini = document.querySelector(".pi-miniapp-head:not([hidden])");
+  const bar = mini || document.querySelector(".topbar");
   // 宽于手机时导航是左侧竖栏（宽度见 --rail-w），上方不占高度；手机宽度仍是顶栏
-  const rail = window.matchMedia("(min-width: 701px)").matches && !document.body.classList.contains("primary-phone");
+  const rail = !mini && window.matchMedia("(min-width: 701px)").matches && !document.body.classList.contains("primary-phone");
   if (bar) document.documentElement.style.setProperty("--topbar-h", rail ? "0px" : `${Math.ceil(bar.getBoundingClientRect().height)}px`);
 }
 syncViewport();

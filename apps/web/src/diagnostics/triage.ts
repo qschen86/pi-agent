@@ -17,12 +17,12 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { invokeStructured, type ModelInvocationPort, type RoleModelConfig } from "@pi-agent/model-port";
-import { deepSeekCostUsd } from "../deepseek-usage.js";
+import { invocationCostUsd } from "../deepseek-usage.js";
 import type { DiagnosticsStore } from "./store.js";
 import { ACTIVE, STATUS_LABEL, type Finding, type FindingStore, type Triage } from "./findings.js";
 import { describe, type Row } from "./query.js";
 import { isBundleTrigger } from "./events.js";
-import { eventFingerprint } from "./redact.js";
+import { eventFingerprint, topFrame } from "./redact.js";
 import { jointPrompt, validateCoveredBy, type JointIssue } from "./joint-context.js";
 import { boardOfTrace } from "../self-heal/boards.js";
 import { transportClusterKey, transportLabel } from "../self-heal/cluster.js";
@@ -76,6 +76,7 @@ interface CachedBundleSummary {
 }
 interface DayFpStat {
   occurrences: number;
+  faultFrame?: string;
   sessionSet: Set<string>;
   releaseSet: Set<string>;
   firstSeen: string;
@@ -86,6 +87,49 @@ interface CachedWeekDay {
   size: number;
   noiseRows: number;
   stats: Map<string, DayFpStat>;
+}
+type WeekStat = Pick<Finding, "occurrences" | "sessions" | "releases" | "firstSeen" | "lastSeen" | "faultFrame">;
+
+/** 仅取事件自身的第一帧，不能拿外站脚本下面的调用方或证据包里其他事件归责。 */
+function eventFaultFrame(stream: "client" | "server", r: Row): string | undefined {
+  if (typeof r.stack !== "string" || r.environment === "test") return;
+  const frame = topFrame(r.stack.split("\n", 1)[0]!);
+  if (stream === "client") {
+    if (r.schema !== "client-event@1" || r.environment !== "prod" || !r.event_id || !r.occurred_at) return;
+    if (!r.page_release || r.page_release !== r.server_release) return;
+    if (r.status != null || (r.context as { online?: boolean } | null)?.online === false) return;
+    const jsError = r.event_name === "js_error" && r.error_type === "js";
+    const promiseError = r.event_name === "unhandled_rejection" && r.error_type === "promise";
+    if (!jsError && !promiseError) return;
+    return /^[\w-]+\.js:[1-9]\d*$/.test(frame) ? `apps/web/public/${frame}` : undefined;
+  }
+  if (r.schema !== "server-event@1" || !r.at) return;
+  const server5xx = r.event_name === "server_error" && typeof r.status === "number" && r.status >= 500 && r.status < 600;
+  if (r.event_name !== "process_error" && !server5xx) return;
+  if (/^(?:Abort|Timeout|Network|Fetch|Auth|Authentication|Authorization|Unauthorized|Forbidden)Error$/i.test(String(r.error_type))) return;
+  if (/^(?:ECONNRESET|ECONNREFUSED|ENETUNREACH|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|ABORT_ERR)$/.test(String(r.error_code))) return;
+  if (/(?:^|\/)(?:test|tests|__tests__)\/|\.(?:test|spec)\./.test(frame)) return;
+  return /^(?:apps|packages|scripts)\/(?:[\w-][\w.-]*\/)*[\w-][\w.-]*\.(?:ts|js|mjs|cjs):[1-9]\d*$/.test(frame) ? frame : undefined;
+}
+
+/** 聚合次数只有在每一条都满足条件时才能作为撤回证据。缺失或冲突后不能由下一条补齐。 */
+function addOccurrences(stat: DayFpStat, count: number, frame?: string): void {
+  if (!stat.occurrences) stat.faultFrame = frame;
+  else if (stat.faultFrame !== frame) delete stat.faultFrame;
+  stat.occurrences += count;
+}
+
+function updateStats(f: Finding, stats: WeekStat | undefined, bundles: Bundle[]): void {
+  if (stats) {
+    f.occurrences = stats.occurrences;
+    f.sessions = stats.sessions;
+    f.releases = [...new Set([...f.releases, ...stats.releases])].slice(-20);
+    if (stats.firstSeen < f.firstSeen) f.firstSeen = stats.firstSeen;
+    f.lastSeen = stats.lastSeen;
+  }
+  if (stats?.faultFrame && f.source === "scan" && bundles.length && bundles.every(b => b.trigger?.kind === "auto" && b.trigger?.fingerprint === f.fingerprint)) {
+    f.faultFrame = stats.faultFrame;
+  } else delete f.faultFrame;
 }
 
 /** 本机时间字符串（日期 时间）→ 毫秒。夏令时回退那一小时里同一墙上时间出现两次，
@@ -126,7 +170,7 @@ export class DiagnosticTriage {
   /* ------------------------------ 每晚 ------------------------------ */
 
   /** 每晚一次（同一天只跑一次；两个进程同时在线时靠锁里的运行记录去重）。 */
-  async runNightly(force = false): Promise<{ triaged: number; skipped?: string; submitted: number }> {
+  async runNightly(force = false, modelBudgetLeft?: () => number): Promise<{ triaged: number; skipped?: string; submitted: number }> {
     if (this.running) return { triaged: 0, skipped: "already-running", submitted: 0 };
     const date = day(this.now());
     const started = this.findings.withLock((f) => {
@@ -135,12 +179,12 @@ export class DiagnosticTriage {
       return true;
     });
     if (!started) return { triaged: 0, skipped: "done-today", submitted: 0 };
-    const work = this.nightly(date);
+    const work = this.nightly(date, modelBudgetLeft);
     this.running = work.then(() => { this.running = null; }, () => { this.running = null; });
     return work;
   }
 
-  private async nightly(date: string): Promise<{ triaged: number; skipped?: string; submitted: number }> {
+  private async nightly(date: string, modelBudgetLeft?: () => number): Promise<{ triaged: number; skipped?: string; submitted: number }> {
     let submitted = 0;
     let triaged = 0, cost = 0, skipped: string | undefined;
     try {
@@ -153,7 +197,7 @@ export class DiagnosticTriage {
       for (let i = 0; i < candidates.length; i++) {
         const c = candidates[i]!;
         if (processed >= this.settings.maxPerNight) { skipped = "quota"; remaining.push(...candidates.slice(i)); break; }
-        if (this.findings.spentToday(date) + cost >= this.settings.nightlyBudgetUsd) { skipped = "budget"; remaining.push(...candidates.slice(i)); break; }
+        if (this.findings.spentToday(date) + cost >= this.settings.nightlyBudgetUsd || cost >= (modelBudgetLeft?.() ?? Infinity)) { skipped = "budget"; remaining.push(...candidates.slice(i)); break; }
         const r = await this.triageCandidate(c);
         cost += r.costUsd;
         if (r.skippedSameInput) continue;
@@ -386,7 +430,7 @@ export class DiagnosticTriage {
       const fp = eventFingerprint(r);
       const at = String(r["occurred_at"] ?? r.at);
       const s = stats.get(fp) ?? { occurrences: 0, sessionSet: new Set<string>(), releaseSet: new Set<string>(), firstSeen: at, lastSeen: at };
-      s.occurrences++;
+      addOccurrences(s, 1, eventFaultFrame(stream, r));
       if (r["telemetry_session_id"]) s.sessionSet.add(String(r["telemetry_session_id"]));
       const rel = String(r["page_release"] ?? r["server_release"] ?? "");
       if (rel) s.releaseSet.add(rel.slice(0, 12));
@@ -404,7 +448,7 @@ export class DiagnosticTriage {
   }
 
   /** 7 天内每个指纹的次数、浏览会话、release、首次 / 最近发生 */
-  private async weekStats(): Promise<Map<string, { occurrences: number; sessions: number; releases: string[]; firstSeen: string; lastSeen: string }>> {
+  private async weekStats(): Promise<Map<string, WeekStat>> {
     this.noiseRows = 0;
     const out = new Map<string, DayFpStat>();
     for (let i = 6; i >= 0; i--) {
@@ -414,7 +458,7 @@ export class DiagnosticTriage {
         this.noiseRows += part.noiseRows;
         for (const [fp, ds] of part.stats) {
           const s = out.get(fp) ?? { occurrences: 0, sessionSet: new Set<string>(), releaseSet: new Set<string>(), firstSeen: ds.firstSeen, lastSeen: ds.lastSeen };
-          s.occurrences += ds.occurrences;
+          addOccurrences(s, ds.occurrences, ds.faultFrame);
           for (const sid of ds.sessionSet) s.sessionSet.add(sid);
           for (const rel of ds.releaseSet) s.releaseSet.add(rel);
           if (ds.firstSeen < s.firstSeen) s.firstSeen = ds.firstSeen;
@@ -423,13 +467,13 @@ export class DiagnosticTriage {
         }
       }
     }
-    return new Map([...out].map(([k, v]) => [k, { occurrences: v.occurrences, sessions: v.sessionSet.size, releases: [...v.releaseSet], firstSeen: v.firstSeen, lastSeen: v.lastSeen }]));
+    return new Map([...out].map(([k, v]) => [k, { occurrences: v.occurrences, sessions: v.sessionSet.size, releases: [...v.releaseSet], firstSeen: v.firstSeen, lastSeen: v.lastSeen, faultFrame: v.faultFrame }]));
   }
 
-  private refresh(f: Finding, s: { occurrences: number; sessions: number; releases: string[]; lastSeen: string } | undefined, bundles: Bundle[]): void {
+  private refresh(f: Finding, s: WeekStat | undefined, bundles: Bundle[]): void {
     this.findings.withLock((store) => {
       const cur = store.byId(f.id); if (!cur) return;
-      if (s) { cur.occurrences = s.occurrences; cur.sessions = s.sessions; cur.releases = [...new Set([...cur.releases, ...s.releases])].slice(-20); cur.lastSeen = s.lastSeen; }
+      updateStats(cur, s, bundles);
       cur.bundleIds = [...new Set([...cur.bundleIds, ...bundles.map((b) => String(b["bundle_id"]))])].slice(-20);
       store.touch(cur);
     });
@@ -445,17 +489,22 @@ export class DiagnosticTriage {
     const finding = this.findings.withLock((store) => {
       const cur = c.finding ? store.byId(c.finding.id) : undefined;
       const reopen = cur && ["verified", "note_deleted", "ignored", "recurred"].includes(cur.status) && cur.source === "scan";
-      if (cur && !reopen) return cur;
+      if (cur && !reopen) {
+        if (cur.source === "scan") updateStats(cur, stats, c.bundles);
+        return cur;
+      }
       const episode = cur ? cur.episode + 1 : 1;
       if (cur && cur.status === "verified") store.setStatus(cur, "recurred", "修复验证后再次出现，另起 episode");
       const at = String(first["created_at"]);
-      return store.create({
+      const created = store.create({
         key: manual ? `report:${first["bundle_id"]}` : `scan:v1:${c.fingerprint}:${episode}`, source: manual ? "report" : "scan",
         fingerprint: c.fingerprint, episode, bundleIds: c.bundles.map((b) => String(b["bundle_id"])).slice(0, 20),
         component: first["trigger"]?.component_id ?? (first["source"] === "server" ? "server" : "frontend"), errorType: first["trigger"]?.error_type ?? undefined,
-        occurrences: stats?.occurrences ?? c.bundles.length, sessions: stats?.sessions ?? 1, releases: stats?.releases ?? [],
-        firstSeen: stats?.firstSeen ?? at, lastSeen: stats?.lastSeen ?? at, reason: c.reason
+        occurrences: c.bundles.length, sessions: 1, releases: [],
+        firstSeen: stats?.firstSeen ?? at, lastSeen: at, reason: c.reason
       });
+      updateStats(created, stats, c.bundles);
+      return created;
     });
     const input = this.buildInput(finding, c.bundles, stats, c.reason);
     const inputHash = createHash("sha256").update(input.text).digest("hex").slice(0, 16);
@@ -616,7 +665,7 @@ export class DiagnosticTriage {
       return [...validateTriage(v, input.ids), ...validateCoveredBy((v as Triage)?.coveredBy, issues)];
     });
     const u = result.usage ?? { input: 0, output: 0, cacheRead: 0 };
-    const costUsd = deepSeekCostUsd(TRIAGE_CONFIG.model, u, this.now());
+    const costUsd = invocationCostUsd(result, TRIAGE_CONFIG.model, this.now());
     if (!result.ok) return { ok: false, error: (result.attempts ?? []).map((a) => a.error).filter(Boolean).join("; ").slice(0, 300) || "分诊失败", costUsd };
     const model = result.attempts?.at(-1)?.model;
     return { ok: true, value: result.value!, costUsd, ...(model ? { model } : {}), usage: { input: u.input, output: u.output, cacheRead: u.cacheRead ?? 0, costUsd } };

@@ -24,6 +24,9 @@
 .mh-app .mh-field-label { min-width: 4.5em; color: var(--muted); font-size: var(--fs-sm); flex: none; }
 .mh-app .mh-field-row select,
 .mh-app .mh-field-row input[type="date"] { flex: 1 1 10rem; min-width: 0; min-height: var(--touch); padding: var(--sp-1) var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); color: var(--text); font: inherit; font-size: var(--fs-base); }
+.mh-app .mh-align-field { display: grid; gap: var(--sp-1); min-width: 0; }
+.mh-app .mh-align-input { width: 100%; field-sizing: content; min-block-size: 2lh; max-block-size: 8lh; padding: var(--sp-2) var(--sp-3); border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); color: var(--text); font: inherit; font-size: var(--fs-base); resize: vertical; overflow-wrap: anywhere; }
+.mh-app .mh-align-input:focus-visible { outline: none; border-color: var(--accent); box-shadow: var(--accent-ring); }
 .mh-app .mh-actions { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
 .mh-app .mh-actions .btn { min-height: var(--touch); }
 .mh-app .mh-note { margin-top: var(--sp-2); }

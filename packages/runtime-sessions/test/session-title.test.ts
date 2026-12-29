@@ -35,6 +35,9 @@ async function create(extra: Record<string, unknown> = {}) {
     prompt: "引用待办记录（记于 2026-10-11 22:49）：\n请在平台层生成会话摘要标题", confirmedProfileVersion: mgr.profile("codex")!.checkedAt, ...extra }, "test");
 }
 
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
+
 describe("platform title generation", () => {
   it.each([" ", "\n", "\t", "\u3000"])("generates and saves a title when truncation ends at whitespace %j", async whitespace => {
     // 8000 个 Unicode 字符，含代理对；后面还有正文，所以截取前 trim 不会移除边界空白。

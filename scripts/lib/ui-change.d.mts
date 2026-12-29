@@ -1,0 +1,10 @@
+export const FRONTEND_EXT: string;
+export const FRONTEND_PATH: RegExp;
+export const APP_PATH: RegExp;
+export const SCRATCH_PATH: RegExp;
+export const TEST_PATH: RegExp;
+export const NON_VISUAL_PATH: RegExp;
+export function frontendFilesOf(inputs: readonly string[]): string[];
+export function isFrontendFile(path: string): boolean;
+export function isOnlyAssetVersionBump(files: readonly string[], toolCalls?: readonly string[]): boolean;
+export function appDirOf(file: string): string | undefined;

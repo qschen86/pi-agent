@@ -2,13 +2,16 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesignPolishResult } from "../src/design-polish.js";
 import type { DesignVisualReviewResult } from "../src/design-review.js";
 import { RuntimeSessionManager } from "../src/manager.js";
 import { settleTurnGates, withTurnGate } from "../src/turn-gates.js";
 import type { ProjectedEvent } from "../src/types.js";
 import { FakeDriver, until, tick } from "./fake-driver.js";
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe("回合门禁结果：并进结束事件、按门禁全部跑完记结束时刻", () => {
   const end = { key: "turn:1", kind: "turn-status", status: "completed", turnNo: 1 } as unknown as ProjectedEvent;

@@ -29,8 +29,9 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
   const RESULT_EMPTY = { all: _t("这条规则还没有检查记录。"), fail: _t("没有不通过的记录。"), corrected: _t("没有打回后改正的记录。"), exhausted: _t("没有提醒用完的记录。") };
   // 等你拍板（2C 分两段）：第一段「规则与重提」，第二段「例行复核与待定」；软约束抽样独立成成效下方配置卡
   // 3C：移交提议（矛盾优先）紧跟冲突与归属；已批准待落地放进例行段
-  const ATTENTION_PRIMARY = ["conflict", "scope", "handoff-conflict", "handoff", "repeat-leak", "false-positive", "observe-ready", "repeat-suggest-rule", "repeat"];
-  const ATTENTION_ROUTINE = ["handoff-approved", "stale", "needs-rule", "uncertain"];
+  // 记忆对齐（docs/requirements/memory-alignment）：runtime 说法不一 / 改口 / 修正没改成跟在冲突后面；首次扫描、平台漏了、重复放例行段
+  const ATTENTION_PRIMARY = ["conflict", "align-runtime", "align-newer", "align-failed", "scope", "handoff-conflict", "handoff", "repeat-leak", "false-positive", "observe-ready", "repeat-suggest-rule", "repeat"];
+  const ATTENTION_ROUTINE = ["align-plan", "align-missing", "align-duplicate", "handoff-approved", "stale", "needs-rule", "uncertain"];
   const ATTENTION_ORDER = [...ATTENTION_PRIMARY, ...ATTENTION_ROUTINE];
   const LEVEL = { hard: _t("强约束"), "needs-rule": _t("待补规则"), uncertain: _t("约束待定"), soft: _t("软约束") };
   const TIER = { A: _t("常驻"), B: _t("按需"), material: _t("素材") };
@@ -61,6 +62,7 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
     loading: false, error: "", data: null, stale: false,
     view: "rules", samplingBusy: false,
     scopeInline: { openId: "", draft: null, busyId: "", error: "" },
+    align: { data: null, state: "idle", openId: "", busyId: "", error: "", draft: "" },
     lib: {
       state: "idle", items: [], scopes: [], status: null, error: "", material: false, loadedAt: 0,
       view: "catalog", unread: null, entryUnread: null,
@@ -269,10 +271,45 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
     try {
       st.data = await api(`/api/memory/harness/overview${fresh ? "?fresh=1" : ""}`);
       st.stale = false;
+      if ((st.data.attention || []).some((a) => String(a.kind).startsWith("align-"))) void loadAlignment();
     } catch (e) {
       st.error = errMsg(e, _t("暂时读不到记忆 harness 的数据"));
     } finally {
       st.loading = false;
+      paint();
+    }
+  }
+
+  async function loadAlignment() {
+    const al = st.align;
+    if (al.state === "loading") return;
+    al.state = "loading";
+    try { al.data = await api("/api/memory/harness/alignment"); al.state = "ready"; }
+    catch { al.state = "error"; }
+    finally { paint(); }
+  }
+
+  async function decideAlign(a, choice) {
+    const al = st.align;
+    al.busyId = a.key; al.error = "";
+    paint();
+    try {
+      if (a.kind === "align-plan") {
+        const token = al.data?.plan?.token;
+        if (!token) throw new Error(_t("预估已过期，刷新后重新确认"));
+        await api("/api/memory/harness/alignment/run", { method: "POST", body: JSON.stringify({ confirm: token }) });
+      } else {
+        const statement = al.draft.trim();
+        await api(`/api/memory/harness/alignment/findings/${encodeURIComponent(a.findingId)}/decide`, { method: "POST", body: JSON.stringify({ choice, ...(statement ? { statement } : {}) }) });
+      }
+      al.openId = ""; al.draft = "";
+      st.stale = true;
+      void loadOverview(true);
+      void loadAlignment();
+    } catch (e) {
+      al.error = errMsg(e);
+    } finally {
+      al.busyId = "";
       paint();
     }
   }
@@ -955,7 +992,13 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
     "handoff-conflict": () => ["bad", _t("与规范矛盾")],
     "handoff-approved": () => ["", _t("移交落地中")],
     "needs-rule": () => ["", _t("待补规则")],
-    uncertain: () => ["", _t("约束待定")]
+    uncertain: () => ["", _t("约束待定")],
+    "align-plan": () => ["accent", _t("首次扫描待确认")],
+    "align-newer": () => ["warn", _t("可能是你改口了")],
+    "align-missing": () => ["", _t("平台漏了")],
+    "align-runtime": () => ["bad", _t("runtime 说法不一")],
+    "align-duplicate": () => ["", _t("平台条目重复")],
+    "align-failed": () => ["bad", _t("修正没改成")]
   };
 
   function attentionHref(a) {
@@ -1037,8 +1080,74 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
           h("button", { type: "button", class: "btn small ghost", disabled: busy, onclick: () => { si.openId = ""; si.draft = null; si.error = ""; paint(); } }, _t("取消")))) : null);
   }
 
+  /** 记忆对齐的一项：点开原地看两边说法并选以哪边为准，不跳页 */
+  function alignInlineRow(a) {
+    const al = st.align;
+    const open = al.openId === a.key;
+    const busy = al.busyId === a.key;
+    const f = (al.data?.findings || []).find((x) => x.id === a.findingId) || null;
+    const [tone, label] = (ATTENTION_BADGE[a.kind] || (() => ["", _t("待处理")]))(a);
+    const toggle = () => {
+      if (open) { al.openId = ""; al.draft = ""; al.error = ""; paint(); return; }
+      al.openId = a.key; al.error = "";
+      al.draft = a.kind === "align-newer" || a.kind === "align-missing" ? (f?.items?.[0]?.text || "") : "";
+      if (!al.data && al.state !== "loading") void loadAlignment();
+      paint();
+    };
+    const quote = (who, text) => h("div", { class: "mh-inline-quote" }, _t("{who}：“{text}”", { who, text }));
+    const btn = (text, choice, primary) => h("button", { type: "button", class: `btn small${primary ? " primary" : " ghost"}`, disabled: busy, onclick: () => void decideAlign(a, choice) }, busy ? _t("保存中…") : text);
+    const input = (labelText) => h("label", { class: "mh-align-field" },
+      h("span", { class: "mh-field-label" }, labelText),
+      h("textarea", { class: "mh-align-input", rows: 2, maxlength: 400, disabled: busy, value: al.draft, oninput: (e) => { al.draft = e.target.value; } }));
+    const who = (it) => _t("{rt} 记的", { rt: runtimeLabel(it.runtime) });
+    let body = [];
+    let actions = [];
+    if (a.kind === "align-plan") {
+      body = [h("p", { class: "dvh-muted" }, _t("确认后在后台跑一轮，之后每晚只判新变化；花费和会话计入自愈每日预算。"))];
+      actions = [btn(_t("确认开始"), "confirm", true)];
+    } else if (!f) {
+      body = [h("p", { class: "dvh-muted" }, al.state === "error" ? _t("暂时读不到这条的详情") : _t("正在读取…"))];
+    } else {
+      const items = f.items || [];
+      const plat = f.platform || [];
+      body = [
+        ...plat.map((p) => quote(_t("平台记忆「{topic}」", { topic: p.topic }), p.statement)),
+        ...items.map((it, i) => quote(a.kind === "align-runtime" ? `${i === 0 ? "A" : "B"} · ${who(it)}` : who(it), it.text)),
+        // 原因已在行副标题里，展开后不再重复
+        f.reason && f.reason !== a.detail ? h("p", { class: "dvh-muted" }, sentence(f.reason)) : null
+      ];
+      if (a.kind === "align-newer") {
+        body.push(input(_t("新说法")));
+        actions = [btn(_t("按新说法更新平台"), "runtime", true), btn(_t("保留平台说法"), "platform")];
+      } else if (a.kind === "align-missing") {
+        body.push(input(_t("补进平台")));
+        actions = [btn(_t("是我的要求，补进平台"), "adopt", true), btn(_t("忽略"), "dismiss")];
+      } else if (a.kind === "align-runtime") {
+        if (f.suggest) body.push(h("p", { class: "dvh-muted" }, _t("建议以较新的 {side} 为准。", { side: f.suggest.toUpperCase() })));
+        body.push(input(_t("或写一句")));
+        actions = [btn(_t("以 A 为准"), "a", f.suggest === "a"), btn(_t("以 B 为准"), "b", f.suggest === "b"), btn(_t("按我写的"), "custom"), btn(_t("忽略"), "dismiss")];
+      } else if (a.kind === "align-duplicate") {
+        actions = [btn(_t("合并成一条"), "merge", true), btn(_t("保留两条"), "keep")];
+      } else if (a.kind === "align-failed") {
+        actions = [btn(_t("再试一次"), "retry", true), btn(_t("忽略"), "dismiss")];
+      }
+    }
+    return h("div", { class: "mh-scope-wrap", "data-align-id": a.findingId || "plan" },
+      h("button", { type: "button", class: "settings-row settings-row-link dvh-row mh-row-btn", "aria-expanded": String(open), onclick: toggle },
+        h("span", { class: "settings-row-text" },
+          h("span", { class: "dvh-row-title" }, h("b", {}, a.title), badge(tone, label)),
+          h("p", { class: "dvh-reason" }, sentence(a.detail))),
+        chev()),
+      open ? h("div", { class: "mh-inline-panel" },
+        ...body.filter(Boolean),
+        al.error ? h("p", { class: "mh-alert", role: "alert" }, al.error) : null,
+        actions.length ? h("div", { class: "mh-actions" }, ...actions,
+          h("button", { type: "button", class: "btn small ghost", disabled: busy, onclick: toggle }, _t("取消"))) : null) : null);
+  }
+
   function renderAttentionEntry(item) {
     if (item.type === "scope-inline") return scopeInlineRow(item.sc);
+    if (item.type === "align-inline") return alignInlineRow(item.a);
     const a = item.a;
     const [tone, label] = (ATTENTION_BADGE[a.kind] || (() => ["", _t("待处理")]))(a);
     const href = attentionHref(a);
@@ -1072,6 +1181,7 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
           continue;
         }
       }
+      if (String(a.kind).startsWith("align-")) { entries.push({ type: "align-inline", kind: a.kind, a }); continue; }
       entries.push({ type: "attention", kind: a.kind, a });
     }
     return entries;
@@ -1106,7 +1216,7 @@ var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
     if (!o) return piHarness.section("mh-todo", _t("待你处理"), "", skeleton(1, _t("正在读取待你处理的事项…")));
     const entries = attentionEntries();
     const primary = entries.filter((e) => ATTENTION_PRIMARY.includes(e.kind)).length;
-    const labels = [...new Set(entries.map((e) => e.kind === "scope" ? _t("归属待定") : (ATTENTION_BADGE[e.kind] || (() => ["", _t("待处理")]))(e.a)[1]))];
+    const labels = [...new Set(entries.map((e) => e.kind === "scope" ? _t("归属待定") : (ATTENTION_BADGE[e.kind] || (() => ["", _t("待处理")]))(e.a || {})[1]))];
     return piHarness.todo({
       id: "mh-todo", count: entries.length, href: `${ROOT}/todos`,
       detail: labels.slice(0, 3).join(_t("、")) + (labels.length > 3 ? _t("等") : ""),

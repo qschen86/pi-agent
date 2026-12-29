@@ -334,6 +334,19 @@ export class RuntimeStore {
   /* ---------------- 设置 ---------------- */
   settings(): RuntimeSettings {
     const s = readJson<Partial<RuntimeSettings>>(join(this.dir, "settings.json"), {});
+    // 只迁移磁盘上的旧偏好，避免下线项阻断无关设置的整体验证。读取不写盘，新请求仍严格校验。
+    const prefs = s.newSessionPreferences;
+    if (prefs) {
+      if (prefs.lastRuntimeKind === "claude-code") delete prefs.lastRuntimeKind;
+      delete prefs.drafts?.["claude-code"];
+      for (const key of ["runtimePriority", "disabledRuntimes"] as const) {
+        const list = prefs[key];
+        if (!Array.isArray(list) || !list.includes("claude-code")) continue;
+        const remaining = list.filter(kind => kind !== "claude-code");
+        if (remaining.length) prefs[key] = remaining;
+        else delete prefs[key];
+      }
+    }
     return {
       ...DEFAULT_SETTINGS, ...s,
       history: Object.fromEntries(RUNTIME_KINDS.map((kind) => [kind, { ...DEFAULT_SETTINGS.history[kind], ...s.history?.[kind] }])) as RuntimeSettings["history"]

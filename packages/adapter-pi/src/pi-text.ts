@@ -24,6 +24,7 @@ export interface PiTextOptions {
   model?: string;
   /** 推理强度（v2.3）：显式传给 pi；不写就用 pi 对该模型的默认值 */
   thinking?: ThinkingLevel;
+  maxOutputTokens?: number;
   /** pi 可执行文件（默认 PI_BIN，再默认 pi） */
   bin?: string;
   timeoutMs?: number;
@@ -138,6 +139,7 @@ async function runPi(options: PiTextOptions, mode: "text" | "json"): Promise<str
   try {
     const rt = preparePiRuntime(root, {
       ...(options.piConfigDir ? { sourceAgentDir: options.piConfigDir } : {}),
+      ...(options.maxOutputTokens && options.model ? { outputBudget: { model: options.model, tokens: options.maxOutputTokens } } : {}),
       ...(options.provider ? { provider: options.provider } : {})
     });
     let wrap = async (command: string, args: string[]) => ({ command, args, env: undefined as Record<string, string> | undefined });

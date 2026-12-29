@@ -7,20 +7,43 @@
 //        - 方案没带合同改动：沿用生效版本（bound）；应用还没签发过 → 用当前工作区签发第 1 版（signed）。
 //        - 方案带了合同改动（preview.json 里的 contractChanges）：把「底版 + 这些改动」算成目标 DESIGN.md 记下来（pending）。
 //          合同只有在工作区和它一致时才能生效，所以等 AI 改完代码、会话空闲后再核对：
-//            token 与目标一致 → 起草当前工作区这一版并以「确认稿子的人」的名义生效（activated）；
-//            改到了确认范围以外的 token → 起草一版进「等你拍板」，不自动生效（diverged）；
+//            token、规范正文和元数据都与目标一致 → 起草当前工作区这一版并以「确认稿子的人」的名义生效（activated）；
+//            改到了确认范围以外的 token、正文或元数据 → 起草一版进「等你拍板」，不自动生效（diverged）；
 //            只改了一部分 → 继续等。
 //   3. 会话「授权」弹层显示这条授权；合同在确认之后被别处换版，授权失效，要重新确认。
 // 不干什么：不替人批准确认范围以外的合同改动；不动仓库文件；不信页面传来的工作区路径（取平台会话记录）。
 // 存储：宿主数据目录 ui-refinement/design-grants.json（与 design-ai-jobs.json 同级），被检查的模型碰不到。
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Context, Hono } from 'hono';
 import { resolveDesignContext, type SessionDesignGrant } from '@pi-agent/runtime-sessions';
 import { sessionBusy, sessionRoot, type AiJobSession, type AiJobSessions } from './design-ai-jobs.js';
 import { writeJsonAtomic } from './design-overview.js';
-import { candidateConfirmInfo, isCandidateRunId, readCandidateSource, type PreviewContractChange } from './design-preview-checker.js';
+import { writeDesignFeedback } from "./design-outcomes.js";
+import { CARD_SHOT_NAME, type PreviewMeta, type StoredCandidate, candidateConfirmInfo, isCandidateRunId, readCandidateSource, type PreviewContractChange } from './design-preview-checker.js';
+
+export interface ApprovedFrame {
+  screen: string; route?: string; viewport: string; theme: string; state: string;
+  file?: string; digest?: string;
+}
+export const frameDigest = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
+
+/** 只记录宿主已经采集的图。缺图也保留目标，不能把没有检查过的状态从分母中删掉。 */
+function bindFrames(dir: string, runId: string, direction: PreviewMeta["directions"][number],
+  candidate: Partial<Pick<StoredCandidate, "shots" | "targets">>): ApprovedFrame[] {
+  const prefix = `shots/${runId}/`;
+  return (candidate.targets ?? []).filter((t) => t.direction === direction.id).map((t) => {
+    const screen = direction.screens.find((s) => s.id === t.screen);
+    const frame: ApprovedFrame = { screen: t.screen, viewport: t.viewport, theme: t.theme, state: screen?.state ?? "initial",
+      ...(screen?.route ? { route: screen.route } : {}) };
+    const shot = candidate.shots?.find((s) => s.direction === direction.id && s.screen === t.screen && s.viewport === t.viewport && s.theme === t.theme && s.state === "initial");
+    if (shot?.file.startsWith(prefix) && CARD_SHOT_NAME.test(shot.file.slice(prefix.length))) {
+      try { return { ...frame, file: shot.file, digest: frameDigest(join(dir, shot.file)) }; } catch { /* 图已清理 */ }
+    }
+    return frame;
+  });
+}
 
 export type GrantContractState = SessionDesignGrant['contract']['state'];
 export interface GrantChangeItem { path: string; change: 'added' | 'removed' | 'changed'; from?: unknown; value?: unknown }
@@ -33,6 +56,7 @@ export interface DesignGrantRecord {
   direction: string;
   directionName: string;
   candidateFingerprint: string;
+  frames?: ApprovedFrame[];
   confirmedAt: string;
   /** 确认请求的登录身份（设备会话 id / local），只做审计。 */
   confirmedBy: string;
@@ -60,7 +84,7 @@ export interface GrantRevisions {
   readRevision(storeRoot: string, appId: string, revision: string): { snapshot?: Record<string, string> };
   currentDesignMdOf(input: { repoRoot: string; appId: string }): string;
   applyTokenChanges(baseText: string, changes: Array<{ path: string; change: string; value?: unknown }>): string;
-  designMdChanges(fromText: string, toText: string): { items: GrantChangeItem[]; bodyChanged: boolean };
+  designMdChanges(fromText: string, toText: string): { items: GrantChangeItem[]; bodyChanged: boolean; metadataChanged: boolean };
   draftFromCurrent(input: Record<string, unknown>): { revision: string; digest: string };
   activateRevisionChecked(input: Record<string, unknown>): { activeRevision: string };
 }
@@ -117,6 +141,7 @@ export function grantView(g: DesignGrantRecord, activeNow: string | null): Sessi
             : `合同改动 ${c.changes.length} 处待生效：改完代码、和确认的一致后自动生效${c.note ? `（${c.note}）` : ''}`;
   return {
     id: g.id, appId: g.appId, ...(g.appName ? { appName: g.appName } : {}), runId: g.runId, direction: g.direction, directionName: g.directionName,
+    ...(g.frames?.length ? { screens: [...new Set(g.frames.map((s) => [s.screen, s.route, s.state].filter(Boolean).join(' · ')))] } : {}),
     confirmedAt: g.confirmedAt, contract: { state: c.state, revision: c.revision, changes: c.changes.length }, valid, status,
     ...(c.state === 'pending' && c.changes.length ? { changeLines: c.changes.slice(0, 8).map(changeLine) } : {}),
   };
@@ -150,7 +175,7 @@ export function sessionGrantViews(storeRoot: string, sessionId: string): Session
   return readGrants(storeRoot).filter((g) => g.sessionId === sessionId && g.status === 'active').map((g) => grantView(g, activeRevisionOf(storeRoot, g.appId)));
 }
 
-export interface ConfirmGrantInput { runId?: unknown; direction?: unknown }
+export interface ConfirmGrantInput { runId?: unknown; direction?: unknown; version?: unknown }
 export interface ConfirmGrantOptions {
   candidatesDir: string;
   storeRoot: string;
@@ -162,7 +187,7 @@ export interface ConfirmGrantOptions {
   now?: Date;
 }
 
-interface StoredCandidateLite { id: string; appId: string; scope: string; sourceFingerprint: string; root: string; session?: string; l2?: { status?: string; fidelityCheck?: { verdict?: string; evidence?: string; gaps?: string[] } } }
+interface StoredCandidateLite extends Partial<Pick<StoredCandidate, 'targets' | 'shots'>> { id: string; appId: string; scope: string; sourceFingerprint: string; root: string; session?: string; directionReviews?: import("./design-preview-review.js").DirectionReview[]; l2?: { status?: string; fidelityCheck?: { verdict?: string; evidence?: string; gaps?: string[] } } }
 
 /** 确认一版高保真稿：校验 → 绑定合同 → 记下授权（同一会话同一应用的旧授权作废）。 */
 export function confirmDesignGrant(opts: ConfirmGrantOptions): DesignGrantRecord {
@@ -181,18 +206,19 @@ export function confirmDesignGrant(opts: ConfirmGrantOptions): DesignGrantRecord
   if (!roots.includes(stored.root)) throw inputError('稿子所在目录和会话的工作区对不上');
   const src = readCandidateSource(stored.root, runId, opts.storeRoot);
   if ('invalid' in src) throw inputError(`稿子读不了：${src.invalid}`);
-  if (src.fingerprint !== stored.sourceFingerprint) throw inputError('稿子或设计合同在检查之后变了，等平台重新检查这一版后再确认', 'conflict');
+  if (src.fingerprint !== stored.sourceFingerprint || (opts.input.version !== undefined && opts.input.version !== src.fingerprint.slice(0, 12))) throw inputError('稿子或设计合同在检查之后变了，等平台重新检查这一版后再确认', 'conflict');
   const info = candidateConfirmInfo(src.meta);
   if (info.fidelity !== 'hifi') throw inputError('这是示意图，只用来定结构；出高保真稿后才能确认改代码');
   // 高保真 = 最终稿：看图评审判定和真实页面对不上（占位图标、简化重画）的，不能拿来授权改代码
-  const fc = stored.l2?.status === 'ok' ? stored.l2.fidelityCheck : undefined;
+  const review = stored.directionReviews ? stored.directionReviews.find((r) => r.id === directionId)?.result : stored.l2;
+  const fc = review?.status === 'ok' ? review.fidelityCheck : undefined;
   if (fc?.verdict === 'not-final') throw inputError(`视觉评审判定这版不是最终稿（${String(fc.gaps?.[0] ?? fc.evidence ?? '和真实页面对不上').slice(0, 80)}），按真实页面重出一版高保真稿再确认`);
   if (!src.reg) throw inputError(`应用 ${src.meta.appId} 还没登记设计治理，没有合同可绑定；先登记应用再确认`);
   const direction = src.meta.directions.find((d) => d.id === directionId);
   if (!direction) throw inputError('稿子里没有这个方案');
   const appId = src.reg.appId;
   // 只解析这一个应用（不给 appIds 只展开注册表前几个）；读不到就不确认，绝不当成「未签发」去签第 1 版
-  const ctx = resolveDesignContext(stored.root, { storeRoot: opts.storeRoot, appIds: [appId] }).contexts.find((c) => c.appId === appId);
+  const ctx = resolveDesignContext(src.appRoot, { storeRoot: opts.storeRoot, appIds: [appId] }).contexts.find((c) => c.appId === appId);
   if (!ctx) throw inputError(`读不到 ${appId} 的设计合同状态，先在设计 harness 看一下这个应用`);
   if (ctx.state === 'stale') throw inputError(`${appId} 的生效合同存档校验没通过，先在设计 harness 处理合同再确认`);
   if ((ctx.revision?.revision ?? null) !== activeRevisionOf(opts.storeRoot, appId)) throw inputError(`${appId} 的合同状态对不上（生效记录与解析结果不一致），先在设计 harness 看一下这个应用`);
@@ -204,7 +230,7 @@ export function confirmDesignGrant(opts: ConfirmGrantOptions): DesignGrantRecord
   const requested = Array.isArray(direction.contractChanges) ? direction.contractChanges : [];
   let items: GrantChangeItem[] = [], baseText = '', targetText = '';
   if (requested.length) {
-    baseText = active ? opts.revisions.readRevision(opts.storeRoot, appId, active).snapshot?.[DESIGN_MD] ?? '' : opts.revisions.currentDesignMdOf({ repoRoot: stored.root, appId });
+    baseText = active ? opts.revisions.readRevision(opts.storeRoot, appId, active).snapshot?.[DESIGN_MD] ?? '' : opts.revisions.currentDesignMdOf({ repoRoot: src.appRoot, appId });
     if (!baseText) throw inputError(`读不到 ${appId} 合同${active ? revNo(active) : '当前'}的 DESIGN.md，无法登记合同改动`);
     targetText = opts.revisions.applyTokenChanges(baseText, toTokenChanges(requested));
     items = opts.revisions.designMdChanges(baseText, targetText).items;
@@ -215,17 +241,19 @@ export function confirmDesignGrant(opts: ConfirmGrantOptions): DesignGrantRecord
     contract = { state: 'bound', base: active, revision: active, changes: [] };
   } else {
     // 还没签发过：稿子没带合同改动，就用当前工作区签发第 1 版
-    const draft = opts.revisions.draftFromCurrent({ repoRoot: stored.root, storeRoot: opts.storeRoot, appId, expectedRevision: null });
-    opts.revisions.activateRevisionChecked({ repoRoot: stored.root, storeRoot: opts.storeRoot, appId, revision: draft.revision, expectedRevision: null, approvedBy, reason: '确认高保真稿时签发第 1 版' });
+    const draft = opts.revisions.draftFromCurrent({ repoRoot: src.appRoot, storeRoot: opts.storeRoot, appId, expectedRevision: null });
+    opts.revisions.activateRevisionChecked({ repoRoot: src.appRoot, storeRoot: opts.storeRoot, appId, revision: draft.revision, expectedRevision: null, approvedBy, reason: '确认高保真稿时签发第 1 版' });
     contract = { state: 'signed', base: null, revision: draft.revision, changes: [] };
   }
   const record: DesignGrantRecord = {
     id: `dg${Date.now().toString(36)}${randomBytes(3).toString('hex')}`, sessionId: opts.sessionId, appId, ...(src.reg.name ? { appName: src.reg.name } : {}),
+    frames: bindFrames(opts.candidatesDir, runId, direction, stored),
     runId, direction: directionId, directionName: String(direction.name ?? direction.id), candidateFingerprint: src.fingerprint,
     confirmedAt: at, confirmedBy: opts.confirmedBy, status: 'active', contract,
   };
   const grants = readGrants(opts.storeRoot).map((g) => (g.sessionId === opts.sessionId && g.appId === appId && g.status === 'active' ? { ...g, status: 'superseded' as const, contract: stripTexts(g.contract) } : g));
   writeGrants(opts.storeRoot, [record, ...grants]);
+  writeDesignFeedback(opts.candidatesDir, { at, kind: 'confirm', session: opts.sessionId, runId, appId, direction: directionId, fingerprint: src.fingerprint.slice(0, 12) });
   return record;
 }
 
@@ -235,7 +263,7 @@ export interface GrantLanding { grant: DesignGrantRecord; event: 'activated' | '
 
 /**
  * 待生效的合同改动：会话空闲后核对工作区。sessionId 给了只看这个会话。返回这次状态有变化的授权。
- * 只改一部分 → 继续等；碰了确认范围以外的 token → 起草进「等你拍板」；与目标一致 → 起草并生效。
+ * 只改一部分 → 继续等；碰了确认范围以外的 token、正文或元数据 → 起草进「等你拍板」；与目标一致 → 起草并生效。
  */
 export function reconcileGrants(opts: { storeRoot: string; sessions: AiJobSessions; revisions: GrantRevisions; sessionId?: string; now?: Date }): GrantLanding[] {
   if (!opts.storeRoot) return [];
@@ -253,11 +281,13 @@ export function reconcileGrants(opts: { storeRoot: string; sessions: AiJobSessio
     let current: string;
     try { current = opts.revisions.currentDesignMdOf({ repoRoot: root, appId: g.appId }); }
     catch (e) { const note = `读不到工作区的风格：${(e as Error).message.slice(0, 160)}`; if (c.note !== note) { c.note = note; c.updatedAt = at; dirty = true; } continue; }
-    const remaining = opts.revisions.designMdChanges(c.targetDesignMd ?? '', current).items;
+    const { items: remaining, bodyChanged, metadataChanged } = opts.revisions.designMdChanges(c.targetDesignMd ?? '', current);
     const approved = new Set(c.changes.map((i) => i.path));
     const outside = opts.revisions.designMdChanges(c.baseDesignMd ?? '', current).items.filter((i) => !approved.has(i.path));
+    if (bodyChanged) outside.push({ path: '规范正文', change: 'changed' });
+    if (metadataChanged) outside.push({ path: '规范元数据', change: 'changed' });
     try {
-      if (!remaining.length) {
+      if (!remaining.length && !outside.length) {
         const draft = opts.revisions.draftFromCurrent({ repoRoot: root, storeRoot: opts.storeRoot, appId: g.appId, parentRevision: c.base });
         opts.revisions.activateRevisionChecked({ repoRoot: root, storeRoot: opts.storeRoot, appId: g.appId, revision: draft.revision, expectedRevision: c.base, approvedBy: `用户（会话内确认高保真稿 ${g.runId} 方案「${g.directionName}」）`, reason: '改完代码后与确认的合同改动一致，自动生效' });
         g.contract = { ...stripTexts(c), state: 'activated', revision: draft.revision, note: '', updatedAt: at };

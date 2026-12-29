@@ -51,7 +51,19 @@ it('platform-level authorization: a connected account serves any session without
  await expect(t.gateway.invoke(other,{...t.params,capabilityId:'github.pr.create',input:{title:'A',head:'feature',base:'main'}})).rejects.toMatchObject({code:'APPROVAL_REQUIRED'});
  await expect(t.gateway.invoke(other,{...t.params,resource:'repo:owner/elsewhere'})).rejects.toMatchObject({code:'POLICY_DENIED'});
  t.gateway.disconnect(t.connection.id,'owner');const n=t.fetcher.mock.calls.length;
- await expect(t.gateway.invoke(other,t.params)).rejects.toMatchObject({code:'POLICY_DENIED'});expect(t.fetcher.mock.calls.length).toBe(n);
+ await expect(t.gateway.invoke(other,t.params)).rejects.toMatchObject({code:'CONNECTION_DISCONNECTED'});expect(t.fetcher.mock.calls.length).toBe(n);
+});
+it('REVIEW 只审批变更，读取免审批且不扩大授权范围',async()=>{
+ const t=await fixture(),approve=vi.fn(async()=>false);
+ const context={sessionId:'review',turnId:'turn',approve};
+ t.gateway.grant({subject:context.sessionId,connectionId:t.connection.id,resources:[t.resource],capabilities:['github.repo.read','github.pr.create'],approval:'REVIEW'},'owner');
+ await expect(t.gateway.invoke(context,t.params)).resolves.toMatchObject({untrusted:true});
+ await expect(t.gateway.invoke(context,{...t.params,capabilityId:'github.issue.read'})).rejects.toMatchObject({code:'POLICY_DENIED'});
+ expect(approve).not.toHaveBeenCalled();
+ const before=t.fetcher.mock.calls.length;
+ await expect(t.gateway.invoke(context,{...t.params,capabilityId:'github.pr.create',input:{title:'A',head:'feature',base:'main'}})).rejects.toMatchObject({code:'APPROVAL_DENIED'});
+ expect(approve).toHaveBeenCalledTimes(1);
+ expect(t.fetcher).toHaveBeenCalledTimes(before);
 });
 it('checks current grant on each invoke; disconnect and revoke deny immediately',async()=>{
  const t=await fixture();expect((await t.gateway.invoke(t.context,t.params)).untrusted).toBe(true);

@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RuntimeSessionManager } from "../src/manager.js";
 import { QUOTA_MISMATCH_RECHECK_MS, QUOTA_RESUME_FALLBACK_MS, QUOTA_RESUME_MARGIN_MS, QUOTA_RESUME_MAX_STREAK, QUOTA_RESUME_PROMPT, filterQuotaWindowsForModel, parseQuotaResetHint, planQuotaResume, stillExhaustedUntil } from "../src/quota-resume.js";
 import { FakeDriver, until, tick } from "./fake-driver.js";
@@ -10,6 +10,9 @@ import { FakeDriver, until, tick } from "./fake-driver.js";
 const NOW = Date.parse("2026-10-20T00:00:00.000Z");
 const at = (ms: number) => new Date(NOW + ms).toISOString();
 const H = 3_600_000;
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe("planQuotaResume", () => {
   it("waits for the exhausted 5h window plus a margin", () => {

@@ -4,7 +4,7 @@
  * 保证身份证 / 银行卡 / 统一社会信用代码 / 手机号 / 保单号与宿主机自定义敏感词库只有一套单一事实来源。
  */
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { readHostPrivacyConfig } from "./config-file.mjs";
 
 const VALID_PROVINCES = new Set([
   "11", "12", "13", "14", "15",
@@ -338,21 +338,9 @@ export function analyzeReleasePii(text, options = {}) {
  */
 export function loadHostPrivacyLexicon(configFile) {
   if (!configFile) return { available: false, path: null, lexicon: [] };
-  if (!existsSync(configFile)) return { available: false, path: configFile, lexicon: [] };
-  let parsed;
-  try {
-    parsed = JSON.parse(readFileSync(configFile, "utf8"));
-  } catch (err) {
-    throw new Error(`安全 harness 隐私配置无法解析，已中止开源检查：${err instanceof Error ? err.message : String(err)}`);
-  }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new Error("安全 harness 隐私配置格式无效（必须是 JSON 对象），已中止开源检查");
-  }
-  if (parsed.lexicon !== undefined && !Array.isArray(parsed.lexicon)) {
-    throw new Error("安全 harness 隐私配置中的 lexicon 必须是数组，已中止开源检查");
-  }
-  const lexicon = (parsed.lexicon ?? [])
-    .filter((e) => e && typeof e === "object" && typeof e.value === "string" && e.value.trim().length >= 2)
+  const { config } = readHostPrivacyConfig(configFile);
+  if (!config) return { available: false, path: configFile, lexicon: [] };
+  const lexicon = config.lexicon
     .map((e) => ({
       id: typeof e.id === "string" ? e.id : "",
       value: e.value.trim(),

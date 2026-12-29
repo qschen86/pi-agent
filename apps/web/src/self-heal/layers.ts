@@ -97,7 +97,7 @@ export const SELF_HEAL_LAYERS: readonly SelfHealLayerDef[] = [
     name: "5 指标自愈",
     goal: "人定的核心指标掉下来就查：CI 部署（过去 20 次成功率与次均成功耗时）、会话缓存（过去 5 次首调命中率）、连接线路（近 1 小时中断次数与网速/延迟，含 Web/自有域名 SSE）、外部写入（按 runtime 统计近 1 小时独立冲突）。",
     trigger: "实时触发（缓存异常落盘或外部写入冲突达到阈值即时发起 / 每 5 分钟巡检 CI 部署近 20 次与连接线路 / 外部写入近 1 小时，同指标 30 分钟冷却）+ 每晚 03:00 兜底复查；排序校准（03:00）与每周部署复盘（周一 10:00）",
-    gate: `CI 部署过去 20 次（≥5 次有效部署）成功率 < 80% 或次均成功耗时 > 10 分钟；会话缓存过去 5 次首调命中率低于基线累计 ≥ ${LAYER_THRESHOLDS.metricStreak} 次（同版本前缀漂移单次触发）；连接线路近 1 小时按网络环境分档判定（局域网/P2P/自建中继/公共中继/Web SSE），自动修复但部署前须人类确认；外部写入按 runtime 分组，近 1 小时 ≥3 次独立冲突触发，重复拦截不重复计数`,
+    gate: `CI 部署过去 20 次（≥5 次有效部署）成功率 < 80% 或次均成功耗时 > 10 分钟；会话缓存过去 5 次首调命中率低于基线累计 ≥ ${LAYER_THRESHOLDS.metricStreak} 次（前缀漂移且估算未复用的旧上下文 ≥ 3 万 tokens 时单次触发）；连接线路近 1 小时按网络环境分档判定（局域网/P2P/自建中继/公共中继/Web SSE），自动修复但部署前须人类确认；外部写入按 runtime 分组，近 1 小时 ≥3 次独立冲突触发，重复拦截不重复计数`,
     report: "指标自愈报告：指标当前水位、超标幅度、证据包、查到什么根因与修复结果",
     planned: [],
   },
@@ -105,7 +105,7 @@ export const SELF_HEAL_LAYERS: readonly SelfHealLayerDef[] = [
     id: "data",
     name: "6 数据自愈",
     goal: "平台自己要用的数据自己刷新，缺了、过期了就重跑。",
-    trigger: "每天 06:10 行情刷新；每天 03:30 公共记忆提炼",
+    trigger: "每天 03:30 公共记忆提炼",
     gate: "数据过期 / 缺失才重跑，跑完对账条数",
     report: "数据自愈报告：刷新了几条、缺了什么（暂以任务运行状态为准）",
     planned: [],
@@ -143,7 +143,6 @@ const TASK_LAYERS: Record<string, SelfHealLayerId> = {
   "metric-self-heal": "metric",
   "note-ranking-calibration": "metric",
   "deploy-review": "metric",
-  "position-guard-data-refresh": "data",
   "public-memory-pipeline": "data",
 };
 

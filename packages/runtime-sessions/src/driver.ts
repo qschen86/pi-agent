@@ -18,9 +18,9 @@ export interface DriverApproval {
   action: string;
   scope: string;
   source: string;
-  /** This permission expansion always requires a single human decision, even with a session grant. */
+  /** 跳过普通读写自动放行。非提问操作仍可复用平台会话授权。 */
   requiresExplicitApproval?: boolean;
-  /** Runtime-owned scoped session decision; never creates a platform-wide grant. */
+  /** 原生范围提示，平台会话授权由用户的审批选择决定。 */
   runtimeSessionScope?: string;
   /** 用于参数摘要（答复须绑定） */
   params: unknown;
@@ -66,11 +66,15 @@ export interface StartTurnArgs {
   model?: string;
   /** 推理强度（该模型报告支持的值之一） */
   effort?: string;
+  speed?: import("./types.js").CodexSpeed;
   permissionMode?: PermissionMode;
+  /** Codex chat 审批人独立于只读沙箱。 */
+  chatApprovalsReviewer?: "user" | "auto_review";
   readOnlyRoom?: boolean;
   /**
    * 问答阶段出稿（v4.37）：会话仍是只读权限，但允许往 `dir`（仓库的 .ui-refinement-runs）写设计稿、
-   * 跑界面打磨的出稿脚本。只有 Pi（pi-read-only）和 Claude（plan → default + 草稿闸门）认这个字段。
+   * 跑界面打磨的出稿脚本。Pi（pi-read-only）、Claude（plan → default + 草稿闸门）、
+   * Codex（read-only → 草稿区权限档案 + 草稿规则钩子，见 codex-chat-draft.ts）认这个字段。
    * `readRoots`：出稿脚本所在的技能目录（Pi 沙箱只读放行）。
    */
   chatDraft?: { dir: string; readRoots?: string[] };
@@ -94,6 +98,8 @@ export interface StartTurnArgs {
   priorRequestCount?: number;
   /** 宿主机本地隐私脱敏 Proxy（Pi / Claude Code 等走网络代理全链路脱敏与真 Key 离沙箱） */
   privacyProxy?: { baseUrl: string; placeholderApiKey: string; protocol: "openai" | "anthropic" | "auto"; replaceApiKeyEnv?: boolean };
+  /** 宿主注入给本轮 runtime 子进程 / 工具环境的环境变量（如 PI_PREVIEW_URL，宿主分配的会话预览地址） */
+  env?: Record<string, string>;
 }
 
 /** code：runtime 给出的结构化错误码（Codex codexErrorInfo、Claude 消息 error），用来区分认证失败与额度不足 */
@@ -197,6 +203,8 @@ export interface RuntimeDriver {
   probe(): Promise<ProbeOutcome>;
   /** 当前可执行文件的指纹（每次现查，不走缓存）；管理器据此发现 CLI 升级并自动重新检测。没有独立二进制的 runtime 不实现 */
   binaryStamp?(): { path: string; mtimeMs: number } | undefined;
+  /** 问答阶段出稿这条路当前能不能用；不实现 = 能用。Codex 的权限档案自检没过时返回 false，平台按纯只读问答处理。 */
+  chatDraftAvailable?(): boolean;
   /** 升级自检用完的原生会话清理（Codex：归档 thread）；尽力而为，失败不影响结论 */
   discardNativeSession?(nativeSessionId: string): Promise<void>;
   /** Runtime owns grants and persistence. Frontends pass native identity plus opaque grant IDs only. */

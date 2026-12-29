@@ -13,7 +13,7 @@
 import { compareVersions, isStableVersion, parseAgyChangelog, parseAgyChangelogPage, parseReleasesAtom, parseSectionedChangelog, parseVersion } from "./versions.js";
 
 export type UpdateKind = "pi" | "claude-code" | "codex" | "antigravity" | "qodercn";
-export const UPDATE_KINDS: UpdateKind[] = ["pi", "claude-code", "codex", "antigravity", "qodercn"];
+export const UPDATE_KINDS: UpdateKind[] = ["pi", "codex", "antigravity", "qodercn"];
 
 export interface ReleaseInfo { version: string; publishedAt?: string; url?: string; notes: string }
 export interface SourceResult { latest: string; releases: ReleaseInfo[] }

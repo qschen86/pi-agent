@@ -66,7 +66,7 @@ export function createDeployPrerun(opts: {
     e.tries++;
     const r = await opts.verify.start({
       profile: "platform-preflight", workspace: e.workspace, notify: "none", noRevision: true,
-      requester: { sessionId: e.sessionId }, idempotencyKey: e.tries === 1 ? e.key : `${e.key}-${e.tries}`
+      requester: { sessionId: e.sessionId, turnNo: e.turnNo }, idempotencyKey: e.tries === 1 ? e.key : `${e.key}-${e.tries}`
     });
     if (entries.get(e.sessionId) !== e) return;
     const jobId = r["jobId"];

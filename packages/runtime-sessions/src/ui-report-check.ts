@@ -126,10 +126,12 @@ export function uiReportProblems(input: UiReportCheckInput): string[] | undefine
 
   if (previewRefs.length) {
     const reasons: string[] = [];
+    const userText = userTextOf(input.events, input.since, input.turnNo);
+    const delivering = ran === "preview" || UI_DRAFT_INTENT.test(userText);
     let ok = false;
     for (const ref of previewRefs) {
       const file = isAbsolute(ref) ? ref : resolve(input.workspace, ref);
-      const why = previewProblem(file);
+      const why = previewProblem(file, delivering ? userText : undefined);
       if (!why) { ok = true; break; }
       reasons.push(`${ref}：${why}`);
     }
@@ -151,8 +153,19 @@ export function uiReportProblems(input: UiReportCheckInput): string[] | undefine
   return problems;
 }
 
+// 避免从「别再只给一个方案」「为什么只给一个方案」中截取肯定片段，也不能截取多位数末位。
+function hasSketchRequest(text: string, quote: unknown): boolean {
+  if (typeof quote !== "string" || !quote.trim() || quote.length > 80) return false;
+  for (let at = text.indexOf(quote); at >= 0; at = text.indexOf(quote, at + quote.length)) {
+    const prefix = text.slice(Math.max(0, at - 24), at).split(/[，。！？；,\n]/).pop()!.trim();
+    if (/(?:别再|不要|不准|不能|不许|为什么|怎么又|上次|之前|至少|不止|\b(?:not|why|last time)\b)/i.test(prefix)) continue;
+    if (!/(?:别|别只|第|[0-9０-９十百])$/.test(prefix)) return true;
+  }
+  return false;
+}
+
 /** 原型交付物合法性（签名 + 同目录 preview.json 哈希）：undefined = 合法，否则是人话原因。候选建档前也用它核对。 */
-export function previewProblem(file: string): string | undefined {
+export function previewProblem(file: string, deliveryUserText?: string): string | undefined {
   try {
     if (!existsSync(file)) return "文件不存在";
     if (statSync(file).size > MAX_ARTIFACT_BYTES) return "文件过大";
@@ -166,6 +179,12 @@ export function previewProblem(file: string): string | undefined {
     const data = JSON.parse(raw);
     if (!UI_PREVIEW_SCHEMA_VERSIONS.includes(data.schemaVersion) || data.mode !== "preview" || data.runId !== meta[1]) return "preview.json 的阶段或 runId 不一致";
     if (!Array.isArray(data.directions) || !data.directions.length) return "preview.json 里没有方案方向";
+    // 历史稿回看和候选建档只查产物完整性。新交付不能仅凭出稿者自己声明少给方案。
+    if (deliveryUserText !== undefined && data.fidelity === "sketch" && data.directions.length < 3) {
+      if (!hasSketchRequest(deliveryUserText, data.sketchDirectionRequest)) {
+        return "低保真至少 3 个不同方向。若明确要求更少，sketchDirectionRequest 必须是本轮用户原话中的数量要求。";
+      }
+    }
     return undefined;
   } catch {
     return "读取原型交付记录失败";

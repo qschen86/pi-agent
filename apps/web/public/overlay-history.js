@@ -32,8 +32,8 @@
     { sel: ".rt-head .rt-note-pop.open", close: () => call("rtToggleNote", false) },
     { sel: "#nav-more:not([hidden])", when: phone, close: outsideClick },
     { sel: ".ledger-chat.is-open", when: phone, close: () => call("ledgerCloseChat") },
-    { sel: ".room-layout.members-open", when: () => !!window.matchMedia?.("(max-width: 1100px)").matches, close: () => call("roomToggleMembers") },
     { sel: ".room-diff-drawer", close: (el) => el.querySelector(".room-diff-drawer-head button")?.click() },
+    { sel: ".bm-page.bm-editing", close: (el) => el.querySelector("[data-bm-cancel]")?.click() },
     { sel: ".rt-new-workspace-panel", close: () => call("rtSetWorkspaceOpen", false) },
     { sel: ".rt-auth-overlay", close: () => call("rtCloseAuthModal", false) },
     { sel: ".rt-lightbox", close: () => call("rtCloseLightbox") },
@@ -75,6 +75,7 @@
   let entries = [];
   let pending = 0;
   let pendingTimer = 0;
+  const settleWaiters = [];
 
   /*
    * 补层上限：每个浮层连续补层最多两次。浮层“检测得到但关不掉”（关闭函数失效、节点被重绘成大不掉）时，
@@ -92,7 +93,20 @@
   function expectTraversal() {
     pending = 1;
     clearTimeout(pendingTimer);
-    pendingTimer = setTimeout(() => { pending = 0; reconcile(); }, 800);
+    pendingTimer = setTimeout(() => finishTraversal(true), 800);
+  }
+  function finishTraversal(timedOut = false) {
+    pending = 0;
+    clearTimeout(pendingTimer);
+    // 嵌套弹窗关闭期间，外层可能也已关闭。等最后一跳落地再交给新页面。
+    // 浏览器未派发事件时沿用原有超时兜底，避免把正在等待的提交无限挂起。
+    if (timedOut && settleWaiters.length) refresh();
+    else reconcile();
+    if (!pending) for (const resolve of settleWaiters.splice(0)) resolve();
+  }
+  function whenSettled() {
+    reconcile();
+    return pending ? new Promise(resolve => settleWaiters.push(resolve)) : Promise.resolve();
   }
   function sync() {
     const have = depth(), want = entries.length;
@@ -129,11 +143,12 @@
   }
 
   window.addEventListener("popstate", () => {
-    if (pending) { pending = 0; clearTimeout(pendingTimer); reconcile(); return; }
+    if (pending) { finishTraversal(); return; }
     const d = depth();
     if (entries.length > d) {
       // 回到了层数更少的历史：从最上面一层开始关
-      const doomed = entries.splice(d);
+      // 留到 refresh 确认已关闭再移除，同时清掉补层计数，否则同一入口第三次打开会漏压历史。
+      const doomed = entries.slice(d);
       for (const entry of doomed.reverse()) { try { entry.close(); } catch { /* 关闭函数出错不影响其余层 */ } }
       queueMicrotask(reconcile);
     } else if (d > entries.length) {
@@ -156,6 +171,10 @@
   const release = (ev) => { pressing = false; releasedAt = ev.timeStamp; };
   document.addEventListener("pointerup", release, true);
   document.addEventListener("pointercancel", release, true);
+  // 右键菜单点完立刻按 Esc 是键盘操作，不能把它当成刚才的鼠标松手。
+  document.addEventListener("keydown", ev => {
+    if (ev.key === "Escape" && !ev.isComposing) releasedAt = -1;
+  }, true);
   document.addEventListener("cancel", (ev) => {
     const dialog = ev.target;
     if (!ev.isTrusted || !(dialog instanceof HTMLDialogElement) || dialog.getAttribute("closedby") !== "any") return;
@@ -206,6 +225,6 @@
   if (depth()) {
     try { const next = { ...object(history.state) }; delete next[KEY]; history.replaceState(next, "", location.href); } catch { /* 忽略 */ }
   }
-  window.piOverlays = { reconcile, depth, count: () => entries.length };
+  window.piOverlays = { reconcile, whenSettled, depth, count: () => entries.length };
   schedule();
 })();

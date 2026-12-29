@@ -22,7 +22,7 @@ import { beijingDateKey, beijingStamp, nextBeijingRunAt } from "../platform-time
 import { registerPlatformScheduledTask, dailyBeijingSchedule } from "../platform-scheduled-tasks.js";
 import { catchUpWait } from "../diagnostics/scheduler.js";
 import { auditCollect, collectDeploys, collectDesignGate, collectEnforcementExhausted, collectFlaky, collectToolFailures, createCollectStats, describeCollect, type CollectOptions } from "./collect.js";
-import { GATE_FLAKY_MIN_7D, GATE_FLAKY_WINDOW_DAYS, readQuarantine } from "./flaky.js";
+import { GATE_FLAKY_MIN_7D, GATE_FLAKY_WINDOW_DAYS, readQuarantine, readRedList } from "./flaky.js";
 import { runMerge } from "./merge.js";
 import { assess, needsAssessment, worthDoing } from "./assess.js";
 import { buildAssessmentContext } from "./context.js";
@@ -94,6 +94,7 @@ export interface ErrorStatsOptions {
   repoRoot?: string;
   /** 单晚评估花费上限（美元） */
   assessBudgetUsd?: number;
+  modelBudgetLeft?: () => number;
   /** 这个指纹的经验升级在自愈里的结果：已上线（记成「已修复」）就给出时刻，用来核对升级后同类问题降没降 */
   promotionOutcome?: (fingerprint: string) => { fixedAt: string } | undefined;
   now?: () => Date;
@@ -136,6 +137,9 @@ export class ErrorStatsService {
    */
   /** 这一轮的评估花费上限（自愈按当天剩余预算传进来；不传用 options.assessBudgetUsd） */
   private runBudgetUsd: number | undefined;
+  private canSpend(run: RunRecord): boolean {
+    return run.costUsd < (this.runBudgetUsd ?? Infinity) && (this.options.modelBudgetLeft?.() ?? Infinity) > 0;
+  }
 
   start(trigger: RunTrigger = "schedule", force = false, opts: { assessBudgetUsd?: number } = {}): { id: string; done: Promise<RunRecord> } | { skipped: "already-running" | "done-recently" } {
     if (this.running) return { skipped: "already-running" };
@@ -203,7 +207,7 @@ export class ErrorStatsService {
       running: this.running !== null, windowDays: WINDOW_DAYS, minRuntimes: MIN_RUNTIMES, minPerRuntime: MIN_PER_RUNTIME, maxNewTodosPerRun: MAX_NEW_TODOS_PER_RUN,
       scheduleHour: this.schedule.hour, scheduleMinute: this.schedule.minute, nextRunAt: nextBeijingRunAt(now, this.schedule.hour, this.schedule.minute).toISOString(),
       backfilledAt: this.store.state.backfilledAt ?? null, submitted: runs[0]?.submitted ?? 0, runs,
-      flaky: { ...readQuarantine(this.options.guiRoot ?? process.env["PI_AGENT_GUI_ROOT"] ?? join(homedir(), ".pi-agent-gui"), now.getTime()), threshold: GATE_FLAKY_MIN_7D, windowDays: GATE_FLAKY_WINDOW_DAYS }
+      flaky: ((guiRoot) => ({ ...readQuarantine(guiRoot, now.getTime()), redList: readRedList(guiRoot, now.getTime()), threshold: GATE_FLAKY_MIN_7D, windowDays: GATE_FLAKY_WINDOW_DAYS }))(this.options.guiRoot ?? process.env["PI_AGENT_GUI_ROOT"] ?? join(homedir(), ".pi-agent-gui"))
     };
   }
 
@@ -235,7 +239,9 @@ export class ErrorStatsService {
       try { await this.options.analyzeDiagnostics?.(run); }
       catch (e) { diagnosticFailure = true; run.note = `链路分诊失败：${(e as Error).message}`; }
       if (collectionError) throw collectionError;
-      const merge = await runMerge({ store, stats: store.stats(), port: this.options.port, now: this.now });
+      const merge = this.canSpend(run)
+        ? await runMerge({ store, stats: store.stats(), port: this.options.port, now: this.now })
+        : { ok: true as const, merged: 0, costUsd: 0 };
       run.costUsd += merge.costUsd;
       if (merge.ok) run.merged = merge.merged; else run.note = [run.note, `归并失败：${merge.error}`].filter(Boolean).join("；");
       store.save();
@@ -289,7 +295,7 @@ export class ErrorStatsService {
       const existing = store.state.assessments[s.fingerprint];
       const runtimes = Object.keys(s.runtimes).length;
       if (existing && !needsAssessment(existing, s.total, runtimes, now)) return existing;
-      if (!options.port || run.assessed! >= MAX_ASSESS_PER_RUN || spent >= budget) return existing ?? null;
+      if (!options.port || run.assessed! >= MAX_ASSESS_PER_RUN || spent >= budget || !this.canSpend(run)) return existing ?? null;
       const context = buildAssessmentContext(s, { store, guiRoot, now, sessionTitle: this.bindings().titleOf, ...(options.repoRoot ? { repoRoot: options.repoRoot } : {}), ...(options.ruleInfo ? { ruleInfo: options.ruleInfo } : {}) });
       const evidence = options.jointEvidence?.();
       if (evidence) { context.text += `\n[J1] 另一来源的脱敏分析结论（关联是假设，须核实）：\n${evidence.slice(0, 6000)}`; context.ids.add("J1"); }
@@ -312,7 +318,7 @@ export class ErrorStatsService {
       items.push(statsItem(s.fingerprint, a, triggerOf(s, recent.get(s.fingerprint)?.total) ?? undefined));
       store.save();
     }
-    items.push(...await this.promotions(run, stats, () => spent < budget, (usd) => { spent += usd; }, addNote));
+    items.push(...await this.promotions(run, stats, () => spent < budget && this.canSpend(run), (usd) => { spent += usd; }, addNote));
     options.intake?.submit(items);
     run.submitted = (run.submitted ?? 0) + items.length; // 另一来源（链路分诊）也可能已经投过
     // 历史页只留摘要：标题 / 结论 / 把握 / 理由（处置与决定都在自愈里）

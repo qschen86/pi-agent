@@ -59,7 +59,8 @@ it('includes Hermes code and scope in the assembly identity and only exposes aut
   expect(await nativeGate({toolName:'memory_add',toolCallId:'native',input:{}},ctx)).toBeUndefined();
   expect(await createPiToolGate('pi-native')({toolName:'memory_add',toolCallId:'off',input:{}},ctx)).toMatchObject({block:true});
   expect(await nativeGate({toolName:'skill_manage',toolCallId:'skill',input:{}},ctx)).toMatchObject({block:true});
-  expect(await createPiToolGate('pi-read-only',undefined,true)({toolName:'memory_add',toolCallId:'readonly',input:{}},ctx)).toMatchObject({block:true});
+  expect(await createPiToolGate('pi-read-only',undefined,true)({toolName:'memory_add',toolCallId:'readonly',input:{}},ctx)).toBeUndefined();
+  expect(await createPiToolGate('pi-read-only',undefined,false)({toolName:'memory_add',toolCallId:'readonly-off',input:{}},ctx)).toMatchObject({block:true});
   const gate = createPiToolGate('pi-ask', { tools: assembled.tools, ready: () => true });
   expect(await gate({ toolName: 'memory_add', toolCallId: 'one', input: {} }, { hasUI: true, ui: { confirm: async () => false } })).toBeUndefined();
   expect(await gate({ toolName: 'skill_manage', toolCallId: 'two', input: {} }, { hasUI: true, ui: { confirm: async () => true } })).toMatchObject({ block: true });
@@ -92,8 +93,13 @@ it('问答阶段（只读会话带草稿区）装上 Pi 自带记忆：开记忆
     const out = JSON.parse((await promisify(execFile)(wrapped.command, wrapped.args, { cwd: t.workspace, env: { ...chat.env, ...wrapped.env } })).stdout);
     expect(out.memory).toBe(true); expect(['EPERM', 'EACCES']).toContain(out.code);
   } finally { await chat.dispose(); }
+  // 即使不传 chatDraft（关闭界面打磨技能），普通只读问答仍挂载 Pi 自带记忆；群聊只读成员（readOnlyRoom）不挂载
   const plain = await preparePiChatBoundary({ workspace: t.workspace, sourceAgentDir: source, runtimeRoot: join(t.root, 'runtime2'), guardDir: join(t.root, 'guard2'), mode: 'pi-read-only', provider: 'fixture', nativeMemoryProfilePath: file });
-  try { expect(plain.argsPrefix[plain.argsPrefix.indexOf('--tools') + 1]!.split(',')).not.toContain('memory_add'); } finally { await plain.dispose(); }
+  try {
+    expect(plain.argsPrefix[plain.argsPrefix.indexOf('--tools') + 1]!.split(',')).toEqual(expect.arrayContaining(['memory_add', 'memory_search']));
+  } finally { await plain.dispose(); }
+  const roomRo = await preparePiChatBoundary({ workspace: t.workspace, sourceAgentDir: source, runtimeRoot: join(t.root, 'runtime3'), guardDir: join(t.root, 'guard3'), mode: 'pi-read-only', readOnlyRoom: true, provider: 'fixture', nativeMemoryProfilePath: file });
+  try { expect(roomRo.argsPrefix[roomRo.argsPrefix.indexOf('--tools') + 1]!.split(',')).not.toContain('memory_add'); } finally { await roomRo.dispose(); }
 }, 30_000);
 
 it('detects shared Git/worktree scope and respects the existing migration directory without writing', () => {

@@ -62,10 +62,16 @@ export function readChangeSet(deps: DevelopmentHarnessDeps): ChangeSet {
   const root = guiRootOf(deps);
   const deploys = readDeploys(root);
   const pending = new Set<string>();
+  const store = deps.runtime?.store;
+  const bindings = ((store?.allBindings() ?? []) as Array<{ platformSessionId: string; nativeSessionId?: string }>);
+  const platformOf = new Map(bindings.flatMap((b) => (b.nativeSessionId ? [[b.nativeSessionId, b.platformSessionId] as const] : [])));
   const reqDir = join(root, "when-idle", "requests");
   try {
     if (existsSync(reqDir)) for (const f of readdirSync(reqDir).filter((x) => x.endsWith(".json"))) {
-      try { const s = (JSON.parse(readFileSync(join(reqDir, f), "utf8")) as { notifySession?: string }).notifySession; if (s) pending.add(s); } catch { /* 写到一半的请求：跳过 */ }
+      try {
+        const s = (JSON.parse(readFileSync(join(reqDir, f), "utf8")) as { notifySession?: string }).notifySession;
+        if (s) { pending.add(s); const platform = platformOf.get(s); if (platform) pending.add(platform); }
+      } catch { /* 写到一半的请求：跳过 */ }
     }
   } catch { /* 读不了：当没有排队 */ }
   const branchHeads = new Map<string, string>();
@@ -75,9 +81,8 @@ export function readChangeSet(deps: DevelopmentHarnessDeps): ChangeSet {
       for (const line of out.split("\n")) { const [ref, sha] = line.split(" "); if (ref && sha) branchHeads.set(ref, sha); }
     } catch { /* git 不可用：只按部署记录算 */ }
   }
-  const store = deps.runtime?.store;
   return buildChanges({
-    bindings: (store?.allBindings() ?? []) as BindingLike[],
+    bindings: bindings as BindingLike[],
     operations: (store?.allOperations() ?? []) as OperationLike[],
     deploys, pending, branchHeads,
     links: linksFromFindings(deps.selfHealFindings?.() ?? [], deps.diagnosticsFindings?.() ?? []),

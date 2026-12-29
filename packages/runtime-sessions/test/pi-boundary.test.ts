@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, expect, it } from "vitest";
 import { preparePiChatBoundary } from "../src/pi-boundary.js";
 import { permissionOption } from "../src/permissions.js";
@@ -30,6 +31,24 @@ it("native mode is explicit and carries only the selected provider", async () =>
   expect(b.argsPrefix).toContain("--no-prompt-templates");
   expect((await b.wrap("/bin/echo", ["hello"])).command).toBe("/bin/echo");
 });
+it("isolated approval policy loads its Python read checker and still rejects writes", async () => {
+  const args = layout();
+  const b = await preparePiChatBoundary({ ...args, mode: "pi-native" }); boundaries.push(b);
+  const script = `
+    const { chatDraftViolation } = await import(process.argv[1]);
+    const ctx = { cwd: process.cwd(), draftDir: process.argv[2] };
+    if (chatDraftViolation('bash', { command: 'git worktree list' }, ctx)) throw new Error('read denied');
+    if (!chatDraftViolation('bash', { command: 'git worktree prune' }, ctx)) throw new Error('write allowed');
+    console.log('isolated policy loaded');
+  `;
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', script,
+    pathToFileURL(join(args.guardDir, 'chat-draft-policy.mjs')).href, join(args.workspace, '.ui-refinement-runs')], {
+    cwd: args.workspace, encoding: 'utf8', timeout: 10000
+  });
+  expect(result.status, 'isolated approval policy subprocess must load successfully').toBe(0);
+  expect(result.stderr).toBe('');
+  expect(result.stdout).toContain('isolated policy loaded');
+});
 // This test performs real OS probes. Run outside the outer agent sandbox to let Seatbelt launch.
 it.each(["pi-ask", "pi-read-only"])("real %s boundary enforces workspace and sensitive-file rules", async (mode) => {
   const args = layout(); const b = await preparePiChatBoundary({ ...args, mode }); boundaries.push(b);
@@ -49,7 +68,7 @@ it.each(["pi-ask", "pi-read-only"])("real %s boundary enforces workspace and sen
   expect((await execute('cat "$TARGET"', { TARGET: join(args.workspace, ".env") })).status).not.toBe(0);
   if (mode === "pi-read-only") {
     const tools = b.argsPrefix[b.argsPrefix.indexOf("--tools") + 1].split(",");
-    expect(tools).toEqual(["read", "grep", "find", "ls", "codemode"]);
+    expect(tools).toEqual(["read", "grep", "find", "ls", "bash", "codemode"]);
   }
 });
 

@@ -4,9 +4,13 @@ import { createHash } from "node:crypto";
 import { basename, dirname, join, relative, isAbsolute } from "node:path";
 import { homedir } from "node:os";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import type { PrivacyProxyHealth } from "@pi-agent/runtime-sessions";
+import type { ServiceNoticeInput } from "./service-notifications.js";
+import { beijingDateKey } from "./platform-time.js";
 import type { Context, Hono } from "hono";
 import {
   ENTITY_CN_LABEL,
+  PrivacyConfigError,
   PrivacyGuardEngine,
   type CustomLexiconEntry,
   type PrivacyConfig,
@@ -41,6 +45,10 @@ interface PublicExporterModule {
   SCAN_RULES: Array<{ id: string; label: string }>;
   SCAN_ALLOW: Record<string, string>;
   BINARY_REVIEWED: Record<string, string>;
+  scanContents: (
+    contents: Record<string, string>, allow: Record<string, string>,
+    options: { lexicon: readonly CustomLexiconEntry[]; privacyL1: boolean; entropy: boolean; dataUris: boolean }
+  ) => Array<{ file: string; rule: string }>;
   scanPublicSource: (
     repo: string,
     allow?: Record<string, string>,
@@ -63,6 +71,7 @@ export interface OpenSourceScanFinding {
 
 export interface OpenSourceScanResult {
   scannedAt: string;
+  configRevision: string;
   passed: boolean;
   durationMs: number;
   sharedLexiconCount: number;
@@ -84,7 +93,7 @@ export interface OpenSourceHarnessSummary {
   ruleCount: number;
   binaryReviewedCount: number;
   allowCount: number;
-  lastScan: OpenSourceScanResult | null;
+  lastScan: OpenSourceScanResult | Pick<OpenSourceScanResult, "passed" | "totalFindings"> | null;
 }
 
 async function safeText(root: string, path: string): Promise<{ content: string; modifiedAt: string }> {
@@ -97,7 +106,7 @@ async function safeText(root: string, path: string): Promise<{ content: string; 
   return { content: await readFile(file, "utf8"), modifiedAt: info.mtime.toISOString() };
 }
 
-async function loadPublicExporter(root: string): Promise<{ base: string; exporter: PublicExporterModule } | null> {
+export async function loadPublicExporter(root = SECURITY_ROOT): Promise<{ base: string; exporter: PublicExporterModule } | null> {
   try {
     const base = await realpath(root);
     const exporterFile = join(base, "scripts", "lib", "public-export.mjs");
@@ -139,6 +148,8 @@ export async function runOpenSourcePrivacyScan(
 ): Promise<OpenSourceScanResult | null> {
   const loaded = await loadPublicExporter(root);
   if (!loaded) return null;
+  const health = engine.getConfigHealth();
+  if (!health.ready) throw new PrivacyConfigError(health.status === "unreadable" ? "PRIVACY_CONFIG_UNREADABLE" : "PRIVACY_CONFIG_INVALID");
   const lexicon = Array.isArray(lexiconOverride) ? lexiconOverride : engine.getConfig().lexicon;
   const startedAt = Date.now();
   const { listing, findings, sharedLexiconCount } = loaded.exporter.scanPublicSource(loaded.base, undefined, { lexicon });
@@ -146,6 +157,7 @@ export async function runOpenSourcePrivacyScan(
   const totalScanned = listing.copy.length + listing.stub.length + listing.html.length;
   return {
     scannedAt: now.toISOString(),
+    configRevision: health.revision,
     passed: findings.length === 0,
     durationMs,
     sharedLexiconCount: sharedLexiconCount ?? lexicon.length,
@@ -174,6 +186,7 @@ export interface SecurityHarnessMountOptions {
   allowed: (c: Context) => boolean;
   canEdit: (c: Context) => boolean;
   root?: string;
+  proxyHealth?: () => PrivacyProxyHealth | undefined;
 }
 
 export interface PiRuntimePrivacyHealth {
@@ -233,23 +246,54 @@ export function inspectPiRuntimePrivacySupport(
       releaseName,
       detail: `独立 Pi runtime（${releaseName}）版本过旧，不支持本机隐私代理；请更新独立 runtime 否则 Pi 会话将被拦截。`
     };
-  } catch (err) {
+  } catch {
     return {
       mode: "registered",
       ready: false,
-      detail: `无法检查独立 Pi runtime 状态：${(err as Error).message}`
+      detail: "无法检查独立 Pi runtime 状态，请检查注册文件。"
     };
   }
 }
 
+/** 与自愈共用通知开关，重启、双槽和重复检查按北京日期去重。 */
+export function privacyConfigNotice(engine: PrivacyGuardEngine, now = new Date()): ServiceNoticeInput | undefined {
+  if (engine.getConfigHealth().ready) return;
+  return {
+    id: `privacy-config:${beijingDateKey(now)}`, app: "安全", scene: "self-heal", at: now.toISOString(),
+    title: "脱敏配置异常",
+    body: "无法加载隐私配置，自定义词库可能未生效。请在宿主机检查或从备份恢复 privacy-config.json，再刷新安全页。",
+    href: "#/settings/securityharness/switches"
+  };
+}
+
+function currentProxyHealth(read?: SecurityHarnessMountOptions["proxyHealth"]): PrivacyProxyHealth {
+  return read?.() ?? { state: "unverified", verifiedRequests: 0, degradedTurns: 0 };
+}
+
+/** 两个配置入口共用字段白名单，新增配置项默认不向远程只读用户公开。 */
+export function privacyConfigView(engine: PrivacyGuardEngine, canViewDetails: boolean) {
+  const configHealth = engine.getConfigHealth();
+  const config = engine.getConfig();
+  const { enabled, defaultProfile, enablePrivateIp } = config;
+  return {
+    config: canViewDetails ? config : { enabled, defaultProfile, enablePrivateIp },
+    lexiconCount: config.lexicon.length,
+    allowlistCount: config.allowlist.length,
+    configHealth,
+    canViewDetails,
+    editable: canViewDetails && configHealth.ready,
+    engine: config.l2Presidio?.enabled ? ("node-l1+presidio" as const) : ("node-l1" as const)
+  };
+}
+
 export async function securitySnapshot(
   engine: PrivacyGuardEngine,
-  editable: boolean,
+  canViewDetails: boolean,
   root = SECURITY_ROOT,
   now = new Date(),
-  lastScan: OpenSourceScanResult | null = null
+  lastScan: OpenSourceScanResult | null = null,
+  proxyHealth?: () => PrivacyProxyHealth | undefined
 ) {
-  const config = engine.getConfig();
   const [files, loaded] = await Promise.all([
     Promise.all(
       SECURITY_FILES.map(async ([name, path], i) => {
@@ -264,18 +308,20 @@ export async function securitySnapshot(
     loadPublicExporter(root)
   ]);
 
+  const view = privacyConfigView(engine, canViewDetails);
+  const scan = view.configHealth.ready && lastScan?.configRevision === view.configHealth.revision ? lastScan : null;
   const openSource: OpenSourceHarnessSummary = loaded
     ? {
         available: true,
-        sharedLexiconCount: config.lexicon.length,
+        sharedLexiconCount: view.lexiconCount,
         ruleCount: (loaded.exporter.SCAN_RULES?.length ?? 0) + 6, // 固定规则 + 4 项强校验 PII + 高熵 + 图片/二进制
         binaryReviewedCount: Object.keys(loaded.exporter.BINARY_REVIEWED ?? {}).length,
         allowCount: Object.keys(loaded.exporter.SCAN_ALLOW ?? {}).length,
-        lastScan
+        lastScan: scan && !canViewDetails ? { passed: scan.passed, totalFindings: scan.totalFindings } : scan
       }
     : {
         available: false,
-        sharedLexiconCount: config.lexicon.length,
+        sharedLexiconCount: view.lexiconCount,
         ruleCount: 0,
         binaryReviewedCount: 0,
         allowCount: 0,
@@ -284,9 +330,8 @@ export async function securitySnapshot(
 
   return {
     generatedAt: now.toISOString(),
-    config,
-    editable,
-    engine: config.l2Presidio?.enabled ? ("node-l1+presidio" as const) : ("node-l1" as const),
+    ...view,
+    proxyHealth: currentProxyHealth(proxyHealth),
     piRuntimeHealth: inspectPiRuntimePrivacySupport(),
     openSource,
     files
@@ -308,29 +353,43 @@ interface OpenSourceScanBody {
 export function mountSecurityHarness(app: Hono, options: SecurityHarnessMountOptions): void {
   const root = options.root ?? SECURITY_ROOT;
   let lastOpenSourceScan: OpenSourceScanResult | null = null;
-  const guard = (c: Context) => {
+  const guard = (c: Context, requireControl = false) => {
     c.header("Cache-Control", "private, no-store");
-    return options.allowed(c)
-      ? null
-      : c.json({ error: "对外入口未开放查看权限", code: "PRIVACY_FORBIDDEN" }, 403);
+    if (!options.allowed(c)) return c.json({ error: "对外入口未开放查看权限", code: "PRIVACY_FORBIDDEN" }, 403);
+    if (requireControl && !options.canEdit(c)) {
+      return c.json({ error: "此操作需要控制权限", code: "PRIVACY_FORBIDDEN" }, 403);
+    }
+    return null;
   };
 
   app.get("/api/security-harness", async (c) => {
     const denied = guard(c);
     if (denied) return denied;
-    const snap = await securitySnapshot(options.engine, options.canEdit(c), root, new Date(), lastOpenSourceScan);
-    return c.json(snap);
+    const snap = await securitySnapshot(options.engine, options.canEdit(c), root, new Date(), lastOpenSourceScan, options.proxyHealth);
+    // 读取源码和导出器期间，远程权限可能已经被收回。
+    return guard(c, snap.canViewDetails) ?? c.json(snap);
+  });
+
+  // 可见页面复核状态和权限，避免重复读取源码、载入导出器或传输词库。
+  app.get("/api/security-harness/health", (c) => {
+    const denied = guard(c);
+    if (denied) return denied;
+    return c.json({
+      canViewDetails: options.canEdit(c),
+      configHealth: options.engine.getConfigHealth(),
+      proxyHealth: currentProxyHealth(options.proxyHealth)
+    });
   });
 
   app.post("/api/security-harness/dry-run", async (c) => {
-    const denied = guard(c);
+    const denied = guard(c, true);
     if (denied) return denied;
     let body: DryRunBody;
     try {
       body = (await c.req.json()) as DryRunBody;
       if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("请求必须是对象");
-    } catch (e) {
-      return c.json({ error: `无效的试测参数：${(e as Error).message}` }, 400);
+    } catch {
+      return c.json({ error: "无效的试测参数" }, 400);
     }
     const text = typeof body.text === "string" ? body.text : "";
     if (!text.trim()) return c.json({ error: "请输入需要试测的文本" }, 400);
@@ -338,6 +397,8 @@ export function mountSecurityHarness(app: Hono, options: SecurityHarnessMountOpt
       return c.json({ error: `试测文本不能超过 ${MAX_DRY_RUN_CHARS} 个字符` }, 400);
     }
 
+    const revoked = guard(c, true);
+    if (revoked) return revoked;
     const base = options.engine.getConfig();
     const profile: PrivacyProfile =
       typeof body.profile === "string" && VALID_PROFILES.has(body.profile as PrivacyProfile)
@@ -378,7 +439,7 @@ export function mountSecurityHarness(app: Hono, options: SecurityHarnessMountOpt
   });
 
   app.post("/api/security-harness/open-source-scan", async (c) => {
-    const denied = guard(c);
+    const denied = guard(c, true);
     if (denied) return denied;
     let body: OpenSourceScanBody = {};
     try {
@@ -388,19 +449,24 @@ export function mountSecurityHarness(app: Hono, options: SecurityHarnessMountOpt
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("请求必须是对象");
         body = parsed;
       }
-    } catch (e) {
-      return c.json({ error: `无效的开源预检参数：${(e as Error).message}` }, 400);
+    } catch {
+      return c.json({ error: "无效的开源预检参数" }, 400);
     }
+    const beforeScan = guard(c, true);
+    if (beforeScan) return beforeScan;
     const draftLexicon = Array.isArray(body.lexicon) ? (body.lexicon as CustomLexiconEntry[]) : undefined;
     try {
       const result = await runOpenSourcePrivacyScan(options.engine, root, draftLexicon);
+      const revoked = guard(c, true);
+      if (revoked) return revoked;
       if (!result) {
         return c.json({ error: "当前实例不包含维护者开源导出脚本，无法执行仓库预检", code: "OSS_SCAN_UNAVAILABLE" }, 400);
       }
       if (!draftLexicon) lastOpenSourceScan = result;
       return c.json(result);
     } catch (e) {
-      return c.json({ error: `开源预检失败：${(e as Error).message}` }, 500);
+      if (e instanceof PrivacyConfigError) return c.json({ error: e.message, code: e.code }, 409);
+      return c.json({ error: "开源预检失败，请检查导出环境后重试" }, 500);
     }
   });
 

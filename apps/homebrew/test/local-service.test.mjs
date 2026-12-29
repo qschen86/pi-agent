@@ -16,7 +16,7 @@ async function fixture(t, overrides = {}) {
   const response = await call('/api/local/bootstrap', {}, { authorization: `Bearer ${token}` });
   const cookie = response.headers.get('set-cookie').split(';')[0];
   const authenticated = (path, data, headers) => call(path, data, { cookie, ...headers });
-  return { root, call, authenticated };
+  return { root, call, authenticated, service };
 }
 const input = { password: 'synthetic-password-123', passwordConfirmation: 'synthetic-password-123', model: { provider: 'deepseek', id: 'synthetic-model', apiKey: 'synthetic-not-real-key' } };
 
@@ -120,7 +120,7 @@ const networkFixture = (runtime, allowed = true) => ({ networkId: 'fixture-netwo
     networkType: { status: 'passed', source: 'fixture', value: 'non-datacenter' }
   }
 } });
-for (const runtimeKind of ['codex', 'claude-code', 'antigravity']) {
+for (const runtimeKind of ['codex', 'antigravity']) {
   test(`${runtimeKind}: optional initialization does not require DeepSeek; every side effect rechecks network`, async t => {
     let allowed = true, installations = 0, logins = 0, tasks = 0;
     const runtime = { probe: async () => ({ state: 'executable', checkedAt: 'fresh-profile', models: [{ id: 'synthetic-native', isDefault: true }] }),
@@ -222,4 +222,73 @@ test('安装引导和登录页不登录也能取到多语言脚本与英文词�
   const page = await (await f.call('/setup')).text();
   assert.match(page, /data-edition="homebrew"/);
   assert.match(page, /<script src="\/i18n.js">/);
+});
+
+test('paired device authorization is checked on every request and never grants local controls', async t => {
+  let active = true, forwarded = 0;
+  const f = await fixture(t, { coreFactory: async () => ({
+    authorizeRemoteRequest: request => active && request.headers.get('authorization') === 'Bearer synthetic-device',
+    fetch: async () => { forwarded++; return Response.json({ ok: true }); }, close: async () => {}
+  }) });
+  await f.authenticated('/api/local/model-check', { apiKey: input.model.apiKey });
+  assert.equal((await f.authenticated('/api/local/initialize', input)).status, 200);
+  const headers = { authorization: 'Bearer synthetic-device' };
+  const host = new URL(origin).host;
+  const tunnelPost = (path, extra = {}) => f.service.fetch(new Request(origin + path, {
+    method: 'POST',
+    headers: { host, 'content-type': 'application/json', ...extra },
+    body: JSON.stringify({ prompt: 'hello' }),
+  }));
+  assert.equal((await f.call('/api/apps', undefined, headers)).status, 200);
+  assert.equal((await f.call('/styles.css', undefined, headers)).status, 200);
+  // Tunnel adapter strips Origin (防伪造) and forwards Bearer device tokens for writes.
+  assert.equal((await tunnelPost('/api/runtime-sessions', headers)).status, 200);
+  // Cross-origin writes are still rejected even with a device Bearer header.
+  assert.equal((await tunnelPost('/api/runtime-sessions', { ...headers, origin: 'https://untrusted.example' })).status, 403);
+  // Local installation controls remain unreachable with or without Origin.
+  assert.equal((await f.call('/api/local/status', undefined, headers)).status, 401);
+  assert.equal((await tunnelPost('/api/local/autostart', headers)).status, 403);
+  // Cookie/unauthenticated writes without Origin remain rejected.
+  assert.equal((await tunnelPost('/api/runtime-sessions')).status, 403);
+  assert.equal((await f.call('/api/apps', undefined, { authorization: 'Bearer unknown' })).status, 401);
+  assert.equal((await tunnelPost('/api/runtime-sessions', { authorization: 'Bearer unknown' })).status, 401);
+  active = false;
+  assert.equal((await f.call('/api/apps', undefined, headers)).status, 401);
+  assert.equal((await tunnelPost('/api/runtime-sessions', headers)).status, 401);
+  assert.equal(forwarded, 3);
+});
+
+test('customization requires initialized local owner, same origin, and never accepts device tokens', async t => {
+  const calls = [];
+  const f = await fixture(t, { selfMod: { status: () => ({ version: '0.1.0' }), enqueue: action => { calls.push(action); return true; } } });
+  const path = '/api/local/self-mod', body = { action: 'enable' };
+  assert.equal((await f.authenticated(path, body)).status, 404);
+  await f.authenticated('/api/local/model-check', { apiKey: input.model.apiKey });
+  await f.authenticated('/api/local/initialize', input);
+  assert.equal((await f.call(path, body)).status, 401);
+  assert.equal((await f.authenticated(path, body, { origin: 'https://untrusted.example' })).status, 403);
+  assert.equal((await f.authenticated(path, body, { authorization: 'Bearer device' })).status, 403);
+  assert.equal((await f.authenticated(path, body)).status, 202);
+  assert.deepEqual(calls, ['enable']);
+});
+
+test('customization starts only the requested session in the prepared worktree with approval prompts', async t => {
+  let hooks, created, updated;
+  const runtime = {
+    probe: async () => ({ checkedAt: 'test' }), workspaceRoots: () => ['/original'],
+    updateSettings: value => { updated = value; },
+    create: async input => { created = input; return { session: { platformSessionId: 'rt-local' } }; }
+  };
+  const f = await fixture(t, { coreFactory: async () => ({ runtime, close() {} }),
+    selfMod: { status: () => ({}), enqueue: (_, h) => { hooks = h; return true; } } });
+  await f.authenticated('/api/local/model-check', { apiKey: input.model.apiKey });
+  await f.authenticated('/api/local/initialize', input);
+  await f.authenticated('/api/local/self-mod', { action: 'edit' });
+  assert.equal(created, undefined);
+  const workspace = join(f.root, 'self-mod/upgrade-work/test');
+  assert.equal(await hooks.start(workspace, 'migrate', 'test'), 'rt-local');
+  assert.deepEqual(updated.workspaceRootsByRuntime.pi, ['/original', workspace]);
+  assert.equal(created.permissionMode, 'pi-ask');
+  assert.equal(created.workspace, workspace);
+  assert.equal(created.worktree, false);
 });

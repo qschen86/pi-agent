@@ -1,4 +1,4 @@
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, writeFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -15,8 +15,8 @@ import { MAX_NEW_PER_PAGE, applyReviewToPage, openIssues, pageKey, pageUnchanged
  */
 
 const HOST_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
-export const DESIGN_REVIEW_PROMPT_VERSION = "ui-visual-review@3";   // @2：带上人判过「不是问题」的结论；@3：带上这一页的已知问题，只报新增，回合末只采纳重要
-export const DESIGN_REVIEW_CONFIG: RoleModelConfig = { role: "visualReviewer", provider: "deepseek", model: "deepseek-flash", thinking: "high", promptVersion: DESIGN_REVIEW_PROMPT_VERSION, schemaVersion: "ui-visual-review@2", timeoutMs: 300_000, maxAttempts: 2 };
+export const DESIGN_REVIEW_PROMPT_VERSION = "ui-visual-review@5";   // @5：以截图证据判断信息层级与取舍，按视口、主题和页面状态核对已知问题。
+export const DESIGN_REVIEW_CONFIG: RoleModelConfig = { role: "visualReviewer", provider: "deepseek", model: "deepseek-flash", thinking: "off", maxOutputTokens: 2048, promptVersion: DESIGN_REVIEW_PROMPT_VERSION, schemaVersion: "ui-visual-review@2", timeoutMs: 300_000, maxAttempts: 2 };
 export const MAX_REVIEW_IMAGES = 8;
 export const MAX_REVIEW_FINDINGS = 12;
 /** 每页最多带多少条已知问题进提示词（按最近看到的排）。 */
@@ -50,6 +50,9 @@ export interface DesignReviewRecord {
   known?: { still: number; gone: number; open: number };
   /** 截图和上次评审时一样、这次没再看的页面（「应用 页面」）。 */
   unchangedPages?: string[];
+  /** 按实际图名区分沿用和本次预算没有覆盖的截图，shots 仅列送审图。 */
+  reusedShots?: Array<{ name: string; reviewId: string }>;
+  deferredShots?: string[];
   /** 所有页面的截图都没变：没调模型、没写进 reviews.jsonl，沿用上次结论。 */
   reused?: boolean;
 }
@@ -73,7 +76,12 @@ export function parseShotName(file: string, apps: readonly string[], routes: rea
   const appId = [...apps].sort((a, b) => b.length - a.length).find((id) => head === id || head.startsWith(`${id}-`));
   if (!appId) return undefined;
   const slug = head === appId ? "home" : head.slice(appId.length + 1);
-  const route = routes.map((r) => (r.includes(":") && !r.startsWith("/") ? r.slice(r.indexOf(":") + 1) : r)).find((r) => slugOf(r) === slug) ?? `/${slug.replace(/_/g, "/")}`;
+  const matching = new Set(routes.flatMap((r) => r.includes(":") && !r.startsWith("/")
+    ? r.startsWith(appId + ":") ? [r.slice(appId.length + 1)] : []
+    : [r]).filter(r => slugOf(r) === slug));
+  // /a-b 与 /a/b 会生成同一文件名，不能据此断定是哪一页。
+  if (matching.size > 1) return undefined;
+  const route = [...matching][0] ?? `/${slug.replace(/_/g, "/")}`;
   return { name, file, appId, route, viewport: m[2]!, theme: m[3]!, state: m[4]! };
 }
 
@@ -105,12 +113,15 @@ function headings(file: string, re: RegExp): string[] {
 const REVIEW_SYSTEM_HEAD = `你是合己平台的界面视觉评审。你会看到同一批改动页面在手机 / 电脑、浅色 / 夜间下的截图，以及这个应用的设计规范摘要、平台设计原则和人工检查项。
 只根据截图和给定规范判断，找出「机器断言查不出、但用户一眼能看出」的视觉与体验问题：层级与主操作、间距与对齐、颜色与对比度、字号与字重、同应用内一致性、空 / 错 / 加载态、文案、AI 模板化套路、夜间模式。
 规则：
+- 先看信息层级和视觉主次：从当前页任务出发，第一眼能否辨认主要内容和下一步？同级按钮或重复强调是否让用户容易选错？只读页不强求按钮。
+- 再检查取舍：删除不服务当前决策的重复信息，分组关联项，低频细节按需隐藏，能用已有概念时勿增实体。指出具体冗余及它影响了哪一步，建议优先删减或归并。
+- 不能从截图判断的使用频率、隐藏入口和任务意图不要推断。单凭卡片数量、层数或主观偏好不算 major。对照已知问题时，视口、主题、页面状态或区域不匹配，答 unsure。
 - 每条问题必须能在某张截图里指出位置（where 用人话描述区域，例如「顶部第二行筛选胶囊」）；看不到的交互、动效、点击后的状态不要猜。
 - 溢出、横向滚动、图片坏、文字被裁切这类已经有自动检查，除非截图里非常明显，不要重复报。
 - 以规范为准：与规范一致的设计选择不是问题；规范没写的审美偏好只能记为 suggestion。
 - severity：major = 影响使用或明显违背规范（读不清、主操作不明、夜间配色错误、与同应用其他页风格明显不一致）；minor = 细节瑕疵（对齐、节奏、局部拥挤）；suggestion = 可选的改进建议。
 - 提示词里有「已知问题」一节时：逐条对照现在的截图，在 known 里回答 still（还在）/ gone（截图里已经看不到了）/ unsure（这批截图判断不了）。已知问题不要再写进 findings——同一个问题换个说法也不行；findings 只写清单之外的新问题。`;
-const REVIEW_SYSTEM_TAIL = `- 全部用简体中文。
+const REVIEW_SYSTEM_TAIL = `- 全部用简体中文。where 最多 20 字，message 和 fix 各最多 40 字，summary 最多 50 字。不输出推理过程。
 只输出 JSON：{"known":[{"id":"K1","status":"still|gone|unsure"}],"findings":[{"shot":截图编号(从1开始),"severity":"major|minor|suggestion","category":"${DESIGN_VISUAL_CATEGORIES.join("|")}","where":"…","message":"…","fix":"…","rule":"PB-0xx / 原则n / token 名，可省略"}],"summary":"一句话总体评价"}（没有已知问题时 known 给空数组）`;
 /** 手动评审：三档都报，给人看全貌。 */
 export const REVIEW_SYSTEM = `${REVIEW_SYSTEM_HEAD}
@@ -159,7 +170,7 @@ export function buildReviewPrompt(root: string, shots: readonly ReviewShot[], ac
     ...(known.length ? [
       "",
       "## 已知问题（之前评审报过、还没解决；在 known 里逐条回答，不要再写进 findings）",
-      ...known.map((k) => { const [appId, route] = k.key.split("|"); const view = viewLabel(k.issue.viewport, k.issue.theme); return `- ${k.kid} ${appId} ${route}${view ? ` · ${view}` : ""}：${k.issue.where ? `${k.issue.where}——` : ""}${k.issue.message}`; }),
+      ...known.map((k) => { const [appId, route] = k.key.split("|"); const view = [viewLabel(k.issue.viewport, k.issue.theme), k.issue.state !== "initial" ? k.issue.state : ""].filter(Boolean).join(" / "); return `- ${k.kid} ${appId} ${route}${view ? ` · ${view}` : ""}：${k.issue.where ? `${k.issue.where}——` : ""}${k.issue.message}`; }),
     ] : []),
     ...(accepted.length ? [
       "",
@@ -183,7 +194,7 @@ export function normalizeFindings(value: unknown, shots: readonly ReviewShot[]):
     if (!shot || !severity || !message) continue;
     const category = (DESIGN_VISUAL_CATEGORIES as readonly string[]).includes(String(f.category)) ? f.category as DesignVisualCategory : "other";
     out.push({
-      severity, category, appId: shot.appId, route: shot.route, viewport: shot.viewport, theme: shot.theme,
+      severity, category, appId: shot.appId, route: shot.route, viewport: shot.viewport, theme: shot.theme, state: shot.state,
       where: clip(f.where, 80), message,
       ...(clip(f.fix, 160) ? { fix: clip(f.fix, 160) } : {}),
       ...(clip(f.rule, 40) ? { rule: clip(f.rule, 40) } : {}),
@@ -218,7 +229,7 @@ function pruneShots(dir: string): void {
 
 const defaultShotDiff: ShotDiff = async (base, cand) => (await import("./design-baselines.js")).diffImages(base, cand);
 const issueFinding = (appId: string, route: string, i: ReviewIssue, regressed = false): ReviewFinding => ({
-  severity: "major", category: i.category as DesignVisualCategory, appId, route, ...(i.viewport ? { viewport: i.viewport } : {}), ...(i.theme ? { theme: i.theme } : {}),
+  severity: "major", category: i.category as DesignVisualCategory, appId, route, ...(i.viewport ? { viewport: i.viewport } : {}), ...(i.theme ? { theme: i.theme } : {}), ...(i.state ? { state: i.state } : {}),
   where: i.where, message: i.message, ...(i.fix ? { fix: i.fix } : {}), ...(i.rule ? { rule: i.rule } : {}), ...(regressed ? { regressed: true } : {}),
 });
 
@@ -233,7 +244,12 @@ export async function reviewDesignShots(opts: { port: ModelInvocationPort; root:
   const id = `${at.toISOString().replace(/[-:TZ.]/g, "").slice(0, 14)}-${randomBytes(3).toString("hex")}`;
   const turnEnd = opts.source === "turn-end";
   const appIds = registry(opts.root).map((r) => r.appId);
-  const parsed = opts.shots.map((f) => parseShotName(f, appIds, opts.routes)).filter((s): s is ReviewShot => !!s && existsSync(s.file));
+  const parsed: ReviewShot[] = [], missing: string[] = [];
+  for (const file of opts.shots) {
+    const shot = parseShotName(file, appIds, opts.routes);
+    if (shot && existsSync(shot.file)) parsed.push(shot);
+    else if (file.endsWith(".png")) missing.push(basename(file));
+  }
   // 按页面分组，取各页的问题清单（没有就从旧评审记录起一份）
   const groups = new Map<string, { appId: string; route: string; shots: ReviewShot[] }>();
   for (const s of parsed) { const k = pageKey(s.appId, s.route); const g = groups.get(k) ?? { appId: s.appId, route: s.route, shots: [] }; g.shots.push(s); groups.set(k, g); }
@@ -241,35 +257,54 @@ export async function reviewDesignShots(opts: { port: ModelInvocationPort; root:
   const legacy = [...groups.keys()].some((k) => !before.pages[k]) ? listDesignReviews(opts.dir, 500) : [];
   const pages = new Map<string, PageIssues>();
   for (const [k, g] of groups) pages.set(k, before.pages[k] ?? seedPageIssues(legacy, g.appId, g.route));
-  // 回合末：截图没变的页面沿用上次结论
+  // 分批看图。逐张沿用有效凭据；从未看过的优先，其次看变动的图，优先补最久没评到的。
   const unchanged: string[] = [];
-  if (turnEnd) for (const [k, g] of groups) { if (await pageUnchanged(opts.dir, pages.get(k), g.shots, opts.diff ?? defaultShotDiff)) unchanged.push(k); }
-  const picked = pickShots(parsed.filter((s) => !unchanged.includes(pageKey(s.appId, s.route))));
+  const reusedShots: NonNullable<DesignReviewRecord["reusedShots"]> = [];
+  const candidates: ReviewShot[] = [];
+  const lastReview = (s: ReviewShot) => pages.get(pageKey(s.appId, s.route))?.shotReviewIds?.[s.name] ?? "";
+  for (const [k, g] of groups) {
+    const count = candidates.length;
+    for (const s of g.shots) {
+      if (turnEnd && await pageUnchanged(opts.dir, pages.get(k), [s], opts.diff ?? defaultShotDiff)) {
+        reusedShots.push({ name: s.name, reviewId: lastReview(s) });
+      } else candidates.push(s);
+    }
+    if (count === candidates.length) unchanged.push(k);
+  }
+  const ranked = pickShots(candidates, candidates.length);
+  if (turnEnd) ranked.sort((a, b) => lastReview(a).localeCompare(lastReview(b)));
+  const picked = ranked.slice(0, MAX_REVIEW_IMAGES);
+  const deferredShots = [...ranked.slice(MAX_REVIEW_IMAGES).map((s) => s.name), ...missing];
   const openOf = (keys: Iterable<string>, ledger = before): number => [...keys].reduce((n, k) => n + openIssues(ledger.pages[k] ?? pages.get(k)).length, 0);
   const unchangedPages = unchanged.map((k) => k.replace("|", " "));
   const covered = picked.length ? picked : parsed.filter((s) => s.state === "initial");
-  const base = { id, at: at.toISOString(), source: opts.source, ...(opts.session ? { session: opts.session } : {}), ...(opts.turnNo ? { turnNo: opts.turnNo } : {}), apps: [...new Set(covered.map((s) => s.appId))], routes: [...new Set(covered.map((s) => s.route))], shots: picked.map(({ file: _f, ...rest }) => rest), model: DESIGN_REVIEW_CONFIG.model, promptVersion: DESIGN_REVIEW_PROMPT_VERSION };
+  const base = { id, at: at.toISOString(), source: opts.source, ...(opts.session ? { session: opts.session } : {}), ...(opts.turnNo ? { turnNo: opts.turnNo } : {}), apps: [...new Set(covered.map((s) => s.appId))], routes: [...new Set(covered.map((s) => s.route))], shots: picked.map(({ file: _f, ...rest }) => rest),
+    ...(reusedShots.length ? { reusedShots } : {}), ...(deferredShots.length ? { deferredShots } : {}), model: DESIGN_REVIEW_CONFIG.model, promptVersion: DESIGN_REVIEW_PROMPT_VERSION };
   const finish = (rec: DesignReviewRecord): DesignReviewRecord => {
     try { mkdirSync(opts.dir, { recursive: true }); appendFileSync(recordsFile(opts.dir), JSON.stringify(rec) + "\n"); } catch { /* 记不下来也把结果返回 */ }
     pruneShots(opts.dir);
     return rec;
   };
   if (!parsed.length) return finish({ ...base, status: "failed", reason: "没有可评审的截图", findings: [], durationMs: Date.now() - t0 });
+  if (!picked.length && missing.length) return finish({ ...base, status: "failed", reason: `${missing.length} 张截图缺失或无法确定页面`, findings: [], durationMs: Date.now() - t0 });
   // 全都没变：不调模型，也不往 reviews.jsonl 里加一条空记录
   if (!picked.length) {
-    const last = unchanged.map((k) => pages.get(k)?.reviewId).filter(Boolean).sort().at(-1);
+    const last = reusedShots.map((s) => s.reviewId).sort().at(-1);
     return { ...base, id: last ?? id, status: "ok", findings: [], known: { still: 0, gone: 0, open: openOf(unchanged) }, unchangedPages, reused: true, durationMs: Date.now() - t0 };
   }
+  // 原工作区截图会被下一次 L1 覆盖，调用、记录和缓存共用同一份字节。
+  const images = picked.map((s) => ({ mediaType: "image/png" as const, bytes: new Uint8Array(readFileSync(s.file)) }));
   try {
     mkdirSync(shotsDir(opts.dir, id), { recursive: true });
-    for (const s of picked) copyFileSync(s.file, join(shotsDir(opts.dir, id), s.name));
+    picked.forEach((s, i) => writeFileSync(join(shotsDir(opts.dir, id), s.name), images[i]!.bytes));
   } catch { /* 拷不了截图仍然评审，只是页面上看不到图 */ }
   const reviewedKeys = [...new Set(picked.map((s) => pageKey(s.appId, s.route)))];
   const known: KnownEntry[] = [];
   for (const k of reviewedKeys) for (const issue of openIssues(pages.get(k)).sort((a, b) => b.lastAt.localeCompare(a.lastAt)).slice(0, MAX_KNOWN_PER_PAGE)) known.push({ kid: `K${known.length + 1}`, key: k, issue });
   const acceptedNotes = acceptedFor(opts.accepted, picked);
-  const images = picked.map((s) => ({ mediaType: "image/png" as const, bytes: new Uint8Array(readFileSync(s.file)) }));
-  const result = await invokeStructured<unknown>(opts.port, DESIGN_REVIEW_CONFIG, { system: turnEnd ? REVIEW_SYSTEM_TURN_END : REVIEW_SYSTEM, prompt: buildReviewPrompt(opts.root, picked, acceptedNotes, known), images, imageLimits: REVIEW_IMAGE_LIMITS }, (v) => (v && typeof v === "object" && Array.isArray((v as { findings?: unknown }).findings) ? [] : ["缺少 findings 数组"]));
+  const deep = !turnEnd || reviewedKeys.length > 1 || known.length > 6;
+  const config: RoleModelConfig = deep ? { ...DESIGN_REVIEW_CONFIG, thinking: "high", maxOutputTokens: 8192 } : DESIGN_REVIEW_CONFIG;
+  const result = await invokeStructured<unknown>(opts.port, turnEnd ? config : { ...config, promptVersion: "manualVisual@" + config.promptVersion }, { system: turnEnd ? REVIEW_SYSTEM_TURN_END : REVIEW_SYSTEM, prompt: buildReviewPrompt(opts.root, picked, acceptedNotes, known), images, imageLimits: REVIEW_IMAGE_LIMITS }, (v) => (v && typeof v === "object" && Array.isArray((v as { findings?: unknown }).findings) ? [] : ["缺少 findings 数组"]));
   if (!result.ok) return finish({ ...base, status: "failed", reason: clip(result.error ?? "模型调用失败", 200), findings: [], ...(unchangedPages.length ? { unchangedPages } : {}), durationMs: Date.now() - t0 });
   const { findings: raw, summary } = normalizeFindings(result.value, picked);
   const answers = normalizeKnown(result.value, known);
@@ -281,23 +316,25 @@ export async function reviewDesignShots(opts: { port: ModelInvocationPort; root:
     const g = groups.get(k)!;
     const page = ledger.pages[k] ?? pages.get(k)!;
     ledger.pages[k] = page;
+    const sent = picked.flatMap((s, i) => pageKey(s.appId, s.route) === k ? [{ ...s, bytes: images[i]!.bytes }] : []);
     const r = applyReviewToPage(page, {
       at: at.toISOString(), reviewId: id,
       answers: new Map(known.filter((e) => e.key === k && answers.has(e.kid)).map((e) => [e.issue.id, answers.get(e.kid)!])),
-      seen: new Set(picked.filter((s) => pageKey(s.appId, s.route) === k).map((s) => `${s.viewport}-${s.theme}`)),
+      // 没写状态的旧问题只在首屏复核。
+      seen: new Set(sent.flatMap((s) => [`${s.viewport}-${s.theme}-${s.state}`, ...(s.state === "initial" ? [`${s.viewport}-${s.theme}`] : [])])),
       fresh: raw.filter((f) => f.severity === "major" && f.appId === g.appId && f.route === g.route),
       accepted: acceptedNotes.filter((a) => a.appId === g.appId && a.route === g.route).map((a) => a.message),
       ...(turnEnd ? { maxNew: MAX_NEW_PER_PAGE } : {}),
     });
     still += r.still; gone += r.gone;
     for (const a of r.added) fresh.push(issueFinding(g.appId, g.route, a.issue, a.regressed));
-    storePageShots(opts.dir, page, g.shots);
+    storePageShots(opts.dir, page, sent, true);
   }
   try { writeIssueLedger(opts.dir, ledger); } catch { /* 清单写不下：这次的结论仍然返回，下次评审会再对一遍 */ }
   // 回合末只留新发现；手动评审给全貌：这些页面所有没解决的重要问题 + 这次的一般 / 建议
   const findings: ReviewFinding[] = turnEnd ? fresh
     : [...reviewedKeys.flatMap((k) => { const g = groups.get(k)!; const added = fresh.filter((f) => f.appId === g.appId && f.route === g.route); return openIssues(ledger.pages[k]).map((i) => added.find((f) => f.message === i.message) ?? issueFinding(g.appId, g.route, i)); }), ...raw.filter((f) => f.severity !== "major")].slice(0, MAX_REVIEW_FINDINGS);
-  return finish({ ...base, status: "ok", findings, ...(summary ? { summary } : {}), known: { still, gone, open: openOf([...reviewedKeys, ...unchanged], ledger) }, ...(unchangedPages.length ? { unchangedPages } : {}), durationMs: Date.now() - t0 });
+  return finish({ ...base, model: result.attempts.at(-1)?.route?.requestedModel ?? base.model, status: "ok", findings, ...(summary ? { summary } : {}), known: { still, gone, open: openOf(groups.keys(), ledger) }, ...(unchangedPages.length ? { unchangedPages } : {}), durationMs: Date.now() - t0 });
 }
 
 /** 截图涉及的页面上人判过「不是问题」的结论；读不到就当没有（不影响评审本身）。 */
@@ -314,7 +351,7 @@ export function createDesignVisualReviewer(port: ModelInvocationPort | undefined
     const rec = await reviewDesignShots({ port, root: input.root, shots: input.shots.map((s) => resolve(input.root, s)), routes: input.routes, dir, source: input.source, ...(accepted ? { accepted } : {}), ...(input.platformSessionId ? { session: input.platformSessionId } : {}), ...(input.turnNo ? { turnNo: input.turnNo } : {}) });
     if (rec.status !== "ok") return { status: rec.reason === "没有可评审的截图" ? "skipped" : "failed", reason: rec.reason ?? "未知原因" };
     // open / resolved / reused 给会话时间线用：还有几个已知问题没解决、这次确认修好几个、是不是沿用了上次结论
-    const out = { status: "ok" as const, reviewId: rec.id, findings: rec.findings, shots: rec.shots.length, open: rec.known?.open ?? 0, resolved: rec.known?.gone ?? 0, ...(rec.reused ? { reused: true } : {}) };
+    const out = { status: "ok" as const, reviewId: rec.id, findings: rec.findings, shots: rec.shots.length, ...(rec.deferredShots?.length ? { deferred: rec.deferredShots.length } : {}), open: rec.known?.open ?? 0, resolved: rec.known?.gone ?? 0, ...(rec.reused ? { reused: true } : {}) };
     return out;
   };
 }

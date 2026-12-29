@@ -36,6 +36,10 @@ describe("ui-design-refinement v2 skill definition & targets", () => {
     expect(targetGuide).toContain("retryHint");
     expect(targetGuide).toContain("--new <appId>");
     expect(md).toContain("三步自然闭环");
+    expect(md).toContain("低保真至少 3 个不同方向");
+    const guide = readFileSync(join(SKILL, "references/prototype.md"), "utf8");
+    const example = JSON.parse(guide.split("```json")[1]!.split("```")[0]!);
+    expect(example.directions.length).toBeGreaterThanOrEqual(3);
     expect(md).toContain("preview.mjs");
     expect(md).toContain("style.mjs");
     expect(md).toContain("design-tokens.css");
@@ -68,9 +72,16 @@ describe("ui-design-refinement v2 skill definition & targets", () => {
     expect(parsed.target.workspace).toBe("apps/family-recipe");
     expect(parsed.target.name).toBe("家庭食谱本");
 
-    const rAmb = spawnSync("node", [script("resolve-target.mjs"), "--cwd", REPO], { encoding: "utf8" });
-    expect(rAmb.status).toBe(5);
-    expect(JSON.parse(rAmb.stdout).status).toBe("ambiguous");
+    // 运行测试的 linked worktree 可能只改了一款应用，属于可唯一推断的场景。独立构造无改动的仓库根。
+    const emptyRepo = mkdtempSync(join(tmpdir(), "ui-ambiguous-"));
+    try {
+      execFileSync("git", ["init", "-q", emptyRepo]);
+      const rAmb = spawnSync("node", [script("resolve-target.mjs"), "--cwd", emptyRepo], { encoding: "utf8" });
+      expect(rAmb.status, rAmb.stderr).toBe(5);
+      expect(JSON.parse(rAmb.stdout).status).toBe("ambiguous");
+    } finally {
+      rmSync(emptyRepo, { recursive: true, force: true });
+    }
   });
 });
 
@@ -81,6 +92,9 @@ describe("preview.mjs: standalone HTML/CSS multi-viewport prototype bundler", ()
 
   beforeEach(() => {
     repo = mkdtempSync(join(tmpdir(), "ui-proto-repo-")); runs = mkdtempSync(join(tmpdir(), "ui-proto-runs-"));
+    const skill = join(repo, "skills/platform/ui-design-refinement");
+    mkdirSync(skill, { recursive: true });
+    writeFileSync(join(skill, "targets.json"), readFileSync(join(SKILL, "targets.json")));
     git("init", "-q", "-b", "main"); writeFileSync(join(repo, "README.md"), "ok\n"); git("add", "-A"); git("commit", "-q", "-m", "init");
   });
   afterEach(() => { rmSync(repo, { recursive: true, force: true }); rmSync(runs, { recursive: true, force: true }); });
@@ -95,7 +109,7 @@ describe("preview.mjs: standalone HTML/CSS multi-viewport prototype bundler", ()
     writeFileSync(join(proto, "dir-a.html"), `<!doctype html><html><head><link rel="stylesheet" href="tokens.css"></head><body><img src="${brandLogo}" alt="logo"><main style="height:1600px">长页面自然滚动内容</main></body></html>`);
     writeFileSync(join(proto, "dir-b.html"), "<!doctype html><html><body><h1>方向 B</h1></body></html>");
     writeFileSync(join(proto, "manifest.json"), JSON.stringify({
-      appId: "family-recipe", appName: "家庭食谱本", title: "首页视觉方案", requirement: "暖纸感，同时支持手机和桌面",
+      appId: "family-recipe", appName: "家庭食谱本", title: "首页视觉方案", requirement: "暖纸感，同时支持手机和桌面", sketchDirectionRequest: "只要两个方向",
       recommendation: "A", viewports: ["mobile", "desktop"], themes: ["light", "dark"],
       directions: [
         { id: "A", name: "暖纸编辑风", tagline: "大留白、清晰排版", highlights: ["自然上下滚动", "直接使用用户上传的新 Logo"], screens: [{ id: "home", label: "首页", file: "dir-a.html" }] },
@@ -156,7 +170,7 @@ describe("preview.mjs: standalone HTML/CSS multi-viewport prototype bundler", ()
   it("draft.mjs marks this round's changes and wires hold-to-compare against the previous draft", () => {
     const proto = join(runs, "proto-upgrade");
     mkdirSync(proto, { recursive: true });
-    const manifest = { appId: "heji-web", appName: "Heji 主界面", title: "顶栏微调", requirement: "更清爽", viewports: ["mobile"], themes: ["light"],
+    const manifest = { appId: "heji-web", appName: "Heji 主界面", title: "顶栏微调", requirement: "更清爽", sketchDirectionRequest: "只要一个方案", viewports: ["mobile"], themes: ["light"],
       directions: [{ id: "A", name: "克制风", screens: [{ id: "home", label: "首页", file: "a.html" }] }] };
     writeFileSync(join(proto, "manifest.json"), JSON.stringify(manifest));
     writeFileSync(join(proto, "a.html"), "<!doctype html><html><body><h1>第一版顶栏</h1></body></html>");
@@ -205,7 +219,7 @@ describe("preview.mjs: standalone HTML/CSS multi-viewport prototype bundler", ()
       return spawnSync("node", [script("draft.mjs"), "--manifest", join(proto, "manifest.json"), "--run", runId, "--no-serve", "--baseline", "none", "--runs-dir", runs], { cwd: repo, encoding: "utf8" });
     };
 
-    const sketch = run(base, "ui-20261209-1200-sk01");
+    const sketch = run({ ...base, sketchDirectionRequest: "只要一个方案" }, "ui-20261209-1200-sk01");
     expect(sketch.status, sketch.stderr).toBe(0);
     expect(JSON.parse(sketch.stdout).fidelity).toBe("sketch");
     const sketchHtml = readFileSync(join(repo, ".ui-refinement-runs", "ui-20261209-1200-sk01", "preview.html"), "utf8");
@@ -412,6 +426,22 @@ describe("demo fixtures, static target serving, review/deliver reports, and safe
       expect(Object.keys(bindings)).toContain("rt-0000000000000001");
       expect(info.sampleSessionRoute).toBe("/#/rt/rt-0000000000000001");
       expect(existsSync(join(tmpData, "runtime/events/rt-0000000000000001.jsonl"))).toBe(true);
+      // 读真实详情投影，防止只改运行时名称却没有可用的加速入口。
+      const { RuntimeSessionManager } = await import("../src/manager.js");
+      const manager = new RuntimeSessionManager({ dataDir: tmpData, skipRecovery: true });
+      try {
+        expect(manager.sessionView(info.sampleSessionRoute.split("/").at(-1)!)).toMatchObject({
+          readOnly: false, supportsFast: true,
+          session: { runtimeKind: "codex", status: "idle", requestedSpeed: "fast" }
+        });
+        const standard = manager.sessionView("rt-0000000000000002");
+        expect(standard.supportsFast).toBe(true);
+        expect(standard.session.requestedSpeed ?? "standard").toBe("standard");
+        expect(manager.sessionView("rt-0000000000000003").supportsFast).toBeFalsy();
+        expect(manager.profile("codex")).toBeUndefined(); // 仅供详情使用，不注册成本机驱动的配置
+      } finally {
+        manager.shutdown();
+      }
       const notes = JSON.parse(readFileSync(join(tmpData, "notes.json"), "utf8"));
       expect(notes.length).toBe(info.notes);
     } finally {
@@ -431,6 +461,53 @@ describe("demo fixtures, static target serving, review/deliver reports, and safe
       const down = node("start-target.mjs", ["--stop", "--run", RUN]);
       expect(down.status, down.stderr).toBe(0);
     }
+  });
+
+  it("停预览：没权限给进程发信号（沙箱里停别的命令起的服务）时如实报停不掉，不报已停止", async () => {
+    // 旧实现没有这个模块（--stop 里吞掉所有错误后直接报 stopped）：按「没有这个函数」断言失败，而不是导入报错
+    const mod = await import(pathToFileURL(join(SKILL, "scripts/lib/server-process.mjs")).href).catch(() => ({})) as { stopRecorded?: (rec: unknown, kill?: (pid: number) => void) => number[] };
+    expect(typeof mod.stopRecorded).toBe("function");
+    const stopRecorded = mod.stopRecorded!;
+    expect(readFileSync(join(SKILL, "scripts/start-target.mjs"), "utf8")).toMatch(/const denied = stopRecorded\(rec\);\s+if \(denied\.length\) \{\s+fail\(/);
+    const err = (code: string) => Object.assign(new Error(code), { code });
+    const sent: number[] = [];
+    // 正常：按进程组停一次就够
+    expect(stopRecorded({ pid: 4321 }, (pid) => { sent.push(pid); })).toEqual([]);
+    expect(sent).toEqual([-4321]);
+    // 进程已经不在：组和单个都 ESRCH，算停好了
+    expect(stopRecorded({ pid: 4321 }, () => { throw err("ESRCH"); })).toEqual([]);
+    // 沙箱：组和单个都 EPERM，服务还活着
+    expect(stopRecorded({ pid: 4321 }, () => { throw err("EPERM"); })).toEqual([4321]);
+    // 组发不了、单个进程停掉了：算停好
+    expect(stopRecorded({ pid: 4321 }, (pid) => { if (pid < 0) throw err("EPERM"); })).toEqual([]);
+    // 公开预览转发和页面服务都停不掉：两个都报
+    expect(stopRecorded({ pid: 4321, publicPreview: { pid: 4400 } }, () => { throw err("EPERM"); }).sort()).toEqual([4321, 4400]);
+    // 记录坏了（0 / 1 / 负数 / 不是数字）：一个信号都不发，否则会打到整组或所有进程
+    for (const pid of [0, 1, -5, 1.5, "77", null, undefined]) {
+      const calls: number[] = [];
+      expect(stopRecorded({ pid, publicPreview: { pid } }, (p) => { calls.push(p); })).toEqual([]);
+      expect(calls, String(pid)).toEqual([]);
+    }
+  });
+
+  it("页面服务没起来：进程已退出就直说启动失败；依赖没准备好又对仓库只读时点明原因，不让模型空等重试", async () => {
+    const mod = await import(pathToFileURL(join(SKILL, "scripts/lib/server-process.mjs")).href).catch(() => ({})) as { startFailure?: (a: { exited: boolean; timeoutSec: number; url: string; logTail: string }) => string };
+    expect(typeof mod.startFailure).toBe("function");
+    const startFailure = mod.startFailure!;
+    const url = "http://127.0.0.1:59077/";
+    const deps = "> pi-agent@0.1.0 preweb\n> node scripts/prepare-dependencies.mjs\n\n依赖准备失败：EPERM: operation not permitted, open '/repo/.pi-deps.mutex'";
+    const readOnly = startFailure({ exited: true, timeoutSec: 90, url, logTail: deps });
+    expect(readOnly).toContain("页面服务启动失败（进程已退出）");
+    expect(readOnly).not.toContain("90 秒内");
+    expect(readOnly).toContain(".pi-deps.mutex");
+    expect(readOnly).toMatch(/依赖还没按当前锁文件准备好.*对仓库只读/);
+    expect(readOnly).toContain("开始改");
+    for (const code of ["EACCES", "EROFS"]) expect(startFailure({ exited: true, timeoutSec: 90, url, logTail: `依赖准备失败：${code}: x` })).toContain("对仓库只读");
+    // 别的依赖错误、普通启动失败、真超时：不套这个原因
+    expect(startFailure({ exited: true, timeoutSec: 90, url, logTail: "依赖准备失败：Dependency installation failed: ENOTCACHED" })).not.toContain("对仓库只读");
+    expect(startFailure({ exited: true, timeoutSec: 90, url, logTail: "Error: listen EPERM" })).not.toContain("对仓库只读");
+    const slow = startFailure({ exited: false, timeoutSec: 30, url, logTail: "" });
+    expect(slow).toBe("页面服务没有在 30 秒内就绪：http://127.0.0.1:59077/");
   });
 
   it("rejects modified workspace in review mode; supports deliver mode with before/after shots and safe rollback", () => {

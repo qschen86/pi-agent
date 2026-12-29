@@ -12,7 +12,7 @@
  * gitdir 取自主仓库自己的 worktrees/<名>/gitdir 记录（通道写不到），不按 worktree 里的 `.git` 文件发现仓库。
  */
 import { execFile } from "node:child_process";
-import { copyFile, mkdtemp, rm } from "node:fs/promises";
+import { copyFile, lstat, mkdir, mkdtemp, rename, rm, rmdir, utimes } from "node:fs/promises";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -191,10 +191,16 @@ export const sessionWorktreePath = (repoRoot: string, platformSessionId: string)
 export const sessionWorktreeBranch = (platformSessionId: string): string => `pi/${platformSessionId}`;
 
 /** base 分支：有 main 用 main，否则 master，否则当前 HEAD */
-export async function defaultBase(repoRoot: string): Promise<{ ref: string; commit: string }> {
+export async function defaultBase(repoRoot: string, platformSha?: string): Promise<{ ref: string; commit: string }> {
   for (const ref of ["main", "master"]) {
     const commit = (await git(repoRoot, ["rev-parse", "--verify", "-q", `refs/heads/${ref}^{commit}`]).catch(() => "")).trim();
-    if (commit) return { ref, commit };
+    if (!commit) continue;
+    // 主分支滞后时仅允许沿其历史快进到宿主正在运行的版本。
+    if (platformSha && platformSha !== commit && /^[0-9a-f]{40}$/.test(platformSha)) {
+      const ahead = await git(repoRoot, ["merge-base", "--is-ancestor", commit, platformSha]).then(() => true, () => false);
+      if (ahead) return { ref, commit: platformSha };
+    }
+    return { ref, commit };
   }
   return { ref: "HEAD", commit: (await git(repoRoot, ["rev-parse", "--verify", "HEAD^{commit}"])).trim() };
 }
@@ -204,11 +210,52 @@ export async function treeHasPath(repoRoot: string, commit: string, path: string
   try { await git(repoRoot, ["cat-file", "-e", `${commit}:${path.split(/[\\/]+/).join("/")}`]); return true; } catch { return false; }
 }
 
+async function historicalAssets(repoRoot: string, commit: string) {
+  // 仅排除这个基线中已有的历史大文件。通配符会连本轮新截图也挡在 git add 之外。
+  let omitted: string[] = [];
+  try {
+    const pkg = JSON.parse(await git(repoRoot, ["show", commit + ":package.json"]));
+    if (pkg.name === "pi-agent") {
+      const files = await git(repoRoot, ["ls-tree", "-rz", "--name-only", commit, "--", "docs/requirements"]);
+      omitted = files.split("\0").filter(file => /^[\w./-]+$/.test(file)
+        && (/\.(?:png|jpe?g|apk)$/i.test(file) || /\/evidence\/.*trace-[^/]+\.json$/.test(file)));
+    }
+  } catch { /* 其他仓库、无 package.json 时照常完整检出 */ }
+  return omitted;
+}
+
+async function applySparse(repoRoot: string, path: string, omitted: string[]) {
+  const admin = await trustedGitDir(repoRoot, path);
+  await git(path, ["--git-dir", admin, "--work-tree", path, "sparse-checkout", "set", "--no-cone", "--stdin"], {
+    input: ["/*", ...omitted.map(file => "!/" + file), ""].join("\n"),
+  });
+}
+
+/** 仅对宿主已核实闲置、上线的普通全量检出执行。绝不重置用户已有的稀疏规则。 */
+export async function slimSessionWorktree(repoRoot: string, path: string, head: string, stillIdle: () => boolean) {
+  const omitted = await historicalAssets(repoRoot, head);
+  if (!omitted.length || existsSync(join(await trustedGitDir(repoRoot, path), "info/sparse-checkout"))) return false;
+  if ((await wtGit(repoRoot, path, ["rev-parse", "HEAD"])).trim() !== head
+    || await wtGit(repoRoot, path, ["status", "--porcelain", "--untracked-files=normal"]) || !stillIdle()) return false;
+  await applySparse(repoRoot, path, omitted);
+  return true;
+}
+
+/** 自建工作区的创建回执随 Git 登记一起回收。旧版没有回执时由宿主核实分支日志。 */
+export const SESSION_CHECKOUT = "pi-session-worktree.json";
 export async function addSessionWorktree(repoRoot: string, path: string, branch: string, commit: string): Promise<void> {
   await ensureExcludedDir(repoRoot, SESSION_WORKTREE_DIR, "pi-agent 会话的 worktree");
   mkdirSync(dirname(path), { recursive: true });
-  try { await git(repoRoot, ["worktree", "add", "--quiet", "-b", branch, path, commit]); }
-  catch (e) { throw new Error(`创建 worktree 失败：${gitError(e)}`); }
+  const omitted = await historicalAssets(repoRoot, commit);
+  try {
+    await git(repoRoot, ["worktree", "add", "--quiet", ...(omitted.length ? ["--no-checkout"] : []), "-b", branch, path, commit]);
+    if (omitted.length) {
+      const admin = await trustedGitDir(repoRoot, path);
+      const args = ["--git-dir", admin, "--work-tree", path];
+      await applySparse(repoRoot, path, omitted);
+      await git(path, [...args, "checkout", "--quiet"]);
+    }
+  } catch (e) { throw new Error(`创建 worktree 失败：${gitError(e)}`); }
 }
 
 async function ensureExcludedDir(repoRoot: string, dir: string, note: string): Promise<void> {
@@ -259,16 +306,21 @@ export async function sessionWorktreeTree(repoRoot: string, worktree: string): P
   const dir = await mkdtemp(join(tmpdir(), "pi-deploy-tree-"));
   const env = { GIT_INDEX_FILE: join(dir, "index"), GIT_OBJECT_DIRECTORY: dir, GIT_ALTERNATE_OBJECT_DIRECTORIES: objects };
   try {
-    // 保留 Git 已有的文件状态缓存，避免每次重新散列整个仓库。
-    await copyFile(join(await trustedGitDir(repoRoot, worktree), "index"), env.GIT_INDEX_FILE);
+    // Git 会复查修改时间不早于索引的文件。副本若用了复制时刻，可能错过与原索引同秒的等长改写。
+    // 先用整数向下取整到毫秒，再换算成 utimes 所需的秒，避免在时间边界向上舍入。
+    const index = join(await trustedGitDir(repoRoot, worktree), "index");
+    const mtime = Number((await lstat(index, { bigint: true })).mtimeNs / 1_000_000n) / 1000;
+    await copyFile(index, env.GIT_INDEX_FILE);
+    await utimes(env.GIT_INDEX_FILE, mtime, mtime);
     await wtGit(repoRoot, worktree, ["add", "-A", "--", "."], env);
     return (await wtGit(repoRoot, worktree, ["write-tree"], env)).trim();
   } finally { await rm(dir, { recursive: true, force: true }); }
 }
 
 /** 会话自身相对分叉点的净改动，包含暂存、未暂存和未跟踪文件；不把主线的新提交算作会话改动。 */
-export async function sessionWorktreeDeployPaths(repoRoot: string, worktree: string, baseRef: string): Promise<string[]> {
-  const base = (await wtGit(repoRoot, worktree, ["merge-base", "HEAD", `refs/heads/${baseRef}`])).trim();
+export async function sessionWorktreeDeployPaths(repoRoot: string, worktree: string, baseRef: string, liveSha?: string): Promise<string[]> {
+  if (liveSha !== undefined && !/^[a-f0-9]{40}$/.test(liveSha)) throw new Error("无效的线上提交");
+  const base = (await wtGit(repoRoot, worktree, ["merge-base", "HEAD", liveSha ?? `refs/heads/${baseRef}`])).trim();
   const [tracked, untracked] = await Promise.all([
     wtGit(repoRoot, worktree, ["diff", "--name-only", "--no-renames", "-z", base, "--"]),
     wtGit(repoRoot, worktree, ["ls-files", "--others", "--exclude-standard", "-z"])
@@ -429,18 +481,22 @@ const MAX_ASSET_RESOLVE_ROUNDS = 20;
 
 /** 文件级的三方合并（按内容的含义合，不按行）：给出共同祖先 / 已在 base 分支上的 / 正要重放的三份原文，合不了返回 undefined */
 export type ThreeWayFileMerge = (sides: { base: string; ours: string; theirs: string }) => string | undefined;
+/** 按文件登记的合并函数：固定路径的表，或按路径挑函数（如「所有 .css」），没有返回 undefined */
+export type ThreeWayFileMerges = Record<string, ThreeWayFileMerge> | ((file: string) => ThreeWayFileMerge | undefined);
+const mergerFor = (merges: ThreeWayFileMerges, file: string): ThreeWayFileMerge | undefined =>
+  typeof merges === "function" ? merges(file) : Object.hasOwn(merges, file) ? merges[file] : undefined;
 
 /**
  * 变基已在冲突中暂停：冲突只有「机械冲突」时就地解决并 --continue，继续变基可能再遇到同类冲突，最多重试若干轮。
  * 机械冲突 = index.html 里只差资源版本号的冲突块，加上调用方登记了三方合并函数的文件（如设计变更日志：两边各自在顶部加了条目）。
  * 返回新的 head；不能自动解决时返回冲突文件与原因（调用方负责 abort）。
  */
-async function tryResolveAssetVersionRebase(repoRoot: string, worktree: string, conflicts: string[], mergeFiles: Record<string, ThreeWayFileMerge> = {}): Promise<
+async function tryResolveAssetVersionRebase(repoRoot: string, worktree: string, conflicts: string[], mergeFiles: ThreeWayFileMerges = {}): Promise<
   { ok: true; head: string; chunks: number; merged: string[] } | { ok: false; conflicts: string[]; detail?: string }> {
   let chunks = 0;
   const mergedFiles = new Set<string>();
   for (let round = 0; round < MAX_ASSET_RESOLVE_ROUNDS; round++) {
-    if (!conflicts.length || !conflicts.every((f) => f === ASSET_VERSION_FILE || Object.hasOwn(mergeFiles, f))) return { ok: false, conflicts };
+    if (!conflicts.length || !conflicts.every((f) => f === ASSET_VERSION_FILE || mergerFor(mergeFiles, f))) return { ok: false, conflicts };
     try {
       // 先全部算出来再落盘：有一个合不了就整体交回会话，不留半截
       const writes: Array<[string, string]> = [];
@@ -453,7 +509,7 @@ async function tryResolveAssetVersionRebase(repoRoot: string, worktree: string, 
           hunks += parsed.hunks;
         } else {
           const stage = (n: number) => wtGit(repoRoot, worktree, ["show", `:${n}:${file}`]);
-          const merged = mergeFiles[file]!({ base: await stage(1), ours: await stage(2), theirs: await stage(3) });
+          const merged = mergerFor(mergeFiles, file)!({ base: await stage(1), ours: await stage(2), theirs: await stage(3) });
           if (merged === undefined) return { ok: false, conflicts, detail: `${file} 的冲突不能自动解决` };
           writes.push([file, merged]);
         }
@@ -476,9 +532,9 @@ async function tryResolveAssetVersionRebase(repoRoot: string, worktree: string, 
 
 /**
  * 把 worktree 分支变基到 base 分支最新提交上。index.html 里只差资源版本号（?v=）的冲突自动解决（按文件字节重算）；
- * opts.mergeFiles 里登记了三方合并函数的文件（设计变更日志）冲突时按函数结果解决；其余冲突整体放弃（--abort）并返回冲突文件。
+ * opts.mergeFiles 里登记了三方合并函数的文件（设计变更日志、样式表纯追加）冲突时按函数结果解决；其余冲突整体放弃（--abort）并返回冲突文件。
  */
-export async function rebaseSessionWorktree(repoRoot: string, worktree: string, baseRef: string, opts: { mergeFiles?: Record<string, ThreeWayFileMerge> } = {}): Promise<{ ok: true; head: string; autoResolvedAssets?: number; autoMergedFiles?: string[] } | { ok: false; conflicts: string[]; detail: string }> {
+export async function rebaseSessionWorktree(repoRoot: string, worktree: string, baseRef: string, opts: { mergeFiles?: ThreeWayFileMerges } = {}): Promise<{ ok: true; head: string; autoResolvedAssets?: number; autoMergedFiles?: string[] } | { ok: false; conflicts: string[]; detail: string }> {
   try {
     // diff3 样式带上 base 段：才能分清「两边各自追加了标签」和「换掉了原有标签」，前者可以自动合并
     await wtGit(repoRoot, worktree, ["-c", "merge.conflictStyle=diff3", "rebase", "--quiet", `refs/heads/${baseRef}`]);
@@ -501,6 +557,27 @@ export async function branchCheckouts(repoRoot: string, branch: string): Promise
   return list.split("\n\n").filter((b) => b.split("\n").includes(`branch refs/heads/${branch}`)).map((b) => b.split("\n")[0]!.replace(/^worktree /, ""));
 }
 
+export const DRAFT_DIR = ".ui-refinement-runs";
+
+/** 同盘暂存，不复制或跟随链接。删除失败也还原；冲突时保留暂存目录，绝不覆盖新文件。 */
+export async function preserveSessionDrafts(worktree: string, remove: () => Promise<void>) {
+  const drafts = join(worktree, DRAFT_DIR);
+  const stat = await lstat(drafts).catch(e => { if (e.code !== "ENOENT") throw e; });
+  if (!stat) return remove();
+  if (!stat.isDirectory() || realpathSync(drafts) !== drafts) throw new Error("设计稿目录身份异常");
+  const staging = await mkdtemp(join(dirname(worktree), ".drafts-" + worktree.split(sep).at(-1) + "-"));
+  const saved = join(staging, DRAFT_DIR);
+  await rename(drafts, saved);
+  try {
+    await remove();
+  } finally {
+    await mkdir(worktree, { recursive: true });
+    if (realpathSync(worktree) !== worktree || existsSync(drafts)) throw new Error("设计稿恢复路径冲突，已保存在 " + saved);
+    await rename(saved, drafts);
+    await rmdir(staging);
+  }
+}
+
 /** 归档单聊时直接删除专属目录和分支（含未提交、未合并改动），不读取会话可改的 .git。 */
 export async function removeSessionWorktree(repoRoot: string, worktree: string, branch: string): Promise<void> {
   if (!/^pi\/rt-[a-f0-9]{16}$/.test(branch) || worktree !== sessionWorktreePath(repoRoot, branch.slice(3))) {
@@ -510,7 +587,7 @@ export async function removeSessionWorktree(repoRoot: string, worktree: string, 
   if (existsSync(base) && realpathSync(base) !== join(realpathSync(repoRoot), SESSION_WORKTREE_DIR)) {
     throw new Error("会话 worktree 父目录已被改动，拒绝删除");
   }
-  await rm(worktree, { recursive: true, force: true });
+  await preserveSessionDrafts(worktree, () => rm(worktree, { recursive: true, force: true }));
   await git(repoRoot, ["worktree", "prune", "--expire", "now"]);
   const exists = (await git(repoRoot, ["branch", "--list", branch])).trim();
   if (exists) await git(repoRoot, ["branch", "-D", branch]);

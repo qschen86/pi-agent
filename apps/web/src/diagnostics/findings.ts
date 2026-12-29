@@ -35,6 +35,8 @@ export type Finding = {
   id: string; key: string; source: "scan" | "report"; fingerprint: string; episode: number;
   status: FindingStatus; noteId?: string; bundleIds: string[];
   component?: string; errorType?: string; summary?: string;
+  /** 自动扫描的同指纹事件均指向同一故障栈顶时保留（仓库相对路径:行号）。 */
+  faultFrame?: string;
   occurrences: number; sessions: number; releases: string[]; firstSeen: string; lastSeen: string;
   triage?: Triage; triagedOccurrences?: number; triageAttempts?: number;
   ignoredUntil?: string; noteDone?: { at: string; by: "archive" | "user" | "unknown" };

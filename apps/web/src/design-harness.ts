@@ -19,8 +19,8 @@ export const DESIGN_FILES = [
   ['变量同步工具','skills/platform/ui-design-refinement/scripts/style.mjs'], ['棘轮检查工具','scripts/design-ratchet.mjs'],
   ['规则复核工具','scripts/design-review.mjs'], ['文档检查','scripts/test/design-docs.test.mjs'],
   ['检查调度','scripts/test-plan.mjs'], ['后台 UI 评审','apps/web/src/self-heal/ui-review.ts'],
-  ['界面裁定与升格机制','docs/requirements/self-heal/ui-rulings.md'], ['错题本实际样式','apps/wrong-book/styles.css'],
-  ['错题本风格说明','apps/wrong-book/.design/design-system.md'], ['继承一致性门禁','scripts/test/design-ratchet.test.mjs'],
+  ['界面裁定与升格机制','docs/requirements/self-heal/ui-rulings.md'],
+  ['继承一致性门禁','scripts/test/design-ratchet.test.mjs'],
   ['对比度检查','scripts/test/design-contrast.test.mjs'], ['存量迁移工具','scripts/design-migrate.mjs'],
   ['变更日志','docs/design/CHANGELOG.md'],
   ['组件目录','docs/design/components/README.md'], ['标准页面','docs/design/standard-pages.md'],
@@ -29,13 +29,13 @@ export const DESIGN_FILES = [
   ['导航类组件','docs/design/components/navigation.md'], ['反馈与状态组件','docs/design/components/feedback.md'],
   ['深度体检流程','skills/platform/ui-design-refinement/references/deep-inspection.md'],
   ['应用注册表','skills/platform/ui-design-refinement/targets.json'],
-  ['错题本变量快照','apps/wrong-book/.design/design-tokens.css'],
-  ['家庭保单风格说明','apps/policy-book/.design/design-system.md'], ['家庭保单变量快照','apps/policy-book/.design/design-tokens.css'], ['家庭保单实际样式','apps/policy-book/styles.css'],
+
+
   ['心愿挑战岛风格说明','apps/challenge-island/.design/design-system.md'], ['心愿挑战岛变量快照','apps/challenge-island/.design/design-tokens.css'], ['心愿挑战岛实际样式','apps/challenge-island/styles.css'],
   ['夜市套圈摊风格说明','apps/ring-toss/.design/design-system.md'], ['夜市套圈摊变量快照','apps/ring-toss/.design/design-tokens.css'], ['夜市套圈摊实际样式','apps/ring-toss/styles.css'],
   ['句子侦探社风格说明','apps/word-detective/.design/design-system.md'], ['句子侦探社变量快照','apps/word-detective/.design/design-tokens.css'], ['句子侦探社实际样式','apps/word-detective/styles.css'],
-  ['算术宠物进化岛风格说明','apps/pet-math-game/.design/design-system.md'], ['算术宠物进化岛变量快照','apps/pet-math-game/.design/design-tokens.css'], ['算术宠物进化岛实际样式','apps/pet-math-game/styles.css'],
-  ['股票策略风格说明','apps/position-guard/.design/design-system.md'], ['股票策略变量快照','apps/position-guard/.design/design-tokens.css'], ['股票策略实际样式','apps/position-guard/styles.css'],
+
+
 ] as const;
 
 const MAX_BYTES = 2 * 1024 * 1024;

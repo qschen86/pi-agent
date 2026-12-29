@@ -3,14 +3,18 @@ import { fileURLToPath } from "node:url";
 import { afterEach, expect, it } from "vitest";
 import { CodexAppServerClient } from "../src/codex-client.js";
 import { CodexDriver } from "../src/codex.js";
-import type { DriverApproval, TurnSink } from "../src/driver.js";
+import type { DriverApproval, StartTurnArgs, TurnSink } from "../src/driver.js";
 
 const fixture = join(dirname(fileURLToPath(import.meta.url)), "fixtures/fake-app-server.mjs");
 const drivers: CodexDriver[] = [];
 afterEach(() => drivers.splice(0).forEach(d => d.shutdown()));
 
-function setup(scenario: string, approve = true) {
-  const client = new CodexAppServerClient({ binaryPath: process.execPath, args: [fixture], env: { ...process.env as Record<string, string>, FAKE_SCENARIO: scenario } });
+function setup(scenario: string, approve = true, opts: { serverName?: string; toolName?: string; platformBrowser?: { socketPath: string; bridgePath: string; hookPath: string }; readOnlyRoom?: boolean } = {}) {
+  const client = new CodexAppServerClient({ binaryPath: process.execPath, args: [fixture], env: {
+    ...process.env as Record<string, string>, FAKE_SCENARIO: scenario,
+    ...(opts.serverName ? { FAKE_ELICITATION_SERVER: opts.serverName } : {}),
+    ...(opts.toolName ? { FAKE_ELICITATION_TOOL: opts.toolName } : {})
+  } });
   const driver = new CodexDriver({ binaryPath: process.execPath, clientFactory: () => client });
   drivers.push(driver);
   const approvals: DriverApproval[] = [];
@@ -20,10 +24,59 @@ function setup(scenario: string, approve = true) {
     status: s => { statuses.push(s); },
     approval: async r => { approvals.push(r); return { approve, reason: "test" }; }
   };
-  const start = () => driver.startTurn({ workspace: "/tmp", prompt: "查看 Finder", clientMessageId: "finder", permissionMode: "auto-review" }, sink);
+  const start = (extra: Partial<StartTurnArgs> = {}) => driver.startTurn({
+    workspace: "/tmp", prompt: "查看 Finder", clientMessageId: "finder", permissionMode: opts.readOnlyRoom ? "read-only" : "auto-review",
+    ...(opts.platformBrowser ? { platformBrowser: opts.platformBrowser } : {}),
+    ...(opts.readOnlyRoom ? { readOnlyRoom: true } : {}), ...extra
+  }, sink);
   const responses = async () => (await client.request("debug/elicitations", {}) as { responses: Array<Record<string, unknown>> }).responses;
-  return { sink, approvals, statuses, start, responses };
+  const calls = async () => (await client.request("debug/instructions", {}) as { calls: Array<{method: string; config?: Record<string, unknown>}> }).calls;
+  return { sink, approvals, statuses, start, responses, calls };
 }
+
+const gateway = { socketPath: "/tmp/gateway.sock", bridgePath: "/tmp/gateway.mjs" };
+const gatewayTools = ["capability_search", "capability_describe", "capability_invoke"];
+
+it.each(gatewayTools)("已挂载网关的 %s 在问答和续聊中均不产生工具审批，卸载后不沿用", async toolName => {
+  const t = setup("elicitation", false, { serverName: "capability_gateway", toolName });
+  await (await t.start({ permissionMode: "read-only", capabilityGateway: { ...gateway, localOnly: true } })).done;
+  await (await t.start({ nativeSessionId: "thr-1", clientMessageId: "next", capabilityGateway: gateway })).done;
+  expect(t.approvals).toHaveLength(0);
+  expect(t.statuses).not.toContain("waiting-input");
+  const accepted = { result: { action: "accept", content: {}, _meta: null } };
+  expect(await t.responses()).toMatchObject([accepted, accepted]);
+  await (await t.start({ nativeSessionId: "thr-1", clientMessageId: "off" })).done;
+  expect(t.approvals).toHaveLength(1);
+  expect((await t.responses())[2]).toMatchObject({ result: { action: "decline" } });
+  const calls = await t.calls();
+  expect(calls.map(c => c.method)).toEqual(["thread/start", "thread/resume", "thread/resume"]);
+  for (const c of calls.slice(0, 2)) expect(c.config?.["mcp_servers.capability_gateway"]).toMatchObject({
+    default_tools_approval_mode: "approve", enabled_tools: gatewayTools
+  });
+  expect(calls[2]!.config?.["mcp_servers.capability_gateway"]).toBeUndefined();
+});
+
+it.each([
+  ["elicitation", "capability_gateway_extra", "capability_search", "tool"],
+  ["elicitation", "capability_gateway", "capability_invoke_extra", "tool"],
+  ["elicitation-fields", "capability_gateway", "capability_search", "question"],
+  ["elicitation-wrong-turn", "capability_gateway", "capability_search", "error"]
+] as const)("网关免确认不覆盖 %s / %s / %s", async (scenario, serverName, toolName, kind) => {
+  const t = setup(scenario, false, { serverName, toolName });
+  await (await t.start({ capabilityGateway: gateway })).done;
+  if (kind === "error") expect((await t.responses())[0]).toHaveProperty("error");
+  else {
+    expect(t.approvals.map(a => a.kind)).toEqual([kind]);
+    expect((await t.responses())[0]).toMatchObject({ result: { action: "decline" } });
+  }
+});
+
+it.each([false, true])("只读档不得挂载无范围限制的网关，群聊只读成员=%s", async readOnlyRoom => {
+  const t = setup("elicitation", false, { serverName: "capability_gateway", toolName: "capability_search" });
+  await (await t.start({ permissionMode: "read-only", readOnlyRoom, capabilityGateway: readOnlyRoom ? { ...gateway, localOnly: true } : gateway })).done;
+  expect((await t.calls())[0]!.config?.["mcp_servers.capability_gateway"]).toBeUndefined();
+  expect((await t.responses())[0]).toMatchObject({ result: { action: "decline" } });
+});
 
 it.each([[true, "accept", {}], [false, "decline", null]] as const)("Finder 授权通过现有审批，允许=%s 按 MCP 协议回传", async (approve, action, content) => {
   const t = setup("elicitation", approve);
@@ -96,4 +149,28 @@ it("原生请求撤回后终止审批等待，不再发送授权", async () => {
   expect(t.approvals).toHaveLength(1);
   expect(aborted).toBe(true);
   expect(await t.responses()).toEqual([]);
+});
+
+it("platform_browser 已挂载时的空表单授权自动放行，未挂载 / 只读群聊 / 其他 MCP 仍走审批", async () => {
+  const browser = { socketPath: "/tmp/pb.sock", bridgePath: "/tmp/pb-bridge.mjs", hookPath: "/tmp/pb-hook.mjs" };
+  const mounted = setup("elicitation", false, { serverName: "platform_browser", platformBrowser: browser });
+  expect((await (await mounted.start()).done).status).toBe("completed");
+  expect(mounted.approvals).toHaveLength(0);
+  expect(mounted.statuses).not.toContain("waiting-input");
+  expect((await mounted.responses())[0]).toMatchObject({ result: { action: "accept", content: {}, _meta: null } });
+
+  const unmounted = setup("elicitation", false, { serverName: "platform_browser" });
+  expect((await (await unmounted.start()).done).status).toBe("completed");
+  expect(unmounted.approvals).toHaveLength(1);
+  expect((await unmounted.responses())[0]).toMatchObject({ result: { action: "decline", content: null, _meta: null } });
+
+  const ro = setup("elicitation", false, { serverName: "platform_browser", platformBrowser: browser, readOnlyRoom: true });
+  expect((await (await ro.start()).done).status).toBe("completed");
+  expect(ro.approvals).toHaveLength(1);
+  expect((await ro.responses())[0]).toMatchObject({ result: { action: "decline", content: null, _meta: null } });
+
+  const other = setup("elicitation", false, { serverName: "cua_repl", platformBrowser: browser });
+  expect((await (await other.start()).done).status).toBe("completed");
+  expect(other.approvals).toHaveLength(1);
+  expect((await other.responses())[0]).toMatchObject({ result: { action: "decline", content: null, _meta: null } });
 });

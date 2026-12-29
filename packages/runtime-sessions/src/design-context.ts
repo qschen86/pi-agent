@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
-import { readDesignRegistry, type AppDesignRegistration } from "./design-contract.js";
+import { DESIGN_REGISTRY_FILE, readDesignRegistry, type AppDesignRegistration } from "./design-contract.js";
 
 /**
  * 生效设计上下文（Design Harness 升级 V2.0 §5.4 / §6）：按 appId 解析「现在到底哪一版设计合同在生效」，
@@ -106,7 +106,7 @@ function resolveApp(root: string, storeRoot: string, index: StoreIndex | undefin
   const pointer = entry?.activeRevision ?? null;
   let revision: DesignRevisionRef | null = null;
   let state: DesignRevisionState = "unversioned";
-  let authority: "legacy-source" | "design-md" = "legacy-source";
+  let authority: "legacy-source" | "design-md" = app.tokenAuthority ?? "legacy-source";
   if (pointer) {
     const meta = entry?.revisions?.find((r) => r.revision === pointer);
     const dir = within(storeRoot, app.appId);
@@ -161,6 +161,16 @@ function resolveApp(root: string, storeRoot: string, index: StoreIndex | undefin
     warnings,
     fingerprint: `${app.appId}@${pointer ?? "-"}:${state}`
   };
+}
+
+/**
+ * 稿件留在会话工作区，只有合同和应用资产可回退到宿主。宿主位置来自服务端安装路径，
+ * 不读稿件携带的路径，不扫描工作区；存在本地注册表（即使为空或损坏）就不能跨项目补登记。
+ * 与技能 scripts/lib/targets.mjs 的 designSourceRoot 保持一致。
+ */
+export function designSourceRoot(workspace: string, hostRoot?: string): string {
+  return hostRoot && !existsSync(join(workspace, DESIGN_REGISTRY_FILE)) && existsSync(join(hostRoot, DESIGN_REGISTRY_FILE))
+    ? hostRoot : workspace;
 }
 
 /** 仅用登记的名称、appId 或工作目录识别明确目标；不按注册表顺序猜应用。 */
@@ -223,7 +233,7 @@ export function designContextAppLine(context: EffectiveDesignContext): string {
       ? "生效 revision 的存档校验不通过（按未签发处理，不得声称按已批准合同执行）"
       : "尚未签发 revision（平台没有生效记录，按工作区现有快照执行，不得声称「已批准」）";
   // DESIGN.md 权威：规范改在 DESIGN.md，CSS 变量是生成物；不说清楚，模型会顺手去改生成的 CSS
-  const generated = context.authority === "design-md" && context.state === "active"
+  const generated = context.authority === "design-md"
     ? ` token 要改就改 DESIGN.md 再运行 node scripts/design-md.mjs generate --app ${context.appId} --write，不要手改 .design/design-tokens.css（生成物）。`
     : "";
   return `- ${head}：${state}。token 入口 ${tokens}；${index}。${generated}`;

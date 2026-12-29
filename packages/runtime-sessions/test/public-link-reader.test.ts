@@ -129,3 +129,98 @@ it.skipIf(!hasPdfReader)("extracts text from a real PDF response, including gene
     ok: true, format: "pdf", text: "Readable PDF paragraph", truncated: false,
   });
 });
+
+const guide = "https://docs.example.org/guide?lang=en";
+
+it("returns local HTML immediately without using either provider", async () => {
+  replies(answer("<main>Local</main>", "text/html"));
+  const reader = vi.fn().mockResolvedValue({ url: guide, content: "Remote" });
+  expect(await readPublicLink(guide, signal(), reader)).toMatchObject({ ok: true, text: "Local" });
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(reader).not.toHaveBeenCalled();
+});
+
+it.each(["", "Loading…", "Please enable JavaScript to continue."])("tries DeepSeek only after a local shell (%s)", async body => {
+  replies(answer(`<main>${body}</main><script>hydrate()</script>`, "text/html"));
+  const reader = vi.fn().mockResolvedValue({ url: guide, title: "Guide", content: "Fetched text" });
+  expect(await readPublicLink(guide + "#section", signal(), reader)).toMatchObject({
+    ok: true, url: guide, title: "Guide", text: "Fetched text", truncated: false,
+  });
+  expect(lookup).toHaveBeenCalledTimes(1);
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(request.mock.invocationCallOrder[0]).toBeLessThan(reader.mock.invocationCallOrder[0]!);
+  expect(reader).toHaveBeenCalledTimes(1);
+  expect(reader).toHaveBeenCalledWith("deepseek-fetch", guide, expect.any(AbortSignal));
+});
+
+it.each(["failed", "empty", "missing", "placeholder"])("tries Firecrawl last when DeepSeek is %s", async kind => {
+  replies(answer("", "text/html", 503));
+  const reader = vi.fn().mockImplementationOnce(async () => {
+    if (kind === "failed") throw new Error("private upstream response");
+    if (kind === "missing") return undefined;
+    return { url: guide, content: kind === "empty" ? "  " : "Just a moment..." };
+  }).mockResolvedValueOnce({ url: guide, content: "First" + "x".repeat(40_000) + "Last" });
+  expect(await readPublicLink(guide, signal(), reader)).toMatchObject({
+    ok: true, requestedUrl: guide, url: guide, text: expect.stringMatching(/^First[\s\S]*Last$/), truncated: true
+  });
+  expect(request.mock.invocationCallOrder[0]).toBeLessThan(reader.mock.invocationCallOrder[0]!);
+  expect(reader.mock.calls.map(([service, url]) => [service, url])).toEqual([["deepseek-fetch", guide], ["firecrawl", guide]]);
+});
+
+it("retries a network error, but stops immediately if cancelled during DeepSeek", async () => {
+  request.mockImplementation(() => { throw new Error("socket disconnected"); });
+  const controller = new AbortController();
+  const reader = vi.fn().mockImplementationOnce(async () => { controller.abort(); throw new Error("cancel"); });
+  expect(await readPublicLink(guide, controller.signal, reader)).toMatchObject({ code: "LINK_CANCELLED" });
+  expect(request).toHaveBeenCalledTimes(1);
+  expect(reader).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the local error if neither provider returns the requested page", async () => {
+  replies(answer("<main></main>", "text/html"));
+  const reader = vi.fn().mockRejectedValueOnce(new Error("private upstream response"))
+    .mockResolvedValueOnce({ url: "https://other.example.org/", content: "wrong page" });
+  const result = await readPublicLink(guide, signal(), reader);
+  expect(result).toMatchObject({ code: "LINK_TEXT_UNAVAILABLE" });
+  expect(reader).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(result)).not.toMatch(/private|wrong page/);
+});
+
+it("does not send a login page or a non-HTML response to external readers", async () => {
+  const reader = vi.fn();
+  replies(answer("<title>Login</title><input type=password>", "text/html"), answer("", "text/plain"), answer("", "text/html", 403));
+  for (const code of ["LINK_ACCESS_DENIED", "LINK_TEXT_UNAVAILABLE", "LINK_ACCESS_DENIED"]) {
+    expect(await readPublicLink(guide, signal(), reader)).toMatchObject({code});
+  }
+  expect(reader).not.toHaveBeenCalled();
+});
+
+it.each([
+  { address: "127.0.0.1", family: 4 },
+  { address: "fd00::1", family: 6 },
+])("blocks non-public DNS answers before local or external reads (IPv$family)", async address => {
+  const reader = vi.fn();
+  lookup.mockResolvedValueOnce([address]);
+  expect(await readPublicLink("https://example.org/", signal(), reader)).toMatchObject({code: "LINK_NOT_PUBLIC"});
+  expect(request).not.toHaveBeenCalled();
+  expect(reader).not.toHaveBeenCalled();
+});
+
+it("keeps signed links and files away from online providers", async () => {
+  const reader = vi.fn();
+  replies(answer("", "text/html"), answer("", "text/html"));
+  await readPublicLink("https://example.org/file.txt", signal(), reader);
+  await readPublicLink("https://example.org/article?token=private", signal(), reader);
+  expect(reader).not.toHaveBeenCalled();
+});
+
+it("sends only the original URL after public redirects and never sends a signed redirect", async () => {
+  const final = "https://docs.example.org/guide/";
+  replies(answer("", "text/html", 301, { location: final }), answer("", "text/html"),
+    answer("", "text/html", 302, { location: final + "?token=private" }), answer("", "text/html"));
+  const reader = vi.fn().mockResolvedValueOnce({ url: guide, content: "Fetched" });
+  expect(await readPublicLink(guide, signal(), reader)).toMatchObject({ok: true, requestedUrl: guide, url: final, text: "Fetched"});
+  expect(await readPublicLink(guide, signal(), reader)).toMatchObject({code: "LINK_TEXT_UNAVAILABLE"});
+  expect(reader).toHaveBeenCalledTimes(1);
+  expect(reader).toHaveBeenCalledWith("deepseek-fetch", guide, expect.any(AbortSignal));
+});

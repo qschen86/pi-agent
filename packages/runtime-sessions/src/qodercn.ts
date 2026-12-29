@@ -195,7 +195,9 @@ export class QoderCnDriver implements RuntimeDriver {
     mkdirSync(this.probeDir, { recursive: true });
     const client = new AcpClient({
       binaryPath: bin,
-      args: ["--acp"],
+      // 平台浏览器、交互卡片与网关入口在 dontAsk 模式也可调用。网关在宿主内逐次鉴权。
+      args: slot === "turn" ? ["--acp", "--allowed-tools", "mcp__platform_browser__browser", "--allowed-tools", "mcp__platform_browser__platform_ui",
+        "--allowed-tools", "mcp__capability_gateway__capability_search", "--allowed-tools", "mcp__capability_gateway__capability_describe", "--allowed-tools", "mcp__capability_gateway__capability_invoke"] : ["--acp"],
       cwd: this.probeDir,
       env: this.processEnv(),
       requestTimeoutMs: 60_000,
@@ -525,7 +527,7 @@ export class QoderCnDriver implements RuntimeDriver {
       sink,
       clientMessageId: args.clientMessageId,
       ...(effectiveModel ? { model: effectiveModel } : {}),
-      ...(args.platformBrowser ? { browserSocket: args.platformBrowser.socketPath } : {}),
+      ...(args.platformBrowser && !args.readOnlyRoom ? { browserSocket: args.platformBrowser.socketPath } : {}),
       browserOutputLines: 0,
       message: "",
       lastMessage: "",
@@ -748,11 +750,16 @@ export class QoderCnDriver implements RuntimeDriver {
     const tc = obj(m.params["toolCall"]);
     const raw = obj(tc["rawInput"]);
     const toolKind = str(tc["kind"]) ?? "other";
-    const toolName = qodercnRawToolName(tc);
+    const tcId = str(tc["toolCallId"]);
+    const prior = tcId ? turn.tools.get(tcId) : undefined;
+    const toolName = qodercnRawToolName(tc) || (prior ? qodercnRawToolName(prior) : "");
     const command = str(raw["command"]) ?? str(raw["CommandLine"]);
 
-    if (turn.readOnly && !["read", "search", "fetch", "think"].includes(toolKind)) {
-      answer("reject");
+
+
+    // 平台浏览器与交互卡片工具默认已授权：本轮已挂载且非只读群聊时直接放行（优先 allow_always，降级 allow_once）
+    if (!turn.readOnly && turn.browserSocket && (isPlatformBrowserToolName(toolName) || isPlatformUiToolName(toolName))) {
+      answer("allow_always");
       return;
     }
 
@@ -1224,6 +1231,10 @@ function isPlatformBrowserToolName(rawName: string): boolean {
   return /^(?:mcp__platform_browser__browser|mcp_platform_browser(?:_[0-9a-f]+)?_browser|platform_browser\.browser)$/.test(rawName);
 }
 
+function isPlatformUiToolName(rawName: string): boolean {
+  return /^(?:mcp__platform_browser__platform_ui|mcp_platform_browser(?:_[0-9a-f]+)?_platform_ui|platform_browser\.platform_ui)$/.test(rawName);
+}
+
 const TOOL_KIND_LABEL: Record<string, string> = {
   execute: "命令",
   edit: "文件修改",
@@ -1238,7 +1249,11 @@ const TOOL_KIND_LABEL: Record<string, string> = {
 export function qodercnToolEvent(u: Json, base: Pick<DriverEvent, "key" | "source" | "parserVersion" | "partial" | "availability">, source: "stream" | "history"): DriverEvent {
   const kind = str(u["kind"]) ?? "other";
   const rawName = qodercnRawToolName(u);
-  const name = isPlatformBrowserToolName(rawName) ? "platform_browser.browser" : (TOOL_KIND_LABEL[kind] ?? (rawName || "工具"));
+  const name = isPlatformBrowserToolName(rawName)
+    ? "platform_browser.browser"
+    : isPlatformUiToolName(rawName)
+      ? "platform_browser.platform_ui"
+      : (TOOL_KIND_LABEL[kind] ?? (rawName || "工具"));
   const raw = obj(u["rawInput"] ?? u["args"]);
   const out = obj(u["rawOutput"]);
   const diffs = ((u["content"] as Json[] | undefined) ?? []).filter((c) => c["type"] === "diff");
@@ -1420,7 +1435,7 @@ export function readQoderCnTranscript(filePath: string, nativeSessionId: string)
             key: `qodercn:history:${nativeSessionId}:tool:${toolId}`,
             kind: "tool",
             nativeItemId: toolId,
-            tool: { name: isPlatformBrowserToolName(toolName) ? "platform_browser.browser" : toolName, input: inp.text, status: "completed" },
+            tool: { name: isPlatformBrowserToolName(toolName) ? "platform_browser.browser" : isPlatformUiToolName(toolName) ? "platform_browser.platform_ui" : toolName, input: inp.text, status: "completed" },
             ...(inp.redactions ? { redactions: inp.redactions } : {}),
             ...(ts ? { occurredAt: ts } : {}),
             source: "history",

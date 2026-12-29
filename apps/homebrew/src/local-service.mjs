@@ -16,8 +16,8 @@ const hash = text => createHash('sha256').update(text).digest('hex');
 const same = (a, b) => typeof a === 'string' && typeof b === 'string' && timingSafeEqual(Buffer.from(hash(a)), Buffer.from(hash(b)));
 const safeHeaders = { 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer', 'x-frame-options': 'DENY', 'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'" };
 
-export function createLocalService({ root, origin, bootstrapToken, webRoot, coreFactory, setAutoStart, networkInspector, componentInstall, environment = () => inspectEnvironment(root), modelCheck = checkModel, prepareWorkspace = prepareWorkspaceRepo }) {
-  const sessions = new Set(); let proof; let corePromise; let busy = false; let attempts = 0; let loginWindow = Date.now();
+export function createLocalService({ root, origin, bootstrapToken, webRoot, coreFactory, selfMod, restart, sessions = new Set(), setAutoStart, networkInspector, componentInstall, environment = () => inspectEnvironment(root), modelCheck = checkModel, prepareWorkspace = prepareWorkspaceRepo }) {
+  let proof; let corePromise; let busy = false; let attempts = 0; let loginWindow = Date.now();
   let networkKey;
   const installed = () => existsSync(join(root, 'installation.json'));
   const core = () => corePromise ??= Promise.resolve().then(() => coreFactory({ root, port: Number(new URL(origin).port), networkInspector, componentInstall, modelCheck })).catch(error => { corePromise = undefined; throw error; });
@@ -30,7 +30,7 @@ export function createLocalService({ root, origin, bootstrapToken, webRoot, core
     writeFileSync(temporary, JSON.stringify(config, null, 2) + '\n', { mode: 0o600, flag: 'wx' }); renameSync(temporary, join(root, 'installation.json'));
   };
   const body = async request => { const text = await request.text(); if (Buffer.byteLength(text) > 16_384) throw Error('输入内容过大'); try { return JSON.parse(text); } catch { throw Error('请求格式无效'); } };
-  const optionalKind = kind => ['codex', 'claude-code', 'antigravity'].includes(kind);
+  const optionalKind = kind => ['codex', 'antigravity'].includes(kind);
   const inspectNetwork = async kind => {
     if (!optionalKind(kind) || !networkInspector) throw Error('网络检测暂不可用');
     let key = networkKey;
@@ -38,6 +38,34 @@ export function createLocalService({ root, origin, bootstrapToken, webRoot, core
     return networkInspector(kind, key);
   };
   const gated = (runtime, stage, operation) => withRuntimeNetworkGate({ runtime, stage, inspect: inspectNetwork, operation });
+  const hooks = {
+    restart,
+    async notice(session, commit, text) {
+      (await core()).runtime.recordSystemNotice(session, { idempotencyKey: 'custom-' + commit, text }, 'local-custom');
+    },
+    async idle() {
+      if (!corePromise) return;
+      const activity = (await corePromise).runtime.activity();
+      if (activity.active.length || activity.queued || activity.dispatching || activity.pendingApprovals || activity.unknownOps) throw Error('idle');
+    },
+    async start(workspace, prompt, id) {
+      const config = readInstallation(root), kind = config.runtimeKind || 'pi';
+      const create = async () => {
+        const { runtime } = await core();
+        const profile = await runtime.probe(kind);
+        const roots = runtime.workspaceRoots(kind);
+        if (!roots.includes(workspace)) runtime.updateSettings({ workspaceRootsByRuntime: { [kind]: [...roots, workspace] } }, 'local-custom');
+        const result = await runtime.create({
+          runtimeKind: kind, confirmedProfileVersion: profile.checkedAt, workspace, worktree: false,
+          model: kind === 'pi' ? 'deepseek/' + config.model.id : config.model?.id,
+          permissionMode: { pi: 'pi-ask', codex: 'ask', antigravity: 'auto', 'claude-code': 'default' }[kind],
+          prompt, idempotencyKey: 'local-custom-' + id
+        }, 'local-custom');
+        return result.session.platformSessionId;
+      };
+      return optionalKind(kind) ? gated(kind, 'custom', create) : create();
+    }
+  };
   async function status() {
     if (!installed()) return { configured: false, environment: environment() };
     const config = readInstallation(root);
@@ -61,7 +89,17 @@ export function createLocalService({ root, origin, bootstrapToken, webRoot, core
     if (installed() && /^\/api\/preview-storage\/[a-f0-9]{64}$/.test(url.pathname)) return (await core()).fetch(request);
     // The existing per-turn record protocol authenticates its own scoped capability, not browser cookies.
     if (installed() && request.method === 'POST' && /^\/api\/runtime-sessions\/rt-[\w-]+\/records$/.test(url.pathname) && request.headers.has('x-pi-record-capability')) return (await core()).fetch(request);
-    if (request.method !== 'GET' && request.method !== 'HEAD' && request.headers.get('origin') !== origin) return json({ error: '跨站请求被拒绝' }, 403);
+    const isWrite = request.method !== 'GET' && request.method !== 'HEAD';
+    const requestOrigin = request.headers.get('origin');
+    if (isWrite && requestOrigin !== null && requestOrigin !== origin) return json({ error: '跨站请求被拒绝' }, 403);
+    // Tunnel adapters strip Origin to prevent forgery and supply a device Bearer token.
+    // Validate the token on every request, including static resources and writes; never grant access to local controls.
+    if (installed() && request.headers.has('authorization') && !url.pathname.startsWith('/api/local/')) {
+      const app = await core();
+      if (!app.authorizeRemoteRequest?.(request)) return json({ error: '请重新连接设备' }, 401);
+      return app.fetch(request);
+    }
+    if (isWrite && requestOrigin !== origin) return json({ error: '跨站请求被拒绝' }, 403);
     if (url.pathname === '/api/local/bootstrap' && request.method === 'POST') {
       if (!same(request.headers.get('authorization'), `Bearer ${bootstrapToken}`)) return json({ error: '请从本机应用重新打开工作台' }, 401);
       return responseWithSession();
@@ -84,6 +122,15 @@ export function createLocalService({ root, origin, bootstrapToken, webRoot, core
     if (!authenticated(request)) {
       if (url.pathname.startsWith('/api/')) return json({ error: '请先登录' }, 401);
       return Response.redirect(`${origin}/login`, 302);
+    }
+    if (url.pathname === '/api/local/self-mod') {
+      if (!installed() || !selfMod) return json({ error: '请先完成安装' }, 404);
+      if (request.headers.has('authorization')) return json({ error: '仅限本机' }, 403);
+      if (request.method === 'GET') return json(selfMod.status());
+      if (request.method !== 'POST') return json({}, 405);
+      const input = await body(request);
+      if (!selfMod.enqueue(input.action, hooks, input.reportId)) return json({ error: '状态已变化，请刷新后重试' }, 409);
+      return json(selfMod.status(), 202);
     }
     if (url.pathname === '/api/local/status' && request.method === 'GET') return json(await status());
     if (url.pathname === '/api/local/network-check' && request.method === 'POST') {
@@ -250,6 +297,12 @@ export function createLocalService({ root, origin, bootstrapToken, webRoot, core
     return (await core()).fetch(request);
   }
   return {
+    async ready() {
+      const app = await core();
+      const response = await app.fetch(new Request(origin + '/'));
+      if (!response.ok || !/<html/i.test(await response.text())) throw Error('定制版启动失败');
+    },
+    rollback: () => selfMod?.enqueue('rollback', hooks),
     async fetch(request) {
       try { return await handle(request); }
       catch (error) {

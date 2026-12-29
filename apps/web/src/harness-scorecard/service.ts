@@ -13,6 +13,7 @@ import { dailyBeijingSchedule, registerPlatformScheduledTask } from "../platform
 import type { SessionDigest } from "../memory/public/pipeline/types.js";
 import { classifyEscapes, selectCandidates, type EscapeRecord } from "./escapes.js";
 import { buildScorecard, renderScorecard, type Scorecard } from "./scorecard.js";
+import { runSecurityProbe, summarizeChecks, type SecurityCheck } from "./security-probe.js";
 import { readWindowCounts, type SourcePaths } from "./sources.js";
 
 export const NIGHTLY_HOUR = 3, NIGHTLY_MINUTE = 30, WEEKLY_WEEKDAY = 1, WEEKLY_HOUR = 9;
@@ -27,6 +28,8 @@ export interface ScorecardState {
   lastNightly?: NightlyRecord;
   /** 最近一次发出成绩单的那周（周一的北京日期） */
   lastWeekly?: string;
+  /** 最近两周的合成验证。只记时间、计数和完成状态。 */
+  securityChecks?: SecurityCheck[];
 }
 
 export interface HarnessScorecardDeps {
@@ -35,6 +38,8 @@ export interface HarnessScorecardDeps {
   /** 读 since 之后有新消息的会话（默认实现见 main.ts：按事件文件修改时间缩小范围再走记忆采集） */
   capture: (since: string) => SessionDigest[];
   port?: ModelInvocationPort;
+  securityProbe?: "proxy" | "full";
+  checkPrivacyConfig?: () => void;
   notify: (n: { id: string; title: string; body: string }) => void;
   now?: () => Date;
   budgetUsd?: number;
@@ -109,6 +114,12 @@ export class HarnessScorecardService {
     const state = this.readState();
     const since = state.watermark ?? new Date(now.getTime() - BACKFILL_DAYS * DAY_MS).toISOString();
     const rec: NightlyRecord = { at: until, since, candidates: 0, processed: 0, escapes: 0, costUsd: 0 };
+    const day = beijingDateKey(now);
+    const securityChecks = (state.securityChecks ?? []).filter(c => beijingDateKey(c.at) !== day).slice(-14);
+    if (this.deps.securityProbe) {
+      const probe = await runSecurityProbe(this.deps.securityProbe === "full");
+      securityChecks.push({ at: until, ...probe });
+    }
     let watermark = since;
     try {
       const candidates = selectCandidates(this.deps.capture(since), since, until);
@@ -124,7 +135,7 @@ export class HarnessScorecardService {
         watermark = r.processed >= candidates.length ? until : r.processed > 0 ? candidates[r.processed - 1]!.at : since;
       }
     } catch (e) { rec.error = (e as Error).message.slice(0, 300); }
-    this.writeState({ ...this.readState(), watermark, lastNightlyDate: beijingDateKey(now), lastNightly: rec });
+    this.writeState({ ...this.readState(), watermark, lastNightlyDate: day, lastNightly: rec, securityChecks });
     if (rec.error) this.deps.log?.(`漏网识别没跑完：${rec.error}`);
     return rec;
   }
@@ -133,6 +144,8 @@ export class HarnessScorecardService {
   scorecard(win: { weekStart: string; weekEnd: string; from: number; to: number }): Scorecard {
     const state = this.readState();
     return buildScorecard({
+      security: summarizeChecks(state.securityChecks ?? [], win.from, win.to),
+      previousSecurity: summarizeChecks(state.securityChecks ?? [], win.from - (win.to - win.from), win.from),
       ...win, escapes: this.readEscapes(win.from, win.to), window: readWindowCounts(this.deps.sources, win.from, win.to),
       pending: !state.watermark || Date.parse(state.watermark) < Math.min(win.to, this.now().getTime()), now: this.now()
     });
@@ -157,6 +170,7 @@ export class HarnessScorecardService {
   /** 调度的一拍：到点先补当天的识别，再看要不要发周报。 */
   async tick(): Promise<void> {
     const now = this.now(), p = beijingParts(now);
+    try { this.deps.checkPrivacyConfig?.(); } catch { this.deps.log?.("无法检查脱敏配置或发送告警"); }
     if (p && p.hour * 60 + p.minute >= NIGHTLY_HOUR * 60 + NIGHTLY_MINUTE && this.readState().lastNightlyDate !== beijingDateKey(now)) await this.runNightly();
     this.flushWeekly();
   }
@@ -170,6 +184,7 @@ export class HarnessScorecardService {
       const lines = readFileSync(join(this.deps.dir, "scorecards.jsonl"), "utf8").trim().split("\n").filter(Boolean);
       if (lines.length) last = JSON.parse(lines.at(-1)!) as Scorecard;
     } catch { /* 还没发过 */ }
+    if (last?.samples) last.samples = last.samples.filter(s => s.harness !== "security");
     return { state: this.readState(), preview, last };
   }
 }
@@ -188,7 +203,7 @@ export function startHarnessScorecardScheduler(options: { service: HarnessScorec
   registerPlatformScheduledTask({
     id: "harness-scorecard", app: "平台", scene: "自愈", name: "harness 成绩单",
     schedule: dailyBeijingSchedule(NIGHTLY_HOUR, NIGHTLY_MINUTE), source: "apps/web/src/harness-scorecard/service.ts", billing: "deepseek",
-    description: "每晚从用户纠正里识别设计 / 开发 / 记忆 / 安全 harness 的漏网，每周一 9 点发上周成绩单"
+    description: "每晚识别各 harness 的漏网并用合成样本验证安全防护，每周一 9 点发上周成绩单"
   });
   let stopped = false, busy = false;
   const fire = async () => {

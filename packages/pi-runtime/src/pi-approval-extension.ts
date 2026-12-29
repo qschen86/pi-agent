@@ -1,6 +1,7 @@
+import { automaticAccess } from "./access-policy.mjs";
 import {screenshotViolation} from "./screenshot-policy.mjs";
 import {scanViolation} from "./scan-policy.mjs";
-import {chatDraftViolation} from "./chat-draft-policy.mjs";
+import {chatDraftViolation, isMwgReadOnlyCommand} from "./chat-draft-policy.mjs";
 /** Standalone extension copied into a host-owned, read-only guard directory. */
 import { realpathSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -70,9 +71,21 @@ export function createPiToolGate(mode: string, community?: PiCommunityGate, nati
     if (scan) return deny(scan);
     const violation=process.env.PI_PLATFORM_BROWSER_SOCKET?screenshotViolation(event.toolName,event.input,worktreeGuard&&worktreeGuard!=="invalid"?worktreeGuard.cwd:process.cwd()):undefined;
     if(violation)return deny(violation);
-    if (process.env.PI_CAPABILITY_SOCKET && ["capability_search","capability_describe","capability_invoke"].includes(event.toolName) && (mode === "pi-ask" || mode === "pi-native")) return;
+    if (process.env.PI_CAPABILITY_SOCKET && ["capability_search","capability_describe","capability_invoke"].includes(event.toolName) && mode !== "pi-evaluation") return;
     if (JOB_TOOLS.has(event.toolName) && (mode === "pi-ask" || mode === "pi-native")) return;
-    if (READ_TOOLS.has(event.toolName) || event.toolName === "platform_browser" && !!process.env.PI_PLATFORM_BROWSER_SOCKET) return;
+    if (mode !== "pi-evaluation" && !community && automaticAccess(event.toolName, event.input ?? {}, worktreeGuard && worktreeGuard !== "invalid" ? worktreeGuard.cwd : process.cwd(), worktreeGuard && worktreeGuard !== "invalid" ? worktreeGuard.allow : undefined)) {
+      if (MUTATION_TOOLS.has(event.toolName)) {
+        if (!event.toolCallId || seen.has(event.toolCallId)) return deny("Duplicate or missing tool call ID");
+        seen.add(event.toolCallId);
+      }
+      return;
+    }
+    if (mode !== "pi-evaluation" && READ_TOOLS.has(event.toolName) && !automaticAccess(event.toolName, event.input ?? {}, worktreeGuard && worktreeGuard !== "invalid" ? worktreeGuard.cwd : process.cwd())) {
+      if (!ctx.hasUI) return deny("Sensitive read requires authorization");
+      try { return await ctx.ui.confirm(`Pi · sensitive ${event.toolName}`, JSON.stringify(event), {signal:ctx.signal}) && !ctx.signal?.aborted ? undefined : deny("Sensitive read denied"); }
+      catch { return deny("Sensitive read authorization unavailable"); }
+    }
+    if (READ_TOOLS.has(event.toolName) || (event.toolName === "platform_browser" || event.toolName === "platform_ui") && !!process.env.PI_PLATFORM_BROWSER_SOCKET) return;
     // codemode 自己没有副作用：脚本里的 write/edit/bash 等嵌套调用会逐个再过这道闸门（读写限制、审批照常）。评测装配不挂它，仍按未知工具拒绝。
     if (event.toolName === "codemode" && mode !== "pi-evaluation") return;
     // The host executor owns the separate, explicit permission decision for this tool.
@@ -80,15 +93,16 @@ export function createPiToolGate(mode: string, community?: PiCommunityGate, nati
       if (!event.toolCallId || seen.has(event.toolCallId) || !ctx.hasUI) return deny("Duplicate, missing or unavailable host execution request");
       seen.add(event.toolCallId); return;
     }
-    // Pi 自带记忆：原生权限会话放行；问答阶段（只读会话带草稿区）也放行，记忆库写入由 OS 沙箱单独放开
+    // Pi 自带记忆：原生权限与普通问答会话（非评测、非只读群聊）均放行，不依赖界面打磨草稿区开关；记忆库写入由 OS 沙箱单独放开
     const memoryTool = nativeMemory && (MEMORY_TOOLS.has(event.toolName) || factsEnabled && event.toolName === 'memory_fact_submit');
-    if (!MUTATION_TOOLS.has(event.toolName) && !community?.tools.includes(event.toolName) && !(memoryTool && (mode === "pi-native" || mode === "pi-read-only" && chatDraft))) return deny("Unrecognized tool is not authorized");
-    if (mode === "pi-read-only" && !(chatDraft && (MUTATION_TOOLS.has(event.toolName) || memoryTool))) return deny("Read-only conversation");
+    const mwgReadOnly = mode === "pi-read-only" && event.toolName === "bash" && isMwgReadOnlyCommand(event.input?.["command"], chatDraft?.cwd ?? (worktreeGuard && worktreeGuard !== "invalid" ? worktreeGuard.cwd : process.cwd()));
+    if (!MUTATION_TOOLS.has(event.toolName) && !community?.tools.includes(event.toolName) && !(memoryTool && (mode === "pi-native" || mode === "pi-read-only"))) return deny("Unrecognized tool is not authorized");
+    if (mode === "pi-read-only" && !(memoryTool || mwgReadOnly || (chatDraft && MUTATION_TOOLS.has(event.toolName)))) return deny("Read-only conversation");
     if (!event.toolCallId || seen.has(event.toolCallId)) return deny("Duplicate or missing tool call ID");
     seen.add(event.toolCallId);
     // 问答出稿：只读会话里的写入与命令只认草稿区规则，通过就直接执行（不弹审批，OS 沙箱兜底）
     if (mode === "pi-read-only") {
-      if (memoryTool) return;
+      if (memoryTool || mwgReadOnly) return;
       const reason = chatDraftViolation(event.toolName, event.input ?? {}, chatDraft!);
       return reason ? deny(reason) : undefined;
     }

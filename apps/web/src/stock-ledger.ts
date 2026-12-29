@@ -1,6 +1,6 @@
 // 公开版空桩：该应用不在公开版里（见 apps/web/src/app-manifest.mjs）。
-export class LedgerError {}
-export class LedgerNotFound {}
-export class LedgerConflict {}
-export function moneyToCents(){return undefined}
-export class StockLedger {}
+export class LedgerError { constructor(..._args: unknown[]){}  }
+export class LedgerNotFound { constructor(..._args: unknown[]){}  }
+export class LedgerConflict { constructor(..._args: unknown[]){}  }
+export function moneyToCents():undefined{}
+export class StockLedger { constructor(..._args: unknown[]){}  }

@@ -2,11 +2,12 @@ import { createHash,randomUUID } from 'node:crypto';
 import { existsSync,mkdirSync,readFileSync,writeFileSync,renameSync } from 'node:fs';
 import { join } from 'node:path';
 import { withAuthFileLock } from './auth-file-lock.js';
+import { MAIL_DIGEST_ROUTE } from './mail-digest-notification.js';
 import { FcmFailure } from './native-fcm.js';
 export type NativeKind='completed'|'failed'|'approval'|'reminder';
 export interface NativeEvent {eventId:string;sessionId:string;kind:NativeKind;at:number;expiresAt:number;title?:string;body?:string;route?:string}
-/** 日程提醒的深链：记录页或某一天的那条记录（与 Web Push / Service Worker 同一口径）。 */
-export const NATIVE_REMINDER_ROUTE=/^#\/notes(?:\/widget\/\d{4}-\d{2}-\d{2}(?:\/[A-Za-z0-9_-]+)?)?$/;
+/** 日程提醒与应用提醒的深链：记录页或邮件日报。 */
+export const NATIVE_REMINDER_ROUTE=/^(?:#\/notes(?:\/widget\/\d{4}-\d{2}-\d{2}(?:\/[A-Za-z0-9_-]+)?)?|#\/settings\/enhancement\/mail-digest)$/;
 interface Device {owner:string;token:string;binding:string;since:number;ready:boolean;lastSuccess?:number;lastError?:string}
 interface Job {id:string;owner:string;binding:string;event:NativeEvent;attempts:number;due:number;lease?:number}
 interface State {version:1;devices:Record<string,Device>;jobs:Record<string,Job>;seen:Record<string,number>}
@@ -47,6 +48,7 @@ export class NativeNotifications {
   const reminder=event.kind==='reminder';
   const valid=reminder
    ? event.sessionId===''&&NATIVE_REMINDER_ROUTE.test(event.route??'')&&!!event.title?.trim()&&!!event.body?.trim()
+     && (event.eventId.startsWith("mail-digest:") === (event.route === MAIL_DIGEST_ROUTE))
      &&event.title.length<=120&&event.body.length<=300
    : /^[A-Za-z0-9_-]{1,200}$/.test(event.sessionId)&&['completed','failed','approval'].includes(event.kind)&&this.options.readable(event.sessionId);
   if(!valid||event.eventId.length>512||!Number.isFinite(event.at)||!Number.isFinite(event.expiresAt)||event.expiresAt<=this.now()||event.at>this.now()+30000)return;

@@ -154,7 +154,7 @@ function renderRtCompare() {
   const v = ui.rtc.view;
   const nav = h("div", { class: "rt-new-nav" },
     h("button", { type: "button", class: "btn small rt-list-toggle", "aria-expanded": String(ui.rt.listOpen), onclick: () => { ui.rt.listOpen = !ui.rt.listOpen; renderMain(); } }, "会话列表"),
-    h("span", { class: "muted small" }, "对比已并入群聊：在群聊里 @ 多个成员，每一轮都能切到对比视图。", ui.rt.access && ui.rt.access.control ? h("a", { href: "#/rt/room/new", onclick: () => rtSaveNewMode("room") }, "新建群聊") : null));
+    h("span", { class: "muted small" }, "对比已并入群聊：在群聊里 @ 多个成员，每一轮都能切到对比视图。", ui.rt.access && ui.rt.access.control ? h("a", { href: "#/rt/room/new" }, "新建群聊") : null));
   if (!v) return h("div", { class: "rtc-page" }, nav, ui.rtc.error ? h("p", { class: "field-error", role: "alert" }, ui.rtc.error) : h("p", { class: "muted" }, "加载中…"));
   const g = v.group;
   const a = ui.rt.access;
@@ -203,7 +203,8 @@ function rtcApprovals(v) {
   const gate = rtApprovalGate(ui.rt.access), canAct = gate.canAct;
   const pending = v.lanes.flatMap((l) => l.approvals.map((ap) => ({ lane: l, ap })));
   const granted = v.lanes.filter((l) => l.session && l.session.approvalGrant);
-  if (!pending.length && !granted.length) return null;
+  const local = v.lanes.flatMap(lane => (lane.localDataGrants || []).map(grant => ({ lane, grant })));
+  if (!pending.length && !granted.length && !local.length) return null;
   const act = async (fn, ok) => {
     ui.rtc.busy = "approval"; ui.rtc.actionError = ""; renderMain();
     try { await fn(); announce(ok); }
@@ -212,9 +213,15 @@ function rtcApprovals(v) {
   };
   const decide = (lane, ap, approve, scope, answers) => act(
     async () => { await api(`/api/runtime-sessions/${lane.platformSessionId}/approvals/${ap.approvalId}`, { method: "POST", body: JSON.stringify({ approve, paramsDigest: ap.paramsDigest, turnNo: ap.turnNo, ...(scope ? { scope } : {}), ...(answers ? { answers } : {}) }) }); rtQuestionDrafts.delete(ap.approvalId); },
-    ap.kind === "question" ? (approve ? "已回答" : "已跳过") : scope === "session" ? (ap.runtimeSessionScope ? "已授权本会话内相同动作与范围" : `已批准，${rtcLaneLabel(lane)} 之后的审批自动批准`) : approve ? "已批准本次" : "已拒绝");
+    ap.kind === "question" ? (approve ? "已回答" : "已跳过") : scope === "session" ? `已批准，${rtcLaneLabel(lane)} 之后的审批自动批准` : approve ? "已批准本次" : "已拒绝");
   const revoke = (lane) => act(() => api(`/api/runtime-sessions/${lane.platformSessionId}/approval-grant/revoke`, { method: "POST", body: "{}" }), `已撤销 ${rtcLaneLabel(lane)} 的全部授权`);
   return h("section", { class: `rtc-approvals${pending.length ? "" : " granted-only"}`, "aria-label": "权限请求" },
+    local.map(({ lane, grant }) => h("div", { class: "rt-banner rt-grant" },
+      rtcLaneLabel(lane) + " · " + grant.label,
+      canAct ? h("button", { type: "button", class: "btn small", disabled: !!ui.rtc.busy,
+        "aria-label": _t("撤销授权：{label}", { label: grant.label }),
+        onclick: () => act(() => api(`/api/runtime-sessions/${lane.platformSessionId}/local-data-grants/${encodeURIComponent(grant.id)}/revoke`,
+          { method: "POST", body: "{}" }), _t("已撤销此授权，下次执行重新询问")) }, _t("撤销此授权")) : null)),
     // 已全部授权的通道：一直显示，可随时撤销
     granted.map((l) => h("div", { class: "rt-banner rt-grant", role: "status" },
       `${rtcLaneLabel(l)}：本会话已全部授权，之后的审批自动批准（${l.session.approvalGrant.grantedBy} · ${rtTime(l.session.approvalGrant.at)}）。`,
@@ -226,12 +233,10 @@ function rtcApprovals(v) {
       h("div", { class: "rt-approval-head" }, h("strong", {}, `${rtcLaneLabel(lane)} · ${ap.title}`), h("span", { class: "muted small", "data-countdown": ap.expiresAt }, minutesLeft(ap.expiresAt))),
       h("div", { class: "rt-approval-body" },
         h("pre", { class: "rt-code" }, h("code", {}, ap.action)),
-        ap.scope ? h("p", { class: "small muted" }, ap.scope) : null,
-        ap.runtimeSessionScope ? h("p", { class: "small muted" }, ap.runtimeSessionScope) : null),
-      rtApprovalActionRow(gate, "当前入口没有控制权限，不能处理审批", (waiting) => [
-        h("button", { type: "button", class: "btn", disabled: !!ui.rtc.busy || waiting, onclick: () => decide(lane, ap, false) }, "拒绝"),
-        h("button", { type: "button", class: "btn primary", disabled: !!ui.rtc.busy || waiting, onclick: () => decide(lane, ap, true) }, ap.runtimeSessionScope ? "本次" : "批准本次"),
-        ap.runtimeSessionScope ? h("button", {type:"button",class:"btn",disabled:!!ui.rtc.busy || waiting,title:ap.runtimeSessionScope,onclick:()=>decide(lane,ap,true,"session")}, "本会话") : ap.requiresExplicitApproval ? null : h("button", { type: "button", class: "btn", disabled: !!ui.rtc.busy || waiting, title: "批准这一项，并让这条通道的会话之后的审批都自动批准（可随时撤销）", onclick: () => decide(lane, ap, true, "session") }, "本会话全部批准")]))));
+        ap.scope ? h("p", { class: "small muted" }, ap.scope) : null),
+      rtApprovalActionRow(gate, _t("当前入口没有控制权限，不能处理审批"), (waiting) =>
+        rtApprovalButtons(ap, !!ui.rtc.busy || waiting, (approve, scope) => decide(lane, ap, approve, scope),
+          _t("批准这一项，并让这条通道的会话之后的审批都自动批准（可随时撤销）"))))));
 }
 
 /** L1 指标表：行是指标，列是通道；只在已完成的通道之间标“最快 / 最省” */

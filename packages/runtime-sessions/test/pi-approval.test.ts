@@ -93,3 +93,27 @@ it("codemode itself passes outside evaluation, while its nested mutation calls s
   const readOnly = createPiToolGate("pi-read-only");
   for (const tool of ["write", "edit", "bash"]) expect(await readOnly(action(tool, `nested-${tool}`), ctx)).toMatchObject({ block: true });
 });
+
+it("Pi allows ls in read-only and worktree edits without confirmation, retaining duplicate protection", async () => {
+  const ctx = {hasUI:false,ui:{confirm:async () => {throw new Error("must not ask");}}};
+  expect(await createPiToolGate("pi-read-only")({toolName:"bash",toolCallId:"ls",input:{command:"ls -la"}},ctx)).toBeUndefined();
+  const gate = createPiToolGate("pi-ask", undefined, false, false, {cwd:"/work/tree",allow:"/work/tree",repoRoot:"/work"});
+  const call = {toolName:"edit",toolCallId:"edit",input:{path:"src/a.ts"}};
+  expect(await gate(call,ctx)).toBeUndefined();
+  expect(await gate(call,ctx)).toMatchObject({block:true});
+});
+it("Pi never silently grants a sensitive read", async () => {
+  const result = await createPiToolGate("pi-read-only")({toolName:"read",toolCallId:"secret",input:{path:".env"}},{hasUI:false,ui:{confirm:async()=>true}});
+  expect(result).toMatchObject({block:true});
+});
+it("platform_browser is allowed without confirmation across modes when mounted, and blocked when unmounted", async () => {
+  const ctx = { hasUI: false, ui: { confirm: async () => { throw new Error("must not ask"); } } };
+  vi.stubEnv("PI_PLATFORM_BROWSER_SOCKET", "/tmp/platform-browser.sock");
+  for (const mode of ["pi-read-only", "pi-ask", "pi-native"]) {
+    expect(await createPiToolGate(mode)({ toolName: "platform_browser", toolCallId: `pb-${mode}`, input: { action: "click", text: "部署" } }, ctx)).toBeUndefined();
+  }
+  vi.stubEnv("PI_PLATFORM_BROWSER_SOCKET", "");
+  for (const mode of ["pi-read-only", "pi-ask", "pi-native", "pi-evaluation"]) {
+    expect(await createPiToolGate(mode)({ toolName: "platform_browser", toolCallId: `no-pb-${mode}`, input: { action: "open" } }, ctx)).toMatchObject({ block: true });
+  }
+});

@@ -1,6 +1,7 @@
 /* 手机「＋」上方的最新图片气泡：有新相册图 / 剪贴板图时出现在加号正上方，长按后向三个方向滑动选择去处。
    会话页：左 = 新建会话，上 = 创建待办，下 = 忽略；待办页：上 = 新建会话，左 = 创建待办，下 = 忽略。
-   点一下气泡则展开同样三个按钮（键盘 / 不想拖动时用）。实际导入由 imageIntake.act() 完成。 */
+   点一下气泡则展开同样三个按钮（键盘 / 不想拖动时用）。实际导入由 imageIntake.act() 完成。
+   笔记（含待办）关着时没有「创建待办」这一格，只剩新建会话和忽略。 */
 (() => {
   'use strict';
   const HOLD_MS = 200, PICK_PX = 30, DRIFT_CANCEL_PX = 220, SIZE = 46, GAP = 10, REACH = 84;
@@ -10,6 +11,7 @@
     notes: { up: 'session', left: 'notes', down: 'ignore' }
   };
   const OFFSET = { left: [-REACH, 0], right: [REACH, 0], up: [0, -REACH], down: [0, REACH] };
+  const notesOff = () => window.piApps?.isOff?.('notes') === true;
   const isLink = () => window.imageIntake?.clipboardPending?.()?.kind === 'link';
   let bubble, img, previewKey, previewUrl = '', menu = null, gesture = null, observer = null, raf = 0, page = '';
   // 导入中再次长按：气泡上抖一下（反馈留在对象上，不再弹提示条）
@@ -19,6 +21,8 @@
 
   /** 当前页面上可见的手机「＋」：会话列表的 .rt-new-btn 或待办页的 .notes-new-fab（都是 fixed 才算手机形态）。 */
   function findFab() {
+    // 新会话浮层会保留原页面的加号。关闭浮层后再显示待处理的图片或链接。
+    if (document.querySelector('dialog.rt-session-orb[open]')) return null;
     for (const [selector, kind] of [['.notes-new-fab', 'notes'], ['.rt-new-btn', 'sessions']]) {
       const el = document.querySelector(selector);
       if (!el || !el.getClientRects().length) continue;
@@ -78,7 +82,10 @@
     // 导入中不用 disabled：disabled 的按钮收不到触摸，长按只剩系统自带的震动、什么反馈都没有（见 onDown 的提示）
     bubble.classList.toggle('is-busy', !!item.importing); bubble.setAttribute('aria-busy', item.importing ? 'true' : 'false');
     bubble.style.left = Math.round(rect.left + rect.width / 2 - SIZE / 2) + 'px';
-    bubble.style.top = Math.round(rect.top - GAP - SIZE) + 'px';
+    const above = rect.top - GAP - SIZE;
+    const orbMoved = fab.kind === 'sessions' && document.documentElement.hasAttribute('data-phone-orb-side');
+    const headerBottom = orbMoved ? document.querySelector('.topbar')?.getBoundingClientRect().bottom || 0 : 0;
+    bubble.style.top = Math.round(above < headerBottom ? rect.bottom + GAP : above) + 'px';
     bubble.hidden = false;
     observeLayout();
     // 气泡接管了入口：顶部那张提示卡不再重复出现
@@ -110,7 +117,8 @@
     const cx = bubbleRect.left + SIZE / 2, cy = bubbleRect.top + SIZE / 2;
     const options = {};
     for (const [originalDir, action] of Object.entries(LAYOUT[page] || LAYOUT.sessions)) {
-      const dir = isLink() && originalDir === 'left' && cx < innerWidth / 2 ? 'right' : originalDir;
+      if (action === 'notes' && notesOff()) continue;
+      const dir = (page === 'sessions' || isLink()) && originalDir === 'left' && cx < innerWidth / 2 ? 'right' : originalDir;
       const [dx, dy] = OFFSET[dir];
       const el = document.createElement(sticky ? 'button' : 'div');
       if (sticky) el.type = 'button';

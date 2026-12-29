@@ -20,7 +20,7 @@ export function ingressEntry(host: string | undefined): string {
   if (/^gui-backup\.harness\.fund(?::9443)?$/.test(h)) return 'backup';
   return 'unknown';
 }
-const NETWORK_COUNTERS = ['api_started','api_dispatched','api_finished','api_failed','api_cancelled','api_timeouts','inflight_start','inflight_end','peak_inflight','network_start','network_end','peak_network','resource_count','zero_transfer_resources','transfer_bytes','encoded_bytes','decoded_bytes','headers_ms','queue_ms','sse_created','sse_opens','sse_reconnects','sse_errors','sse_messages','sse_data_bytes','sse_open','sse_connecting','sse_untracked'];
+const NETWORK_COUNTERS = ['api_started','api_dispatched','api_finished','api_failed','api_cancelled','api_timeouts','inflight_start','inflight_end','peak_inflight','network_start','network_end','peak_network','resource_count','zero_transfer_resources','transfer_bytes','encoded_bytes','decoded_bytes','headers_ms','queue_ms','sse_created','sse_opens','sse_reconnects','sse_expected_reconnects','sse_errors','sse_messages','sse_data_bytes','sse_open','sse_connecting','sse_untracked'];
 export const COMPONENTS = new Set(["session-list", "session-content", "message-submit", "app"]);
 export const ERROR_TYPES = new Set(["js", "promise", "resource", "network", "timeout", "http_4xx", "http_5xx", "auth", "offline", "abort", "parse", "external", "unknown"]);
 const RESULTS = new Set(["success", "failure", "timeout", "cancelled", "recovered"]);

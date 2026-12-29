@@ -29,7 +29,8 @@ export function resolveFirecrawlKey(
   }
 }
 
-export function createFirecrawlReader(options: { apiKey: string; fetch?: typeof fetch; timeoutMs?: number }): Pick<ZhipuToolsClient, "read"> {
+export function createFirecrawlReader(options: { apiKey: string; fetch?: typeof fetch; timeoutMs?: number; format?: "markdown" | "rawHtml" }): Pick<ZhipuToolsClient, "read"> {
+  const format = options.format ?? "markdown";
   return {
     async read(req) {
       const ctrl = new AbortController();
@@ -38,7 +39,7 @@ export function createFirecrawlReader(options: { apiKey: string; fetch?: typeof 
         const response = await (options.fetch ?? fetch)(FIRECRAWL_SCRAPE_URL, {
           method: "POST", redirect: "error", signal: ctrl.signal,
           headers: { Authorization: `Bearer ${options.apiKey}`, "Content-Type": "application/json", Accept: "application/json" },
-          body: JSON.stringify({ url: req.url, formats: ["markdown"], onlyMainContent: true, maxAge: 0, timeout: req.timeout * 1000 })
+          body: JSON.stringify({ url: req.url, formats: [format], onlyMainContent: format === "markdown", maxAge: 0, timeout: req.timeout * 1000 })
         });
         if (!response.ok) {
           await response.body?.cancel().catch(() => {});
@@ -52,7 +53,8 @@ export function createFirecrawlReader(options: { apiKey: string; fetch?: typeof 
           throw new FirecrawlError(response.status, "PROTOCOL");
         }
         const data = envelope.data as Record<string, unknown>;
-        if (typeof data.markdown !== "string" || !data.metadata || typeof data.metadata !== "object" || Array.isArray(data.metadata)) {
+        const content = data[format];
+        if (typeof content !== "string" || !data.metadata || typeof data.metadata !== "object" || Array.isArray(data.metadata)) {
           throw new FirecrawlError(response.status, "PROTOCOL");
         }
         const metadata = data.metadata as Record<string, unknown>;
@@ -63,7 +65,7 @@ export function createFirecrawlReader(options: { apiKey: string; fetch?: typeof 
         const sourceUrl = typeof metadata.url === "string" ? metadata.url : metadata.sourceURL;
         if (typeof sourceUrl !== "string") throw new FirecrawlError(response.status, "PROTOCOL");
         return { reader_result: {
-          content: data.markdown,
+          content,
           url: sourceUrl,
           ...(typeof metadata.title === "string" ? { title: metadata.title } : {}),
           ...(typeof metadata.description === "string" ? { description: metadata.description } : {})

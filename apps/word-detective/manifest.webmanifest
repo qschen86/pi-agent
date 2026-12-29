@@ -1,0 +1,14 @@
+{
+  "name": "句子侦探社",
+  "short_name": "句子侦探",
+  "description": "找出句子的主语、动词、宾语，再把陈述句变成疑问句。",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#fdf6e8",
+  "theme_color": "#fdf6e8",
+  "categories": ["education", "games", "kids"],
+  "icons": [{ "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

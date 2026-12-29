@@ -1,3 +1,6 @@
+import { A2UI_PROTOCOL_VERSION, A2uiError, COMPOUND_CATALOG, SUPPORTED_CATALOG_IDS, projectA2uiSurfaces, validateA2uiSubmission, type A2uiSurfaceState } from "./a2ui.js";
+
+import { verifyForTurn } from "./verify-routes.js";
 import { SERVICE_SESSION_ID, ServiceSceneError, type ServiceNotifications } from './service-notifications.js';
 import { relationSources } from "./note-relation-service.js";
 import type { VerifyService } from "./verify-routes.js";
@@ -7,7 +10,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { DeploymentInbox, type DeploymentSubmission } from "./deployment-inbox.js";
 import type { NoteIterations } from "./note-iterations.js";
 import { serveOffice } from './office-preview.js';
-import { checkPreviewFiles, FilePreviewError, readPreviewFile, serveFilePreview, temporaryFileReferences, workspaceLocation } from './file-preview.js';
+import { checkPreviewFile, checkPreviewFiles, FilePreviewError, readPreviewFile, serveFilePreview, temporaryFileReferences, workspaceLocation } from './file-preview.js';
+import { resolveRoundFiles } from './round-file-index.js';
 import type { RoomService } from "./room-service.js";
 import { readFile, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -25,20 +29,24 @@ import { DirectoryFeed } from "./directory-feed.js";
 import { ReadState } from "./read-state.js";
 import type { Context, Hono } from "hono";
 import { streamSSE } from "hono/streaming";
-import { AttachmentError, DEFAULT_RUNTIME_PRIORITY, FILE_LIMITS, IMAGE_LIMITS, isImageMime, orderQoderCnWindows, originOf, reservedOriginField, resolveFileSpec, webUserOrigin, PlatformSkillSwitchError, RELAY_PROMPT, RuntimeError, RUNTIME_KINDS, defaultPermissionMode, listPlatformSkills, permissionOption } from "@pi-agent/runtime-sessions";
-import type { AuthFlowMode, DirectoryEntry, MessageOrigin, MessageSegment, PermissionMode, RuntimeAuthFlowSnapshot, RuntimeAuthSubmitInput, RuntimeKind, RuntimeSessionManager, RuntimeSettings } from "@pi-agent/runtime-sessions";
+import { type CodexChoice, AttachmentError, AUTO_REDEPLOY_LIMIT, DEFAULT_RUNTIME_PRIORITY, FILE_LIMITS, IMAGE_LIMITS, isImageMime, orderQoderCnWindows, originOf, reservedOriginField, resolveFileSpec, webUserOrigin, PlatformSkillSwitchError, RELAY_PROMPT, RuntimeError, RUNTIME_KINDS, defaultPermissionMode, listPlatformSkills, permissionOption } from "@pi-agent/runtime-sessions";
+import type { SessionBinding, AuthFlowMode, CodexSpeed, DirectoryEntry, MessageOrigin, MessageSegment, PermissionMode, RuntimeAuthFlowSnapshot, RuntimeAuthSubmitInput, RuntimeKind, RuntimeSessionManager, RuntimeSettings } from "@pi-agent/runtime-sessions";
 import {factAuditQuery} from './memory/facts.js';
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { revealInFileManager } from "./reveal.js";
-import { compressImage, compressedImageHeaders, imageSizeParam } from "./image-compress.js";
+import { compressImage, compressedImageHeaders, imageEtag, imageSizeParam, IMAGE_REVALIDATE } from "./image-compress.js";
 import { inlineHtmlAssets, resolveSessionAsset, resolveSessionFile, SESSION_FILE_CSP, SESSION_HTML_INTERACTIVE_CSP, staticHtmlForThumb } from "./runtime-files.js";
 import { resumeDeploymentTask, willResumeDeploymentTask } from "./deploy-follow-up.js";
-import { DeployConflictError, DeployPreflightRedError, DeployTypecheckError, type DeployInfo, type PreparationPhase, type DeployQueue } from "./deploy-queue.js";
+import { canRequestDeploy, DeployConflictError, DeployPreflightRedError, deployNotifyMatches, isDeployRepairError, type DeployInfo, type PreparationPhase, type DeployQueue } from "./deploy-queue.js";
+import { checkDeployOwner, observeDeployTurn, recoverDeployWorktree, stillWaitingForBaseline } from "./deploy-turn.js";
+import { sessionWorktreeTree } from "../../../packages/runtime-sessions/src/worktree.js";
 import { createDeployPrerun } from "./deploy-prerun.js";
 import { readDeployHistory } from "./deploy-history.js";
 import { createDeployAutoResolver } from "./deploy-auto-resolve.js";
 import { needsDeployInfo, withReplyFallback } from "./quick-reply-deploy.js";
-import { isPhaseStatus, sessionWorktreeStatus, type ManualPhaseEdit } from "@pi-agent/runtime-sessions";
+import { isPhaseStatus, waitingPhases, readyToDeployPhases, sessionWorktreeDeployPaths, type ManualPhaseEdit } from "@pi-agent/runtime-sessions";
+import { createDeployReadCommands } from "./deploy-read-commands.js";
+import { UNKNOWN_PHASE_PLAN_FACTS, phasePlanFactsFromPaths } from "./deploy-code-changes.js";
 import { receiveUploadDiagnostics, uploadLog } from "./upload-diagnostics.js";
 import {syncWindow, type SessionSyncJournal} from './session-sync.js';
 import {sessionRestore} from './session-restore.js';
@@ -70,6 +78,7 @@ export interface RuntimeAuthService {
 }
 
 export interface RuntimeRouteContext {
+  backgroundModels?: import("./background-models.js").BackgroundModels;
   serviceNotifications?: ServiceNotifications;
   /** 本机可视化运行时安装与官方登录服务（仅 127.0.0.1 可用） */
   runtimeAuth?: RuntimeAuthService;
@@ -81,6 +90,8 @@ export interface RuntimeRouteContext {
   requiresWorktree?: (noteId: string, workspace: string) => boolean;
   iterations?: NoteIterations;
   authPartition?: (c: Context) => string | null;
+  /** 用户登录或已配对设备，不包含临时验收登录。 */
+  isUserSession?: (c: Context) => boolean;
   /** 已读轮次的保存位置（手机与电脑共用）；不给就只在进程内保存 */
   readStateFile?: string;
   stillAuthenticated?: (c: Context) => boolean;
@@ -95,8 +106,11 @@ export interface RuntimeRouteContext {
   noteImage?: (id: string) => { bytes: Buffer; mimeType: string; name: string };
   /** 在系统文件管理器里显示文件（测试可替换） */
   revealFile?: (absPath: string) => Promise<void>;
-  /** 会话页「空闲时部署」（只对工作目录在 pi-agent 仓库里的会话开放）；不给就不提供 */
+  /** 主项目与其他接入 CI 的项目各自使用独立队列 */
   deployQueue?: DeployQueue;
+  ciQueues?: readonly DeployQueue[];
+  /** 界面自愈修复和部署接力会话的提交由自愈核对截图后放行。 */
+  isUiFixSession?: (id: string) => boolean;
   /** 本地验证引擎状态聚合与取消能力：供会话列表徽章、会话详情状态行展示 */
   verifyService?: VerifyService;
   /** 平台脚本事实上报（维护者版由 main.ts 注入 platform-reports.ts；公开版没有部署守候/验证 worker，不挂） */
@@ -127,7 +141,7 @@ export interface ProviderBalance {
 const piProviderOf = (model: string | undefined): string | undefined => model && model.includes("/") ? model.slice(0, model.indexOf("/")) : undefined;
 
 
-type Access = "control" | "history" | "local";
+type Access = "control" | "history" | "local" | "backgroundModels";
 
 /** 带中间件的路由里 Hono 推断不出路径参数，这里统一取值 */
 const param = (c: Context, k: string): string => (c.req.param as (k: string) => string | undefined)(k) ?? "";
@@ -138,7 +152,8 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     if (need === "local") return pub ? "只能在本机入口（127.0.0.1）修改" : null;
     if (!pub) return null;
     const s = mgr.settings();
-    if (need === "control" && !s.publicControl) return "对外入口未启用外部 runtime 控制（需在本机的运行时设置中开启）";
+    if ((need === "control" || need === "backgroundModels") && !s.publicControl) return "对外入口未启用外部 runtime 控制（需在本机的运行时设置中开启）";
+    if (need === "backgroundModels" && !ctx.isUserSession?.(c)) return "请使用已登录的浏览器或已配对的设备修改后台模型配置";
     if (need === "history" && !s.publicHistory && !s.publicControl) return "对外入口未启用外部会话查看（需在本机的运行时设置中开启）";
     return null;
   };
@@ -163,29 +178,48 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     }
   };
   const kindOf = (v: string): RuntimeKind => {
-    if (!(RUNTIME_KINDS as readonly string[]).includes(v)) throw new RuntimeError("runtime 只能是 codex、claude-code、pi、antigravity 或 qodercn", 400, "RT_INPUT");
+    if (!(RUNTIME_KINDS as readonly string[]).includes(v)) throw new RuntimeError("runtime 只能是 codex、pi、antigravity 或 qodercn", 400, "RT_INPUT");
     return v as RuntimeKind;
   };
   /** 受管会话的读取：对外入口要求控制或查看任一已开启；已发现历史要求查看授权 */
   const canRead = (c: Context, _id: string): string | null => allowed(c, "history");
+  // 点了「提交部署」、还没进部署队列的准备阶段（提交 / 同步 main / 类型检查 / 登记），只在本进程内存里
+  type Preparation = { id: string; startedAt: string; phase: PreparationPhase };
+  const preparing = new Map<string, { preparation: Preparation; done?: Promise<void> }>();
+  const queues = [...new Set([...(ctx.deployQueue ? [ctx.deployQueue] : []), ...(ctx.ciQueues ?? [])])];
+  const queueFor = (s?: SessionBinding) => {
+    const repo = s?.worktree?.repoRoot ?? s?.deployWorktree?.repoRoot;
+    return queues.find(q => q.project && q.project.repo === repo)
+      ?? queues.filter(q => q.project && s && (s.workspace === q.project.repo || s.workspace.startsWith(q.project.repo + sep)))
+        .sort((a, b) => b.project!.repo.length - a.project!.repo.length)[0]
+      ?? queues[0];
+  };
   /** 会话目录条目带上「空闲时部署」和「本地验证」的状态（两者都由宿主常驻服务写文件，runtime 目录本身不知道） */
   const withDeploy = async <T extends { entries: DirectoryEntry[] }>(d: T): Promise<T> => {
-    const q = ctx.deployQueue;
-    const by = await q?.byNotifySession(mgr.activity());
+    const by = new Map((await Promise.all(queues.map(q => q.byNotifySession(mgr.activity())))).flatMap(rows => [...rows]));
     const verifyBy = ctx.verifyService?.bySession();
-    if (!q && (!verifyBy || verifyBy.size === 0)) return d;
+    if (!queues.length && (!verifyBy || verifyBy.size === 0)) return d;
     return { ...d, entries: d.entries.map((e) => {
       let next: Record<string, unknown> = { ...e };
+      const binding = mgr.store.binding(e.id);
+      const q = queueFor(binding);
       if (q) {
-        const r = by?.get(e.id);
-        if (r) next = { ...next, deploy: { state: r.startedAt ? "started" : "pending", sha: r.sha, subject: r.subject, requestedAt: r.requestedAt, ...(r.startedAt ? { startedAt: r.startedAt } : {}), id: r.id, notifySession: r.notifySession, ...(r.staging ? { staging: r.staging, stage: r.stage } : {}), ...(r.action ? { action: r.action } : {}), ...(r.progress ? { progress: r.progress } : {}), ...(r.wait ? { wait: { kind: r.wait.kind, short: r.wait.short, detail: r.wait.detail } } : {}) } };
+        const nativeId = binding?.nativeSessionId;
+        const candidates = [by?.get(e.id), ...(nativeId ? [by?.get(nativeId)] : [])].filter((x): x is NonNullable<typeof x> => !!x);
+        const r = candidates.find((x) => x.startedAt) || candidates.sort((a, b) => Date.parse(a.requestedAt) - Date.parse(b.requestedAt))[0];
+        const p = preparing.get(e.id)?.preparation;
+        // 准备阶段：列表显示「提交中」并计时；已在部署（startedAt）的请求优先，排队中的旧请求会被这次提交替换
+        if (p && !r?.startedAt) next = { ...next, deploy: { state: "preparing", phase: p.phase, requestedAt: p.startedAt, id: p.id } };
+        else if (r) next = { ...next, deploy: { state: r.startedAt ? "started" : "pending", sha: r.sha, subject: r.subject, requestedAt: r.requestedAt, ...(r.startedAt ? { startedAt: r.startedAt } : {}), id: r.id, notifySession: e.id, ...(r.staging ? { staging: r.staging, stage: r.stage } : {}), ...(r.action ? { action: r.action } : {}), ...(r.progress ? { progress: r.progress } : {}), ...(r.wait ? { wait: { kind: r.wait.kind, short: r.wait.short, detail: r.wait.detail } } : {}) } };
         else {
           // 冲突自动解决中 / 需要人处理：列表上也要看得到（尤其是需要人的时候）
-          const a = e.worktreeBranch ? q.autoResolveState(e.id) : undefined;
+          const a = e.worktreeBranch || binding?.deployWorktree ? q.autoResolveState(e.id) : undefined;
+          const failed = binding?.turns.at(-1);
+          if (failed?.deployFailure) next = { ...next, deploy: { state: "needs-human", subject: failed.deployFailure, requestedAt: failed.endedAt, sha: binding?.autoDeployment?.sha ?? "" } };
           if (a && a.phase !== "queued") next = { ...next, deploy: { state: a.phase, sha: a.head ?? "", subject: a.phase === "needs-human" ? a.reason ?? "" : a.conflicts.join("、"), requestedAt: a.at, ...(a.phase === "resolving" && a.waitingQuota ? { waitingQuota: a.waitingQuota } : {}) } };
         }
       }
-      const v = verifyBy?.get(e.id);
+      const v = verifyForTurn(verifyBy?.get(e.id), binding?.turns.at(-1)?.turnNo);
       if (v) next = { ...next, verify: v };
       return next;
     }) } as T;
@@ -270,8 +304,14 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
       }
       // ?size=view：放大查看用的压缩图（附件不可变，按 id 缓存）；原图仍是不带参数的地址
       const size = thumbnail ? undefined : imageSizeParam(c.req.query("size"));
-      const result = size ? await compressImage(`attachment|${id}|${read.bytes.length}`, read.mimeType, size, () => read.bytes) : read;
-      return c.body(new Uint8Array(result.bytes), 200, { ...("compressed" in result ? compressedImageHeaders(result) : {}), "Content-Type": result.mimeType, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" });
+      if (size) {
+        const key = `attachment|${id}|${read.bytes.length}`, etag = imageEtag(size, key);
+        const cacheHeaders = { "Cache-Control": IMAGE_REVALIDATE, ETag: etag, "X-Content-Type-Options": "nosniff" };
+        if (c.req.header("if-none-match") === etag) return c.body(null, 304, cacheHeaders);
+        const out = await compressImage(key, read.mimeType, size, () => read.bytes);
+        return c.body(new Uint8Array(out.bytes), 200, { ...cacheHeaders, ...compressedImageHeaders(out), "Content-Type": out.mimeType });
+      }
+      return c.body(new Uint8Array(read.bytes), 200, { "Content-Type": read.mimeType, "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" });
     } catch (e) { return run(c, () => { throw e; }); }
   });
 
@@ -282,10 +322,24 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     const s = mgr.settings();
     return c.json({
       public: pub, control: !allowed(c, "control"), history: !allowed(c, "history"), canEditSettings: !pub,
+      canEditBackgroundModels: !!ctx.backgroundModels && !allowed(c, "backgroundModels"),
       draining: mgr.isDraining(), host: mgr.store.host,
       ...(pub ? { publicControl: s.publicControl, publicHistory: s.publicHistory } : {})
     });
   });
+  const background = ctx.backgroundModels;
+  if (background) {
+    app.get("/api/background-models", guard("control"), c => run(c, () => background.view()));
+    const write = (action: "update" | "assign") => (c: Context) => run(c, async () => {
+      try { return background[action](await c.req.json()); }
+      catch (e) {
+        if (!(e instanceof Error) || "code" in e) throw e;
+        return c.json({ error: e instanceof SyntaxError ? "配置不是有效 JSON" : e.message }, 400);
+      }
+    });
+    app.put("/api/background-models", guard("backgroundModels"), write("update"));
+    app.patch("/api/background-models", guard("backgroundModels"), write("assign"));
+  }
   app.get("/api/runtime-settings", (c) => c.json(mgr.settings()));
   app.put("/api/runtime-settings", guard("local"), (c) => run(c, async () => {
     const body = await c.req.json<Partial<RuntimeSettings>>();
@@ -327,6 +381,20 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     if (body.maxRunningPerProfile !== undefined) next.maxRunningPerProfile = Number(body.maxRunningPerProfile);
     if (body.cacheHandoff !== undefined) next.cacheHandoff = body.cacheHandoff as RuntimeSettings["cacheHandoff"];
     return mgr.updateSettings(next, ctx.actor(c));
+  }));
+
+  // 与点击部署使用同一控制权限，客户端只能切换开关，不能指定追溯时间或部署目标。
+  app.get("/api/runtime-settings/auto-deploy", guard("control"), (c) => {
+    c.header("Cache-Control", "no-store");
+    return c.json({ enabled: !!mgr.settings().autoDeploySince, available: !!queues.length });
+  });
+  app.put("/api/runtime-settings/auto-deploy", guard("control"), (c) => run(c, async () => {
+    const body = await c.req.json<{ enabled?: unknown }>().catch(() => null);
+    if (typeof body?.enabled !== "boolean") throw new RuntimeError("自动部署开关必须是布尔值", 400, "RT_INPUT");
+    if (body.enabled && !queues.length) throw new RuntimeError("这个服务没有开启从页面部署", 404, "RT_NOT_FOUND");
+    const autoDeploySince = body.enabled ? mgr.settings().autoDeploySince || Date.now() : null;
+    const saved = mgr.updateSettings({ autoDeploySince }, ctx.actor(c));
+    return { enabled: !!saved.autoDeploySince, available: !!queues.length };
   }));
 
   /**
@@ -394,6 +462,32 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
         runtimePriority = ordered;
       }
     }
+    let disabledRuntimes: RuntimeKind[] | undefined = prev?.disabledRuntimes;
+    if (body.disabledRuntimes !== undefined) {
+      if (body.disabledRuntimes === null) {
+        disabledRuntimes = undefined;
+      } else {
+        if (!Array.isArray(body.disabledRuntimes)) {
+          throw new RuntimeError("disabledRuntimes 必须是运行时数组，或 null（恢复全部开启）", 400, "RT_INPUT");
+        }
+        const seen = new Set<RuntimeKind>();
+        const list: RuntimeKind[] = [];
+        for (const item of body.disabledRuntimes) {
+          if (typeof item !== "string" || !(RUNTIME_KINDS as readonly string[]).includes(item)) {
+            throw new RuntimeError("disabledRuntimes 包含不支持的运行时类型", 400, "RT_INPUT");
+          }
+          const kind = item as RuntimeKind;
+          if (!seen.has(kind)) {
+            seen.add(kind);
+            list.push(kind);
+          }
+        }
+        if (list.length >= RUNTIME_KINDS.length) {
+          throw new RuntimeError("至少要保留 1 个开启的运行时", 400, "RT_INPUT");
+        }
+        disabledRuntimes = list.length ? list : undefined;
+      }
+    }
     let drafts: NonNullable<RuntimeSettings["newSessionPreferences"]>["drafts"] = prev?.drafts ? { ...prev.drafts } : {};
     if (body.drafts !== undefined) {
       if (!body.drafts || typeof body.drafts !== "object" || Array.isArray(body.drafts)) {
@@ -432,6 +526,7 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
       ...(lastRuntimeKind ? { lastRuntimeKind } : {}),
       lastWorkspace,
       ...(runtimePriority ? { runtimePriority } : {}),
+      ...(disabledRuntimes?.length ? { disabledRuntimes } : {}),
       drafts,
       updatedAt: new Date().toISOString()
     };
@@ -452,6 +547,11 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     const unknown = reported ? models.filter((m) => !reported.includes(m)) : [];
     if (unknown.length) throw new RuntimeError(`该 runtime 没有报告这些模型：${unknown.join("、")}`, 400, "RT_INPUT");
     return mgr.updateSettings({ enabledModelsByRuntime: { [kind]: models } }, ctx.actor(c));
+  }));
+  app.put("/api/runtime-profiles/codex/auto-selection", guard("control"), (c) => run(c, async () => {
+    const body = await c.req.json<{ enabled?: unknown }>().catch(() => null);
+    if (typeof body?.enabled !== "boolean") throw new RuntimeError("自动选择须为布尔值", 400, "RT_INPUT");
+    return mgr.updateSettings({ codexAutoSelection: body.enabled }, ctx.actor(c));
   }));
   /**
    * 新建会话默认配置（模型 / 推理强度 / 审批模式）：浏览器里没有最近一次选择时的兜底。
@@ -534,7 +634,7 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
       const providers = pi.models.map((m) => piProviderOf(m.id)).filter((p): p is string => !!p);
       try { const balances = await ctx.providerBalances(providers); if (balances.length) pi.balances = balances; } catch { /* 余额读不到不影响运行时列表 */ }
     }
-    return c.json({ profiles, host: mgr.store.host, upgradeChecks: mgr.upgradeChecks(), ...(ctx.codexReset ? { codexReset: ctx.codexReset.badge() } : {}) });
+    return c.json({ profiles, codexSelectionAvailable: true, host: mgr.store.host, upgradeChecks: mgr.upgradeChecks(), ...(ctx.codexReset ? { codexReset: ctx.codexReset.badge() } : {}) });
   });
   app.post("/api/runtime-profiles/:kind/probe", guard("control"), (c) => run(c, async () => {
     const b = await c.req.json<{ reloggedIn?: unknown }>().catch(() => ({} as { reloggedIn?: unknown }));
@@ -614,11 +714,18 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
   app.post("/api/runtime-profiles/:kind/rate-limits", guard("control"), (c) => run(c, async () => {
     const body = await c.req.json<{ automatic?: unknown }>().catch(() => ({} as { automatic?: unknown }));
     const kind = kindOf(param(c, "kind"));
-    const [rateLimit] = await Promise.all([
-      mgr.refreshRateLimit(kind, { automatic: body.automatic === true }),
-      kind === "codex" ? ctx.codexReset?.refreshBadge?.() : undefined
-    ]);
-    return { rateLimit: rateLimit ?? null, ...(kind === "codex" && ctx.codexReset ? { codexReset: ctx.codexReset.badge() } : {}) };
+    const reset = kind === "codex" ? ctx.codexReset : undefined;
+    // 重置卡是对外 HTTPS（最长 5s）：后台刷新，本次直接用上一份快照，不让每分钟一次的额度刷新等外网；
+    // 数值有变化时再通过 profiles 事件推给页面。
+    const badge = reset?.badge();
+    if (reset?.refreshBadge) {
+      void reset.refreshBadge().then(() => {
+        const after = reset.badge();
+        if (after.availableCount !== badge?.availableCount || after.soonestExpiry !== badge?.soonestExpiry) mgr.emit("profiles", { rateLimit: true });
+      }).catch(() => {});
+    }
+    const rateLimit = await mgr.refreshRateLimit(kind, { automatic: body.automatic === true });
+    return { rateLimit: rateLimit ?? null, ...(reset && badge ? { codexReset: badge } : {}) };
   }));
   app.get("/api/runtime-profiles/:kind/settings-preview", guard("control"), (c) => run(c, async () => {
     const kind = kindOf(param(c, "kind"));
@@ -719,9 +826,19 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
       ...(q["runtime"] ? { runtime: q["runtime"] } : {}), ...(q["cursor"] ? { cursor: q["cursor"] } : {}), ...(q["archived"] ? { archived: q["archived"] } : {}),
       limit: Number(q["limit"] ?? 50)
     }, [], new Map(ctx.rooms?.list().map((room) => [room.roomId, room.workspace]))).then(withDeploy).then((d) => {
-      // 成员会话的标题是建群时的样子；列表上的群名称以群当前的标题为准（建群后可以改名）
+      // 成员会话的标题是建群时的样子；列表上的群名称以群当前的标题为准（建群后可以改名）。
+      // 同时合并群聊成员未结束的投递状态（queued / dispatching / running），避免 sendTurn 核对期间列表仍显示已完成。
       const titles = new Map((ctx.rooms?.list() ?? []).map((room) => [room.roomId, room.title]));
-      return titles.size ? { ...d, entries: d.entries.map((e) => (e.roomRef && titles.has(e.roomRef.roomId) ? { ...e, roomTitle: titles.get(e.roomRef.roomId) } : e)) } : d;
+      const deliveries = ctx.rooms?.activeDeliveries() ?? new Map<string, "running" | "dispatching" | "queued">();
+      return titles.size || deliveries.size ? {
+        ...d,
+        entries: d.entries.map((e) => {
+          const roomTitle = e.roomRef ? titles.get(e.roomRef.roomId) : undefined;
+          const roomDelivery = e.roomRef ? deliveries.get(e.id) : undefined;
+          if (!roomTitle && !roomDelivery) return e;
+          return { ...e, ...(roomTitle ? { roomTitle } : {}), ...(roomDelivery ? { roomDelivery } : {}) };
+        })
+      } : d;
     });
     // 时钟上的预约计数：与预约弹窗同一口径（未归档、按每条会话的读取权限过滤），不随列表的搜索 / 运行筛选变化
     const scheduledCount = canHistory ? mgr.scheduledMessages().filter((m) => !canRead(c, m.platformSessionId)).length : 0;
@@ -913,9 +1030,11 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     const sandboxed = f.kind === "html" || f.mediaType.startsWith("image/svg");
     const size = f.kind === "image" ? imageSizeParam(c.req.query("size")) : undefined;
     if (size) {
-      const out = await compressImage(`${f.real}|${f.size}|${f.mtime}`, f.mediaType, size, () => readFileSync(f.real));
+      const key = `${f.real}|${f.size}|${f.mtime}`, etag = imageEtag(size, key);
+      if (c.req.header("if-none-match") === etag) return c.body(null, 304, { etag, "cache-control": IMAGE_REVALIDATE, "x-content-type-options": "nosniff" });
+      const out = await compressImage(key, f.mediaType, size, () => readFileSync(f.real));
       return c.body(new Uint8Array(out.bytes), 200, {
-        ...compressedImageHeaders(out), "content-type": out.mimeType, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "cache-control": "no-cache",
+        ...compressedImageHeaders(out), etag, "content-type": out.mimeType, "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "cache-control": IMAGE_REVALIDATE,
         "content-disposition": "inline", ...(sandboxed ? { "content-security-policy": SESSION_FILE_CSP } : {})
       });
     }
@@ -1006,11 +1125,14 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
       if (!file.startsWith(root + sep)) throw new RuntimeError("图片不在该会话的生成目录内", 403, "RT_FORBIDDEN");
       const info = await stat(file);
       if (!info.isFile() || info.size > 25 * 1024 * 1024) throw new RuntimeError("图片无法读取", 404, "RT_NOT_FOUND");
+      const size = imageSizeParam(c.req.query("size"));
+      const key = `${file}|${info.size}|${info.mtimeMs}`, etag = size ? imageEtag(size, key) : "";
+      const cacheHeaders: Record<string, string> = size ? { "Cache-Control": IMAGE_REVALIDATE, ETag: etag } : { "Cache-Control": "private, no-store" };
+      if (size && c.req.header("if-none-match") === etag) return c.body(null, 304, { ...cacheHeaders, "X-Content-Type-Options": "nosniff" });
       const bytes = await readFile(file);
       if (!bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) throw new RuntimeError("图片格式不支持", 404, "RT_NOT_FOUND");
-      const size = imageSizeParam(c.req.query("size"));
-      const out = size ? await compressImage(`${file}|${info.size}|${info.mtimeMs}`, "image/png", size, () => bytes) : undefined;
-      return c.body(new Uint8Array(out?.bytes ?? bytes), 200, { ...(out ? compressedImageHeaders(out) : {}), "Content-Type": out?.mimeType ?? "image/png", "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" });
+      const out = size ? await compressImage(key, "image/png", size, () => bytes) : undefined;
+      return c.body(new Uint8Array(out?.bytes ?? bytes), 200, { ...(out ? compressedImageHeaders(out) : {}), "Content-Type": out?.mimeType ?? "image/png", ...cacheHeaders, "X-Content-Type-Options": "nosniff" });
     } catch (e) {
       if (e instanceof RuntimeError) return c.json({ error: e.message, code: e.code }, e.status);
       return c.json({ error: "图片文件不可用", code: "RT_NOT_FOUND" }, 404);
@@ -1021,14 +1143,38 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     const why = canRead(c, param(c, "id"));
     if (why) return c.json({ error: why, code: "RT_FORBIDDEN" }, 403);
     c.header("Cache-Control", "private, no-store");
-    return run(c, () => mgr.imageIndex(param(c, "id")));
+    return run(c, async () => {
+      const id = param(c, "id"), index = await mgr.imageIndex(id);
+      // 消息里写到但读不到的图（文件已删、在别的会话目录里、越出授权范围）不进图库：判断规则与点开读取（file-content）完全一致
+      let scope: Parameters<typeof checkPreviewFile>[0];
+      try {
+        const session = (await mgr.view(id)).session;
+        if (session.hostId !== mgr.store.host.hostId) return { ...index, items: index.items.filter(item => item.kind !== "file") };
+        scope = { workspace: session.workspace, roots: mgr.workspaceRoots(session.runtimeKind), referencedFiles: mgr.store.binding(session.platformSessionId) ? temporaryFileReferences(mgr.store.events(session.platformSessionId)) : [] };
+      } catch { return index; }
+      const readable = await Promise.all(index.items.map(item => item.kind !== "file" || !item.path ? true : checkPreviewFile(scope, item.path, item.hints ?? []).then(r => r.ok)));
+      return { ...index, items: index.items.filter((_, i) => readable[i]) };
+    });
   });
 
   app.get("/api/runtime-sessions/:id/message-index", (c) => {
     const why = canRead(c, param(c, "id"));
     if (why) return c.json({ error: why, code: "RT_FORBIDDEN" }, 403);
     c.header("Cache-Control", "private, no-store");
-    return run(c, () => mgr.messageIndex(param(c, "id")));
+    const id = param(c, "id");
+    if (c.req.query("files") !== "1") return run(c, () => mgr.messageIndex(id));
+    // 轮次目录展开时才带每轮的文件：只留点得开的，并补上可读名称（核对规则与 file-check / file-preview 一致）
+    return run(c, async () => {
+      const index = await mgr.messageIndex(id, { files: true });
+      const session = (await mgr.view(id)).session;
+      const readable = !allowed(c, "history") && session.hostId === mgr.store.host.hostId && !(session.sourceMode === "external-discovered" && !mgr.settings().history[session.runtimeKind].enabled);
+      if (!readable) return { ...index, items: index.items.map(({ files: _files, ...item }) => item) };
+      const references = mgr.store.binding(session.platformSessionId) ? temporaryFileReferences(mgr.store.events(session.platformSessionId)) : [];
+      const items = await resolveRoundFiles({ workspace: session.workspace, roots: mgr.workspaceRoots(session.runtimeKind), referencedFiles: references }, index.items);
+      if (ctx.stillAuthenticated && !ctx.stillAuthenticated(c)) throw new RuntimeError("请重新登录", 401, "SYNC_AUTH");
+      if (canRead(c, id)) throw new RuntimeError("查看权限已变化", 403, "RT_FORBIDDEN");
+      return { ...index, items };
+    });
   });
 
   /** 会话里用到的联网搜索 / 网页抓取记录（所有 runtime；从工具调用事件里挑出） */
@@ -1056,6 +1202,39 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     });
   });
 
+  const formatA2uiSurface = (surface: A2uiSurfaceState, archived: boolean) => ({
+    ...surface,
+    archived,
+    ...(surface.catalogId === COMPOUND_CATALOG && surface.status === 'active' ? { values: surface.dataModel } : {}),
+  });
+
+  app.get('/api/runtime-sessions/:id/a2ui', (c) => {
+    const why = canRead(c, param(c, 'id'));
+    if (why) return c.json({ error: why }, 403);
+    return run(c, () => {
+      c.header('Cache-Control', 'private, no-store');
+      const id = param(c, 'id'), binding = mgr.store.binding(id), archived = !!binding?.archived;
+      const surfaces = [...projectA2uiSurfaces(mgr.store.events(id)).values()].map(s => formatA2uiSurface(s, archived));
+      return {
+        protocolVersion: A2UI_PROTOCOL_VERSION,
+        supportedCatalogIds: [...SUPPORTED_CATALOG_IDS],
+        archived,
+        surfaces,
+      };
+    });
+  });
+
+  app.get('/api/runtime-sessions/:id/a2ui/:surface', (c) => {
+    const why = canRead(c, param(c, 'id'));
+    if (why) return c.json({error: why}, 403);
+    return run(c, () => {
+      c.header('Cache-Control', 'private, no-store');
+      const id = param(c, 'id'), binding = mgr.store.binding(id), archived = !!binding?.archived;
+      const surface = projectA2uiSurfaces(mgr.store.events(id)).get(param(c, 'surface'));
+      if (!surface) throw new RuntimeError('Surface 不存在', 404, 'RT_INPUT');
+      return formatA2uiSurface(surface, archived);
+    });
+  });
   app.get("/api/runtime-sessions/:id/messages", (c) => {
     const why = canRead(c, param(c, "id"));
     if (why) return c.json({ error: why, code: "RT_FORBIDDEN" }, 403);
@@ -1142,18 +1321,47 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
 
   /* ------------------------------ 控制 ------------------------------ */
 
+  const readCodexChoice = (raw: unknown): CodexChoice | undefined => {
+    if (raw === undefined) return;
+    if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+      const { mode, model, effort, revision } = raw as Record<string, unknown>;
+      if (mode === "auto" && typeof revision === "number" && Number.isSafeInteger(revision) && revision >= 0)
+        return { mode, revision };
+      if (mode === "recommend" || (mode === "manual" && model === undefined && effort === undefined)) return { mode };
+      if ((mode === "accepted" || mode === "manual") && typeof model === "string" && model.trim() && model.length <= 120 &&
+          typeof effort === "string" && effort.trim() && effort.length <= 32)
+        return { mode, model: model.trim(), effort: effort.trim() };
+    }
+    throw new RuntimeError("Codex 选模参数无效", 400, "RT_INPUT");
+  };
+  // 省略速度表示续用会话选择，不能把非法值当作省略，否则可能意外沿用加速。
+  const turnOptions = (body: Record<string, unknown>): { effort?: string; speed?: CodexSpeed; codexChoice?: CodexChoice } => {
+    const codexChoice = readCodexChoice(body.codexChoice);
+    const { effort, speed } = body;
+    if (speed !== undefined && speed !== "standard" && speed !== "fast") throw new RuntimeError("speed 只能是 standard 或 fast", 400, "RT_INPUT");
+    return { ...(typeof effort === "string" && effort ? { effort } : {}), ...(speed ? { speed } : {}), ...(codexChoice ? { codexChoice } : {}) };
+  };
+
   const createSubmission = async (b: Record<string, unknown>, actor: string) => {
     const kind = kindOf(String(b["runtimeKind"] ?? ""));
-    // 已有同一幂等键的操作直接回放结果；新建才核对运行时配置里勾选的模型
-    if (!mgr.store.operationByKey(String(b["idempotencyKey"] ?? "").trim())) mgr.checkSelectableModel(kind, typeof b["model"] === "string" ? b["model"] : undefined);
+    const options = turnOptions(b);
+    if (options.codexChoice && (kind !== "codex" || b.mode !== "chat" || b.scheduledFor !== undefined || b.recommendationId !== undefined))
+      throw new RuntimeError("该入口不支持 Codex 选模", 400, "RT_INPUT");
+    // 已有同一幂等键的操作直接回放结果；选模请求在 manager 内校验实际模型
+    if (!options.codexChoice && !mgr.store.operationByKey(String(b["idempotencyKey"] ?? "").trim())) mgr.checkSelectableModel(kind, typeof b["model"] === "string" ? b["model"] : undefined);
+    // 只认宿主主项目，不从用户文字或上次选择的父目录猜仓库。未接入部署的实例沿用本地工作目录。
+    const remodel = b["mode"] === "chat" && b["elementRemodel"] === true && !!ctx.deployQueue;
+    const repo = remodel ? ctx.deployQueue?.project?.repo : undefined;
+    if (remodel && !repo) throw new RuntimeError("找不到合己源码仓库，无法创建改造会话", 400, "RT_WORKSPACE");
     const input = {
-      idempotencyKey: String(b["idempotencyKey"] ?? ""), runtimeKind: kindOf(String(b["runtimeKind"] ?? "")),
-      workspace: String(b["workspace"] ?? ""), prompt: String(b["prompt"] ?? ""),
+      idempotencyKey: String(b["idempotencyKey"] ?? ""), runtimeKind: kind,
+      ...(remodel ? { elementRemodel: true as const } : {}),
+      workspace: repo ?? String(b["workspace"] ?? ""), prompt: String(b["prompt"] ?? ""),
       attachmentIds: b["attachmentIds"] as string[] | undefined,
       ...(b["recordSourceRefs"]!==undefined?{recordSourceRefs:relationSources(b["recordSourceRefs"])}:{}),
       ...(b["scheduledFor"] !== undefined ? { scheduledFor: b["scheduledFor"] as string } : {}),
       ...(typeof b["model"] === "string" && b["model"] ? { model: b["model"] } : {}),
-      ...(typeof b["effort"] === "string" && b["effort"] ? { effort: b["effort"] } : {}),
+      ...options,
       ...(b["permissionMode"] !== undefined ? { permissionMode: String(b["permissionMode"]) as PermissionMode } : {}),
       ...(b["capabilityGateway"] === false ? {capabilityGateway:false}:{}),
       ...(typeof b["browserProfileId"] === "string" ? { browserProfileId: b["browserProfileId"] } : {}),
@@ -1176,7 +1384,7 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
       mgr.enqueueMessage(session.platformSessionId, {
         messageId: firstMessageId, prompt, ...from,
         ...(input.attachmentIds?.length ? { attachmentIds: input.attachmentIds } : {}),
-        ...(input.effort ? { effort: input.effort } : {})
+        effort: current.requestedEffort, speed: current.requestedSpeed
       }, actor, { hold: mgr.isDraining() });
     };
     const taskId = b["recommendationId"];
@@ -1218,14 +1426,15 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     submissionsExecuting++;
     try {
       if (entry.action === 'create') return await createSubmission(entry.body, entry.actor);
-      const b = entry.body, id = entry.sessionId!;
+      const b = entry.body, id = entry.sessionId!, options = turnOptions(b);
       // 会话语言跟着这条消息的界面语言走（v4.36）；locale 是 submit() 按 cookie 写进去的，不信任客户端。
       if (b['locale'] !== undefined) { try { mgr.setSessionLocale(id, sessionLocaleOf(b['locale'])); } catch { /* 会话不存在等由后面的流程报错 */ } }
+      // 等待箱恢复后仍按原出队流程重新核对升级同意，不让选模意图触发升级。
       if (entry.action === 'outbox' || (deferred && !mgr.store.operationByKey(String(b['idempotencyKey'] ?? '')))) {
         const messageId = entry.action === 'outbox' ? String(b['messageId'] ?? '') : createHash('sha256').update(String(b['idempotencyKey'])).digest('hex').slice(0, 32);
-        return { session: mgr.enqueueMessage(id, { messageId, prompt: String(b['prompt'] ?? ''), attachmentIds: b['attachmentIds'] as string[] | undefined, ...(b['scheduledFor'] !== undefined ? { scheduledFor: b['scheduledFor'] as string } : {}), ...(typeof b['effort'] === 'string' ? { effort: b['effort'] } : {}) }, entry.actor, { admittedReservation: deferred }), queued: true };
+        return { session: mgr.enqueueMessage(id, { messageId, prompt: String(b['prompt'] ?? ''), attachmentIds: b['attachmentIds'] as string[] | undefined, ...(b['scheduledFor'] !== undefined ? { scheduledFor: b['scheduledFor'] as string } : {}), ...options }, entry.actor, { admittedReservation: deferred }), queued: true };
       }
-      return await mgr.sendTurn(id, { idempotencyKey: String(b['idempotencyKey'] ?? ''), prompt: String(b['prompt'] ?? ''), attachmentIds: b['attachmentIds'] as string[] | undefined, expectedRevision: Number(b['expectedRevision']), ...(typeof b['effort'] === 'string' && b['effort'] ? { effort: b['effort'] } : {}) }, entry.actor);
+      return await mgr.sendTurn(id, { idempotencyKey: String(b['idempotencyKey'] ?? ''), prompt: String(b['prompt'] ?? ''), attachmentIds: b['attachmentIds'] as string[] | undefined, expectedRevision: Number(b['expectedRevision']), ...options }, entry.actor);
     } finally { submissionsExecuting--; }
   };
   let inboxReady = false;
@@ -1233,9 +1442,45 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
   const inbox = new DeploymentInbox(join(mgr.store.dir, 'deployment-inbox'), entry => executeSubmission(entry, true), () => !inboxReady || mgr.isDraining() || !!ctx.shutdown?.aborted, ctx.submissionsServing, entry => mgr.attachments.retainDrafts(entry.body['attachmentIds'], entry.actor, entry.sessionId));
   const submit = async (c: Context, action: DeploymentSubmission['action'], sessionId?: string) => {
     const entry = { action, sessionId, body: await c.req.json<Record<string, unknown>>(), actor: ctx.actor(c), public: ctx.isPublic(c) };
+    let compoundSubmission = false;
+    if(entry.body['a2ui'] !== undefined) {
+      if(Object.keys(entry.body).some(k=>!['a2ui','idempotencyKey','expectedRevision'].includes(k))) throw new RuntimeError('Action 只允许声明字段与提交版本',400,'RT_INPUT');
+      if(action!=='turn'||!sessionId) throw new RuntimeError('Action 只能用于续聊',400,'RT_INPUT');
+      const a=entry.body['a2ui'] as Record<string,unknown>;
+      const archived=!!mgr.store.binding(sessionId)?.archived;
+      try {
+        if(!a||typeof a!=='object'||Array.isArray(a)) throw new A2uiError('Action 字段无效','RT_INPUT',400);
+        const surface=projectA2uiSurfaces(mgr.store.events(sessionId)).get(String(a['surfaceId']??''));
+        const validated=validateA2uiSubmission(surface,a,archived);
+        if(typeof entry.body['idempotencyKey'] !== 'string' || !/^[-\w]{8,128}$/.test(entry.body['idempotencyKey'])) throw new A2uiError('缺少有效的 idempotencyKey','RT_INPUT',400);
+        entry.body['prompt']=validated.prompt;
+        compoundSubmission = true;
+        delete entry.body['a2ui'];
+      } catch(e) {
+        if(e instanceof A2uiError) {
+          const details=e.details ? {
+            ...e.details,
+            ...(e.details['surface'] ? { surface: formatA2uiSurface(e.details['surface'] as A2uiSurfaceState, archived) } : {}),
+          } : undefined;
+          const status = (e.status === 409 || e.status === 410 || e.status === 404 ? e.status : 400) as 400 | 404 | 409 | 410;
+          throw new RuntimeError(e.message, status, e.code, details);
+        }
+        throw new RuntimeError((e as Error).message,400,'RT_INPUT');
+      }
+    }
     // 来源只能由服务端认定（V3.2 §4.2）：请求体带保留字段直接拒绝，不静默忽略
     const reserved = reservedOriginField(entry.body);
     if (reserved) throw new RuntimeError(`请求里不能包含保留字段 ${reserved}`, 400, "RT_INPUT");
+    // 在部署等待箱受理前校验，恢复执行时按同一规则读取持久化请求。
+    const options = turnOptions(entry.body);
+    if (action !== "create" && (options.effort || entry.body.model || options.codexChoice)) {
+      const binding = sessionId ? mgr.store.binding(sessionId) : undefined;
+      if (binding) mgr.checkCodexExecutionPair(binding, options.effort, typeof entry.body.model === "string" ? entry.body.model : undefined);
+      if (options.codexChoice && ((action === "turn" && entry.body.upgrade !== true) ||
+          binding?.runtimeKind !== "codex" || binding.mode !== "chat")) {
+        throw new RuntimeError("只允许在 Codex 新建或转入执行时选模", 400, "RT_INPUT");
+      }
+    }
     // 界面语言（v4.36）只由服务端按 cookie 认定，覆盖请求体里同名字段；随排队消息一起落盘，部署后补发也不丢。
     entry.body['locale'] = requestLocale({ header: (name) => c.req.header(name) });
     // 统计应用的「发起端」：这条消息从手机还是 PC 发来，按消息的操作键记下来（部署等待箱、排队转发后仍能对上）。
@@ -1249,6 +1494,8 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
       try { mgr.setSessionLocale(sessionId, sessionLocaleOf(entry.body['locale'])); } catch { /* 交给升级流程报错 */ }
       return mgr.upgradeSession(sessionId, {
         idempotencyKey: String(entry.body['idempotencyKey'] ?? ''), prompt: String(entry.body['prompt'] ?? ''),
+        ...options,
+        ...(entry.body.expectedRevision !== undefined ? { expectedRevision: Number(entry.body.expectedRevision) } : {}),
         ...(Array.isArray(entry.body['attachmentIds']) ? { attachmentIds: entry.body['attachmentIds'] as string[] } : {})
       }, entry.actor);
     }
@@ -1260,7 +1507,7 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
         return mgr.handoffSession(sessionId, {
           idempotencyKey: String(entry.body['idempotencyKey'] ?? ''), prompt: String(entry.body['prompt'] ?? ''),
           ...(Array.isArray(entry.body['attachmentIds']) ? { attachmentIds: entry.body['attachmentIds'] as string[] } : {}),
-          ...(typeof entry.body['effort'] === 'string' && entry.body['effort'] ? { effort: entry.body['effort'] as string } : {}),
+          ...options,
           // 上下文过大提醒里选的「新开会话」与缓存变冷时选的区分开：接续说明口径不同
           reason: entry.body['handoffReason'] === 'large-context' ? 'large-context' : 'manual'
         }, entry.actor);
@@ -1274,6 +1521,10 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
             { idleMs: cold.idleMs, ttlMs: cold.ttlMs, ttlBasis: cold.ttlBasis, contextTokens: cold.contextTokens, thresholdTokens: cold.thresholdTokens, runtimeKind: cold.runtimeKind });
         }
       }
+    }
+    if (compoundSubmission) {
+      entry.action = 'outbox';
+      entry.body['messageId'] = createHash('sha256').update(String(entry.body['idempotencyKey'])).digest('hex').slice(0,32);
     }
     const queued = inbox.submit(entry);
     return queued && (queued as { deploymentQueued?: boolean }).deploymentQueued ? c.json(queued as object, 202) : queued ?? executeSubmission(entry);
@@ -1328,6 +1579,20 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     const b = await c.req.json<Record<string, unknown>>();
     return { session: mgr.setStallGuardAutoAbort(param(c, "id"), b["autoAbort"] === true, ctx.actor(c)) };
   }));
+  app.post("/api/runtime-profiles/codex/recommendation", guard("control"), c => run(c, async () => {
+    const body = await c.req.json<Record<string, unknown>>();
+    c.header("Cache-Control", "private, no-store");
+    return mgr.codexPlanningRecommendation(typeof body.idempotencyKey === "string" ? body.idempotencyKey : "",
+      typeof body.prompt === "string" ? body.prompt : "", turnOptions(body).speed, body.hasImages === true);
+  }));
+  app.post("/api/runtime-sessions/:id/codex-recommendation", guard("control"), c => run(c, async () => {
+    const id = param(c, "id");
+    if (canRead(c, id)) throw new RuntimeError("查看权限已变化", 403, "RT_FORBIDDEN");
+    const body = await c.req.json<Record<string, unknown>>();
+    c.header("Cache-Control", "private, no-store");
+    return mgr.codexUpgradeRecommendation(id, typeof body.prompt === "string" ? body.prompt : "",
+      Number(body.expectedRevision), turnOptions(body).speed, body.hasImages === true);
+  }));
   app.post("/api/runtime-sessions/:id/turns", guard("control"), c => run(c, () => submit(c, 'turn', param(c, 'id')), 201));
   // 通知只负责落盘。仅本机守候回传、且部署历史与当前手动请求一致时才检查是否有后续任务。
   app.post("/api/runtime-sessions/:id/system-notices", guard("control"), (c) => run(c, async () => {
@@ -1335,11 +1600,22 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     const id = param(c, "id");
     const idempotencyKey = String(b["idempotencyKey"] ?? "");
     const localResult = !ctx.isPublic(c) && idempotencyKey.startsWith("deploy-when-idle-");
-    const round = localResult ? mgr.store.binding(id)?.deployRounds?.find(d => "deploy-when-idle-" + d.requestId === idempotencyKey) : undefined;
+    const binding = localResult ? mgr.store.binding(id) : undefined;
+    const automatic = binding?.autoDeployment;
+    const round = binding?.deployRounds?.find(d => "deploy-when-idle-" + d.requestId === idempotencyKey);
     const display = round && mgr.store.events(id).find(e => e.key === "platform:notice:deploy-start-" + round.requestId)?.displayTurnNo;
-    const lastDeploy = round ? ctx.deployQueue?.lastDeploy(id) : undefined;
+    const lastDeploy = round || automatic ? queueFor(binding)?.lastDeploy(id, binding?.nativeSessionId) : undefined;
     const awaitingFollowUp = !!round && willResumeDeploymentTask(mgr, id, idempotencyKey, lastDeploy);
     const result = mgr.recordSystemNotice(id, { idempotencyKey, text: String(b["text"] ?? "") }, ctx.actor(c), display, { awaitingFollowUp });
+    if (automatic && idempotencyKey === "deploy-when-idle-" + automatic.requestId &&
+        lastDeploy?.requestId === automatic.requestId && automatic.sha.startsWith(lastDeploy.sha)) {
+      if (lastDeploy.state === "ok" || lastDeploy.state === "already-live") mgr.confirmAutoDeployment(id, automatic.requestId);
+      // 守候进程无法派发修复时仅回写系统通知。只接受与本机历史相符的终态。
+      else if ((lastDeploy.state === "failed" || lastDeploy.state === "expired") && binding?.turns.length &&
+          queueFor(binding)?.autoResolveState(id)?.phase !== "resolving") {
+        mgr.failAutoDeployment(id, binding.autoDeployTurnNo ?? binding.turns.at(-1)!.turnNo, "部署失败，请查看会话。", automatic.requestId);
+      }
+    }
     if (round && !result.replayed) await resumeDeploymentTask(mgr, result, lastDeploy);
     return result;
   }, 201));
@@ -1391,10 +1667,10 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     warming = warming.then(async () => {
       if (ctx.shutdown?.aborted) return;
       const latest = mgr.store.binding(id);
-      if (latest?.status === "idle" && latest.turns.at(-1)?.turnNo === turn.turnNo) await ctx.deployQueue?.warmTypecheck?.(latest);
+      if (latest?.status === "idle" && latest.turns.at(-1)?.turnNo === turn.turnNo) await queueFor(latest)?.warmTypecheck?.(latest);
     }).catch(() => { /* 预查失败时登记路径仍会检查 */ });
   };
-  if (ctx.deployQueue?.warmTypecheck) mgr.on("session", onSessionIdle);
+  if (queues.some(q => q.warmTypecheck)) mgr.on("session", onSessionIdle);
   const previewKeys = new Set<string>();
   // 后台预跑：会话还停在那一轮、没在跑、自己没排队时才值得继续（否则内容已经变了，或正式门禁马上就跑）
   const prerun = ctx.verifyService ? createDeployPrerun({
@@ -1405,14 +1681,41 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     stillWanted: async ({ sessionId, turnNo }) => {
       const b = mgr.store.binding(sessionId);
       if (!b || b.status !== "idle" || b.turns.at(-1)?.turnNo !== turnNo) return false;
-      return !ctx.deployQueue?.rawRequests?.().some((q) => q.notifySession === sessionId);
+      const nativeId = b.nativeSessionId;
+      return !ctx.deployQueue?.rawRequests?.().some((q) => deployNotifyMatches(q.notifySession, sessionId, nativeId));
     }
   }) : undefined;
+  const phaseReads = createDeployReadCommands();
+  const readPhaseFacts = async (s: SessionBinding) => {
+    // 和部署门禁同一口径：只剩测试 / 文档时不算「还有未部署的代码」，否则阶段停在「待部署」又部署不了
+    const wt = s.worktree ?? s.deployWorktree;
+    if (!wt || wt.removedAt) return UNKNOWN_PHASE_PLAN_FACTS;
+    try {
+      const liveSha = await phaseReads.live(queueFor(s)?.project?.root);
+      if (!liveSha) return UNKNOWN_PHASE_PLAN_FACTS;
+      const paths = await sessionWorktreeDeployPaths(wt.repoRoot, wt.path, wt.baseRef, liveSha);
+      return { ...phasePlanFactsFromPaths(paths), liveSha };
+    } catch {
+      return UNKNOWN_PHASE_PLAN_FACTS;
+    }
+  };
+  if (typeof mgr.setPhasePlanFactsProvider === "function") mgr.setPhasePlanFactsProvider(readPhaseFacts);
   mgr.setQuickReplyFinalizer(async (id, result) => {
     const canFallback = result.state === "ready" || (result.state === "unavailable" && !!result.eventKey);
     if (!canFallback) return { result, cacheable: false };
     // 模型给了选项时也可能要补「部署」胶囊；只有确实要补才读部署状态（要跑 git）
-    const wantDeploy = needsDeployInfo(result);
+    // 阶段计划里有「待部署」的阶段时，部署是它唯一的出口：模型给了归档等别的操作也要读部署状态、补部署
+    const binding = mgr.store.binding(id);
+    const plan = binding?.phasePlan;
+    const readyToDeploy = readyToDeployPhases(plan).length > 0;
+    const blocked = !readyToDeploy && !!plan && waitingPhases(plan).length > 0;
+    let wantDeploy = !blocked && needsDeployInfo(result, { readyToDeploy });
+    // Deployment info counts commits ahead of local main. Do not re-offer a covered release.
+    if (binding?.worktree && plan && !result.deployment && (wantDeploy || result.replies.some(r => r.action === "deploy"))
+      && binding.turns.at(-1)?.status === "completed" && (await readPhaseFacts(binding)).nothingToDeploy) {
+      wantDeploy = false;
+      result = { ...result, replies: result.replies.filter(r => r.action !== "deploy") };
+    }
     if (!wantDeploy && result.replies.length) return { result, cacheable: true };
     const s = (await mgr.view(id)).session;
     if (s.sourceMode !== "platform-managed") return { result, cacheable: true };
@@ -1421,33 +1724,26 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     // 提取不到下一步时它就是唯一一条。都为空就补「继续 / 重试本轮」（都不经过模型）
     let deploy: DeployInfo | undefined;
     let cacheable = true;
-    if (ctx.deployQueue && wantDeploy && turnStatus === "completed") {
+    if (queues.length && wantDeploy && turnStatus === "completed") {
       try {
-        deploy = await ctx.deployQueue.info(s, mgr.activity());
+        deploy = await queueFor(s)!.info(s, mgr.activity());
         // Speculative validation must not delay the deploy action or enqueue a release.
         const wt = deploy.worktree;
         // 别的会话在排队不妨碍预跑（预跑只用重型名额的空档，被正式部署抢占后稍后接着跑）；这个会话自己已经排队就不用了
         const previewKey = `preflight-${id}-${s.turns.at(-1)?.turnNo}-${deploy.main?.sha}`;
-        if (prerun && !previewKeys.has(previewKey) && deploy.eligible && deploy.mode === "worktree" && wt &&
-            (wt.ahead || wt.changes.length) && !deploy.requests.some((q) => q.notifySession === id) && s.status === "idle") {
+        if (prerun && queueFor(s) === ctx.deployQueue && !previewKeys.has(previewKey) && deploy.eligible && deploy.mode === "worktree" && wt &&
+            (wt.ahead || wt.changes.length) && !deploy.requests.some((q) => deployNotifyMatches(q.notifySession, s)) && s.status === "idle") {
           if (previewKeys.size >= 512) previewKeys.delete(previewKeys.values().next().value!);
           previewKeys.add(previewKey);
           prerun.schedule({ key: previewKey, sessionId: id, workspace: wt.path, turnNo: s.turns.at(-1)?.turnNo ?? -1 });
         }
         // 现在不能部署（主工作区被占用等）是暂时状态：不存下来，之后能部署了再重新算
         if (!deploy.eligible) cacheable = false;
+        // 预检可修复时仍提供提交入口。后台只读预跑不能触发修复。
+        deploy = { ...deploy, eligible: canRequestDeploy(deploy) };
       } catch { cacheable = false; /* 读不到部署状态就只走通用兜底，也不存 */ }
     }
-    return { result: withReplyFallback(result, { completed: turnStatus === "completed", ...(turnStatus ? { turnStatus } : {}), deploy }), cacheable };
-  });
-  if (typeof mgr.setPhasePlanFactsProvider === "function") mgr.setPhasePlanFactsProvider(async (s) => {
-    if (!s.worktree || s.worktree.removedAt) return { hasUndeployedCode: false };
-    try {
-      const st = await sessionWorktreeStatus(s.worktree.repoRoot, s.worktree.path, s.worktree.baseRef);
-      return { hasUndeployedCode: st.changes.length > 0 || st.ahead > 0 };
-    } catch {
-      return { hasUndeployedCode: false };
-    }
+    return { result: withReplyFallback(result, { completed: turnStatus === "completed", ...(turnStatus ? { turnStatus } : {}), deploy, readyToDeploy }), cacheable };
   });
   app.patch("/api/runtime-sessions/:id/phase-plan", guard("control"), (c) => run(c, async () => {
     const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
@@ -1503,6 +1799,10 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     if(Object.keys(b).some(k=>k!=='id'))throw new RuntimeError('只接受 runtime 授权 ID',400,'RT_INPUT');
     return mgr.revokeRuntimeGrant(param(c,'id'),ctx.actor(c),b.id as string|undefined);
   }));
+  app.post("/api/runtime-sessions/:id/local-data-grants/:grantId/revoke", guard("control"), (c) => run(c, async () => {
+    mgr.revokeLocalDataGrant(param(c, "id"), param(c, "grantId"), ctx.actor(c));
+    return { ok: true };
+  }));
   app.post("/api/runtime-sessions/:id/approval-grant/revoke", guard("control"), (c) => run(c, async () => ({ session: await mgr.revokeAllApprovalGrants(param(c, "id"), ctx.actor(c)) })));
   app.post("/api/runtime-sessions/:id/resume-writes", guard("control"), (c) => run(c, async () => {
     const b = await c.req.json<Record<string, unknown>>();
@@ -1523,7 +1823,8 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
   app.post("/api/runtime-sessions/:id/archive", guard("control"), (c) => run(c, async () => {
     const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
     // 归档会删掉会话分支；排队中的部署提交还只在那个分支上（部署成功后才进 main），删了就部署不了
-    const q = b["archived"] !== false ? ctx.deployQueue?.branchDeployOf(param(c, "id")) : undefined;
+    const sessionId = param(c, "id");
+    const q = b["archived"] !== false ? queueFor(mgr.store.binding(sessionId))?.branchDeployOf(sessionId, mgr.store.binding(sessionId)?.nativeSessionId) : undefined;
     if (q) throw new RuntimeError(`这个会话的提交 ${q.sha.slice(0, 7)} ${q.startedAt ? "正在部署" : "还在排队等部署"}，它还没进 main，归档会删掉它所在的会话分支。等部署结束（结果会发回这个会话）再归档${q.startedAt ? "" : "，或先取消部署"}`, 409, "RT_DEPLOY_PENDING");
     return mgr.archive(param(c, "id"), b["archived"] !== false, ctx.actor(c));
   }));
@@ -1532,24 +1833,24 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
   /* ------------------------------ 空闲时部署（会话页按钮） ------------------------------ */
 
   // 与续聊同一权限：能控制会话的人本来就能让会话自己执行 deploy-gui.sh --when-idle
-  const autoResolver = ctx.deployQueue ? createDeployAutoResolver(mgr, ctx.deployQueue) : undefined;
+  const resolvers = new Map(queues.map(q => [q, createDeployAutoResolver(mgr, q, { isUiFixSession: ctx.isUiFixSession })]));
   // 守候进程只改请求文件（开始部署、部署结束、冲突自动解决、验证任务推进）：轮询指纹，变了就推「目录已变」，
   // 列表的「待部署 / 部署中 / 验证中」、会话头部、详情状态行和关联部署的快捷回复据此一起更新，不会各说各的
-  const readCombinedSig = () => `${ctx.deployQueue?.signature() ?? ""}#${ctx.verifyService?.signature() ?? ""}`;
-  let deploySig = ctx.deployQueue || ctx.verifyService ? readCombinedSig() : "";
-  const deployWatch = ctx.deployQueue || ctx.verifyService ? setInterval(() => {
+  const readCombinedSig = () => `${queues.map(q => q.signature()).join("#")}#${ctx.verifyService?.signature() ?? ""}`;
+  let deploySig = queues.length || ctx.verifyService ? readCombinedSig() : "";
+  const deployWatch = queues.length || ctx.verifyService ? setInterval(() => {
     let sig: string;
     try { sig = readCombinedSig(); } catch { return; }
     if (sig !== deploySig) { deploySig = sig; mgr.emit("directory", {}); }
   }, 2_000) : undefined;
   deployWatch?.unref?.();
-  ctx.shutdown?.addEventListener("abort", () => { mgr.off("session", onSessionIdle); autoResolver?.stop(); prerun?.stop(); clearInterval(deployWatch); }, { once: true });
+  ctx.shutdown?.addEventListener("abort", () => { mgr.off("session", onSessionIdle); for (const resolver of resolvers.values()) resolver.stop(); prerun?.stop(); clearInterval(deployWatch); }, { once: true });
 
   app.get("/api/runtime-sessions/:id/verify", guard("history"), (c) => run(c, async () => {
     const id = param(c, "id");
     await mgr.view(id, { includeUsage: false });
     c.header("Cache-Control", "private, no-store");
-    return { verify: ctx.verifyService?.forSession(id) ?? null };
+    return { verify: verifyForTurn(ctx.verifyService?.forSession(id), mgr.store.binding(id)?.turns.at(-1)?.turnNo) };
   }));
   app.post("/api/runtime-sessions/:id/verify/:jobId/cancel", guard("control"), (c) => run(c, async () => {
     if (!ctx.verifyService) throw new RuntimeError("验证服务未启用", 404, "RT_NOT_FOUND");
@@ -1562,15 +1863,25 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     mgr.emit("directory", {});
     return { ...res, verify: ctx.verifyService.forSession(id) };
   }));
-  const deployTarget = async (c: Context) => {
-    if (!ctx.deployQueue) throw new RuntimeError("这个服务没有开启从页面部署", 404, "RT_NOT_FOUND");
+  const deployTarget = async (c: Context, recover = false) => {
+    if (!queues.length) throw new RuntimeError("这个服务没有开启从页面部署", 404, "RT_NOT_FOUND");
     const s = (await mgr.view(param(c, "id"))).session;
     if (s.sourceMode !== "platform-managed") throw new RuntimeError("只读历史会话不能请求部署", 400, "RT_INPUT");
-    return { q: ctx.deployQueue, s };
+    if (recover && !s.worktree && !s.deployWorktree && s.status === "idle" &&
+        queues.some(q => q.project && existsSync(join(q.project.repo, ".pi-worktrees", s.platformSessionId)))) {
+      try {
+        const target = await recoverDeployWorktree(queues, s, mgr.store.events(s.platformSessionId));
+        if (target?.worktree) {
+          checkDeployOwner(mgr.store.allBindings(), s.platformSessionId, target.worktree.path);
+          return { q: target.queue, s: { ...s, deployWorktree: target.worktree }, recovered: true };
+        }
+      } catch (error) {
+        throw new RuntimeError((error as Error).message, 409, "RT_DEPLOY_OWNERSHIP");
+      }
+    }
+    return { q: queueFor(s)!, s, recovered: false };
   };
-  // 受理与正式入队分开。只缓存本进程的短期回执，队列仍是部署事实来源。
-  type Preparation = { id: string; startedAt: string; phase: PreparationPhase };
-  const preparing = new Map<string, Preparation>();
+  // 受理与正式入队分开。只缓存本进程的短期回执，队列仍是部署事实来源。（preparing 定义在 withDeploy 旁边，列表也要读）
   const receipts = new Map<string, { session: string; outcome: { result: unknown } | { error: unknown } }>();
   app.get("/api/runtime-sessions/:id/deploy", guard("control"), (c) => run(c, async () => {
     const key = c.req.query("preparation");
@@ -1578,73 +1889,322 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
     if (key) {
       // 轮询不重读会话历史、Git 及队列。
       c.header("Cache-Control", "no-store");
-      const active = preparing.get(id);
+      const active = preparing.get(id)?.preparation;
       if (active?.id === key) return { preparation: active };
       const receipt = receipts.get(key);
       if (!receipt || receipt.session !== id) throw new RuntimeError("部署准备记录已失效，请核对最新部署状态", 404, "RT_DEPLOY_EXPIRED");
       if ("error" in receipt.outcome) throw receipt.outcome.error;
       return receipt.outcome.result;
     }
-    const { q, s } = await deployTarget(c);
+    const { q, s, recovered } = await deployTarget(c, true);
     const activity = mgr.activity();
-    const last = q.lastDeploy(s.platformSessionId);
-    const preparation = preparing.get(s.platformSessionId);
-    return { ...(await q.info(s, activity)), ...(last ? { last } : {}), activity, preparation };
+    const last = q.lastDeploy(s.platformSessionId, s.nativeSessionId);
+    const preparation = preparing.get(s.platformSessionId)?.preparation;
+    const info = await q.info(s, activity);
+    const failed = s.turns.at(-1);
+    const failure = !recovered && failed?.deployFailure && (!info.autoResolve || info.autoResolve.phase === "queued")
+      ? { autoResolve: { session: s.platformSessionId, phase: "needs-human", at: failed.endedAt, reason: failed.deployFailure,
+          head: s.autoDeployment?.sha ?? "", conflicts: [], attempts: s.autoRedeployCount ?? 0, max: AUTO_REDEPLOY_LIMIT, branch: info.branch, stage: "gate" } }
+      : {};
+    return { ...info, eligible: canRequestDeploy(info), ...failure, ...(last ? { last } : {}), activity, preparation };
   }));
-  app.post("/api/runtime-sessions/:id/deploy", guard("control"), (c) => run(c, async () => {
-    const { q, s } = await deployTarget(c);
-    const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
-    const actor = ctx.actor(c);
-    const id = s.platformSessionId;
-    const asyncRequested = c.req.header("Prefer") === "respond-async";
-    const existing = preparing.get(id);
-    if (existing) {
-      if (asyncRequested) return c.json({ preparation: existing }, 202);
-      throw new RuntimeError("正在准备部署", 409, "RT_DEPLOY_PREPARING");
+  // GET 只读。手动恢复在串行预检通过后才落绑定，后续类型修复也能找回工作区。
+  const verifyOwner = (s: SessionBinding, automatic: boolean) => {
+    const id = s.platformSessionId, wt = s.deployWorktree!;
+    try { checkDeployOwner(mgr.store.allBindings(), id, wt.path); }
+    catch (error) { throw new RuntimeError((error as Error).message, 409, "RT_DEPLOY_OWNERSHIP"); }
+    if (automatic) return; // 自动提交由 claimAutoDeploy 在同一把写锁下登记和去重。
+    const ready = (b: SessionBinding) => !b.worktree && !b.archived && !b.conflict && b.status === "idle" &&
+      b.turns.at(-1)?.turnNo === s.turns.at(-1)?.turnNo;
+    const latest = mgr.store.binding(id);
+    const bound = latest?.deployWorktree ? latest : mgr.store.updateBinding(id, b => { b.deployWorktree = wt; }, undefined,
+      { bump: false, guard: b => ready(b) && !b.deployWorktree });
+    if (!ready(bound) || bound.deployWorktree?.path !== wt.path || bound.deployWorktree.branch !== wt.branch ||
+        bound.deployWorktree.baseCommit !== wt.baseCommit || bound.deployWorktree.removedAt) {
+      throw new RuntimeError("会话或部署工作区已变化，请重新核对。", 409, "RT_DEPLOY_OWNERSHIP");
     }
-    const register = async (job?: Preparation) => {
-      // 只有界面自动触发的那一次才占用配额；手动点击重新部署不带这个标记，不受上限影响。
+  };
+  // 手动点击和自动部署共用准备状态、检查、修复、入队及回执。首次自动部署不是失败重试。
+  const startDeploy = (q: DeployQueue, s: SessionBinding, actor: string, b: Record<string, unknown>, claimAutoDeploy?: () => boolean, expectedWorktree?: { head: string; tree: string }) => {
+    const id = s.platformSessionId;
+    const since = claimAutoDeploy ? mgr.settings().autoDeploySince ?? undefined : undefined;
+    const autoResolver = resolvers.get(q);
+    const register = async (job: Preparation) => {
+      // 只有失败后的自动重试才占用配额；手动点击重新部署不带这个标记，不受上限影响。
       // Failure deduplication is host-owned in enqueue(), for manual, automatic and CLI requests alike.
       const claim = b["autoRedeploy"] === true ? mgr.claimAutoRedeploy(s.platformSessionId) : undefined;
       if (claim && !claim.allowed) throw new RuntimeError(`本会话自动重新部署已达 ${claim.limit} 次上限，可手动点击「重新部署」`, 409, "RT_AUTO_REDEPLOY_LIMIT");
       let result;
-      try { result = await q.request({ session: s, ...(job ? { progress: (phase: PreparationPhase) => { job.phase = phase; } } : {}), expectedSha: String(b["expectedSha"] ?? ""), ...(typeof b["message"] === "string" ? { message: b["message"] } : {}) }); }
-      catch (e) {
+      try {
+        result = await q.request({
+          session: s, expectedSha: String(b["expectedSha"] ?? ""),
+          progress: phase => { job.phase = phase; },
+          ...(claimAutoDeploy ? { claimAutoDeploy } : {}),
+          ...(expectedWorktree ? { expectedWorktree } : {}),
+          ...(s.deployWorktree ? { verifyOwner: () => verifyOwner(s, !!claimAutoDeploy) } : {}),
+          ...(typeof b["message"] === "string" ? { message: b["message"] } : {})
+        });
+      } catch (e) {
         // 部署没有登记成功：退回刚占用的自动部署配额。
         if (claim) mgr.releaseAutoRedeploy(s.platformSessionId);
-        // 登记前类型检查没过：没有排队，直接让会话修，修好后自动重新登记；页面上按「自动修复重试」显示
-        if (e instanceof DeployTypecheckError && autoResolver) {
-          const fix = await autoResolver.beginTypecheckFix(s, e, { manual: true });
-          // 和预跑命中失败一样：记下人点部署的时刻，修好后自动登记的那次部署沿用它
-          if (fix.phase === "resolving") q.noteConfirmed?.(s.platformSessionId);
-          mgr.emit("directory", {});
-          throw new RuntimeError(fix.phase === "resolving" ? `${e.message}：已交给会话自动修复，修好后自动重新提交部署` : `${e.message}。${fix.reason ?? ""}`, 409, "RT_DEPLOY_TYPECHECK");
-        }
-        // 后台预跑已确认这份改动有确定性失败：不排队，直接让会话修，修好后自动提交部署
-        if (e instanceof DeployPreflightRedError && autoResolver) {
-          const autoResolve = await autoResolver.beginFix(s, e);
-          mgr.emit("directory", {});
+        if (!autoResolver || !isDeployRepairError(e)) throw e;
+        const autoResolve = await autoResolver.begin(s, e, since);
+        if (autoResolve.phase === "resolving") q.noteConfirmed?.(id, job.startedAt);
+        mgr.emit("directory", {});
+        // 手动操作也可能正在轮询同一份准备回执，始终返回对应的预检结果。
+        if (e instanceof DeployPreflightRedError) {
           return { preflight: { message: e.message, files: e.files, typecheck: e.red.typecheck, ...(e.committed ? { committed: e.committed } : {}) }, ...(await q.info(s, mgr.activity())), autoResolve, activity: mgr.activity() };
         }
-        // 和 main 冲突：先让会话自己合并解决，结束后自动重新登记部署；自动处理不了才交给人（返回 needs-human 与原因）
-        if (!(e instanceof DeployConflictError) || !autoResolver) throw e;
-        const autoResolve = await autoResolver.begin(s, e, { manual: true });
-        return { conflict: { message: e.message, conflicts: e.conflicts, ...(e.committed ? { committed: e.committed } : {}) }, ...(await q.info(s, mgr.activity())), autoResolve, activity: mgr.activity() };
+        if (e instanceof DeployConflictError) {
+          return { conflict: { message: e.message, conflicts: e.conflicts, ...(e.committed ? { committed: e.committed } : {}) }, ...(await q.info(s, mgr.activity())), autoResolve, activity: mgr.activity() };
+        }
+        const action = autoResolve.phase === "resolving" ? "已交给会话自动修复，修好后自动重新提交部署，无需再次点击。" : autoResolve.reason;
+        throw new RuntimeError(`${e.message}\n${action ?? ""}`.trim(), 409, e.code, { reason: e.message, autoResolve });
       }
-      mgr.noteDeployRequest(s.platformSessionId, actor, result, !!claim);
+      mgr.noteDeployRequest(s.platformSessionId, actor, result, !!claim || !!claimAutoDeploy);
       return { ...result, ...(claim ? { autoRedeploy: claim } : {}), ...(await q.info(s, mgr.activity())), activity: mgr.activity() };
     };
-    if (!asyncRequested) return register();
     const preparation: Preparation = { id: randomUUID(), startedAt: new Date().toISOString(), phase: "waiting" };
-    preparing.set(id, preparation);
+    const job: { preparation: Preparation; done?: Promise<void> } = { preparation };
+    preparing.set(id, job);
+    // 列表马上换成「提交中」，不等准备结束进队
+    mgr.emit("directory", {});
     const finish = (outcome: { result: unknown } | { error: unknown }) => {
       receipts.set(preparation.id, { session: id, outcome });
       preparing.delete(id);
       setTimeout(() => receipts.delete(preparation.id), 10 * 60_000).unref();
+      mgr.emit("directory", {});
     };
-    void register(preparation).then(result => finish({ result }), error => finish({ error }));
-    return c.json({ preparation }, 202);
+    const outcome = register(preparation);
+    job.done = outcome.then(result => finish({ result }), error => finish({ error }));
+    return { preparation, outcome };
+  };
+  app.post("/api/runtime-sessions/:id/deploy", guard("control"), (c) => run(c, async () => {
+    const { q, s } = await deployTarget(c, true);
+    const b = await c.req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
+    const asyncRequested = c.req.header("Prefer") === "respond-async";
+    // 旧客户端还会从渲染函数提交。同一条失败链只允许宿主自动登记，手动点击不带该标记。
+    if (b["autoRedeploy"] === true && (s.autoDeployTurnNo || s.turns.at(-1)?.origin?.producer === "harness.deploy-result")) throw new RuntimeError("自动重新部署由服务端处理", 409, "RT_DEPLOY_STALE_RECOMMENDATION");
+    const existing = preparing.get(s.platformSessionId)?.preparation;
+    if (existing) {
+      if (asyncRequested) return c.json({ preparation: existing }, 202);
+      throw new RuntimeError("正在准备部署", 409, "RT_DEPLOY_PREPARING");
+    }
+    const { preparation, outcome } = startDeploy(q, s, ctx.actor(c), b);
+    return asyncRequested ? c.json({ preparation }, 202) : outcome;
   }, 201));
+
+  type Observation = { first: number; since: number; origin?: MessageOrigin; check: Awaited<ReturnType<typeof observeDeployTurn>> };
+  const observations = new Map<string, Observation>();
+  type BaselineWait = NonNullable<SessionBinding["deployBaselineWait"]>;
+  const checkCompletedTurn = async (id: string, turnNo: number, wait?: BaselineWait) => {
+    const skip = (reason: string) => mgr.store.audit({ type: "auto-deploy-skipped", platformSessionId: id, turnNo, reason });
+    const obs = wait ? undefined : observations.get(id);
+    if (!obs && !wait) return;
+    if (ctx.shutdown?.aborted) return skip("shutdown");
+    // 请求已入队但上一次回执可能还在读取 Git。快速修复不能在这个窗口被当作重复提交丢掉。
+    const previous = preparing.get(id);
+    if (previous && obs?.origin?.producer === "harness.deploy-result") {
+      await previous.done;
+      if (ctx.shutdown?.aborted || observations.get(id) !== obs) return skip(ctx.shutdown?.aborted ? "shutdown" : "turn-changed");
+    }
+    const s = mgr.store.binding(id);
+    const turn = s?.turns.find(t => t.turnNo === turnNo);
+    if (!s || !turn || (obs && (turn.continuationOf ?? turnNo) !== obs.first)) return skip("turn-changed");
+    if (obs) observations.delete(id);
+    const since = wait?.since ?? obs!.since;
+    const repair = wait ? !!wait.retryRequest : obs!.origin?.producer === "harness.deploy-result";
+    const retry = repair ? s.autoDeployment : undefined;
+    let silent = repair && !!retry && (wait ? wait.retryRequest === retry.requestId : obs!.origin?.causedBy === "deploy:" + retry.requestId);
+    let failure: string | undefined;
+    let claimBlock: string | undefined;
+    try {
+      if (preparing.has(id)) return skip("already-preparing");
+      if (mgr.settings().autoDeploySince !== since) return skip("setting-changed");
+      const blocked = mgr.autoDeployBlockReason(s, turnNo);
+      if (wait && blocked === "evidence-running") { silent = true; return "waiting"; }
+      if (blocked) return skip(blocked);
+      if (turn.status !== "completed" || turn.completionPending) return skip("turn-unfinished");
+      if (repair && (!silent || retry?.succeededAt)) return skip("stale-repair");
+      // 失败由平台上报的请求与部署历史共同确认。助手文字、旧的失败推荐均不能触发重试。
+      const retryCurrent = (q: DeployQueue) => {
+        if (!retry) return true;
+        const last = q.lastDeploy(id, s.nativeSessionId);
+        return last?.requestId === retry.requestId && last.state === "failed" && !last.failureDeterministic && retry.sha.startsWith(last.sha);
+      };
+      if (retry) {
+        const last = queueFor(s)?.lastDeploy(id, s.nativeSessionId);
+        if (last?.requestId !== retry.requestId || !retry.sha.startsWith(last.sha)) return skip("stale-repair");
+        if (last.state !== "failed" || last.failureDeterministic || retry.gateExhausted) {
+          if (last.state === "failed" || last.state === "expired") failure = "部署失败，已停止自动重试。";
+          return skip("retry-stopped");
+        }
+      }
+      const resumeQueue = wait && s.deployWorktree && queues.find(q => q.project && q.project.repo === s.deployWorktree!.repoRoot);
+      if (wait && !resumeQueue) throw new Error("等待基线的项目已不在部署配置中，请核对工作区。");
+      const target: Awaited<ReturnType<Observation["check"]>> = resumeQueue
+        ? { queue: resumeQueue } : await obs!.check(mgr.store.events(id), turnNo);
+      if (!target) {
+        if (retry) failure = "部署失败，未检测到新的修复。";
+        return skip("no-deployable-change");
+      }
+      const q = target.queue;
+      const worktree = target.worktree ?? s.deployWorktree;
+      if (worktree) checkDeployOwner(mgr.store.allBindings(), id, worktree.path);
+      const session = worktree ? { ...s, deployWorktree: worktree } : s;
+      const wt = session.worktree ?? session.deployWorktree;
+      // 预检和入串行队列之间也可能有外部改写。首次登记与预发等待复用同一份内容快照。
+      const [d, tree] = await Promise.all([
+        q.info(session), wait ? wait.tree : wt && sessionWorktreeTree(wt.repoRoot, wt.path)
+      ]);
+      if (d.blockedCode === "RT_DEPLOY_NO_CODE") {
+        if (retry) failure = "部署失败，未检测到新的修复。";
+        return skip("no-deployable-change");
+      }
+      silent = true;
+      if (ctx.shutdown?.aborted) return skip("shutdown");
+      if (preparing.has(id)) return skip("already-preparing");
+      if (d.requests.some(r => deployNotifyMatches(r.notifySession, s))) return skip("already-queued");
+      if (d.autoResolve?.phase === "needs-human") failure = d.autoResolve.reason ?? "部署失败，请查看会话。";
+      if (d.autoResolve?.phase === "resolving" || d.autoResolve?.phase === "needs-human") return skip(d.autoResolve.phase);
+      if (d.blockedCode === "RT_DEPLOY_BASE_PENDING" && worktree && d.worktree && tree) {
+        if (wait) return "waiting";
+        const pending: BaselineWait = { turnNo, since, startedAt: new Date().toISOString(), head: d.worktree.head, tree,
+          ...(retry ? { retryRequest: retry.requestId } : {}) };
+        if (mgr.settings().autoDeploySince !== since) return skip("setting-changed");
+        checkDeployOwner(mgr.store.allBindings(), id, worktree.path);
+        const saved = mgr.store.updateBinding(id, b => {
+          b.deployWorktree = worktree;
+          b.deployBaselineWait = pending;
+        }, undefined, { bump: false, guard: b => !b.worktree && (!b.deployWorktree || b.deployWorktree.path === worktree.path) &&
+          !mgr.autoDeployBlockReason(b, turnNo) && b.turns.at(-1)?.turnNo === turnNo && !b.deployRounds?.some(r => r.at >= turn.endedAt!) });
+        if (saved.deployBaselineWait?.startedAt === pending.startedAt) {
+          mgr.recordSystemNotice(id, { idempotencyKey: `auto-deploy-wait-${id}-${turnNo}`,
+            text: `${d.reason}上线后平台会自动复核本轮改动。` }, "auto-deploy");
+          mgr.emit("directory", {});
+        } else skip(mgr.autoDeployBlockReason(saved, turnNo) ?? "baseline-wait-rejected");
+        return;
+      }
+      if (!canRequestDeploy(d) || !d.main) throw new Error(d.reason ?? "无法核实本轮改动，未自动部署。");
+      if (d.mode === "worktree" ? !d.worktree?.changes.length && !d.worktree?.ahead : d.live?.sha === d.main.sha) {
+        if (retry) failure = "部署失败，未检测到新的修复。";
+        else silent = false;
+        return skip("no-deployable-change");
+      }
+      if (retry && (!d.worktree || (!d.worktree.changes.length && d.worktree.head === retry.sha))) {
+        failure = "部署失败，未检测到新的修复。";
+        return skip("no-repair-change");
+      }
+      const snapshot = !wait && tree && d.worktree ? { head: d.worktree.head, tree } : undefined;
+      const claim = () => {
+        if (ctx.shutdown?.aborted || (wait && mgr.isDraining())) { claimBlock = "shutdown"; return false; }
+        if (!retryCurrent(q)) { claimBlock = "stale-repair"; return false; }
+        return mgr.claimAutoDeploy(id, turnNo, since, worktree, retry?.requestId, wait?.startedAt, reason => { claimBlock = reason; });
+      };
+      await startDeploy(q, session, "auto-deploy", { expectedSha: target.main ?? d.main.sha, autoRedeploy: !!retry }, claim, snapshot).outcome;
+    } catch (error) {
+      // 预检已交由原会话跟进，409 是准备回执，不能再报一次自动部署错误。
+      if (error instanceof RuntimeError && error.details?.autoResolve) return;
+      // 守候进程刚切完版本还会快进 main，下一次用最新基线重新预检，不消费本轮。
+      if (wait && error instanceof RuntimeError && (error.code === "RT_DEPLOY_MOVED" || error.code === "RT_DEPLOY_BASE_PENDING")) return "waiting";
+      if (error instanceof RuntimeError && error.code === "RT_DEPLOY_STALE_RECOMMENDATION") {
+        if (!repair && mgr.settings().autoDeploySince !== since) silent = false;
+        return skip(claimBlock ?? "deployment-in-progress");
+      }
+      if (error instanceof RuntimeError && error.code === "RT_DEPLOY_CONTENT_CHANGED") skip("content-changed");
+      const reason = error instanceof Error ? error.message : String(error);
+      mgr.store.audit({ type: "auto-deploy-error", platformSessionId: id, turnNo, reason });
+      if (queues.some(q => q.autoResolveState(id)?.phase === "resolving" || q.rawRequests?.().some(r => deployNotifyMatches(r.notifySession, s)))) return;
+      const current = mgr.store.binding(id);
+      if (!current || (current.turns.at(-1)?.turnNo !== turnNo && current.deployBaselineWait?.turnNo !== turnNo) ||
+          mgr.settings().autoDeploySince !== since) return;
+      silent = true;
+      failure = reason;
+      mgr.recordSystemNotice(id, { idempotencyKey: `auto-deploy-error-${id}-${turnNo}`, text: `自动部署遇到问题：${reason}` }, "auto-deploy");
+    } finally {
+      // 先落静默标记再发完成事件。只有核对后无需部署的轮次才重新开放普通通知。
+      if (failure) mgr.failAutoDeployment(id, turnNo, failure, retry?.requestId);
+      else if (!silent) {
+        mgr.store.updateBinding(id, b => {
+          const finished = b.turns.find(t => t.turnNo === turnNo);
+          if (!finished) return;
+          delete finished.suppressNotification;
+        }, undefined, { bump: false });
+        mgr.emit("session", { platformSessionId: id });
+        mgr.emit("directory", {});
+      }
+    }
+  };
+  const onTurnComplete = async (id: string, turnNo: number, wait?: BaselineWait) => {
+    if (!wait && !observations.has(id)) return;
+    return mgr.withAutoDeployCheck(id, turnNo, () => checkCompletedTurn(id, turnNo, wait));
+  };
+  if (queues.length) {
+    // 预热实例与旧实例共享会话存储。只有正在对外服务的实例可以恢复，且每次串行，还有最终的绑定写锁。
+    let scanning = false;
+    const resumeWaiting = async () => {
+      if (scanning || !inboxReady || mgr.isDraining() || ctx.shutdown?.aborted) return;
+      scanning = true;
+      try {
+        // 守候进程若连门禁修复轮都没能派发，只留下 needs-human 文件，不会再有会话事件。
+        const waiting = mgr.store.allBindings().filter(b => {
+          if (b.deployBaselineWait) return true;
+          const r = b.autoDeployment;
+          if (b.archived || !r || r.succeededAt || b.deploymentResults?.some(x => x.requestId === r.requestId)) return false;
+          const state = queueFor(b)?.autoResolveState(b.platformSessionId);
+          return state?.phase === "needs-human" && state.stage === "gate" && !state.source && state.head === r.sha;
+        });
+        if (!waiting.length || (ctx.submissionsServing && !await ctx.submissionsServing())) return;
+        for (const b of waiting) {
+          if (ctx.shutdown?.aborted || mgr.isDraining()) return;
+          const id = b.platformSessionId, wait = b.deployBaselineWait;
+          if (preparing.has(id)) continue;
+          const queue = queueFor(b);
+          if (!wait) {
+            const r = b.autoDeployment!, state = queue?.autoResolveState(id);
+            const last = queue?.lastDeploy(id, b.nativeSessionId);
+            const turnNo = b.autoDeployTurnNo ?? b.turns.at(-1)?.turnNo;
+            if (turnNo && state?.phase === "needs-human" && state.head === r.sha && last?.state === "failed" &&
+                last.requestId === r.requestId && r.sha.startsWith(last.sha)) {
+              mgr.failAutoDeployment(id, turnNo, undefined, r.requestId);
+            }
+            continue;
+          }
+          const project = queue?.project;
+          if (wait.since === mgr.settings().autoDeploySince && project && b.deployWorktree?.repoRoot === project.repo &&
+              await stillWaitingForBaseline(project, b.deployWorktree)) continue;
+          const result = await onTurnComplete(id, wait.turnNo, wait);
+          if (result === "waiting" || ctx.shutdown?.aborted || mgr.isDraining() || preparing.has(id)) continue;
+          if (mgr.store.binding(id)?.deployBaselineWait?.startedAt === wait.startedAt) {
+            mgr.store.updateBinding(id, x => { delete x.deployBaselineWait; }, undefined, { bump: false,
+              guard: x => x.deployBaselineWait?.startedAt === wait.startedAt });
+            mgr.emit("directory", {});
+          }
+        }
+      } finally { scanning = false; }
+    };
+    const resumeTimer = setInterval(() => { void resumeWaiting().catch(err => console.error("部署基线复核失败", err)); }, 5000);
+    resumeTimer.unref();
+    ctx.shutdown?.addEventListener("abort", () => clearInterval(resumeTimer), { once: true });
+    mgr.setAutoDeployObserver({
+      primaryRepo: ctx.deployQueue?.project?.repo,
+      pending: (id, first) => observations.get(id)?.first === first,
+      async start(s, turnNo, origin) {
+        const first = s.turns.at(-1)?.continuationOf ?? turnNo;
+        const id = s.platformSessionId;
+        if (observations.get(id)?.first === first) return;
+        const since = mgr.settings().autoDeploySince;
+        if (!since || ctx.shutdown?.aborted) return;
+        const check = await observeDeployTurn(queues, s, first).catch(error => async () => { throw error; });
+        if (observations.size >= 512) observations.delete(observations.keys().next().value!);
+        observations.set(id, { first, since, check, origin });
+      },
+      complete(id, turnNo) {
+        void onTurnComplete(id, turnNo).catch(error => console.error("自动部署通知失败", id, error));
+      }
+    });
+    ctx.shutdown?.addEventListener("abort", () => { mgr.setAutoDeployObserver(undefined); observations.clear(); }, { once: true });
+  }
   app.post("/api/runtime-sessions/:id/deploy-rollback", guard("control"), (c) => run(c, async () => {
     const { q, s } = await deployTarget(c);
     const b = await c.req.json<Record<string, unknown>>();
@@ -1670,23 +2230,26 @@ export function mountRuntimeRoutes(app: Hono, mgr: RuntimeSessionManager, ctx: R
       try { timeZone = new Intl.DateTimeFormat("en", { timeZone }).resolvedOptions().timeZone; }
       catch { timeZone = "UTC"; }
     }
-    const bindings = new Map(mgr.store.allBindings().map((b) => [b.platformSessionId, b]));
+    const allBindings = mgr.store.allBindings();
+    const bindings = new Map(allBindings.map((b) => [b.platformSessionId, b]));
+    const byNative = new Map(allBindings.flatMap((b) => (b.nativeSessionId ? [[b.nativeSessionId, b] as const] : [])));
+    const bindingOf = (id: string | null | undefined) => (id ? bindings.get(id) ?? byNative.get(id) : undefined);
     const history = readDeployHistory(undefined, {
       limit,
       offset,
       timeZone,
-      runtimeFor: (sessionId) => (sessionId ? bindings.get(sessionId)?.runtimeKind : undefined),
+      runtimeFor: (sessionId) => (sessionId ? bindingOf(sessionId)?.runtimeKind : undefined),
     });
     const sessionOf = (id: string | null) => {
-      const b = id ? bindings.get(id) : undefined;
+      const b = bindingOf(id);
       if (!id || !b) return null;
       return {
-        id,
+        id: b.platformSessionId,
         title: b.title || "未命名会话",
         runtimeKind: b.runtimeKind,
         status: b.status,
         archived: !!b.archived,
-        href: `#/rt/${encodeURIComponent(id)}`,
+        href: `#/rt/${encodeURIComponent(b.platformSessionId)}`,
       };
     };
     return {

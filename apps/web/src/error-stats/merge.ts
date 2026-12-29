@@ -5,7 +5,7 @@
  * 平台校验后才写入 merges（不跨类别、不成环、每个指纹只进一组）。宁可不合并，不要把不同问题并成一个。
  */
 import { invokeStructured, type ModelInvocationPort, type RoleModelConfig } from "@pi-agent/model-port";
-import { deepSeekCostUsd } from "../deepseek-usage.js";
+import { invocationCostUsd } from "../deepseek-usage.js";
 import type { ErrorStatsStore, FingerprintStat } from "./store.js";
 
 export const MERGE_CONFIG: RoleModelConfig = {
@@ -87,8 +87,7 @@ export async function runMerge(options: { store: ErrorStatsStore; stats: Map<str
   if (!port) return { ok: false, error: "没有可用的模型", costUsd: 0 };
   const result = await invokeStructured<{ groups: Array<{ canonical: string; members: string[]; reason: string }> }>(
     port, MERGE_CONFIG, { system: SYSTEM, prompt: `${OUTPUT}\n\n${input.text}` }, (v) => validateMerge(v, input));
-  const u = result.usage ?? { input: 0, output: 0, cacheRead: 0 };
-  const costUsd = deepSeekCostUsd(MERGE_CONFIG.model, u, now());
+  const costUsd = invocationCostUsd(result, MERGE_CONFIG.model, now());
   if (!result.ok) return { ok: false, error: (result.attempts ?? []).map((a) => a.error).filter(Boolean).join("; ").slice(0, 300) || "归并失败", costUsd };
   let merged = 0;
   for (const g of result.value!.groups) {

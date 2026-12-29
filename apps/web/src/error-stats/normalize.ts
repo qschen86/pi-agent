@@ -178,13 +178,15 @@ export function sampleOfTool(tool: { name: string; input?: string; output?: stri
   return `${tool.name}｜输入：${clip(cmd.replace(/\s+/g, " "), 160)}｜输出：${clip(out.replace(/\s+/g, " "), 220) || "（无）"}`;
 }
 
-export function deployFingerprints(entry: { outcome: string; note: string }): string[] {
+export function deployFingerprints(entry: { outcome: string; note: string; failureStep?: string }): string[] {
   const outcome = entry.outcome.trim();
   const conflict = /^(?:自动)?合并冲突[：:]\s*(.+)$/.exec(entry.note.trim());
   if (conflict) {
     const files = conflict[1]!.split(/[、,，]\s*/).map((f) => f.trim()).filter(Boolean);
     if (files.length) return files.map((f) => `deploy|${outcome}|conflict|${f}`);
   }
+  const step = entry.failureStep?.trim();
+  if (step) return [`deploy|${outcome}|step|${normalizeText(step)}`.slice(0, 200)];
   return [`deploy|${outcome}|${normalizeText(entry.note) || "(无说明)"}`.slice(0, 200)];
 }
 
@@ -240,7 +242,11 @@ export function deployOccurrences(line: string, index: number, runtimeOfSession:
   if (!Number.isFinite(at)) return [];
   const gate = /^failed:\d+$/.test(e.outcome) ? gateOf?.({ sha: e.sha, ...(e.requestId ? { requestId: e.requestId } : {}), atMs: at }) ?? null : null;
   const gated = gateFingerprints(e.outcome, gate);
-  const sample = gated.length && gate ? gateSample(e.outcome, gate, e.subject) : `${e.outcome}｜${e.note}｜${e.subject}`.slice(0, 300);
+  const step = e.failureStep?.trim();
+  const tailLine = firstLine(e.failureTail ?? "");
+  const sample = gated.length && gate
+    ? gateSample(e.outcome, gate, e.subject)
+    : `${e.outcome}｜${step ? `失败步骤 ${step}｜` : ""}${e.note}${tailLine ? `｜${tailLine}` : ""}｜${e.subject}`.slice(0, 300);
   return (gated.length ? gated : deployFingerprints(e)).map((fingerprint) => ({ kind: "deploy" as const, runtime, fingerprint, at, ...(e.sessionId ? { sessionId: e.sessionId } : {}), sample, key: `deploy:${e.at}|${e.sha}|${e.outcome}|${e.sessionId ?? ""}|${fingerprint}` }));
 }
 
@@ -248,18 +254,19 @@ export function deployOccurrences(line: string, index: number, runtimeOfSession:
 export const DESIGN_GATE_UNVERIFIED = "deploy|design-gate-unverified|";
 /**
  * 部署前界面检查的运行记录（…/diagnostics/design-polish/gate-runs.jsonl）的一行。
- * 只有「检查器没跑起来、没验证就放行」（claim=unverified）算报错：这是检查器自己的故障，不拦上线，但必须有人知道。
+ * 检查器未执行（claim=unverified）单独统计，按实际处理结果区分观察、拦截与绕过。
  * 记在部署类下，没有 runtime 之分。返回 null = 这一行解析不了；[] = 正常的放行 / 拦下记录，不是报错。
  */
 export function designGateOccurrences(line: string): Occurrence[] | null {
-  let e: { at?: string; head?: string; claim?: string; unverified?: string };
+  let e: { at?: string; head?: string; claim?: string; status?: string; disposition?: string; unverified?: string };
   try { e = JSON.parse(line); } catch { return null; }
   const at = Date.parse(e?.at ?? "");
   if (!e || typeof e !== "object" || !Number.isFinite(at)) return null;
   if (e.claim !== "unverified") return [];
   const reason = String(e.unverified ?? "").trim() || "(没有原因)";
   const head = String(e.head ?? "").slice(0, 7);
-  return [{ kind: "deploy", runtime: "unknown", fingerprint: `${DESIGN_GATE_UNVERIFIED}${normalizeText(reason) || "(没有原因)"}`.slice(0, 200), at, sample: `部署前界面检查没跑起来，没验证就放行｜${reason}｜候选 ${head || "?"}`.slice(0, 300), key: `design-gate:${e.at}|${e.head ?? ""}` }];
+  const decision = e.disposition === "blocked" ? "已拦截" : e.disposition === "bypassed" ? "已紧急绕过" : e.disposition === "observed" ? "观察期放行" : e.status === "error" ? "执行异常" : "没验证就放行";
+  return [{ kind: "deploy", runtime: "unknown", fingerprint: `${DESIGN_GATE_UNVERIFIED}${normalizeText(reason) || "(没有原因)"}`.slice(0, 200), at, sample: `部署前界面检查没跑起来，${decision}｜${reason}｜候选 ${head || "?"}`.slice(0, 300), key: `design-gate:${e.at}|${e.head ?? ""}` }];
 }
 
 /** 门禁 flaky 记录（<guiRoot>/test-gates/flaky-tests.jsonl）的一行：每个复跑才通过的测试文件一条。 */

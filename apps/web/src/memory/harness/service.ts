@@ -75,6 +75,8 @@ export interface MemoryHarnessOptions {
   deployCheckContext?: (sessionId: string) => { runtime: string; turnNo: number; userConfirmation: UserConfirmationFact } | null;
   /** 部署登记节点在发起会话时间线留一句轻量提示（观察期只记不拦 / 转正后拦截留痕） */
   recordDeployCheckNotice?: (input: { sessionId: string; key: string; text: string }) => void;
+  /** 记忆对齐的待你处理事项（docs/requirements/memory-alignment）；读不到当没有 */
+  alignmentAttention?: () => AttentionItem[];
   now?: () => Date;
   log?: (message: string) => void;
 }
@@ -472,6 +474,9 @@ export class MemoryHarnessService {
     };
   }
 
+  /** 外部数据变了（记忆对齐的裁决 / 一轮跑完）：下次概况重算，不等缓存过期。 */
+  invalidate(): void { this.cache = undefined; }
+
   overview(opts: { fresh?: boolean } = {}): HarnessOverview {
     const nowMs = this.now().getTime();
     if (!opts.fresh && this.cache && nowMs - this.cache.at < OVERVIEW_TTL_MS) return this.cache.value;
@@ -499,7 +504,7 @@ export class MemoryHarnessService {
       generatedAt: new Date(nowMs).toISOString(),
       since: this.ledger.since(),
       backfilledUntil: this.backfilledUntil(),
-      attention: attentionItems({ topics, lines, rules, topicRows: tRows, pending: state?.pending ?? { conflicts: 0, pendingScopes: 0, newest: '' }, nowMs, samplingEnabled: this.opts.samplingEnabled?.() ?? false }),
+      attention: [...attentionItems({ topics, lines, rules, topicRows: tRows, pending: state?.pending ?? { conflicts: 0, pendingScopes: 0, newest: '' }, nowMs, samplingEnabled: this.opts.samplingEnabled?.() ?? false }), ...this.alignmentAttention(unavailable)],
       unavailable,
       metrics: { days: METRIC_DAYS, current: windowMetrics(lines, chains, curFrom, nowMs + 1), previous: windowMetrics(lines, chains, prevFrom, curFrom) },
       runtimes: [...byRuntime].map(([runtime, r]) => ({ runtime, injectedSessions: r.injected.size, deliveredSessions: r.delivered.size, deliveryRate: r.injected.size ? r.delivered.size / r.injected.size : null })).sort((a, b) => b.injectedSessions - a.injectedSessions),
@@ -510,6 +515,11 @@ export class MemoryHarnessService {
     };
     this.cache = { at: nowMs, value };
     return value;
+  }
+
+  private alignmentAttention(unavailable: string[]): AttentionItem[] {
+    if (!this.opts.alignmentAttention) return [];
+    try { return this.opts.alignmentAttention(); } catch { unavailable.push('记忆对齐'); return []; }
   }
 
   /** 逐轮台账（新的在前）。 */

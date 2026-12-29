@@ -25,15 +25,16 @@ export function forwardedHost(value:string|undefined):string|undefined {
  const first=value?.split(',')[0]?.trim().toLowerCase();
  return first&&/^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:\d{1,5})?$/.test(first)?first:undefined;
 }
-export function mountAndroidReleaseRoutes(app:Hono,options:{dir?:string;canRead:(c:Context)=>boolean;isPublic?:(c:Context)=>boolean;serviceNotifications?:ServiceNotifications}):void {
- const metadata=async():Promise<Release|undefined>=>{
-  if(!options.dir)return;
-  const file=join(options.dir,'release.json');if((await stat(file)).size>16384)throw Error('manifest');
+export async function localAndroidRelease(dir:string):Promise<Release|undefined>{
+  const file=join(dir,'release.json');
+  if((await stat(file)).size>16384)throw Error('manifest');
   const j=JSON.parse(await readFile(file,'utf8')) as Release;
   if(j.applicationId!=='fund.harness.piagent'||!Number.isSafeInteger(j.versionCode)||j.versionCode<1||typeof j.versionName!=='string'||j.versionName.length<1||j.versionName.length>80||!/^[a-f0-9]{64}$/.test(j.sha256)||!Number.isInteger(j.minSdk)||j.minSdk<26||j.minSdk>100)throw Error('manifest');
   const notes=parseReleaseNotes(j.notes);
   return {applicationId:j.applicationId,versionCode:j.versionCode,versionName:j.versionName,sha256:j.sha256,minSdk:j.minSdk,...(notes?{notes}:{})};
- };
+}
+export function mountAndroidReleaseRoutes(app:Hono,options:{dir?:string;canRead:(c:Context)=>boolean;isPublic?:(c:Context)=>boolean;serviceNotifications?:ServiceNotifications}):void {
+ const metadata=async()=>options.dir?localAndroidRelease(options.dir):undefined;
  /** notes.json：versionCode → 一句话更新点，用于「版本历史」里每一条历史版本；坏文件整份不认，不半信半疑地拼。 */
  const notesIndex=async():Promise<Record<string,string[]>>=>{
   const out:Record<string,string[]>={};

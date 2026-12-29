@@ -23,7 +23,7 @@ export function initializeInstallation({ root, password, passwordConfirmation, e
   if (existsSync(root)) throw Error('数据位置已经存在，请使用恢复流程，不能覆盖初始化');
   if (password !== passwordConfirmation) throw Error('两次密码不一致');
   // Model identity is chosen explicitly; never assume a personal models.json is present.
-  if (!['pi', 'codex', 'claude-code', 'antigravity'].includes(runtimeKind)) throw Error('模型配置无效');
+  if (!['pi', 'codex', 'antigravity'].includes(runtimeKind)) throw Error('模型配置无效');
   if (runtimeKind === 'pi' && (model?.provider !== 'deepseek' || typeof model.id !== 'string' || !/^[a-zA-Z0-9._:-]{1,120}$/.test(model.id) || typeof model.apiKey !== 'string' || !model.apiKey.trim() || model.apiKey.length > 4096 || /[\r\n\0]/.test(model.apiKey))) throw Error('模型配置无效');
   if (networkApiKey !== undefined && (typeof networkApiKey !== 'string' || !networkApiKey.trim() || networkApiKey.length > 4096 || /[\r\n\0]/.test(networkApiKey))) throw Error('网络检测 Key 无效');
   const admin = hashPassword(password);

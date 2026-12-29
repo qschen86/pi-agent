@@ -1,4 +1,5 @@
 export * from "./types.js";
+export { parsePrivacyConfigJson, PrivacyConfigError } from "./config-file.mjs";
 export { analyzeReleasePii, loadHostPrivacyLexicon, type HostPrivacyLexiconResult, type ReleasePiiHit } from "./l1-core.mjs";
 export * from "./normalize.js";
 export * from "./validators.js";

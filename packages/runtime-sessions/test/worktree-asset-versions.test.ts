@@ -187,3 +187,29 @@ it("会话变基遇到登记了三方合并函数的文件（设计变更日志�
 
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
+
+it("会话变基时样式表两边都在末尾追加：按路径挑合并函数（mergeFiles 传函数），两段都保留", async () => {
+  const { isAppendMergeableCss, mergeAppendOnlyCss } = await import("../../../scripts/css-append-merge.mjs");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "rebase-css-append-")));
+  const git = (...args: string[]) => execFileSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
+  const id = "rt-0123456789abcdef", branch = `pi/${id}`, path = join(root, ".pi-worktrees", id);
+  const inWt = (...args: string[]) => execFileSync("git", ["-C", path, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
+  const CSS = "apps/web/public/styles.css", OLD = ".a { color: red; }\n";
+  try {
+    mkdirSync(join(root, "apps/web/public"), { recursive: true });
+    git("init", "-q", "-b", "main");
+    writeFileSync(join(root, ".git/info/exclude"), ".pi-worktrees/\n");
+    writeFileSync(join(root, CSS), OLD);
+    git("add", "-A"); git("commit", "-qm", "base");
+    git("worktree", "add", "-q", "-b", branch, path);
+    writeFileSync(join(path, CSS), `${OLD}.sess { gap: 1px; }\n`);
+    inWt("add", "-A"); inWt("commit", "-qm", "会话改动");
+    writeFileSync(join(root, CSS), `${OLD}.main { gap: 2px; }\n`);
+    git("add", "-A"); git("commit", "-qm", "main 前进");
+    const r = await rebaseSessionWorktree(root, path, "main", { mergeFiles: (file) => isAppendMergeableCss(file) ? mergeAppendOnlyCss : undefined });
+    expect(r).toMatchObject({ ok: true, autoMergedFiles: [CSS] });
+    expect(readFileSync(join(path, CSS), "utf8")).toBe(`${OLD}.main { gap: 2px; }\n.sess { gap: 1px; }\n`);
+    expect(inWt("merge-base", "--is-ancestor", "main", "HEAD")).toBe("");
+    expect(inWt("status", "--porcelain").trim()).toBe("");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});

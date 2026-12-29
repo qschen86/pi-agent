@@ -11,26 +11,32 @@ const ROOM_SIDE_STORAGE = "pi-agent-room-members-collapsed";
  * ui 不存在就只记录一次、不建状态；群聊页由 splash.js 的恢复提示兜底。 */
 function roomInit() {
   if (typeof ui === "undefined") { console.warn("[shell] room.js: app.js 未执行（ui 未定义），跳过群聊状态初始化"); return null; }
-  if (!ui.room) ui.room = { id: null, view: null, draft: { text: "", quotes: [] }, new: { title: "", prompt: "", members: [], settings: { attribution: "shown", shareScope: "summary" } }, error: "", busy: false, membersOpen: false, membersHidden: false, subOpen: false, pick: 0, expanded: {}, roundView: {}, rounds: {}, atBottom: true, es: null, timer: null, key: null, generation: 0 };
+  if (!ui.room) ui.room = { id: null, view: null, draft: { text: "", quotes: [] }, new: { title: "", prompt: "", members: [], settings: { attribution: "shown", shareScope: "summary" } }, error: "", busy: false, membersOpen: false, membersHidden: false, subOpen: false, detailsOpen: false, detailTab: "members", boardOpen: false, pick: 0, expanded: {}, roundView: {}, rounds: {}, atBottom: true, es: null, timer: null, key: null, generation: 0 };
   try { ui.room.membersHidden = localStorage.getItem(ROOM_SIDE_STORAGE) === "true"; } catch { /* in-memory preference */ }
   return ui.room;
 }
-const roomState = roomInit();
-function roomStop() { ui.room.es?.close(); ui.room.es = null; clearTimeout(ui.room.timer); }
+roomInit();
+function roomStop() { ui.room.es?.close(); ui.room.es = null; clearTimeout(ui.room.timer); ui.room.dirTimerCleanup?.(); ui.room.dirTimerCleanup = null; }
 function roomRemember() {
   const r = ui.room;
   if (!r.id || !r.view) return;
   if (ui.view === 'rt-room') r.reading = sessionReadingCapture(document.querySelector('.room-timeline'), r.atBottom);
   sessionSnapshotPut(`room:${r.id}`, { view: r.view, atBottom: r.atBottom, reading: r.reading, expanded: r.expanded, roundView: r.roundView, rounds: r.rounds, newCount: r.newCount || 0, trimmedTail: r.trimmedTail });
 }
-function roomSelect(id, force = false) {
+function roomSelect(id, force = false, sourceId) {
   if (ui.room.id === id && !force) return;
   roomRemember(); roomStop();
   const r = ui.room, hit = id ? sessionSnapshotGet(`room:${id}`) : null;
+  if (!id) {
+    r.new = { sourceId, members: [], settings: { attribution: "shown", shareScope: "summary" } };
+    r.createKey = null;
+    ui.rt.wsOpen = false;
+  }
   r.diskDisplay = null; r.diskAuthorized = false; r.diskRestorePending = false; r.diskRestoreFlight = null; r.memoryDisplay = !!hit;
   r.generation++; r.id = id; r.view = hit?.view || null; r.error = ''; r.key = null; r.atBottom = hit ? hit.atBottom : true;
   r.subOpen = false; ui.rt.moreOpen = false;
   r.reading = hit?.reading || { atBottom: r.atBottom, top: 0 }; r.expanded = { ...hit?.expanded }; r.roundView = { ...hit?.roundView }; r.rounds = { ...hit?.rounds }; r.diffs = {}; r.diffOpen = null;
+  r.boardTab = 'decided'; r.boardAdd = null; r.boardEdit = null; r.boardOpen = false; document.querySelector('.room-board-sheet')?.remove(); document.querySelector('.room-member-sheet')?.remove();
   r.newCount = hit?.newCount || 0; r.trimmedTail = hit?.trimmedTail || false; r.syncing = !!id && !hit; r.syncError = ''; r.statusConfirmed = false;
   if(id&&!hit&&typeof sessionUseWarmDisplay==='function')sessionUseWarmDisplay({kind:'room',id},r);
   try { const d = JSON.parse(sessionStorage.getItem(`pi-room-draft:${id}`)); r.draft = { text: d?.text || '', quotes: d?.quotes || [] }; } catch { r.draft = { text: '', quotes: [] }; }
@@ -52,24 +58,6 @@ function roomGroupAvatar(list, size = 40) {
     return h("span", { class: "room-ga-cell" }, f ? h("img", { src: roomLogoSrc(f.id), alt: "", draggable: "false" }) : h("span", { class: "room-ga-mono" }, mono));
   };
   return h("span", { class: `room-ga s${size} c${cols}`, "aria-hidden": "true" }, rows.map((row) => h("span", { class: "room-ga-row" }, row.map(tile))));
-}
-/* ------------------------------ 新建：和「对比多个」同一个新建页，成员一行一个 ------------------------------ */
-
-const ROOM_MAX_MEMBERS = 8;
-const ROOM_NEW_KEY = "pi-agent.room-new.v1";
-if (roomState) {
-  // 上次的成员配置：别名、运行时、角色、模型、推理强度
-  try {
-    const d = JSON.parse(localStorage.getItem(ROOM_NEW_KEY) || "null");
-    // runtime.js 比本文件先执行；它也加载失败时没有 RT_KINDS，直接用默认成员。
-    const kinds = typeof RT_KINDS === "undefined" ? [] : RT_KINDS;
-    if (d && d.version === 1 && Array.isArray(d.members) && d.members.length) {
-      roomState.new.members = d.members.filter((m) => m && kinds.includes(m.runtimeKind)).slice(0, ROOM_MAX_MEMBERS).map((m) => ({ alias: String(m.alias || "").slice(0, 32), aliasAuto: m.aliasAuto !== false, runtimeKind: m.runtimeKind, model: String(m.model || ""), effort: String(m.effort || ""), permissionMode: String(m.permissionMode || "") }));
-      if (d.settings) roomState.new.settings = { ...roomState.new.settings, ...d.settings };
-    }
-  } catch { /* 忽略损坏的本地记录 */ }
-  if (!roomState.new.members.length) roomState.new.members = [{ alias: "", aliasAuto: true, runtimeKind: "codex", model: "", effort: "" }];
-  roomState.new.prompt = "";
 }
 /** 手机返回：优先沿统一路由栈原路返回到会话列表 / 发起页 */
 function roomOpenList() {
@@ -116,17 +104,19 @@ async function roomArchive(g, archived) {
     await rtLoadDir(); renderMain();
   } catch (err) { rtArchiveNotice({ tone: "error", text: _t("{v1}失败：{message}", { v1: archived ? _t("归档") : _t("恢复"), message: err.message }) }); }
 }
+/** 群聊列表状态标签：与单聊列表同一套状态口径，按群成员聚合 */
+function roomStatusBadge(members) { return rtGroupStateBadge(members, { room: true }); }
 function roomListItem(e, a = ui.rt.access) {
   const active = ui.view === "rt-room" && ui.room.id === e.id;
-  const busy = e.members.some((m) => ["creating", "running", "waiting-input", "stopping"].includes(m.status));
+  const busy = e.members.some((m) => !m.removedAt && (["creating", "running", "waiting-input", "stopping"].includes(m.status) || ["queued", "dispatching", "running"].includes(m.roomDelivery)));
   const unread = rtUnread(e);
   const orderAt = rtTurnOrderAt(e) || e.lastActivityAt;
   const item = h("a", { class: `rt-item room-item${active ? " active" : ""}${unread ? " unread" : ""}`, href: e.href, "aria-current": active ? "page" : null, onclick: () => { ui.rt.listOpen = false; } },
-      rtAvatarUnread(roomGroupAvatar(e.members.map((m) => ({ kind: m.runtimeKind, model: m.model })), 40), rtUnreadCount(e), e.members.reduce((n, m) => n + (m.pendingApprovals || 0), 0), e.members.some((m) => m.status === "waiting-input")),
+      rtAvatarUnread(roomGroupAvatar(e.members.map((m) => ({ kind: m.runtimeKind, model: m.model })), 40), rtUnreadCount(e), e.members.reduce((n, m) => n + (m.pendingApprovals || 0), 0), e.members.some((m) => m.status === "waiting-input"), e.members.filter((m) => !m.archived && m.waitingChoice === "question").length),
       h("span", { class: "rt-item-main" },
         h("span", { class: "rt-item-top" }, h("span", { class: "rt-item-title" }, unread ? h("span", { class: "sr-only" }, _t("未读：")) : null, e.title),
           orderAt ? h("time", { class: "rt-item-time", datetime: orderAt }, rtAgo(orderAt).replace(" 分钟前", " 分钟").replace(" 小时前", " 小时")) : null),
-        h("span", { class: "rt-item-sub" }, h("span", { class: "rt-item-model" }, _t("群聊 · {length} 名成员", { length: e.members.length })), rtGroupStateBadge(e.members, { room: true }), e.deploy ? rtDeployBadge(e.deploy) : null)));
+        h("span", { class: "rt-item-sub" }, h("span", { class: "rt-item-model" }, _t("群聊 · {length} 名成员", { length: e.members.length })), roomStatusBadge(e.members), e.deploy ? rtDeployBadge(e.deploy) : null)));
   const act = a && a.control && !busy ? h("button", {
     type: "button", class: `rt-item-act ${e.archived ? "restore" : "archive"}`, title: e.archived ? _t("恢复到列表") : _t("归档群聊"), "aria-label": _t("{v1}群聊：{title}", { v1: e.archived ? _t("恢复") : _t("归档"), title: e.title }),
     // 点左滑露出的入口直接归档

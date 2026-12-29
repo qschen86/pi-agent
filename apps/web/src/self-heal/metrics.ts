@@ -7,7 +7,7 @@
  *    - 次均部署成功耗时（扣除等待会话空闲）> 10 分钟 → 生成指标异常证据包 & 自愈候选
  * 2. 会话缓存（过去 5 次有效热续聊首调，按 runtime 维度）：
  *    - 低于基线（Claude/Codex/Pi < 85%，Antigravity < 80%）累计 >= 2 次即触发检测（由 CacheMonitor + CacheAlertService 写入证据包并回调触发）
- *    - 同版本前缀指纹漂移保留单次立即触发
+ *    - 前缀指纹漂移且旧上下文未复用量达到 3 万 tokens 时单次触发
  * 3. 连接线路（近 1 小时滚动窗口，覆盖局域网直连 / P2P 直连 / 自建中继 / 公共中继 + Web/自有域名 SSE）：
  *    - 按不同网络环境分别设定中断次数与网速 / 延迟基线，超标自动进入自愈检测与修复，部署前固定需人类确认。
  *
@@ -33,6 +33,7 @@ import { whenIdleDirs } from "../../../../scripts/deploy-when-idle.mjs";
 import { parseDeployHistoryLine, type DeployHistoryEntry } from "../deploy-history.js";
 import { runTimes, type RunTimes } from "../deployment-progress.js";
 import type { IntakeItem } from "./intake.js";
+import type { EffectWatchService } from "./effect-watch.js";
 import {
   evaluateRouteMetrics,
   ROUTE_ENV_THRESHOLDS,
@@ -683,6 +684,8 @@ export interface MetricSelfHealServiceOptions {
   readActiveRoutes?: () => ActiveRouteHint[];
   /** 测试注入：自定义读取近 1 小时 Web/自有域名 SSE 窗口 */
   readWebSse?: (now: Date, windowMs: number) => WebDomainSseWindow;
+  /** 效果观察（effect-watch.ts）：没达到预期的观察随指标巡检转成自愈候选；修复上线时间同样问 observeSince */
+  watches?: EffectWatchService;
   now?: () => Date;
   log?: (message: string) => void;
 }
@@ -794,6 +797,11 @@ export class MetricSelfHealService {
         ? this.upsertBundle(key, "external-write-conflicts", { externalWrite, externalWriteEntry: entry })
         : this.index.byKey[key]?.alertId;
       items.push(buildExternalWriteItem(externalWrite, entry, alertId));
+    }
+    // 效果观察：persist（巡检 / 即时触发）时把这一轮的结论落盘；没达到预期的转成候选，走同一套冷却、复用与处置
+    if (this.opts.watches) {
+      try { items.push(...this.opts.watches.evaluate(this.now(), (key) => this.opts.observeSince?.(key), persist).items); }
+      catch (e) { this.opts.log?.(`效果观察判定失败：${(e as Error).message}`); }
     }
     return items;
   }

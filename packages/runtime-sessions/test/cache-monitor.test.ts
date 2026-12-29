@@ -34,7 +34,7 @@ describe("cache-monitor 跨回合前缀稳定性契约", () => {
     const b1 = await startPlatformBrowser({ sessionId: "rt-contract-1", turnId: "t1", workspace: ws, outputDir: join(ws, ".pb"), event: () => {} });
     const b2 = await startPlatformBrowser({ sessionId: "rt-contract-1", turnId: "t2", workspace: ws, outputDir: join(ws, ".pb"), event: () => {} });
     try {
-      for (const runtimeKind of ["antigravity", "claude-code", "codex", "pi"] as const) {
+      for (const runtimeKind of ["antigravity", "codex", "pi"] as const) {
         const fp1 = computePrefixFingerprint({ runtimeKind, roleInstructions: "固定系统提示", platformBrowser: b1.access, model: "m1", platformSha: "sha1", cliVersion: "1.0.0" });
         const fp2 = computePrefixFingerprint({ runtimeKind, roleInstructions: "固定系统提示", platformBrowser: b2.access, model: "m1", platformSha: "sha1", cliVersion: "1.0.0" });
         expect(fp2.combined, `${runtimeKind} 跨回合前缀指纹必须稳定`).toBe(fp1.combined);
@@ -65,13 +65,12 @@ describe("cache-monitor 热窗、阈值与前缀漂移判定", () => {
     semantics: "Pi", requestId: `r-${atMs}-${input}`, sampledAt: new Date(atMs).toISOString(), occurredAt: new Date(atMs).toISOString(), reliability: "complete"
   });
 
-  it("按各 runtime 实测热窗与基线正确区分（Claude 50m / 其余 5m）", () => {
-    expect(cacheWarmWindowMs("claude-code")).toBe(50 * 60_000);
+  it("按各 runtime 实测热窗与基线正确区分", () => {
     expect(cacheWarmWindowMs("pi")).toBe(5 * 60_000);
     expect(cacheWarmWindowMs("codex")).toBe(5 * 60_000);
     expect(cacheWarmWindowMs("antigravity")).toBe(5 * 60_000);
     expect(cacheExpectedMinHitRate("antigravity")).toBe(0.80);
-    expect(cacheExpectedMinHitRate("claude-code")).toBe(0.85);
+    expect(cacheExpectedMinHitRate("pi")).toBe(0.85);
   });
 
   it("热窗内命中率掉底按近 5 次累计 2 次触发；单次掉底不误报，超出热窗或上下文压缩则跳过", () => {
@@ -160,9 +159,9 @@ describe("cache-monitor 热窗、阈值与前缀漂移判定", () => {
     const dir = tmpDir("cm-window-");
     const alerts: CacheAlertEvent[] = [];
     const monitor = new CacheMonitor(dir, { onAlert: (e) => alerts.push(e) });
-    const fp = computePrefixFingerprint({ runtimeKind: "claude-code", roleInstructions: "sys", model: "claude-sonnet-5-5", platformSha: "sha-c", cliVersion: "2.0.0" });
+    const fp = computePrefixFingerprint({ runtimeKind: "antigravity", roleInstructions: "sys", model: "gemini-4-neon", platformSha: "sha-c", cliVersion: "2.0.0" });
     const feed = (turnNo: number, uncached: number, cached: number) => monitor.observeTurn({
-      platformSessionId: "rt-c", runtimeKind: "claude-code", model: "claude-sonnet-5-5", prevModel: "claude-sonnet-5-5",
+      platformSessionId: "rt-c", runtimeKind: "antigravity", model: "gemini-4-neon", prevModel: "gemini-4-neon",
       turnNo, prevTurnEndedAtMs: now + turnNo * 60_000 - 20_000, turnStartedAtMs: now + turnNo * 60_000, turnEndedAtMs: now + turnNo * 60_000 + 3000,
       prevContextTokens: 100_000, prevPrefix: fp, prefix: fp,
       turnUsageRecords: [req(uncached, cached, now + turnNo * 60_000)]
@@ -195,10 +194,112 @@ describe("cache-monitor 热窗、阈值与前缀漂移判定", () => {
 
     // summarizeCacheWindow 口径一致：近 5 次中 1 次异常 → status=watch
     const win = summarizeCacheWindow(monitor.readSamples());
-    const claude = win.runtimes.find((r) => r.runtimeKind === "claude-code")!;
-    expect(claude.sampleCount).toBe(5);
-    expect(claude.anomalyCount).toBe(1);
-    expect(claude.status).toBe("watch");
+    const antigravity = win.runtimes.find((r) => r.runtimeKind === "antigravity")!;
+    expect(antigravity.sampleCount).toBe(5);
+    expect(antigravity.anomalyCount).toBe(1);
+    expect(antigravity.status).toBe("watch");
+  });
+});
+
+describe("cache-monitor 缓存告警降噪", () => {
+  function setup() {
+    const dir = tmpDir("cm-noise-");
+    const alerts: CacheAlertEvent[] = [];
+    const open = () => new CacheMonitor(dir, { onAlert: e => alerts.push(e) });
+    let monitor = open();
+    function feed(turnNo: number, cachedInput: number, opts: {
+      drift?: "role" | "mcp" | "none"; version?: string; model?: string; prevContextTokens?: number;
+    } = {}) {
+      const { drift = "role", version = "a", model = "m1", prevContextTokens = 100_000 } = opts;
+      const fp = { runtimeKind: "codex" as const, model, platformSha: "sha-" + version, cliVersion: "cli-" + version };
+      const at = Date.parse("2026-12-25T12:00:00Z") + turnNo * 60_000;
+      return monitor.observeTurn({
+        platformSessionId: "rt-noise", runtimeKind: "codex", model, prevModel: model, turnNo,
+        prevTurnEndedAtMs: at - 10_000, turnStartedAtMs: at, turnEndedAtMs: at + 5_000, prevContextTokens,
+        prevPrefix: computePrefixFingerprint(fp),
+        prefix: computePrefixFingerprint({ ...fp, ...(drift === "role" ? { roleInstructions: "x".repeat(turnNo) }
+          : drift === "mcp" ? { capabilityGateway: { bridgePath: "bridge-" + version } } : {}) }),
+        turnUsageRecords: [], codexBefore: { input: 0, cachedInput: 0 }, codexAfter: { input: 100_000, cachedInput }
+      });
+    }
+    return { dir, alerts, feed, read: () => monitor.readSamples(), restart: () => { monitor = open(); } };
+  }
+
+  it("Codex 前缀漂移但命中率 99.3% 或刚好达标，保留样本和漂移字段，不触发自愈", () => {
+    const h = setup();
+    h.feed(2, 99_300);
+    h.feed(3, 85_000);
+    expect(h.read()).toMatchObject([
+      { hitRate: 0.993, sameVersionPrefixDrift: true, prefixChangedFields: [expect.stringContaining("roleInstructions")] },
+      { hitRate: 0.85, sameVersionPrefixDrift: true }
+    ]);
+    expect(h.alerts).toHaveLength(0);
+  });
+
+  it("轻度漂移一次只观察，五次内再次低于基线才告警，随后达标的漂移不重复触发", () => {
+    const h = setup();
+    h.feed(2, 84_000);
+    h.feed(3, 99_000);
+    expect(h.alerts).toHaveLength(0);
+    h.feed(4, 83_000);
+    h.feed(5, 99_000);
+    expect(h.alerts).toMatchObject([{ reason: "prefix-drift", windowCount: 3, windowAnomalyCount: 2 }]);
+  });
+
+  it("单次漂移的损耗只算可复用的旧上下文，达到三万立即告警", () => {
+    const small = setup();
+    small.feed(2, 60_001, { prevContextTokens: 90_000 });
+    expect(small.alerts).toHaveLength(0);
+    const large = setup();
+    large.feed(2, 60_000, { prevContextTokens: 90_000 });
+    expect(large.alerts).toMatchObject([{ reason: "prefix-drift", windowAnomalyCount: 1 }]);
+  });
+
+  it("新输入很长导致首调比例偏低时，保留严重样本标记，不把新增输入当成缓存损耗", () => {
+    const h = setup();
+    const sample = h.feed(2, 25_000, { prevContextTokens: 30_000 });
+    expect(sample?.severity).toBe("severe");
+    expect(h.alerts).toHaveLength(0);
+  });
+
+  it("同一会话同一轮重放不重复累计异常", () => {
+    const h = setup();
+    h.feed(2, 80_000, { drift: "none" });
+    h.feed(2, 80_000, { drift: "none" });
+    expect(h.alerts).toHaveLength(0);
+  });
+
+  it("重启且平台和 CLI 升级后仍延续近五次窗口", () => {
+    const h = setup();
+    h.feed(2, 80_000, { drift: "none" });
+    h.restart();
+    h.feed(3, 80_000, { drift: "none", version: "b" });
+    expect(h.alerts).toMatchObject([{ reason: "degraded-streak", windowCount: 2, windowAnomalyCount: 2 }]);
+  });
+
+  it("旧平台版本分桶的窗口可接续，只保留最近五次且不重发旧告警", () => {
+    const h = setup();
+    const samples = [2, 3, 4, 5, 6, 7].map(turn => h.feed(turn, turn === 7 ? 80_000 : 98_000, { drift: "none" }));
+    writeFileSync(join(h.dir, "cache-monitor-state.json"), JSON.stringify({ version: 1,
+      windows: { "codex|sha-b|cli-b": samples.slice(4), "codex|sha-a|cli-a": samples.slice(0, 4) } }));
+    h.restart();
+    expect(h.alerts).toHaveLength(0);
+    h.feed(8, 80_000, { drift: "none", version: "c" });
+    expect(h.alerts).toMatchObject([{ windowCount: 5, windowAnomalyCount: 2 }]);
+    expect(h.alerts[0]!.recentSamples.map(s => s.turnNo)).toEqual([4, 5, 6, 7, 8]);
+  });
+
+  it("同类漂移跨平台和 CLI 版本共用去重键，保留版本证据，区分模型与 MCP 漂移", () => {
+    const h = setup();
+    h.feed(2, 45_000);
+    h.feed(3, 45_000, { version: "b" });
+    h.feed(4, 45_000, { model: "m2" });
+    h.feed(5, 45_000, { drift: "mcp" });
+    expect(h.alerts).toHaveLength(4);
+    const [a, b, model, mcp] = h.alerts.map(e => e.dedupKey);
+    expect(h.alerts[1]).toMatchObject({ platformSha: "sha-b", cliVersion: "cli-b" });
+    expect(b).toBe(a);
+    expect(new Set([a, model, mcp]).size).toBe(3);
   });
 });
 
@@ -474,8 +575,8 @@ describe("Antigravity MCP 启动参数：蓝绿切槽一致性与监控口径", 
   });
 
   it("其它 runtime 的发版 MCP 路径变化仍按预期重建处理（只收紧 Antigravity）", () => {
-    const mk = (p: string, sha: string) => computePrefixFingerprint({ runtimeKind: "claude-code", roleInstructions: "sys", capabilityGateway: { bridgePath: p }, platformSha: sha, cliVersion: "2.0.0" });
-    const sample = evaluateTurnCache({ ...baseInput(mk("/s/blue/c.mjs", "a"), mk("/s/green/c.mjs", "b")), runtimeKind: "claude-code", model: "m", prevModel: "m" });
+    const mk = (p: string, sha: string) => computePrefixFingerprint({ runtimeKind: "pi", roleInstructions: "sys", capabilityGateway: { bridgePath: p }, platformSha: sha, cliVersion: "2.0.0" });
+    const sample = evaluateTurnCache({ ...baseInput(mk("/s/blue/c.mjs", "a"), mk("/s/green/c.mjs", "b")), runtimeKind: "pi", model: "m", prevModel: "m" });
     expect(sample?.expectedRebuild).toBe(true);
   });
 });

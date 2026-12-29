@@ -194,6 +194,7 @@ async function diagramPlantuml(source) {
  *     名称 | 说明 :info                 layers：缩进的行是同一层的另一个框
  *     - 子项 :ok                        layers：缩进的「- 」行是上面那个框里的子项（V1.4，框变成容器，子项竖排成小块）
  *     否 → 某一步的名称：说明 :warn      flow：缩进的行是上一步（判断）的分支；「是 :ok」= 接着往下
+ *                                       箭头后面不是流程里的步骤（「等你决定」「转人工」）= 流程外出口，画成那一步下方旁边的虚线小框
  * 文字宽度用 canvas 量（与页面同一套字体），布局宽度取卡片实际宽度（按 20px 分档），卡片宽度变了就重排。
  */
 const DIAGRAM_GRID_KINDS = ["layers", "flow", "wireframe"];
@@ -234,7 +235,7 @@ function diagramGridParse(kind, source) {
     if (!row) throw new Error(`第一层要以「- 」开头：${raw.trim().slice(0, 40)}`);
     if (kind === "layers") { row.boxes.push(diagramGridBox(raw)); continue; }
     const { kind: color, rest } = diagramGridKind(raw);
-    const arrow = /^(\S+?)\s*(?:→|->)\s*(.+)$/.exec(rest);
+    const arrow = /^([^→]{1,16}?)\s*(?:→|->)\s*(.+)$/.exec(rest);  // 标签可带空格（「超过 3 轮」）
     if (arrow) {
       const [to, ...note] = arrow[2].split(/[：:]/);
       row.branches.push({ label: arrow[1], to: to.trim(), note: note.join("：").trim(), kind: color });
@@ -252,10 +253,14 @@ function diagramGridParse(kind, source) {
     out.rows.forEach((row, i) => row.branches.forEach((b) => {
       if (!b.to) return;
       b.target = titles.indexOf(b.to);
-      if (b.target < 0) throw new Error(`分支目标「${b.to}」不是流程里某一步的名称`);
+      // 指向流程外（「等你决定」「转人工」）：不是写错，是旁路出口，不占绕回 / 跳转的名额
+      if (b.target < 0) { b.exit = true; return; }
       if (b.target === i) throw new Error(`分支「${b.label}」指回了自己`);
       if (b.target !== i + 1 && ++sides > DIAGRAM_GRID.maxSides) throw new Error(`绕回 / 跳转的分支最多 ${DIAGRAM_GRID.maxSides} 条，更复杂的流程请用 Mermaid`);
     }));
+    // 判断只有左右两侧：同一步往侧边分出去的（绕回 / 跳转 / 流程外出口）最多两条
+    const crowded = out.rows.find((row, i) => row.branches.filter((b) => b.exit || (b.to && b.target !== i + 1)).length > 2);
+    if (crowded) throw new Error(`「${crowded.boxes[0].title}」往两侧分出去的分支最多 2 条（绕回、跳转、流程外出口合计），更复杂的流程请用 Mermaid`);
   }
   return out;
 }
@@ -375,17 +380,32 @@ function diagramGridLayers(model, W, c, measure) {
 function diagramGridFlow(model, W, c, measure) {
   const G = DIAGRAM_GRID, cx = W / 2, stepW = Math.min(G.stepMax, W - G.side * 2), parts = [], top = [], labels = [];
   const decW = Math.min(260, stepW * 0.78);
+  // 绕回 / 跳转先分左右（第一条走左边、第二条走右边）；流程外出口用这一步没被占的一侧（先右后左），出口框让开侧线
+  const lanes = { left: false, right: false };
+  let side = 0;
+  model.rows.forEach((row, i) => row.branches.forEach((b) => {
+    if (b.to && !b.exit && b.target !== i + 1) { b.side = side++ === 0 ? "left" : "right"; lanes[b.side] = true; }
+  }));
   let y = 0;
-  const steps = model.rows.map((row) => {
+  const steps = model.rows.map((row, i) => {
     const dec = row.branches.length > 0, w = dec ? decW : stepW;
     const content = diagramGridContent(row.boxes[0], dec ? w * 0.62 : w, measure);
     const h = dec ? Math.max(60, content.height + 8) : content.height, s = { row, dec, x: cx - w / 2, y, w, h, content };
-    y += h + G.gapY;
+    // 流程外出口：判断下方、主干旁边一个虚线小框，箭头从判断侧角拐下去；主干往下让出这块的高度
+    const onward = row.branches.find((b) => !b.to || b.target === i + 1);
+    const free = ["right", "left"].filter((d) => !row.branches.some((b) => !b.exit && b.side === d));
+    s.exits = row.branches.filter((b) => b.exit).map((b, j) => {
+      const right = free[j] === "right", gap = right && onward ? 8 + Math.ceil(measure(onward.label, G.desc, false)) + 10 : 14;
+      const [x0, x1] = right ? [cx + gap, W - (lanes.right ? G.side : 4)] : [lanes.left ? G.side : 4, cx - gap];
+      const bw = Math.max(48, Math.min(220, x1 - x0)), box = { title: b.to, lines: b.note ? [b.note] : [], kind: b.kind, items: [] };
+      const ec = diagramGridContent(box, bw, measure);
+      return { b, right, x: right ? x0 : x1 - bw, y: y + h + 12, w: bw, h: ec.height, box, content: ec };
+    });
+    y += h + G.gapY + (s.exits.length ? 12 + Math.max(...s.exits.map((e) => e.h)) : 0);
     return s;
   });
   const color = (k) => (k && c[k]) || c.line;
   const label = (text, x, y, anchor, k) => labels.push(`<text x="${x.toFixed(1)}" y="${y.toFixed(1)}" font-size="${G.desc}" text-anchor="${anchor}" fill="${k && c[k] ? c[k] : c.muted}">${diagramGridEsc(text)}</text>`);
-  let side = 0;
   steps.forEach((s, i) => {
     const next = steps[i + 1], branches = s.row.branches, onward = branches.find((b) => !b.to || b.target === i + 1);
     if (next) {
@@ -394,8 +414,8 @@ function diagramGridFlow(model, W, c, measure) {
       if (onward) label(onward.label, cx + 8, s.y + s.h + G.gapY / 2, "start", k);
     }
     for (const b of branches) {
-      if (!b.to || b.target === i + 1) continue;
-      const left = side++ === 0, t = steps[b.target], col = color(b.kind);
+      if (!b.to || b.exit || b.target === i + 1) continue;
+      const left = b.side === "left", t = steps[b.target], col = color(b.kind);
       const gx = left ? 14 : W - 14, sx = left ? s.x : s.x + s.w, sy = s.y + s.h / 2, ty = t.y + t.h / 2, tx = left ? t.x : t.x + t.w;
       parts.push(diagramGridPath(`M${sx},${sy}H${gx}V${ty}H${left ? tx - 1 : tx + 1}`, col), diagramGridHead(tx, ty, left ? "right" : "left", col));
       label(b.label, left ? sx - 6 : sx + 6, sy - 10, left ? "end" : "start", b.kind);
@@ -405,6 +425,13 @@ function diagramGridFlow(model, W, c, measure) {
         top.push(`<rect x="${gx - 8}" y="${(my - h / 2 - 3).toFixed(1)}" width="16" height="${h + 6}" fill="${c.bg}"/>`);
         shown.forEach((ch, j) => top.push(`<text x="${gx}" y="${(my - h / 2 + j * 15 + 7.5).toFixed(1)}" font-size="${G.desc}" fill="${col}">${diagramGridEsc(ch)}</text>`));
       }
+    }
+    for (const e of s.exits) {
+      const col = color(e.b.kind), sx = e.right ? s.x + s.w : s.x, sy = s.y + s.h / 2;
+      const dx = +(e.right ? Math.min(sx + 14, e.x + e.w - 16) : Math.max(sx - 14, e.x + 16)).toFixed(1);
+      parts.push(diagramGridPath(`M${sx},${sy}H${dx}V${e.y - 1}`, col), diagramGridHead(dx, e.y, "down", col));
+      label(e.b.label, e.right ? sx + 6 : sx - 6, sy - 10, e.right ? "start" : "end", e.b.kind);
+      top.push(diagramGridRect(e.x, e.y, e.w, e.h, e.box.kind, c).replace("<rect ", '<rect class="diagram-exit" stroke-dasharray="4 3" '), diagramGridText(e.content, +(e.x + e.w / 2).toFixed(1), e.y, e.h, c));
     }
   });
   for (const s of steps) {
@@ -681,6 +708,7 @@ const DIAGRAM_ICONS = {
   code: '<path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"/>',
   copy: '<rect x="5" y="5" width="8.5" height="8.5" rx="2"/><path d="M11 5V3.8A1.3 1.3 0 0 0 9.7 2.5H3.8A1.3 1.3 0 0 0 2.5 3.8v5.9A1.3 1.3 0 0 0 3.8 11H5"/>',
   zoom: '<path d="M9.5 2.5h4v4M6.5 13.5h-4v-4M13.5 2.5 9 7M2.5 13.5 7 9"/>',
+  caret: '<path d="M6 3.5 10.5 8 6 12.5"/>',
   done: '<path d="M3 8.5 6.5 12 13 4.5"/>'
 };
 function diagramIcon(name) {
@@ -702,6 +730,17 @@ async function diagramCopy(button, source) {
   clearTimeout(button._diagramTimer);
   button._diagramTimer = setTimeout(() => { button.classList.remove("copied"); button.replaceChildren(diagramIcon("copy")); }, 1500);
 }
+/** 「查看源码」「复制源码」两个图标和展开的源码；重新出图（换主题）时保留源码的展开状态 */
+function diagramSourceTools(box, source) {
+  const open = box.querySelector(".diagram-source")?.hidden === false;
+  const code = h("pre", { class: "diagram-source", hidden: !open }, h("code", {}, source));
+  const toggle = diagramTool("code", open ? "收起源码" : "查看源码", { class: "diagram-source-toggle", "aria-expanded": String(open) }, () => {
+    const show = code.hidden; code.hidden = !show; toggle.setAttribute("aria-expanded", String(show));
+    const name = show ? "收起源码" : "查看源码"; toggle.setAttribute("aria-label", name); toggle.title = name;
+  });
+  const copy = diagramTool("copy", "复制源码", { class: "diagram-copy" }, () => diagramCopy(copy, source));
+  return { code, toggle, copy };
+}
 /** 图按原始大小显示，比卡片宽时才缩到卡片宽；缩得太小（< 80%）时提示点开看大图 */
 function diagramFit(box) {
   const img = box?.querySelector?.(".diagram-thumb img"), width = Number(box?.dataset?.width);
@@ -722,6 +761,12 @@ window.addEventListener("resize", () => {
 function diagramBlock(kind, source, lang, opts = {}) {
   const fallback = () => opts.fallback(source);
   if (opts.streaming) return fallback();
+  if (kind === "mermaid" && diagramIsMindmap(source)) {
+    // 脑图做成可以一层层展开的树；写法解析不了就照旧出 Mermaid 静态图（由 Mermaid 给出错误原因）
+    let model = null;
+    try { model = diagramMindParse(source); } catch { model = null; }
+    if (model) return diagramMindBlock(source, model);
+  }
   const box = h("div", { class: "diagram-card", "data-diagram-kind": kind, "data-state": "loading" });
   diagramCards.set(box, { kind, source, fallback });
   diagramPaint(box);
@@ -741,14 +786,7 @@ function diagramPaint(box) {
     const img = h("img", { src: result.thumbUrl, alt: name, decoding: "async", draggable: "false", width, height });
     const thumb = h("button", { type: "button", class: "diagram-thumb", "data-diagram-zoom": "", "aria-label": `放大查看${name}`, title: "点击放大查看", onclick: (ev) => diagramOpenZoom(ev.currentTarget) }, img);
     diagramEntries.set(thumb, { result, name });
-    // 重新出图（换主题）时保留源码的展开状态
-    const open = box.querySelector(".diagram-source")?.hidden === false;
-    const code = h("pre", { class: "diagram-source", hidden: !open }, h("code", {}, source));
-    const toggle = diagramTool("code", open ? "收起源码" : "查看源码", { class: "diagram-source-toggle", "aria-expanded": String(open) }, () => {
-      const show = code.hidden; code.hidden = !show; toggle.setAttribute("aria-expanded", String(show));
-      const name = show ? "收起源码" : "查看源码"; toggle.setAttribute("aria-label", name); toggle.title = name;
-    });
-    const copy = diagramTool("copy", "复制源码", { class: "diagram-copy" }, () => diagramCopy(copy, source));
+    const { code, toggle, copy } = diagramSourceTools(box, source);
     const zoom = diagramTool("zoom", "放大查看", {}, () => diagramOpenZoom(thumb));
     box.className = "diagram-card"; box.dataset.state = "ready"; box.dataset.width = String(width);
     if (diagramThemed(kind)) box.dataset.themed = ""; else delete box.dataset.themed;
@@ -773,6 +811,127 @@ function diagramPaint(box) {
   }
   diagramRender(kind, source, width).then(show, failed);
 }
+/* ------------------------------ 可折叠脑图：```mermaid mindmap ------------------------------ */
+
+/*
+ * Mermaid 的 mindmap 不出静态图，平台解析成一棵能一层层点开的树（DOM，文字一律当纯文本放进去，不放 HTML）：
+ * - 默认只展开根节点的下一层；点有下级的节点展开 / 收起它的下一层，收起时右边显示有几项下级；底部「全部展开 / 全部收起」。
+ * - 卡片窄（手机）是缩进列表，卡片宽（PC）是根在左、分支往右的脑图，靠 CSS 容器查询切换，同一份 DOM。
+ * - 「放大查看」时才用 Mermaid 隔离页出一张完整的静态图；源码解析不了就照旧按 Mermaid 出静态图（错误原因由 Mermaid 给）。
+ * - 展开状态按源码记住：生成中、列表刷新导致的消息重绘不会把用户点开的节点收回去。
+ */
+const DIAGRAM_MIND_SHAPES = [["((", "))"], ["))", "(("], ["{{", "}}"], ["(", ")"], [")", "("], ["[", "]"]];
+const DIAGRAM_MIND_MAX = 500;
+const DIAGRAM_FRONTMATTER = /^\s*---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(?:\r?\n|$)/;
+function diagramIsMindmap(source) {
+  const first = String(source || "").replace(DIAGRAM_FRONTMATTER, "").split(/\r?\n/).map((line) => line.trim()).find((line) => line && !line.startsWith("%%"));
+  return first === "mindmap";
+}
+/** 节点文字：去掉 id 和形状括号（root((文字))、id[文字]、id(文字)…）、引号与 Markdown 记号；<br/> 分行，第一行是标题、后面是说明 */
+function diagramMindText(raw) {
+  let text = raw.replace(/\s+:::[\w -]+$/, "").trim();
+  for (const [open, close] of DIAGRAM_MIND_SHAPES) {
+    const at = text.indexOf(open);
+    if (at < 0 || /\s/.test(text.slice(0, at)) || !text.endsWith(close) || text.length < at + open.length + close.length) continue;
+    text = text.slice(at + open.length, text.length - close.length).trim();
+    break;
+  }
+  text = text.replace(/^"([\s\S]*)"$/, "$1").replace(/^`([\s\S]*)`$/, "$1");
+  const lines = text.replace(/<br\s*\/?>/gi, "\n").replace(/\*\*([^*\n]+)\*\*/g, "$1").split("\n").map((line) => line.trim()).filter(Boolean);
+  return lines.length ? lines : [text];
+}
+/** 按缩进建树（和 Mermaid 同一规则：上级 = 前面最近一个缩进更少的节点）；返回 { caption, root }，写法不对抛错 */
+function diagramMindParse(source) {
+  const { caption, body } = diagramSplitTitle(source);
+  const stack = [];
+  let header = false, root = null, count = 0;
+  for (const line of body.replace(DIAGRAM_FRONTMATTER, "").split(/\r?\n/)) {
+    const raw = line.replace(/\t/g, "    ").replace(/\s+$/, ""), text = raw.trim();
+    if (!text || text.startsWith("%%")) continue;
+    if (!header) { if (text !== "mindmap") throw new Error("不是脑图"); header = true; continue; }
+    // 图标、样式类单独一行，挂在上一个节点上，树里不显示
+    if (text.startsWith("::icon(") || text.startsWith(":::")) continue;
+    if (++count > DIAGRAM_MIND_MAX) throw new Error("脑图节点太多");
+    const indent = raw.length - raw.trimStart().length, node = { lines: diagramMindText(text), kids: [] };
+    while (stack.length && stack[stack.length - 1].indent >= indent) stack.pop();
+    if (stack.length) stack[stack.length - 1].node.kids.push(node);
+    else if (root) throw new Error("脑图只能有一个根节点");
+    else root = node;
+    stack.push({ indent, node });
+  }
+  if (!root) throw new Error("脑图是空的");
+  return { caption, root };
+}
+/** 每份源码点开了哪些节点（节点路径 "0"、"0.2"…）；默认只展开根节点 */
+const diagramMindOpen = new Map();
+function diagramMindState(source) {
+  const open = diagramMindOpen.get(source) || new Set(["0"]);
+  diagramMindOpen.delete(source); diagramMindOpen.set(source, open);
+  while (diagramMindOpen.size > DIAGRAM_CACHE_MAX) diagramMindOpen.delete(diagramMindOpen.keys().next().value);
+  return open;
+}
+function diagramMindNode(node, path, depth, open, changed) {
+  const [title, ...desc] = node.lines;
+  const text = h("span", { class: "mm-text" }, h("span", { class: "mm-title" }, title), desc.map((line) => h("span", { class: "mm-desc" }, line)));
+  const item = h("li", { class: "mm-node", "data-depth": String(Math.min(depth, 2)) });
+  if (!node.kids.length) {
+    item.append(h("span", { class: "mm-label" }, h("span", { class: "mm-dot", "aria-hidden": "true" }), text));
+    return item;
+  }
+  const expanded = open.has(path);
+  const kids = h("ul", { class: "mm-kids", hidden: !expanded }, node.kids.map((kid, i) => diagramMindNode(kid, `${path}.${i}`, depth + 1, open, changed)));
+  const caret = diagramIcon("caret");
+  caret.classList.add("mm-caret");
+  const button = h("button", { type: "button", class: "mm-label", "aria-expanded": String(expanded), "data-path": path },
+    caret, text, h("span", { class: "mm-count", "aria-hidden": "true" }, String(node.kids.length)));
+  button.addEventListener("click", () => { diagramMindSet(button, kids.hidden, open); changed(); });
+  item.append(button, kids);
+  return item;
+}
+function diagramMindSet(button, show, open) {
+  const kids = button.nextElementSibling;
+  if (kids) kids.hidden = !show;
+  button.setAttribute("aria-expanded", String(show));
+  if (show) open.add(button.dataset.path); else open.delete(button.dataset.path);
+}
+function diagramMindBlock(source, model) {
+  const name = "脑图", open = diagramMindState(source);
+  const box = h("div", { class: "diagram-card", "data-diagram-kind": "mindmap", "data-state": "ready" });
+  const all = h("button", { type: "button", class: "btn-link mm-all" });
+  const buttons = () => [...tree.querySelectorAll("button.mm-label")];
+  // 只有根节点能展开（下面全是叶子）时不需要「全部展开」
+  const sync = () => {
+    const list = buttons(), full = list.every((b) => b.getAttribute("aria-expanded") === "true");
+    all.hidden = list.length < 2;
+    all.textContent = full ? "全部收起" : "全部展开";
+  };
+  const tree = h("ul", { class: "mm-tree", "aria-label": name }, diagramMindNode(model.root, "0", 0, open, sync));
+  all.addEventListener("click", () => {
+    const full = all.textContent === "全部收起";
+    // 收起 = 回到默认（只展开根节点的下一层），不是整棵收成一个点
+    for (const b of buttons()) diagramMindSet(b, full ? b.dataset.path === "0" : true, open);
+    sync();
+  });
+  sync();
+  const { code, toggle, copy } = diagramSourceTools(box, source);
+  const zoom = diagramTool("zoom", "放大查看", {}, async (ev) => {
+    const button = ev.currentTarget;
+    if (button.getAttribute("aria-busy") === "true") return;
+    button.setAttribute("aria-busy", "true");
+    try {
+      // 放大看的是 Mermaid 出的整张静态图（全部展开），按需才渲染
+      diagramEntries.set(button, { result: await diagramRender("mermaid", source), name });
+      button.setAttribute("data-diagram-zoom", "");
+      diagramOpenZoom(button);
+    } catch (error) {
+      if (typeof announce === "function") announce(`脑图大图没能生成：${String(error?.message || error || "").split("\n")[0].slice(0, 80)}`);
+    } finally { button.removeAttribute("aria-busy"); }
+  });
+  box.append(h("div", { class: "mm-scroll" }, tree), ...(model.caption ? [h("p", { class: "diagram-caption" }, model.caption)] : []),
+    h("div", { class: "diagram-foot" }, all, h("span", { class: "diagram-actions" }, toggle, copy, zoom)), code);
+  return box;
+}
+
 const DIAGRAM_THEMED_CARDS = '.diagram-card[data-diagram-kind="mermaid"], .diagram-card[data-diagram-kind="layers"], .diagram-card[data-diagram-kind="flow"], .diagram-card[data-diagram-kind="wireframe"]';
 /** 深浅色变了：页面上的 Mermaid / 网格图 / 线框图卡片按新主题重新出图 */
 function diagramThemeChanged() {

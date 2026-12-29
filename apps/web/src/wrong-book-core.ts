@@ -1,35 +1,32 @@
 // 公开版空桩：该应用不在公开版里（见 apps/web/src/app-manifest.mjs）。
-export const KNOWLEDGE = undefined;
-export function isKnownTag(){return undefined}
-export function tagName(){return undefined}
-export function tagGroup(){return undefined}
-export function cleanTags(){return undefined}
-export function knowledgeForPrompt(){return undefined}
-export function weekKey(){return undefined}
-export function scheduledInstant(){return undefined}
-export function parseTime(){return undefined}
-export function dayMs(){return undefined}
-export function todayKey(){return undefined}
-export function applyResult(){return undefined}
-export function classifyTags(){return undefined}
-export function buildBlueprint(){return undefined}
-export function normalizeAnswer(){return undefined}
-export function blankMatches(){return undefined}
-export function answersMatch(){return undefined}
-export function evalExpression(){return undefined}
-export function cleanText(){return undefined}
-export function escapeHtml(){return undefined}
-export function richHtml(){return undefined}
-export function renderItemHtml(){return undefined}
-export function sanitizeVisual(){return undefined}
-export const VISUAL_VOCABULARY = undefined;
-export function stemSignature(){return undefined}
-export function solutionArithmeticOk(){return undefined}
-export function visualGrounded(){return undefined}
-export function explanationOk(){return undefined}
-export function pruneVisuals(){return undefined}
-export const EXPLAIN_REASONS = undefined;
-export const MAX_EXPLAIN_REGENS = undefined;
-export function sanitizeFeedback(){return undefined}
-export function feedbackLabels(){return undefined}
-export function cleanExplanation(){return undefined}
+export function isKnownTag():undefined{}
+export function tagName():undefined{}
+export function tagGroup():undefined{}
+export function cleanTags():undefined{}
+export function knowledgeForPrompt():undefined{}
+export function weekKey():undefined{}
+export function scheduledInstant():undefined{}
+export function parseTime():undefined{}
+export function dayMs():undefined{}
+export function todayKey():undefined{}
+export function applyResult():undefined{}
+export function classifyTags():undefined{}
+export function buildBlueprint():undefined{}
+export function normalizeAnswer():undefined{}
+export function blankMatches():undefined{}
+export function answersMatch():undefined{}
+export function evalExpression():undefined{}
+export function cleanText():undefined{}
+export function escapeHtml():undefined{}
+export function richHtml():undefined{}
+export function renderItemHtml():undefined{}
+export function sanitizeVisual():undefined{}
+export function stemSignature():undefined{}
+export function solutionArithmeticOk():undefined{}
+export function visualGrounded():undefined{}
+export function explanationOk():undefined{}
+export function pruneVisuals():undefined{}
+export function sanitizeFeedback():undefined{}
+export function feedbackLabels():undefined{}
+export function cleanExplanation():undefined{}
+export const KNOWLEDGE=undefined,VISUAL_VOCABULARY=undefined,EXPLAIN_REASONS=undefined,MAX_EXPLAIN_REGENS=undefined;

@@ -1,3 +1,5 @@
+export { googleCodexDecision, type CodexDecisionProvider } from "./codex-decision.js";
+export { codexPlanningRules, type CodexChoice } from "./codex-selection.js";
 export * from "./attachments.js";
 export * from "./types.js";
 export * from "./driver.js";
@@ -14,6 +16,7 @@ export { RuntimeAuthFlowManager, validateOfficialAuthUrl, extractOfficialAuthUrl
 export type { AuthFlowMode, AuthFlowPhase, RuntimeAuthFlowSnapshot, RuntimeAuthSubmitInput, RuntimeAuthFlowOptions } from "./runtime-auth.js";
 export { ClaudeDriver, sdkVersions, projectSessionMessage, claudeUsage, claudeUsageLimits } from "./claude.js";
 export { RuntimeSessionManager, RuntimeError, PROJECTION_VERSION, backfillSessionNoteRefs } from "./manager.js";
+export type { PrivacyProxyHealth } from "./privacy-proxy-health.js";
 export type { FolderListing, NoteRefQuery, DesignJournalRow } from "./manager.js";
 export type { CreateInput, SessionView, ManagerOptions, ComparisonInput, ComparisonView, ComparisonLaneView, ComparisonWorkspaceInfo, ComparisonLaneDiff } from "./manager.js";
 export { COMPARE_DIR, gitWorkspaceInfo, addWorktree, removeWorktree, laneDiff, applyPatch, insideRepo, SESSION_WORKTREE_DIR, sessionWorktreeStatus, sessionWorktreeDeployPaths, commitSessionWorktree, rebaseSessionWorktree, branchCheckouts, removeSessionWorktreeIfMerged, ASSET_VERSION_FILE, isAssetVersionLine, resolveAssetVersionConflicts, refreshAssetVersions, type WorktreeStatus } from "./worktree.js";
@@ -27,6 +30,7 @@ export type { CacheHandoffAssessment, LargeContextHint } from "./cache-handoff.j
 export { buildTurnContextStats, inferModelContextWindow, type BuildTurnContextStatsInput } from "./context-stats.js";
 export {
   CacheMonitor, computePrefixFingerprint, diffPrefixFields, evaluateTurnCache, buildTurnCacheStats,
+  cacheReuseLoss, cacheAlertReason, cacheAlertKey,
   cacheWarmWindowMs, cacheExpectedMinHitRate, summarizeCacheHealth, summarizeCacheWindow,
   readAntigravityTurnBoundaries, encodeAntigravityStepMetadataForTest,
   readCodexTurnBoundaries,
@@ -47,8 +51,8 @@ export * from "./execution-budget.js";
 export { withHostMutex } from "./host-mutex.js";
 export { QUICK_REPLY_CONFIG, QUICK_REPLY_POLICY_VERSION, MAX_REPLIES, AUTO_REDEPLOY_LIMIT, QUICK_ACTION_LABELS, RETRY_REPLY, canonicalizeQuickActions, quickActionLabel, QuickReplyService, lastAssistantMessage, lastTurnEnd, quickReplyPrompt, validateQuickReplies, withDeploymentPriority, withPhasePlanGuard, nextPhaseQuickReply } from "./quick-replies.js";
 export type { QuickReply, QuickReplyResult } from "./quick-replies.js";
-export { PHASE_PLAN_CONFIG, PHASE_PLAN_POLICY_VERSION, PHASE_STATUS_LABELS, PHASE_STATUS_VALUES, PhasePlanService, applyDeploymentEventToPhasePlan, applyManualPhaseEdit, applyPhasePlanPatches, extractPhaseTurnContext, flattenLeafPhases, formatPhasePlanForPrompt, isActionablePhaseStatus, isPhaseStatus, isTerminalPhaseStatus, nextActivePhase, nextPendingPhase, phaseCreatePrompt, phasePatchPrompt, phasePlanQuickReplyContext, phasePlanStats, readyToDeployPhases, remainingPhases, rollupParentStatuses, shouldAttemptPhasePlanCreate, validatePhaseCreate, validatePhasePatch } from "./phase-plan.js";
-export type { ManualPhaseEdit, PhaseCreateResult, PhaseHandoffRef, PhaseItem, PhasePatchContext, PhasePlanPatch, PhasePlanStats, PhaseStatus, PhaseTurnContext, SessionPhasePlan } from "./phase-plan.js";
+export { PHASE_PLAN_CONFIG, PHASE_PLAN_POLICY_VERSION, PHASE_STATUS_LABELS, PHASE_STATUS_VALUES, PhasePlanService, applyDeploymentEventToPhasePlan, applyManualPhaseEdit, applyPhasePlanPatches, extractPhaseTurnContext, flattenLeafPhases, formatPhasePlanForPrompt, isActionablePhaseStatus, isPhaseStatus, isTerminalPhaseStatus, nextActivePhase, nextPendingPhase, phaseCreatePrompt, phasePatchPrompt, phasePlanQuickReplyContext, phasePlanStats, readyToDeployPhases, remainingPhases, waitingPhases, rollupParentStatuses, settleUndeployablePhases, shouldAttemptPhasePlanCreate, validatePhaseCreate, validatePhasePatch } from "./phase-plan.js";
+export type { ManualPhaseEdit, PhaseCreateResult, PhaseHandoffRef, PhaseItem, PhasePatchContext, PhasePlanFacts, PhasePlanPatch, PhasePlanStats, PhaseStatus, PhaseTurnContext, SessionPhasePlan } from "./phase-plan.js";
 export { DIGEST_ARTIFACT_EXTS, TURN_DIGEST_CONFIG, TURN_DIGEST_POLICY_VERSION, TurnDigestService, isAllowedDigestArtifactRef, turnDigestPrompt, turnDigestSource, validateTurnDigest } from "./turn-digest.js";
 export type { StoredTurnDigest, TurnDigest, TurnDigestArtifact } from "./turn-digest.js";
 export { PlatformSkillSwitches, PlatformSkillSwitchError, type PlatformSkillSwitchesView } from "./platform-skill-switches.js";
@@ -62,7 +66,7 @@ export { DESIGN_VISUAL_CATEGORIES, SEVERITY_LABEL, designVisualLine, designVisua
 export type { DesignVisualCategory, DesignVisualFinding, DesignVisualReviewInput, DesignVisualReviewResult, DesignVisualReviewer, DesignVisualSeverity } from "./design-review.js";
 export { DESIGN_MODES, DESIGN_MODES_FILE, DESIGN_POLICY_VERSION, DESIGN_REGISTRY_FILE, collectDesignChanges, designModesFileOf, readDesignModeOverrides, setDesignModeOverridesFile, designAppOf, designChangeSummary, forgetDesignRegistry, isRegisteredUiFile, readDesignRegistry, registryDesignEnabled, registryGovernsDesign, relativeInApp } from "./design-contract.js";
 export type { AppDesignRegistration, DesignChangeGroup, DesignChangeSet, DesignMode, DesignRegistry, DesignSource, DesignTargetProfile, DesignUiLevel } from "./design-contract.js";
-export { MAX_CONTEXT_APPS, MAX_CONTEXT_SECTION_CHARS, REVISION_INDEX_FILE, REVISION_STORE_SEGMENTS, designContextAppLine, designRevisionSigned, digestOfSnapshot, renderDesignAppSection, renderDesignRevisionChange, resolveDesignContext, revisionStoreRoot } from "./design-context.js";
+export { MAX_CONTEXT_APPS, MAX_CONTEXT_SECTION_CHARS, REVISION_INDEX_FILE, REVISION_STORE_SEGMENTS, designContextAppLine, designRevisionSigned, designSourceRoot, digestOfSnapshot, renderDesignAppSection, renderDesignRevisionChange, resolveDesignContext, revisionStoreRoot } from "./design-context.js";
 export type { DesignContextResolution, DesignRevisionRef, DesignRevisionState, EffectiveDesignContext } from "./design-context.js";
 export { designGrantAuditNotice, designGrantLine, designGrantPromptBlock } from "./design-grants.js";
 export type { DesignGrantAuditInput, DesignGrantAuditResult, DesignGrantAuditor, DesignGrantContractState, DesignGrantVerdict, SessionDesignGrant } from "./design-grants.js";
@@ -84,3 +88,4 @@ export type { PlatformLookupItem, RecalledEntry, IndexOp, IndexRead, LookupKind,
 export { visibleTurns, visibleBinding, presentRounds } from "./turn-presentation.js";
 export { TURN_GATE_META, turnGate, withTurnGate, settleTurnGates, turnGatesRunning, type TurnGate, type TurnGateId, type TurnGateState } from "./turn-gates.js";
 export * from "./chat-draft.js";
+export * from "./a2ui.js";

@@ -5,7 +5,11 @@
  * 等用户补一句（或一键采用候选日期）再转成真正的日程。这里放三件与平台策略有关的小事：
  * 候选日期怎么推、周期怎么念、补上日期后用哪条提醒规则。
  */
-import { beijingDateKey } from "./platform-time.js";
+import { zoneDateKey } from "./platform-time.js";
+import { scheduleTimeZone } from "./schedule-time-zone.js";
+
+// 「今天」按实例「日程时区」（默认北京时间）。
+const beijingDateKey = (value: Date | number) => zoneDateKey(value, scheduleTimeZone());
 import { normalizeNoteRepeat } from "./notes.js";
 import type { NoteRemind, NoteRepeat, NoteSchedule, NoteSchedulePending } from "./notes.js";
 

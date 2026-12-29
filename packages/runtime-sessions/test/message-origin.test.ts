@@ -2,7 +2,7 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RuntimeSessionManager } from "../src/manager.js";
 import {
   extractUserContent, isRemediationInput, isUserAuthored, originOf, PRODUCERS, producerOfLegacyActor,
@@ -13,6 +13,9 @@ import type { TurnRecord } from "../src/types.js";
 import { FakeDriver, tick, until } from "./fake-driver.js";
 
 const msg = (extra: Record<string, unknown> = {}) => ({ kind: "message" as const, role: "user" as const, text: "帮我看看", ...extra });
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe("来源模块（V3.2 §3）", () => {
   it("登记表：每个 legacy 发送者都映射到唯一的平台生产者；用户 / Agent 生产者不带 legacy 发送者", () => {
@@ -55,6 +58,8 @@ describe("来源模块（V3.2 §3）", () => {
 
   it("旧数据补算：审计发送者优先，其次补救标记和旧前缀；local / public 只算未验证", () => {
     expect(resolveMessageOrigin(msg(), { legacyActor: "system:quota-resume" })).toMatchObject({ kind: "harness", producer: "harness.quota-resume", verified: true });
+    expect(resolveMessageOrigin(msg(), { legacyActor: "platform" })).toMatchObject({ kind: "harness", producer: "harness.ui-evidence", verified: true });
+    expect(resolveMessageOrigin(msg({ text: "【宿主界面改动截图证据（自动生成）】\n表格" }), { legacyActor: "local" })).toMatchObject({ kind: "harness", verified: false });
     expect(resolveMessageOrigin(msg(), { legacyActor: "self-heal" })).toMatchObject({ kind: "harness", verified: true });
     expect(resolveMessageOrigin(msg(), { legacyActor: "system:never-registered" })).toMatchObject({ kind: "harness", verified: true });
     expect(resolveMessageOrigin(msg({ remediation: { afterTurnNo: 1, rootTurnNo: 1 } }))).toMatchObject({ kind: "harness", verified: true });
@@ -155,6 +160,8 @@ describe("manager：来源随操作落盘（V3.2 §5）", () => {
     const rev = () => mgr.store.binding(id)!.bindingRevision;
     await expect(mgr.sendTurn(id, { idempotencyKey: `x-${randomUUID()}`, prompt: "p", expectedRevision: rev() }, "system:quota-resume")).rejects.toMatchObject({ code: "RT_INTERNAL" });
     await expect(mgr.sendTurn(id, { idempotencyKey: `x-${randomUUID()}`, prompt: "p", expectedRevision: rev() }, "deploy-auto-resolve")).rejects.toMatchObject({ code: "RT_INTERNAL" });
+    await expect(mgr.sendTurn(id, { idempotencyKey: `x-${randomUUID()}`, prompt: "p", expectedRevision: rev() }, "platform")).rejects.toMatchObject({ code: "RT_INTERNAL" });
+    expect(() => mgr.enqueueMessage(id, { messageId: randomUUID().replace(/-/g, ""), prompt: "【宿主界面改动截图证据（自动生成）】" }, "platform")).toThrow(/没有登记消息来源/);
     const key = `k-${randomUUID()}`;
     await mgr.sendTurn(id, { idempotencyKey: key, prompt: "同一句", expectedRevision: rev() }, "local");
     await expect(mgr.sendTurn(id, { idempotencyKey: key, prompt: "同一句", expectedRevision: rev(), origin: originOf("harness.quota-resume") }, "system:quota-resume")).rejects.toMatchObject({ code: "RT_CONFLICT" });

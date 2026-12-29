@@ -54,7 +54,7 @@ export class PiRuntimeSupervisor extends EventEmitter {
           profile=spec.resumeCommunityProfilePath;
         }
       }
-      const boundary=this.boundary=await preparePiChatBoundary({workspace:spec.workspace,worktree:spec.worktree,mode:spec.mode,provider:spec.provider,model:spec.model,memorySource:spec.memorySource,sourceAgentDir:spec.sourceAgentDir,runtimeRoot:join(root,'runtime'),guardDir:join(root,'guard'),roleInstructions:spec.roleInstructions,recordReadRoots:spec.recordReadRoots,...(spec.chatDraft?{chatDraft:spec.chatDraft}:{}),capabilityGateway:spec.capabilityGateway,platformBrowser:spec.platformBrowser,evaluation:spec.evaluation,communityProfilePath:profile,nativeMemoryProfilePath:spec.nativeMemoryProfilePath ?? spec.communityProfilePath,...(spec.privacyProxy?{privacyProxy:spec.privacyProxy}:{}),...(spec.webResearch?{webResearch:{sourceDomains:spec.webResearch.sourceDomains,...(spec.webResearch.budget?{budget:spec.webResearch.budget}:{})}}:{})});
+      const boundary=this.boundary=await preparePiChatBoundary({workspace:spec.workspace,worktree:spec.worktree,mode:spec.mode,provider:spec.provider,model:spec.model,memorySource:spec.memorySource,sourceAgentDir:spec.sourceAgentDir,runtimeRoot:join(root,'runtime'),guardDir:join(root,'guard'),roleInstructions:spec.roleInstructions,recordReadRoots:spec.recordReadRoots,...(spec.readOnlyRoom?{readOnlyRoom:true}:{}),...(spec.chatDraft?{chatDraft:spec.chatDraft}:{}),capabilityGateway:spec.capabilityGateway,platformBrowser:spec.platformBrowser,evaluation:spec.evaluation,communityProfilePath:profile,nativeMemoryProfilePath:spec.nativeMemoryProfilePath ?? spec.communityProfilePath,...(spec.privacyProxy?{privacyProxy:spec.privacyProxy}:{}),...(spec.webResearch?{webResearch:{sourceDomains:spec.webResearch.sourceDomains,...(spec.webResearch.budget?{budget:spec.webResearch.budget}:{})}}:{})});
       this.checkOpen();
       // Mode selects the active tool boundary; it does not replace the pinned installation.
       // Read-only/native turns keep community permissions dormant and validate their identity.
@@ -64,6 +64,8 @@ export class PiRuntimeSupervisor extends EventEmitter {
       if((resumeFingerprint&&resumeFingerprint!==fingerprint)||(spec.expectedFingerprint&&spec.expectedFingerprint!==fingerprint))throw new Error('Pi runtime assembly changed; restore its configuration or create a new session');
       if(spec.permissionStatePath && isWithin(canonicalPath(spec.permissionStatePath),canonicalPath(spec.workspace)))throw new Error('Runtime permission state must be outside the workspace');
       const communityGrants = new CommunitySessionGrants(spec.permissionStatePath, JSON.stringify([spec.sessionId, canonicalPath(spec.workspace), fingerprint]));
+      // 宿主注入的环境变量（如平台会话 ID）先并入，再写内部令牌与装配标记，避免覆盖受控变量。
+      if(spec.env)Object.assign(boundary.env,spec.env);
       boundary.env.PI_CHAT_GATE_TOKEN=randomUUID();boundary.env.PI_RUNTIME_ASSEMBLY=fingerprint;
       if(recordBrowserSelection)boundary.env.PI_RUNTIME_BROWSER_PROFILE=spec.browserProfileId??"isolated";
       const sessionArgs:string[]=[];

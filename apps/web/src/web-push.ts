@@ -8,7 +8,8 @@ import { join } from "node:path";
 import webpush from "web-push";
 import { withHostMutex } from "@pi-agent/runtime-sessions";
 import type { ProjectedEvent, RuntimeSessionManager, SessionBinding } from "@pi-agent/runtime-sessions";
-import { isSelfHealSession } from './session-push-policy.js';
+import { MAIL_DIGEST_ROUTE } from './mail-digest-notification.js';
+import { deploymentNotices, isSelfHealSession } from './session-push-policy.js';
 
 export type NotificationKind = "reply" | "completed" | "failed" | "approval" | "reminder";
 export interface NotificationPreferences {
@@ -29,8 +30,12 @@ interface Device {
 interface Notice {
   id: string; sessionId: string; turnNo?: number; kind: NotificationKind;
   title: string; text: string; at: number; expires: number; messageId?: string;
-  /** 日程提醒：“全端推送”的自定义标题 / 正文 / 深链；其它通知没有这个字段 */
+  /** 非会话提醒：“全端推送”的自定义标题 / 正文 / 深链；其它通知没有这个字段 */
   reminder?: { title: string; body: string; url: string };
+}
+// 邮件日报由独立开关控制，入队和投递时都不受「日程提醒」影响。
+function reminderEnabled(device: Device, notice: Notice): boolean {
+  return notice.id.startsWith("mail-digest:") || device.preferences.reminder !== false;
 }
 interface Job { id: string; deviceId: string; notice: Notice; due: number; attempts: number }
 interface State {
@@ -240,10 +245,10 @@ export class WebPushService {
    * 进持久队列，和设备上的任务通知同一套重试与去重；到点前由 NoteReminders 调用。
    */
   remind(input: { id: string; title: string; body: string; url: string; at: number; expires: number }): void {
-    // 日程提醒（note-reminder:）与 runtime 升级自检失败（runtime-upgrade:）共用这条非会话推送通道
-    if (!/^(?:note-reminder|runtime-upgrade):/.test(input.id) || input.id.length > 500) throw new Error("提醒标识无效");
+    if (!/^(?:note-reminder|runtime-upgrade|mail-digest):/.test(input.id) || input.id.length > 500) throw new Error("提醒标识无效");
     if (!input.title.trim() || !input.body.trim()) throw new Error("提醒内容为空");
     const urlOk = input.id.startsWith("runtime-upgrade:") ? input.url === "/#/runtimes"
+      : input.id.startsWith("mail-digest:") ? input.url === "/" + MAIL_DIGEST_ROUTE
       : /^\/#\/notes(?:\/widget\/\d{4}-\d{2}-\d{2}(?:\/[A-Za-z0-9_-]+)?)?$/.test(input.url);
     if (!urlOk) throw new Error("提醒链接无效");
     if (!Number.isFinite(input.at) || !Number.isFinite(input.expires) || input.expires <= this.now()) return;
@@ -274,7 +279,7 @@ export class WebPushService {
     if (e.kind === "message" && e.role === "assistant" && (e.text?.trim() || e.attachments?.length)) {
       const turn = b.turns.find(t => t.turnNo === e.turnNo);
       // 新轮次的回复由最终交付通知承接；补齐期间不提前推送中间答案。
-      if (turn?.completionManaged) return;
+      if (turn?.completionManaged || turn?.suppressNotification) return;
       this.enqueue({ id: `reply:${id}:${e.key}`, sessionId: id, turnNo: e.turnNo, kind: "reply", title: b.title,
         text: e.text?.slice(0, 300) || "回复包含图片", at: Date.parse(e.recordedAt), expires: Date.parse(e.recordedAt) + TTL }, snapshot);
     } else if (e.kind === "approval" && e.status === "pending") {
@@ -292,8 +297,10 @@ export class WebPushService {
   }
   private collectBindingSession(b: SessionBinding, snapshot?: RecoverySnapshot): void {
     const id = b.platformSessionId;
+    for (const result of deploymentNotices(b)) this.enqueue({ ...result, sessionId: id, title: b.title, text: "",
+      expires: result.at + TTL }, snapshot);
     for (const turn of b.turns) {
-      if (turn.completionPending || turn.continuedBy || !["completed", "failed"].includes(turn.status) || !turn.endedAt) continue;
+      if (turn.suppressNotification || turn.completionPending || turn.continuedBy || !["completed", "failed"].includes(turn.status) || !turn.endedAt) continue;
       const at = Date.parse(turn.endedAt);
       if (at + TTL <= this.now()) continue;
       const message = this.opts.runtime.store.events(id).filter(e => e.turnNo === turn.turnNo && e.role === "assistant" && e.kind === "message" && !e.partial && !e.subagent && e.source !== "history").at(-1);
@@ -315,7 +322,7 @@ export class WebPushService {
     let work = 0, started = performance.now();
     for (const b of this.opts.runtime.store.allBindings()) {
       if (this.closed) return;
-      if (!this.eligible(b) || Math.max(Date.parse(b.lastActivityAt.at), ...b.turns.map(t => Date.parse(t.endedAt ?? t.startedAt ?? "") || 0)) < cutoff) continue;
+      if (!this.eligible(b) || Math.max(Date.parse(b.lastActivityAt.at), deploymentNotices(b).at(-1)?.at ?? 0, ...b.turns.map(t => Date.parse(t.endedAt ?? t.startedAt ?? "") || 0)) < cutoff) continue;
       // One authoritative binding snapshot per pass, not one disk read per event.
       for (const e of this.opts.runtime.store.events(b.platformSessionId).slice()) {
         if (Date.parse(e.recordedAt) >= cutoff && this.relevant(e)) this.collectBindingEvent(b, e, snapshot);
@@ -349,7 +356,7 @@ export class WebPushService {
         }
         const replyKey = notice.messageId ? digest(`${d.id}|${d.since}|${notice.messageId}`) : undefined;
         const merge = notice.kind === "completed" && !!replyKey;
-        const allowed = notice.kind === "reminder" ? d.preferences.reminder !== false : d.preferences[notice.kind] || merge && d.preferences.reply;
+        const allowed = notice.kind === "reminder" ? reminderEnabled(d, notice) : d.preferences[notice.kind] || merge && d.preferences.reply;
         s.seen[key] = this.now();
         if (!allowed) continue;
         // Suppress at the server: a userVisibleOnly push must display a notification.
@@ -391,7 +398,7 @@ export class WebPushService {
         const approvalValid = job.notice.kind !== "approval" || (job.notice.id.startsWith("input:")
           ? b?.status === "waiting-input" && !this.opts.runtime.pendingApprovals().some(a => a.platformSessionId === b.platformSessionId)
           : this.opts.runtime.pendingApprovals().some(a => `approval:${a.approvalId}` === job.notice.id));
-        const kindEnabled = device && (job.notice.kind === "reminder" ? device.preferences.reminder !== false
+        const kindEnabled = device && (job.notice.kind === "reminder" ? reminderEnabled(device, job.notice)
           : device.preferences[job.notice.kind] || job.notice.kind === "completed" && job.notice.messageId && device.preferences.reply);
         // Only a reading acknowledgement after this event suppresses it. A stale
         // heartbeat from a page just closed must not hide a new background message.
@@ -402,7 +409,7 @@ export class WebPushService {
         }
         try {
           await this.deliver(device, { id: job.notice.id, binding: digest(`${device.owner}|${device.since}`), sessionId: job.notice.sessionId, kind: job.notice.kind,
-            title: reminder ? reminder.title : job.notice.id.startsWith("input:") ? "需要你的处理" : labels[job.notice.kind],
+            title: reminder ? reminder.title : job.notice.id.startsWith("deploy:") ? (job.notice.kind === "failed" ? "部署失败，需要处理" : "部署成功") : job.notice.id.startsWith("input:") ? "需要你的处理" : labels[job.notice.kind],
             body: reminder ? reminder.body : `${b!.title || "会话"}${device.preferences.preview && job.notice.text ? `：${job.notice.text.slice(0, 160)}` : ""}`,
             url: reminder ? reminder.url : `/#/rt/${encodeURIComponent(job.notice.sessionId)}`, expiresAt: job.notice.expires, currentSession: reminder ? false : device.preferences.currentSession });
           this.transaction(s => { delete s.jobs[job.id]; (s.sent ??= {})[job.id] = this.now(); const d = s.devices[device.id]; if (d) { d.lastSuccess = this.now(); delete d.lastError; } });

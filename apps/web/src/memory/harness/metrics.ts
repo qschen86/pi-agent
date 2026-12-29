@@ -309,11 +309,15 @@ export function topicRows(topics: readonly Topic[], lines: readonly LedgerLine[]
 
 const HARNESS_NAME: Record<ProfessionalHarness, string> = { design: '设计 harness', dev: '研发 harness', security: '安全 harness' };
 
-export type AttentionKind = 'conflict' | 'scope' | 'uncertain' | 'needs-rule' | 'repeat' | 'repeat-leak' | 'repeat-suggest-rule' | 'false-positive' | 'observe-ready' | 'soft-sampling' | 'stale' | 'handoff' | 'handoff-conflict' | 'handoff-approved';
+export type AttentionKind = 'conflict' | 'scope' | 'uncertain' | 'needs-rule' | 'repeat' | 'repeat-leak' | 'repeat-suggest-rule' | 'false-positive' | 'observe-ready' | 'soft-sampling' | 'stale' | 'handoff' | 'handoff-conflict' | 'handoff-approved'
+  /** 记忆对齐（docs/requirements/memory-alignment）：首次扫描待确认 / 可能是你改口了 / 平台漏了 / runtime 之间说法不一 / 平台条目重复 / 修正没改成 */
+  | 'align-plan' | 'align-newer' | 'align-missing' | 'align-runtime' | 'align-duplicate' | 'align-failed';
 export interface AttentionItem {
   /** 稳定的键：每周复看用它判断「这一项以前提醒过没有」 */
   key: string; kind: AttentionKind; title: string; detail: string;
   topicId?: string; ruleId?: string; sessionId?: string; saidAt?: string; count?: number; at?: string;
+  /** 记忆对齐的事项编号（页面据此原地裁决） */
+  findingId?: string;
 }
 
 /** 软约束是不是主要问题：近 4 周软约束条目被重提 ≥ 3 次，或至少 2 次重提里软约束占一半以上。 */

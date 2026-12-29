@@ -8,27 +8,6 @@ function rtIdentitySummary(identity) {
   // 服务端用中文顿号拼的列表（如 Pi 的 provider 名）换成当前语言的分隔符
   return text ? text.split(" · ").map((part) => _t(part).split("、").join(_t("、"))).join(" · ") : "";
 }
-/* A single background check on settings entry; native CLI login owns credentials. */
-async function rtRecoverClaudeLogin(gen) {
-  if (ui.view !== "runtimes" || gen !== ui.rt.gen || !ui.rt.access?.control || ui.rt.busy || ui.rt.claudeAuthRecovery) return;
-  const p = ui.rt.profiles?.find(p => p.runtimeKind === "claude-code");
-  if (p?.state !== "needs-login") return;
-  ui.rt.claudeAuthRecovery = true;
-  ui.rt.busy = "probe-claude-code";
-  renderMain();
-  try {
-    await api("/api/runtime-profiles/claude-code/probe", { method: "POST", body: "{}" });
-    await rtLoadProfiles();
-  } catch (e) {
-    if (gen === ui.rt.gen && ui.view === "runtimes") ui.rt.error = `Claude Code：${e.message}`;
-  } finally {
-    ui.rt.claudeAuthRecovery = false;
-    if (ui.rt.busy === "probe-claude-code") ui.rt.busy = "";
-    if (gen === ui.rt.gen && ui.view === "runtimes") renderMain();
-  }
-}
-
-/* ------------------------------ 可视化连接与登录向导（无 CLI） ------------------------------ */
 
 const RT_AUTH_META = {
   codex: {
@@ -451,7 +430,7 @@ function rtSettingsDraft() {
 }
 
 function rtSettingsBody(src) {
-  const { enabledModelsByRuntime: _m, defaultSessionByRuntime: _d, quotaLowPromptByRuntime: _q, presentationPolicyByRuntime: _pp, updatedAt: _u, ...rest } = src;
+  const { codexAutoSelection: _auto, codexSelectionRevision: _rev, enabledModelsByRuntime: _m, defaultSessionByRuntime: _d, quotaLowPromptByRuntime: _q, presentationPolicyByRuntime: _pp, updatedAt: _u, ...rest } = src;
   return rest;
 }
 
@@ -578,7 +557,7 @@ async function rtLoadHistoryNow() {
 
 /**
  * 运行时配置面板（方向 A：清单收口 · 零 Tab）。
- * options.embedded 用在系统设置的「运行时接入」一行：不重复页头与「← 返回会话」。
+ * options.embedded 用在系统设置的「运行时配置」一行：不重复页头与「← 返回会话」。
  */
 function renderRuntimes(options = {}) {
   const embedded = options.embedded === true;
@@ -644,6 +623,12 @@ function renderRuntimes(options = {}) {
       h("div", { class: "settings-group-label" }, _t("运行时（点进去调整模型、权限与目录）")),
       h("div", { class: "card settings-rows rt-profiles", id: "rt-sec-profiles" },
         orderedKinds.map((k) => rtProfileListRow(k, byKind.get(k) || null, a)))),
+    h("div", { class: "card settings-rows" },
+      h("a", { class: "settings-row settings-row-link", href: "#/settings/runtimes/background-models" },
+        h("div", { class: "settings-row-text" },
+          h("span", { class: "settings-row-title" }, _t("后台模型调用")),
+          h("p", {}, _t("配置方案与场景分配"))),
+        h("span", { class: "settings-row-chev", "aria-hidden": "true" }, "›"))),
     rtGlobalSettingsSection(a),
     rtToolsSection(a),
     rtConfigSheet(a),
@@ -657,6 +642,33 @@ function rtProfileDefaultPermission(kind, p) {
   const activeId = (saved && options.some((x) => x.id === saved)) ? saved : (options.some((x) => x.id === builtin) ? builtin : (options[0]?.id || builtin));
   const active = options.find((x) => x.id === activeId) || p?.permissions || { id: activeId, label: activeId || _t("默认"), detail: "" };
   return { options, activeId, active, saved: saved || "" };
+}
+
+function rtCodexSelectionSetting(canEdit) {
+  const label = _t("自动选择模型与推理强度");
+  const save = async enabled => {
+    ui.rt.busy = "codex-auto-selection";
+    ui.rt.error = "";
+    renderMain();
+    try {
+      ui.rt.settings = await api("/api/runtime-profiles/codex/auto-selection", {
+        method: "PUT", body: JSON.stringify({ enabled })
+      });
+      if (typeof rtWriteCache === "function") rtWriteCache();
+      announce(enabled ? _t("已开启自动选模") : _t("已切换为仅推荐"));
+    } catch (error) {
+      ui.rt.error = error.message;
+    } finally {
+      ui.rt.busy = "";
+      renderMain();
+    }
+  };
+  return h("div", { class: "settings-row" },
+    h("div", { class: "settings-row-text" }, h("span", { class: "settings-row-title" }, label),
+      h("p", {}, _t("发送首条消息和确认开工时，仅向 Google Decision 2 发送预设的任务特征。开启后自动应用，关闭后仅推荐。开工后固定模型和推理强度。"))),
+    h("input", { type: "checkbox", role: "switch", class: "settings-switch", "aria-label": label,
+      "data-key": "rt-codex-auto-selection", checked: ui.rt.settings?.codexAutoSelection === true,
+      disabled: !canEdit || !!ui.rt.busy, onchange: ev => save(ev.target.checked) }));
 }
 
 // 下拉框和模型列表共用同一份有效默认值，避免平台设置与运行时推荐混淆。
@@ -704,6 +716,7 @@ function rtProfileAuthMeta(kind, p, a) {
 function rtProfileListRow(kind, p, a) {
   const meta = rtProfileAuthMeta(kind, p, a);
   const isAlert = rtIsAlertProfile(p, meta.authCap);
+  const isDisabled = typeof rtIsRuntimeDisabled === "function" && rtIsRuntimeDisabled(kind);
   const [st, sk] = p ? RT_PROFILE_STATE[p.state] || [p.state, ""] : [_t("未检查"), "warn"];
   const dotTone = !p ? "idle" : (sk === "ok" && !p.lastAuthFailure) ? "ok" : sk === "bad" ? "bad" : "warn";
   const defs = rtProfileModelDefaults(kind, p);
@@ -761,7 +774,7 @@ function rtProfileListRow(kind, p, a) {
   }
 
   return h("div", {
-    class: `settings-row rt-profile rt-profile-row${isAlert ? " is-alert" : ""}`,
+    class: `settings-row rt-profile rt-profile-row${isAlert ? " is-alert" : ""}${isDisabled ? " is-disabled" : ""}`,
     role: "button",
     tabindex: "0",
     "aria-label": RT_KIND[kind],
@@ -775,7 +788,8 @@ function rtProfileListRow(kind, p, a) {
     h("div", { class: "rt-row-main" },
       h("div", { class: "rt-row-top" },
         h("span", { class: "rt-row-name" }, RT_KIND[kind]),
-        badge(st, sk)),
+        badge(st, sk),
+        isDisabled ? badge(_t("已停用"), "") : null),
       h("div", { class: `rt-row-sub${isAlert ? " warn-text" : ""}` }, subText)),
     h("div", { class: "rt-row-right" },
       rightCtrl,
@@ -903,11 +917,12 @@ function rtConfigSheet(a) {
   if (sheet.type === "runtime") {
     const kind = sheet.kind;
     const p = (ui.rt.profiles || []).find((x) => x.runtimeKind === kind) || null;
+    const isDisabled = typeof rtIsRuntimeDisabled === "function" && rtIsRuntimeDisabled(kind);
     title = RT_KIND[kind] || kind;
     const [st, sk] = p ? RT_PROFILE_STATE[p.state] || [p.state, ""] : [_t("未检查"), "warn"];
     headExtra = [
       h("span", { class: `rt-glyph ${kind}`, "aria-hidden": "true" }, RT_GLYPH[kind]),
-      badge(st, sk),
+      [badge(st, sk), isDisabled ? badge(_t("已停用"), "") : null],
     ];
     body = rtRuntimeDetailBody(kind, p, a);
   } else if (sheet.type === "global-ws") {
@@ -1072,6 +1087,7 @@ function rtRuntimeDetailBody(kind, p, a) {
   const defaultsSection = p ? h("section", { class: "rt-detail-sec" },
     h("div", { class: "settings-group-label rt-sheet-group-label" }, _t("默认会话配置")),
     h("div", { class: "card settings-rows" },
+      kind === "codex" ? rtCodexSelectionSetting(canEditDefaults) : null,
       p.models.length ? h("div", { class: "settings-row" },
         h("div", { class: "settings-row-text" }, h("span", { class: "settings-row-title" }, _t("默认模型"))),
         canEditDefaults

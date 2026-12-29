@@ -57,7 +57,7 @@ export const WATCHED = [
   // runtime 侧读取生效合同的解析与注入（v2.3.6）：注入哪一版、token 入口、组件索引都由这里决定
   'packages/runtime-sessions/src/design-context.ts', 'packages/runtime-sessions/src/design-drift.ts',
   // 交付前自动打磨 L1 的浏览器端，以及放行它截图的那条白名单（v4.26）：谁改了它们都要留日志
-  'scripts/design-polish.mjs', 'scripts/design-polish-gate.mjs', 'scripts/design-polish-targets.mjs', 'packages/pi-runtime/src/screenshot-policy.mjs',
+  'scripts/design-polish.mjs', 'scripts/design-polish-gate.mjs', 'scripts/design-polish-targets.mjs', 'scripts/ui-evidence.mjs', 'scripts/lib/ui-change.mjs', 'packages/pi-runtime/src/screenshot-policy.mjs',
   TOKENS_FILE
 ];
 

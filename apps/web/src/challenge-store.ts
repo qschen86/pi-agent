@@ -32,7 +32,31 @@ export interface ChallengeChild {
   updatedAt: string;
 }
 
+interface Scoring {
+  deduction: number;
+  timing?: { until: string; from: string; minutes: number; extra: number };
+}
+
+function cleanClock(value: unknown): string {
+  if (typeof value !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) throw new ChallengeError("INPUT_INVALID", "请输入有效时间");
+  return value;
+}
+
+function cleanScoring(value: unknown): Scoring | undefined {
+  if (value == null) return undefined;
+  const rule = value as Scoring;
+  const deduction = cleanInt(rule.deduction, 1, 100, "默认倒扣");
+  if (rule.timing === undefined) return { deduction };
+  const until = cleanClock(rule.timing?.until);
+  const from = cleanClock(rule.timing.from);
+  if (from <= until) throw new ChallengeError("INPUT_INVALID", "起扣时间要晚于奖励截止时间");
+  return { deduction, timing: { until, from,
+    minutes: cleanInt(rule.timing.minutes, 1, 1440, "间隔分钟"),
+    extra: cleanInt(rule.timing.extra, 1, 100, "每次加扣") } };
+}
+
 export interface ChallengeGoal {
+  scoring?: Scoring;
   id: string;
   childId: string;
   title: string;
@@ -62,6 +86,8 @@ export interface ChallengeGift {
 }
 
 export interface ChallengeCheckin {
+  scored?: true;
+  actual?: string;
   id: string;
   childId: string;
   goalId: string;
@@ -431,15 +457,17 @@ export class ChallengeStore {
         const child = this.child(state, op["childId"]);
         if (state.goals.filter((g) => g.childId === child.id && g.active).length >= MAX_GOALS) throw new ChallengeError("LIMIT", "目标太多了，先删几个吧");
         const period = op["period"] === "weekly" ? "weekly" : "daily";
+        const scoring = cleanScoring(op["scoring"]);
         state.goals.push({
           id,
           childId: child.id,
           title: cleanText(op["title"], 20, "目标名称"),
           emoji: cleanEmoji(op["emoji"], "🌟"),
-          period,
+          period: scoring ? "daily" : period,
+          scoring,
           points: cleanInt(op["points"], 1, 100, "每次星星", 10),
-          bonus: cleanInt(op["bonus"], 0, 200, "完成奖励", 10),
-          target: cleanInt(op["target"], 1, 14, "目标次数", 1),
+          bonus: scoring ? 0 : cleanInt(op["bonus"], 0, 200, "完成奖励", 10),
+          target: scoring ? 1 : cleanInt(op["target"], 1, 14, "目标次数", 1),
           photoRequired: cleanBool(op["photoRequired"], true),
           active: true,
           createdAt: at,
@@ -448,7 +476,9 @@ export class ChallengeStore {
         return true;
       }
       case "goal.update": {
-        const goal = this.goal(state, op["goalId"]);
+        const current = this.goal(state, op["goalId"]);
+        const goal = { ...current };
+        if (op["scoring"] !== undefined) goal.scoring = cleanScoring(op["scoring"]);
         if (op["title"] !== undefined) goal.title = cleanText(op["title"], 20, "目标名称");
         if (op["emoji"] !== undefined) goal.emoji = cleanEmoji(op["emoji"], goal.emoji);
         if (op["period"] !== undefined) goal.period = op["period"] === "weekly" ? "weekly" : "daily";
@@ -457,7 +487,9 @@ export class ChallengeStore {
         if (op["target"] !== undefined) goal.target = cleanInt(op["target"], 1, 14, "目标次数");
         if (op["photoRequired"] !== undefined) goal.photoRequired = cleanBool(op["photoRequired"], goal.photoRequired);
         if (op["active"] !== undefined) goal.active = cleanBool(op["active"], goal.active);
+        if (goal.scoring) Object.assign(goal, { period: "daily", target: 1, bonus: 0 });
         goal.updatedAt = at;
+        Object.assign(current, goal);
         touchedGoals.add(goal.id);
         return true;
       }
@@ -511,22 +543,28 @@ export class ChallengeStore {
         const atIso = moment.toISOString();
         const dayKey = beijingDateKey(moment);
         const weekKey = beijingWeekOf(moment).key;
-        const count = state.checkins.filter((c) => c.goalId === goal.id && (goal.period === "daily" ? c.dayKey === dayKey : c.weekKey === weekKey)).length;
+        const count = state.checkins.filter((c) => c.goalId === goal.id && (goal.scoring || c.points > 0) && (goal.period === "daily" ? c.dayKey === dayKey : c.weekKey === weekKey)).length;
         if (count >= goal.target) {
           throw new ChallengeError("GOAL_FULL", goal.period === "daily" ? "今天的这个目标已经完成啦" : "这周的这个目标已经完成啦");
         }
+        // 时间只提供建议，家长确认的分值为准。模式变化后拒绝过期的离线操作。
+        const score = op["score"];
+        if (goal.scoring ? (!Number.isInteger(score) || Number(score) < -144000 || (Number(score) > 0 && score !== goal.points)) : score !== undefined) {
+          throw new ChallengeError("INPUT_INVALID", "请按当前任务规则重新记分");
+        }
+        const actual = goal.scoring?.timing && op["actual"] != null ? cleanClock(op["actual"]) : undefined;
         const photoId = op["photoId"] === undefined || op["photoId"] === null || op["photoId"] === "" ? undefined : cleanId(op["photoId"], "照片 id");
         if (photoId) {
           const photo = state.photos[photoId];
           if (!photo) throw new ChallengeError("PHOTO_MISSING", "照片还没上传好，请重试");
           if (photo.childId !== child.id) throw new ChallengeError("INPUT_INVALID", "照片不是这位小朋友的");
-        } else if (goal.photoRequired) {
+        } else if (goal.photoRequired && (!goal.scoring || Number(score) > 0)) {
           throw new ChallengeError("PHOTO_REQUIRED", "这个目标要拍照才能打卡");
         }
         const note = cleanOptionalText(op["note"], 60);
         const backfill = op["backfill"] === true;
         // 这次打卡的星星：默认用目标里设的值，打卡时可以改（1～100）。
-        const earned = op["points"] === undefined || op["points"] === null || op["points"] === "" ? goal.points : cleanInt(op["points"], 1, 100, "这次的星星");
+        const earned = goal.scoring ? Number(score) : op["points"] === undefined || op["points"] === null || op["points"] === "" ? goal.points : cleanInt(op["points"], 1, 100, "这次的星星");
         state.checkins.push({
           id,
           childId: child.id,
@@ -535,6 +573,7 @@ export class ChallengeStore {
           weekKey,
           at: atIso,
           points: earned,
+          ...(goal.scoring ? { scored: true as const, actual } : {}),
           bonus: 0,
           ...(photoId ? { photoId } : {}),
           ...(note ? { note } : {}),
@@ -676,7 +715,7 @@ export class ChallengeStore {
     if (!goal) return;
     const groups = new Map<string, ChallengeCheckin[]>();
     for (const checkin of state.checkins) {
-      if (checkin.goalId !== goalId) continue;
+      if (checkin.goalId !== goalId || goal.scoring || checkin.scored) continue;
       const key = goal.period === "daily" ? checkin.dayKey : checkin.weekKey;
       const list = groups.get(key);
       if (list) list.push(checkin);

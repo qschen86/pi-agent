@@ -4,10 +4,12 @@
  * - 硬盘容量守护（disk-guard）：每 5 分钟检查主机磁盘水位，低于警戒水位时按 4 档白名单安全清理，恢复到安全水位即停手，
  *   清理后仍触达严重水位时发送告警并给出大目录占比。
  *   白名单清完仍不到安全水位 = 「已清完」：之后 6 小时内、硬盘没再少 1 GB 就不再重复清理（避免每 5 分钟挤几百 KB），
- *   释放不足 100 MB 不算「已清理」也不发通知，改为提示白名单外的大头需要人手动处理。
+ *   释放不足 100 MB 不算「已清理」也不发通知，有可选项目才提醒查看清理建议。
  *
  * 硬红线：永不删除 `<guiRoot>/data`、`<guiRoot>/slots`、活跃/未归档会话的 worktree、以及有未提交或未合并改动的 worktree。
  */
+import { WorkspaceCleanup } from "./workspace-cleanup.js";
+import { DiskCleanup } from "./disk-cleanup.js";
 import { execFile } from "node:child_process";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { statfs } from "node:fs/promises";
@@ -34,6 +36,9 @@ export const HOST_GUARD_THRESHOLDS = {
   notifyCooldownMs: 60 * 60_000,
   /** 定期巡检周期：每 5 分钟 */
   pollIntervalMs: 5 * 60_000,
+  maintenanceIntervalMs: 24 * 60 * 60_000,
+  cacheGraceMs: 30 * 24 * 60 * 60_000,
+  cacheLimitBytes: 1 * GIB,
   /** 清理留痕最多保留条数 */
   maxHistory: 30,
   /** 各档宽限时间 */
@@ -104,7 +109,7 @@ export interface DiskReading {
   usedPercent: number;
 }
 
-export type DiskCleanupTier = "temp" | "deploy-logs" | "worktrees" | "artifacts";
+export type DiskCleanupTier = "temp" | "deploy-logs" | "worktrees" | "artifacts" | "caches" | "confirmed";
 
 export interface DiskCleanupAction {
   tier: DiskCleanupTier;
@@ -122,6 +127,9 @@ export interface DiskSkippedItem {
 export interface DiskUsageEntry {
   label: string;
   bytes: number;
+  growthBytes?: number;
+  count?: number;
+  incomplete?: boolean;
 }
 
 export interface DiskGuardRun {
@@ -132,6 +140,7 @@ export interface DiskGuardRun {
   after: DiskReading;
   status: "ok" | "cleaned" | "warn" | "critical";
   freedBytes: number;
+  removedBytes?: number;
   actions: DiskCleanupAction[];
   skipped: DiskSkippedItem[];
   topUsage?: DiskUsageEntry[];
@@ -185,6 +194,10 @@ export interface HostGuardNotify {
 
 interface PersistedState {
   schema: 1;
+  lastMaintenanceAt?: string;
+  lastUsage?: DiskUsageEntry[];
+  hourlyUsage?: { at: string; freeBytes: number; entries: DiskUsageEntry[] }[];
+  dailyUsage?: { at: string; freeBytes: number; entries: DiskUsageEntry[] }[];
   lastCheckAt: string | null;
   lastDisk: DiskReading | null;
   lastStatus: DiskGuardRun["status"] | null;
@@ -200,6 +213,8 @@ export interface HostGuardOptions {
   guiRoot?: string;
   /** 仓库根目录（.pi-worktrees 与 artifacts 所在） */
   repoRoot?: string;
+  /** 当前进程的上线版本，须与成功切换标记一致 */
+  deployedSha?: string;
   /** 临时目录（默认 /tmp） */
   tmpDir?: string;
   /** launchd LaunchAgents 目录（判断 com.pi-agent.web 是否安装） */
@@ -207,7 +222,9 @@ export interface HostGuardOptions {
   /** 用户主目录：给出白名单外的大头占用（不传则不统计，避免测试扫真实主目录） */
   homeDir?: string;
   /** 返回受保护的工作区路径（活跃 / 未归档 / 排队会话），这些目录绝不清理 */
-  protectedWorkspaces?: () => string[];
+  protectedWorkspaces?: (exceptIdleOwner?: string) => string[];
+  /** 只允许历史资源精简，不能据此删除工作目录。 */
+  idleWorktree?: (name: string) => boolean;
   /** 判断 .pi-worktrees/<name> 的会话归属状态：active 保护，archived 已归档残留，orphan 不在会话账中 */
   worktreeSessionState?: (name: string) => "active" | "archived" | "orphan";
   /** 服务通知回调 */
@@ -240,6 +257,12 @@ export function isDiskSafe(disk: DiskReading): boolean {
     && disk.usedPercent < HOST_GUARD_THRESHOLDS.diskSafeUsedPercent;
 }
 
+// 使用率采样会四舍五入到 0.1%，安全线要求严格小于阈值。
+export function diskGapBytes(disk: DiskReading): number {
+  const target = Math.floor(disk.totalBytes * (100 - HOST_GUARD_THRESHOLDS.diskSafeUsedPercent + 0.05) / 100) + 1;
+  return Math.max(0, Math.max(target, HOST_GUARD_THRESHOLDS.diskSafeFreeBytes) - disk.freeBytes);
+}
+
 export function isDiskCritical(disk: DiskReading): boolean {
   return disk.freeBytes < HOST_GUARD_THRESHOLDS.diskCriticalFreeBytes
     || disk.usedPercent >= HOST_GUARD_THRESHOLDS.diskCriticalUsedPercent;
@@ -267,7 +290,7 @@ export async function defaultReadDisk(): Promise<DiskReading | null> {
 function defaultExecAsync(file: string, args: string[], opts?: { timeoutMs?: number }): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   return new Promise((res) => {
     execFile(file, args, { encoding: "utf8", timeout: opts?.timeoutMs ?? 15_000, maxBuffer: 4 << 20 }, (error, stdout, stderr) => {
-      res({ ok: !error, stdout: stdout ?? "", stderr: stderr ?? "" });
+      res({ ok: !error, stdout: stdout ?? "", stderr: stderr || (error && (error.code !== 1 || error.killed) ? error.message : "") });
     });
   });
 }
@@ -288,31 +311,15 @@ async function defaultDirSizeBytes(path: string, exec: NonNullable<HostGuardOpti
     const st = lstatSync(path);
     if (!st.isDirectory()) return st.size;
   } catch {
-    return 0;
+    return -1;
   }
-  const r = await exec("/usr/bin/du", ["-sk", path], { timeoutMs: 5_000 });
+  const r = await exec("/usr/bin/du", ["-sk", path], { timeoutMs: 90_000 });
   if (r.ok) {
-    const kb = Number(r.stdout.trim().split(/\s+/)[0]);
+    const kb = Number(/^(\d+)\s/.exec(r.stdout.trim())?.[1]);
     if (Number.isFinite(kb) && kb >= 0) return kb * 1024;
   }
-  // 回退：轻量浅层统计（不跨 symlink，避免死循环）
-  let total = 0;
-  const walk = (dir: string, depth: number) => {
-    if (depth > 4) return;
-    let entries: string[] = [];
-    try { entries = readdirSync(dir); } catch { return; }
-    for (const name of entries.slice(0, 500)) {
-      try {
-        const full = join(dir, name);
-        const st = lstatSync(full);
-        if (st.isSymbolicLink()) continue;
-        if (st.isDirectory()) walk(full, depth + 1);
-        else total += st.size;
-      } catch { /* ignore */ }
-    }
-  };
-  walk(path, 0);
-  return total;
+  // 扫描失败不能把部分文件的大小记作全量，尤其不能用它计算次日增量。
+  return -1;
 }
 
 function safeRealpath(p: string): string {
@@ -480,9 +487,13 @@ export class HostGuardService {
   private readonly isPidAlive: (pid: number) => boolean;
   private readonly readDisk: () => Promise<DiskReading | null>;
   private readonly execAsync: NonNullable<HostGuardOptions["execAsync"]>;
+  private readonly measure: (path: string) => Promise<number>;
   private readonly dirSizeBytes: (path: string) => Promise<number>;
   private inflight: Promise<HostGuardSnapshot> | null = null;
   private persisted: PersistedState;
+  private readonly cleanup: DiskCleanup;
+  private readonly workspace: WorkspaceCleanup;
+  private applying = false;
 
   constructor(private readonly opts: HostGuardOptions) {
     this.statePath = join(opts.stateDir, "host-guard.json");
@@ -494,7 +505,12 @@ export class HostGuardService {
     this.isPidAlive = opts.isPidAlive ?? defaultPidAlive;
     this.readDisk = opts.readDisk ?? defaultReadDisk;
     this.execAsync = opts.execAsync ?? defaultExecAsync;
-    this.dirSizeBytes = opts.dirSizeBytes ?? ((p) => defaultDirSizeBytes(p, this.execAsync));
+    this.measure = opts.dirSizeBytes ?? ((p: string) => defaultDirSizeBytes(p, this.execAsync));
+    this.dirSizeBytes = async p => Math.max(0, await this.measure(p));
+    this.workspace = new WorkspaceCleanup(opts, this.guiRoot, this.tmpDir, this.now, this.execAsync, this.measure);
+    this.cleanup = new DiskCleanup(opts.homeDir, this.now, this.execAsync, path =>
+      isProtectedPath(path, [process.cwd(), this.guiRoot, opts.stateDir, ...(this.repoRoot ? [this.repoRoot] : []),
+        ...(opts.protectedWorkspaces?.() ?? [])]), this.workspace);
     this.persisted = this.load();
   }
 
@@ -502,6 +518,10 @@ export class HostGuardService {
     const raw = readJsonSafe<Partial<PersistedState>>(this.statePath);
     return {
       schema: 1,
+      lastMaintenanceAt: raw?.lastMaintenanceAt,
+      lastUsage: raw?.lastUsage,
+      hourlyUsage: Array.isArray(raw?.hourlyUsage) ? raw.hourlyUsage.slice(-168) : [],
+      dailyUsage: Array.isArray(raw?.dailyUsage) ? raw.dailyUsage.slice(-14) : [],
       lastCheckAt: typeof raw?.lastCheckAt === "string" ? raw.lastCheckAt : null,
       lastDisk: raw?.lastDisk && typeof raw.lastDisk.freeBytes === "number" ? raw.lastDisk : null,
       lastStatus: raw?.lastStatus ?? null,
@@ -526,7 +546,7 @@ export class HostGuardService {
 
   /** 只读快照：给 GET /api/self-heal 使用，不触发清理、不阻塞。 */
   snapshot(): HostGuardSnapshot {
-    this.persisted = this.load();
+    if (!this.inflight && !this.applying) this.persisted = this.load();
     const now = this.now();
     const supervisor = readSupervisorSnapshot({
       guiRoot: this.guiRoot,
@@ -550,7 +570,7 @@ export class HostGuardService {
       } else if (isDiskWarning(current)) {
         status = "watch";
         reason = `可用 ${formatBytes(current.freeBytes)}（已用 ${current.usedPercent}%），已触发警戒水位（20 GB / 88%）`;
-        if (this.persisted.exhausted) reason += "；能自动清的已清完，剩下的大头在白名单外，需要手动处理";
+        if (this.persisted.exhausted) reason += "；已完成自动清理";
       } else {
         status = "ok";
         reason = `可用 ${formatBytes(current.freeBytes)} / 共 ${formatBytes(current.totalBytes)}（已用 ${current.usedPercent}%）`;
@@ -598,8 +618,93 @@ export class HostGuardService {
     }
   }
 
+  private archiveQueue = Promise.resolve();
+  private archiving = false;
+
+  reclaimArchived(name: string) {
+    const task = this.archiveQueue.then(async () => {
+      if (this.inflight) await this.inflight.catch(() => undefined);
+      if (this.applying) return false;
+      this.archiving = true;
+      try {
+        const removed = await this.workspace.reclaimArchived(name);
+        if (removed) this.opts.log?.("归档后已回收工作副本 " + name);
+        return removed;
+      } catch (e) {
+        this.opts.log?.("保留归档副本 " + name + "：" + (e as Error).message);
+        return false;
+      } finally { this.archiving = false; }
+    });
+    this.archiveQueue = task.then(() => {});
+    return task;
+  }
+
+  private recordHourly(now: Date, current: DiskReading, rows: DiskUsageEntry[]) {
+    const history = this.persisted.hourlyUsage ?? [];
+    const prev = history.at(-1);
+    const entries: DiskUsageEntry[] = rows.map(({ growthBytes: _, ...row }) => {
+      const old = prev?.entries.find(e => e.label === row.label);
+      return old && !old.incomplete && !row.incomplete ? { ...row, growthBytes: row.bytes - old.bytes } : row;
+    });
+    this.persisted.hourlyUsage = [...history, { at: now.toISOString(), freeBytes: current.freeBytes, entries }].slice(-168);
+    const fastest = [...entries].sort((a, b) => (b.growthBytes ?? 0) - (a.growthBytes ?? 0))[0];
+    const hours = prev && (now.getTime() - Date.parse(prev.at)) / 3600000;
+    if (hours && hours >= 1 && hours <= 2 && fastest?.growthBytes && fastest.growthBytes >= 2 * GIB * hours && !isDiskWarning(current)) {
+      this.maybeNotify("host-guard:directory-growth", {
+        title: "目录占用增长较快", href: "#/settings/selfheal/disk",
+        body: `${fastest.label}在过去 ${hours.toFixed(1)} 小时增加了 ${formatBytes(fastest.growthBytes)}，硬盘剩余 ${formatBytes(current.freeBytes)}。`,
+      }, now, 6 * 3600000);
+    }
+  }
+
+  async scanDiskCleanup() {
+    const [{ items, retained }, usage] = await Promise.all([this.cleanup.scan(), this.workspace.usage()]);
+    const baseline = this.persisted.dailyUsage?.at(-1);
+    for (const row of usage) {
+      const prev = baseline?.entries.find(entry => entry.label === row.label);
+      if (prev && !prev.incomplete && !row.incomplete) row.growthBytes = row.bytes - prev.bytes;
+    }
+    const current = await this.readDisk();
+    return { current, gapBytes: current ? diskGapBytes(current) : null, items, retained, usage, baselineAt: baseline?.at };
+  }
+
+  async applyDiskCleanup(ids: string[]) {
+    if (this.inflight || this.applying || this.archiving) return null;
+    this.applying = true;
+    try {
+      const before = await this.readDisk();
+      if (!before) return null;
+      const result = await this.cleanup.apply(ids);
+      if (!result) return null;
+      const current = await this.readDisk();
+      const freedBytes = current ? Math.max(0, current.freeBytes - before.freeBytes) : null;
+      const { removed, skipped, failed } = result;
+      const at = this.now().toISOString();
+      const actions = removed.map(item => ({ tier: "confirmed" as const, label: item.name, path: item.path, bytes: item.bytes }));
+      const run: DiskGuardRun = {
+        id: "confirmed-" + at, at, trigger: "manual", before, after: current ?? before,
+        status: isDiskCritical(current ?? before) ? "critical" : removed.length ? "cleaned" : isDiskWarning(current ?? before) ? "warn" : "ok",
+        freedBytes: freedBytes ?? 0, removedBytes: actions.reduce((sum, a) => sum + a.bytes, 0), actions,
+        skipped: [
+          ...skipped.map(label => ({ tier: "confirmed" as const, label, reason: "项目有变化或无法确认闲置" })),
+          ...failed.map(label => ({ tier: "confirmed" as const, label, reason: "未清理完成，可能已删除部分文件" })),
+        ],
+        note: `按确认清理 ${removed.length} 项，跳过 ${skipped.length} 项${failed.length ? "，未完成 " + failed.length + " 项" : ""}。${freedBytes === null ? "暂时无法读取剩余空间" : "可用空间增加 " + formatBytes(freedBytes)}`,
+      };
+      this.persisted = this.load();
+      this.persisted.history = [...this.persisted.history, run].slice(-HOST_GUARD_THRESHOLDS.maxHistory);
+      this.persisted.lastDisk = current;
+      this.persisted.lastStatus = run.status;
+      this.persisted.lastCheckAt = at;
+      if (current && !isDiskWarning(current)) this.persisted.exhausted = null;
+      this.save();
+      return { current, gapBytes: current ? diskGapBytes(current) : null, freedBytes, removed: removed.length, skipped, failed };
+    } finally { this.applying = false; }
+  }
+
   /** 执行一轮主机进程 + 硬盘容量巡检（并发自动合并）。 */
   check(trigger: "periodic" | "manual" = "periodic"): Promise<HostGuardSnapshot> {
+    if (this.applying || this.archiving) return Promise.resolve(this.snapshot());
     if (!this.inflight) {
       this.inflight = this.runCheck(trigger).finally(() => { this.inflight = null; });
     }
@@ -642,34 +747,46 @@ export class HostGuardService {
       && nowMs - Date.parse(prevExhausted.at) < HOST_GUARD_THRESHOLDS.exhaustedBackoffMs
       && prevExhausted.freeBytes - before.freeBytes < HOST_GUARD_THRESHOLDS.exhaustedRecheckDropBytes
       && !(isDiskCritical(before) && !prevExhausted.critical);
-    const cleanupRan = warning && !backoff;
+    const maintenance = !this.persisted.lastMaintenanceAt || nowMs - Date.parse(this.persisted.lastMaintenanceAt) >= HOST_GUARD_THRESHOLDS.maintenanceIntervalMs;
+    const lastHour = this.persisted.hourlyUsage?.at(-1);
+    const hourly = !lastHour || nowMs - Date.parse(lastHour.at) >= 3600000;
+    if (hourly) {
+      const slimmed = await this.workspace.slimIdle().catch(() => []);
+      if (slimmed.length) {
+        this.opts.log?.("已精简闲置副本 " + slimmed.join(", "));
+        current = await this.readDisk() ?? current;
+      }
+    }
+    const cleanupRan = (warning && !backoff) || maintenance;
 
     if (cleanupRan) {
       const protectedSet = this.protectedPaths();
       const refreshDisk = async (): Promise<boolean> => {
         const latest = await this.readDisk();
         if (latest) current = latest;
-        return isDiskSafe(current);
+        return !maintenance && isDiskSafe(current);
       };
 
       // 第 1 档：临时残留（.pi-worktrees/verify-*、/tmp/pi-*）
       if (!(await this.cleanTempTier(nowMs, protectedSet, actions, skipped, refreshDisk))) {
         // 第 2 档：过期部署与门禁日志（保留最近 2 天）
         if (!(await this.cleanDeployRecordsTier(nowMs, actions, skipped, refreshDisk))) {
-          // 第 3 档：已归档且已合并的旧会话 worktree（及孤儿 / 残留目录）
-          if (!(await this.cleanMergedWorktreesTier(nowMs, isDiskCritical(current), protectedSet, actions, skipped, refreshDisk))) {
+          // 第 3 档：已合并或已上线的闲置副本、过期依赖模板与反向验证目录
+          if (!(await this.cleanWorkspaceTier(isDiskCritical(current), actions, skipped, refreshDisk))) {
             // 第 4 档：过期验收截图目录
             await this.cleanArtifactsTier(nowMs, isDiskCritical(current), actions, skipped, refreshDisk);
           }
         }
       }
+      await this.cleanCachesTier(nowMs, protectedSet, actions, skipped);
+      if (maintenance) this.persisted.lastMaintenanceAt = now.toISOString();
       const afterRead = await this.readDisk();
       if (afterRead) current = afterRead;
     }
 
     const actionBytes = actions.reduce((sum, a) => sum + a.bytes, 0);
     const deltaBytes = Math.max(0, current.freeBytes - before.freeBytes);
-    const freedBytes = Math.max(actionBytes, deltaBytes);
+    const freedBytes = deltaBytes;
     const meaningful = freedBytes >= HOST_GUARD_THRESHOLDS.minMeaningfulFreedBytes;
 
     // 清理跑完仍不安全 → 记为「白名单已清完」；回到警戒线以下就清掉这个标记
@@ -694,24 +811,57 @@ export class HostGuardService {
     const smallText = actions.length && !meaningful ? `（顺手清了 ${actions.length} 项零碎记录，约 ${formatBytes(freedBytes)}）` : "";
     const note = runStatus === "critical"
       ? (actions.length
-        ? `已按白名单清理 ${actions.length} 项（释放约 ${formatBytes(freedBytes)}），但可用空间仍仅 ${formatBytes(current.freeBytes)}（${current.usedPercent}%），需要人工处理`
-        : `未找到更多可安全自动清理的目录，当前可用仅 ${formatBytes(current.freeBytes)}（${current.usedPercent}%），需要人工处理`)
+        ? `已按白名单清理 ${actions.length} 项（释放约 ${formatBytes(freedBytes)}），但可用空间仍仅 ${formatBytes(current.freeBytes)}（${current.usedPercent}%）`
+        : `未找到更多可安全自动清理的目录，当前可用仅 ${formatBytes(current.freeBytes)}（${current.usedPercent}%）`)
       : runStatus === "cleaned"
         ? `已安全清理 ${actions.length} 项，释放约 ${formatBytes(freedBytes)}，可用空间 ${formatBytes(before.freeBytes)} → ${formatBytes(current.freeBytes)}（${current.usedPercent}%）${exhaustedNow ? "；白名单内能自动清的已清完，仍未回到安全水位" : ""}`
         : runStatus === "warn"
-          ? `硬盘在警戒水位（可用 ${formatBytes(current.freeBytes)} / ${current.usedPercent}%），白名单内能自动清的已清完${smallText}；剩下的大头在白名单外，需要手动处理${backoff ? "（硬盘再少 1 GB 或 6 小时后再自动清一次）" : ""}`
+          ? `硬盘在警戒水位（可用 ${formatBytes(current.freeBytes)} / ${current.usedPercent}%），白名单内能自动清的已清完${smallText}${backoff ? "（硬盘再少 1 GB 或 6 小时后再自动清一次）" : ""}`
           : `硬盘水位正常：可用 ${formatBytes(current.freeBytes)} / 共 ${formatBytes(current.totalBytes)}（已用 ${current.usedPercent}%）`;
 
-    const shouldRecord = trigger === "manual" || (actions.length > 0 && meaningful) || runStatus !== this.persisted.lastStatus;
+    const shouldRecord = maintenance || trigger === "manual" || (actions.length > 0 && meaningful) || runStatus !== this.persisted.lastStatus;
     const notifyCritical = runStatus === "critical" && this.canNotify("host-guard:disk-critical", now);
     const notifyExhausted = !notifyCritical && runStatus !== "critical" && exhaustedNow && isDiskWarning(current)
       && this.canNotify("host-guard:disk-exhausted", now, HOST_GUARD_THRESHOLDS.exhaustedNotifyCooldownMs);
     const notifyCleaned = !notifyExhausted && runStatus === "cleaned" && this.canNotify("host-guard:disk-cleaned", now);
 
     // 目录占用统计要跑 du，只在要留痕或要发通知时才算
-    const needUsage = runStatus === "critical" || runStatus === "warn" || (exhaustedNow && isDiskWarning(current));
+    const needUsage = maintenance || trigger === "manual" || runStatus === "critical" || runStatus === "warn" || (exhaustedNow && isDiskWarning(current));
     const topUsage = needUsage && (shouldRecord || notifyCritical || notifyExhausted) ? await this.measureTopUsage() : undefined;
     const manualUsage = needUsage && (shouldRecord || notifyCritical || notifyExhausted) ? await this.measureManualUsage() : undefined;
+
+    if (topUsage || manualUsage) {
+      const previous = new Map((this.persisted.lastUsage ?? []).map((entry) => [entry.label, entry.bytes]));
+      for (const entry of [...(topUsage ?? []), ...(manualUsage ?? [])]) {
+        const old = previous.get(entry.label);
+        if (old !== undefined && !entry.incomplete) entry.growthBytes = entry.bytes - old;
+      }
+      this.persisted.lastUsage = [...(topUsage ?? []), ...(manualUsage ?? [])].filter(e => !e.incomplete);
+    }
+
+    if (hourly) this.recordHourly(now, current, topUsage ?? await this.measureTopUsage());
+    const previousDay = this.persisted.dailyUsage?.at(-1);
+    if (maintenance && topUsage) {
+      const history = this.persisted.dailyUsage ?? [];
+      const entries = topUsage.filter(entry => entry.count !== undefined || entry.incomplete);
+      this.persisted.dailyUsage = [...history, { at: now.toISOString(), freeBytes: current.freeBytes, entries }].slice(-14);
+    }
+    // 5 分钟采样复用上一次日检基线。至少观察一小时，忽略小幅波动，避免频繁跑 du。
+    if (previousDay && !isDiskWarning(current)) {
+      const days = (nowMs - Date.parse(previousDay.at)) / HOST_GUARD_THRESHOLDS.maintenanceIntervalMs;
+      const drop = previousDay.freeBytes - current.freeBytes;
+      if (days >= 1 / 24 && days <= 2 && drop >= 3 * GIB) {
+        const loss = drop / days;
+        const predicted = current.freeBytes - loss;
+        if (predicted < HOST_GUARD_THRESHOLDS.diskWarnFreeBytes
+          || predicted <= current.totalBytes * (1 - HOST_GUARD_THRESHOLDS.diskWarnUsedPercent / 100)) {
+          this.maybeNotify("host-guard:disk-growth", {
+            title: "硬盘空间下降较快", href: "#/settings/selfheal/disk",
+            body: `过去 ${Math.round(days * 24)} 小时减少了 ${formatBytes(drop)}，剩余 ${formatBytes(current.freeBytes)}。按此速度一天内可能触发警戒。`,
+          }, now, HOST_GUARD_THRESHOLDS.maintenanceIntervalMs);
+        }
+      }
+    }
 
     if (shouldRecord) {
       const run: DiskGuardRun = {
@@ -722,6 +872,7 @@ export class HostGuardService {
         after: current,
         status: runStatus,
         freedBytes,
+        removedBytes: actionBytes,
         actions,
         skipped: skipped.slice(0, 20),
         ...(topUsage?.length ? { topUsage } : {}),
@@ -737,22 +888,25 @@ export class HostGuardService {
     this.persisted.lastStatus = runStatus;
 
     const topText = topUsage?.length
-      ? `\n主要占用：${topUsage.slice(0, 5).map((u) => `${u.label} ${formatBytes(u.bytes)}`).join("、")}`
+      ? `\n主要占用：${topUsage.slice(0, 5).map((u) => `${u.label} ${(u.incomplete ? "统计未完成" : formatBytes(u.bytes))}`).join("、")}`
       : "";
-    const manualText = manualUsage?.length
-      ? `\n白名单外的大头（需手动处理）：${manualUsage.map((u) => `${u.label} ${formatBytes(u.bytes)}`).join("、")}`
-      : "";
-    if (notifyCritical) {
-      const skipText = skipped.length ? `\n已跳过 ${skipped.length} 项受保护或未合并目录。` : "";
-      this.maybeNotify("host-guard:disk-critical", {
-        title: "硬盘可用空间严重不足",
-        body: `${note}${topText}${manualText}${skipText}`,
-      }, now);
-    } else if (notifyExhausted) {
-      this.maybeNotify("host-guard:disk-exhausted", {
-        title: "硬盘空间偏紧，需要手动清理",
-        body: `${note}${manualText || topText}`,
-      }, now, HOST_GUARD_THRESHOLDS.exhaustedNotifyCooldownMs);
+    if (notifyCritical || notifyExhausted) {
+      const candidates = await this.cleanup.candidates().catch(() => []);
+      const gap = formatBytes(diskGapBytes(current));
+      const summary = `已用 ${current.usedPercent}%，剩余 ${formatBytes(current.freeBytes)}。距安全水位还差约 ${gap}。`;
+      const detail = candidates.length
+        ? `自动清理后还有 ${candidates.length} 项可选，占用约 ${formatBytes(candidates.reduce((sum, item) => sum + item.bytes, 0))}，需确认后清理。`
+        : "已完成自动清理，暂无可确认清理的项目。";
+      const href = "#/settings/selfheal/disk";
+      if (notifyCritical) {
+        this.maybeNotify("host-guard:disk-critical", {
+          title: "硬盘可用空间严重不足", href, body: summary + detail + topText,
+        }, now);
+      } else if (candidates.length) {
+        this.maybeNotify("host-guard:disk-exhausted", {
+          title: "硬盘空间偏紧", href, body: summary + detail,
+        }, now, HOST_GUARD_THRESHOLDS.exhaustedNotifyCooldownMs);
+      }
     } else if (notifyCleaned) {
       const tierSummary = summarizeByTier(actions);
       this.maybeNotify("host-guard:disk-cleaned", {
@@ -780,6 +934,45 @@ export class HostGuardService {
       }
     }
     return out;
+  }
+
+  /** 此档只处理可重建的 HTTP 下载缓存。 */
+  private async cleanCachesTier(nowMs: number, protectedSet: readonly string[], actions: DiskCleanupAction[], skipped: DiskSkippedItem[]): Promise<void> {
+    if (!this.opts.homeDir) return;
+    for (const sub of ["Library/Caches/pip/http", "Library/Caches/pip/http-v2", ".cache/pip/http", ".cache/pip/http-v2"]) {
+      const root = join(this.opts.homeDir, sub);
+      if (!existsSync(root) || safeRealpath(root) !== resolve(root) || isProtectedPath(root, protectedSet)) continue;
+      const files: Array<{ path: string; bytes: number; time: number }> = [];
+      const walk = (dir: string): void => {
+        for (const name of readdirSync(dir)) {
+          const path = join(dir, name);
+          const st = lstatSync(path);
+          if (st.isSymbolicLink()) continue;
+          if (st.isDirectory()) walk(path);
+          else if (st.isFile()) files.push({ path, bytes: st.size, time: Math.max(st.mtimeMs, st.atimeMs) });
+        }
+      };
+      try { walk(root); } catch { continue; }
+      // lsof exit 1 with no diagnostics means no open files. Any uncertainty protects the cache.
+      const opened = await this.execAsync("/usr/sbin/lsof", ["-nP", "+D", root], { timeoutMs: 10_000 });
+      if (opened.ok || opened.stdout.trim() || opened.stderr.trim()) {
+        skipped.push({ tier: "caches", label: sub, reason: "缓存正在使用或无法确认占用状态" });
+        continue;
+      }
+      let total = files.reduce((sum, f) => sum + f.bytes, 0);
+      for (const file of files.sort((a, b) => a.time - b.time)) {
+        // At least one day of grace even above the capacity limit.
+        const age = nowMs - file.time;
+        if (age < 24 * 60 * 60_000 || (age < HOST_GUARD_THRESHOLDS.cacheGraceMs && total <= HOST_GUARD_THRESHOLDS.cacheLimitBytes)) continue;
+        try {
+          const st = lstatSync(file.path);
+          if (!st.isFile() || st.isSymbolicLink() || Math.max(st.mtimeMs, st.atimeMs) !== file.time) continue;
+          rmSync(file.path);
+          total -= file.bytes;
+          actions.push({ tier: "caches", label: "过期 pip HTTP 下载缓存", path: file.path, bytes: file.bytes });
+        } catch { /* Concurrent use or removal: leave it for the next sweep. */ }
+      }
+    }
   }
 
   private async cleanTempTier(
@@ -879,134 +1072,23 @@ export class HostGuardService {
     return false;
   }
 
-  private readWorktreeSessionState(name: string): "active" | "archived" | "orphan" | undefined {
-    if (!this.opts.worktreeSessionState) return undefined;
-    try {
-      return this.opts.worktreeSessionState(name);
-    } catch (e) {
-      this.opts.log?.(`读取 worktree 会话状态失败（${name}），保守保护：${(e as Error).message}`);
-      return "active";
-    }
-  }
-
-  private isEmptyWorktreeDir(dir: string): boolean {
-    try {
-      return readdirSync(dir).every((entry) => entry === ".git" || entry === ".DS_Store");
-    } catch {
-      return false;
-    }
-  }
-
-  private async isSessionBranchSafeToDrop(name: string): Promise<{ safe: boolean; branch?: string }> {
-    if (!this.repoRoot) return { safe: false };
-    const branch = `pi/${name}`;
-    const refRes = await this.execAsync("git", ["-C", this.repoRoot, "rev-parse", "--verify", `refs/heads/${branch}`], { timeoutMs: 5_000 });
-    if (!refRes.ok || !refRes.stdout.trim()) return { safe: true };
-    const mergedRes = await this.execAsync("git", ["-C", this.repoRoot, "merge-base", "--is-ancestor", `refs/heads/${branch}`, "main"], { timeoutMs: 5_000 });
-    return { safe: mergedRes.ok, branch };
-  }
-
-  private async cleanMergedWorktreesTier(
-    nowMs: number,
+  private async cleanWorkspaceTier(
     critical: boolean,
-    protectedSet: readonly string[],
     actions: DiskCleanupAction[],
     skipped: DiskSkippedItem[],
     refreshAndCheckSafe: () => Promise<boolean>,
   ): Promise<boolean> {
-    if (!this.repoRoot) return false;
-    const wtRoot = join(this.repoRoot, ".pi-worktrees");
-    if (!existsSync(wtRoot)) return false;
-    // 确认主仓库可用且存在 main 分支
-    const mainRef = await this.execAsync("git", ["-C", this.repoRoot, "rev-parse", "--verify", "refs/heads/main"], { timeoutMs: 5_000 });
-    if (!mainRef.ok) return false;
-
-    const graceMs = critical ? HOST_GUARD_THRESHOLDS.worktreeCriticalGraceMs : HOST_GUARD_THRESHOLDS.worktreeGraceMs;
-    const graceLabel = critical ? "1 小时" : "24 小时";
-    let entries: string[] = [];
-    try { entries = readdirSync(wtRoot).filter((n) => !n.startsWith("verify-") && !n.startsWith(".")).sort(); } catch { return false; }
-
-    for (const name of entries) {
-      const full = join(wtRoot, name);
-      if (!isSameOrChild(full, wtRoot)) continue;
-      let st;
-      try { st = lstatSync(full); } catch { continue; }
-      if (!st.isDirectory() || st.isSymbolicLink()) continue;
-
-      const sessionState = this.readWorktreeSessionState(name);
-      if (sessionState === "active" || isProtectedPath(full, protectedSet)) {
-        skipped.push({ tier: "worktrees", label: name, reason: "仍绑定活跃或未归档会话" });
-        continue;
-      }
-      // 已归档残留目录无需等 24h 宽限期；其余目录在普通/严重水位分别遵循 24h / 1h 宽限期
-      if (sessionState !== "archived" && nowMs - st.mtimeMs < graceMs) {
-        skipped.push({ tier: "worktrees", label: name, reason: `在 ${graceLabel}宽限期内` });
-        continue;
-      }
-
-      const emptyDir = this.isEmptyWorktreeDir(full);
-      const statusRes = emptyDir ? { ok: false, stdout: "", stderr: "" } : await this.execAsync("git", ["-C", full, "status", "--porcelain"], { timeoutMs: 8_000 });
-      if (emptyDir || !statusRes.ok) {
-        // 已归档残留或无会话绑定的空/损坏孤儿目录：确认对应 pi/<name> 分支不存在或已合入 main 即可安全清理
-        if (sessionState === "archived" || sessionState === "orphan") {
-          const branchCheck = await this.isSessionBranchSafeToDrop(name);
-          if (!branchCheck.safe) {
-            skipped.push({ tier: "worktrees", label: name, reason: "存在尚未合并进 main 的提交" });
-            continue;
-          }
-          const bytes = await this.dirSizeBytes(full);
-          const removed = await this.removeWorktreeOrDir(full);
-          if (!removed) {
-            skipped.push({ tier: "worktrees", label: name, reason: "移除 worktree 失败" });
-            continue;
-          }
-          if (branchCheck.branch) {
-            await this.execAsync("git", ["-C", this.repoRoot, "branch", "-d", branchCheck.branch], { timeoutMs: 5_000 });
-          }
-          const tag = sessionState === "archived" ? "已归档残留 worktree" : "空/损坏孤儿 worktree";
-          actions.push({ tier: "worktrees", label: `${tag} ${name}`, path: full, bytes });
+    const grace = critical ? HOST_GUARD_THRESHOLDS.worktreeCriticalGraceMs : HOST_GUARD_THRESHOLDS.worktreeGraceMs;
+    for await (const item of this.workspace.candidates(grace, skipped)) {
+      const tier = item.kind === "worktree" ? "worktrees" : item.kind === "template" ? "caches" : "temp";
+      const label = ({ worktree: "已合并副本", template: "旧依赖模板", reverse: "反向验证目录" })[item.kind] + " " + item.name;
+      try {
+        if (await this.workspace.remove(item, grace)) {
+          actions.push({ tier, label, path: item.path, bytes: item.bytes });
           if (await refreshAndCheckSafe()) return true;
-          continue;
-        }
-        skipped.push({ tier: "worktrees", label: name, reason: "无法确认 git 状态，保守跳过" });
-        continue;
-      }
-      if (statusRes.stdout.trim().length > 0) {
-        skipped.push({ tier: "worktrees", label: name, reason: "存在未提交改动" });
-        continue;
-      }
-
-      // 必须已合并进 main
-      const headRes = await this.execAsync("git", ["-C", full, "rev-parse", "--verify", "HEAD"], { timeoutMs: 5_000 });
-      const headSha = headRes.stdout.trim();
-      if (!headRes.ok || !headSha) {
-        skipped.push({ tier: "worktrees", label: name, reason: "无法读取 worktree HEAD" });
-        continue;
-      }
-      const mergedRes = await this.execAsync("git", ["-C", this.repoRoot, "merge-base", "--is-ancestor", headSha, "main"], { timeoutMs: 5_000 });
-      if (!mergedRes.ok) {
-        skipped.push({ tier: "worktrees", label: name, reason: "存在尚未合并进 main 的提交" });
-        continue;
-      }
-
-      // 读取分支名，以便清理后删掉已合并的 pi/* 分支
-      const branchRes = await this.execAsync("git", ["-C", full, "symbolic-ref", "--short", "HEAD"], { timeoutMs: 5_000 });
-      const branch = branchRes.ok ? branchRes.stdout.trim() : "";
-
-      const bytes = await this.dirSizeBytes(full);
-      const removed = await this.removeWorktreeOrDir(full);
-      if (!removed) {
-        skipped.push({ tier: "worktrees", label: name, reason: "移除 worktree 失败" });
-        continue;
-      }
-      if (branch && /^pi\//.test(branch)) {
-        await this.execAsync("git", ["-C", this.repoRoot, "branch", "-d", branch], { timeoutMs: 5_000 });
-      }
-      actions.push({ tier: "worktrees", label: `已合并旧 worktree ${name}`, path: full, bytes });
-      if (await refreshAndCheckSafe()) return true;
+        } else skipped.push({ tier, label, reason: "状态已变化或正在使用" });
+      } catch { skipped.push({ tier, label, reason: "移除失败" }); }
     }
-
-    await this.execAsync("git", ["-C", this.repoRoot, "worktree", "prune"], { timeoutMs: 5_000 });
     return false;
   }
 
@@ -1066,7 +1148,6 @@ export class HostGuardService {
   private async measureTopUsage(): Promise<DiskUsageEntry[]> {
     const candidates: Array<{ label: string; path: string }> = [
       ...(this.repoRoot ? [
-        { label: "会话 worktree (.pi-worktrees)", path: join(this.repoRoot, ".pi-worktrees") },
         { label: "构建与验收产物 (artifacts)", path: join(this.repoRoot, "artifacts") },
       ] : []),
       { label: "平台业务数据 (data)", path: join(this.guiRoot, "data") },
@@ -1074,11 +1155,11 @@ export class HostGuardService {
       { label: "部署队列记录 (when-idle)", path: join(this.guiRoot, "when-idle") },
       { label: "门禁记录 (test-gates)", path: join(this.guiRoot, "test-gates") },
     ];
-    const out: DiskUsageEntry[] = [];
+    const out = await this.workspace.usage();
     for (const item of candidates) {
       if (!existsSync(item.path)) continue;
-      const bytes = await this.dirSizeBytes(item.path);
-      if (bytes > 0) out.push({ label: item.label, bytes });
+      const bytes = await this.measure(item.path).catch(() => -1);
+      out.push(Number.isFinite(bytes) && bytes >= 0 ? { label: item.label, bytes } : { label: item.label, bytes: 0, incomplete: true });
     }
     return out.sort((a, b) => b.bytes - a.bytes);
   }
@@ -1109,9 +1190,14 @@ export class HostGuardService {
     };
     const lib = join(home, "Library");
     const candidates = [
-      ...listDirs(home, new Set(["Library", ".Trash"])),
-      ...listDirs(join(lib, "Application Support")),
-      ...["Caches", "Containers", "Developer", "Android"].map((n) => join(lib, n)).filter((p) => existsSync(p)),
+      ...listDirs(home, new Set(["Library", ".Trash", ".cache", ".android"])),
+      ...listDirs(join(home, ".cache")),
+      ...listDirs(join(home, ".android")),
+      ...listDirs(join(lib, "Android")),
+      ...listDirs(join(lib, "Caches")),
+      ...listDirs(join(lib, "Application Support", "Google")),
+      ...listDirs(join(lib, "Application Support"), new Set(["Google"])),
+      ...["Containers", "Developer"].map((n) => join(lib, n)).filter((p) => existsSync(p)),
     ].filter((p) => !isPlatformAncestor(p));
     if (!candidates.length) return [];
     // 一次 du 全部候选；没权限的目录 du 会报错但其余行照常输出
@@ -1137,6 +1223,8 @@ function combineStatus(a: HostGuardStatus, b: HostGuardStatus): HostGuardStatus 
 }
 
 const TIER_LABEL: Record<DiskCleanupTier, string> = {
+  confirmed: "确认清理",
+  caches: "过期下载缓存",
   temp: "临时残留",
   "deploy-logs": "过期部署/门禁记录",
   worktrees: "已合并旧 worktree",

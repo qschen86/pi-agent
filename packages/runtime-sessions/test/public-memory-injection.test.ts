@@ -1,13 +1,16 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { USER_MESSAGE_MARK, prependPlatformPreamble, userVisiblePrompt } from "../src/platform-skills.js";
 import { originOf } from "../src/message-origin.js";
 import { RuntimeSessionManager } from "../src/manager.js";
 import { FakeDriver, until, tick } from "./fake-driver.js";
 
 const MEMORY = "【平台公共记忆】以下是用户亲自确认过的规则。\n全局：\n- 回复使用中文。";
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe("prependPlatformPreamble / userVisiblePrompt", () => {
   it("memory-only preamble keeps the user's words recoverable", () => {
@@ -45,6 +48,15 @@ describe("dispatch", () => {
   afterEach(async () => { mgr.shutdown(); await tick(35); rmSync(dir, { recursive: true, force: true }); });
   const create = (key: string, prompt: string, extra: Record<string, unknown> = {}) =>
     mgr.create({ idempotencyKey: key, runtimeKind: "codex", workspace: ws, title: "t", prompt, confirmedProfileVersion: mgr.profile("codex")!.checkedAt, ...extra } as never, "test");
+
+  it("部署轮由宿主给出统一入口和本会话 ID，旧工作区也不依赖本地脚本", async () => {
+    const { session } = await create("deploy-entry", "部署上线");
+    await until(() => driver.turns.length === 1);
+    const args = driver.turns[0]!.args;
+    expect(args.roleInstructions).toContain(`/current/scripts/deploy-when-idle.mjs" request-from "$PWD" --ref HEAD --notify-session ${session.platformSessionId}`);
+    expect(userVisiblePrompt(args.prompt)).toBe("部署上线");
+    driver.turns[0]!.finish({ status: "completed" });
+  });
 
   it("first turn: memory goes in front, the session still shows the user's words, a notice says how many were loaded; later turns get nothing", async () => {
     mgr.setPublicMemoryProvider((ctx) => { seen.push(ctx); return { text: MEMORY, count: 1 }; });
@@ -212,7 +224,7 @@ describe("dispatch", () => {
       seenExclude.push([...ctx.excludeTopicIds]);
       const items: Array<{ id: string; text: string }> = [];
       if (/部署|上线/.test(ctx.prompt) && !ctx.excludeTopicIds.includes("t-deploy")) items.push({ id: "t-deploy", text: "- 部署必须走空闲队列。" });
-      if (/小朋友|作业/.test(ctx.prompt) && !ctx.excludeTopicIds.includes("t-family")) items.push({ id: "t-family", text: "- 小朋友是三年级小明。" });
+      if (/小朋友|作业/.test(ctx.prompt) && !ctx.excludeTopicIds.includes("t-family")) items.push({ id: "t-family", text: "- 小朋友是小学小明。" });
       if (/按钮|样式|备用域名/.test(ctx.prompt) && !ctx.excludeTopicIds.includes("t-ui")) items.push({ id: "t-ui", text: "- 按钮不要被键盘遮挡。" });
       if (!items.length) return { active: true, block: null };
       return { active: true, block: { text: `【平台公共记忆】本轮相关长期要求：\n${items.map((x) => x.text).join("\n")}`, count: items.length, topicIds: items.map((x) => x.id) } };
@@ -261,7 +273,7 @@ describe("dispatch", () => {
     // 第 6 轮人发消息提到小朋友和按钮：家庭 + 界面场景中途都能补载
     await mgr.sendTurn(pid, { idempotencyKey: "pm-sup-06", prompt: "给小朋友做作业页调整按钮样式", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
     await until(() => driver.turns.length === 6);
-    expect(driver.turns[5]!.args.prompt).toContain("小朋友是三年级小明");
+    expect(driver.turns[5]!.args.prompt).toContain("小朋友是小学小明");
     expect(driver.turns[5]!.args.prompt).toContain("按钮不要被键盘遮挡");
     expect(userVisiblePrompt(driver.turns[5]!.args.prompt)).toBe("给小朋友做作业页调整按钮样式");
     expect(injected.at(-1)).toEqual({ turnNo: 6, kind: "supplement", topicIds: ["t-family", "t-ui"] });

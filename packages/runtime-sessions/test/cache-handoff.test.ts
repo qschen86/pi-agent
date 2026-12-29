@@ -3,9 +3,10 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RuntimeSessionManager } from "../src/manager.js";
 import { QUOTA_RESUME_PROMPT } from "../src/quota-resume.js";
+import { permissionOptions } from "../src/permissions.js";
 import { assessCacheHandoff, assessLargeContext, buildTranscript, cacheTtl, estimateContextTokens, handoffTail, handoffTitle } from "../src/cache-handoff.js";
 import type { ProjectedEvent, UsageRecord } from "../src/types.js";
 import { FakeDriver, until, tick } from "./fake-driver.js";
@@ -17,6 +18,9 @@ const plain = (o: { endedAgoMs?: number } = {}) => ({
   runtimeKind: "claude-code" as const, turns: [{ turnNo: 1, status: "completed" as const, operationId: "op", promptPreview: "", clientMessageId: "c", ...(o.endedAgoMs !== undefined ? { endedAt: new Date(NOW - o.endedAgoMs).toISOString() } : {}) }],
   nativeSessionId: "n-1", status: "idle" as const
 });
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe("缓存保留时间表", () => {
   it("按 runtime 和模型给出判定线", () => {
@@ -173,6 +177,22 @@ function makeCold(id: string, contextTokens = 400_000) {
 const key = () => `h-${randomUUID()}`;
 
 describe("handoffSession：新开会话接续并归档旧会话", () => {
+  it("内部自愈接力仍为内部会话，保留 worktree 且幂等重放不重复创建", async () => {
+    const id = await startSession({ internal: true });
+    end(1, { status: "completed" });
+    await until(() => binding(id).status === "idle");
+    const wt = join(dir, "internal-wt"); mkdirSync(wt);
+    writeFileSync(join(wt, "commit-marker"), "existing fix");
+    mgr.store.updateBinding(id, (x) => { x.worktree = { repoRoot: ws, path: wt, branch: "pi/rt-aaaaaaaaaaaaaaaa", baseRef: "main", baseCommit: "abc", subdir: "" }; }, undefined, { bump: false });
+    const input = { idempotencyKey: key(), prompt: "只继续部署", reason: "relay" as const, relay: { runtimeKind: "codex" as const } };
+    const a = await mgr.handoffSession(id, input, "self-heal");
+    const b = await mgr.handoffSession(id, input, "self-heal");
+    expect(a.session.internal).toBe(true);
+    expect(b.session.platformSessionId).toBe(a.session.platformSessionId);
+    expect(a.session.worktree?.path).toBe(wt);
+    expect(binding(id).worktree).toBeUndefined();
+    expect(readFileSync(join(wt, "commit-marker"), "utf8")).toBe("existing fix");
+  });
   it("新会话沿用设置和待办关联、带上接续说明；旧会话归档、不标完成待办、worktree 转给新会话不删", async () => {
     const id = await startSession({ noteRef: { noteId: "note-1" }, capabilityGateway: true });
     end(1, { status: "completed" });
@@ -271,11 +291,11 @@ describe("handoffSession：新开会话接续并归档旧会话", () => {
 });
 
 describe("手动接力：不看缓存冷不冷，可以换 runtime", () => {
-  it("缓存还热的会话也能接力；换成 claude-code，worktree 转给新会话不删，首条消息说明是手动接力，模型权限不沿用旧会话", async () => {
-    const claude = new FakeDriver("claude-code");
+  it("缓存还热的会话也能接力；换成 pi，worktree 转给新会话不删，首条消息说明是手动接力，模型权限不沿用旧会话", async () => {
+    const claude = new FakeDriver("pi");
     mgr.shutdown();
-    mgr = new RuntimeSessionManager({ dataDir: join(dir, "data2"), drivers: { codex: driver, "claude-code": claude }, skipRecovery: true });
-    mgr.updateSettings({ workspaceRoots: [ws] }, "local"); await mgr.probe("codex"); await mgr.probe("claude-code");
+    mgr = new RuntimeSessionManager({ dataDir: join(dir, "data2"), drivers: { codex: driver, "pi": claude }, skipRecovery: true });
+    mgr.updateSettings({ workspaceRoots: [ws] }, "local"); await mgr.probe("codex"); await mgr.probe("pi");
     const id = await startSession({ noteRef: { noteId: "note-9" }, model: undefined });
     end(1, { status: "completed" }); await until(() => binding(id).status === "idle");
     const wt = join(dir, "wt2"); mkdirSync(wt); const marker = join(wt, "unsaved.txt"); writeFileSync(marker, "未提交");
@@ -284,13 +304,13 @@ describe("手动接力：不看缓存冷不冷，可以换 runtime", () => {
 
     const archivedEvents: Array<{ noteId?: string }> = [];
     mgr.on("archived", (e: { noteId?: string }) => archivedEvents.push(e));
-    const r = await mgr.handoffSession(id, { idempotencyKey: key(), prompt: "接着做", reason: "relay", relay: { runtimeKind: "claude-code" } }, "local");
+    const r = await mgr.handoffSession(id, { idempotencyKey: key(), prompt: "接着做", reason: "relay", relay: { runtimeKind: "pi" } }, "local");
     const nid = r.session.platformSessionId;
-    expect(binding(nid)).toMatchObject({ runtimeKind: "claude-code", noteRef: { noteId: "note-9" }, handoff: { reason: "relay", from: { platformSessionId: id } } });
+    expect(binding(nid)).toMatchObject({ runtimeKind: "pi", noteRef: { noteId: "note-9" }, handoff: { reason: "relay", from: { platformSessionId: id } } });
     expect(binding(nid).worktree).toMatchObject({ path: wt, branch: "pi/rt-aaaaaaaaaaaaaaaa" });
     await until(() => claude.turns.length === 1);
     const prompt = claude.turns[0]!.args.prompt;
-    expect(prompt).toContain("【平台接力】"); expect(prompt).toContain("codex 换成 claude-code"); expect(prompt).not.toContain("缓存已经过期");
+    expect(prompt).toContain("【平台接力】"); expect(prompt).toContain("codex 换成 pi"); expect(prompt).not.toContain("缓存已经过期");
     expect(binding(id).archived).toBe(true);
     expect(binding(id).worktree).toBeUndefined();
     expect(binding(id).handoff?.to?.platformSessionId).toBe(nid);
@@ -360,5 +380,80 @@ describe("额度恢复后的自动续跑", () => {
     const waiting = [a, b].filter(id => !binding(id).archived);
     expect(waiting).toHaveLength(1);
     expect(Date.parse(binding(waiting[0]!).quotaResume!.scheduledFor)).toBeGreaterThan(Date.now() + 2 * 60_000);
+  });
+});
+
+describe("接续带上「本会话全部批准」", () => {
+  /** 在当前这一轮里点一次「本会话全部批准」 */
+  async function grantSession(id: string, turnIdx: number) {
+    const ask = driver.turns[turnIdx]!.sink.approval({ nativeRequestId: `g-${turnIdx}`, kind: "command", title: "运行命令", action: "ls", scope: "", source: "Codex", params: { c: 1 } });
+    const a = mgr.pendingApprovals().find(x => x.nativeRequestId === `g-${turnIdx}`)!;
+    mgr.decideApproval(id, a.approvalId, { approve: true, paramsDigest: a.paramsDigest, turnNo: binding(id).turns.at(-1)!.turnNo, scope: "session" }, "owner");
+    await ask;
+    return a.approvalId;
+  }
+  const firstToolCall = (idx: number) => driver.turns[idx]!.sink.approval({ nativeRequestId: `first-${idx}`, kind: "command", title: "运行命令", action: "cat handoff.md", scope: "", source: "Codex", params: { c: 2 } });
+
+  it("额度恢复后新开的会话第一条工具请求直接放行，不再卡在审批上；审计记下授权来源", async () => {
+    const id = await startSession();
+    const grantId = await grantSession(id, 0);
+    end(1, { status: "failed", reason: "You’ve hit your usage limit.", code: "usageLimitExceeded" });
+    await until(() => !!binding(id).quotaResume);
+    makeCold(id);
+    windows = [{ label: "5 小时窗口", usedPercent: 3, resetsAt: new Date(Date.now() + 5 * H).toISOString() }];
+    mgr.store.updateBinding(id, x => { x.quotaResume!.scheduledFor = new Date(Date.now() - 1000).toISOString(); }, undefined, { bump: false });
+    (mgr as unknown as { setQuotaTimer(pid: string, at: number): void }).setQuotaTimer(id, Date.now());
+    await until(() => driver.turns.length === 2, 4000);
+    const nid = mgr.store.allBindings().find(b => b.platformSessionId !== id)!.platformSessionId;
+    expect(binding(nid).approvalGrant).toMatchObject({ approvalId: grantId, grantedBy: "owner", carriedFrom: id });
+    await expect(firstToolCall(1)).resolves.toMatchObject({ approve: true });
+    expect(mgr.pendingApprovals().filter(x => x.platformSessionId === nid)).toHaveLength(0);
+    const audits = readFileSync(join(mgr.store.dir, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l) as Record<string, unknown>);
+    expect(audits.some(e => e.type === "approval-session-grant-carried" && e.platformSessionId === nid && e.fromPlatformSessionId === id)).toBe(true);
+  });
+
+  it("手动新开接续同样带上；新会话里撤销只影响新会话", async () => {
+    const id = await startSession();
+    await grantSession(id, 0);
+    end(1, { status: "completed" }); await until(() => binding(id).status === "idle");
+    makeCold(id);
+    const r = await mgr.handoffSession(id, { idempotencyKey: key(), prompt: "继续", reason: "manual" }, "local");
+    const nid = r.session.platformSessionId;
+    await until(() => driver.turns.length === 2);
+    await expect(firstToolCall(1)).resolves.toMatchObject({ approve: true });
+    mgr.revokeApprovalGrant(nid, "owner");
+    const again = driver.turns[1]!.sink.approval({ nativeRequestId: "after-revoke", kind: "command", title: "运行命令", action: "ls", scope: "", source: "Codex", params: { c: 3 } });
+    const p = mgr.pendingApprovals().find(x => x.nativeRequestId === "after-revoke")!;
+    expect(p.state).toBe("pending");
+    mgr.decideApproval(nid, p.approvalId, { approve: false, paramsDigest: p.paramsDigest, turnNo: 1 }, "owner");
+    await expect(again).resolves.toMatchObject({ approve: false });
+  });
+
+  it("换权限档的接力不带：新会话第一条工具请求照样等人审批", async () => {
+    const id = await startSession();
+    await grantSession(id, 0);
+    end(1, { status: "completed" }); await until(() => binding(id).status === "idle");
+    const other = permissionOptions("codex").find(o => o.id !== binding(id).permissionMode)!.id;
+    const r = await mgr.handoffSession(id, { idempotencyKey: key(), prompt: "接着做", reason: "relay", relay: { runtimeKind: "codex", permissionMode: other } }, "local");
+    const nid = r.session.platformSessionId;
+    expect(binding(nid).approvalGrant).toBeUndefined();
+    await until(() => driver.turns.length === 2);
+    const ask = firstToolCall(1);
+    const p = mgr.pendingApprovals().find(x => x.nativeRequestId === "first-1")!;
+    expect(p).toMatchObject({ platformSessionId: nid, state: "pending" });
+    mgr.decideApproval(nid, p.approvalId, { approve: false, paramsDigest: p.paramsDigest, turnNo: 1 }, "owner");
+    await ask;
+  });
+
+  it("换 runtime 的接力不带", async () => {
+    const claude = new FakeDriver("pi");
+    mgr.shutdown();
+    mgr = new RuntimeSessionManager({ dataDir: join(dir, "data3"), drivers: { codex: driver, "pi": claude }, skipRecovery: true });
+    mgr.updateSettings({ workspaceRoots: [ws] }, "local"); await mgr.probe("codex"); await mgr.probe("pi");
+    const id = await startSession();
+    await grantSession(id, 0);
+    end(1, { status: "completed" }); await until(() => binding(id).status === "idle");
+    const r = await mgr.handoffSession(id, { idempotencyKey: key(), prompt: "接着做", reason: "relay", relay: { runtimeKind: "pi" } }, "local");
+    expect(binding(r.session.platformSessionId).approvalGrant).toBeUndefined();
   });
 });

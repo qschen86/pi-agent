@@ -12,7 +12,7 @@ export type Row = Record<string, unknown> & { at?: string; event_id?: string; ev
 /** Completion windows, never a claim of packet-level bandwidth or complete network capture. */
 export function networkStats(rows: Row[]): Array<Record<string, unknown> & {page:string}> {
   const groups = new Map<string, Record<string, unknown> & {page:string}>();
-  const sums = ['api_started','api_dispatched','api_finished','api_failed','api_cancelled','api_timeouts','resource_count','zero_transfer_resources','transfer_bytes','encoded_bytes','decoded_bytes','headers_ms','queue_ms','sse_created','sse_opens','sse_reconnects','sse_errors','sse_messages','sse_data_bytes','sse_untracked'];
+  const sums = ['api_started','api_dispatched','api_finished','api_failed','api_cancelled','api_timeouts','resource_count','zero_transfer_resources','transfer_bytes','encoded_bytes','decoded_bytes','headers_ms','queue_ms','sse_created','sse_opens','sse_reconnects','sse_expected_reconnects','sse_errors','sse_messages','sse_data_bytes','sse_untracked'];
   for (const r of dedupe(rows)) {
     if (r.event_name !== 'network_window' || !r['extra'] || typeof r['extra'] !== 'object') continue;
     const c = (r['context'] ?? {}) as Record<string, unknown>, x = r['extra'] as Record<string, unknown>;

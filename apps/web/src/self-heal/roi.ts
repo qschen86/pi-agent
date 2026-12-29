@@ -11,7 +11,7 @@
  * - 已经分析过的结论不重复花钱分析，只参与排序；频次变了就按新频次重算收益。
  */
 import { invokeStructured, type ModelInvocationPort, type RoleModelConfig } from "@pi-agent/model-port";
-import { deepSeekCostUsd } from "../deepseek-usage.js";
+import { invocationCostUsd } from "../deepseek-usage.js";
 import { invocationDoctor, type HealDoctor } from "./doctors.js";
 import { roleConfig, type Classification } from "./policy.js";
 import type { BoardSettings, Impact } from "./store.js";
@@ -142,9 +142,9 @@ export async function judgeLoss(port: ModelInvocationPort | undefined, settings:
   if (!port) return { ok: false, error: "没有可用的模型", costUsd: 0 };
   const config: RoleModelConfig = roleConfig("selfHealBenefit", settings);
   const result = await invokeStructured<Record<string, any>>(port, config, { system: LOSS_SYSTEM, prompt: `${LOSS_OUTPUT}\n\n问题（数据）：${lossText(input)}` }, validateLoss, now);
-  const costUsd = result.usage ? deepSeekCostUsd(config.model, result.usage, now()) : 0;
+  const costUsd = invocationCostUsd(result, config.model, now());
   const doctor = invocationDoctor("benefit", "收益分析医生", config, result);
   if (!result.ok) return { doctor, ok: false, error: (result.attempts ?? []).map((a) => a.error).filter(Boolean).join("; ").slice(0, 300) || "判收益失败", costUsd };
   const v = result.value!;
-  return { doctor, ok: true, value: { lossTier: v["lossTier"] as LossTier, reason: String(v["reason"]).trim() }, costUsd, model: `${config.provider}/${config.model}` };
+  return { doctor, ok: true, value: { lossTier: v["lossTier"] as LossTier, reason: String(v["reason"]).trim() }, costUsd, model: doctor.requestedModel ?? `${config.provider}/${config.model}` };
 }

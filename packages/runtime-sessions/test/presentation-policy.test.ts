@@ -21,6 +21,10 @@ describe("平台表达规范：页面区块排布用 wireframe", () => {
     expect(PRESENTATION_POLICY).toContain("要放到 GitHub 等平台外的文档只用 ```mermaid 和表格，不用平台自有的 ```layers、```flow、```wireframe");
   });
 
+  it("flow 写法教模型把转人工写成流程外出口", () => {
+    expect(PRESENTATION_POLICY).toContain("箭头后面直接写出口名，会画成判断旁的出口小框");
+  });
+
   it("规范正文里的三个反引号不放行首", () => {
     for (const line of PRESENTATION_POLICY.split("\n")) expect(line.startsWith("```")).toBe(false);
   });

@@ -1,14 +1,15 @@
 /** 长命令预执行守卫：按命令形状识别“无界递归扫描”，命中就拒绝并给替代写法。启发式防呆，不是沙箱。 */
 import { isAbsolute, join, normalize } from 'node:path';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
+import { accessSync, constants as fsConstants, statSync } from 'node:fs';
 
 const HOME_EXACT = /^(?:~|\$HOME|\$\{HOME\})\/?$/;
 const HOME_DEEP = /^(?:~|\$HOME|\$\{HOME\})\//;
 const USER_HOME = /^\/Users\/[^/]+\/?$/;
 /** 整盘/系统级起点：扫这些目录一律拒绝。 */
 const ROOTISH = new Set(['/', '/Users', '/Volumes', '/System', '/Library', '/Applications', '/opt', '/private', '/usr', '/var', '/etc', '/bin', '/sbin', '/dev', '/cores', '/tmp']);
-/** 一次性临时目录不算风险：沙箱 TMPDIR 和 /tmp 下的东西都很小。 */
-const TEMP_DIRS = ['/tmp/', '/private/tmp/', '/private/var/folders/'];
+/** 一次性临时目录不算风险：只认沙箱 TMPDIR 与 /tmp，不再把整个 /private/tmp（含 runtime/home）放行。 */
+const TEMP_DIRS = ['/tmp/', `${normalize(tmpdir()).replace(/\/+$/, '')}/`];
 /** 明确限时的包装：命中就整条命令放行（本机没有 timeout 命令，实际用 gtimeout 或 perl/python 计时）。 */
 const TIMED = /(?:^|[\s;&|(])(?:timeout|gtimeout|gtime)\s+(?:-[\w-]+\s+)*\d|alarm\s*[ (]\s*\d/;
 const SCANNERS = new Set(['find', 'gfind', 'grep', 'egrep', 'fgrep', 'rg', 'ag', 'ack', 'du', 'fd', 'fdfind']);
@@ -18,8 +19,27 @@ const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh']);
 const PREFIX = new Set(['env', 'sudo', 'command', 'nohup', 'nice', 'time', 'exec', 'builtin', 'stdbuf', 'caffeinate', 'xargs']);
 const REDIRECT = /^(?:&>|>&|<|\d*>>?)$/;
 const MAX_SAFE_DEPTH = 5;
-const RECIPE = '改用定点探测（python3 -c "import 模块" / command -v 命令 / mdfind -onlyin <目录> 名字），或把范围收窄到具体子目录';
-const ESCAPE = "确实要跑就显式限时：gtimeout 120 … 或 perl -e 'alarm 120; exec @ARGV' …";
+const RECIPE = '改用定点探测（python3 -c "import 模块" / command -v 命令 / mdfind -onlyin <目录> 名字），或把范围收窄到当前工作区内的具体子目录';
+
+function hasOnPath(name) {
+  for (const dir of (process.env.PATH ?? '').split(':')) {
+    if (!dir) continue;
+    const full = join(dir, name);
+    try {
+      if (!statSync(full).isFile()) continue;
+      accessSync(full, fsConstants.X_OK);
+      return true;
+    } catch {}
+  }
+  return false;
+}
+
+function escapeHint() {
+  const timer = ['gtimeout', 'timeout', 'gtime'].find(hasOnPath);
+  return timer
+    ? `确实要跑就显式限时：${timer} 120 … 或 perl -e 'alarm 120; exec @ARGV' …`
+    : "确实要跑就显式限时：perl -e 'alarm 120; exec @ARGV' …";
+}
 
 /** 按 ; & | 换行切段，同时按引号规则切词；重定向目标不算参数。 */
 function segments(command) {
@@ -71,7 +91,11 @@ function commandOf(tokens) {
       while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i])) i++;
       continue;
     }
-    if (t === 'cd') return { name: 'cd', target: tokens[i + 1], rest: tokens.slice(i + 2) };
+    if (t === 'cd') {
+      let j = i + 1;
+      while (j < tokens.length && (tokens[j] === '--' || /^-[LPe]+$/.test(tokens[j]))) j++;
+      return { name: 'cd', target: tokens[j], rest: tokens.slice(j + 1) };
+    }
     break;
   }
   const raw = tokens[i] ?? '';
@@ -92,24 +116,26 @@ function classify(raw, ctx) {
   abs = normalize(abs).replace(/\/+$/, '') || '/';
   if (ROOTISH.has(abs) || USER_HOME.test(abs)) return 'root';
   if (TEMP_DIRS.some((d) => abs === d.slice(0, -1) || abs.startsWith(d))) return 'allowed';
-  // 只豁免具体部署槽位里的子目录；slots 根、整槽与通配槽位仍需限深。
-  // 这是扫描耗时启发式，不授予写权限；后续审批与 OS 边界继续生效。
-  const slots = join(homedir(), '.pi-agent-gui', 'slots') + '/';
-  if (abs.startsWith(slots)) {
-    const parts = abs.slice(slots.length).split('/');
-    if (parts.length >= 2 && !/[\*?\[\]{}$`]/.test(abs)) return 'allowed';
-  }
-  return ctx.roots.some((root) => abs === root || abs.startsWith(`${root}/`)) ? 'allowed' : 'outside';
+  // 本次只收紧不放宽：工作区外路径（含 slots 与 data）不设白名单，起点必须落在会话工作区根内。
+  if (ctx.roots.some((root) => abs === root || abs.startsWith(`${root}/`))) return 'allowed';
+  return 'outside';
 }
 
-function rootReason(path) {
-  return `SCAN_TOO_BROAD：拒绝对「${cut(path)}」做全盘递归扫描（同类命令曾让一个会话白等 76 分钟，任务其实 6 分钟就做完）。${RECIPE}；${ESCAPE}。`;
+function workspaceHint(cwd, command) {
+  const quotedRoot = `'${cwd.replace(/'/g, "'\\''")}'`;
+  const template = ['find', 'gfind', 'fd', 'fdfind'].includes(command)
+    ? "find ./ -maxdepth 3 -name '*.md'"
+    : "grep -rn --include='*.md' -e '<pattern>' ./ | head -20";
+  return `\n当前工作区根：${cwd}\n替代命令模板：cd -- ${quotedRoot} && ${template}`;
 }
-function outsideReason(command, path) {
-  return `SCAN_TOO_BROAD：${command} 的起点「${cut(path)}」在当前工作区之外，而且没有深度上限，很容易扫到几十万文件。加 -maxdepth ${MAX_SAFE_DEPTH}（或更小），或${RECIPE}；${ESCAPE}。`;
+function rootReason(path, cwd, command) {
+  return `SCAN_TOO_BROAD：拒绝对「${cut(path)}」做全盘递归扫描（同类命令曾让一个会话白等 76 分钟，任务其实 6 分钟就做完）。${RECIPE}；${escapeHint()}。${workspaceHint(cwd, command)}`;
 }
-function grepOutsideReason(command, path) {
-  return `SCAN_TOO_BROAD：递归 ${command} 的起点「${cut(path)}」在当前工作区之外。把范围收窄到具体子目录（工作区内不限），或${ESCAPE}。`;
+function outsideReason(command, path, cwd) {
+  return `SCAN_TOO_BROAD：${command} 的起点「${cut(path)}」在当前工作区之外，而且没有深度上限，很容易扫到几十万文件。加 -maxdepth ${MAX_SAFE_DEPTH}（或更小），或${RECIPE}；${escapeHint()}。${workspaceHint(cwd, command)}`;
+}
+function grepOutsideReason(command, path, cwd) {
+  return `SCAN_TOO_BROAD：递归 ${command} 的起点「${cut(path)}」在当前工作区之外。工作区外路径不设豁免，请回到当前工作区根扫描；或${escapeHint()}。${workspaceHint(cwd, command)}`;
 }
 
 const FIND_PREPATH = new Set(['-H', '-L', '-P', '-E', '-X', '-s', '-x', '-d', '-O1', '-O2', '-O3']);
@@ -205,14 +231,15 @@ export function scanViolations(name, input, options = {}) {
   if (!command) return [];
   // 已显式限时的命令按用户意图放行（限时就是本策略想要的答案）。
   if (TIMED.test(command)) return [];
-  const cwd = options.cwd ?? process.cwd();
-  const roots = [...new Set([cwd, options.allow, options.repoRoot].filter((v) => typeof v === 'string' && v).map((v) => v.replace(/\/+$/, '') || '/'))];
+  const workspaceRoot = options.workspaceRoot ?? options.cwd ?? process.cwd();
+  const cwd = options.cwd ?? workspaceRoot;
+  const roots = options.roots ?? [...new Set([cwd, options.allow, options.repoRoot].filter((v) => typeof v === 'string' && v).map((v) => v.replace(/\/+$/, '') || '/'))];
   const ctx = { cwd, roots };
   const found = [];
   for (const tokens of segments(command)) {
     const { name: cmd, target, rest } = commandOf(tokens);
     if (cmd === 'cd') {
-      if (typeof target === 'string' && target && !target.startsWith('-')) {
+      if (typeof target === 'string' && target && target !== '-') {
         const expanded = HOME_DEEP.test(target) ? target.replace(/^(?:~|\$HOME|\$\{HOME\})/, homedir()) : target;
         ctx.cwd = isAbsolute(expanded) ? normalize(expanded) : normalize(join(ctx.cwd, expanded));
       }
@@ -221,7 +248,7 @@ export function scanViolations(name, input, options = {}) {
     if (SHELLS.has(cmd)) {
       const at = rest.findIndex((t) => /^-[a-z]*c$/.test(t));
       const script = at >= 0 ? rest[at + 1] : undefined;
-      if (typeof script === 'string' && script) found.push(...scanViolations(name, { command: script }, options));
+      if (typeof script === 'string' && script) found.push(...scanViolations(name, { command: script }, { ...options, cwd: ctx.cwd, roots, workspaceRoot }));
       continue;
     }
     if (!SCANNERS.has(cmd)) continue;
@@ -233,11 +260,11 @@ export function scanViolations(name, input, options = {}) {
     for (const path of shape.paths) {
       const where = classify(path, ctx);
       if (where === 'allowed') continue;
-      if (where === 'root') { found.push(rootReason(path)); break; }
-      if (isGrep) { found.push(grepOutsideReason(cmd, path)); break; }
+      if (where === 'root') { found.push(rootReason(path, workspaceRoot, cmd)); break; }
+      if (isGrep) { found.push(grepOutsideReason(cmd, path, workspaceRoot)); break; }
       if (shape.maxDepth !== undefined && shape.maxDepth <= MAX_SAFE_DEPTH) continue;
       if (cmd === 'du' && shape.bounded) continue;
-      found.push(outsideReason(cmd, path));
+      found.push(outsideReason(cmd, path, workspaceRoot));
       break;
     }
   }

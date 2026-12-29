@@ -2,7 +2,7 @@ import { checkPreviewFiles, serveFilePreview, temporaryFileReferences } from './
 import type { Context, Hono } from "hono";
 import { RuntimeError } from "@pi-agent/runtime-sessions";
 import type { RoomService } from "./room-service.js";
-import type { RoomCreateInput, RoomMemberInput, RoomPostInput, RoomSettings } from "./room-types.js";
+import type { RoomBoardInput, RoomBoardPatch, RoomCreateInput, RoomMemberInput, RoomPostInput, RoomSettings } from "./room-types.js";
 import {syncWindow,type SessionSyncJournal} from './session-sync.js';
 import {sessionRestore} from './session-restore.js';
 import type {RoomSyncSources} from './room-sync-source.js';
@@ -23,6 +23,7 @@ export function mountRoomRoutes(app: Hono, rooms: RoomService, ctx: { isPublic: 
     }
   };
   app.get("/api/rooms", guard(false), (c) => run(c, () => ({ rooms: rooms.list() })));
+  app.get("/api/rooms/source/:id", guard(true), (c) => run(c, () => rooms.sourceChat(c.req.param("id") ?? "")));
   app.post("/api/rooms", guard(true), (c) => run(c, async () => rooms.create(await c.req.json<RoomCreateInput>(), ctx.actor(c)), 201));
   const readCheck = (c:Context) => {
     if(ctx.stillAuthenticated && !ctx.stillAuthenticated(c))throw new RuntimeError('请重新登录',401,'SYNC_AUTH');
@@ -83,6 +84,9 @@ export function mountRoomRoutes(app: Hono, rooms: RoomService, ctx: { isPublic: 
     if (!b || !(b.memberId === null || typeof b.memberId === "string")) throw new RuntimeError("memberId 必须是成员 ID 或 null（都不满意）", 400, "ROOM_INPUT");
     return rooms.setRoundVerdict((c.req.param("id") ?? ""), Number(c.req.param("seq")), b, ctx.actor(c));
   }));
+  // 共识板：人直接添加（直接生效）；确认 / 忽略 / 修改 / 负责项完成
+  app.post("/api/rooms/:id/board", guard(true), (c) => run(c, async () => rooms.addBoardItem((c.req.param("id") ?? ""), await c.req.json<RoomBoardInput>(), ctx.actor(c)), 201));
+  app.patch("/api/rooms/:id/board/:itemId", guard(true), (c) => run(c, async () => rooms.updateBoardItem((c.req.param("id") ?? ""), (c.req.param("itemId") ?? ""), await c.req.json<RoomBoardPatch>(), ctx.actor(c))));
   app.get("/api/rooms/:id/members/:memberId/diff", guard(false), (c) => run(c, () => rooms.memberDiff((c.req.param("id") ?? ""), (c.req.param("memberId") ?? ""))));
   app.post("/api/rooms/:id/members/:memberId/adopt", guard(true), (c) => run(c, async () => {
     const b = await c.req.json<{ patchHash?: string }>();

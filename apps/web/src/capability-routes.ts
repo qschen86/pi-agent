@@ -20,7 +20,14 @@ export function mountCapabilityRoutes(app:Hono,gateway:()=>CapabilityGateway,run
    legacy:legacy(),
   };
  }));
- app.get('/api/capabilities/cli',c=>run(c,async()=>({cli:await gateway().cliStatus({force:c.req.query('refresh')==='1'})})));
+ // 慢 CLI 探测（cf auth whoami 实测 10–12s）放后台：接口立即返回最近快照并标记 pending，由前端轮询接棒。
+ app.get('/api/capabilities/cli',c=>run(c,async()=>{
+  const g=gateway(),force=c.req.query('refresh')==='1';
+  const snapshot=g.cachedCliStatus();
+  if(!force&&snapshot.fresh)return {cli:snapshot.cli,pending:false};
+  void g.cliStatus({force}).catch(()=>{});
+  return {cli:snapshot.cli,pending:true};
+ }));
  app.post('/api/capabilities/connections',c=>run(c,async()=>gateway().connect(await c.req.json(),actor)));
  app.post('/api/capabilities/connections/cli',c=>run(c,async()=>gateway().connectCli(await c.req.json(),actor)));
  app.post('/api/capabilities/connections/:id/refresh',c=>run(c,async()=>gateway().refreshCli(c.req.param('id'),actor)));
@@ -75,6 +82,8 @@ export function mountCapabilityRoutes(app:Hono,gateway:()=>CapabilityGateway,run
   const cli=c.req.query('cli'),connectionId=c.req.query('connectionId');
   return gateway().availableResources(cli?{cli,...Object.fromEntries(['profile','region','kind'].flatMap(k=>{const v=c.req.query(k);return v===undefined?[]:[[k,v]];}))}:{connectionId});
  }));
+ // 建连前用刚粘贴的 Key 列出它能看到的资源（目前只有 Bing 站点）；Key 走请求体，不进地址栏和日志。
+ app.post('/api/capabilities/resources/preview',c=>run(c,async()=>gateway().previewResources(await c.req.json())));
  app.delete('/api/capabilities/connections/:id',c=>run(c,()=>{gateway().disconnect(c.req.param('id'),actor);return {ok:true};}));
  app.get('/api/capabilities/sessions',c=>run(c,()=>({sessions:(runtime?.store.allBindings()??[]).filter(b=>b.capabilityGateway&&!b.archived&&!b.evaluation&&!b.roomRef).map(b=>({id:b.platformSessionId,title:b.title}))})));
  app.get('/api/capabilities/catalog',c=>run(c,()=>({capabilities:gateway().catalog()})));
@@ -84,7 +93,7 @@ export function mountCapabilityRoutes(app:Hono,gateway:()=>CapabilityGateway,run
   const binding=sessionId?runtime?.store.binding(sessionId):undefined;
   if(sessionId&&!binding)return {available:false,reason:'会话未接入平台连接，请新建会话使用',connections:[]};
   const kind=binding?.runtimeKind??c.req.query('runtimeKind');
-  if(kind!=='codex'&&kind!=='claude-code'&&kind!=='pi')return {available:false,reason:'此运行时尚未接入平台连接，请选择 Codex、Claude Code 或 Pi',connections:[]};
+  if(kind!=='codex'&&kind!=='pi')return {available:false,reason:'此运行时尚未接入平台连接，请选择 Codex 或 Pi',connections:[]};
   const permission=binding?.permissionMode??c.req.query('permissionMode')??defaultPermissionMode(kind);
   if(permission===readOnlyPermissionMode(kind)||permission==='plan')return {available:false,reason:'当前只读或计划模式未装配外部连接，请切换权限模式后使用',connections:[]};
   if(binding&&(!binding.capabilityGateway||binding.archived||binding.evaluation||binding.roomRef||binding.sourceMode!=='platform-managed'))return {available:false,reason:'此会话未启用平台连接，请新建会话使用',connections:[]};

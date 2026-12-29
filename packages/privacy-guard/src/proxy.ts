@@ -10,7 +10,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { randomBytes } from "node:crypto";
-import type { PrivacyGuardEngine } from "./engine.js";
+import type { AnonymizeContext, PrivacyGuardEngine } from "./engine.js";
 import type { StreamingDeanonymizer } from "./streaming.js";
 import type { PrivacyProfile, PrivacySourceChannel } from "./types.js";
 import { PrivacyTraceRecorder, bodySha, type PrivacyTraceOptions } from "./trace.js";
@@ -42,8 +42,10 @@ export interface RegisteredProxyRoute {
   proxyBaseUrl: string;
   /** 发给沙箱进程的占位 API Key（真实 Key 绝不进沙箱） */
   placeholderApiKey: string;
-  /** 本路由已拦截处理的请求次数（用于回合结束核验是否真的经过本地代理） */
+  /** 正文已过脱敏引擎且上游成功接收的模型请求数，排除探活、空正文和失败请求。 */
   getRequestCount(): number;
+  /** 本地因无法脱敏而拒绝的请求次数。 */
+  getRejectedCount(): number;
   dispose(): void;
 }
 
@@ -51,6 +53,8 @@ interface InternalRoute extends ProxyRouteConfig {
   routeToken: string;
   upstreamUrl: URL;
   protocol: LlmWireProtocol;
+  receivedCount: number;
+  rejectedCount: number;
   requestCount: number;
 }
 
@@ -114,16 +118,18 @@ function detectProtocol(declared: LlmWireProtocol, pathname: string, body: Recor
 async function anonymizeJsonStringField(
   raw: string,
   engine: PrivacyGuardEngine,
-  ctx: { sessionId: string; trackerKey?: string; channel: PrivacySourceChannel; profile?: PrivacyProfile }
+  ctx: AnonymizeContext
 ): Promise<string> {
+  let parsed: unknown;
   try {
-    const parsed = JSON.parse(raw) as unknown;
-    const { value, changed } = await engine.anonymizeJsonValue(parsed, ctx);
-    return changed ? JSON.stringify(value) : raw;
+    parsed = JSON.parse(raw);
   } catch {
     const r = await engine.anonymize(raw, ctx);
     return r.text;
   }
+  // 合法 JSON 内部的脱敏异常必须交给上层拦截，不能改用原始转义串重试。
+  const { value, changed } = await engine.anonymizeJsonValue(parsed, ctx);
+  return changed ? JSON.stringify(value) : raw;
 }
 
 /** 还原 JSON 字符串形式的参数（优先解析 JSON 递归还原，保住引号/换行转义合法） */
@@ -147,9 +153,10 @@ export async function anonymizeLlmRequestBody(
   body: Record<string, unknown>,
   protocol: "anthropic" | "openai-responses" | "openai-chat",
   engine: PrivacyGuardEngine,
-  route: { sessionId: string; trackerKey?: string; profile?: PrivacyProfile }
+  route: { sessionId: string; trackerKey?: string; profile?: PrivacyProfile },
+  onTextChecked?: () => void
 ): Promise<Record<string, unknown>> {
-  const baseCtx = { sessionId: route.sessionId, trackerKey: route.trackerKey, profile: route.profile };
+  const baseCtx = { sessionId: route.sessionId, trackerKey: route.trackerKey, profile: route.profile, onTextChecked };
   const clone: Record<string, unknown> = structuredClone(body);
 
   const anonymizeContentBlocks = async (content: unknown, channel: PrivacySourceChannel): Promise<unknown> => {
@@ -617,6 +624,7 @@ export class LocalPrivacyProxy {
   }
 
   registerRoute(config: ProxyRouteConfig): RegisteredProxyRoute {
+    const proxyBase = this.baseUrl;
     const upstreamUrl = new URL(config.upstreamBaseUrl);
     if (upstreamUrl.protocol !== "http:" && upstreamUrl.protocol !== "https:") {
       throw new Error(`Unsupported upstream protocol: ${upstreamUrl.protocol}`);
@@ -627,14 +635,17 @@ export class LocalPrivacyProxy {
       routeToken,
       upstreamUrl,
       protocol: config.protocol ?? "auto",
+      receivedCount: 0,
+      rejectedCount: 0,
       requestCount: 0
     };
     this.routes.set(routeToken, internal);
     return {
       routeToken,
-      proxyBaseUrl: `${this.baseUrl}/r/${routeToken}`,
+      proxyBaseUrl: `${proxyBase}/r/${routeToken}`,
       placeholderApiKey: `pi-privacy-proxy-${routeToken.slice(0, 12)}`,
       getRequestCount: () => internal.requestCount,
+      getRejectedCount: () => internal.rejectedCount,
       dispose: () => {
         this.routes.delete(routeToken);
       }
@@ -693,7 +704,7 @@ export class LocalPrivacyProxy {
       return;
     }
     const { route, forwardPath } = resolved;
-    route.requestCount += 1;
+    const requestIndex = ++route.receivedCount;
     const targetUrl = this.buildUpstreamTarget(route.upstreamUrl, forwardPath);
     const method = (req.method ?? "POST").toUpperCase();
     const bodyBuf = method === "GET" || method === "HEAD" ? undefined : await readRequestBody(req);
@@ -718,6 +729,7 @@ export class LocalPrivacyProxy {
     }
 
     let outgoingBody: Buffer | undefined = bodyBuf;
+    let checkedText = false;
     let detectedProtocol: "anthropic" | "openai-responses" | "openai-chat" =
       route.protocol === "anthropic" ? "anthropic" : "openai-chat";
 
@@ -732,15 +744,21 @@ export class LocalPrivacyProxy {
         parsed = undefined;
       }
       if (!isRecord(parsed)) {
+        route.rejectedCount++;
         this.rejectUnsanitized(res, route.protocol, "隐私代理只转发能脱敏的 JSON 请求体，这个请求无法解析，已拦下未发出");
         return;
       }
       let sanitized: Record<string, unknown>;
       try {
         detectedProtocol = detectProtocol(route.protocol, new URL(targetUrl).pathname, parsed);
-        sanitized = await anonymizeLlmRequestBody(parsed, detectedProtocol, this.options.engine, route);
+        const engine = this.options.engine;
+        // 已分配代理的回合不能在总开关被关闭后把原文直发上游。
+        if (!engine.isProtectionEnabled(route.profile)) throw new Error("Privacy guard disabled");
+        sanitized = await anonymizeLlmRequestBody(parsed, detectedProtocol, engine, route, () => { checkedText = true; });
+        if (!engine.isProtectionEnabled(route.profile)) throw new Error("Privacy guard disabled");
         outgoingBody = Buffer.from(JSON.stringify(sanitized), "utf8");
       } catch {
+        route.rejectedCount++;
         this.rejectUnsanitized(res, route.protocol, "隐私代理脱敏失败，请求已拦下未发出");
         return;
       }
@@ -748,7 +766,7 @@ export class LocalPrivacyProxy {
         this.trace.record({
           sessionId: route.sessionId,
           ...(route.trackerKey ? { trackerKey: route.trackerKey } : {}),
-          requestIndex: route.requestCount,
+          requestIndex,
           path: new URL(targetUrl).pathname,
           protocol: detectedProtocol,
           incomingBodySha: bodySha(bodyBuf),
@@ -769,6 +787,9 @@ export class LocalPrivacyProxy {
       ...(outgoingBody ? { body: new Uint8Array(outgoingBody) } : {}),
       signal: controller.signal
     });
+    if (method === "POST" && checkedText && upstreamRes.ok && /\/(chat\/completions|responses|messages)\/?$/.test(new URL(targetUrl).pathname)) {
+      route.requestCount++;
+    }
 
     const resHeaders: Record<string, string> = {};
     upstreamRes.headers.forEach((v, k) => {

@@ -8,7 +8,7 @@ import type { ChallengeIconService } from "./challenge-icon.js";
 import type { ChallengePoemService } from "./challenge-poem.js";
 import type { ChallengeStore } from "./challenge-store.js";
 
-/** 心愿挑战岛是唯一允许「分享后继续写数据」的产物：打卡和照片要回到主人家的 Mac Mini。 */
+/** 心愿挑战岛是唯一允许「分享后继续写数据」的产物：打卡和照片要回到服务端。 */
 export const CHALLENGE_SHARE_ARTIFACT = "challenge-island";
 
 export function challengeShareExtension(deps: { store: ChallengeStore; poem?: ChallengePoemService; icon?: ChallengeIconService }): ShareExtension {

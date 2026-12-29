@@ -6,7 +6,7 @@ import { join, sep } from 'node:path';
 import { isolatedEnv } from './network-host.mjs';
 
 const run = promisify(execFile);
-export const OPTIONAL_RUNTIMES = Object.freeze(['codex', 'claude-code', 'antigravity']);
+export const OPTIONAL_RUNTIMES = Object.freeze(['codex', 'antigravity']);
 const ANTIGRAVITY_URL_PREFIX = 'https://storage.googleapis.com/antigravity-public/antigravity-cli/';
 
 export function componentPath(root, runtime) {

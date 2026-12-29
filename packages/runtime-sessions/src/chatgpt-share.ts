@@ -1,25 +1,21 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { extractTranscript } from "./chatgpt-transcript.js";
+import { canSendToProvider, type LinkProvider } from "./link-download.js";
+import { failure, httpFailure, renderShare, type ShareMessage } from "./chatgpt-share-render.js";
 
 const MAX_HTML_BYTES = 8 * 1024 * 1024;
 const MAX_TEXT_LENGTH = 36_000;
 const SHARE_PATH = /^\/share\/[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}\/?$/i;
 const runFile = promisify(execFile);
 
-type ShareMessage = { role: "user" | "assistant"; text: string };
-type ShareFailure = { ok: false; code: string; error: string };
-
 export function isChatGPTShareUrl(url: URL): boolean {
   return url.origin === "https://chatgpt.com" && !url.username && !url.password && SHARE_PATH.test(url.pathname);
 }
 
-function failure(code: string, error: string): ShareFailure {
-  return { ok: false, code, error };
-}
-
 // Read only the fields needed from the share route's flattened React Router data.
-// The page is external data. Its scripts and serialization plugins are never executed.
-export function extractChatGPTShare(html: string, shareId: string): ShareMessage[] {
+// This static parser never executes scripts or serialization plugins.
+function parseShare(html: string, shareId: string): ShareMessage[] | "mismatch" {
   const chunks = html.matchAll(/<script\b[^>]*>\s*window\.__reactRouterContext\.streamController\.enqueue\(("(?:[^"\\]|\\.)*")\)\s*;?\s*<\/script\s*>/g);
   for (const chunk of chunks) {
     const payload = JSON.parse(chunk[1]!) as string;
@@ -34,7 +30,9 @@ export function extractChatGPTShare(html: string, shareId: string): ShareMessage
     };
 
     const route = field(field(table[0], "loaderData"), "routes/share.$shareId.($action)");
-    if (field(route, "sharedConversationId") !== shareId) continue;
+    const id = field(route, "sharedConversationId");
+    if (typeof id !== "string") continue;
+    if (id !== shareId) return "mismatch";
     const data = field(field(route, "serverResponse"), "data");
     const mapping = field(data, "mapping");
     const messages: ShareMessage[] = [];
@@ -68,6 +66,11 @@ export function extractChatGPTShare(html: string, shareId: string): ShareMessage
   return [];
 }
 
+export function extractChatGPTShare(html: string, shareId: string): ShareMessage[] {
+  const result = shareMessages(html, shareId);
+  return result === "mismatch" ? [] : result;
+}
+
 async function readHtml(response: Response): Promise<string | undefined> {
   if (!response.body || !/^text\/html\b/i.test(response.headers.get("content-type") ?? "")) return undefined;
   const reader = response.body.getReader();
@@ -87,9 +90,12 @@ async function readHtml(response: Response): Promise<string | undefined> {
   }
 }
 
-function shareMessages(html: string, shareId: string): ShareMessage[] {
-  try { return extractChatGPTShare(html, shareId); }
-  catch { return []; }
+function shareMessages(html: string, shareId: string) {
+  try {
+    const messages = parseShare(html, shareId);
+    if (messages === "mismatch" || messages.length) return messages;
+  } catch { /* A malformed router stream may still have a server-rendered transcript. */ }
+  return extractTranscript(html);
 }
 
 async function readShareDocument(url: URL, signal: AbortSignal): Promise<string> {
@@ -104,15 +110,22 @@ async function readShareDocument(url: URL, signal: AbortSignal): Promise<string>
   return stdout;
 }
 
-export async function readChatGPTShare(raw: unknown, cancellation: AbortSignal) {
-  const url = typeof raw === "string" && raw.length <= 2048 ? URL.parse(raw) : null;
-  if (!url || !isChatGPTShareUrl(url)) {
-    return failure("INVALID_SHARE_URL", "补读工具只支持 https://chatgpt.com/share/ 的对话分享链接。");
+function success(url: URL, messages: ShareMessage[]) {
+  const tail: ShareMessage[] = [];
+  let remaining = MAX_TEXT_LENGTH;
+  for (const message of messages.reverse()) {
+    if (remaining <= 0) break;
+    tail.push({ ...message, text: message.text.slice(-remaining) });
+    remaining -= message.text.length;
   }
-  url.hash = "";
+  return { ok: true as const, url: url.href, truncated: tail.length < messages.length || remaining < 0, messages: tail.reverse() };
+}
+
+async function readNative(url: URL, cancellation: AbortSignal) {
   const timeout = AbortSignal.timeout(15_000);
   const signal = AbortSignal.any([timeout, cancellation]);
   try {
+    signal.throwIfAborted();
     const response = await fetch(url, {
       headers: { accept: "text/html" },
       redirect: "manual",
@@ -120,10 +133,7 @@ export async function readChatGPTShare(raw: unknown, cancellation: AbortSignal) 
     });
     if (!response.ok) {
       void response.body?.cancel().catch(() => undefined);
-      if (response.status === 404 || response.status === 410) return failure("SHARE_UNAVAILABLE", "ChatGPT 返回分享不存在或已不可用。");
-      if (response.status === 401 || response.status === 403) return failure("SHARE_ACCESS_DENIED", `ChatGPT 拒绝了本次读取（HTTP ${response.status}）。`);
-      if (response.status >= 300 && response.status < 400) return failure("SHARE_REDIRECTED", "ChatGPT 将分享链接重定向，未返回原分享对话。");
-      return failure("SHARE_HTTP_ERROR", `ChatGPT 未返回对话（HTTP ${response.status}）。`);
+      return httpFailure(response.status, response.headers.get("cf-mitigated"));
     }
     const html = await readHtml(response);
     if (html === undefined) {
@@ -132,25 +142,51 @@ export async function readChatGPTShare(raw: unknown, cancellation: AbortSignal) 
     }
     const shareId = url.pathname.split("/")[2]!;
     let messages = shareMessages(html, shareId);
-    if (!messages.length && html.includes('property="og:url"') && html.includes('property="og:description"')) {
-      const document = await readShareDocument(url, signal).catch(() => "");
+    if (messages !== "mismatch" && !messages.length && html.includes('property="og:url"') && html.includes('property="og:description"')) {
+      const document = await readShareDocument(url, AbortSignal.any([signal, AbortSignal.timeout(4_000)])).catch(() => "");
       messages = shareMessages(document, shareId);
     }
-    if (cancellation.aborted) return failure("SHARE_CANCELLED", "分享补读已取消。");
-    if (timeout.aborted) return failure("SHARE_TIMEOUT", "读取 ChatGPT 分享页超时。");
-    if (!messages.length) return failure("SHARE_TEXT_UNAVAILABLE", "打开了 ChatGPT 分享页，但未能提取可见的对话正文。");
-
-    const tail: ShareMessage[] = [];
-    let remaining = MAX_TEXT_LENGTH;
-    for (const message of messages.reverse()) {
-      if (remaining <= 0) break;
-      tail.push({ ...message, text: message.text.slice(-remaining) });
-      remaining -= message.text.length;
+    signal.throwIfAborted();
+    if (messages === "mismatch") return "mismatch" as const;
+    if (!messages.length) {
+      const rendered = await renderShare(url, signal, MAX_TEXT_LENGTH);
+      signal.throwIfAborted();
+      if (!Array.isArray(rendered)) return rendered;
+      messages = rendered;
     }
-    return { ok: true, url: url.href, truncated: tail.length < messages.length || remaining < 0, messages: tail.reverse() };
+    return success(url, messages);
   } catch {
     if (cancellation.aborted) return failure("SHARE_CANCELLED", "分享补读已取消。");
     if (timeout.aborted) return failure("SHARE_TIMEOUT", "读取 ChatGPT 分享页超时。");
     return failure("SHARE_CONNECTION_FAILED", "平台未能连接或读完 ChatGPT 分享页。");
   }
+}
+
+// Do not retry authorization, identity, redirect or size failures through a third party.
+const retryable = new Set(["SHARE_TEXT_UNAVAILABLE", "SHARE_PREVIEW_ONLY", "SHARE_BROWSER_UNAVAILABLE", "SHARE_RENDER_FAILED",
+  "SHARE_TIMEOUT", "SHARE_CONNECTION_FAILED", "SHARE_HTTP_ERROR"]);
+
+export async function readChatGPTShare(raw: unknown, cancellation: AbortSignal, provider?: LinkProvider) {
+  const url = typeof raw === "string" && raw.length <= 2048 ? URL.parse(raw) : null;
+  if (!url || !isChatGPTShareUrl(url)) {
+    return failure("INVALID_SHARE_URL", "补读工具只支持 https://chatgpt.com/share/ 的对话分享链接。");
+  }
+  url.hash = "";
+  const native = await readNative(url, cancellation);
+  if (native === "mismatch") return failure("SHARE_TEXT_UNAVAILABLE", "页面中的对话与请求的分享链接不匹配。");
+  if (native.ok || !provider || !retryable.has(native.code) || !canSendToProvider(url)) return native;
+  try {
+    cancellation.throwIfAborted();
+    const page = await provider("firecrawl", url.href, cancellation, "rawHtml");
+    cancellation.throwIfAborted();
+    if (!page) return native;
+    const final = URL.parse(page.url);
+    if (final && isChatGPTShareUrl(final) && final.pathname.split("/")[2] === url.pathname.split("/")[2]
+      && Buffer.byteLength(page.content) <= MAX_HTML_BYTES) {
+      const messages = shareMessages(page.content, url.pathname.split("/")[2]!);
+      if (messages !== "mismatch" && messages.length) return success(url, messages);
+    }
+  } catch { /* Keep native diagnostics, never expose provider response text. */ }
+  if (cancellation.aborted) return failure("SHARE_CANCELLED", "分享补读已取消。");
+  return { ...native, error: native.error + " Firecrawl 也未能提取原分享对话。" };
 }

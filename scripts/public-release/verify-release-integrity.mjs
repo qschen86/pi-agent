@@ -37,6 +37,15 @@ try {
   const manifest = validatePayload(payload);
   assert.equal(manifest.version, version);
   assertSafeTree(payload);
+  const customSource = join(root, 'custom-source');
+  unpack(join(payload, 'source.tar.gz'), customSource);
+  assertSafeTree(customSource);
+  assert.equal(JSON.parse(readFileSync(join(customSource, 'package.json'))).version, version);
+  const resources = JSON.parse(readFileSync(join(customSource, 'source-resources.json')));
+  for (const [name, hash] of Object.entries(resources)) {
+    assert.ok(/^(apps|packages)\//.test(name) && !name.split('/').includes('..'));
+    assert.equal(manifest.files['layout/' + name], hash, 'Custom resource mismatch');
+  }
   assertSafeTree(source);
   assertSafeTree(imageSources);
   const receipt = JSON.parse(readFileSync(join(imageSources, 'source-receipt.json'), 'utf8'));

@@ -1,5 +1,6 @@
-import { build } from 'esbuild';
-import ts from 'typescript';
+import { isInstallerResource } from './lib/homebrew-resources.mjs';
+import { buildCore } from './lib/homebrew-core.mjs';
+import { packSelfModSource } from './build-homebrew-release.mjs';
 import { createRequire, isBuiltin } from 'node:module';
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
@@ -8,8 +9,6 @@ import { createHash } from 'node:crypto';
 import { CORE_COMPONENTS } from '../apps/homebrew/src/initialization.mjs';
 import { assertSafeTree } from '../apps/homebrew/src/release-safety.mjs';
 import { validatePayload } from '../apps/homebrew/src/payload.mjs';
-import { omittedAssetPattern, omittedSourcePattern } from '../apps/web/src/app-manifest.mjs';
-import { ARTIFACTS_STUB as artifactsStub, ARTIFACT_PRODUCTS_STUB as artifactProductsStub, stubExports as stubSource, transformIndexHtml } from './lib/public-transform.mjs';
 // 匿名化（域名、本机用户名、家人称呼）只在维护者仓库里生效；公开源码包已经匿名，没有这个模块时按原样构建。
 const exporterPath = new URL('./lib/public-export.mjs', import.meta.url);
 const anonymize = existsSync(exporterPath) ? (await import(exporterPath.href)).anonymize : text => text;
@@ -29,25 +28,6 @@ for (const [kind, source] of [['pi', piSource], ['npm', npmSource]]) {
 }
 if (existsSync(output)) throw Error('载荷输出目录已经存在，请使用新的目录');
 const requireFromRepo = createRequire(join(repo, 'package.json'));
-const omitted = omittedSourcePattern('homebrew');
-const stubExports = path => stubSource(readFileSync(path, 'utf8'), path);
-const plugin = { name: 'core-edition', setup(builder) {
-  builder.onResolve({ filter: /^ajv\/dist\/2020$/ }, () => ({ path: 'ajv/dist/2020.js', external: true }));
-  builder.onResolve({ filter: /^@anthropic-ai\/claude-agent-sdk$/ }, () => ({ path: 'optional-claude', namespace: 'core-optional' }));
-  builder.onLoad({ filter: /.*/, namespace: 'core-optional' }, () => ({ contents: 'export function query(){throw Error("Claude Code is an optional component")}; export const listSessions=async()=>[]; export const getSessionMessages=async()=>[]; export const getSessionInfo=async()=>null; export const resolveSettings=async()=>({});', loader: 'js' }));
-  builder.onLoad({ filter: /\.ts$/ }, args => {
-    if (omitted.test(args.path)) return { contents: stubExports(args.path), loader: 'ts' };
-    let source = readFileSync(args.path, 'utf8');
-    if (args.path.endsWith('/apps/web/src/platform-scheduled-tasks.ts')) source = source.replace('for (const task of defaultPlatformScheduledTasks()) merged.set(task.id, task);', '// Standalone edition displays only jobs registered by this running instance.');
-    if (args.path.endsWith('/apps/web/src/artifacts.ts')) source = artifactsStub;
-    if (args.path.endsWith('/apps/web/src/artifact-products.ts')) source = artifactProductsStub;
-    // Preserve every resource's original directory without embedding the build machine's absolute path.
-    const resource = '../layout/' + relative(repo, args.path).split(sep).join('/');
-    source = source.replace(/import\.meta\.url/g, `new URL(${JSON.stringify(resource)}, import.meta.url).href`);
-    return { contents: anonymize(source), loader: 'ts', resolveDir: dirname(args.path) };
-  });
-} };
-
 const copied = new Map();
 function packageRoot(name, from) {
   const req = createRequire(join(from, 'package.json'));
@@ -76,12 +56,7 @@ function copyDependency(source, parentDestination = output) {
 }
 
 try {
-  mkdirSync(join(output, 'bundle'), { recursive: true });
-  const result = await build({ entryPoints: [join(repo, 'apps/homebrew/src/core-web.ts')], outfile: join(output, 'bundle/core.mjs'), bundle: true, platform: 'node', format: 'esm', banner: { js: 'import { createRequire as __coreRequire } from \"node:module\"; const require = __coreRequire(import.meta.url);' }, target: 'node24', packages: 'external', plugins: [plugin], external: [], metafile: true,
-    // Workspace packages must be compiled; external npm dependencies are copied below.
-    alias: Object.fromEntries(readdirSync(join(repo, 'packages')).filter(name => existsSync(join(repo, 'packages', name, 'package.json'))).map(name => [JSON.parse(readFileSync(join(repo, 'packages', name, 'package.json'), 'utf8')).name, join(repo, 'packages', name, 'src/index.ts')]))
-  });
-  writeFileSync(join(output, 'bundle/core.mjs'), anonymize(readFileSync(join(output, 'bundle/core.mjs'), 'utf8')));
+  const result = await buildCore(repo, output, anonymize);
   const external = new Set(Object.values(result.metafile.outputs).flatMap(o => o.imports.filter(i => i.external && !isBuiltin(i.path) && !i.path.startsWith('.')).map(i => i.path.startsWith('@') ? i.path.split('/').slice(0, 2).join('/') : i.path.split('/')[0])));
   external.add('tsx');
   for (const name of external) copyDependency(packageRoot(name, repo));
@@ -106,50 +81,14 @@ try {
     }
   }
   recordNpmTree(npmDestination);
-  for (const name of readdirSync(join(repo, 'packages')).filter(name => existsSync(join(repo, 'packages', name, 'package.json')))) {
-    const source = join(repo, 'packages', name); const destination = join(output, 'layout/packages', name);
-    for (const dir of ['src', 'schemas', 'config']) if (existsSync(join(source, dir))) cpSync(join(source, dir), join(destination, dir), { recursive: true, filter: path => !/\.(?:map|md)$/.test(path) });
-  }
-  // Runtime resource sources use direct relative workspace imports, never global workspace links.
-  const rewrite = dir => { for (const entry of readdirSync(dir, { withFileTypes: true })) { const path = join(dir, entry.name); if (entry.isDirectory()) rewrite(path); else if (/\.[cm]?[jt]s$/.test(entry.name)) { let source = readFileSync(path, 'utf8'); source = source.replace(/(["'])@pi-agent\/([a-z-]+)\1/g, (_all, quote, name) => { let rel = relative(dirname(path), join(output, 'layout/packages', name, 'src/index.js')).split(sep).join('/'); if (!rel.startsWith('.')) rel = './' + rel; return quote + rel + quote; }); writeFileSync(path, anonymize(source)); } } };
-  rewrite(join(output, 'layout/packages'));
-  // The installed runtime lives inside the user's Applications folder, which Seatbelt otherwise
-  // treats as private HOME content. Grant the shipped code and Node executable read access only.
-  const boundaryFile = join(output, 'layout/packages/pi-runtime/src/pi-boundary.ts');
-  let boundarySource = readFileSync(boundaryFile, 'utf8');
-  for (const field of ['runtimeReadable: [root,', 'commandReadRoots: [root,']) {
-    if (!boundarySource.includes(field)) throw Error('Pi 安装代码的只读边界装配点已变化，请更新打包适配');
-    boundarySource = boundarySource.replace(field, field.replace('[root,', '[fileURLToPath(new URL("../../../../", import.meta.url)), process.execPath, root,'));
-  }
-  writeFileSync(boundaryFile, boundarySource);
-  mkdirSync(join(output, 'layout/scripts'), { recursive: true });
-  cpSync(join(repo, 'scripts/runtime-record.mjs'), join(output, 'layout/scripts/runtime-record.mjs'));
   for (const name of external) if (name.startsWith('@pi-agent/')) throw Error(`未打包的工作区依赖：${name}`);
-  cpSync(join(repo, 'apps/homebrew/src'), join(output, 'apps/homebrew/src'), { recursive: true, filter: path => !path.endsWith('/core-web.ts') });
-  cpSync(join(repo, 'apps/homebrew/web'), join(output, 'apps/homebrew/web'), { recursive: true });
-  cpSync(join(repo, 'apps/homebrew/runtime-manifests'), join(output, 'apps/homebrew/runtime-manifests'), { recursive: true });
-  const pub = join(output, 'layout/apps/web/public'); mkdirSync(pub, { recursive: true });
-  const excludedAsset = omittedAssetPattern('homebrew');
-  cpSync(join(repo, 'apps/web/public'), pub, { recursive: true, filter: path => { const rel = relative(join(repo, 'apps/web/public'), path); return !rel.split(sep).some(p => p.startsWith('.')) && !excludedAsset.test(rel) && !/\.map$/.test(rel) && (!/\.md$/.test(rel) || /(?:^|\/)(?:LICEN[CS]E|NOTICE|COPYING|README)/i.test(rel)); } });
-  let index = readFileSync(join(pub, 'index.html'), 'utf8');
-  index = transformIndexHtml(index);
-  writeFileSync(join(pub, 'index.html'), index);
-  for (const name of readdirSync(pub)) {
-    const file = join(pub, name);
-    if (/\.(?:js|css|html|json|svg|webmanifest)$/.test(name) && lstatSync(file).isFile()) writeFileSync(file, anonymize(readFileSync(file, 'utf8')));
+  // The validator is build tooling, not a runtime dependency. Keep it in the source archive only.
+  for (const dir of ['src', 'web', 'runtime-manifests']) {
+    const base = 'apps/homebrew/' + dir;
+    cpSync(join(repo, base), join(output, base), { recursive: true, filter: path =>
+      !path.endsWith('/src/payload.mjs') && isInstallerResource(relative(repo, path).split(sep).join('/'), lstatSync(path).isDirectory())
+    });
   }
-  index = readFileSync(join(pub, 'index.html'), 'utf8');
-  let runtimeJs = readFileSync(join(pub, 'runtime.js'), 'utf8');
-  runtimeJs = runtimeJs.replace('lastKind : "codex"', 'lastKind : "pi"').replace('worktree: true };', 'worktree: false };').replace('ui.rt.workspace = saved.length <= 8192 ? saved : "";', 'ui.rt.workspace = saved && saved.length <= 8192 ? saved : (ui.rt.settings?.workspaceRoots?.[0] || "");');
-  writeFileSync(join(pub, 'runtime.js'), runtimeJs);
-  const artifactsUi = join(pub, 'artifacts.js');
-  writeFileSync(artifactsUi, readFileSync(artifactsUi, 'utf8').replace('if (!(data.categories || []).length && !(data.items || []).length) return [];', '// Keep the user collection and its empty-state guidance visible in the core edition.'));
-  // Recompute query hashes after edition-specific asset transformations.
-  index = index.replace(/((?:src|href)="\/([^"?]+))\?v=[a-f0-9]+/g, (all, prefix, asset) => {
-    const file = join(pub, asset);
-    return existsSync(file) && lstatSync(file).isFile() ? prefix + '?v=' + createHash('sha256').update(readFileSync(file)).digest('hex').slice(0, 12) : all;
-  });
-  writeFileSync(join(pub, 'index.html'), index);
   mkdirSync(join(output, 'bin'));
   const piPkg = JSON.parse(readFileSync(join(piSource, 'package.json'), 'utf8'));
   const bin = typeof piPkg.bin === 'string' ? piPkg.bin : piPkg.bin.pi;
@@ -203,6 +142,7 @@ try {
   inventory.sort((a, b) => a.name.localeCompare(b.name));
   writeFileSync(join(output, 'third-party-packages.json'), JSON.stringify({ schema: 1, packages: inventory }, null, 2) + '\n');
   writeFileSync(join(output, 'THIRD-PARTY-NOTICES.md'), '# Third-party notices\n\npi-agent 自有代码采用 MIT。第三方代码保持各自许可，MIT 不覆盖整个安装包。\n\nNode 由 Homebrew 单独提供，许可随其配方分发。npm 依赖版本、来源和许可路径见 third-party-packages.json；完整补充许可及上游来源见 licenses/。网页图标及 html-to-image 的原始声明保留在 layout/apps/web/public/。\n\n图像共享库含 LGPLv3 / MPL2.0 组件。版本见 licenses/sharp-libvips-1.2.4-versions.properties；各库版权及许可见 licenses/image-library/。未修改的对应源码、补丁和构建配方必须在同一仓库的发行渠道免费提供：随发行包放在同一个 Release，或放在按库版本固定的对应源码 Release（image-library-sources-库版本指纹，发行说明里给出链接），附件名 pi-agent-VERSION-image-library-sources.tar.gz。核对各源码 SHA256 见 licenses/image-library-source-receipt.json。\n\n允许按 LGPL 条款修改、替换和调试相关库，不对这些行为施加额外限制。库位于 node_modules/@img/sharp-libvips-darwin-arm64/lib/；修改后需重新构建。构建配方见 licenses/sharp-libvips-build/。\n');
+  packSelfModSource(join(output, 'source.tar.gz'));
   assertSafeTree(output);
   if (existsSync(exporterPath)) {
     const { resolveReleaseLexicon, scanContents } = await import(exporterPath.href);

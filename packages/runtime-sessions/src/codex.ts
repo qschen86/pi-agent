@@ -1,4 +1,7 @@
-import {codexBrowserConfig,verifyCodexBrowserHook} from "./codex-browser-config.js";
+import {codexBrowserConfig,codexPlatformHooksConfig,codexPlatformHookTrusted,verifyCodexBrowserHook} from "./codex-browser-config.js";
+import {CODEX_DRAFT_HOOK_PATH,codexDraftDir,codexDraftHook,codexDraftMemoryDirs,codexDraftMismatch,codexDraftProfileConfig,codexDraftThreadParams} from "./codex-chat-draft.js";
+import {chatDraftEscalationAllowed} from "../../pi-runtime/src/chat-draft-policy.mjs";
+import {plainChatInstructions} from "./platform-injection.js";
 export { CodexRealmRegistry } from "./codex-realms.js";
 import {CodexRealmRegistry, type CodexRealm} from "./codex-realms.js";
 import {bootstrapCodexStock, verifyCodexStock} from "./codex-stock.js";
@@ -25,7 +28,7 @@ import type { CodexClientOptions, NotificationMsg, ServerRequestMsg } from "./co
 import { cap, capabilitySignature, DriverStageError, iso } from "./driver.js";
 import type { DriverApproval, DriverEvent, HistoryItem, HistoryRead, ProbeOutcome, RuntimeDriver, StartTurnArgs, TurnHandle, TurnResult, TurnSink } from "./driver.js";
 import { bounded, LIMITS, maskEmail, stringifyInput } from "./redact.js";
-import { codexCapabilityMcp } from "./mcp-access.js";
+import { codexCapabilityMcp, isCodexGatewayConfirmation } from "./mcp-access.js";
 import type { Capability, CapabilityName, SessionStatus, TurnStatus, UsageRecord } from "./types.js";
 
 const run = promisify(execFile);
@@ -81,6 +84,37 @@ function codexInput(prompt: string, images?: Array<{ mimeType: string; data: str
   return [...(prompt ? [{ type: "text", text: prompt, text_elements: [] }] : []), ...(images ?? []).map(i => ({ type: "image", url: `data:${i.mimeType};base64,${i.data}` }))];
 }
 
+interface RawModel {
+  id: string; displayName?: string; isDefault?: boolean; hidden?: boolean; inputModalities?: string[];
+  supportedReasoningEfforts?: Array<{ reasoningEffort: string }>; defaultReasoningEffort?: string | null;
+  serviceTiers?: Array<{ id: string }>; additionalSpeedTiers?: string[];
+}
+
+/** Fast 在当前 app-server 中的协议 ID 是 priority。新版目录即使为空也优先于已弃用的字段。 */
+function fastTier(model: RawModel): string | undefined {
+  if (model.serviceTiers !== undefined) return Array.isArray(model.serviceTiers) ? model.serviceTiers.find(t => t?.id === "priority" || t?.id === "fast")?.id : undefined;
+  return Array.isArray(model.additionalSpeedTiers) && model.additionalSpeedTiers.includes("fast") ? "fast" : undefined;
+}
+
+async function codexCatalog(client: CodexAppServerClient) {
+  const account = await client.request("account/read", { refreshToken: false }).catch((e: Error) => ({ error: e.message })) as Record<string, unknown>;
+  const acc = account["account"] as { type?: string; email?: string | null; planType?: string } | null | undefined;
+  const models = await client.request("model/list", { limit: 50 }).then(r =>
+    ((r as { data?: RawModel[] }).data ?? []).filter(m => !m.hidden)
+  ).catch(() => []);
+  return { account, acc, models };
+}
+
+/** 带 threadId 时由原生进程按该线程的工作区配置和策略判定。 */
+async function fastModeEnabled(client: CodexAppServerClient, threadId?: string): Promise<boolean> {
+  return client.request("experimentalFeature/list", { names: ["fast_mode"], threadId }, 5_000).then(r =>
+    (r as { data: Array<{ name: string; enabled: boolean }> }).data.some(f => f.name === "fast_mode" && f.enabled === true)
+  ).catch(() => false);
+}
+
+/** 问答出稿自检失败后隔多久再试一次 */
+const CHAT_DRAFT_RETRY_MS = 30 * 60_000;
+
 interface ActiveTurn {
   client: CodexAppServerClient;
   threadId: string;
@@ -94,6 +128,11 @@ interface ActiveTurn {
   steers: Set<string>;
   /** 截至本轮已观察到的 tokenUsage 更新次数（= 模型请求数） */
   requestCount: number;
+  /** 问答阶段出稿：本轮用的是草稿区权限档案。越权申请按草稿规则自动批或拒，不转给人。 */
+  draft?: { dir: string; cwd: string };
+  /** 本轮已挂载平台浏览器 MCP（非评估、非只读群聊）：空表单授权请求自动放行，不打扰人。 */
+  platformBrowser: boolean;
+  capabilityGatewayMounted: boolean;
 }
 
 export interface CodexDriverOptions {
@@ -113,7 +152,7 @@ export class CodexDriver implements RuntimeDriver {
   readonly kind = "codex" as const;
   readonly capabilitySignature = capabilitySignature([
     "create", "read", "stream", "resume", "interrupt", "approval", "usage", "rateLimits", "roleInstructions", "imageInput"
-  ]);
+  ]) + ",serviceTier";
   private client?: CodexAppServerClient;
   private starting?: Promise<CodexAppServerClient>;
   private startingClient?: CodexAppServerClient;
@@ -128,6 +167,13 @@ export class CodexDriver implements RuntimeDriver {
   private privateClients = new Map<string, CodexAppServerClient>();
   private privateStarting = new Map<string, Promise<CodexAppServerClient>>();
   private privateStartingClients = new Set<CodexAppServerClient>();
+  /**
+   * 问答出稿在这个 Codex 版本上不可用：记下当时的二进制指纹，升级后重试。
+   * 自检类失败（开会话时就发现、用户无感）带 retryAt，到点再试一次，偶发失败不会一直退回只读；
+   * 回合失败类（连续两轮没输出就失败，用户看得到）不带，只等升级或服务重启。
+   */
+  private chatDraftOff?: { stamp: string; retryAt?: number };
+  private chatDraftQuietFailures = 0;
 
   constructor(private readonly opts: CodexDriverOptions = {}) {
     this.codexHome = opts.codexHome ?? process.env["CODEX_HOME"] ?? join(homedir(), ".codex");
@@ -156,6 +202,18 @@ export class CodexDriver implements RuntimeDriver {
     const bin = this.resolveBinary(true);
     if (!bin) return undefined;
     try { return { path: bin, mtimeMs: statSync(bin).mtimeMs }; } catch { return undefined; }
+  }
+
+  private stampKey(): string { const s = this.binaryStamp(); return s ? `${s.path}|${s.mtimeMs}` : "unknown"; }
+  /** 问答阶段能不能直接出稿：权限档案在当前 Codex 版本上自检没失败过。false 时平台按纯只读问答处理（出稿前先问）。 */
+  chatDraftAvailable(): boolean {
+    const off = this.chatDraftOff;
+    if (off && (off.stamp !== this.stampKey() || (off.retryAt !== undefined && Date.now() >= off.retryAt))) { this.chatDraftOff = undefined; this.chatDraftQuietFailures = 0; }
+    return this.chatDraftOff === undefined;
+  }
+  private disableChatDraft(why: string, retry = true): void {
+    this.chatDraftOff = { stamp: this.stampKey(), ...(retry ? { retryAt: Date.now() + CHAT_DRAFT_RETRY_MS } : {}) };
+    console.warn(`[codex] 问答出稿已退回只读（${this.chatDraftOff.stamp}${retry ? "，30 分钟后重试" : ""}）：${why}`);
   }
 
   /** 常驻 app-server 是按旧二进制启动的：升级后空闲时让它退出，探测与新会话才会用新版本（有进行中的回合就不动它） */
@@ -282,15 +340,16 @@ export class CodexDriver implements RuntimeDriver {
     let client: CodexAppServerClient;
     try { client = await this.ensureClient(); }
     catch (e) { return { state: "error", stateReason: (e as Error).message, binaryPath: bin, binaryVersion: version, capabilities, models: [], configSummary: [], permissions }; }
-    const account = await client.request("account/read", { refreshToken: false }).catch((e: Error) => ({ error: e.message })) as Record<string, unknown>;
-    const acc = account["account"] as { type?: string; email?: string | null; planType?: string } | null | undefined;
+    const { account, acc, models: rawModels } = await codexCatalog(client);
+    // 未登录时原生静态目录也可能包含 Fast。API Key 有独立的计费方式，不自动启用优先处理。
+    const fastAvailable = this.supportsServiceTier && acc?.type === "chatgpt" && rawModels.some(fastTier) && await fastModeEnabled(client);
     const routing = account["workspaceRouting"] as { chatgptAccountId?: string } | undefined;
-    type RawModel = { id: string; displayName?: string; isDefault?: boolean; hidden?: boolean; supportedReasoningEfforts?: Array<{ reasoningEffort: string }>; defaultReasoningEffort?: string | null; inputModalities?: string[] };
-    const models = await client.request("model/list", { limit: 50 }).then((r) => ((r as { data?: RawModel[] }).data ?? [])
-      .filter((m) => !m.hidden).map((m) => {
-        const efforts = (m.supportedReasoningEfforts ?? []).map((e) => e.reasoningEffort).filter(Boolean);
-        return { inputModalities: m.inputModalities, id: m.id, label: m.displayName ?? m.id, ...(m.isDefault ? { isDefault: true } : {}), ...(efforts.length ? { efforts } : {}), ...(m.defaultReasoningEffort ? { defaultEffort: m.defaultReasoningEffort } : {}) };
-      })).catch(() => []);
+    const models = rawModels.map(m => {
+      const efforts = (m.supportedReasoningEfforts ?? []).map(e => e.reasoningEffort).filter(Boolean);
+      return { inputModalities: m.inputModalities, id: m.id, label: m.displayName ?? m.id, ...(m.isDefault ? { isDefault: true } : {}),
+        ...(efforts.length ? { efforts } : {}), ...(m.defaultReasoningEffort ? { defaultEffort: m.defaultReasoningEffort } : {}),
+        ...(fastAvailable && fastTier(m) ? { supportsFast: true } : {}) };
+    });
     const config = await client.request("config/read", { includeLayers: false }).catch(() => null) as { config?: Record<string, unknown> } | null;
     const cfg = config?.config ?? {};
     const mcp = cfg["mcp_servers"] && typeof cfg["mcp_servers"] === "object" ? Object.keys(cfg["mcp_servers"] as object) : [];
@@ -327,25 +386,30 @@ export class CodexDriver implements RuntimeDriver {
 
   /** 用该版本自己生成的 JSON Schema 核对方法是否存在 */
   private supportsAutoReview = false;
+  private supportsServiceTier?: boolean;
 
   private async schemaCapabilities(bin: string, version: string): Promise<Record<CapabilityName, Capability>> {
     const dir = mkdtempSync(join(tmpdir(), "pi-codex-schema-"));
     try {
       await run(bin, ["app-server", "generate-json-schema", "--experimental", "--out", dir], { timeout: 30_000, env: allowlistedEnv() });
       const text = ["ClientRequest.json", "ServerNotification.json", "ServerRequest.json"].map((f) => existsSync(join(dir, f)) ? readFileSync(join(dir, f), "utf8") : "").join("\n");
-      const paramsPath = join(dir, "v2", "ThreadStartParams.json");
-      const params = existsSync(paramsPath) ? readFileSync(paramsPath, "utf8") : "";
-      this.supportsAutoReview = params.includes('"approvalsReviewer"') && params.includes('"auto_review"');
+      const readParams = (name: string) => {
+        const path = join(dir, "v2", name + "Params.json");
+        return existsSync(path) ? readFileSync(path, "utf8") : "";
+      };
+      const start = readParams("ThreadStart"), resume = readParams("ThreadResume"), turn = readParams("TurnStart");
+      this.supportsAutoReview = start.includes('"approvalsReviewer"') && start.includes('"auto_review"');
+      this.supportsServiceTier = [start, resume, turn].every(params => params.includes('"serviceTier"'));
       const has = (m: string) => text.includes(`"${m}"`);
       const caps = Object.fromEntries(Object.entries(REQUIRED_METHODS).map(([k, methods]) => {
         const miss = methods.filter((m) => !has(m));
         return [k, miss.length ? cap("unsupported", `协议缺少 ${miss.join("、")}`, version) : cap("supported", `协议含 ${methods.join("、")}`, version)];
       })) as Record<CapabilityName, Capability>;
-      const turn = join(dir, "v2", "TurnStartParams.json");
-      caps.imageInput = existsSync(turn) && /"ImageUserInputType"/.test(readFileSync(turn, "utf8")) ? cap("supported", "turn/start 原生 image 输入已接入", version) : cap("unknown", "未确认原生 image 输入", version);
+      caps.imageInput = /"ImageUserInputType"/.test(turn) ? cap("supported", "turn/start 原生 image 输入已接入", version) : cap("unknown", "未确认原生 image 输入", version);
       return caps;
     } catch (e) {
       this.supportsAutoReview = false;
+      this.supportsServiceTier = false;
       return Object.fromEntries(Object.keys(REQUIRED_METHODS).map((k) => [k, cap("unknown", `无法生成协议描述：${(e as Error).message}`, version)])) as Record<CapabilityName, Capability>;
     } finally { rmSync(dir, { recursive: true, force: true }); }
   }
@@ -396,6 +460,9 @@ export class CodexDriver implements RuntimeDriver {
     const cwd = evaluation?.reportDir ?? args.workspace;
     let realm: CodexRealm | undefined;
     let client: CodexAppServerClient;
+    const supportsServiceTier = this.supportsServiceTier !== false;
+    let serviceTier: string | null = null;
+    let fastModels: RawModel[] | undefined;
     try {
       if (evaluation) {
         if (!args.platformSessionId) throw new Error("Codex evaluator requires a host-owned platform session ID");
@@ -414,37 +481,106 @@ export class CodexDriver implements RuntimeDriver {
         if (args.nativeSessionId && this.knownRealm(args.nativeSessionId)) throw new Error("Private Codex session requires its original evaluation boundary and host task identity");
         client = await this.ensureClient();
       }
+      if (args.speed === "fast") {
+        // 排队、重启或切换账号后，持久化的能力快照可能已过时。标准速度不增加这组请求。
+        const { acc, models } = await codexCatalog(client);
+        const selected = models.find(m => args.model ? m.id === args.model : m.isDefault);
+        const tier = selected && fastTier(selected);
+        if (!supportsServiceTier || acc?.type !== "chatgpt" || !tier) throw new Error("当前 Codex 账号或模型不支持加速，请改用标准速度");
+        serviceTier = tier;
+        fastModels = models;
+      }
     } catch (error) {
       // This entire block precedes thread/start. Stock-backed failures can retry the exact intent.
       // If publishing proof fails, retain preparing/unknown state and hold; never infer readiness.
       if (realm && !args.nativeSessionId) {try {this.realmRegistry().markUnexecuted(realm);} catch { /* Preserve authority for reconciliation. */ }}
       throw new DriverStageError((error as Error).message, "create", args.nativeSessionId, true);
     }
-    const permissions = codexPermissions(args.permissionMode);
+    // 问答阶段出稿：只读档换成「仓库只读 + 草稿目录与私有记忆目录可写」的权限档案，外加草稿规则钩子（codex-chat-draft.ts）
+    let draft: { dir: string; memoryDirs: string[]; hook: string } | undefined;
+    if (args.chatDraft && args.permissionMode === "read-only" && !evaluation && !args.readOnlyRoom && this.chatDraftAvailable()) {
+      try {
+        const dir = codexDraftDir(args.chatDraft.dir);
+        let memoryDirs: string[] = [];
+        try { memoryDirs = codexDraftMemoryDirs(); } catch { memoryDirs = []; }
+        draft = { dir, memoryDirs, hook: codexDraftHook(dir, memoryDirs) };
+      } catch (error) { this.disableChatDraft(`草稿目录建不了：${(error as Error).message}`); }
+    }
+    let permissions: Record<string, unknown> = draft ? codexDraftThreadParams(args.chatApprovalsReviewer) : codexPermissions(args.permissionMode);
+    // 平台给的问答说明写着「出稿不用先问」：这一轮用不上草稿区时换回纯只读的说法
+    let roleInstructions = args.chatDraft && !draft ? plainChatInstructions(args.roleInstructions) : args.roleInstructions;
+    const browser = !evaluation && !args.readOnlyRoom ? args.platformBrowser : undefined;
+    const gateway = !evaluation && !args.readOnlyRoom && (args.permissionMode !== "read-only" || args.capabilityGateway?.localOnly)
+      ? args.capabilityGateway : undefined;
     let browserConfig:Record<string,unknown>|undefined;
-    try {browserConfig=args.platformBrowser?await codexBrowserConfig(client,args.platformBrowser,cwd):undefined;}
-    catch(error){throw new DriverStageError(`平台截图工具资格检查失败：${(error as Error).message}`,"create",args.nativeSessionId,true);}
-    if(args.capabilityGateway&&!evaluation&&!args.readOnlyRoom&&args.permissionMode!=="read-only")browserConfig={...browserConfig,...codexCapabilityMcp(args.capabilityGateway)};
+    const buildConfig = async (): Promise<void> => {
+      const hooks = draft ? [draft.hook] : [];
+      let config = browser ? await codexBrowserConfig(client,browser,cwd,hooks) : draft ? await codexPlatformHooksConfig(client,cwd,hooks,{},"Codex chat draft hook") : undefined;
+      if (gateway) config = { ...config, ...codexCapabilityMcp(gateway) };
+      // 多个会话共用 app-server。新建和续聊都只在当前 thread 的 shell 里设置平台归属。
+      const env = { ...args.env };
+      if (args.platformSessionId && !evaluation && !args.readOnlyRoom) env["PI_AGENT_RUNTIME_SESSION_ID"] = args.platformSessionId;
+      if (Object.keys(env).length) config = { ...config, shell_environment_policy: { inherit: "core", set: env } };
+      // macOS 登录 shell 的 path_helper 会把系统 Git 排在会话入口之前。仅对带会话 Git 的线程沿用宿主 PATH。
+      if (env.PATH?.split(":")[0]?.endsWith("/scripts/session-bin")) config = { ...config, allow_login_shell: false };
+      browserConfig = draft ? {...config,...codexDraftProfileConfig(draft.dir, draft.memoryDirs)} : config;
+    };
+    /** 草稿区这一轮用不成：记下原因，退回纯只读的参数、配置和说明（之后的会话也不再试，直到 Codex 升级）。 */
+    const dropDraft = async (why: string): Promise<void> => {
+      draft = undefined;
+      this.disableChatDraft(why);
+      permissions = codexPermissions(args.permissionMode);
+      roleInstructions = plainChatInstructions(args.roleInstructions);
+      await buildConfig();
+    };
+    try {
+      try { await buildConfig(); }
+      catch (error) { if (!draft) throw error; await dropDraft(`钩子资格检查失败：${(error as Error).message}`); }
+    } catch(error){throw new DriverStageError(`平台截图工具资格检查失败：${(error as Error).message}`,"create",args.nativeSessionId,true);}
+    /** 开 / 续会话后核对：生效权限就是草稿档案，草稿规则钩子已启用且可信。返回对不上的原因。 */
+    const draftProblem = async (response: unknown, id: string): Promise<string | undefined> => {
+      if (!draft) return undefined;
+      return codexDraftMismatch(response, draft.dir, args.chatApprovalsReviewer, draft.memoryDirs) ?? (await codexPlatformHookTrusted(client, id, CODEX_DRAFT_HOOK_PATH).catch(() => false) ? undefined : "草稿规则钩子没有启用");
+    };
     let threadId = args.nativeSessionId;
-    const resumeParams = (id: string) => ({threadId: id, cwd, ...(args.model ? {model: args.model} : {}), ...permissions, excludeTurns: true,
+    // 省略会沿用原生配置或上轮的加速档，显式 null 才会清除。已加载的线程 resume 可能回报旧值，
+    // 因此还要在 turn/start 指定本轮的档位。绝不改共享进程或全局配置。
+    const speedParams = supportsServiceTier ? { serviceTier } : {};
+    const resumeParams = (id: string) => ({threadId: id, cwd, ...(args.model ? {model: args.model} : {}), ...speedParams, ...permissions, excludeTurns: true,
       ...(evaluation ? {config: evaluatorThreadConfig(cwd), runtimeWorkspaceRoots: [cwd]} : browserConfig ? {config:browserConfig} : {}),
-      ...(args.roleInstructions ? {developerInstructions: args.roleInstructions} : {})});
+      ...(roleInstructions ? {developerInstructions: roleInstructions} : {})});
+    let effectiveModel: string | undefined;
     try {
       if (!threadId) {
         if (realm) this.realmRegistry().markDispatched(realm);
-        const r = await client.request("thread/start", {
-          cwd, ...(args.model ? { model: args.model } : {}),
+        type Started = { thread: { id: string; parentThreadId?: string | null }; model?: string; reasoningEffort?: string | null };
+        const start = () => client.request("thread/start", {
+          cwd, ...(args.model ? { model: args.model } : {}), ...speedParams,
           ...permissions, serviceName: "pi-agent",
           ...(browserConfig?{config:browserConfig}:{}),
           ...(evaluation ? { ephemeral: false, historyMode: "paginated", config: evaluatorThreadConfig(cwd), runtimeWorkspaceRoots: [cwd], dynamicTools: [], selectedCapabilityRoots: [], environments: [] } : {}),
-          ...(args.roleInstructions ? { developerInstructions: args.roleInstructions } : {})
-        }) as { thread: { id: string; parentThreadId?: string | null }; model?: string; reasoningEffort?: string | null };
+          ...(roleInstructions ? { developerInstructions: roleInstructions } : {})
+        }) as Promise<Started>;
+        let r: Started;
+        if (draft) {
+          // 草稿档案开不成、或读回来的生效权限对不上：丢掉这个还没用过的 thread，按纯只读重开
+          let opened: Started | undefined, why: string | undefined;
+          try { opened = await start(); why = await draftProblem(opened, opened.thread.id); }
+          catch (error) { why = `thread/start 失败：${(error as Error).message}`; }
+          if (why !== undefined) {
+            if (opened) await client.request("thread/unsubscribe", { threadId: opened.thread.id }, 10_000).catch(() => {});
+            await dropDraft(why);
+            opened = await start();
+          }
+          r = opened!;
+        } else r = await start();
         threadId = r.thread.id;
         if (this.active.has(threadId) || this.creating.has(threadId)) throw new DriverStageError("Codex returned a thread already owned by another operation", "create", undefined, true);
         if (realm) {
           try { realm = this.realmRegistry().bind(realm, threadId); }
           catch (error) { throw new DriverStageError(`Private Codex native binding held: ${(error as Error).message}`, "create", undefined, true); }
         }
+        effectiveModel = r.model;
         sink.nativeSession(threadId, { ...(r.model ? { effectiveModel: r.model } : {}), modelSource: "thread/start 响应", ...(!args.effort && r.reasoningEffort ? { effectiveEffort: r.reasoningEffort, effortSource: "thread/start 响应" } : {}) });
         if (evaluation) {
           verifyEvaluatorThread(r, cwd, threadId, args.model);
@@ -462,8 +598,23 @@ export class CodexDriver implements RuntimeDriver {
           } catch (error) {throw new DriverStageError(`Codex native empty-thread checkpoint held: ${(error as Error).message}`, "create", threadId, true);}
         }
       } else {
-        const r = await client.request("thread/resume", resumeParams(threadId)) as { thread: { id: string }; model?: string; reasoningEffort?: string | null };
+        type Resumed = { thread: { id: string }; model?: string; reasoningEffort?: string | null };
+        const resume = () => client.request("thread/resume", resumeParams(threadId!)) as Promise<Resumed>;
+        let r: Resumed;
+        if (draft) {
+          // 草稿档案续不上、或读回来的生效权限对不上：按纯只读再续一次
+          let opened: Resumed | undefined, why: string | undefined;
+          try { opened = await resume(); why = opened.thread.id === threadId ? await draftProblem(opened, threadId) : undefined; }
+          catch (error) { why = `thread/resume 失败：${(error as Error).message}`; }
+          if (why !== undefined) {
+            await client.request("thread/unsubscribe", { threadId }, 10_000).catch(() => {});
+            await dropDraft(why);
+            opened = await resume();
+          }
+          r = opened!;
+        } else r = await resume();
         if (r.thread.id !== threadId) throw new Error(`thread/resume 返回了另一个 thread（${r.thread.id}），不静默改绑`);
+        effectiveModel = r.model;
         sink.nativeSession(threadId, { ...(r.model ? { effectiveModel: r.model } : {}), modelSource: "thread/resume 响应", ...(!args.effort && r.reasoningEffort ? { effectiveEffort: r.reasoningEffort, effortSource: "thread/resume 响应" } : {}) });
         if (evaluation) verifyEvaluatorThread(r, cwd, threadId, args.model);
       }
@@ -474,14 +625,20 @@ export class CodexDriver implements RuntimeDriver {
       }
       throw new DriverStageError(`${args.nativeSessionId ? "恢复" : "创建"} Codex thread 失败：${(e as Error).message}`, "create", threadId);
     }
-    if(args.platformBrowser)try{await verifyCodexBrowserHook(client,threadId,args.platformBrowser);}
+    if (fastModels && (!fastModels.some(m => m.id === effectiveModel && fastTier(m) === serviceTier) || !await fastModeEnabled(client, threadId))) {
+      await client.request("thread/unsubscribe", { threadId }, 10_000).catch(() => {});
+      throw new DriverStageError("Codex 当前模型或工作区未确认支持加速，请改用标准速度", "create", threadId, true);
+    }
+    if(browser)try{await verifyCodexBrowserHook(client,threadId,browser);}
     catch(error){await client.request("thread/unsubscribe",{threadId},10000).catch(()=>{});throw new DriverStageError((error as Error).message,"create",threadId,true);}
     let finish!: (r: TurnResult) => void;
     const done = new Promise<TurnResult>((res) => { finish = res; });
     let settled = false;
     // 续聊已有会话时，若持久化里还没有请求数（旧数据），从 rollout 的 token_count 事件补一个基数
     const priorRequestCount = args.priorRequestCount ?? (args.nativeSessionId ? await this.rolloutRequestCount(client, threadId) : 0);
-    const active: ActiveTurn = { client, threadId, sink, deltas: new Map(), items: new Map(), approvals: new Map(), steers: new Set(), requestCount: priorRequestCount ?? 0, finish: (r) => {
+    const active: ActiveTurn = { client, threadId, sink, deltas: new Map(), items: new Map(), approvals: new Map(), steers: new Set(), requestCount: priorRequestCount ?? 0,
+      platformBrowser: Boolean(browser), capabilityGatewayMounted: Boolean(gateway),
+      ...(draft ? { draft: { dir: draft.dir, cwd } } : {}), finish: (r) => {
       if (settled) return;
       settled = true;
       if (this.active.get(threadId!) === active) this.active.delete(threadId!);
@@ -499,7 +656,7 @@ export class CodexDriver implements RuntimeDriver {
     this.active.set(threadId, active);
     try {
       const r = await client.request("turn/start", {
-        threadId, clientUserMessageId: args.clientMessageId, ...(args.effort ? { effort: args.effort } : {}),
+        threadId, clientUserMessageId: args.clientMessageId, ...speedParams, ...(args.effort ? { effort: args.effort } : {}),
         // An empty environment list disables native file/shell tools. Pin each turn to the guarded local report root.
         ...(evaluation ? { cwd, runtimeWorkspaceRoots: [cwd], environments: [{environmentId: "local", cwd, runtimeWorkspaceRoots: [cwd]}], approvalPolicy: "on-request", approvalsReviewer: "user", sandboxPolicy: {
           type: "workspaceWrite", writableRoots: [evaluation.reportDir], networkAccess: true, excludeSlashTmp: true, excludeTmpdirEnvVar: true
@@ -622,6 +779,12 @@ export class CodexDriver implements RuntimeDriver {
         if (a.turnId && turn.id !== a.turnId) break;
         const info = turn.error?.codexErrorInfo;
         const code = typeof info === "string" ? info : info && typeof info === "object" ? Object.keys(info)[0] : undefined;
+        if (a.draft) {
+          // 草稿档案的回合还没请求到模型就失败（没有任何输出）：连续两轮就认定档案在这个版本上不能用，之后退回纯只读
+          const quiet = mapTurnStatus(turn.status) === "failed" && a.deltas.size === 0 && ![...a.items.values()].some((i) => i["type"] !== "userMessage");
+          this.chatDraftQuietFailures = quiet ? this.chatDraftQuietFailures + 1 : 0;
+          if (this.chatDraftQuietFailures >= 2) this.disableChatDraft(`连续 ${this.chatDraftQuietFailures} 轮没有输出就失败：${turn.error?.message ?? "原因未知"}`, false);
+        }
         a.finish({ status: mapTurnStatus(turn.status), terminalObserved: true, ...(turn.error?.message ? { reason: turn.error.message } : {}), ...(code ? { code } : {}) });
         break;
       }
@@ -638,6 +801,14 @@ export class CodexDriver implements RuntimeDriver {
     const turnId = typeof p["turnId"] === "string" && p["turnId"].length ? p["turnId"] : m.method === "mcpServer/elicitation/request" ? a.turnId : undefined;
     if (!turnId) { refuse("Codex approval has no original turn identity"); return; }
     if (a.turnId && turnId !== a.turnId) { refuse("Codex approval belongs to another turn"); return; }
+    if (a.draft && (m.method === "item/commandExecution/requestApproval" || m.method === "item/fileChange/requestApproval" || m.method === "item/permissions/requestApproval")) {
+      // 问答阶段出稿：越权申请不转给人。只有两条出稿脚本能到沙箱外执行（导出真实页面、停预览），其余一律拒绝
+      if (m.method === "item/permissions/requestApproval") { reply({ permissions: {}, scope: "turn" }); return; }
+      const allow = m.method === "item/commandExecution/requestApproval" && !p["networkApprovalContext"] &&
+        chatDraftEscalationAllowed(p["command"], { cwd: typeof p["cwd"] === "string" && p["cwd"] ? p["cwd"] : a.draft.cwd, draftDir: a.draft.dir });
+      reply({ decision: allow ? "accept" : "decline" });
+      return;
+    }
     let req: DriverApproval | undefined;
     let questions: QuestionItem[] | undefined;
     let form: ElicitationForm | undefined;
@@ -647,7 +818,7 @@ export class CodexDriver implements RuntimeDriver {
         nativeRequestId: String(m.id), ...(turnId ? { nativeTurnId: turnId } : {}), kind: "command", title: "运行命令",
         action: bounded(String(p["command"] ?? "（命令未提供）"), LIMITS.toolInput).text,
         scope: `目录 ${String(p["cwd"] ?? "工作目录")}${net}${p["reason"] ? `；原因：${String(p["reason"])}` : ""}`,
-        source: "Codex · 当前 turn", params: { method: m.method, command: p["command"], cwd: p["cwd"], itemId: p["itemId"], approvalId: p["approvalId"] }
+        source: "Codex · 当前 turn", params: { toolName: "command", input: { command: p["command"] }, method: m.method, command: p["command"], cwd: p["cwd"], itemId: p["itemId"], approvalId: p["approvalId"] }
       };
     } else if (m.method === "item/fileChange/requestApproval") {
       const item = a.items.get(String(p["itemId"]));
@@ -656,7 +827,7 @@ export class CodexDriver implements RuntimeDriver {
         nativeRequestId: String(m.id), ...(turnId ? { nativeTurnId: turnId } : {}), kind: "file-change", title: "修改文件",
         action: changes.length ? changes.map((c) => `${c.kind?.type ?? "update"} ${c.path}`).join("\n") : "（文件列表未提供）",
         scope: `${p["grantRoot"] ? `请求本会话内允许写入 ${String(p["grantRoot"])}` : "本次修改"}${p["reason"] ? `；原因：${String(p["reason"])}` : ""}`,
-        source: "Codex · 当前 turn", params: { method: m.method, itemId: p["itemId"], grantRoot: p["grantRoot"], changes: changes.map((c) => c.path) }
+        source: "Codex · 当前 turn", params: { toolName: "edit", input: { paths: p["grantRoot"] ? [] : changes.map(c => c.path) }, method: m.method, itemId: p["itemId"], grantRoot: p["grantRoot"], changes: changes.map((c) => c.path) }
       };
     } else if (m.method === "item/permissions/requestApproval") {
       req = {
@@ -686,7 +857,13 @@ export class CodexDriver implements RuntimeDriver {
         a.sink.event({ key: `codex:unsupported:${String(m.id)}`, kind: "notice", text: "MCP 请求需要完成专用验证或复杂表单，平台暂不支持此交互，已拒绝", source: "platform", parserVersion: CODEX_PARSER, availability: "recorded" });
         return;
       }
+      // 原生端仍发起确认时，仅接受本轮已挂载的入口。网关按结构化工具名识别，不匹配提示文案。
       const meta = p["_meta"];
+      if (emptyForm && ((a.platformBrowser && p["serverName"] === "platform_browser") ||
+          (a.capabilityGatewayMounted && isCodexGatewayConfirmation(p["serverName"], meta)))) {
+        reply({ action: "accept", content: {}, _meta: null });
+        return;
+      }
       req = {
         nativeRequestId: String(m.id), nativeTurnId: turnId, kind: form ? "question" : "tool", title: form ? `MCP ${p["serverName"]} 需要你填写` : "MCP 工具授权",
         ...(form ? { questions: form.questions } : {}),

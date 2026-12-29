@@ -66,9 +66,11 @@ function rtStandaloneQuotaError(e) {
 }
 /** 当前未完成的一轮：只认最后一轮，自动继续只认同轮后台计划。 */
 function rtRecoveryState(s = ui.rt.view?.session, events = ui.rt.events) {
-  if (!s || s.sourceMode !== "platform-managed" || !["failed", "interrupted", "unknown"].includes(s.status) || rtOutgoing()) return null;
+  if (!s || s.sourceMode !== "platform-managed" || rtOutgoing()) return null;
   const end = events.findLast(e => e.kind === "turn-status" && !e.subagent && !e.partial);
   if (!end || !["failed", "interrupted", "unknown"].includes(end.status)) return null;
+  const auth = !!(end.authFailure || s.turns?.at(-1)?.authFailure);
+  if (!["failed", "interrupted", "unknown"].includes(s.status) && !(auth && s.status === "idle")) return null;
   if (s.turns?.length && s.turns.at(-1).turnNo !== end.turnNo) return null;
   const index = events.indexOf(end);
   if (events.slice(index + 1).some(e => e.kind === "message" && e.role === "user" && !rtPlatformMessage(e))) return null;
@@ -78,11 +80,11 @@ function rtRecoveryState(s = ui.rt.view?.session, events = ui.rt.events) {
   const plan = s.quotaResume?.turnNo === end.turnNo && Number.isFinite(Date.parse(s.quotaResume.scheduledFor)) ? s.quotaResume : null;
   // QoderCN 的额度只能靠人升级 / 充值恢复：报错里带 pricingUrl，平台不排自动续聊
   const topup = rtTopupLink(raw);
-  const quota = !!plan || !!topup || RT_QUOTA_ERROR.test(raw);
+  const quota = !auth && (!!plan || !!topup || RT_QUOTA_ERROR.test(raw));
   const weekly = /weekly|周/.test(raw + (plan?.window || ""));
   const reason = weekly ? _t("周额度已用尽") : /session limit|5 小时/i.test(raw + (plan?.window || "")) ? _t("当前时段额度已用尽") : _t("额度暂时受限");
   const title = topup ? _t("本轮未完成 · 额度已用尽，需要升级或充值") : quota ? _t("本轮未完成 · {reason}", { reason }) : (RT_TURN_END_LABEL[end.status] || _t("本轮未完成"));
-  return { end, rows, raw, plan, quota, topup, title, reason };
+  return { end, rows, raw, plan, quota, topup, title, reason, auth };
 }
 /** 距恢复的剩余时间：小时级只到分钟，最后一小时到秒。 */
 function rtRecoveryLeftText(ms) {
@@ -175,7 +177,7 @@ function rtRecoveryRow(e, sid, time, flags) {
   const s = ui.rt.view.session, q = state.plan;
   const when = q ? new Date(q.scheduledFor).toLocaleString(_tlang(), { timeZone: _tzone(), month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }) : "";
   const capped = /不再自动继续|上限/.test(s.statusReason || "");
-  const note = q ? q.mismatch ? rtQuotaMismatchNote(q) : q.known ? _t("预计北京时间 {when} 恢复后自动继续", { when }) : _t("北京时间 {when} 左右自动再试一次", { when }) : state.topup ? _t("套餐和加量包都没有可用用量了：升级套餐或购买加量包后点「立即重试」，平台不会自动继续。") : capped ? _t("已达到自动重试上限，不会自动继续") : _t("不会自动继续，可手动继续或重试");
+  const note = state.auth ? _t("请检查运行时账号状态，恢复后重试") : q ? q.mismatch ? rtQuotaMismatchNote(q) : q.known ? _t("预计北京时间 {when} 恢复后自动继续", { when }) : _t("北京时间 {when} 左右自动再试一次", { when }) : state.topup ? _t("套餐和加量包都没有可用用量了：升级套餐或购买加量包后点「立即重试」，平台不会自动继续。") : capped ? _t("已达到自动重试上限，不会自动继续") : _t("不会自动继续，可手动继续或重试");
   const topupLink = state.topup ? h("a", { class: "chip rt-recovery-topup", href: state.topup, target: "_blank", rel: "noopener noreferrer", title: _t("在 Qoder 升级套餐或购买加量包") }, _t("去升级 / 充值")) : null;
   const canSend = rtRecoveryCanSend(s);
   const summaryMode = rtTurnSummaryModeEnabled();
@@ -184,6 +186,9 @@ function rtRecoveryRow(e, sid, time, flags) {
     const current = rtRecoveryState();
     if (current?.end.key === e.key && rtRecoveryCanSend(ui.rt.view.session)) void rtComposer(ui.rt.view, text);
   } }, label);
+  const resume = () => state.auth
+    ? (ui.rt.access?.canEditSettings ? h("a", { class: "chip is-forward", href: "#/settings/runtimes", onclick: () => { ui.rt.pendingAuthKind = s.runtimeKind; } }, _t("重新登录")) : null)
+    : forward(_t("继续"), continueText, true);
   const retryText = "请重试刚才没有完成的这一步，已经完成的部分不用重做。"; // i18n-ok: 作为消息发给模型，服务端按原文识别平台模板
   const continueText = "请从刚才中断的地方继续，已经完成的部分不用重做。"; // i18n-ok: 作为消息发给模型，服务端按原文识别平台模板
   const cancel = () => rtQuickReplyButton({ type: "button", class: "chip", disabled: !!ui.rt.busy || ui.rt.statusConfirmed === false, onclick: () => void rtQuotaResumeCancel(sid) }, _t("取消自动继续"));
@@ -207,7 +212,7 @@ function rtRecoveryRow(e, sid, time, flags) {
       h("p", { class: "rt-recovery-note", role: "status" }, note),
       h("div", { class: "rt-recovery-actions" },
         topupLink,
-        ui.rt.access?.control ? (q ? cancel() : forward(_t("继续"), continueText, true)) : null,
+        ui.rt.access?.control ? (q ? cancel() : resume()) : null,
         ui.rt.access?.control ? (q ? forward(_t("立即重试"), retryText) : forward(_t("重试本轮"), retryText)) : null,
         rtLazyFold({ class: "rt-recovery-details" }, h("summary", {}, _t("查看详情")), () => h("pre", {}, state.raw), null, `${sid}:${e.key}:recovery`)),
       flags));
@@ -226,7 +231,7 @@ function rtRecoveryRow(e, sid, time, flags) {
       h("p", { class: "rt-tc-ask-q", role: "status" }, note),
       topupLink || ui.rt.access?.control ? h("div", { class: "rt-recovery-actions" },
         topupLink,
-        ui.rt.access?.control ? (q ? cancel() : forward(_t("继续"), continueText, true)) : null,
+        ui.rt.access?.control ? (q ? cancel() : resume()) : null,
         ui.rt.access?.control ? forward(q ? _t("立即重试") : _t("重试本轮"), retryText, !!q) : null) : null),
     rtLazyFold({ class: "rt-recovery-details" }, h("summary", {}, _t("查看详情")), () => h("pre", {}, state.raw), null, `${sid}:${e.key}:recovery`), flags, time));
 }
@@ -693,10 +698,10 @@ function rtTurnCardRow(e, sid, card, time, meta, flags, copy, trail = null) {
   const digestOwns = typeof rtDigestOwnsQuickReplies === "function" && rtDigestOwnsQuickReplies(sid, e.key);
   const actionGroup = card.isLatest && !digestOwns && typeof rtTurnCardQuickReplies === "function" ? rtTurnCardQuickReplies(sid, e.key) : null;
   const askBox = actionGroup ? h("div", { class: `rt-tc-ask${card.decision ? " has-decision" : " is-next"}` },
-    h("div", { class: "rt-tc-ask-k" }, card.decision ? _t("⚑ 要你决定") : _t("下一步")),
+    h("div", { class: "rt-tc-ask-k" }, actionGroup.source, card.decision ? _t("⚑ 要你决定") : _t("下一步")),
     card.decision ? h("p", { class: "rt-tc-ask-q" }, card.decision) : null,
-    actionGroup) : null;
-  const mdBody = rtMarkdown(e.text, { sessionId: sid, streaming: false });
+    actionGroup.group) : null;
+  const mdBody = rtMarkdown(e.text, { sessionId: sid, streaming: false, eventKey: e.key });
   let moreSection = null;
   if (card.isLong) {
     const foldKey = `${sid}:${e.key}:turn-card`;
@@ -1281,7 +1286,7 @@ function rtMinimalKeeps(b, recovery) {
   if (b.steps) return false;
   const e = b.event;
   if (!e) return true;
-  if (rtDeploymentNotice(e)) return true;
+  if (rtDeploymentNotice(e) || rtIsCodexSelectionNotice(e)) return true;
   if (e.kind === "message") {
     if (e.role === "user") return rtMinimalHumanMessage(e);
     return !e.subagent && !(typeof rtPlatformMessage === "function" && rtPlatformMessage(e));
@@ -1459,8 +1464,8 @@ function rtDigestPump() {
     // 服务端认为这一轮还没定稿（例如平台还在核验）：过一会儿允许再要一次
     if (ui.rt.digestReq[id] === "none") setTimeout(() => { if (ui.rt.digestReq?.[id] === "none") delete ui.rt.digestReq[id]; }, 10_000);
     const s = ui.rt.view?.session;
-    if (r?.digest && s?.platformSessionId === next.sid) {
-      s.turnDigests = { ...(s.turnDigests || {}), [String(next.root)]: r.digest };
+    if (s?.platformSessionId === next.sid && (r?.digest || ui.rt.digestReq[id] === "none")) {
+      if (r?.digest) s.turnDigests = { ...(s.turnDigests || {}), [String(next.root)]: r.digest };
       const box = document.querySelector(".rt-transcript");
       if (box && typeof rtRerenderTranscript === "function") rtRerenderTranscript(box);
     }
@@ -1545,11 +1550,12 @@ function rtDigestFold(blocks, sid = rtId(), recovery = typeof rtRecoveryState ==
     else {
       const req = (ui.rt.digestReq || {})[`${sid}:${g.root}`];
       if (!stored && backfill.has(g.root) && !req) queueMicrotask(() => rtDigestRequest(sid, g.root));
-      if (stored?.state === "failed" || req === "failed") phase = "failed";
+      if (req === "none" && ["failed", "interrupted", "unknown", "cancelled"].includes(rec?.status)) phase = null;
+      else if (stored?.state === "failed" || req === "failed") phase = "failed";
       else if (backfill.has(g.root) || req) phase = "gen";
     }
     if (!phase) { out.push(...g.blocks); continue; }
-    const keep = (b) => (b.event && (rtMinimalHumanMessage(b.event) || rtHumanTriggered(b.event))) || (b.event?.kind === "turn-status" && recovery?.end?.key === b.event.key);
+    const keep = (b) => (b.event && (rtMinimalHumanMessage(b.event) || rtIsCodexSelectionNotice(b.event) || rtHumanTriggered(b.event))) || (b.event?.kind === "turn-status" && recovery?.end?.key === b.event.key);
     const hidden = g.blocks.filter(b => !keep(b));
     const first = hidden[0];
     const seq = Number(first ? rtDigestBlockEvents(first)[0]?.seq : 0) || 0;
@@ -1594,7 +1600,15 @@ function rtDigestQuickSig(sid) {
   const qr = ui.rt.quickReplies?.[sid];
   const busy = ui.rt.quickBusy && ui.rt.quickBusy.id === sid ? [ui.rt.quickBusy.key, ui.rt.quickBusy.text] : null;
   const canShow = typeof rtQuickReplyCanShow === "function" ? rtQuickReplyCanShow() : false;
-  return [lastKey, qr?.key === lastKey ? [qr.state, qr.replies] : null, s?.quickReplies?.eventKey === lastKey ? s.quickReplies.replies : null, busy, canShow, !!ui.rt.busy, s?.bindingRevision ?? null];
+  return [lastKey, qr?.key === lastKey ? [qr.state, qr.replies] : null, s?.quickReplies?.eventKey === lastKey ? s.quickReplies.replies : null, busy, canShow, !!ui.rt.busy, s?.bindingRevision ?? null, rtDigestDeploySig(sid)];
+}
+/** 卡片里「提交并部署」按钮看的部署状态（与 rtQuickDeployChip 的置灰 / 文案同口径）：会话登记部署后按钮要跟着变成「部署排队中」。 */
+function rtDigestDeploySig(sid) {
+  const qd = typeof rtQuickDeployState === "function" ? rtQuickDeployState(sid) : null;
+  if (!qd) return null;
+  const { st, d, mine } = qd;
+  const preparing = typeof rtPreparing !== "undefined" && !!rtPreparing?.has?.(sid);
+  return [!!d.unknown, !!d.eligible, d.mode || "", d.reason || "", !!d.preparation, !!st.busy, preparing, mine ? [mine.sha || "", mine.subject || "", !!mine.startedAt] : null];
 }
 /** 最新一轮的摘要卡已经带上推荐操作时，输入框上方不再重复显示。 */
 function rtDigestOwnsQuickReplies(id, key, events = ui.rt.events) {
@@ -1687,7 +1701,7 @@ function rtDigestCard(d, sid = rtId()) {
   }
   const actions = !pending && (d.isLatest || d.isTail) && typeof rtTurnCardQuickReplies === "function" ? rtTurnCardQuickReplies(sid, d.stored.lastEventKey) : null;
   // 只标摘要卡首选项，原始回复和部署结果卡也使用同一套快捷按钮。
-  const preferred = actions?.querySelector(".rt-quick-reply.is-primary, .rt-tc-opt:first-child");
+  const preferred = actions?.group.querySelector(".rt-quick-reply.is-primary, .rt-tc-opt:first-child");
   if (preferred) {
     const name = preferred.getAttribute("aria-label");
     if (name) preferred.setAttribute("aria-label", _t("{name}，推荐", { name }));
@@ -1695,9 +1709,9 @@ function rtDigestCard(d, sid = rtId()) {
     preferred.insertBefore(h("span", { class: `badge rt-tc-recommend${d.isLatest ? " accent" : ""}` }, _t("推荐")), preferred.querySelector(":scope > .rt-qr-info"));
   }
   const ask = !pending && !d.deployed && (data.decision || actions) ? h("div", { class: `rt-tc-ask${data.decision ? " has-decision" : " is-next"}` },
-    h("div", { class: "rt-tc-ask-k" }, data.decision ? h("span", { class: "rt-dg-dot", "aria-hidden": "true" }) : null, data.decision ? _t("需要你决定") : _t("下一步")),
+    h("div", { class: "rt-tc-ask-k" }, actions?.source, data.decision ? h("span", { class: "rt-dg-dot", "aria-hidden": "true" }) : null, data.decision ? _t("需要你决定") : _t("下一步")),
     data.decision ? h("p", { class: "rt-tc-ask-q" }, data.decision) : null,
-    actions) : null;
+    actions?.group) : null;
   const toggleText = d.open ? (copy.close || _t("收起原始回复")) : `${copy.toggle || _t("查看原始回复")} · ${modeLabel}`;
   return h("div", { class: `rt-row assistant rt-digest is-${d.phase}${d.open ? " is-open" : ""}`, "data-ev-seq": String(d.seq), "data-digest-turn": String(d.turnNo), "data-digest-round": String(turnLabel), "data-digest-phase": d.phase },
     h("section", { class: "rt-turn-card rt-digest-card", "aria-label": _t("第 {turnLabel} 轮回复摘要{v2}", { turnLabel, v2: pending ? `（${copy.state || _t("工作中")}）` : "" }), "aria-busy": d.phase === "ready" ? "false" : d.phase === "failed" ? "false" : "true" },
@@ -1762,12 +1776,17 @@ function rtDigestCollapseButton(sid, turnNo) {
  *  从待办发起会话的首条消息：引用块收成和输入框一致的待办 chip，原文仍保留用于复制。 */
 function rtText(text, sid = rtId()) {
   const source = String(text || "");
-  const parsed = typeof rtNoteQuotes === "function" ? rtNoteQuotes(source) : { quotes: [], rest: source };
+  const pageParsed = typeof rtPageQuote === "function" ? rtPageQuote(source) : { page: null, rest: source };
+  const parsed = typeof rtNoteQuotes === "function" ? rtNoteQuotes(pageParsed.rest) : { quotes: [], rest: pageParsed.rest };
   // 会话绑定的待办（从待办发起时写入）：消息里的引用 chip 用它跳转到对应记录
   const noteId = parsed.quotes.length && sid === rtId() ? ui.rt?.view?.session?.noteRef?.noteId : null;
-  const parts = (parsed.quotes.length ? parsed.rest : source).split(/```/);
+  const chips = [
+    ...parsed.quotes.map((note) => rtMessageNoteChip(note, noteId)),
+    ...(pageParsed.page && typeof rtMessagePageChip === "function" ? [rtMessagePageChip(pageParsed.page)] : [])
+  ];
+  const parts = (chips.length ? parsed.rest : source).split(/```/);
   return [
-    parsed.quotes.length ? h("div", { class: "rt-message-note-chips", "aria-label": _t("引用的待办与记忆") }, parsed.quotes.map((note) => rtMessageNoteChip(note, noteId))) : null,
+    chips.length ? h("div", { class: "rt-message-note-chips", "aria-label": _t("引用的待办、记忆与页面") }, chips) : null,
     ...parts.map((p, i) => i % 2 ? h("div", {}, h("pre", { class: "rt-code" }, h("code", {}, p.replace(/^[a-zA-Z0-9_+-]*\n/, ""))), typeof fileCodeReferences === "function" ? fileCodeReferences(p,{sessionId:sid}) : null) : p ? h("div", { class: "rt-text" }, rtMessageSessionTextParts(p,{sessionId:sid})) : null)
   ];
 }
@@ -1993,7 +2012,15 @@ function rtHarnessIcon(kind) {
  */
 // 平台经 system-notices 接口写入的提示键带「platform:notice:」前缀（如部署授权核对），同样收成平台消息卡
 const RT_PLATFORM_NOTE = /^(?:platform:notice:)?(?:design-grant-audit:|design-grant-deploy-|platform-design-grant:)/;
+function rtIsCodexSelectionNotice(e) {
+  return e?.kind === "notice" && e.source === "platform" && e.origin?.verified && e.origin.producer === "harness.codex-selection" && !!e.text;
+}
 function rtPlatformNoteCard(e) {
+  if (rtIsCodexSelectionNotice(e)) {
+    // 决策来源和组合各占一行，窄屏也能直接读到推理强度。原文留给展开和复制。
+    const [title, summary] = e.text.split(/，|, /, 2);
+    return { title, summary, detail: e.text, tone: "", harness: true, producer: e.origin.producer };
+  }
   const stall = rtStallNoteCard(e);
   if (stall) return stall;
   if (e?.kind !== "notice" || !(RT_GATE_NOTICE.test(e.key || "") || RT_PLATFORM_NOTE.test(e.key || ""))) return null;
@@ -2044,6 +2071,7 @@ function rtPlatformNoteTone(text) {
 /** 平台消息来源 → harness：界面 / 设计归设计，强约束 / 交付 / 越界写入归安全，部署、验证、接续等流程归研发。 */
 function rtHarnessKind(source) {
   const s = String(source || "");
+  if (s === "harness.codex-selection") return "platform";
   if (/design|ui-report|inspection/.test(s)) return "design";
   if (/enforcement|deliverable|boundary-write|privacy|provenance/.test(s)) return "security";
   return "dev";
@@ -2825,7 +2853,9 @@ async function rtDesignGrantUpgrade(sid, gen, c, direction) {
   const s = ui.rt.view?.session;
   const prompt = _t("确认高保真稿 {runId} 的方案「{name}」，按这版开始改代码。", { runId: c.runId, name: direction?.name || direction?.id || "" });
   try {
-    const accepted = await api(`/api/runtime-sessions/${encodeURIComponent(sid)}/turns`, { method: "POST", body: JSON.stringify({ idempotencyKey: rtKey(), prompt, attachmentIds: [], expectedRevision: s?.bindingRevision, upgrade: true }) });
+    const selection = await rtConfirmCodexExecution(s, prompt, s?.requestedSpeed);
+    if (!selection || !rtReadCurrent(sid, gen)) return false;
+    const accepted = await api(`/api/runtime-sessions/${encodeURIComponent(sid)}/turns`, { method: "POST", body: JSON.stringify({ idempotencyKey: rtKey(), prompt, attachmentIds: [], expectedRevision: s?.bindingRevision, upgrade: true, ...selection }) });
     const next = accepted?.session?.platformSessionId;
     if (!accepted?.handedOffFrom || !next || next === sid) return false;
     if (!rtReadCurrent(sid, gen)) return true;
@@ -2839,17 +2869,31 @@ async function rtDesignGrantUpgrade(sid, gen, c, direction) {
     return true;
   }
 }
+// 只在本页记住选择，保留软刷新和折叠之前的选项。确认动作始终在卡片上完成。
+const rtDesignPicks = new Map();
+function rtPickDesignDirection(sid, runId, id) {
+  if (!sid || !/^ui-\d{8}-\d{4}-[a-z0-9]{4}$/.test(runId) || !/^[\w-]{1,80}$/.test(id)) return;
+  const key = JSON.stringify([sid, runId]);
+  rtDesignPicks.set(key, id);
+  if (rtDesignPicks.size > 100) rtDesignPicks.delete(rtDesignPicks.keys().next().value);
+  for (const el of document.querySelectorAll(`[data-design-grant="${runId}"]`)) el.dispatchEvent(new CustomEvent("design-pick", { detail: { sid, id } }));
+}
+window.rtPickDesignDirection = rtPickDesignDirection;
 function rtDesignGrantSection(c, sid) {
   if (c.fidelity !== "hifi") return null;
   const box = h("div", { class: "rt-cmp-sec rt-dg-sec", "data-design-grant": c.runId || "" });
   const directions = (Array.isArray(c.directions) ? c.directions : []).filter((d) => d && d.id);
-  let pick = directions[0]?.id || "", busy = false;
+  const key = JSON.stringify([sid, c.runId]);
+  let pick = directions.find((d) => d.id === rtDesignPicks.get(key))?.id || directions.find((d) => d.recommended)?.id || directions[0]?.id || "", busy = false;
+  box.addEventListener("design-pick", ({ detail }) => {
+    if (detail.sid === sid && !busy && directions.some((d) => d.id === detail.id)) { pick = detail.id; paint(); }
+  });
   const confirm = async () => {
     if (!pick || busy) return;
     busy = true; paint();
     const gen = ui.rt.gen;
     try {
-      const r = await api(`/api/runtime-sessions/${encodeURIComponent(sid)}/design-grants`, { method: "POST", body: JSON.stringify({ runId: c.runId, direction: pick }) });
+      const r = await api(`/api/runtime-sessions/${encodeURIComponent(sid)}/design-grants`, { method: "POST", body: JSON.stringify({ runId: c.runId, direction: pick, version: c.version }) });
       // 问答阶段出的稿（v4.37）：确认这版 = 同意开始改。授权记下后原地换成能改文件的会话，授权由平台跟过去
       if (ui.rt.view?.session?.mode === "chat" && rtReadCurrent(sid, gen) && await rtDesignGrantUpgrade(sid, gen, c, directions.find((d) => d.id === pick))) return;
       window.piNotice?.show({ key: `dg:${c.runId}`, tone: "ok", text: _t("已确认这版"), note: r?.grant?.status || _t("可以开始改界面代码了") });
@@ -2872,23 +2916,25 @@ function rtDesignGrantSection(c, sid) {
       return;
     }
     // 高保真 = 最终稿：视觉评审判定不是最终稿的，不给确认按钮（确认接口同样拒绝）
-    const notFinal = c.l2?.fidelity?.verdict === "not-final" ? c.l2.fidelity : null;
+    const chosen = directions.find((d) => d.id === pick);
+    const chooser = directions.length > 1 ? h("div", { class: "sh2-reasons rt-dg-pick", role: "group", "aria-label": _t("选择要确认的方案") }, ...directions.map((d) =>
+        h("button", { type: "button", class: "sh2-reason", "aria-pressed": String(d.id === pick), "data-dg-direction": d.id, disabled: busy, onclick: () => { rtDesignPicks.set(key, d.id); pick = d.id; paint(); } },
+          _t("方案「{v1}」", { v1: d.name || d.id })))) : null;
+    const verdict = chosen?.fidelity || c.l2?.fidelity;
+    const notFinal = verdict?.verdict === "not-final" ? verdict : null;
     if (notFinal) {
-      box.replaceChildren(head,
+      box.replaceChildren(head, ...(chooser ? [chooser] : []),
         h("p", { class: "rt-dg-done" }, h("span", { class: "rt-cmp-tag warn", "data-dg-not-final": "" }, _t("不是最终稿")), ` ${notFinal.gaps?.[0] || notFinal.evidence || _t("和线上真实页面对不上")}`),
         h("p", { class: "rt-cmp-note" }, _t("高保真稿就是最终稿，确认后代码要做到和它一致。请让会话按真实页面重出一版再确认。")));
       return;
     }
     const canAct = !!ui.rt.access?.control && ui.rt.statusConfirmed !== false;
-    const chosen = directions.find((d) => d.id === pick);
     const changes = Number(chosen?.contractChanges) || 0;
     // 原生 replaceChildren 会把 null 写成文字「null」：只有一个方案时没有选择行，先滤掉空位
     box.replaceChildren(...[head,
-      directions.length > 1 ? h("div", { class: "sh2-reasons rt-dg-pick", role: "group", "aria-label": _t("选择要确认的方案") }, ...directions.map((d) =>
-        h("button", { type: "button", class: "sh2-reason", "aria-pressed": String(d.id === pick), "data-dg-direction": d.id, disabled: busy, onclick: () => { pick = d.id; paint(); } },
-          _t("方案「{v1}」", { v1: d.name || d.id })))) : null,
+      chooser,
       h("p", { class: "rt-cmp-note" }, [
-        _t("确认后，授权按{v1}改 {appId} 的界面代码", { v1: directions.length > 1 ? _t("选中的方案") : _t("这版"), appId: c.appId }),
+        _t("确认后，授权按{v1}改 {appId} 的界面代码", { v1: _t("方案「{v1}」", { v1: [pick, chosen?.name].filter(Boolean).join(" · ") }), appId: c.appId }),
         changes ? _t("；这版会改设计合同 {changes} 处，改完代码、核对一致后自动生效", { changes }) : _t("；按合同 {v1}{v2} 改", { v1: c.contract || _t("未签发"), v2: c.contract === "未签发" ? _t("（确认时签发第 1 版）") : "" }),
         c.state && c.state !== "accepted" ? _t("。这版还没验收通过，确认后照样授权") : "",
       ].join("") + "。"),
@@ -2979,7 +3025,7 @@ function rtDesignCandidateRow(e, sid = rtId(), { time, meta, flags } = {}) {
       h("span", { class: `rt-cmp-tag ${tone}` }, stateText),
       headline ? h("span", { class: "rt-dq-headline" }, headline) : null,
       shadow ? h("span", { class: "rt-cmp-tag" }, _t("观察期")) : null,
-      c.fidelity === "hifi" ? (grant ? h("span", { class: `rt-cmp-tag ${grant.valid ? "ok" : "warn"}`, "data-dg-tag": "" }, grant.valid ? _t("已确认") : _t("授权失效")) : c.l2?.fidelity?.verdict === "not-final" ? h("span", { class: "rt-cmp-tag warn", "data-dg-tag": "" }, _t("不是最终稿")) : c.scope === "registered" ? h("span", { class: "rt-cmp-tag", "data-dg-tag": "" }, _t("待你确认")) : null) : null,
+      c.fidelity === "hifi" ? (grant ? h("span", { class: `rt-cmp-tag ${grant.valid ? "ok" : "warn"}`, "data-dg-tag": "" }, grant.valid ? _t("已确认") : _t("授权失效")) : c.l2?.fidelity?.verdict === "not-final" && !c.directions?.some((d) => d.fidelity && d.fidelity.verdict !== "not-final") ? h("span", { class: "rt-cmp-tag warn", "data-dg-tag": "" }, _t("不是最终稿")) : c.scope === "registered" ? h("span", { class: "rt-cmp-tag", "data-dg-tag": "" }, _t("待你确认")) : null) : null,
       h("span", { class: "rt-fold-caret", "aria-hidden": "true" }, "›"),
       time),
     () => h("div", { class: "rt-fold-body rt-cmp-body" }, rtDesignGrantSection(c, sid), checks, problems, shotSec, note, meta ? h("div", { class: "rt-row-meta" }, meta) : null),
@@ -3045,14 +3091,15 @@ function rtEventRow(e, sid = rtId(), opts = {}) {
     const canLoad = image.status === "completed" && image.path;
     const fallback = h("p", { class: "muted small", hidden: true, role: "status" }, _t("图片文件不可用或没有查看权限"));
     const preview = canLoad ? h("img", { src: `${url}?size=thumb`, alt: _t("生成的图片"), loading: "lazy", decoding: "async", onerror: (ev) => { ev.currentTarget.hidden = true; fallback.hidden = false; }, onload: () => { const box = document.querySelector(".rt-transcript"); if (box && ui.rt.atBottom) { if (typeof sessionScrollToBottom === "function") sessionScrollToBottom(box); else box.scrollTop = box.scrollHeight; } } }) : null;
+    const zoomItem = { src: `${url}?size=view`, original: url, name: _t("生成的图片"), kind: "generated", seq: e.seq, key: e.key };
     return h("div", { ...attrs, class: "rt-row assistant rt-image" },
-      preview ? h("a", { href: url, target: "_blank", rel: "noopener", "aria-label": _t("打开生成的图片"), onclick: (ev) => {
+      preview ? rtGalleryMark(h("a", { href: url, target: "_blank", rel: "noopener", "aria-label": _t("打开生成的图片"), onclick: (ev) => {
         // 和看上传图片一样进放大查看器；新标签 / 修饰键点击仍按链接打开原图
         if (typeof openImageZoom !== "function" || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.button) return;
         ev.preventDefault();
-        const item = { src: `${url}?size=view`, original: url, name: _t("生成的图片"), kind: "generated", seq: e.seq, key: e.key };
+        const item = { ...zoomItem, thumb: rtGalleryThumb(ev.currentTarget) };
         if (!rtOpenSessionImages(sid, item, ev.currentTarget)) openImageZoom([item], 0);
-      } }, preview) : h("p", {}, e.text || _t("图片生成中")),
+      } }, preview), zoomItem) : h("p", {}, e.text || _t("图片生成中")),
       fallback, image.prompt ? h("details", {}, h("summary", {}, _t("图片描述")), h("div", { class: "rt-text" }, image.prompt)) : null,
       flags, h("div", { class: "rt-row-meta" }, time, meta));
   }
@@ -3079,7 +3126,7 @@ function rtEventRow(e, sid = rtId(), opts = {}) {
       return row;
     }
     return h("div", { ...attrs, class: `rt-row assistant${e.subagent ? " sub" : ""}` },
-      rtMarkdown(e.text, {sessionId:sid, streaming:!!e.partial}), flags, rtSupersededFold(e, sid),
+      rtMarkdown(e.text, {sessionId:sid, streaming:!!e.partial, eventKey: e.key}), flags, rtSupersededFold(e, sid),
       // 回复里提到的图片 / HTML：预览卡片（流式生成中先不检查）
       e.partial || typeof fileChip === "function" ? null : rtFileStrip(sid, rtFileRefs(e.text)),
       opts.turnEnd ? rtTurnFoot(opts.turnEnd, sid, copy(e.text), digestCollapse)
@@ -3225,18 +3272,19 @@ function rtViewedImage(sid, path, event) {
   const at = event?.occurredAt ? ` · ${rtTime(event.occurredAt)}` : "";
   const url = `/api/runtime-sessions/${encodeURIComponent(sid)}/file-content?path=${encodeURIComponent(path)}`;
   const img = h("img", { src: `${url}&size=thumb`, alt: name, loading: "lazy", decoding: "async" });
+  const zoomItem = { src: `${url}&size=view`, original: url, name, kind: "file", path, ...(event?.key ? { key: event.key } : {}), ...(Number.isInteger(event?.seq) ? { seq: event.seq } : {}) };
   const button = h("button", {
     type: "button", class: "rt-image-thumb rt-image-ref-thumb", title: _t("查看大图{at}", { at }), "aria-label": _t("查看图片"),
     onclick: (ev) => {
       if (typeof openImageZoom === "function") {
-        const item = { src: `${url}&size=view`, original: url, name, kind: "file", path, ...(event?.key ? { key: event.key } : {}), ...(Number.isInteger(event?.seq) ? { seq: event.seq } : {}) };
+        const item = { ...zoomItem, thumb: rtGalleryThumb(ev.currentTarget) };
         if (!rtOpenSessionImages(sid, item, ev.currentTarget)) openImageZoom([item], 0);
       }
       else if (typeof openFilePreview === "function") openFilePreview({ path }, { sessionId: sid }, ev.currentTarget);
     }
   }, img);
   img.addEventListener("error", () => button.replaceWith(h("span", { class: "rt-image-ref-missing" }, _t("查看图片：{path}（图片不可读）", { path }))));
-  return h("span", { class: "rt-image-ref" }, button);
+  return h("span", { class: "rt-image-ref" }, rtGalleryMark(button, zoomItem));
 }
 
 /** 预览卡片：可折叠；图片缩略图 / HTML 沙箱预览；放大、新标签打开、在访达中显示（本机入口）、复制路径 */
@@ -3329,6 +3377,52 @@ function rtLazyFold(attrs, summary, body, flags, key) {
 
 /** A session gallery is metadata-only until its current/neighbor images are displayed. */
 let rtImageGalleryGeneration = 0;
+/** 消息里能点开放大的图：记下它在查看器里的条目，打开查看器时直接把页面上已经显示的图都带上 */
+function rtGalleryMark(el, item) { el.dataset.rtGallery = ""; el.rtGalleryItem = item; return el; }
+/** 入口里已经显示出来的缩略图地址：查看器先用它垫着，清晰图到了再换 */
+function rtGalleryThumb(el) {
+  const img = el?.matches?.("img") ? el : el?.querySelector?.("img");
+  return img && img.complete && img.naturalWidth ? img.currentSrc || img.src : undefined;
+}
+function rtGalleryKey(item) { return `${item.key || ""}|${rtGalleryResource(item)}`; }
+/**
+ * 页面上已经显示的会话图片（按消息顺序）：生成图、查看过的图、上传的附件、消息里的图片缩略图与 Markdown 图。
+ * 只在已渲染的消息行里找；折叠的过程组、没加载的更早消息由图片目录补齐。
+ */
+function rtShownImages(box, sid) {
+  const out = [], seen = new Set();
+  for (const el of box.querySelectorAll('.rt-row[data-ev-key] :is([data-rt-gallery], .file-chip-image[data-file-path], .md-inline-image[data-md-img-src])')) {
+    if (el.closest('.file-preview-doc')) continue;
+    const row = el.closest('.rt-row[data-ev-key]');
+    let item = el.rtGalleryItem;
+    if (!item && el.matches('.file-chip-image')) {
+      const path = el.getAttribute('data-file-path');
+      if (!/\.(png|jpe?g|gif|webp)$/i.test(path) || typeof fileImageUrl !== 'function') continue;
+      let hints; try { hints = JSON.parse(el.getAttribute('data-file-hints') || 'null') || undefined; } catch { hints = undefined; }
+      const context = { sessionId: sid };
+      item = { src: fileImageUrl(path, context, 'view', hints), original: fileImageUrl(path, context, undefined, hints), name: path.split('/').pop(), kind: 'file', path, ...(hints?.length ? { hints } : {}) };
+    } else if (!item) {
+      const src = el.getAttribute('data-md-img-src');
+      item = { src, original: src, name: el.getAttribute('data-md-img-name') || _t('图片') };
+    }
+    item = { ...item, key: row.dataset.evKey, seq: Number(row.dataset.evSeq), thumb: rtGalleryThumb(el) };
+    const id = rtGalleryKey(item);
+    if (seen.has(id)) continue;
+    seen.add(id); out.push(item);
+  }
+  return out;
+}
+/** 会话图片目录：同一会话、消息没变时复用上一次的结果（再次点开不用重新扫整个会话）；失败不留缓存 */
+let rtImageIndexMemo = null;
+function rtImageIndex(sid) {
+  const sig = `${sid}|${ui.rt.total ?? ''}|${ui.rt.events?.at(-1)?.seq ?? ''}`;
+  if (rtImageIndexMemo?.sig !== sig) {
+    const promise = api(`/api/runtime-sessions/${encodeURIComponent(sid)}/image-index`);
+    rtImageIndexMemo = { sig, promise };
+    promise.catch(() => { if (rtImageIndexMemo?.promise === promise) rtImageIndexMemo = null; });
+  }
+  return rtImageIndexMemo.promise;
+}
 function rtGalleryImage(entry, sid) {
   const base = `/api/runtime-sessions/${encodeURIComponent(sid)}`;
   let url;
@@ -3386,7 +3480,12 @@ function rtOpenSessionImages(sid, initial, trigger) {
   if (typeof openImageZoom !== 'function' || ui.view !== 'rt' || rtId() !== sid || !row || !box) return false;
   const generation = ++rtImageGalleryGeneration, gen = ui.rt.gen;
   const current = () => rtImageGalleryGeneration === generation && ui.view === 'rt' && rtId() === sid && ui.rt.gen === gen && box.isConnected;
-  const entry = { ...initial, key: row.dataset.evKey, seq: Number(row.dataset.evSeq) };
+  const entry = { ...initial, key: row.dataset.evKey, seq: Number(row.dataset.evSeq), thumb: initial.thumb || rtGalleryThumb(trigger) };
+  // 先用页面上已经显示的图打开，马上就能左右滑；会话里其他图由目录在后台补齐
+  const shown = rtShownImages(box, sid);
+  let at = shown.findIndex(item => rtGalleryKey(item) === rtGalleryKey(entry));
+  if (at < 0) { shown.push(entry); shown.sort((a, b) => a.seq - b.seq); at = shown.indexOf(entry); }
+  else shown[at] = { ...shown[at], ...entry, thumb: entry.thumb || shown[at].thumb };
   const reading = sessionReadingCapture(box, false);
   ui.rt.atBottom = false;
   box.rtNavigating = true;
@@ -3402,7 +3501,7 @@ function rtOpenSessionImages(sid, initial, trigger) {
         const page = await api(`/api/runtime-sessions/${encodeURIComponent(sid)}/messages?after=${Math.max(0, seq - 1)}&limit=100`);
         if (!current()) return;
         if (!page.events?.length || !restoreReading && !page.events.some(e => e.key === target.key)) throw new Error(_t('消息已不可用'));
-        if (typeof sessionSyncInvalidate === 'function') sessionSyncInvalidate({ kind: 'rt', id: sid });
+        if (typeof sessionSyncResetWindow === 'function') sessionSyncResetWindow({ kind: 'rt', id: sid });
         ui.rt.events = page.events; ui.rt.hasMoreBefore = !!page.hasMoreBefore || (page.firstSeq ?? page.events[0]?.seq) > 1;
         ui.rt.trimmedTail = page.hasMoreAfter; ui.rt.total = page.total;
         ui.rt.panelRevision = (ui.rt.panelRevision || 0) + 1;
@@ -3434,19 +3533,14 @@ function rtOpenSessionImages(sid, initial, trigger) {
       rtPatchNewCount();
     } finally { if (current()) box.rtNavigating = false; }
   }
-  openImageZoom([entry], 0, {
+  openImageZoom(shown, at, {
     closeOnNavigate: true,
+    itemKey: rtGalleryKey,
+    // 目录里没有的已显示图片（刚生成还没落盘的记录、外链图）由查看器按消息顺序保留
     loadItems: async () => {
-      const result = await api(`/api/runtime-sessions/${encodeURIComponent(sid)}/image-index`);
+      const result = await rtImageIndex(sid);
       if (!current()) throw new Error(_t('会话已切换'));
-      const items = (result.items || []).map(item => rtGalleryImage(item, sid));
-      const resource = rtGalleryResource(entry);
-      let index = items.findIndex(item => item.key === entry.key && rtGalleryResource(item) === resource);
-      if (index < 0) {
-        // A just-finished stream record may precede its persisted index. Keep the clicked image and its exact source.
-        items.push(entry); items.sort((a, b) => a.seq - b.seq); index = items.indexOf(entry);
-      }
-      return { items, index };
+      return { items: (result.items || []).map(item => rtGalleryImage(item, sid)) };
     },
     onLocate: target => reveal(target, false),
     tagControl: (item, helpers) => rtCollectControl(sid, item, helpers),
@@ -3505,7 +3599,7 @@ async function piRevealSessionEvent(sid, target = {}) {
     try {
       const page = await api(`/api/runtime-sessions/${encodeURIComponent(id)}/messages?after=${Math.max(0, seq - 1)}&limit=100`);
       if (page.events?.length) {
-        if (typeof sessionSyncInvalidate === 'function') sessionSyncInvalidate({ kind: 'rt', id });
+        if (typeof sessionSyncResetWindow === 'function') sessionSyncResetWindow({ kind: 'rt', id });
         ui.rt.events = page.events;
         ui.rt.hasMoreBefore = !!page.hasMoreBefore || (page.firstSeq ?? page.events[0]?.seq) > 1;
         ui.rt.trimmedTail = page.hasMoreAfter;

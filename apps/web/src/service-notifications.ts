@@ -6,16 +6,17 @@ const { DatabaseSync } = createRequire(import.meta.url)('node:sqlite') as typeof
 export const SERVICE_SESSION_ID = 'service-notifications';
 /** 能进通知服务会话的场景；设置 → 通知服务按这个清单逐项开关，新增场景在这里登记。 */
 export const SERVICE_SCENES = [
+  { id: 'browser-subscription', name: 'AI浏览器周期订阅', description: '有符合条件的新内容时通知，关闭后仍保留抓取历史。' },
   { id: 'quota-recovery', name: 'Runtime 额度恢复', description: '检测到额度窗口重置或可用额度恢复时提醒，同一次重置只记一条。' },
   { id: 'app-update', name: 'APP 新版本', description: 'APP 检测到新版本时提醒一次，含版本号与更新内容。' },
   { id: 'schedule-reminder', name: '日程到点提醒', description: '日程到提醒时间时记一条；系统推送不受这个开关影响。' },
+  { id: 'mail-digest', name: '邮件日报', description: '记入会话并推送到已开启通知的设备。关闭后仍会生成日报。' },
   { id: 'memory-pending', name: '记忆待决策', description: '记忆里出现冲突或归属待判定时记一条；同一种待决策只记一条。' },
   { id: 'todo-ranking', name: '待办推荐排序校准', description: '根据忽略、启动和完成记录校准推荐排序后的结果。' },
   { id: 'error-analysis', name: '故障联合分析', description: '后台分析跑完后汇总已分析条数和新建待办。' },
   { id: 'self-heal', name: '自愈', description: '每晚自愈与全部测试完成后合发一条；指标与人工触发的即时发。' },
   { id: 'automation-alert', name: '自动任务告警', description: '历史记录；新的失败改投自愈。' },
-  { id: 'position-guard-data', name: '行情刷新', description: '股票策略：美股收盘后抓快照，有新交易日才提交部署。' },
-  { id: 'open-source-release', name: '开源发布', description: '发布链路超过 30 秒的环节结束时记一条；失败与整次完成必记。' }
+  { id: 'open-source-release', name: '开源发布', description: '发布链路超过 30 秒的环节结束时记一条；失败与整次完成必记。' },
 ] as const;
 export type ServiceScene = typeof SERVICE_SCENES[number]['id'];
 export interface ServiceNoticeInput { id: string; app: string; title: string; body: string; href: string; at?: string; scene?: ServiceScene; }
@@ -33,6 +34,12 @@ export class ServiceNotifications {
     this.prefsFile = file ? join(dirname(file), 'service-notification-scenes.json') : undefined;
   }
   private memory: ServiceNotice[] = [];
+  private readonly unavailable = new Set<ServiceScene>();
+  /** Edition-specific availability never changes the user's stored preferences. */
+  setSceneAvailable(scene: ServiceScene, available: boolean) {
+    if (available) this.unavailable.delete(scene);
+    else this.unavailable.add(scene);
+  }
   private prefsFile: string | undefined;
   private prefsMemory: StoredScenes = { enabled: {}, revision: 0, updatedAt: null };
   /** 每次都读盘：蓝绿两个实例共用同一份文件，任一边改了另一边立刻生效；文件缺失或损坏按默认（全部开启）。 */
@@ -47,15 +54,15 @@ export class ServiceNotifications {
         updatedAt: typeof raw.updatedAt === 'string' && Number.isFinite(Date.parse(raw.updatedAt)) ? raw.updatedAt : null };
     } catch { return { enabled: {}, revision: 0, updatedAt: null }; }
   }
-  sceneEnabled(scene: ServiceScene): boolean { return this.readScenes().enabled[scene] ?? true; }
+  sceneEnabled(scene: ServiceScene): boolean { return !this.unavailable.has(scene) && (this.readScenes().enabled[scene] ?? true); }
   settings(): ServiceNoticeSettings {
     const stored = this.readScenes();
     return { revision: stored.revision, updatedAt: stored.updatedAt,
-      scenes: SERVICE_SCENES.map(scene => ({ ...scene, enabled: stored.enabled[scene.id] ?? true })) };
+      scenes: SERVICE_SCENES.filter(scene => !this.unavailable.has(scene.id)).map(scene => ({ ...scene, enabled: stored.enabled[scene.id] ?? true })) };
   }
   /** 开或关一个场景，只影响之后的新通知；先写临时文件再 rename，写失败时保持原配置。 */
   setScene(id: string, enabled: unknown): ServiceNoticeSettings {
-    if (!isScene(id)) throw new ServiceSceneError(`没有这个通知场景：${id}`, 'SCENE_UNKNOWN');
+    if (!isScene(id) || this.unavailable.has(id)) throw new ServiceSceneError(`没有这个通知场景：${id}`, 'SCENE_UNKNOWN');
     if (typeof enabled !== 'boolean') throw new ServiceSceneError('enabled 必须是 true 或 false', 'SCENE_INVALID');
     const current = this.readScenes();
     const next: StoredScenes = { enabled: { ...current.enabled, [id]: enabled }, revision: current.revision + 1, updatedAt: new Date().toISOString() };

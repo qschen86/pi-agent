@@ -153,35 +153,6 @@ describe("RuntimeAuthFlowManager", () => {
     expect(JSON.stringify(done)).not.toContain(secretCode);
   });
 
-  it("handles Claude Code hybrid login with stdin paste fallback and cancel", async () => {
-    const fake = fakeChild();
-    const verifyProfile = vi.fn(async () => executableProfile("claude-code", "Max · c***@example.com"));
-    const mgr = new RuntimeAuthFlowManager({
-      cwd: "/tmp",
-      resolveBinary: () => "/opt/claude",
-      envFor: () => ({ CLAUDE_CONFIG_DIR: "/tmp/claude-isolated" }),
-      verifyProfile,
-      spawnLoginProcess: (_cmd, args) => {
-        expect(args).toEqual(["auth", "login"]);
-        queueMicrotask(() => {
-          fake.emitStdout("Opening browser...\nIf the browser didn't open, visit: https://claude.com/cai/oauth/authorize?code=true&state=abc\nPaste code here if prompted > ");
-        });
-        return fake.child;
-      },
-    });
-
-    const started = await mgr.start("claude-code");
-    expect(started.mode).toBe("hybrid");
-    expect(started.authUrl).toBe("https://claude.com/cai/oauth/authorize?code=true&state=abc");
-
-    await mgr.submit("claude-code", started.flowId, { code: "claude-code-123" });
-    expect(fake.stdinChunks.join("")).toBe("claude-code-123\n");
-    fake.exitWith(0);
-    await vi.waitFor(() => {
-      expect(mgr.status("claude-code", started.flowId)?.phase).toBe("succeeded");
-    });
-  });
-
   it("handles Pi API Key configuration without echoing the submitted secret", async () => {
     const configurePiApiKey = vi.fn(async () => ({ models: ["deepseek-chat"], modelId: "deepseek-chat" }));
     const verifyProfile = vi.fn(async () => executableProfile("pi", "Pi · deepseek"));

@@ -103,9 +103,9 @@ function rtServiceMarkRead() {
 }
 
 const RT_KIND = { codex: "Codex Desktop", "claude-code": "Claude Code CLI", pi: "Pi", antigravity: "Antigravity CLI", qodercn: "QoderCN" };
-const RT_KINDS = ["codex", "claude-code", "pi", "antigravity", "qodercn"];
-/** 新建会话运行时默认展示优先级：有额度时 Codex → Antigravity → Claude Code → QoderCN → Pi（DeepSeek）；无额度自动后置 */
-const RT_NEW_PRIORITY = ["codex", "antigravity", "claude-code", "qodercn", "pi"];
+const RT_KINDS = ["codex", "pi", "antigravity", "qodercn"];
+/** 新建会话运行时默认展示优先级：有额度时 Codex → Antigravity → QoderCN → Pi（DeepSeek）；无额度自动后置 */
+const RT_NEW_PRIORITY = ["codex", "antigravity", "qodercn", "pi"];
 function rtNormalizeRuntimePriority(raw, fallbackToDefault = true) {
   if (!Array.isArray(raw) || !raw.length) return fallbackToDefault ? [...RT_NEW_PRIORITY] : null;
   const seen = new Set();
@@ -125,20 +125,61 @@ function rtNormalizeRuntimePriority(raw, fallbackToDefault = true) {
   }
   return out;
 }
+function rtNormalizeDisabledRuntimes(raw) {
+  if (!Array.isArray(raw) || !raw.length) return [];
+  const seen = new Set();
+  const out = [];
+  for (const item of raw) {
+    if (typeof item === "string" && RT_KINDS.includes(item) && !seen.has(item)) {
+      seen.add(item);
+      out.push(item);
+    }
+  }
+  if (out.length >= RT_KINDS.length) {
+    const keep = RT_NEW_PRIORITY.find((k) => RT_KINDS.includes(k)) || RT_KINDS[0];
+    return out.filter((k) => k !== keep);
+  }
+  return out;
+}
 function rtRuntimePriorityList() {
   const prefs = typeof rtReadPreferences === "function" ? rtReadPreferences() : null;
   return rtNormalizeRuntimePriority(prefs?.runtimePriority, true);
 }
-function rtIsDefaultRuntimePriority(order = rtRuntimePriorityList()) {
+function rtDisabledRuntimesList() {
+  const prefs = typeof rtReadPreferences === "function" ? rtReadPreferences() : null;
+  return rtNormalizeDisabledRuntimes(prefs?.disabledRuntimes);
+}
+function rtIsRuntimeDisabled(kind) {
+  return rtDisabledRuntimesList().includes(kind);
+}
+function rtEnabledRuntimePriorityList() {
+  const disabled = new Set(rtDisabledRuntimesList());
+  const enabled = rtRuntimePriorityList().filter((k) => !disabled.has(k));
+  return enabled.length ? enabled : [rtRuntimePriorityList()[0] || RT_NEW_PRIORITY[0]];
+}
+function rtIsDefaultRuntimePriority(order = rtRuntimePriorityList(), disabled = rtDisabledRuntimesList()) {
   const normalized = rtNormalizeRuntimePriority(order, true);
-  return normalized.length === RT_NEW_PRIORITY.length && normalized.every((k, i) => k === RT_NEW_PRIORITY[i]);
+  const normDisabled = rtNormalizeDisabledRuntimes(disabled);
+  return !normDisabled.length && normalized.length === RT_NEW_PRIORITY.length && normalized.every((k, i) => k === RT_NEW_PRIORITY[i]);
 }
 const RT_GLYPH = { codex: "◎", "claude-code": "✳", pi: "π", antigravity: "△", qodercn: "Q" };
 /** 窄处用的短名（手机输入区卡片、筛选条） */
 const RT_SHORT = { codex: "Codex", "claude-code": "Claude", pi: "Pi", antigravity: "Antigravity", qodercn: "QoderCN" };
+/** 手机底栏紧凑模型名：默认态写「默认」，长模型名去掉冗余品牌前缀或括号，避免生硬截断 */
+function rtCompactModelLabel(kind, label, isDefault) {
+  if (isDefault) return _t("默认");
+  let s = String(label || "").trim();
+  if (!s) return _t("默认");
+  const paren = s.match(/\(([^)]+)\)/);
+  if (/^orchestrator\b/i.test(s) && paren) return paren[1].trim();
+  s = s.replace(/^Gemini\s+/i, "").replace(/^Claude\s+/i, "").replace(/\s+Codex$/i, "");
+  if (kind === "codex") s = s.replace(/^Codex\s+/i, "");
+  s = s.replace(/^DeepSeek\s+Reasoner$/i, "DS R1").replace(/^DeepSeek\s+/i, "DS ");
+  return s || label;
+}
 /** 运行时品牌图标：优先用内联 SVG Logo（codexmark / claude / gemini / Qoder 绿底 Q 标），Pi 保留 π 字符 */
-function rtRuntimeBrandIcon(kind) {
-  const logoId = kind === "codex" ? "codexmark" : kind === "claude-code" ? "claude" : kind === "antigravity" ? "gemini" : kind === "qodercn" ? "qoderapp" : "";
+function rtRuntimeBrandIcon(kind, { codexLogo = "codexmark" } = {}) {
+  const logoId = kind === "codex" ? codexLogo : kind === "claude-code" ? "claude" : kind === "antigravity" ? "gemini" : kind === "qodercn" ? "qoderapp" : "";
   if (logoId && typeof piLogoSrc === "function") {
     return h("span", { class: `rt-glyph rt-glyph-brand ${kind}`, "aria-hidden": "true" },
       h("img", { class: "rt-glyph-logo", src: piLogoSrc(logoId), alt: "" }));
@@ -206,9 +247,10 @@ function rtQuotaRecoveryAt(kind, profile, now = Date.now()) {
 function rtOrderedNewKinds(profiles) {
   const byKind = new Map((profiles || []).map((p) => [p.runtimeKind, p]));
   const priority = rtRuntimePriorityList();
+  const enabled = rtEnabledRuntimePriorityList();
   const now = Date.now();
   const rank = (kind) => rtRuntimeSortRank(kind, byKind.get(kind), priority);
-  return [...RT_KINDS].sort((a, b) => {
+  return [...enabled].sort((a, b) => {
     const ra = rank(a), rb = rank(b);
     // 档位不同（有额度 / 无额度 / 未就绪）先按档位；只有「可执行但无额度」这一档按实际可恢复时间细分
     if (Math.floor(ra / 100) !== Math.floor(rb / 100)) return ra - rb;
@@ -252,14 +294,11 @@ ui.rt = {
   id: null, view: null, viewError: "", events: [], hasMoreBefore: false, total: 0, coverage: "", notes: [],
   loading: false, newCount: 0, atBottom: true, drafts: {}, outgoing: {}, busy: "", flash: "", error: "",
   profiles: null, host: null, settings: null, settingsDraft: null, auth: null,
-  form: null, confirm: null, createKey: null, listOpen: false, infoOpen: false, sideCollapsed: false, subOpen: false, moreOpen: false, noticeOpen: false, noteOpen: false, recommendationOpen: false, handoffOpen: false, turnEffort: {}, conn: "", es: null, esFor: null, lastSeq: 0, gen: 0, lastId: null,
+  form: null, confirm: null, createKey: null, listOpen: false, infoOpen: false, sideCollapsed: false, subOpen: false, moreOpen: false, noticeOpen: false, noteOpen: false, recommendationOpen: false, handoffOpen: false, turnEffort: {}, turnSpeed: {}, conn: "", es: null, esFor: null, lastSeq: 0, gen: 0, lastId: null,
   // 快捷回复：会话 id → { key: 最后一条助手消息 key, state: loading|ready|none|error, replies, deployment? }
   quickReplies: {},
   // 正在执行的快捷回复 { id, key, text }：按钮前加转圈，避免只变灰看起来像没点上
   quickBusy: null,
-  // 部署失败后首项为「重新部署」时自动触发一次：会话 + 失败通知 key → pending|done。
-  // 已完成的 key 另存 localStorage，刷新页面或重新进入会话也不会重复部署。
-  autoRedeploy: {},
   // 「空闲时部署」状态：会话 id → 上次读到的部署信息（读取失败为 null）。重新进入会话先用它显示头部按钮与关联部署的快捷回复，后台再更新；
   // 点按钮 / 快捷回复时都会重新读取，所以先显示旧值不会按旧状态部署
   deployCache: {},
@@ -290,6 +329,38 @@ function rtSideHandle({ collapsed = rtInfoOverlay.matches ? !ui.rt.infoOpen : ui
     h("span", { class: "rt-side-handle-chevron", "aria-hidden": "true" }, collapsed ? "‹" : "›"),
     h("span", { class: "rt-side-handle-label" }, label));
 }
+const RT_SIDE_PANEL_ICON = ["M6 4h12a3 3 0 0 1 3 3v10a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Z", "M15 4v16"];
+const RT_ARCHIVE_ICON = ["M4.5 4h15A1.5 1.5 0 0 1 21 5.5v2A1.5 1.5 0 0 1 19.5 9h-15A1.5 1.5 0 0 1 3 7.5v-2A1.5 1.5 0 0 1 4.5 4Z", "M5 9v9a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V9", "M10 13h4"];
+/** 「更多」的三个点：实心圆点，和会话列表胶囊里的图标同尺寸。 */
+function rtMoreDotsIcon() {
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  for (const [k, v] of Object.entries({ viewBox: "0 0 24 24", width: "18", height: "18", fill: "currentColor", "aria-hidden": "true" })) svg.setAttribute(k, v);
+  for (const cx of [5, 12, 19]) { const c = document.createElementNS(ns, "circle"); c.setAttribute("cx", String(cx)); c.setAttribute("cy", "12"); c.setAttribute("r", "1.7"); svg.append(c); }
+  return svg;
+}
+/** 会话详情顶栏胶囊里的会话信息开关（PC）：常驻右栏和 ≤1100 的抽屉共用，展开时高亮。 */
+function rtSideToggle() {
+  const btn = h("button", { type: "button", class: "rt-icon-link rt-side-toggle", "aria-controls": "rt-session-info", onclick: rtToggleSide },
+    rtMiniIcon(RT_SIDE_PANEL_ICON, { size: 18 }));
+  rtPaintSideToggle(btn, rtInfoPanelOpen());
+  return btn;
+}
+function rtPaintSideToggle(btn, expanded) {
+  btn.setAttribute("aria-expanded", String(expanded));
+  btn.setAttribute("aria-label", _t("会话信息"));
+  btn.title = expanded ? _t("收起会话信息") : _t("展开会话信息");
+}
+/** 会话信息开合后同步入口状态：顶栏开关，以及新建页仍在用的右缘把手。 */
+function rtSyncSideToggles(expanded) {
+  for (const btn of document.querySelectorAll(".rt-side-toggle")) rtPaintSideToggle(btn, expanded);
+  for (const handle of document.querySelectorAll(".rt-layout > .rt-side-handle:not(.room-side-handle)")) {
+    handle.setAttribute("aria-expanded", String(expanded));
+    handle.title = _t("{v1}会话信息", { v1: expanded ? _t("收起") : _t("展开") });
+    const chevron = handle.querySelector(".rt-side-handle-chevron");
+    if (chevron) chevron.textContent = expanded ? "›" : "‹";
+  }
+}
 function rtToggleSide() {
   // 手机和窄 PC（≤1100）上会话信息是盖在正文上的抽屉，开合是临时状态，不改宽屏的常驻偏好
   if (rtInfoOverlay.matches) { rtSetInfoOpen(!ui.rt.infoOpen); return; }
@@ -301,13 +372,7 @@ function rtToggleSide() {
     const side = layout.querySelector(".rt-side");
     if (side) side.hidden = ui.rt.sideCollapsed;
   }
-  const handle = document.querySelector(".rt-side-handle");
-  if (handle) {
-    handle.setAttribute("aria-expanded", String(!ui.rt.sideCollapsed));
-    handle.title = ui.rt.sideCollapsed ? _t("展开会话信息") : _t("收起会话信息");
-    const chevron = handle.querySelector(".rt-side-handle-chevron");
-    if (chevron) chevron.textContent = ui.rt.sideCollapsed ? "‹" : "›";
-  }
+  rtSyncSideToggles(!ui.rt.sideCollapsed);
   void rtLoadVisibleUsage();
 }
 
@@ -500,13 +565,20 @@ function rtRetryRead(read, current = () => true) {
   return typeof retryTransientRead === 'function' ? retryTransientRead(read, current, RT_PAGE_RETRY_WAITS) : read();
 }
 async function rtLoadAccess() {
-  const hadControl = !!ui.rt.access?.control;
+  const previous = ui.rt.access;
+  const hadControl = !!previous?.control;
   const access = await rtRetryRead(() => api('/api/runtime/access')); ui.rt.access = access;
   if (access.history === false) { rtArchiveInvalidate(); sessionCachesClear(); if (typeof localFirstClear === 'function') void localFirstClear(); if (ui.view === 'rt' || ui.view === 'rt-room') renderMain(); }
   rtWriteCache();
+  if (access.history !== false && ui.view === 'rt' && !rtId() && typeof rtRefreshHomeCenter === 'function') {
+    if (!!previous?.public !== !!access.public || (access.public && hadControl !== !!access.control)) renderMain();
+    else if (!previous || hadControl !== !!access.control) { rtRenderListOnly(); rtRefreshHomeCenter(); }
+  }
   // 入口能力比会话详情晚到（手机走备用入口时 access 要好几秒）：详情页那次部署状态读取、输入区的权限 / 强度选项
   // 都因为 access 未就绪而按「无控制权」渲染或跳过了，之后没人再补，就一直缺着。access 一到：补读部署状态并重绘一次。
-  if (!hadControl && access.control && ui.view === 'rt' && rtId() && typeof rtConversationVisible === 'function' && rtConversationVisible()) {
+  // 详情模块还没就绪（首次加载中 / 失败重试）时先不读：部署状态只有详情模块能画，提前读的迟到响应会在离开后仍占一次会话读取；
+  // 模块就绪后 rtRefresh 或下一次 rerender 会按已就绪的 access 补读。
+  if (!hadControl && access.control && ui.view === 'rt' && rtId() && rtModuleReady('rt-detail') && typeof rtConversationVisible === 'function' && rtConversationVisible()) {
     if (ui.rt.deployLoadedGen !== ui.rt.gen) void rtLoadDeploy(rtId());
     if (ui.rt.view && typeof rtRenderSoft === 'function') rtRenderSoft();
   }
@@ -1033,7 +1105,7 @@ function rtTrySync(id,gen) {
   rtSyncFlights.set(key,promise);return promise;
 }
 async function rtTrySyncOnce(id,gen) {
-  if (typeof sessionSyncRead !== 'function' || ui.rt.trimmedTail || ui.rt.events.length>50) return false;
+  if (typeof sessionSyncRead !== 'function' || ui.rt.loadingEarlier || ui.rt.trimmedTail || ui.rt.events.length>50) return false;
   const result=await sessionSyncRead({kind:'rt',id},{limit:50},gen);
   if (!result) { ui.rt.syncLatestFallback ||= !!ui.rt.deltaEnabled||!!ui.rt.diskDisplay; ui.rt.deltaEnabled=false; return false; }
   if (!rtReadCurrent(id,gen)) return true;
@@ -1123,7 +1195,10 @@ async function rtLoadEarlier({ manual = false } = {}) {
   if (ui.rt.earlierError && !manual) return;
   ui.rt.loadingEarlier = true;
   if (ui.rt.earlierError) { ui.rt.earlierError = ""; rtPatchEarlierButton(_t("正在读取…")); }
-  if (typeof sessionSyncInvalidate === 'function') sessionSyncInvalidate({kind:'rt',id});
+  // While the older page is in flight, merge live messages into the existing
+  // window so the 50-event cut cannot shift past the requested boundary.
+  ui.rt.deltaEnabled = false;
+  if (typeof sessionSyncResetWindow === 'function') sessionSyncResetWindow({kind:'rt',id});
   try {
     const box = document.querySelector(".rt-transcript");
     const before = box ? box.scrollHeight - box.scrollTop : 0;
@@ -1179,7 +1254,7 @@ async function rtLoadProfilesOnce() {
   const generation = (ui.rt.profileLoadGeneration || 0) + 1; ui.rt.profileLoadGeneration = generation;
   const pageGeneration = ui.rt.gen;
   // 运行时状态是全局数据：只丢弃比已收到的更旧的响应；页面刷新代次变了也照样采用（否则会一直停在「未检查」）
-  try { const r = await rtRetryRead(() => api("/api/runtime-profiles"), () => generation === ui.rt.profileLoadGeneration); if (generation !== ui.rt.profileLoadGeneration || !r || !Array.isArray(r.profiles)) return; ui.rt.profiles = r.profiles; ui.rt.host = r.host; ui.rt.upgradeChecks = r.upgradeChecks || {}; ui.rt.codexReset = r.codexReset || null; ui.rt.profilesCached = false; if(ui.rt.view&&!ui.rt.view.profile)ui.rt.view.profile=r.profiles.find(p=>p.runtimeKind===ui.rt.view.session?.runtimeKind); if(ui.rt.view?.session){const rl=rtPickRateLimit(ui.rt.view.session,ui.rt.view.rateLimit,r.profiles.find(p=>p.runtimeKind===ui.rt.view.session.runtimeKind)?.rateLimit);if(rl)ui.rt.view.rateLimit=rl;} rtWriteCache(); }
+  try { const r = await rtRetryRead(() => api("/api/runtime-profiles"), () => generation === ui.rt.profileLoadGeneration); if (generation !== ui.rt.profileLoadGeneration || !r || !Array.isArray(r.profiles)) return; ui.rt.profiles = r.profiles; ui.rt.codexSelectionAvailable = r.codexSelectionAvailable === true; ui.rt.host = r.host; ui.rt.upgradeChecks = r.upgradeChecks || {}; ui.rt.codexReset = r.codexReset || null; ui.rt.profilesCached = false; if(ui.rt.view&&!ui.rt.view.profile)ui.rt.view.profile=r.profiles.find(p=>p.runtimeKind===ui.rt.view.session?.runtimeKind); if(ui.rt.view?.session){const rl=rtPickRateLimit(ui.rt.view.session,ui.rt.view.rateLimit,r.profiles.find(p=>p.runtimeKind===ui.rt.view.session.runtimeKind)?.rateLimit);if(rl)ui.rt.view.rateLimit=rl;} rtWriteCache(); }
   catch (e) { if (generation === ui.rt.profileLoadGeneration && pageGeneration === ui.rt.gen) ui.rt.error = e.message; }
 }
 /** 回前台 / 断线恢复时多个入口会同时要运行时列表：共享一条在飞读取。 */
@@ -1252,6 +1327,16 @@ function rtSnapshotEvents(r) {
 function rtSelect(id) {
   rtRemember(); rtStop(); ui.rt.gen++;
   const hit = id ? sessionSnapshotGet(`rt:${id}`) : null, r = ui.rt;
+  // 只借角标最近验过的第一页首显。dirAt 留零，正常目录同步仍会校准数据。
+  const badge = r.badgeDirectory;
+  r.badgeDirectory = null;
+  if (!id && !r.dir && badge && !badge.restricted && !r.filter.runtime && !r.filter.q &&
+      r.access?.history !== false && Date.now() - badge.badgeObservedAt < 30000) {
+    r.dir = badge;
+    r.dirAt = 0;
+    r.dirFromLocal = true;
+    r.dirQuery = r.dirRuntime = "";
+  }
   r.memory = null;
   r.diskDisplay = null; r.diskAuthorized = false; r.diskRestorePending = false; r.diskRestoreFlight = null; r.memoryDisplay = !!hit; r.deltaEnabled = false; r.outgoing = hit?.initialOutgoing ? { [id]: hit.initialOutgoing } : {}; r.busy = ''; r.sendKey = null;
   // 记住上一次看的会话：列表页顶部的「返回」用它回到详情；进入会话时收起列表页与副标题
@@ -1271,6 +1356,29 @@ function rtSelect(id) {
   // 有内存快照时内容立即可见，不算一次加载；离开上一个会话的未完成加载记正常取消
   if (id && !hit) rtContentOpStart(id); else rtContentOpEnd('navigate');
   navigationMark('session-cache', { hit: !!hit, type: 'single' });
+}
+
+// 开工会替换会话 ID。用服务器的目录项更新图标和链接，避免沿用一分钟内缓存的问答行。
+async function rtRefreshUpgradeDirectory() {
+  ui.rt.dirDirty = true;
+  ui.rt.dirNotice = (ui.rt.dirNotice || 0) + 1;
+  // 列表和角标轮询共用请求。等开工前发出的读取结束，避免复用旧结果。
+  if (rtUnfilteredDirFlight) await rtUnfilteredDirFlight.catch(() => {});
+  if (ui.rt.dir || rtDirectoryVisible()) await rtLoadDir({ background: true }).then(rtRenderListOnly);
+}
+
+// 首次进入时路由加载与 rtRefresh 可能先后到达，同一次进入共用读取。
+function rtRefreshDirectory() {
+  if (!rtDirectoryVisible() || (!ui.rt.dirDirty && ui.rt.dir && Date.now() - (ui.rt.dirAt || 0) <= 60_000)) return;
+  const gen = ui.rt.gen;
+  const flight = rtDirFlight && rtDirFlightKey === rtDirectoryPlan().path ? rtDirFlight : rtLoadDir();
+  if (ui.rt.directoryRefresh === flight && ui.rt.directoryRefreshGen === gen) return;
+  ui.rt.directoryRefresh = flight;
+  ui.rt.directoryRefreshGen = gen;
+  void flight.then(() => {
+    if (ui.rt.directoryRefresh === flight) ui.rt.directoryRefresh = null;
+    if (gen === ui.rt.gen && ui.view === "rt") rtRenderListOnly();
+  });
 }
 
 /** app.js 的 refreshPage 在运行时视图上调用：各视图只取自己需要的数据 */
@@ -1312,10 +1420,7 @@ async function rtRefresh() {
         // 列表不预读配置后，把补充额度读取排在当前对话恢复之后，避免与首屏争抢。
         if (restoring) void restoring.promise.then(profiles, () => {}); else void profiles();
       }
-      if (rtDirectoryVisible() && (ui.rt.dirDirty || !ui.rt.dir || Date.now() - (ui.rt.dirAt || 0) > 60_000)) void rtLoadDir().then(() => {
-        ui.rt.dirAt = Date.now();
-        if (gen === ui.rt.gen && ui.view === "rt") rtRenderListOnly();
-      });
+      rtRefreshDirectory();
     };
     // Directory summaries may follow dispatch without waiting for a slow restore;
     // supplementary profiles above wait for the primary restore to finish.
@@ -1344,6 +1449,8 @@ async function rtRefresh() {
     }
     else if (!id) {
       ui.rt.view = null; ui.rt.events = [];
+      // 桌面首页的提示与用量栏置顶取决于控制权限，复用本次已有的读取。
+      if (!rtPhone.matches && access) tasks.push(access);
       // The list needs directory notices, not other sessions' transcripts.
       if(typeof sessionLiveConnect==='function')void sessionLiveConnect().catch(()=>{});
     }
@@ -1363,8 +1470,7 @@ async function rtRefresh() {
   } else if (ui.view === "runtimes") {
     // 用量汇总要扫本机记录、可能要几秒：它自己的卡片显示「加载中…」，不拖住整页的读取状态
     void rtLoadUsage().then(() => { if (gen === ui.rt.gen && ui.view === "runtimes") renderMain(); });
-    const [accessChecked] = await Promise.all([access, rtLoadProfiles(), rtLoadSettings()]);
-    if (accessChecked && typeof rtRecoverClaudeLogin === "function") void rtRecoverClaudeLogin(gen);
+    await Promise.all([access, rtLoadProfiles(), rtLoadSettings()]);
     rtConnect();
   } else if (ui.view === "rt-room" || ui.view === "rt-room-new") {
     rtStop(); await roomRefresh();
@@ -1394,6 +1500,7 @@ function rtConnect(legacy = false) {
   if (id&&ui.rt.deltaEnabled)qs.set("sync","1");
   const es = new EventSource(`/api/runtime/stream?${qs}`);
   try {window.piTelemetry?.trackStream?.(es);} catch {}
+  es.addEventListener("handoff",(event)=>{if(typeof liveHandoffNote==='function')liveHandoffNote(event);});
   ui.rt.es = es; ui.rt.esFor = id;rtLegacyHealth={es,ready:false,at:0};rtUnreadReschedule();
   const streamGen = ui.rt.gen;
   const current = () => ui.rt.es === es && (!id || rtReadCurrent(id, streamGen));
@@ -1738,13 +1845,17 @@ function rtSyncChrome() {
   const roomDetail = ui.view === "rt-room" && (!!ui.room?.view || !!ui.room?.id);
   const detail = rtPhone.matches && !ui.rt.listOpen && !rtListPage() && (sessionDetail || roomDetail);
   document.body.classList.toggle("rt-phone-detail", detail);
-  document.body.classList.toggle("rt-phone-new", rtPhone.matches && ["rt-new", "rt-room-new"].includes(ui.view) && !ui.rt.listOpen && !launching);
+  if (!detail) document.querySelector(".rt-center.rt-reading")?.showReadingBars();
+  // 从输入球打开的浮层仍以原列表为底。保留真实顶栏、快捷栏和列表样式，只暂停交互。
+  const orb = ui.view === "rt-new" && !launching && typeof rtNewOrbActive === "function" && rtNewOrbActive();
+  document.querySelector(".topbar")?.toggleAttribute("inert", orb);
+  document.body.classList.toggle("rt-phone-new", !orb && rtPhone.matches && ["rt-new", "rt-room-new"].includes(ui.view) && !ui.rt.listOpen && !launching);
   const notes = rtPhone.matches && ui.view === "notes" && !ui.notesManagement;
-  const listing = rtPhone.matches && ui.view === "rt" && !!(rtListPage() || (ui.rt.listOpen && rtId()));
+  const listing = orb || (rtPhone.matches && ui.view === "rt" && !!(rtListPage() || (ui.rt.listOpen && rtId())));
   const listChanged = document.body.classList.contains("rt-phone-list") !== listing;
   document.body.classList.toggle("rt-phone-list", listing);
   // 产物列表也是一级应用：手机上同样保留一级导航，否则进入后只能靠浏览器返回。
-  // 「应用」里打开的产物（股票持仓等，category "apps"）也是自己的一级页：不铺满屏幕，底栏照样在，
+  // 「应用」里打开的产物（持仓等，category "apps"）也是自己的一级页：不铺满屏幕，底栏照样在，
   // 跟着页面滚动收放；只有真正的小游戏 / 评测产物才沉浸全屏、藏起底栏。
   // 设置（含首页）整体是二级页：进去就没有底栏，返回用页头那只返回图标（settings.js）。
   const inlineApp = ui.view === "artifacts" && !!ui.artifactGame && ui.artifactGame.category === "apps";
@@ -1792,7 +1903,8 @@ function rtSyncMobileHeader() {
   const host = document.getElementById("rt-mobile-header");
   const main = document.getElementById("main");
   if (!host || !main) return;
-  const selector = rtPageHeaderSelectors[ui.view];
+  // 路由栈已挂载小程序公共页头。说明和业务操作留在正文，避免把它们搬进隐藏的手机顶栏。
+  const selector = document.body.classList.contains("miniapp-spa") ? null : rtPageHeaderSelectors[ui.view];
   const next = selector ? main.querySelector(selector) : null;
   const phoneHome = document.body.classList.contains("primary-phone");
   // 开源发布的向导 / 详情在手机上是二级页，但它仍要保留顶栏里的应用标题，所以也把页头接到顶栏。
@@ -1832,7 +1944,33 @@ function rtSyncMobileHeader() {
   const list = main.querySelector(".rt-list");
   if (document.body.classList.contains("rt-phone-list")) {
     const head = list?.querySelector(".rt-list-head") || host.querySelector(".rt-list-head");
-    if (head && host.firstElementChild !== head) host.replaceChildren(head);
+    if (head && host.firstElementChild !== head) {
+      // 列表后台刷新会重建表头；焦点在状态按钮 / 表头操作上时按语义选择器或位置接回新节点，别把键盘焦点丢回 body。
+      const firstMount = !host.firstElementChild;
+      const focused = document.activeElement instanceof Element && host.contains(document.activeElement)
+        ? document.activeElement
+        : null;
+      const focusables = (root) => [...root.querySelectorAll("button, a, input, select, textarea, [tabindex]")];
+      const restoreSelector = focused
+        ? [
+            focused.id && `#${CSS.escape(focused.id)}`,
+            focused.hasAttribute("data-nav-more-trigger") && "[data-nav-more-trigger]",
+            focused.classList.contains("rt-view-switch") && ".rt-view-switch",
+            focused.classList.contains("rt-list-toggle") && ".rt-list-toggle",
+            focused.dataset?.key && `[data-key="${CSS.escape(focused.dataset.key)}"]`,
+          ].find(Boolean)
+        : null;
+      const oldHead = host.querySelector(".rt-list-head") || host;
+      const focusIndex = focused && !restoreSelector ? focusables(oldHead).indexOf(focused) : -1;
+      host.replaceChildren(head);
+      if (focused) {
+        const nextFocus = (restoreSelector ? head.querySelector(restoreSelector) : null)
+          || (focusIndex >= 0 ? focusables(head)[focusIndex] : null);
+        nextFocus?.focus?.({ preventScroll: true });
+      }
+      // 列表按需挂载前顶栏为空，高度可能仍是 0。只在首次填入时立即量一次，避免打开输入球后列表下移。
+      if (firstMount && typeof syncViewport === "function") syncViewport();
+    }
   } else {
     const head = host.querySelector(".rt-list-head");
     if (head && list && !list.querySelector(".rt-list-head")) list.prepend(head);
@@ -1912,15 +2050,8 @@ function rtSyncInfo(layout) {
   if (side) side.hidden = info ? !overlay && ui.rt.sideCollapsed : !rtPhone.matches && ui.rt.sideCollapsed;
   if (open) requestAnimationFrame(()=>side?.querySelector('.rt-memory-card')?.rtMemoryMeasure?.());
   if (info) side.inert = overlay && !open;
-  // 窄 PC 抽屉的开关是右缘的「会话信息」把手：箭头和展开状态跟着抽屉走
-  const handle = info ? layout.querySelector(":scope > .rt-side-handle") : null;
-  if (handle) {
-    const expanded = overlay ? open : !ui.rt.sideCollapsed;
-    handle.setAttribute("aria-expanded", String(expanded));
-    handle.title = _t("{v1}会话信息", { v1: expanded ? _t("收起") : _t("展开") });
-    const chevron = handle.querySelector(".rt-side-handle-chevron");
-    if (chevron) chevron.textContent = expanded ? "›" : "‹";
-  }
+  // 会话信息开关（详情顶栏胶囊 / 新建过渡页右缘把手）：展开状态跟着常驻右栏或抽屉走
+  if (info) rtSyncSideToggles(overlay ? open : !ui.rt.sideCollapsed);
   side?.setAttribute("role", open ? "dialog" : "complementary");
   if (open) side?.setAttribute("aria-modal", "true");
   else side?.removeAttribute("aria-modal");
@@ -1938,9 +2069,23 @@ function rtSetInfoOpen(open, focus = true) {
     const target = open
       ? layout?.querySelector(".rt-info-close")
       : rtPhone.matches ? layout?.querySelector(".rt-more-btn") || layout?.querySelector(".rt-title-toggle")
-        : layout?.querySelector(":scope > .rt-side-handle") || layout?.querySelector(".rt-info-toggle");
+        : layout?.querySelector(".rt-side-toggle") || layout?.querySelector(":scope > .rt-side-handle") || layout?.querySelector(".rt-info-toggle");
     target?.focus();
   }
+}
+
+// 复用同一个 WebGL 上下文。两端的操作组和手机返回键使用同一透镜，菜单保留原生 DOM。
+function rtNavGlass(nav) {
+  nav.dataset.lgStage = "navigation";
+  for (const lens of nav.querySelectorAll(":scope > :is(.rt-back, .rt-head-pill, .rt-head-actions)")) {
+    lens.dataset.lgLens = "";
+    lens.dataset.lgRole = "lens";
+  }
+  return nav;
+}
+
+function rtBackChevron() {
+  return rtMiniIcon(["M14.75 5 7.75 12l7 7"], { size: 20, attrs: { "stroke-width": "2.35" } });
 }
 
 function rtToggleMore(open) {
@@ -1949,9 +2094,10 @@ function rtToggleMore(open) {
   if (!open && desktop?.matches(":popover-open")) desktop.hidePopover();
   const wrap = document.querySelector(".rt-head-phone .rt-more");
   if (!wrap) return;
+  wrap.removeAttribute("data-restored");
   wrap.classList.toggle("open", !!open);
   wrap.querySelector(".rt-more-btn")?.setAttribute("aria-expanded", String(!!open));
-  if (open) (wrap.querySelector('.rt-more-item[aria-checked="true"]') || wrap.querySelector(".rt-more-item"))?.focus();
+  if (open) (wrap.querySelector('.rt-more-item[aria-checked="true"]') || wrap.querySelector(".rt-more-sheet button:not(:disabled)"))?.focus({ preventScroll: true });
   else wrap.querySelector(".rt-more-btn")?.focus();
 }
 
@@ -1966,26 +2112,63 @@ function rtInfoKeydown(ev) {
   }
 }
 
-/** 新建页上次用的模式：群聊有自己的地址，单个会话 / 对比多个在 #/rt/new 里切换 */
-const RT_NEW_MODE_KEY = "pi-agent.new-mode.v1";
-function rtSaveNewMode(mode) { try { localStorage.setItem(RT_NEW_MODE_KEY, mode); } catch { /* 存储不可用时每次从单个会话开始 */ } }
-/** 新建页的模式切换：单聊 / 群聊（对比已并入群聊：群聊里 @ 多人的每一轮都能切到对比视图） */
 /** 公开版：已连上、能进群聊的运行时不到 2 个时，不出现群聊入口（需求 v4.35）。完整实例始终显示。 */
 function rtRoomEntryVisible() {
   if (window.piApps?.edition?.() !== "homebrew") return true;
   const ready = (ui.rt?.profiles || []).filter((p) => p?.state === "executable" && !p?.lastAuthFailure && p?.capabilities?.roleInstructions?.status === "supported");
   return ready.length >= 2;
 }
-function rtNewModeSwitch() {
-  const room = ui.view === "rt-room-new";
-  // 已经在新建群聊页（比如从旧链接进来）时照常显示切换，免得没有路回到单聊
-  if (!room && !rtRoomEntryVisible()) return null;
-  const btn = (active, label, onclick) => h("button", { type: "button", class: `rtc-mode${active ? " active" : ""}`, "aria-pressed": String(active), onclick }, label);
-  return h("div", { class: "rtc-modes", role: "group", "aria-label": _t("新建方式") },
-    btn(!room, _t("单聊"), () => { rtSaveNewMode("session"); if (room) { ui.rt.wsOpen = false; ui.rt.folders = null; if (window.piRouter?.replace) window.piRouter.replace("#/rt/new"); else location.hash = "#/rt/new"; } }),
-    btn(room, _t("群聊"), () => { rtSaveNewMode("room"); if (!room) { ui.rt.wsOpen = false; ui.rt.folders = null; if (window.piRouter?.replace) window.piRouter.replace("#/rt/room/new"); else location.hash = "#/rt/room/new"; } }));
+function rtNewModeHref() { return "#/rt/new"; }
+/** 建群入口：只放图标（会话里是「＋」拉人建群，新建页是双人图标建群），放进右上角操作组，不再出现文字链接 */
+function rtInviteLink(session) {
+  if (!ui.rt.access?.control || !rtRoomEntryVisible()) return null;
+  if (session && (session.sourceMode !== "platform-managed" || session.archived || session.roomRef || session.comparisonRef)) return null;
+  const label = session ? _t("拉人建群") : _t("建群");
+  return h("a", { href: "#/rt/room/new" + (session ? "?from=" + encodeURIComponent(session.platformSessionId) : ""),
+    class: "rt-invite-link rt-icon-link", title: label, "aria-label": label },
+    session ? rtMiniIcon(["M5 12h14M12 5v14"], { size: 21 }) : rtMiniIcon(RT_MINI_PATHS.users, { size: 19 }));
 }
-function rtNewModeHref() { try { return localStorage.getItem(RT_NEW_MODE_KEY) === "room" && rtRoomEntryVisible() ? "#/rt/room/new" : "#/rt/new"; } catch { return "#/rt/new"; } }
+
+/**
+ * 右上角操作组（PT-01，2026-12-18）：右上角只放一枚玻璃胶囊，里面全是图标格，细线分隔。
+ * 最多 3 格；超过 3 个时只露前 2 个，第 3 格必须是「⋯ 更多」（调用方把其余操作收进菜单，菜单放最后一格）。
+ * 没有可放的操作时整枚胶囊不出现。
+ */
+const RT_HEAD_PILL_MAX = 3;
+function rtHeadPill(label, cells) {
+  let list = cells.flat().filter(Boolean);
+  if (!list.length) return null;
+  if (list.length > RT_HEAD_PILL_MAX) {
+    // i18n-ok: 只进开发者控制台日志
+    console.error(`右上角操作组最多 ${RT_HEAD_PILL_MAX} 格，多出的操作要收进最后一格的「更多」菜单`);
+    list = [...list.slice(0, RT_HEAD_PILL_MAX - 1), list[list.length - 1]];
+  }
+  return h("span", { class: "rt-head-pill", role: "group", "aria-label": label }, ...list);
+}
+
+/**
+ * 右上角「更多」浮层（会话详情桌面版、新建页）是按需弹出的 popover：弹在顶层，不受父容器的 overflow / 层叠影响，
+ * 因此位置要按按钮的视口坐标手动算（CSS 里不再写死 top / right）。
+ * 右边缘对齐按钮：放得下就贴在按钮下方，下方空间不够翻到上方，左右 / 上下都夹在视口内。
+ */
+function rtPlaceDeployMenu(button, menu) {
+  if (!button.isConnected || !menu.isConnected) return;
+  const gap = 6, pad = 8;
+  const vw = document.documentElement.clientWidth || window.innerWidth;
+  const vh = window.innerHeight;
+  const r = button.getBoundingClientRect();
+  // 优先弹在按钮下方；下方比上方窄（按钮靠近页底）时弹到上方。高度按这一侧剩余空间限，放不下就菜单自己滚。
+  const below = vh - pad - (r.bottom + gap) >= r.top - gap - pad;
+  menu.style.maxHeight = `${Math.max(160, below ? vh - pad - (r.bottom + gap) : r.top - gap - pad)}px`;
+  menu.style.transformOrigin = below ? "" : "right bottom";
+  // 弹性展开时视觉尺寸会变化，用布局尺寸定位，避免菜单偏离按钮。
+  const w = Math.min(menu.offsetWidth, vw - pad * 2);
+  const h = menu.offsetHeight;
+  const left = Math.min(Math.max(r.right - w, pad), Math.max(pad, vw - pad - w));
+  const top = Math.min(Math.max(below ? r.bottom + gap : r.top - gap - h, pad), Math.max(pad, vh - pad - h));
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+}
 
 function syncRtListOpen() {
   const layout = document.querySelector(".rt-layout");
@@ -2008,7 +2191,7 @@ function rtSetListOpen(open) {
 /* ------------------------------ 未读 ------------------------------ */
 
 /*
- * 未读按「已结束的轮次」算：每个会话记到看过的最后一轮（存在本浏览器 localStorage，不跨设备）。
+ * 未读 = 已读位置之后的非静默轮次 + 未读部署结果。轮次与结果时间分别跨设备同步。
  * 首次启用时以当时为基线，之前结束的轮次一律算已读，避免历史会话刷出大数字。
  * 看过 = 单会话页停在底部，或打开了它所在的对比组 / 群聊。
  * 导航角标：红色数字 = 未读轮次 + 待处理的授权卡片；运行中的会话在「对话」文字后用一个慢慢呼吸的小数字表示。
@@ -2028,6 +2211,13 @@ function rtLastEndedTurn(e) {
   const t = e.latestTurn;
   return !t ? 0 : RT_TURN_ENDED.includes(t.status) ? t.turnNo : t.turnNo - 1;
 }
+function rtSilentTurns(e) {
+  // 旧目录只有最新轮的标记。运行中不能误扣上一轮。
+  return e.silentTurns ?? (e.suppressNotification && RT_TURN_ENDED.includes(e.latestTurn?.status) ? [e.latestTurn.turnNo] : []);
+}
+function rtDeploymentReadAt(id) {
+  return Date.parse(rtRead.readAt?.[id] || "") || (rtRead.b?.[id] ? Date.parse(rtRead.since) : 0);
+}
 function rtWatching(id) {
   if (document.hidden) return false;
   if (ui.view === "rt" && !rtConversationVisible()) return false;
@@ -2043,7 +2233,7 @@ function rtServiceReadTimestamp() {
     if (!Array.isArray(list)) continue;
     for (const x of list) {
       if (!x || x.archived || x.serviceNotifications || x.id === RT_SERVICE_ID) continue;
-      const at = typeof rtTurnOrderAt === "function" ? (rtTurnOrderAt(x) || x.lastActivityAt) : (x.lastTurnEndedAt || x.latestTurn?.endedAt || x.latestTurn?.startedAt || x.lastActivityAt);
+      const at = typeof rtTurnOrderAt === "function" ? (rtTurnOrderAt(x) || x.lastActivityAt) : ([x.lastUserMessageAt, x.lastTurnEndedAt, x.latestTurn?.endedAt, x.latestTurn?.startedAt].filter(Boolean).sort().at(-1) || x.lastActivityAt);
       const ms = Date.parse(at || "");
       if (Number.isFinite(ms) && ms >= maxMs) maxMs = ms + 1;
     }
@@ -2058,8 +2248,11 @@ function rtReadSync(entries) {
     const ended = rtLastEndedTurn(e);
     // A guessed starting point ("b") may be replaced by what another device really read; a real reading never is.
     if (!(e.id in rtRead.turns)) { rtRead.turns[e.id] = rtRead.fresh || (e.lastActivityAt || "") <= rtRead.since ? ended : 0; (rtRead.b ||= {})[e.id] = 1; changed = true; }
-    if (ended > rtRead.turns[e.id] && rtWatching(e.id) && (e.id !== RT_SERVICE_ID || ended <= (ui.rt.serviceNotices?.at(-1)?.seq ?? 0))) {
-      rtRead.turns[e.id] = ended;
+    const resultAt = e.deploymentTimes?.at(-1) || 0;
+    const newResult = resultAt > (Date.parse(rtRead.readAt?.[e.id] || "") || 0);
+    if ((ended > rtRead.turns[e.id] || newResult) && rtWatching(e.id) && (e.id !== RT_SERVICE_ID || ended <= (ui.rt.serviceNotices?.at(-1)?.seq ?? 0))) {
+      rtRead.turns[e.id] = Math.max(ended, rtRead.turns[e.id]);
+      if (newResult) (rtRead.readAt ||= {})[e.id] = new Date(resultAt).toISOString();
       if (e.id === RT_SERVICE_ID) {
         const nextAt = rtServiceReadTimestamp();
         const prevAt = rtRead.readAt?.[e.id];
@@ -2112,7 +2305,7 @@ async function rtReadSharePull(force = false) {
         for (const [id, n] of Object.entries(remote)) {
           if (!Number.isSafeInteger(n) || n < 0) continue;
           const guessed = !!rtRead.b?.[id], local = rtRead.turns[id];
-          if (guessed) { delete rtRead.b[id]; if (local !== n) { rtRead.turns[id] = n; changed = true; } }
+          if (guessed) { delete rtRead.b[id]; rtRead.turns[id] = n; changed = true; }
           else if (local === undefined || n > local) { rtRead.turns[id] = n; changed = true; }
         }
       }
@@ -2138,7 +2331,12 @@ async function rtReadSharePull(force = false) {
 }
 function rtUnreadTurns(e) {
   const read = rtRead.turns[e.id];
-  return read === undefined ? 0 : Math.max(0, rtLastEndedTurn(e) - read);
+  if (read === undefined) return 0;
+  const ended = rtLastEndedTurn(e);
+  const silent = rtSilentTurns(e).filter(n => n > read && n <= ended).length;
+  const readAt = rtDeploymentReadAt(e.id);
+  const results = e.deploymentTimes?.filter(at => at > readAt).length || 0;
+  return Math.max(0, ended - read - silent) + results;
 }
 /** 列表里的未读点；对比组 / 群聊看其中任一会话；已归档的不标 */
 function rtUnread(e) {
@@ -2154,9 +2352,72 @@ function rtUnreadCount(e) {
   if (e.members) return e.members.reduce((n, m) => n + rtUnreadCount(m), 0);
   return rtUnreadTurns(e);
 }
+// 球、Runtime 卡片和双击 Ctrl 共用同一个浮层。只在真正打开时切换 Runtime，
+// 避免模块加载期间已经离开，却改掉了下一次新建的偏好。
+let rtOrbRequest = 0;
+function rtSessionOrb() {
+  return document.querySelector?.("dialog.rt-session-orb[open]");
+}
+// 只合并被 PC 浮层遮住的重绘。实时数据照常接收，收起时各用最新状态补画一次。
+function rtDeferOrbPaint(paint) {
+  if (rtPhone.matches) return null;
+  const dialog = rtSessionOrb();
+  if (!dialog?.pendingPaints) return null;
+  dialog.pendingPaints.add(paint);
+  return dialog;
+}
+function rtDesktopOrbAvailable() {
+  return !rtPhone.matches && ui.rt.access?.control !== false &&
+    (window.piRouteModules?.has("rt-new") || typeof rtOpenOrbDialog === "function");
+}
+function rtTryDesktopOrb(ev) {
+  if (!rtDesktopOrbAvailable() || ev?.ctrlKey || ev?.metaKey || ev?.shiftKey || ev?.altKey) return false;
+  ev?.preventDefault();
+  ev?.stopPropagation();
+  if (ev?.detail > 1) { ++rtOrbRequest; return true; } // 双击返回列表
+  rtOpenSessionOrb({ button: ev?.currentTarget, pressedAt: ev?.detail ? ev.timeStamp : -Infinity, entry: "list" });
+  return true;
+}
+function rtOpenSessionOrb({ kind, button = document.activeElement, pressedAt = -Infinity, entry = "ref" } = {}) {
+  const hash = location.hash;
+  const token = ++rtOrbRequest;
+  // 在模块加载和路由变化前固定背景；已打开的浮层刷新不重新采集。
+  const pageRef = rtSessionOrb() ? undefined : window.piRouter?.pageContext?.();
+  if (entry === "list" && rtListPage() && button?.matches?.(".rt-new-btn") && button.offsetWidth) {
+    if (kind && !rtSetFormRuntime(kind)) return;
+    rtMarkNewEntry("list", button.getBoundingClientRect());
+    location.hash = rtNewModeHref();
+    return;
+  }
+  const current = () => token === rtOrbRequest && hash === location.hash;
+  const ready = window.piRouteModules?.ensure("rt-new") ?? Promise.resolve();
+  void ready.then(() => {
+    if (!current()) return;
+    if (ui.rt.access?.control === false) { announce(_t("当前入口没有控制权限")); return; }
+    if (kind && !rtSetFormRuntime(kind)) return;
+    const sheet = document.querySelector("#main .rt-orb-sheet");
+    if (sheet && ui.view === "rt-new" && !ui.rt.launch) {
+      renderMain();
+      sheet.querySelector("textarea")?.focus({ preventScroll: true });
+      return;
+    }
+    const active = rtSessionOrb();
+    if (active) { active.refreshOrb(); return; }
+    const draft = rtImageDraft("new");
+    if (!draft.pending && !ui.rt.confirm) {
+      if (pageRef) draft.pageRef = pageRef;
+      else if (pageRef !== undefined) delete draft.pageRef;
+    }
+    rtOpenOrbDialog(button, pressedAt, pageRef ? "page" : entry);
+  }, () => {
+    if (!current()) return;
+    const retry = () => { if (current()) rtOpenSessionOrb({ kind, button, entry }); };
+    window.piNotice?.show({ key: "new-session", tone: "error", text: _t("加载失败"), action: { label: _t("重试加载"), run: retry } });
+  });
+}
 let rtLocateLast = null;
 /**
- * 双击导航里的「对话」图标：定位到下一条未读会话（按列表从上到下轮流，到底回到第一条）。
+ * 手机端双击智能球：定位到下一条未读会话（按列表从上到下轮流，到底回到第一条）。
  * 列表里能看到就滚过去并闪一下；看不到（折叠的分组 / 筛选掉了 / 手机在详情页）时先切到列表，仍然没有就直接打开它。
  */
 function rtLocateUnread() {
@@ -2184,10 +2445,16 @@ function rtLocateUnread() {
   setTimeout(() => target.classList.remove("rt-item-locate"), 1800);
   return true;
 }
+// PC 第二击可能落在智能球上，也可能落在首击打开的新会话浮层上。
+function rtOpenDesktopList() {
+  if (window.piRouter?.navigate) window.piRouter.navigate("#/rt", { tab: true });
+  else location.hash = "#/rt";
+}
 document.addEventListener("dblclick", (ev) => {
   if (!ev.target.closest?.('.tab[data-view="rt"]')) return;
   ev.preventDefault();
-  rtLocateUnread();
+  if (rtPhone.matches) rtLocateUnread();
+  else rtOpenDesktopList();
 });
 // Keep one ordered bridge request in flight; a slow older snapshot must not overwrite a newer read.
 const rtNativeUnread = { sent: "", pending: null, flight: false };
@@ -2196,6 +2463,8 @@ function rtSyncNativeUnread() {
   const seen = new Set();
   const entries = ui.rt.notifications.filter(e => !e.lanes && !e.members && !seen.has(e.id) && seen.add(e.id)).map(e => ({
     id: e.id, ended: rtLastEndedTurn(e), read: rtRead.turns[e.id] ?? rtLastEndedTurn(e),
+    ...(rtSilentTurns(e).length ? { silentTurns: rtSilentTurns(e) } : {}),
+    ...(e.deploymentTimes?.length ? { deploymentTimes: e.deploymentTimes, deploymentReadAt: rtDeploymentReadAt(e.id) } : {}),
     baseline: !(e.id in rtRead.turns) || !!rtRead.b?.[e.id], archived: !!e.archived,
   }));
   rtNativeUnread.pending = JSON.stringify({ since: rtRead.since, observedAt: ui.rt.notificationsAt || 0, complete: ui.rt.notificationsComplete !== false, entries });
@@ -2221,12 +2490,12 @@ function rtRenderNavStatus() {
   let attention = 0, running = 0;
   for (const e of entries) {
     attention += rtUnreadTurns(e) + (e.pendingApprovals || 0);
-    if (RT_ACTIVE.includes(e.status)) running++;
+    if (!e.removedAt && (RT_ACTIVE.includes(e.status) || ["queued", "dispatching", "running"].includes(e.roomDelivery))) running++;
   }
   nav.querySelectorAll(".rt-nav-attention, .rt-nav-running").forEach((el) => el.remove());
   if (attention) nav.append(h("span", { class: "rt-nav-attention", "aria-hidden": "true" }, attention > 99 ? "99+" : String(attention)));
   if (running) (nav.querySelector(".tab-label") || nav).append(h("span", { class: "rt-nav-running", "aria-hidden": "true" }, String(running)));
-  nav.setAttribute("aria-label", [_t("会话"), attention ? _t("{attention} 条待处理", { attention }) : "", running ? _t("{running} 个会话运行中", { running }) : ""].filter(Boolean).join("，"));
+  nav.setAttribute("aria-label", [_t("智能球"), attention ? _t("{attention} 条待处理", { attention }) : "", running ? _t("{running} 个会话运行中", { running }) : ""].filter(Boolean).join("，"));
 }
 /* rt-unread-poll:start — 未读角标轮询整段；测试按这对标记切片单独运行，改动时不要把标记删掉（见 apps/web/test/source-slice-helper.ts） */
 /** 角标跨页面保持更新：取未筛选的普通对话目录（不读历史，开销小），列表的搜索 / 筛选不影响计数 */
@@ -2245,6 +2514,9 @@ function rtUnreadReschedule(){
   if(healthy)due=Math.min(due,expiry);
   rtUnreadState.timer=setTimeout(()=>{rtUnreadState.timer=null;void rtPollUnread();},Math.max(0,due-Date.now()));
 }
+function rtPrepareDirectory() {
+  if (rtUnreadState.lastAttempt === null && !ui.rt.dir) void rtPollUnread();
+}
 function rtPollUnread(force=false){
   if(rtUnreadState.flight){if(force)rtUnreadState.again=true;return rtUnreadState.flight;}
   if(!document.querySelector('.tab[data-view="rt"]')||document.visibilityState==='hidden'){rtUnreadState.lastAttempt=Date.now();rtUnreadReschedule();return Promise.resolve();}
@@ -2253,6 +2525,7 @@ function rtPollUnread(force=false){
 }
 async function rtPollUnreadOnce() {
   if (!document.querySelector('.tab[data-view="rt"]') || document.visibilityState === "hidden") return;
+  const generation = ui.rt.gen;
   let entries = null, directory;
   // 回前台时列表读取可能已经起飞（实时连接 ready / 整体刷新都会读目录）：
   // 角和列表共用同一条未筛选目录 flight，不要再为角标另发请求。
@@ -2271,13 +2544,20 @@ async function rtPollUnreadOnce() {
     }
     if (directory.total != null && entries.length !== directory.total) throw new Error(_t("会话目录不完整"));
   }
-  catch { rtUnreadState.failed = true; rtUnreadState.failures++; return; }
+  catch {
+    // 慢网关可能耗尽整个轮询间隔，失败后仍要留出完整退避时间。
+    rtUnreadState.lastAttempt = Date.now();
+    rtUnreadState.failed = true; rtUnreadState.failures++; return;
+  }
+  if (!ui.rt.dir && generation === ui.rt.gen && !ui.view?.startsWith("rt")) ui.rt.badgeDirectory = directory;
   ui.rt.notifications = entries; ui.rt.notificationsAt = directory.badgeObservedAt; ui.rt.notificationsComplete = true; rtUnreadState.failed = false; rtUnreadState.failures = 0;
   if(typeof sessionLiveRetryFailures==='function')sessionLiveRetryFailures();
   rtRenderNavStatus();
   // 列表平时靠实时事件刷新；事件丢了或晚到时，角标已经算上而列表还是旧的。
   // 首次目录读取失败 / 尚未拿到时，也要靠这轮轮询自动补读，部署完成后无需用户手动刷新。
-  if (["rt", "rt-new", "rt-room", "rt-room-new", "rt-compare"].includes(ui.view) && (!ui.rt.dir || ui.rt.dirError)) void rtLoadDir().then(rtRenderListOnly);
+  if (["rt", "rt-new", "rt-room", "rt-room-new", "rt-compare"].includes(ui.view) && (!ui.rt.dir || ui.rt.dirError)) {
+    if (!ui.rt.directoryRefresh) void rtLoadDir().then(rtRenderListOnly);
+  }
   else if (["rt", "rt-new", "rt-room", "rt-room-new", "rt-compare"].includes(ui.view) && rtDirBehind(ui.rt.notifications)) void rtLoadDir().then(rtRenderListOnly);
   if (rtServiceOpen()) {
     const service = entries.find(e => e.id === RT_SERVICE_ID);
@@ -2292,13 +2572,14 @@ function rtViewBehind(fresh) {
   const e = fresh.find((x) => x.id === id);
   if (!e) return false;
   const pending = (v.approvals || []).filter((a) => a.state === "pending").length;
-  return e.status !== v.session.status || (e.pendingApprovals || 0) !== pending;
+  return e.status !== v.session.status || (e.pendingApprovals || 0) !== pending ||
+    (!!e.model && e.model !== (v.session.effectiveModel || v.session.requestedModel));
 }
-/** 列表里的会话与最新目录对不上：状态、最新一轮、待审批、归档变了，或（没在筛选时）有列表里没有的新会话 */
+/** 列表里的会话与最新目录对不上：模型、状态、最新一轮、计划进度、待审批、归档变了，或（没在筛选时）有列表里没有的新会话 */
 function rtDirBehind(fresh) {
   const d = ui.rt.dir;
   if (!d || !d.entries) return false;
-  const sig = (e) => [e.status, e.statusReason || "", e.latestTurn ? e.latestTurn.turnNo : "", e.latestTurn ? e.latestTurn.status : "", e.latestTurn?.queuedAt || "", e.latestTurn?.startedAt || "", e.lastTurnEndedAt || e.latestTurn?.endedAt || "", e.pendingApprovals || 0, e.waitingChoice || "", e.archived ? 1 : 0, e.observation || "", rtMarkerState(e.deploy)].join("|");
+  const sig = (e) => [e.model || "", e.status, e.statusReason || "", e.roomDelivery || "", e.latestTurn ? e.latestTurn.turnNo : "", e.latestTurn ? e.latestTurn.status : "", e.lastUserMessageAt || "", e.latestTurn?.queuedAt || "", e.latestTurn?.startedAt || "", e.lastTurnEndedAt || e.latestTurn?.endedAt || "", e.pendingApprovals || 0, e.waitingChoice || "", e.phaseProgress?.done, e.phaseProgress?.total, e.archived ? 1 : 0, e.observation || "", e.suppressNotification, e.silentTurns?.join(","), e.deploymentTimes?.at(-1), rtMarkerState(e.deploy)].join("|");
   const listed = new Map(d.entries.map((e) => [e.id, sig(e)]));
   // 只看服务端是否筛过：本地关键字过滤时目录仍是完整的，新会话照样算“落后”
   const filtered = !!(ui.rt.dirQuery || ui.rt.dirRuntime);
@@ -2372,7 +2653,7 @@ function rtGroupStateBadge(members, { room = false } = {}) {
   const approvals = live.reduce((n, m) => n + (m.pendingApprovals || 0), 0);
   if (room) {
     if (approvals || live.some((m) => m.status === "waiting-input")) return mk("waiting-input", approvals ? _t("等待审批 {approvals}", { approvals }) : _t("等待你处理"), "warn");
-    if (live.some((m) => ["creating", "running", "stopping"].includes(m.status))) return mk("running", _t("回复中"), "accent");
+    if (live.some((m) => ["creating", "running", "stopping"].includes(m.status) || ["queued", "dispatching", "running"].includes(m.roomDelivery))) return mk("running", _t("回复中"), "accent");
   }
   if (live.some((m) => m.status === "idle" && m.latestTurn?.status === "failed" || m.status === "failed")) return mk("turn-failed", _t("本轮失败"), "bad");
   if (live.some((m) => m.status === "interrupted")) return mk("interrupted", _t("被中断"), "bad");
@@ -2614,7 +2895,7 @@ function rtDeployStepList(q, onNavigate) {
 }
 function rtDeployTestPlan(testPlan, open) {
   return h("details", { class: "rt-deploy-tests", open },
-    h("summary", {}, _t("{v1} · {v2} · {length} 个文件", { v1: testPlan.mode === "full" ? _t("完整回归") : _t("按需测试"), v2: { running: _t("执行中"), passed: _t("已通过"), reused: _t("已复用"), failed: _t("未通过") }[testPlan.state] || _t("待确认"), length: testPlan.files.length })),
+    h("summary", {}, _t("{v1} · {v2} · {length} 个文件", { v1: testPlan.mode === "full" ? _t("完整回归") : testPlan.mode === "fast" ? _t("快速验证") : _t("按需测试"), v2: { running: _t("执行中"), passed: _t("已通过"), reused: _t("已复用"), failed: _t("未通过") }[testPlan.state] || _t("待确认"), length: testPlan.files.length })),
     h("div", { class: "rt-deploy-tests-body" },
       h("p", { class: "muted small" }, _t("固定保留类型检查、登录授权、启动与部署恢复检查；以下是本次选测依据。")),
       h("ul", {}, ...testPlan.reasons.map(r => h("li", {}, h("code", {}, r.file), "：", r.rule))),
@@ -2734,6 +3015,16 @@ function rtDeployBadge(d) {
     node.title = human ? _t("自动部署需要你处理：{v1}", { v1: d.subject || "" }) : _t("部署时和 main 冲突，会话正在自动合并解决（{v1}），解决后自动重新提交部署", { v1: d.subject || "" });
     return node;
   }
+  // 点了提交、还没进部署队列（提交 / 同步 main / 类型检查 / 登记）：和排队、部署中同一种计时标签，各小步只放悬停说明
+  if (d.state === "preparing") {
+    const label = _t("提交中");
+    const node = badge(rtElapsedLabel(label, d.requestedAt), "warn");
+    if (Number.isFinite(Date.parse(d.requestedAt))) node.setAttribute("data-rt-deploy-start", `${label}|${d.requestedAt}`);
+    rtDeployPie(node, d);
+    const [title, summary] = rtPreparationSteps.get(d.phase) || [_t("正在准备部署"), _t("正在核对改动和部署条件，检查通过后自动排队。")];
+    node.title = _t("{title}：{summary}", { title, summary });
+    return node;
+  }
   // 部署已成功：这一步到此为止，不再计时（从成功时刻起算的秒数没有意义）；下一步由「推荐操作」（归档会话）接手
   if (d.progress?.phase === "ready") {
     const done = badge(rtDeployLabel(d).split(" · ")[0], "ok");
@@ -2752,7 +3043,7 @@ function rtDeployBadge(d) {
   node.title = `${rtDeployLabel(d)} ${sha}${d.subject ? `（${d.subject}）` : ""}${d.progress?.detail ? `：${d.progress.detail}` : d.wait ? `：${d.wait.detail}` : ""}`.trim();
   return node;
 }
-const RT_VERIFY_PROFILE_ZH = { "deploy-gate": _t("部署门禁"), "platform-gate": _t("门禁"), "platform-quick": _t("类型检查") };
+const RT_VERIFY_PROFILE_ZH = { "deploy-gate": _t("部署门禁"), "deploy-fast": _t("快速验证"), "platform-gate": _t("门禁"), "platform-quick": _t("类型检查") };
 const RT_VERIFY_STATE_META = {
   created: { label: _t("验证排队"), tone: "warn", active: true },
   queued: { label: _t("验证排队"), tone: "warn", active: true },
@@ -2800,7 +3091,7 @@ async function rtLoadVerify(id) {
 }
 // 只更新可见列表的计时文字，避免每秒重绘列表导致焦点和滚动跳动。
 function rtTickVisibleTimes() {
-  if (document.visibilityState === "hidden") return;
+  if (document.visibilityState === "hidden" || rtDeferOrbPaint(rtTickVisibleTimes)) return;
   for (const node of document.querySelectorAll('[data-rt-memory-at]')) node.textContent = rtAgo(node.getAttribute('data-rt-memory-at'));
   if (ui.view === 'rt' || ui.view === 'rt-compare') document.querySelectorAll('[data-countdown]').forEach(el => {el.textContent = minutesLeft(el.dataset.countdown);});
   for (const node of document.querySelectorAll("[data-rt-turn-start]")) node.textContent = rtElapsedLabel(node.getAttribute("data-rt-elapsed-prefix") || _t("运行中"), node.getAttribute("data-rt-turn-start"));
@@ -2854,25 +3145,24 @@ function rtHeadLoading(kind = "session", override = null, options = {}) {
   const subtitle = cached
     ? (room ? _t("本机保存的群聊 · 正在核对最新状态") : _t("本机保存的内容 · 正在核对最新状态"))
     : (room ? _t("正在读取群聊信息…") : _t("正在读取会话信息…"));
+  const detailCls = room ? "" : " rt-detail-head";
   if (!rtPhone.matches) {
-    return h("header", { class: `rt-head${room ? " room-head" : ""}`, ...(cached ? {} : { "aria-busy": "true" }) },
+    return h("header", { class: `rt-head${room ? " room-head" : ""}${detailCls}`, ...(cached ? {} : { "aria-busy": "true" }) },
       h("button", { type: "button", class: "btn small rt-list-toggle", ...(cached ? { onclick: back } : { disabled: true }) }, _t("会话列表")),
       room ? null : h("button", { type: "button", class: "btn small rt-info-toggle", disabled: true }, _t("会话详情")),
       h("div", { class: "rt-title-row" },
-        !room && typeof rtAvatar === "function" ? rtAvatar(entry?.runtimeKind || "pi", entry?.model || "", "lg", true) : null,
         h("div", { class: "rt-title-main" },
           h("h1", { class: "rt-title" }, h("span", { class: "rt-title-text" }, title)),
           h("p", { class: "rt-sub muted small" }, subtitle)),
         tags));
   }
-  return h("header", { class: `rt-head rt-head-phone${room ? " room-head" : ""}`, ...(cached ? {} : { "aria-busy": "true" }) },
+  return h("header", { class: `rt-head rt-head-phone${room ? " room-head" : ""}${detailCls}`, ...(cached ? {} : { "aria-busy": "true" }) },
     h("div", { class: "rt-head-nav" },
-      h("button", { type: "button", class: "btn small rt-list-toggle rt-back", "aria-label": _t("会话列表"), onclick: back }, "‹"),
-      !room && typeof rtAvatar === "function" ? h("span", { class: "rt-head-logo" }, rtAvatar(entry?.runtimeKind || "pi", entry?.model || "", "lg", true)) : null,
+      h("button", { type: "button", class: "btn small rt-list-toggle rt-back", "aria-label": _t("会话列表"), onclick: back }, room ? "‹" : rtBackChevron()),
       h("div", { class: "rt-title-line" },
         h("h1", { class: "rt-title" }, h("span", { class: "rt-title-text" }, title))),
-      h("div", { class: "rt-more" },
-        h("button", { type: "button", class: "btn small rt-more-btn", "aria-label": _t("更多"), disabled: true, "aria-disabled": "true" }, "⋮")),
+      rtHeadPill(_t("会话操作"), [h("div", { class: "rt-more" },
+        h("button", { type: "button", class: "rt-icon-link rt-more-btn", "aria-label": _t("更多"), disabled: true, "aria-disabled": "true" }, rtMoreDotsIcon()))]),
       tags));
 }
 // Keep the first conversation frame available before deferred detail code arrives.
@@ -2880,7 +3170,7 @@ function rtHeadLoading(kind = "session", override = null, options = {}) {
 function renderRtLoadingWorkbench() {
   const listing = ui.rt.listOpen;
   const list = rtModuleReady('rt-list') ? rtList() : h('aside', { class: 'rt-list', 'aria-busy': 'true', 'aria-label': _t('会话列表') },
-    h('div', { class: 'rt-list-head' }, h('h2', {}, _t('会话'))),
+    rtListTitleHead(),
     h('a', { class: 'btn', href: '#/rt' }, _t('会话列表')));
   return h('div', { class: 'rt-page' }, h('div', {
     class: `rt-layout${listing ? ' list-open' : ''}${ui.rt.sideCollapsed ? ' side-collapsed' : ''}`
@@ -2905,11 +3195,22 @@ function rtDetailLoading(digest = false) {
     rtComposerLoading());
 }
 
+/** 详情页沿用新会话配置行。已有会话的服务和模型只读，加载时预留同样的行高。 */
+function rtCodexExecutionLocked(s) {
+  return s?.runtimeKind === "codex" && s.codexSelection?.stage === "upgrade" && s.codexSelection.version >= 2;
+}
+
+function rtComposerFields(options) {
+  return h("div", { class: "orb-fields rt-compose-fields", "data-keep-scroll-x": "rt-compose-fields" },
+    options || h("span", { class: "skeleton", "aria-hidden": "true" }));
+}
+
 /** 内容和状态尚未就绪时可先写草稿，发送保持禁用；核对中的提示就是这里的底纹字，不再另占一行。 */
 function rtComposerLoading() {
   const id = rtId();
   return h("div", { class: "rt-composer", "aria-busy": "true" },
-    h("div", { class: "rt-compose-row rt-compose-stack" },
+    h("div", { class: "rt-compose-row rt-compose-stack rt-detail-composer" },
+      rtComposerFields(),
       rtSessionMentionInput({ class: "rt-input", rows: "2", "data-key": `rt-draft-${id}`, allowReferences: false,
         value: ui.rt.drafts[id] ?? rtImageDraft(id).text ?? '',
         placeholder: _t("状态核对中，可以先编辑草稿。"), "aria-label": _t("发送给该 runtime 的消息"),
@@ -2987,7 +3288,7 @@ function rtSyncDirDeploy(info, id) {
   for (const e of entries) {
     const before = e.deploy;
     // 别的会话的冲突自动解决状态头部不知道：保留列表原样
-    const next = e.id === id ? rtDeployMarker(info, id) : (rtDeployMarker({ requests: info.requests }, e.id) || (before && ["resolving", "needs-human"].includes(before.state) ? before : null));
+    const next = e.id === id ? rtDeployMarker(info, id) : (rtDeployMarker({ requests: info.requests }, e.id) || (before && ["resolving", "needs-human", "preparing"].includes(before.state) ? before : null));
     if (JSON.stringify(before || null) === JSON.stringify(next)) continue;
     if (next) e.deploy = next; else delete e.deploy;
     changed = true;
@@ -3175,9 +3476,16 @@ function rtOrderQoderWindows(windows) {
     return Number.isFinite(ta) && Number.isFinite(tb) ? ta - tb : 0;
   });
 }
-/** 紧凑位置只取一个模型组、至多两个窗口；未识别模型不冒用其他模型的额度。 */
+/**
+ * 紧凑位置只取一个模型组、至多两个窗口；未识别模型不冒用其他模型的额度。
+ * QoderCN：Qwen 专属积分只有选中 Qwen 模型时才用得上——非 Qwen 模型不展示、也不计入「有没有额度」。
+ * 展示位最多两行由调用方截取（rtQuotaStrip / rtSummaryQuotaNodes），这里保留全部可用池给额度判断。
+ */
 function rtQuotaForModel(rl, kind, model) {
-  if (kind === "qodercn" && rl?.windows?.length) return { ...rl, windows: rtOrderQoderWindows(rl.windows) };
+  if (kind === "qodercn" && rl?.windows?.length) {
+    const qwen = rtQoderModelIsQwen(kind, String(model || rtQuotaSelectedModel(kind)).trim());
+    return { ...rl, windows: rtOrderQoderWindows(rl.windows).filter(w => qwen || !/^qwen/i.test(w.label || "")) };
+  }
   if (kind !== "antigravity" || !rl?.windows?.some(w => w.group)) return rl;
   const raw = String(model || rtQuotaSelectedModel(kind)).trim();
   const id = raw.toLowerCase().split("/").pop();
@@ -3210,10 +3518,11 @@ function rtQoderPackInfo(kind, rl) {
 function rtQoderRecommendedModel(kind, rl) {
   return rtQoderPackInfo(kind, rl)?.model || null;
 }
+/** QoderCN 的 Qwen 模型 id 是 qmodel_* / qfmodel（名称里才有 Qwen），两边都认 */
 function rtQoderModelIsQwen(kind, model) {
-  const profile = (ui.rt.profiles || []).find(p => p.runtimeKind === kind);
-  const label = rtModelOption(profile, model)?.label || "";
-  return /qwen/i.test(`${model || ""} ${label}`);
+  const profile = (ui.rt?.profiles || []).find(p => p.runtimeKind === kind);
+  const label = typeof rtModelOption === "function" ? rtModelOption(profile, model)?.label || "" : "";
+  return /qwen|^qf?model(?:_|$)/i.test(String(model || "").trim()) || /qwen/i.test(label);
 }
 function rtQoderPackText(pack) {
   const left = rtQuotaLeftPct(pack.usedPercent);
@@ -3256,6 +3565,13 @@ function rtCountdown(iso, style) {
   const long = style === "long";
   if (ms <= 0) return long ? _t("已到重置时间，等待新的额度快照") : _t("待更新");
   const m = Math.floor(ms / 60000);
+  // 新会话玻璃浮层的刷新图标单独绘制，倒计时只保留最大单位，避免挤动比例列。
+  if (style === "orb") {
+    if (m < 1) return _t("<1分钟");
+    if (m >= 1440) return _t("{d}天", { d: Math.floor(m / 1440) });
+    if (m >= 60) return _t("{h}小时", { h: Math.floor(m / 60) });
+    return _t("{m}分钟", { m });
+  }
   if (m < 1) return long ? _t("不到 1 分钟后重置") : "↻<1m";
   const d = Math.floor(m / 1440), hr = Math.floor((m % 1440) / 60), mi = m % 60;
   if (long) return _t("{v1}后重置", { v1: d ? _t("{d} 天{v2}", { d, v2: hr ? _t(" {hr} 小时", { hr }) : "" }) : hr ? _t("{hr} 小时{v2}", { hr, v2: mi ? _t(" {mi} 分", { mi }) : "" }) : _t("{mi} 分钟", { mi }) });
@@ -3295,7 +3611,9 @@ function rtFitQuotaResetText(root) {
 }
 function rtTickCountdowns() {
   if (document.visibilityState === "hidden") return;
-  for (const el of document.querySelectorAll("[data-reset-at]")) {
+  // 浮层自己的运行时菜单仍需更新额度倒计时。
+  const root = rtDeferOrbPaint(rtTickCountdowns) || document;
+  for (const el of root.querySelectorAll("[data-reset-at]")) {
     const style = el.dataset.resetStyle;
     const text = rtCountdown(el.dataset.resetAt, style);
     if (el.textContent !== text) el.textContent = text;
@@ -3324,13 +3642,12 @@ function rtResetTag(kind, rl) { return rtResetDot(kind, rl); }
 
 // 只替换额度节点，保留草稿、焦点、光标、输入法组字与展开状态。
 function rtPatchQuotaViews() {
-  if (!["rt-new", "rt", "runtimes"].includes(ui.view)) return;
+  if (!["rt-new", "rt", "runtimes"].includes(ui.view)) {
+    if (typeof rtPatchOrbUsage === "function") rtPatchOrbUsage();
+    return;
+  }
   for (const p of ui.rt.profiles || []) {
     if (p.runtimeKind === "pi") continue;
-    const choice = document.querySelector(`[data-key="rt-kind-${p.runtimeKind}"]`)?.closest(".rt-runtime-choice");
-    const select = choice?.querySelector(".rt-runtime-select");
-    const strip = rtQuotaStrip(p.rateLimit, "short", "", "", p.runtimeKind, undefined, true), old = select?.querySelector(".rt-quota-strip");
-    if (old && strip) old.replaceWith(strip); else if (old) old.remove(); else if (select && strip) select.append(strip);
     if ((p.runtimeKind === "antigravity" || p.runtimeKind === "qodercn") && p.rateLimit?.available && typeof rtSummaryQuotaNodes === "function") {
       const summary = document.querySelector(`.rt-rt-sum-row[data-runtime="${p.runtimeKind}"] .rt-rt-sum-lines`);
       if (summary) summary.replaceChildren(...rtSummaryQuotaNodes(p.rateLimit, p.runtimeKind, p.runtimeKind === "qodercn" ? rtQuotaSelectedModel("qodercn") : undefined));
@@ -3346,29 +3663,7 @@ function rtPatchQuotaViews() {
       if (ui.view === "rt") rtPatchComposeAccount(ui.rt.view);
     }
   }
-  // 原地同步新建页运行时的「无额度」状态与优先级顺序（不重绘输入框，不打断输入法）
-  const stripBox = document.querySelector(".rt-runtime-choices");
-  if (stripBox) {
-    const byKind = new Map((ui.rt.profiles || []).map((p) => [p.runtimeKind, p]));
-    const ordered = rtOrderedNewKinds(ui.rt.profiles || []);
-    for (const kind of ordered) {
-      const choice = stripBox.querySelector(`[data-key="rt-kind-${kind}"]`)?.closest(".rt-runtime-choice");
-      if (!choice) continue;
-      const p = byKind.get(kind);
-      const exhausted = p?.state === "executable" && rtRuntimeQuotaExhausted(kind, p);
-      choice.classList.toggle("exhausted", !!exhausted);
-      const head = choice.querySelector(".rt-runtime-head");
-      const existingBadge = head?.querySelector(".rt-exhausted-badge");
-      if (exhausted && head && !existingBadge) {
-        const b = badge(_t("无额度"), "bad");
-        b.classList.add("rt-exhausted-badge");
-        head.append(b);
-      } else if (!exhausted && existingBadge) {
-        existingBadge.remove();
-      }
-      stripBox.append(choice);
-    }
-  }
+  if (typeof rtPatchOrbUsage === "function") rtPatchOrbUsage();
   // 额度刷新也同步列表底部的数值和顺序，只替换摘要，保留列表滚动位置与输入草稿。
   const summary = document.querySelector(".rt-runtimes-summary");
   if (summary && typeof rtRuntimesSummary === "function") {
@@ -3428,6 +3723,8 @@ function rtQuotaStrip(rl, resetStyle = "short", wideResetStyle = "", note = "", 
 
   const modelName = modelShort && modelTag !== modelShort ? `${modelShort}（${modelTag}）` : modelShort;
   rl = rtQuotaForModel(rl, kind, model);
+  // QoderCN 卡片最多两行（最快到期 / 最先用掉的两个池），完整列表在额度详情里
+  if (isQoder) rl = { ...rl, windows: rl.windows.slice(0, 2) };
   if (!rl.windows.length) return h("span", { class: "rt-quota-strip rt-quota-compact", title: _t("尚未取得当前模型对应的额度组，请查看额度详情") }, _t("额度待确认"));
   const detail = rl.windows.map((w) => _t("{v1} 已用 {v2}{v3}", { v1: rtQuotaWindowName(w), v2: rtQuotaPctText(w.usedPercent, _t("未知")), v3: !compact && w.group && w.resetsAt ? _t("，{v1}重置", { v1: rtQuotaResetTime(w.resetsAt) }) : "" })).join("\n");
   const row = (w) => h("span", { class: `rt-quota-item${rtQuotaTone(w.usedPercent)}` },
@@ -3519,9 +3816,9 @@ function rtBeijingClock(at, withDate = false) {
   } catch { return `${at.toISOString().slice(11, 16)} UTC`; }
 }
 /** 「多久之后换挡」：short = 输入操作区第二行的 56m后转低峰；long = 详情卡里的 56 分钟后转低峰（北京 12:00） */
-function rtDeepseekEta(next, long = false) {
+function rtDeepseekEta(next, long = false, nowMs = Date.now()) {
   if (!next) return "";
-  const m = Math.max(1, Math.floor((next.at.getTime() - Date.now()) / 60_000));
+  const m = Math.max(1, Math.floor((next.at.getTime() - nowMs) / 60_000));
   const d = Math.floor(m / 1440), hr = Math.floor((m % 1440) / 60), mi = m % 60;
   if (long) return _t("{v1}后转{label}（北京 {v3}）", { v1: d ? _t("{d} 天{v2}", { d, v2: hr ? _t(" {hr} 小时", { hr }) : "" }) : hr ? _t("{hr} 小时{v2}", { hr, v2: mi ? _t(" {mi} 分", { mi }) : "" }) : _t("{mi} 分钟", { mi }), label: next.label, v3: rtBeijingClock(next.at, d >= 1) });
   return _t("{v1}后转{label}", { v1: d ? `${d}d${hr ? `${hr}h` : ""}` : hr ? `${hr}h${mi ? `${mi}m` : ""}` : `${mi}m`, label: next.label });
@@ -3756,7 +4053,8 @@ function rtBalances(balances) {
 function rtRateLimit(rl, compact, kind = "") {
   if (!rl) return h("p", { class: "muted small" }, _t("不可用：还没有读到 runtime 返回的账户窗口"));
   if (!rl.available) return h("p", { class: "muted small" }, _t("不可用：{v1}", { v1: (rl.reason ? _t(rl.reason) : "") || _t("runtime 未提供") }));
-  if (kind === "qodercn") rl = rtQuotaForModel(rl, kind);
+  // 额度详情列全部池（含当前模型用不上的 Qwen 专属积分），只排顺序不筛选
+  if (kind === "qodercn") rl = { ...rl, windows: rtOrderQoderWindows(rl.windows) };
   const row = (w) => h("div", { class: `rt-meter${rtQuotaTone(w.usedPercent)}` },
       h("span", { class: "rt-meter-label small" }, w.label ? _t(w.label) : w.label),
       h("span", { class: "rt-meter-bar", role: "meter", "aria-valuemin": "0", "aria-valuemax": "100", "aria-valuenow": String(rtQuotaUsedPct(w.usedPercent) ?? 0), "aria-label": _t("{v1} 已用", { v1: rtQuotaWindowName(w) }) },
@@ -3837,8 +4135,264 @@ function rtModelOption(profile, model) {
   if (!profile) return null;
   return model ? profile.models.find((m) => m.id === model) : (profile.models.find((m) => m.isDefault) || profile.models[0] || null);
 }
+// 只提交选择意图，自动模式由服务端按当前开关版本选择一次。
+function rtCodexChoice(settings = ui.rt.settings) {
+  return settings?.codexAutoSelection === true
+    ? { mode: "auto", revision: settings.codexSelectionRevision ?? 0 }
+    : { mode: "recommend" };
+}
+function rtCodexExecutionChoice(s) {
+  if (s?.runtimeKind !== "codex" || s.mode !== "chat") return {};
+  const view = ui.rt.view?.session?.platformSessionId === s.platformSessionId ? ui.rt.view : null;
+  if (!view?.codexSelectionSettings && !ui.rt.codexSelectionAvailable) return {};
+  return { codexChoice: rtCodexChoice(rtCodexSettings(view)) };
+}
+function rtCodexSettings(view) {
+  const snapshot = view?.codexSelectionSettings;
+  return snapshot && snapshot.codexSelectionRevision >= (ui.rt.settings?.codexSelectionRevision ?? 0)
+    ? snapshot : ui.rt.settings;
+}
+function rtCodexPairParts(pair) {
+  return [rtModelName("codex", pair.model) || _t("默认模型"), rtEffortShort(pair.effort)];
+}
+function rtCodexPairLabel(pair) {
+  return rtCodexPairParts(pair).filter(Boolean).join(" · ");
+}
+function rtCodexComparison(current, suggested) {
+  const row = (label, pair) => {
+    const [model, effort] = rtCodexPairParts(pair);
+    return h("tr", {}, h("th", { scope: "row" }, label),
+      h("td", {}, h("span", { class: "model-name" }, model)),
+      h("td", {}, effort || _t("默认")));
+  };
+  return h("table", { "aria-label": suggested ? _t("推荐与当前设置") : _t("当前设置") },
+    h("colgroup", {}, h("col"), h("col"), h("col")),
+    h("thead", {}, h("tr", {}, h("td"), h("th", { scope: "col" }, _t("模型")),
+      h("th", { scope: "col" }, _t("推理强度")))),
+    h("tbody", {}, suggested ? row(_t("推荐"), suggested) : null, row(_t("当前"), current)));
+}
+function rtCodexReason(recommendation) {
+  return {
+    complex: _t("涉及跨模块或复杂约束"),
+    integration: _t("涉及多项改动或集成验证"),
+    local: _t("只需局部调整"),
+    question: recommendation?.effort === "medium" ? _t("问题范围明确，中等推理即可") : _t("范围明确的问答"),
+    text: _t("简短的文本处理"),
+    feature: _t("需要实现并验证功能")
+  }[recommendation?.reason] || "";
+}
+function rtAttachLightDismiss(dialog) {
+  if ("closedBy" in HTMLDialogElement.prototype) return;
+  dialog.addEventListener("click", (ev) => {
+    if (ev.target !== dialog) return;
+    const rect = dialog.getBoundingClientRect();
+    const inside = rect.top <= ev.clientY && ev.clientY <= rect.top + rect.height
+      && rect.left <= ev.clientX && ev.clientX <= rect.left + rect.width;
+    if (!inside) dialog.close();
+  });
+}
+function rtOpenModalDialog(dialog) {
+  document.body.append(dialog);
+  rtAttachLightDismiss(dialog);
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  if (typeof dialog.showModal === "function") dialog.showModal();
+  else dialog.setAttribute("open", "");
+}
+
+// 提交动作才打开。关闭、切页和取消都不会产生发送请求或改变原选择。
+function rtDecisionProviderLabel(decision) {
+  if (decision?.provider === "gemini-decision-2") return "Google Decision 2";
+  if (decision?.provider === "local" && decision.status === "abstained") return _t("本地规则（Decision 2 未给出推荐）");
+  if (decision?.provider === "local") return _t("本地规则（Decision 2 暂不可用）");
+  return "";
+}
+
+function rtCodexNoRecommendation(decision) {
+  switch (decision?.status) {
+    case "protected": return _t("为保护隐私，已跳过本次推荐。");
+    case "specified": return _t("你已指定模型或推理强度，未另作推荐。");
+    case "attachment": return _t("需求含文件附件，选模时无法读取文件内容。");
+    case "image-context": return _t("选模时不读取图片，请补充要做的改动。");
+    case "history": return _t("部分历史消息缺失或来源无法核实，已跳过推荐。");
+    case "too-long": return _t("需求过长，超出选模可分析的范围。");
+    case "no-context": return _t("文字需求太少，请补充要做的改动。");
+    case "unsupported": return _t("此类会话暂不支持选模推荐。");
+    case "no-match": return _t("本地规则未找到匹配的可用组合。");
+    case "unavailable": return _t("当前配置下没有可用的推荐组合。");
+    case "storage": return _t("无法读写选模记录，已跳过推荐。");
+    case "missing-key": return _t("尚未配置 Decision 2 的访问密钥。");
+    case "rate-limited": return _t("Decision 2 请求过于频繁，请稍后再试。");
+    case "transport": return _t("连接 Decision 2 失败，未能获取推荐。");
+    case "invalid": return _t("Decision 2 返回的结果无效，未能获取推荐。");
+    case "history-image": return _t("第 {turnNo} 轮包含图片，无法仅凭文字确认完整需求，已跳过推荐。", { turnNo: rtDisplayTurnNo(decision.turnNo) });
+    case "history-file": return _t("第 {turnNo} 轮包含文件，无法仅凭文字确认完整需求，已跳过推荐。", { turnNo: rtDisplayTurnNo(decision.turnNo) });
+    case "fast": return _t("加速模式下暂不推荐组合。");
+    case "abstained": return _t("Decision 2 没有足够把握推荐合适的组合。");
+    case "timeout": return _t("Decision 2 请求超时，未能获取推荐。");
+    case "blocked": return _t("Decision 2 的安全检查未通过，未能获取推荐。");
+    case "interrupted": return _t("上次选模中断，未重复请求。");
+    default: return _t("当前没有可用的推荐组合。");
+  }
+}
+
+function rtCodexRevisionConflict(error) {
+  return error?.status === 409 && error.code === "RT_CONFLICT";
+}
+
+function rtCodexPrompt(current, build, getDecision) {
+  if (ui.rt.codexPromptOpen) return Promise.resolve(null);
+  const title = h("h1", { class: "pi-dialog-title", id: "rt-codex-title" },
+    build ? _t("开工前选择模型和推理强度") : _t("本次用哪个模型？"));
+  const body = h("div", { class: "pi-dialog-body", role: "status" });
+  const actions = h("div", { class: "pi-dialog-actions" });
+  const dialog = h("dialog", { class: "pi-dialog rt-model-confirm", closedby: "any", "data-key": "rt-codex-prompt",
+    "aria-labelledby": title.id, onkeydown: ev => ev.stopPropagation() }, title, body, actions);
+  let result = null;
+  const finish = choice => { if (dialog.open) { result = choice; dialog.close(); } };
+  const button = (text, click, primary = false) => h("button", { type: "button",
+    class: primary ? "btn primary" : "btn", onclick: click }, text);
+  const cancel = button(_t("取消"), () => finish(null));
+  cancel.classList.add("ghost");
+  const render = ({ recommendation, decision, stopped }) => {
+    if (!dialog.open) return;
+    if (stopped) { body.textContent = stopped; return; }
+    const same = recommendation && recommendation.model === current.model && recommendation.effort === current.effort;
+    if (!build && (!recommendation || same)) return finish({ mode: "recommend" });
+    const lines = [rtCodexComparison(current, same ? null : recommendation)];
+    if (recommendation) {
+      if (same) lines.unshift(h("strong", {}, _t("建议沿用当前组合")));
+      const reason = rtCodexReason(recommendation);
+      const source = rtDecisionProviderLabel(decision);
+      if (source) lines.push(h("details", {},
+        h("summary", {}, h("span", {}, reason || _t("推荐来源")), rtMiniIcon(RT_MINI_PATHS.chevron)),
+        h("p", {}, reason ? _t("推荐来源　{source}", { source }) : source)));
+      else if (reason) lines.push(h("div", { class: "rt-model-reason" }, reason));
+    } else {
+      lines.unshift(h("div", {}, rtCodexNoRecommendation(decision)));
+    }
+    let selected = { mode: "recommend" };
+    const keep = button(_t("沿用当前"), () => finish(selected), !recommendation || same);
+    const adopt = recommendation && !same ? button(_t("采用推荐"), () => finish({
+      mode: "accepted", model: recommendation.model, effort: recommendation.effort
+    }), true) : null;
+    if (build) {
+      const profile = ui.rt.profiles?.find(p => p.runtimeKind === "codex");
+      const options = rtSelectableModels("codex", profile).models
+        .filter(m => (!current.hasImages || m.inputModalities?.includes("image")) && (current.speed !== "fast" || m.supportsFast))
+        .flatMap(m => (m.efforts || []).map(effort => ({ mode: "manual", model: m.id, effort })))
+        .filter(p => !(p.model === current.model && p.effort === current.effort) &&
+          !(p.model === recommendation?.model && p.effort === recommendation.effort));
+      if (options.length) lines.push(h("label", { class: "field" },
+        h("span", { class: "field-label" }, _t("执行模型与推理强度")),
+        h("select", { onchange: e => {
+          selected = options[e.target.selectedIndex - 1] || { mode: "recommend" };
+          const manual = selected.mode === "manual";
+          keep.textContent = manual ? _t("使用所选") : _t("沿用当前");
+          keep.classList.toggle("primary", manual || !adopt);
+          if (adopt) adopt.hidden = manual;
+        } }, h("option", {}, _t("改选其他组合")), options.map(p => h("option", {}, rtCodexPairLabel(p))))));
+      lines.push(h("div", {}, _t("开工后，本会话的模型和推理强度将固定。")));
+    }
+    body.replaceChildren(...lines);
+    actions.replaceChildren(cancel, keep);
+    if (adopt) actions.append(adopt);
+    (adopt || keep).focus({ preventScroll: true });
+  };
+  const leave = () => dialog.close();
+  const done = new Promise(resolve => dialog.addEventListener("close", () => {
+    window.removeEventListener("hashchange", leave);
+    ui.rt.codexPromptOpen = false;
+    resolve(result);
+  }, { once: true }));
+  actions.append(cancel);
+  rtOpenModalDialog(dialog);
+  ui.rt.codexPromptOpen = true;
+  window.addEventListener("hashchange", leave, { once: true });
+  const load = async () => {
+    body.textContent = build ? _t("正在确认开工配置…") : _t("正在选择规划模型…");
+    actions.replaceChildren(cancel);
+    try {
+      const result = await getDecision(() => dialog.open);
+      if (result === null) return finish(null);
+      render(result);
+    }
+    catch (error) {
+      if (!dialog.open) return;
+      body.textContent = build && rtCodexRevisionConflict(error)
+        ? _t("会话已更新，请重试以刷新推荐。")
+        : _t("暂时无法获取推荐，请重试或取消后刷新会话。");
+      actions.append(button(_t("重试"), load, true));
+    }
+  };
+  void load();
+  return done;
+}
+
+function rtCodexDraftMatches(id, attachments) {
+  const current = rtImageDraft(id).images;
+  return attachments.length === current.length &&
+    attachments.every((a, i) => current[i].state === "ready" && a.attachmentId === current[i].attachmentId);
+}
+
+// 自动模式直接交给升级请求。仅推荐时用本次确认和已保存的需求计算，未选定前不提交、不清空草稿。
+async function rtConfirmCodexExecution(s, prompt, speed, attachments) {
+  const intent = rtCodexExecutionChoice(s);
+  if (intent.codexChoice?.mode !== "recommend") return intent;
+  const id = s.platformSessionId, gen = ui.rt.gen;
+  const path = `/api/runtime-sessions/${encodeURIComponent(id)}`;
+  const hasImages = !!attachments?.some(i => !rtIsFileAttachment(i));
+  const pair = session => ({ speed, hasImages, model: session.requestedModel || session.effectiveModel,
+    effort: ui.rt.turnEffort[id] || session.requestedEffort || session.effectiveEffort || _t("默认强度") });
+  const current = pair(s);
+  let expectedRevision = s.bindingRevision, conflict = null;
+  const choice = await rtCodexPrompt(current, true, async isOpen => {
+    if (attachments?.some(rtIsFileAttachment)) return { decision: { status: "attachment" } };
+    if (speed === "fast") return { decision: { status: "fast" } };
+    // 每次点击最多刷新一次。上次仍冲突时，手动重试先刷新，不重发已知过期的版本。
+    let refreshed = false;
+    while (isOpen() && rtReadCurrent(id, gen)) {
+      if (conflict) {
+        const view = await api(path + "?confirm=codex&detail=summary", { readPriority: -1 });
+        if (!isOpen() || !rtReadCurrent(id, gen)) return null;
+        const latest = view.session;
+        if (latest?.platformSessionId !== id || !Number.isSafeInteger(latest.bindingRevision) ||
+            latest.bindingRevision < ui.rt.view?.session?.bindingRevision) throw conflict;
+        rtApplyConfirmedView(id, view);
+        rtRenderSoft();
+        if (latest.mode !== "chat" || latest.runtimeKind !== "codex" || latest.archived || latest.conflict || view.readOnly ||
+            latest.turns?.at(-1)?.turnNo !== s.turns?.at(-1)?.turnNo) {
+          return { stopped: _t("会话已变化，请取消后查看最新消息，再确认是否开工。") };
+        }
+        if (latest.bindingRevision <= expectedRevision) throw conflict;
+        expectedRevision = latest.bindingRevision;
+        Object.assign(current, pair(latest));
+        conflict = null;
+        refreshed = true;
+      }
+      try {
+        return await api(path + "/codex-recommendation", {
+          method: "POST", body: JSON.stringify({ prompt, expectedRevision, speed, ...(hasImages ? { hasImages } : {}) })
+        });
+      } catch (error) {
+        if (!rtCodexRevisionConflict(error)) throw error;
+        conflict = error;
+        if (refreshed) throw error;
+      }
+    }
+    return null;
+  });
+  if (attachments && !rtCodexDraftMatches(id, attachments)) return null;
+  // 直接开工和设计稿确认都将本次预览的版本写入发送信封，后续更新仍由服务端拦截。
+  return choice ? { codexChoice: choice, expectedRevision } : null;
+}
+
 function rtDefaultEffortLabel(mo) {
   return mo && mo.defaultEffort ? _t("模型默认（{v1}）", { v1: RT_EFFORT[mo.defaultEffort] || mo.defaultEffort }) : _t("runtime 默认");
+}
+function rtSpeedLabel(speed) { return speed === "fast" ? _t("加速") : _t("标准"); }
+function rtSpeedNote() { return _t("加速可能消耗更多额度，本会话后续消息沿用所选速度。"); }
+function rtSpeedContent(speed) {
+  return speed === "fast" ? [rtMiniIcon(RT_MINI_PATHS.bolt), rtSpeedLabel(speed)] : [rtSpeedLabel(speed)];
 }
 /** 折叠态摘要用短名：手机上一眼看完审批模式，完整说明仍在选项面板里 */
 const RT_PERMISSION_SHORT = { "read-only": _t("只读"), "pi-read-only": _t("只读"), ask: _t("审批"), "auto-review": _t("自动审核"), auto: _t("自动审批"), "full-access": _t("完全访问"), bypassPermissions: _t("完全访问"), default: _t("默认审批"), acceptEdits: _t("自动编辑"), plan: _t("计划模式"), "pi-ask": _t("工作区沙盒"), "pi-native": _t("原生权限") };
@@ -3878,6 +4432,11 @@ const RT_MINI_PATHS = {
   pencil: ["M12 20h9", "M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"],
   message: ["M21 15a3 3 0 0 1-3 3H8l-5 3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v9Z", "M8 9h8", "M8 13h5"],
   sliders: ["M4 6h7", "M15 6h5", "M4 18h5", "M13 18h7", "M13 3v6", "M11 15v6"],
+  brain: ["M12 5a3 3 0 0 0-5.97-.43A4.2 4.2 0 0 0 3 11a4.65 4.65 0 0 0 .8 7.16A4.22 4.22 0 0 0 12 18V5Zm0 0a3 3 0 0 1 5.97-.43A4.2 4.2 0 0 1 21 11a4.65 4.65 0 0 1-.8 7.16A4.22 4.22 0 0 1 12 18", "M6 4.6q-.16 1.3 1 2.4m11-2.4q.16 1.3-1 2.4M3 11l1.8.7M21 11l-1.8.7M8 14q3.5-.8 4-5 .5 4.2 4 5M3.8 18.2l1.7-.7m14.7.7-1.7-.7"],
+  gauge: ["M3.5 18.5A9.6 9.6 0 1 1 20.5 18.5H3.5ZM12 14l4.6-5.2M5.6 10.5l1.2.5M12 6v1.4M18.1 14h1.4", "M12 13.4a.6.6 0 1 0 0 1.2.6.6 0 1 0 0-1.2"],
+  bolt: ["M14 2 4 14h7l-1 8 10-12h-7z"],
+  // 建群：两个人
+  users: ["M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2", "M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Z", "M22 21v-2a4 4 0 0 0-3-3.87", "M16 3.13a4 4 0 0 1 0 7.75"],
   chevron: ["m8 10 4 4 4-4"],
   // 余额：钱包（没有服务商 logo 时用）
   wallet: ["M19 7V5a1 1 0 0 0-1-1H5a2 2 0 0 0 0 4h14a1 1 0 0 1 1 1v3", "M3 6v12a2 2 0 0 0 2 2h14a1 1 0 0 0 1-1v-3", "M21 12v4h-4a2 2 0 0 1 0-4h4Z"],
@@ -3940,43 +4499,6 @@ function rtAccountLogo(id) {
 /** 权限：一枚小盾牌，模式只靠颜色区分（见 CSS 的 data-perm）；模式名在 aria-label / 悬停提示里 */
 function rtPermissionGlyph(id, className = "rt-perm-glyph", size = 16) {
   return rtMiniIcon(RT_MINI_PATHS.shield, { className, size, attrs: { "data-perm": id || "" } });
-}
-function rtPermissionIcon(option) {
-  const paths = RT_MINI_PATHS[(option && RT_PERMISSION_ICON[option.id]) || ""] || RT_MINI_PATHS.help;
-  const label = option ? RT_PERMISSION_ICON_LABEL[option.id] || rtPermissionShort(option) : _t("权限");
-  return h("span", { class: "rt-new-options-permission", title: option ? [option.label, option.detail].filter(Boolean).join(" · ") : _t("审批模式"), "data-perm": option?.id || "" },
-    rtMiniIcon(paths, { className: "rt-new-options-perm", size: 16, attrs: option ? { "data-perm": option.id } : null }),
-    h("span", { class: "rt-new-options-permission-label" }, label));
-}
-/** 模型：用和头像同一套模型系列 logo + 模型名，右上角是 effort 英文缩写 */
-function rtModelSummary(kind, modelId, modelLabel, mo, effort) {
-  const value = effort || mo?.defaultEffort || "";
-  const en = RT_EFFORT_EN[value] || null;
-  const detail = [modelLabel, value ? _t("推理强度 {v1}", { v1: RT_EFFORT[value] || value }) : null].filter(Boolean).join(" · ");
-  return h("span", { class: "rt-new-options-model" },
-    h("span", { class: "rt-new-options-model-avatar" },
-      rtAvatar(kind, modelId, "xxs"),
-      en ? h("span", { class: "rt-new-options-effort", title: _t("推理强度 {v1}", { v1: RT_EFFORT[value] || value }) }, en) : null),
-    h("span", { class: "rt-new-options-model-name", title: detail }, modelLabel));
-}
-/**
- * 新建会话选项的折叠摘要（手机）：两行、单个按钮，和发送按钮同一行。
- * 第一行：工作目录（超长从前面截断、优先留末尾）+ worktree 图标（开/关不同图标）。
- * 第二行：审批图标（不同权限不同图形与颜色）+ 模型 logo、名称和 effort 英文角标。
- */
-function rtNewOptionsSummary(f, p, selectedPermission) {
-  const selectable = rtSelectableModels(f.runtimeKind, p);
-  const mo = rtModelOption(p, f.model);
-  const model = f.model ? (selectable.models.find((m) => m.id === f.model)?.label || f.model) : _t("默认模型");
-  const workspace = (f.workspace || "").trim();
-  const wt = !!f.worktree;
-  return h("span", { class: "rt-new-options-summary" },
-    h("span", { class: "rt-new-options-line rt-new-options-workspace" },
-      h("span", { class: "rt-new-options-path", title: workspace || _t("没有选择工作目录") }, workspace || _t("没有选择")),
-      rtMiniIcon(wt ? RT_MINI_PATHS.worktree : RT_MINI_PATHS["worktree-off"], { className: `rt-new-options-wt${wt ? " on" : ""}`, title: wt ? _t("独立 worktree：开（单独分支，不动主目录）") : _t("独立 worktree：关（直接在共享目录里改）") })),
-    h("span", { class: "rt-new-options-line rt-new-options-mode" },
-      rtPermissionIcon(selectedPermission),
-      rtModelSummary(f.runtimeKind, f.model || mo?.id || "", model, mo, f.effort)));
 }
 /** 紧凑的推理强度只按当前选项占位：下拉里再长的选项也不占宽，换选项后重新量。 */
 function rtFitEffortSelect(sel) {
@@ -4048,25 +4570,52 @@ function rtPushPreferencesToServer(payload) {
     }, 200);
   });
 }
-function rtRefreshPriorityViews() {
-  if (document.querySelector(".rt-runtime-choices") || document.querySelector(".rt-runtimes-summary")) {
-    rtPatchQuotaViews();
+function rtEnsureEnabledFormRuntime() {
+  const enabled = rtEnabledRuntimePriorityList();
+  if (ui.rt?.form && !enabled.includes(ui.rt.form.runtimeKind)) {
+    ui.rt.form.runtimeKind = enabled[0];
+    return true;
   }
-  if (document.querySelector("#rt-runtime-filters") && typeof rtDirectoryVisible === "function" && rtDirectoryVisible() && typeof rtDirectoryRenderListOnly === "function") {
-    rtDirectoryRenderListOnly();
-  }
+  return false;
 }
-function rtSetRuntimePriority(nextOrder) {
-  const isReset = nextOrder === null;
-  const normalized = isReset ? null : rtNormalizeRuntimePriority(nextOrder, true);
+function rtEnsureEnabledFilterRuntime() {
+  if (ui.rt?.filter?.runtime && rtIsRuntimeDisabled(ui.rt.filter.runtime)) {
+    ui.rt.filter.runtime = "";
+    if (typeof rtArchiveInvalidate === "function") rtArchiveInvalidate();
+    return true;
+  }
+  return false;
+}
+function rtRefreshPriorityViews() {
+  rtEnsureEnabledFormRuntime();
+  const filterChanged = rtEnsureEnabledFilterRuntime();
+  if (typeof rtRefreshNewForm === "function" && (rtSessionOrb() || (ui.view === "rt-new" && !ui.rt.launch))) rtRefreshNewForm();
+  if (document.querySelector(".rt-runtimes-summary")) rtPatchQuotaViews();
+  if (document.querySelector("#rt-runtime-filters") && typeof rtDirectoryVisible === "function" && rtDirectoryVisible()) {
+    if (filterChanged && typeof rtLoadDir === "function" && !ui.rt.showArchived && !(typeof rtDirServes === "function" && rtDirServes(ui.rt.filter))) {
+      void rtLoadDir().then(() => { if (typeof rtDirectoryRenderListOnly === "function") rtDirectoryRenderListOnly(); });
+    } else if (typeof rtDirectoryRenderListOnly === "function") {
+      rtDirectoryRenderListOnly();
+    }
+  }
+  if (typeof renderMain === "function" && (ui.view === "rt-room-new" || ui.view === "runtimes")) renderMain();
+}
+function rtUpdateRuntimeConfig({ order, disabled, reset = false }) {
   const prefs = rtReadPreferences();
+  const nextPriority = reset ? null : (order !== undefined ? rtNormalizeRuntimePriority(order, true) : rtNormalizeRuntimePriority(prefs.runtimePriority, false));
+  const nextDisabled = reset ? [] : (disabled !== undefined ? rtNormalizeDisabledRuntimes(disabled) : rtNormalizeDisabledRuntimes(prefs.disabledRuntimes));
+  const enabledSet = new Set(RT_KINDS.filter((k) => !nextDisabled.includes(k)));
+  const effectiveOrder = nextPriority || RT_NEW_PRIORITY;
+  const fallbackKind = effectiveOrder.find((k) => enabledSet.has(k)) || RT_NEW_PRIORITY[0];
+  const nextLastKind = prefs.lastRuntimeKind && enabledSet.has(prefs.lastRuntimeKind) ? prefs.lastRuntimeKind : (prefs.lastRuntimeKind ? fallbackKind : undefined);
   const nextLocal = {
     version: 1,
     piPermissionPolicyVersion: 1,
     antigravityPermissionPolicyVersion: 1,
-    ...(prefs.lastRuntimeKind ? { lastRuntimeKind: prefs.lastRuntimeKind } : {}),
+    ...(nextLastKind ? { lastRuntimeKind: nextLastKind } : {}),
     lastWorkspace: typeof prefs.lastWorkspace === "string" ? prefs.lastWorkspace : "",
-    ...(normalized ? { runtimePriority: normalized } : {}),
+    ...(nextPriority ? { runtimePriority: nextPriority } : {}),
+    ...(nextDisabled.length ? { disabledRuntimes: nextDisabled } : {}),
     drafts: prefs.drafts && typeof prefs.drafts === "object" ? prefs.drafts : {},
   };
   ui.rt.prefsDirty = true;
@@ -4074,19 +4623,47 @@ function rtSetRuntimePriority(nextOrder) {
   try { localStorage.setItem(RT_PREFERENCES_KEY, JSON.stringify(nextLocal)); }
   catch { /* Storage may be disabled; in-page order remains usable. */ }
   const activeOrder = rtRuntimePriorityList();
-  window.dispatchEvent(new CustomEvent("pi-rt-priority-change", { detail: { order: activeOrder } }));
+  const activeDisabled = rtDisabledRuntimesList();
+  window.dispatchEvent(new CustomEvent("pi-rt-priority-change", { detail: { order: activeOrder, disabled: activeDisabled } }));
   rtRefreshPriorityViews();
-  const payload = { runtimePriority: isReset ? null : normalized };
-  return rtPushPreferencesToServer(payload).then((saved) => ({ order: activeOrder, synced: !!saved }));
+  const payload = reset
+    ? { runtimePriority: null, disabledRuntimes: null }
+    : {
+      ...(order !== undefined ? { runtimePriority: nextPriority } : {}),
+      ...(disabled !== undefined ? { disabledRuntimes: nextDisabled.length ? nextDisabled : null } : {}),
+    };
+  return rtPushPreferencesToServer(payload).then((saved) => ({ order: activeOrder, disabled: activeDisabled, synced: !!saved }));
+}
+function rtSetRuntimePriority(nextOrder) {
+  return nextOrder === null ? rtUpdateRuntimeConfig({ reset: true }) : rtUpdateRuntimeConfig({ order: nextOrder });
+}
+function rtSetDisabledRuntimes(nextDisabled) {
+  return rtUpdateRuntimeConfig({ disabled: nextDisabled === null ? [] : nextDisabled });
 }
 if (!window.piRuntimePriority) {
   window.piRuntimePriority = Object.freeze({
     DEFAULT: Object.freeze([...RT_NEW_PRIORITY]),
     list: rtRuntimePriorityList,
+    enabledList: rtEnabledRuntimePriorityList,
+    disabledList: rtDisabledRuntimesList,
+    isDisabled: rtIsRuntimeDisabled,
     normalize: rtNormalizeRuntimePriority,
+    normalizeDisabled: rtNormalizeDisabledRuntimes,
     isDefault: rtIsDefaultRuntimePriority,
     set: (order) => rtSetRuntimePriority(order),
-    reset: () => rtSetRuntimePriority(null),
+    setDisabled: (disabled) => rtSetDisabledRuntimes(disabled),
+    toggle: (kind, enabled) => {
+      const cur = new Set(rtDisabledRuntimesList());
+      if (enabled) cur.delete(kind);
+      else {
+        if (RT_KINDS.length - cur.size <= 1 && !cur.has(kind)) {
+          return Promise.resolve({ order: rtRuntimePriorityList(), disabled: rtDisabledRuntimesList(), synced: true, blocked: true });
+        }
+        cur.add(kind);
+      }
+      return rtSetDisabledRuntimes([...cur]);
+    },
+    reset: () => rtUpdateRuntimeConfig({ reset: true }),
   });
 }
 if (!window.__rtPriorityBound) {
@@ -4094,7 +4671,7 @@ if (!window.__rtPriorityBound) {
   window.addEventListener("pi-rt-priority-change", () => rtRefreshPriorityViews());
   window.addEventListener("storage", (ev) => {
     if (ev.key !== RT_PREFERENCES_KEY) return;
-    window.dispatchEvent(new CustomEvent("pi-rt-priority-change", { detail: { order: rtRuntimePriorityList() } }));
+    window.dispatchEvent(new CustomEvent("pi-rt-priority-change", { detail: { order: rtRuntimePriorityList(), disabled: rtDisabledRuntimesList() } }));
   });
 }
 function rtSyncPreferencesFromServer(serverPrefs) {
@@ -4103,23 +4680,28 @@ function rtSyncPreferencesFromServer(serverPrefs) {
     const prev = rtReadLocalPreferences();
     const prevPri = prev ? rtNormalizeRuntimePriority(prev.runtimePriority, false) : null;
     const nextPri = rtNormalizeRuntimePriority(serverPrefs.runtimePriority, false);
-    const prevJson = prev ? JSON.stringify({ lastRuntimeKind: prev.lastRuntimeKind || "", lastWorkspace: prev.lastWorkspace || "", runtimePriority: prevPri, drafts: prev.drafts || {} }) : "";
-    const nextJson = JSON.stringify({ lastRuntimeKind: serverPrefs.lastRuntimeKind || "", lastWorkspace: serverPrefs.lastWorkspace || "", runtimePriority: nextPri, drafts: serverPrefs.drafts || {} });
-    const priorityChanged = JSON.stringify(prevPri || RT_NEW_PRIORITY) !== JSON.stringify(nextPri || RT_NEW_PRIORITY);
+    const prevDis = prev ? rtNormalizeDisabledRuntimes(prev.disabledRuntimes) : [];
+    const nextDis = rtNormalizeDisabledRuntimes(serverPrefs.disabledRuntimes);
+    const prevJson = prev ? JSON.stringify({ lastRuntimeKind: prev.lastRuntimeKind || "", lastWorkspace: prev.lastWorkspace || "", runtimePriority: prevPri, disabledRuntimes: prevDis, drafts: prev.drafts || {} }) : "";
+    const nextJson = JSON.stringify({ lastRuntimeKind: serverPrefs.lastRuntimeKind || "", lastWorkspace: serverPrefs.lastWorkspace || "", runtimePriority: nextPri, disabledRuntimes: nextDis, drafts: serverPrefs.drafts || {} });
+    const priorityChanged = JSON.stringify(prevPri || RT_NEW_PRIORITY) !== JSON.stringify(nextPri || RT_NEW_PRIORITY)
+      || JSON.stringify(prevDis) !== JSON.stringify(nextDis);
     try { localStorage.setItem(RT_PREFERENCES_KEY, JSON.stringify(serverPrefs)); } catch { /* 忽略缓存写失败 */ }
     const nextWorkspace = typeof serverPrefs.lastWorkspace === "string" && serverPrefs.lastWorkspace.length <= 8192 ? serverPrefs.lastWorkspace : "";
-    const changed = prevJson !== nextJson || (typeof ui.rt.workspace === "string" && ui.rt.workspace !== nextWorkspace) || (ui.rt.form && RT_KINDS.includes(serverPrefs.lastRuntimeKind) && ui.rt.form.runtimeKind !== serverPrefs.lastRuntimeKind);
+    const enabled = rtEnabledRuntimePriorityList();
+    const desiredKind = RT_KINDS.includes(serverPrefs.lastRuntimeKind) && enabled.includes(serverPrefs.lastRuntimeKind) ? serverPrefs.lastRuntimeKind : enabled[0];
+    const changed = prevJson !== nextJson || (typeof ui.rt.workspace === "string" && ui.rt.workspace !== nextWorkspace) || (ui.rt.form && ui.rt.form.runtimeKind !== desiredKind);
     ui.rt.workspace = nextWorkspace;
     ui.rt.draftsByRuntime = {};
-    if (ui.rt.form && RT_KINDS.includes(serverPrefs.lastRuntimeKind)) ui.rt.form.runtimeKind = serverPrefs.lastRuntimeKind;
+    if (ui.rt.form) ui.rt.form.runtimeKind = desiredKind;
     if (priorityChanged) {
-      window.dispatchEvent(new CustomEvent("pi-rt-priority-change", { detail: { order: rtRuntimePriorityList() } }));
+      window.dispatchEvent(new CustomEvent("pi-rt-priority-change", { detail: { order: rtRuntimePriorityList(), disabled: rtDisabledRuntimesList() } }));
     }
     if (changed && (ui.view === "rt-new" || ui.view === "rt-room-new") && typeof renderMain === "function") renderMain();
     return;
   }
   const local = rtReadLocalPreferences();
-  if (local && !ui.rt.prefsMigrated && (local.lastWorkspace || local.lastRuntimeKind || local.runtimePriority || Object.keys(local.drafts || {}).length > 0)) {
+  if (local && !ui.rt.prefsMigrated && (local.lastWorkspace || local.lastRuntimeKind || local.runtimePriority || (local.disabledRuntimes && local.disabledRuntimes.length) || Object.keys(local.drafts || {}).length > 0)) {
     ui.rt.prefsMigrated = true;
     rtPushPreferencesToServer(local);
   }
@@ -4129,7 +4711,8 @@ function rtSavePreferences() {
   if (prefs.piPermissionPolicyVersion !== 1 && !ui.rt.draftsByRuntime?.pi && drafts.pi?.permissionMode === "pi-ask") drafts.pi = { ...drafts.pi, permissionMode: "pi-native" };
   if (prefs.antigravityPermissionPolicyVersion !== 1 && !ui.rt.draftsByRuntime?.antigravity && drafts.antigravity?.permissionMode === "default" && drafts.antigravity?.explicit?.permissionMode !== true) drafts.antigravity = { ...drafts.antigravity, permissionMode: "auto" };
   const customPriority = rtNormalizeRuntimePriority(prefs.runtimePriority, false);
-  const payload = { version: 1, piPermissionPolicyVersion: 1, antigravityPermissionPolicyVersion: 1, lastRuntimeKind: ui.rt.form?.runtimeKind || "codex", lastWorkspace: ui.rt.workspace ?? prefs.lastWorkspace ?? "", ...(customPriority ? { runtimePriority: customPriority } : {}), drafts };
+  const disabledRuntimes = rtNormalizeDisabledRuntimes(prefs.disabledRuntimes);
+  const payload = { version: 1, piPermissionPolicyVersion: 1, antigravityPermissionPolicyVersion: 1, lastRuntimeKind: ui.rt.form?.runtimeKind || rtEnabledRuntimePriorityList()[0] || "codex", lastWorkspace: ui.rt.workspace ?? prefs.lastWorkspace ?? "", ...(customPriority ? { runtimePriority: customPriority } : {}), ...(disabledRuntimes.length ? { disabledRuntimes } : {}), drafts };
   ui.rt.prefsDirty = true;
   if (ui.rt.settings && typeof ui.rt.settings === "object") ui.rt.settings.newSessionPreferences = payload;
   try { localStorage.setItem(RT_PREFERENCES_KEY, JSON.stringify(payload)); }
@@ -4196,13 +4779,27 @@ function rtLastWorkspace() {
 function rtForm() {
   if (!ui.rt.form) {
     const lastKind = rtReadPreferences().lastRuntimeKind;
-    const form = { runtimeKind: RT_KINDS.includes(lastKind) ? lastKind : "codex", prompt: rtImageDraft("new").text || "", worktree: true };
-    Object.defineProperty(form, "workspace", { enumerable: true, get: rtLastWorkspace, set: (value) => { ui.rt.workspace = value; rtSavePreferences(); } });
+    const enabled = rtEnabledRuntimePriorityList();
+    const initialKind = RT_KINDS.includes(lastKind) && enabled.includes(lastKind) ? lastKind : enabled[0];
+    const form = { runtimeKind: initialKind, prompt: rtImageDraft("new").text || "", worktree: true };
+    // 来源指定的任务目录只属于这份草稿，不覆盖用户上次手动选择的目录。
+    const task = rtImageDraft("new").workspaceTask;
+    if (task?.workspace) form.workspace = task.workspace;
+    else Object.defineProperty(form, "workspace", { enumerable: true, get: rtLastWorkspace, set: (value) => { ui.rt.workspace = value; rtSavePreferences(); } });
     // 每个新会话默认使用独立 worktree；手动取消只作用于当前表单。
+    // 自动模式下手选只存在这份草稿中，不能写入下次新建或跨设备偏好。
+    const temporary = key => form.runtimeKind === "codex" && key !== "permissionMode" && form.codexOverride;
     for (const key of ["model", "effort", "permissionMode"]) Object.defineProperty(form, key, {
-      enumerable: true, get: () => rtDraftValue(form.runtimeKind, key), set: (value) => rtSetDraftValue(form.runtimeKind, key, value)
+      enumerable: true,
+      get: () => temporary(key) ? form.codexOverride[key] : rtDraftValue(form.runtimeKind, key),
+      set: value => {
+        if (temporary(key)) form.codexOverride[key] = value;
+        else rtSetDraftValue(form.runtimeKind, key, value);
+      }
     });
     ui.rt.form = form;
+  } else {
+    rtEnsureEnabledFormRuntime();
   }
   return ui.rt.form;
 }
@@ -4211,8 +4808,14 @@ function rtForm() {
 function rtFolderName(path) { return path ? path.split("/").filter(Boolean).at(-1) || "/" : ""; }
 /** 文件夹浏览按哪个运行时的允许根：单个会话为所选运行时；对比模式为第一条通道 */
 function rtBrowseKind() {
+  if (rtSessionOrb()) return rtForm().runtimeKind;
   if (ui.view === "rt-room-new" && ui.room?.new?.members?.length) return ui.room.new.members[0].runtimeKind;
   return rtForm().runtimeKind;
+}
+function rtRefreshWorkspace() {
+  const orb = rtSessionOrb();
+  if (orb) orb.refreshOrb();
+  else renderMain();
 }
 function rtSetWorkspaceOpen(open) {
   if (ui.rt.wsOpen === open) return;
@@ -4225,9 +4828,10 @@ function rtSetWorkspaceOpen(open) {
     const parent = ws.startsWith("/") ? ws.replace(/\/+$/, "").replace(/\/[^/]+$/, "") || "/" : roots.length === 1 ? roots[0] : "";
     void rtLoadFolders(parent, ws);
   }
-  renderMain();
+  rtRefreshWorkspace();
 }
 async function rtLoadFolders(path, fallback) {
+  const orb = rtSessionOrb();
   const kind = rtBrowseKind();
   const seq = (ui.rt.folderSeq || 0) + 1; ui.rt.folderSeq = seq;
   ui.rt.folders = { ...(ui.rt.folders || {}), kind, loading: true, error: "" };
@@ -4241,14 +4845,14 @@ async function rtLoadFolders(path, fallback) {
     }
     next = { kind, data, loading: false, error: "" };
   } catch (e) { next = { kind, data: null, loading: false, error: e.message }; }
-  if (seq !== ui.rt.folderSeq) return;
+  if (seq !== ui.rt.folderSeq || (orb && !orb.open)) return;
   ui.rt.folders = next;
-  renderMain();
+  rtRefreshWorkspace();
 }
 function rtPickWorkspace(path) {
   rtForm().workspace = path; ui.rt.formError = "";
   ui.rt.wsOpen = false;
-  renderMain();
+  rtRefreshWorkspace();
 }
 function rtFolderBrowser(f) {
   const st = ui.rt.folders;
@@ -4271,39 +4875,43 @@ function rtFolderBrowser(f) {
 function rtWorkspaceOutsideClick(ev) {
   const target = ev.target;
   if (target instanceof Element && !target.isConnected) return;
-  const inNew = ["rt-new", "rt-room-new"].includes(ui.view) || (ui.view === "rt" && !rtId());
-  if (ui.rt.newOptionsOpen && (!(target instanceof Element) || (!target.closest(".rt-new-options") && !target.closest(".rt-new-ctx-bar") && !target.closest(".rt-new-rt-menu")))) rtSetNewOptionsOpen(false, false);
+  const inNew = !!rtSessionOrb() || ["rt-new", "rt-room-new"].includes(ui.view) || (ui.view === "rt" && !rtId());
+  if (ui.rt.newOptionsOpen && (!(target instanceof Element) || !target.closest(".rt-new-options"))) rtSetNewOptionsOpen(false, false);
   if (!ui.rt.wsOpen || !inNew) return;
   if (!(target instanceof Element) || !target.closest(".rt-new-workspace")) rtSetWorkspaceOpen(false);
 }
 function rtWorkspaceKeydown(ev) {
   if (ev.key !== "Escape") return;
+  if (rtSessionOrb()) return;
   if (ui.rt.noteOpen) { ev.preventDefault(); rtToggleNote(false); return; }
   if (ui.rt.noticeOpen) { ev.preventDefault(); rtToggleNotice(false); return; }
   if (ui.rt.recommendationOpen) { ev.preventDefault(); rtToggleRecommendation(false); return; }
-  const inNew = ["rt-new", "rt-room-new"].includes(ui.view) || (ui.view === "rt" && !rtId());
+  const inNew = !!rtSessionOrb() || ["rt-new", "rt-room-new"].includes(ui.view) || (ui.view === "rt" && !rtId());
   if (ui.rt.wsOpen && inNew) rtSetWorkspaceOpen(false);
   else if (ui.rt.newOptionsOpen) rtSetNewOptionsOpen(false);
-  else if (ui.rt.newRtMenuOpen && typeof rtNewSetRtMenu === "function") { ev.preventDefault(); rtNewSetRtMenu(false); }
 }
-function rtSelectRuntime(kind) {
-  if (!RT_KINDS.includes(kind)) return;
+function rtSetFormRuntime(kind) {
+  if (!RT_KINDS.includes(kind) || (typeof rtIsRuntimeDisabled === "function" && rtIsRuntimeDisabled(kind))) return false;
   rtForm().runtimeKind = kind; rtRuntimeDraft(kind); rtSavePreferences();
-  if (ui.rt.wsOpen) { ui.rt.wsOpen = false; rtSetWorkspaceOpen(true); }
   ui.rt.confirmGeneration = (ui.rt.confirmGeneration || 0) + 1;
   ui.rt.confirm = null; ui.rt.formError = "";
   if (ui.rt.busy === "confirm") { ui.rt.busy = ""; ui.rt.launch = null; }
-  renderMain();
-  rtRevealSelected(".rt-runtime-choices", ".rt-runtime-choice.selected");
-  if (kind === "antigravity" && ui.view === "rt-new") void rtCheckAntigravityConnection();
+  return true;
+}
+function rtSelectRuntime(kind) {
+  if (!rtSetFormRuntime(kind)) return;
+  if (ui.rt.wsOpen) { ui.rt.wsOpen = false; rtSetWorkspaceOpen(true); }
+  const dialog = rtSessionOrb();
+  if (dialog) dialog.refreshOrb();
+  else renderMain();
+  if (kind === "antigravity" && (dialog || ui.view === "rt-new")) void rtCheckAntigravityConnection();
 }
 function rtWorkspaceRoots(kind) {
   const settings = ui.rt.settings;
   return settings ? settings.workspaceRootsByRuntime && settings.workspaceRootsByRuntime[kind] !== undefined ? settings.workspaceRootsByRuntime[kind] : settings.workspaceRoots : [];
 }
 
-/** 新建页返回入口：手机显示图标，桌面保留文字。 */
-/** 新建页右上角「运行时配置」：手机上是玻璃胶囊（图标 + 文字），和会话列表右上角胶囊同材质 */
+/** 新建群聊页右上角「运行时配置」：操作组里的一格图标，读屏名称与悬停提示仍是「运行时配置」 */
 function rtRuntimeConfigLink() {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   for (const [k, v] of Object.entries({ class: "rt-new-config-icon", viewBox: "0 0 24 24", width: "18", height: "18", fill: "none", stroke: "currentColor", "stroke-width": "1.8", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) svg.setAttribute(k, v);
@@ -4312,8 +4920,9 @@ function rtRuntimeConfigLink() {
     path.setAttribute("d", d);
     svg.append(path);
   }
-  return h("a", { href: "#/runtimes", class: "rt-new-config" }, svg, h("span", {}, _t("运行时配置")));
+  return h("a", { href: "#/runtimes", class: "rt-icon-link rt-new-config", "aria-label": _t("运行时配置"), title: _t("运行时配置") }, svg);
 }
+/** 新建页返回入口：手机显示图标，桌面保留文字。 */
 function rtNewBackLink() {
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   for (const [k, v] of Object.entries({ class: "rt-new-back-icon", viewBox: "0 0 24 24", width: "18", height: "18", fill: "none", stroke: "currentColor", "stroke-width": "1.8", "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" })) svg.setAttribute(k, v);
@@ -4338,24 +4947,13 @@ function rtSetNewOptionsOpen(open, restoreFocus = true) {
   ui.rt.newOptionsOpen = open;
   if (!open) ui.rt.wsOpen = false;
   renderMain();
-  if (!open && restoreFocus && ui.rt.newOptionsOpener === "chip" && ui.rt.newFocused) {
-    // 从聚焦态标题胶囊菜单打开的「模型与审批」：关掉后回到输入框继续写
-    document.querySelector(".rt-new-session .rt-new-prompt")?.focus();
-    return;
-  }
-  if (!open && restoreFocus) {
-    // 手机新版：抽屉由配置三格打开，底栏的「会话选项」按钮不显示，焦点还给刚才点的那一格
-    const toggle = document.querySelector(".rt-new-options-toggle");
-    const pill = ui.rt.newOptionsOpener ? document.querySelector(`.rt-new-ctx-pill[data-ctx="${ui.rt.newOptionsOpener}"]`) : null;
-    (toggle?.getClientRects().length ? toggle : pill || toggle)?.focus();
-  }
+  if (!open && restoreFocus) document.querySelector(".rt-new-options-toggle")?.focus();
 }
 /** 桌面直接显示选项，手机使用同一组选项的底部抽屉。折叠时可带出摘要或紧凑入口。 */
 function rtNewOptions(summary, ...controls) {
   const summaryNode = summary && summary.nodeType ? summary : null;
   const titleText = typeof summary === "string" && summary ? summary : _t("会话选项");
-  const isSingleNew = ui.view === "rt-new" || (ui.view === "rt" && !rtId());
-  const sheetTitle = isSingleNew ? _t("会话配置 · {v1}", { v1: RT_SHORT[rtForm().runtimeKind] || RT_KIND[rtForm().runtimeKind] || "" }).replace(/ · $/, "") : _t("会话选项");
+  const sheetTitle = _t("会话选项");
   return h("div", { class: `rt-new-options${ui.rt.newOptionsOpen ? " open" : ""}` },
     h("button", { type: "button", class: `rt-new-options-toggle${summaryNode ? "" : " compact"}`, title: _t("会话选项"), "data-key": "rt-options-toggle", "aria-label": _t("会话选项"), "aria-expanded": String(!!ui.rt.newOptionsOpen), "aria-controls": "rt-new-options-panel", onclick: () => rtSetNewOptionsOpen(!ui.rt.newOptionsOpen) },
       summaryNode || h("span", { class: "rt-new-options-title", "aria-hidden": "true" },
@@ -4382,31 +4980,48 @@ function rtWorkspacePicker(f, roots, a) {
 }
 
 /**
- * 从别处（例如待办记录）发起对话：把引用内容写进「新建会话」的首条消息，再切到新建页。
+ * 从别处发起对话：先填好首条消息，在原处打开智能球。
  * 一个新建会话只关联一条待办 / 一个推荐任务：带引用再次发起时，替换上一次的引用和草稿
  * （正文、随引用复制的图片一起换掉），不把两条引用拼在一起。正文里只留一条引用，会话也只有一条关联。
  * 不带引用（只是把一段文字带进新建页）时仍按追加处理，方便连着攒需求。
  */
-function rtStartNewSession(prompt, noteRef) {
-  // 从待办记录、推荐任务、记忆条目发起：提交后要问用户是看对话还是回到刚才那一页
-  rtMarkNewEntry("ref");
+function rtStartNewSession(prompt, noteRef, workspaceTask) {
   const text = String(prompt || "").trim();
   const association = !!(noteRef && (noteRef.noteId || noteRef.recommendationId));
-  if (association) {
-    const draft = rtImageDraft("new"), pending = draft.pending;
+  if (rtImageDraft("new").pending || ui.rt.confirm) {
+    rtOpenSessionOrb();
+    return false;
+  }
+  if (workspaceTask) {
+    const draft = rtImageDraft("new");
+    if (ui.rt.busy || ui.rt.launch) {
+      announce(_t("请先处理正在发起的会话"));
+      return;
+    }
+    if ((draft.text?.trim() || draft.images.length) && !confirm(_t("新建会话中已有草稿，是否替换为这次的任务？"))) return;
+    rtClearImageDraft("new");
+    const task = rtImageDraft("new");
+    // 只在当前草稿上保留任务的提交回调，避免把页面状态写进本地存储。
+    Object.defineProperty(task, "workspaceTask", { value: workspaceTask, configurable: true });
+    task.images = (workspaceTask.images || []).map(image => ({ ...image, localId: rtKey(), state: "ready" }));
+    ui.rt.form = null;
+    if (workspaceTask.runtimeKind) rtSetFormRuntime(workspaceTask.runtimeKind);
+  } else if (association || rtImageDraft("new").workspaceTask) {
+    const draft = rtImageDraft("new");
+    if (draft.workspaceTask) ui.rt.form = null;
     const replaced = !!(String(draft.text || "").trim() || draft.images.length || draft.noteRef || draft.recommendationRef);
     if (replaced) {
       rtClearImageDraft("new");
       if (typeof announce === "function") announce(_t("已替换为这次的引用：一个新建会话只关联一条待办或一个推荐任务"));
     }
-    // 正在提交的请求要留着核对结果，不能被替换掉
-    if (pending) rtImageDraft("new").pending = pending;
   }
   const target = rtImageDraft("new");
   if (text) {
     const existing = (target.text || "").replace(/\s+$/, "");
     target.text = existing ? `${existing}\n\n${text}` : text;
   }
+  // 元素改造沿用只读问答，不靠可编辑的预填文字判断目标仓库。
+  if (noteRef?.elementRemodel && !target.recommendationRef) target.elementRemodel = true;
   // 从待办 / 推荐任务发起的会话：记住是哪条记录，创建后在会话详情里显示并能标记完成
   if (noteRef && noteRef.noteId) { target.noteRef = { noteId: noteRef.noteId }; delete target.recommendationRef; }
   if (noteRef?.recommendationId) { target.recommendationRef = { taskId: noteRef.recommendationId, revision: noteRef.revision }; delete target.noteRef; }
@@ -4414,13 +5029,13 @@ function rtStartNewSession(prompt, noteRef) {
   if (ui.rt.form) ui.rt.form.prompt = rtImageDraft("new").text;
   ui.rt.confirm = null;
   ui.rt.formError = "";
-  if (ui.rt.launch?.req) ui.rt.launch = null;
-  if (location.hash === "#/rt/new") renderMain();
-  else location.hash = "#/rt/new";
+  rtOpenSessionOrb();
 }
 
 function rtModuleReady(name) { return !globalThis.piRouteModules || (piRouteModules.has(name) && piRouteModules.state(name) === 'ready'); }
-function rtRenderSoft() { if (rtModuleReady('rt-detail') && typeof rtDetailRenderSoft === 'function') rtDetailRenderSoft(); }
+function rtRenderSoft() {
+  if (rtModuleReady('rt-detail') && typeof rtDetailRenderSoft === 'function' && !rtDeferOrbPaint(rtRenderSoft)) rtDetailRenderSoft();
+}
 function rtRenderListOnly() { if (rtModuleReady('rt-list') && typeof rtDirectoryRenderListOnly === 'function') rtDirectoryRenderListOnly(); }
 
 
@@ -4434,17 +5049,54 @@ function rtRememberFolds(node) {
 /* 部署状态在三处显示：会话列表（目录条目的 deploy）、会话头部与关联部署的快捷回复（ui.rt.deploy）。两份数据来源不同，
  * 这里让它们互相校正：目录推来的标记和头部不一致就重读头部；头部读到新状态就按同一份请求列表改写列表标记。 */
 
+/** 点了「提交部署」、POST 还没返回准备回执的那一下：会话 id → 点击时刻（列表先显示「提交中」，不等服务端） */
+const rtDeploySubmitting = new Map();
+/** 准备阶段（提交 / 同步 main / 类型检查 / 登记）的各步说明；会话页状态行和列表「提交中」标签的悬停说明共用 */
+const rtPreparationSteps = new Map([
+  ["waiting", [_t("等待处理部署请求"), _t("服务端已收到请求，正在等待前一个操作完成。")]],
+  ["review", [_t("正在核对改动"), _t("正在确认本次改动和主分支版本。")]],
+  ["commit", [_t("正在提交代码"), _t("正在将改动保存到会话分支。")]],
+  ["sync", [_t("正在同步主分支"), _t("正在合入主分支的最新改动，遇到冲突会暂停部署。")]],
+  ["joining", [_t("等待后台类型检查"), _t("本次代码已在后台检查，检查结束后自动继续。")]],
+  ["checking", [_t("正在检查类型"), _t("正在检查提交后的代码，检查通过后自动排队。")]],
+  ["register", [_t("正在登记部署"), _t("正在将本次提交加入部署队列。")]],
+]);
+/** 这个会话还在准备部署（没进队列）：本页跟踪的准备回执优先，其次服务端带回的、再其次刚点下还没回执的 */
+function rtDeployPreparing(info, id) {
+  const job = (typeof rtPreparing !== "undefined" && rtPreparing.get(id)?.job) || info?.preparation;
+  if (job?.startedAt) return { state: "preparing", phase: job.phase, requestedAt: job.startedAt, id: job.id };
+  const at = rtDeploySubmitting.get(id);
+  return at ? { state: "preparing", requestedAt: at } : null;
+}
 /** 头部这份部署信息对某个会话意味着的列表标记（与服务端 withDeploy 同口径） */
 function rtDeployMarker(info, id) {
   if (!info) return null;
   const reqs = (info.requests || []).filter((q) => q.notifySession === id);
   const q = reqs.find((x) => x.startedAt) || reqs[0];
+  // 准备阶段：已在部署的请求优先，排队中的旧请求会被这次提交替换
+  const prep = q?.startedAt ? null : rtDeployPreparing(info, id);
+  if (prep) return prep;
   if (q) return { action: q.action, expectedLive: q.expectedLive, id: q.id, notifySession: q.notifySession, progress: q.progress, staging: q.staging, stage: q.stage, state: q.startedAt ? "started" : "pending", sha: q.sha, subject: q.subject, requestedAt: q.requestedAt, ...(q.startedAt ? { startedAt: q.startedAt } : {}), ...(q.wait ? { wait: { kind: q.wait.kind, short: q.wait.short, detail: q.wait.detail } } : {}) };
   const ar = info.autoResolve;
   if (ar && ar.phase !== "queued" && ar.session === id) return { state: ar.phase, sha: ar.head || "", subject: ar.phase === "needs-human" ? ar.reason || "" : (ar.conflicts || []).join(_t("、")), requestedAt: ar.at, ...(ar.phase === "resolving" && ar.waitingQuota ? { waitingQuota: ar.waitingQuota } : {}) };
   return null;
 }
-const rtMarkerState = (m) => m ? JSON.stringify([m.id, m.state, m.sha, m.staging, m.stage, m.action, m.startedAt, m.requestedAt, m.progress, m.wait, m.waitingQuota]) : "";
+const rtMarkerState = (m) => m ? JSON.stringify([m.id, m.state, m.phase, m.sha, m.staging, m.stage, m.action, m.startedAt, m.requestedAt, m.progress, m.wait, m.waitingQuota]) : "";
+/** 点下「提交部署」那一刻起列表就显示「提交中」并计时：at 记下点击时刻，at=null 撤掉本地标记；之后准备回执、阶段变化都按这里同步 */
+function rtMarkDeploySubmitting(id, at) {
+  if (at) rtDeploySubmitting.set(id, at); else rtDeploySubmitting.delete(id);
+  rtSyncPreparingMarker(id);
+}
+function rtSyncPreparingMarker(id) {
+  const e = (ui.rt.dir?.entries || []).find((x) => x.id === id);
+  if (!e || e.deploy?.state === "started") return;
+  const next = rtDeployPreparing(null, id);
+  // 本地已不在准备：只撤掉本地加的（没有 id 的）标记；服务端带来的由下一次列表刷新更新
+  if (!next) { if (e.deploy?.state !== "preparing" || e.deploy.id) return; delete e.deploy; }
+  else if (rtMarkerState(e.deploy) === rtMarkerState(next)) return;
+  else e.deploy = next;
+  rtRenderListOnly();
+}
 
 /** 这个会话的请求：有正在部署的就取它，否则取最早排队的（与列表标记同口径） */
 const rtDeployMine = (d, id) => { const reqs = d ? (d.requests || []).filter((q) => q.notifySession === id) : []; return reqs.find((q) => q.startedAt) || reqs[0]; };
@@ -4501,7 +5153,6 @@ const rtPageEffects = new Map();
 let rtWorkspaceEffectsActive = false;
 function rtSyncPageEffects() {
   if(typeof rtPatchMemoryDialog === 'function') rtPatchMemoryDialog();
-  if (typeof rtNewSyncCompact === 'function') rtNewSyncCompact();
   if (typeof rtSyncNewPrompts === 'function') rtSyncNewPrompts();
   const directory = rtDirectoryVisible() && rtModuleReady('rt-list');
   if (typeof rtDirectoryEffects === 'function') rtDirectoryEffects(directory);
@@ -4540,12 +5191,12 @@ function rtBgJobs() {
     ui.rt.bg = [];
     try {
       for (const j of JSON.parse(localStorage.getItem(RT_BG_STORAGE) || "[]"))
-        if (j?.req?.key) ui.rt.bg.push({ req: j.req, form: j.req, images: [], phase: "create", running: false, attempt: 0, unknown: true, ...(j.origin?.hash ? { origin: j.origin } : {}), error: _t("页面刷新前未确认发送。点重试会用同一个请求键核对，不会重复创建。") });
+        if (j?.req?.key) ui.rt.bg.push({ req: j.req, form: j.req, images: Array.isArray(j.images) ? j.images : [], phase: "create", running: false, attempt: 0, unknown: true, ...(j.origin?.hash ? { origin: j.origin } : {}), error: _t("页面刷新前未确认发送。点重试会用同一个请求键核对，不会重复创建。") });
     } catch { /* 存储不可用时只保留内存 */ }
   }
   return ui.rt.bg;
 }
-function rtBgPersist() { try { localStorage.setItem(RT_BG_STORAGE, JSON.stringify(rtBgJobs().map((j) => ({ req: j.req, ...(j.origin?.hash ? { origin: j.origin } : {}) })))); } catch { /* 忽略 */ } }
+function rtBgPersist() { try { localStorage.setItem(RT_BG_STORAGE, JSON.stringify(rtBgJobs().map((j) => ({ req: j.req, ...(j.images?.length ? { images: j.images } : {}), ...(j.origin?.hash ? { origin: j.origin } : {}) })))); } catch { /* 忽略 */ } }
 /** PC 上正在看这个后台条目的「创建中」详情页时整页重绘，其余情况只刷新列表。 */
 const rtBgRender = () => {
   try {
@@ -4556,8 +5207,11 @@ const rtBgRender = () => {
 function rtBgBody(r) {
   return {
     idempotencyKey: r.key, ...(r.scheduledFor ? { scheduledFor: r.scheduledFor } : {}), runtimeKind: r.runtimeKind, workspace: r.workspace, prompt: r.prompt, attachmentIds: r.attachmentIds || [],
+    ...(r.runtimeKind === "codex" && r.speed ? { speed: r.speed } : {}),
+    ...(r.codexChoice ? { codexChoice: r.codexChoice } : {}),
     ...(r.model ? { model: r.model } : {}), ...(r.effort ? { effort: r.effort } : {}), ...(r.mode === "chat" ? { mode: "chat" } : r.worktree ? { worktree: true } : {}), ...(r.runtimeKind === "pi" && r.browserProfileId ? { browserProfileId: r.browserProfileId } : {}),
     ...(r.recommendationRef ? { recommendationId: r.recommendationRef.taskId, recommendationRevision: r.recommendationRef.revision } : r.noteId ? { noteId: r.noteId } : {}),
+    ...(r.elementRemodel ? { elementRemodel: true } : {}),
     permissionMode: r.permissionMode, confirmedProfileVersion: r.profileVersion
   };
 }
@@ -4615,14 +5269,16 @@ async function rtBgRun(job) {
     const deferred = !(res.session.turns?.length);
     sessionSnapshotPut(`rt:${id}`, {
       view: { session: res.session, readOnly: false, approvals: [], notes: [], usage: { semantics: _t("正在读取用量…") } }, events: [],
-      ...(deferred ? {} : { initialOutgoing: { text: r.prompt, images: job.images, accepted: true, seq: 0,
+      // 自动选模时，平台通知和用户气泡一起随真实事件到达。
+      ...(deferred || res.session.codexSelection?.source === "automatic" ? {} : { initialOutgoing: { text: r.prompt, images: job.images, accepted: true, seq: 0,
         ...(res.session.turns?.[0]?.clientMessageId ? { eventKey: `user:${res.session.turns[0].clientMessageId}` } : {}) } }),
       atBottom: true, reading: { atBottom: true, top: 0 }
     });
     // 还停在这个会话的「创建中」页（手机同样）：原地换成真实会话详情；用户已经去了别处就不抢焦点。
-    const watching = ui.view === "rt-new" && ui.rt.launch === job;
+    // 智能球提交先更新地址。创建可能赶在 hashchange 之前返回，此时仍显示来源页。
+    const watching = ui.rt.launch === job && (ui.view === "rt-new" || location.hash === rtNewModeHref());
     // 已经切到其他应用 / 窗口失焦时不要把页面带走：切回来时仍停在离开前的创建页。
-    const away = watching && rtPageAway();
+    const away = watching && (rtPageAway() || !!rtSessionOrb());
     if (ui.rt.launch === job) ui.rt.launch = null;
     // 创建期间在输入框里先写的草稿，带进新会话
     if (job.draft?.trim()) { ui.rt.drafts[id] = job.draft; rtSaveImageDraft(id, job.draft); }
@@ -4658,14 +5314,48 @@ async function rtBgRun(job) {
     }
   } finally { job.running = false; rtBgRender(); }
 }
-/** 放弃：把消息放回新建页输入框，不丢内容 */
+/** 放回智能球时一起恢复附件、来源和配置。结果未知的请求只能用原键核对。 */
 function rtBgGiveBack(job) {
+  const draft = rtImageDraft("new");
+  if (draft.text.trim() || draft.images.length || draft.pending || draft.workspaceTask) {
+    announce(_t("新建会话中已有草稿，请先处理草稿"));
+    return;
+  }
   clearTimeout(job.retryTimer);
-  if (ui.rt.launch === job) ui.rt.launch = null;
-  const d = rtImageDraft("new");
-  if (!d.text.trim()) { d.text = job.req.prompt; rtSaveImageDraft("new"); if (ui.rt.form) ui.rt.form.prompt = d.text; }
+  const req = job.req;
+  draft.text = req.prompt;
+  draft.images = job.images.map(image => ({ ...image }));
+  if (req.elementRemodel) draft.elementRemodel = true;
+  if (req.noteId) draft.noteRef = { noteId: req.noteId };
+  if (req.recommendationRef) draft.recommendationRef = { ...req.recommendationRef };
+  if (job.unknown || req.attachmentIds?.length > draft.images.length) draft.pending = req;
+  if (req.mode !== "chat" && !req.recommendationRef) {
+    Object.defineProperty(draft, "workspaceTask", { value: job.workspaceTask || { workspace: req.workspace }, configurable: true });
+  }
+  rtSaveImageDraft("new");
+  ui.rt.form = null;
+  const form = rtForm();
+  form.runtimeKind = req.runtimeKind;
+  if (req.codexChoice?.mode === "manual") {
+    form.codexOverride = { model: req.model || "", effort: req.effort || "" };
+  }
+  form.worktree = !!req.worktree;
+  if (req.speed) form.speed = req.speed;
+  if (req.browserProfileId) form.browserProfileId = req.browserProfileId;
+  if (!draft.pending) {
+    if (form.workspace !== req.workspace) form.workspace = req.workspace;
+    for (const key of ["model", "effort", "permissionMode"]) {
+      if (req.codexChoice?.mode === "accepted" && (key === "model" || key === "effort")) continue;
+      if (form[key] !== (req[key] || "")) form[key] = req[key] || "";
+    }
+  }
+  if (ui.rt.launch === job) {
+    ui.rt.launch = null;
+    if (window.piRouter?.replace) window.piRouter.replace("#/rt");
+    else history.replaceState(null, "", "#/rt");
+  }
   rtBgRemove(job);
-  if (ui.view === "rt-new") renderMain();
+  rtOpenSessionOrb({ entry: job.origin ? "ref" : "list" });
 }
 /** 原推荐已变化：丢掉推荐引用，按当前内容创建独立会话（换一个请求键，重新核对配置）。 */
 function rtBgRecreateStandalone(job) {
@@ -4684,7 +5374,25 @@ function rtLeaveNewAfterSubmit() {
  */
 const RT_NEW_ENTRY_MS = 4000;
 let rtNewEntry = null;
-function rtMarkNewEntry(source) { rtNewEntry = { source: source || "other", at: Date.now() }; }
+function rtMarkNewEntry(source, orb) {
+  rtNewEntry = { source: source || "other", at: Date.now() };
+  if (!orb?.width) return;
+  rtNewEntry.orb = {
+    right: window.innerWidth - orb.right, bottom: window.innerHeight - orb.bottom, size: orb.width,
+    safe: document.documentElement.style.getPropertyValue("--android-safe-bottom"),
+  };
+  // 原生键盘动画期间安全区可能暂时归零。只冻结列表依赖的底部尺寸，输入框仍跟随键盘。
+  const list = document.querySelector("#main .rt-list");
+  const items = list?.querySelector(".rt-items");
+  if (!items) return;
+  const style = getComputedStyle(list);
+  rtNewEntry.orb.list = {
+    inset: style.getPropertyValue("--safe-area-inset-bottom"),
+    fab: style.getPropertyValue("--rt-fab-bottom"),
+    bubble: style.getPropertyValue("--rt-bubble-space"),
+    scroll: items.scrollTop,
+  };
+}
 /**
  * 新建页是从会话列表点进来的吗：只有从别处发起（待办引用、记忆问询、图片导入）才不是。
  * 没打标记（直接打开地址、系统快捷方式）或打的 "list"，都按会话列表来，提交后不问去向；
@@ -4802,13 +5510,15 @@ function rtEndOriginVisit() {
   ui.rt.originVisit = null;
 }
 window.addEventListener("hashchange", rtEndOriginVisit);
-/** 路由进入新建页时记下来处与入口；单聊 / 群聊之间切换不覆盖来处，只累计压入的历史条数。 */
+/** 路由进入新建页时记下来处与入口；从新建会话进入建群页不覆盖来处，只累计压入的历史条数。 */
 function rtTrackNewOrigin(previousView, previousHash) {
   const r = ui.rt;
   const entry = rtNewEntry && Date.now() - rtNewEntry.at < RT_NEW_ENTRY_MS ? rtNewEntry.source : "";
+  const orb = entry === "list" && rtNewEntry?.orb;
   rtNewEntry = null;
   if ((previousView === "rt-new" || previousView === "rt-room-new") && r.newOrigin) { r.newOrigin.steps++; return; }
   r.newOrigin = { hash: previousHash && !/^#\/rt\/(?:room\/)?new$/.test(previousHash) ? previousHash : null, steps: 1, entry };
+  if (orb) r.newOrigin.orb = orb;
 }
 function rtBgJobsNode() {
   const jobs = rtBgJobs();

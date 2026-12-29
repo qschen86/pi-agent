@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesignPolishResult } from "../src/design-polish.js";
 import { DESIGN_CONTEXT_MARK } from "../src/design-drift.js";
 import { MAX_REVIEW_SHOWN, designVisualLine, designVisualReminderBlock, type DesignVisualFinding, type DesignVisualReviewInput, type DesignVisualReviewResult } from "../src/design-review.js";
@@ -11,6 +11,9 @@ import { RuntimeSessionManager } from "../src/manager.js";
 import { FakeDriver, until, tick } from "./fake-driver.js";
 
 const f = (o: Partial<DesignVisualFinding> = {}): DesignVisualFinding => ({ severity: "major", category: "hierarchy", appId: "heji-web", route: "/notes", viewport: "phone", theme: "light", where: "顶部操作区", message: "两个主按钮抢视线", ...o });
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe("视觉评审提醒文案", () => {
   it("一行写清页面、视口主题、位置与问题；超过上限折叠并指向设计 harness", () => {
@@ -70,6 +73,24 @@ describe("manager：回合末视觉评审只记录、下一轮提醒，不续发
     });
   };
 
+  it("回合内有状态或交互漏查只补一次，补查仍不完整保留提醒", async () => {
+    const calls: boolean[] = [];
+    mgr.setDesignPolishChecker(async (_root, _changed, meta) => {
+      calls.push(!!meta?.background);
+      return { ...polish, fileResults: [{ path: "apps/web/public/notes.js", status: "passed", scope: "sample", incomplete: true, targets: [{ appId: "heji-web", route: "/notes" }] }] };
+    });
+    const pid = await start();
+    put("apps/web/public/notes.js", "// partial check\n");
+    finish(0);
+    await until(() => calls.length > 0, 15000);
+    await tick(50);
+    await Promise.all([...mgr.designPolishBgTasks]);
+    expect(calls).toEqual([false, true]);
+    const events = mgr.store.events(pid);
+    expect(events.find((e) => e.key === "design-polish-bg:1")?.text).toContain("仍有");
+    expect(events.find((e) => e.kind === "turn-status" && e.turnNo === 1)?.gates?.find((g) => g.id === "design-polish")).toMatchObject({ state: "advisory" });
+  }, 60000);
+
   it("后台补查通过后评审同一工作区截图并回写原轮次门禁，评审期间不提前结算", async () => {
     backgroundCheck(polish);
     let release!: (value: DesignVisualReviewResult) => void;
@@ -92,6 +113,24 @@ describe("manager：回合末视觉评审只记录、下一轮提醒，不续发
     expect(end().gates?.find((g) => g.id === "design-review")?.state).toBe("passed");
     expect(mgr.store.events(pid).filter((e) => e.key === "design-review:1")).toHaveLength(1);
     expect(driver.turns).toHaveLength(1);
+  }, 60000);
+
+  it("后台补齐了预算内的页面，另有没定位的文件仍不能记整轮通过", async () => {
+    mgr.setDesignPolishChecker(async (_root, _files, meta) => meta?.background ? polish : {
+      ...polish, status: "skipped", fileResults: [
+        { path: "apps/web/public/notes.js", status: "passed", scope: "sample", incomplete: true, targets: [{ appId: "heji-web", route: "/notes" }] },
+        { path: "apps/web/public/other.js", status: "skipped", reason: "找不到页面", targets: [] },
+      ],
+    });
+    const pid = await start();
+    put("apps/web/public/notes.js", "// mixed coverage\n");
+    put("apps/web/public/other.js", "// other\n");
+    finish(0);
+    await until(() => mgr.store.events(pid).some((e) => e.key === "design-polish-bg:1"), 15000);
+    await Promise.all([...mgr.designPolishBgTasks]);
+    const events = mgr.store.events(pid);
+    expect(events.find((e) => e.key === "design-polish-bg:1")?.text).toContain("1 个文件");
+    expect(events.find((e) => e.kind === "turn-status" && e.turnNo === 1)?.gates?.find((g) => g.id === "design-polish")).toMatchObject({ state: "advisory" });
   }, 60000);
 
   it.each(["failed", "skipped", "no-shots"] as const)("后台补查 %s 不触发视觉评审", async (state) => {
@@ -135,6 +174,17 @@ describe("manager：回合末视觉评审只记录、下一轮提醒，不续发
     await send(pid, "review-turn-03", "好");
     await until(() => driver.turns.length === 3);
     expect(driver.turns[2]!.args.prompt).not.toContain("视觉评审");
+  }, 60000);
+
+  it("超出评审预算的截图记为待评，无新问题也不把部分评审标成通过", async () => {
+    next = { status: "ok", reviewId: "r1", shots: 8, deferred: 4, findings: [] };
+    const pid = await start();
+    put("apps/web/public/notes.js", "// partial\n");
+    finish(0);
+    await until(() => mgr.store.events(pid).some((e) => e.key === "design-review:1"), 15000);
+    const events = mgr.store.events(pid);
+    expect(events.find((e) => e.key === "design-review:1")?.text).toContain("4 张待评");
+    expect(events.find((e) => e.kind === "turn-status" && e.turnNo === 1)?.gates?.find((g) => g.id === "design-review")).toMatchObject({ state: "advisory", summary: expect.stringContaining("4 张待评") });
   }, 60000);
 
   it("只提醒这次新发现的：已知问题只带一句数量；截图没变沿用上次结论时时间线不再记、也不提醒模型", async () => {

@@ -65,6 +65,11 @@ it('rejects report images without host receipts and rejects inspect output masqu
  expect(screenshotReportProblems('普通照片 ![a](photo.png)','s','/work',[])).toEqual([]);
  const dir=mkdtempSync(join(tmpdir(),'receipt-'));try{const path=join(dir,'a.png');writeFileSync(path,'x');const receipt={receiptId:'r',sessionId:'s',turnId:'t',path,sha256:createHash('sha256').update('x').digest('hex'),url:'http://localhost',width:390,height:844,theme:'light',capturedAt:'now'};
  expect(verifyScreenshotReceipt(receipt,'s',[{source:'stream',tool:{name:'platform_browser.browser',input:'{"action":"inspect"}',status:'completed',output:JSON.stringify(receipt)}}])).toBe(false);
+ // Antigravity 懒加载 call_mcp_tool：严格校验 ServerName=platform_browser、ToolName=browser 与 Arguments.action=screenshot
+ expect(verifyScreenshotReceipt(receipt,'s',[{source:'stream',tool:{name:'call_mcp_tool',input:JSON.stringify({ServerName:'platform_browser',ToolName:'browser',Arguments:{action:'screenshot'}}),status:'completed',output:JSON.stringify(receipt)}}])).toBe(true);
+ expect(verifyScreenshotReceipt(receipt,'s',[{source:'stream',tool:{name:'call_mcp_tool',input:JSON.stringify({ServerName:'other_server',ToolName:'browser',Arguments:{action:'screenshot'}}),status:'completed',output:JSON.stringify(receipt)}}])).toBe(false);
+ expect(verifyScreenshotReceipt(receipt,'s',[{source:'stream',tool:{name:'call_mcp_tool',input:JSON.stringify({ServerName:'platform_browser',ToolName:'other',Arguments:{action:'screenshot'}}),status:'completed',output:JSON.stringify(receipt)}}])).toBe(false);
+ expect(verifyScreenshotReceipt(receipt,'s',[{source:'stream',tool:{name:'call_mcp_tool',input:JSON.stringify({ServerName:'platform_browser',ToolName:'browser',Arguments:{action:'inspect'}}),status:'completed',output:JSON.stringify(receipt)}}])).toBe(false);
  }finally{rmSync(dir,{recursive:true,force:true});}
 });
 it('keeps a stable per-session pointerPath and slot alias so a long-lived MCP bridge routes across turns without config changes',async()=>{
@@ -143,6 +148,39 @@ it('gives structured diagnostics instead of a bare timeout, queries read-only, a
  }finally{await tool.dispose();await new Promise<void>(yes=>server.close(()=>yes()));rmSync(dir,{recursive:true,force:true});}
 });
 
+it('appends a query hint and per-locator failure count to click/press timeout receipts without changing success or navigation receipts',async()=>{
+ const {createServer}=await import('node:http');
+ const server=createServer((_req,res)=>{res.setHeader('content-type','text/html; charset=utf-8');res.end('<!doctype html><html><body><button id="go">Continue</button></body></html>');});
+ await new Promise<void>(yes=>server.listen(0,'127.0.0.1',yes));
+ const dir=mkdtempSync(join(tmpdir(),'browser-hint-'));
+ const tool=await startPlatformBrowser({sessionId:'hint',turnId:'t',workspace:dir,outputDir:dir,event:()=>{}});
+ const rawCall=(args:unknown)=>new Promise<string>((yes,no)=>{const s=createConnection(tool.access.socketPath);let data='';s.on('connect',()=>s.write(JSON.stringify(args)+'\n'));s.on('data',c=>data+=c);s.on('end',()=>yes(data));s.on('error',no);});
+ const call=async(args:unknown)=>JSON.parse((await rawCall(args)).trim());
+ const url=`http://127.0.0.1:${(server.address() as {port:number}).port}`,pageUrl=url+'/';
+ try{
+  expect((await rawCall({action:'open',url})).trim()).toBe(JSON.stringify({ok:true,url:pageUrl}));
+  const missing={action:'click',selector:'button:has-text("Continue 缺失")',waitMs:100};
+  const first=await call(missing);
+  expect(first.ok).toBe(false);expect(first.error).toContain('click 失败：locator.click: Timeout');expect(first.error).toContain('0 个元素命中');
+  expect(first.error).toContain('"candidates":[{"tag":"button"');expect(first.error).toContain('建议：先用 action=query 确认目标');
+  expect(first.error).toContain('该定位器未命中，请先执行 action=query 确认目标');expect(first.error).not.toContain('本次会话该定位器已失败');
+  const second=await call(missing);
+  expect(second.error).toContain('该定位器未命中，请先执行 action=query 确认目标（本次会话该定位器已失败 2 次）');
+  const third=await call(missing);
+  expect(third.error).toContain('本次会话该定位器已失败 3 次');
+  const missingPress={action:'press',selector:'#nope',value:'Enter',waitMs:100};
+  const pressFirst=await call(missingPress);
+  expect(pressFirst.ok).toBe(false);expect(pressFirst.error).toContain('该定位器未命中，请先执行 action=query 确认目标');expect(pressFirst.error).not.toContain('已失败');
+  expect((await call(missingPress)).error).toContain('本次会话该定位器已失败 2 次');
+  const fillFail=await call({action:'fill',selector:'#nope',value:'x',waitMs:100});
+  expect(fillFail.ok).toBe(false);expect(fillFail.error).not.toContain('该定位器未命中');
+  const queried=await call({action:'query',selector:'#go'});
+  expect(queried.ok).toBe(true);expect(queried.count).toBe(1);
+  const clicked=await rawCall({action:'click',selector:'#go'});
+  expect(clicked.trim()).toBe(JSON.stringify({ok:true,url:pageUrl}));expect(clicked).not.toContain('action=query');
+  expect((await rawCall({action:'query',selector:'#go'})).trim()).not.toContain('该定位器未命中');
+ }finally{await tool.dispose();await new Promise<void>(yes=>server.close(()=>yes()));rmSync(dir,{recursive:true,force:true});}
+});
 it('验收登录：只在打开备用域名时写 Cookie，临近到期才重新签发，浏览器关闭即作废；没有 provider 时不写',async()=>{
  const dir=mkdtempSync(join(tmpdir(),'browser-accept-'));
  const cookies:any[]=[],gotos:string[]=[];let closed=0,now=Date.now();

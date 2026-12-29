@@ -2,9 +2,10 @@
  * PrivacyGuardEngine：统一脱敏/还原编排门面。
  * 负责：全角归一化 → L1/L2 识别器执行 → 白名单过滤 → 冲突 Span 消解 → Session Vault 稳定映射 → 轮次统计。
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { dirname } from "node:path";
+import { PrivacyConfigError, readHostPrivacyConfig, validatePrivacyConfig } from "./config-file.mjs";
 import { extractCodeRanges, normalizeFullWidth } from "./normalize.js";
 import {
   BuiltInRuleRecognizer,
@@ -32,6 +33,8 @@ export interface AnonymizeContext {
   trackerKey?: string;
   channel: PrivacySourceChannel;
   profile?: PrivacyProfile;
+  /** 非空文本已完成识别时通知调用方，递归 JSON 与普通文本共用，不传递原文。 */
+  onTextChecked?: () => void;
 }
 
 export interface AnonymizeResult {
@@ -42,6 +45,8 @@ export interface AnonymizeResult {
 
 export interface PrivacyGuardEngineOptions {
   config?: Partial<PrivacyConfig>;
+  /** 启动及显式读取健康状态时检查文件，脱敏热路径使用最后一次有效配置。 */
+  configFile?: string;
   /** 宿主机私有 Vault 根目录；不传则仅内存 Vault */
   vaultRootDir?: string;
   /** 额外自定义识别器（如注入测试替身或自定义 L2） */
@@ -49,6 +54,10 @@ export interface PrivacyGuardEngineOptions {
   fetchImpl?: typeof fetch;
   onL2Degraded?: (reason: string) => void;
 }
+
+export type PrivacyConfigHealth = {
+  revision: string;
+} & ({ ready: true; status: "default" | "loaded" } | { ready: false; status: "invalid" | "unreadable" });
 
 function overlaps(a: { start: number; end: number }, b: { start: number; end: number }): boolean {
   return a.start < b.end && b.start < a.end;
@@ -84,11 +93,15 @@ export function resolveOverlaps(
 
 export class PrivacyGuardEngine {
   private config: PrivacyConfig;
+  private configFile?: string;
+  private configHealth: PrivacyConfigHealth = { ready: true, status: "default", revision: '"default"' };
   private readonly recognizers: PrivacyRecognizer[];
   readonly vaultStore: PrivacyVaultStore;
 
   constructor(options: PrivacyGuardEngineOptions = {}) {
     this.config = mergePrivacyConfig(options.config);
+    this.configFile = options.configFile;
+    this.getConfigHealth();
     this.vaultStore = new PrivacyVaultStore({ rootDir: options.vaultRootDir });
     this.recognizers = [
       new LexiconRecognizer(),
@@ -96,6 +109,31 @@ export class PrivacyGuardEngine {
       new PresidioRemoteRecognizer(options.fetchImpl, options.onL2Degraded),
       ...(options.extraRecognizers ?? [])
     ];
+  }
+
+  /** 显式健康检查同时加载修复后的文件；异常保留最后有效的内存配置，冷启动至少保留内置规则。 */
+  getConfigHealth(filePath?: string): PrivacyConfigHealth {
+    if (filePath) {
+      // Web 可独立注入引擎和文件。只允许绑定一次，防止读写指向不同词库。
+      if (this.configFile && this.configFile !== filePath) throw new PrivacyConfigError("PRIVACY_CONFIG_CHANGED");
+      this.configFile = filePath;
+    }
+    if (!this.configFile) return { ...this.configHealth };
+    try {
+      const { config, revision } = readHostPrivacyConfig(this.configFile);
+      if (config) {
+        if (revision !== this.configHealth.revision) this.config = mergePrivacyConfig(config);
+        this.configHealth = { ready: true, status: "loaded", revision };
+      } else if (this.configHealth.status !== "default") {
+        // 进程见过配置，此后消失不能当作首次未配置。
+        throw new PrivacyConfigError("PRIVACY_CONFIG_UNREADABLE");
+      }
+    } catch (error) {
+      if (!(error instanceof PrivacyConfigError)) throw error;
+      const status = error.code === "PRIVACY_CONFIG_INVALID" ? "invalid" : "unreadable";
+      this.configHealth = { ready: false, status, revision: `"${status}"` };
+    }
+    return { ...this.configHealth };
   }
 
   getConfig(): PrivacyConfig {
@@ -108,13 +146,31 @@ export class PrivacyGuardEngine {
   }
 
   updateConfig(next: Partial<PrivacyConfig>): PrivacyConfig {
+    validatePrivacyConfig(next);
     this.config = mergePrivacyConfig({ ...this.config, ...next });
+    return this.getConfig();
+  }
+
+  /** 同时检查服务端最近一次已知版本和页面草稿版本，避免修复后旧草稿清空词库。 */
+  saveConfig(filePath: string, patch: Partial<PrivacyConfig>, expectedRevision?: string): PrivacyConfig {
+    const revision = expectedRevision ?? this.configHealth.revision;
+    const current = this.getConfigHealth(filePath);
+    if (!current.ready) {
+      throw new PrivacyConfigError(current.status === "invalid" ? "PRIVACY_CONFIG_INVALID" : "PRIVACY_CONFIG_UNREADABLE");
+    }
+    if (revision !== current.revision) throw new PrivacyConfigError("PRIVACY_CONFIG_CHANGED");
+    this.config = savePrivacyConfigFile(filePath, { ...this.config, ...patch }, revision);
+    this.getConfigHealth();
     return this.getConfig();
   }
 
   private effectiveProfile(requested?: PrivacyProfile): PrivacyProfile {
     if (!this.config.enabled) return "off";
     return requested ?? this.config.defaultProfile;
+  }
+
+  isProtectionEnabled(profile?: PrivacyProfile): boolean {
+    return this.effectiveProfile(profile) !== "off";
   }
 
   private allowlistSet(): Set<string> {
@@ -174,6 +230,7 @@ export class PrivacyGuardEngine {
     results: readonly RecognizerResult[],
     ctx: AnonymizeContext
   ): AnonymizeResult {
+    if (ctx.onTextChecked && this.isProtectionEnabled(ctx.profile) && text.trim()) ctx.onTextChecked();
     if (!results.length) return { text, changed: false, hits: [] };
     const vault = this.vaultStore.getSessionVault(ctx.sessionId);
     const tracker = this.vaultStore.getTurnTracker(ctx.trackerKey ?? ctx.sessionId);
@@ -313,24 +370,21 @@ export function mergePrivacyConfig(input?: Partial<PrivacyConfig>): PrivacyConfi
   };
 }
 
-/** 从宿主机私有配置文件加载隐私配置（0600 权限，缺省返回默认配置） */
+/** 严格加载：首次未配置返回默认值，现存文件异常显式抛错。 */
 export function loadPrivacyConfigFile(filePath: string): PrivacyConfig {
-  if (!existsSync(filePath)) return mergePrivacyConfig();
-  try {
-    const parsed = JSON.parse(readFileSync(filePath, "utf8")) as Partial<PrivacyConfig>;
-    return mergePrivacyConfig(parsed);
-  } catch {
-    return mergePrivacyConfig();
-  }
+  return mergePrivacyConfig(readHostPrivacyConfig(filePath).config);
 }
 
 /** 原子写入宿主机隐私配置文件（0600 权限） */
-export function savePrivacyConfigFile(filePath: string, config: Partial<PrivacyConfig>): PrivacyConfig {
+export function savePrivacyConfigFile(filePath: string, config: Partial<PrivacyConfig>, expectedRevision?: string): PrivacyConfig {
+  validatePrivacyConfig(config);
   const merged = mergePrivacyConfig(config);
   mkdirSync(dirname(filePath), { recursive: true, mode: 0o700 });
   const tmp = `${filePath}.${randomUUID()}.tmp`;
   try {
     writeFileSync(tmp, JSON.stringify(merged, null, 2), { mode: 0o600, flag: "wx" });
+    const { revision } = readHostPrivacyConfig(filePath);
+    if (expectedRevision !== undefined && expectedRevision !== revision) throw new PrivacyConfigError("PRIVACY_CONFIG_CHANGED");
     renameSync(tmp, filePath);
   } finally {
     rmSync(tmp, { force: true });

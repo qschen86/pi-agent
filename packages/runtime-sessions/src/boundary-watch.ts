@@ -1,8 +1,9 @@
 /**
  * 越界写入的回合结束检查（Development Harness P1c 第 1 步：只发现不拦）。
  *
- * worktree 会话应该只改自己的 worktree。回合开始、结束各给同一仓库的「主检出目录 + 其他会话的 worktree」拍一次快照
+ * worktree 会话应该只改自己的 worktree。回合开始、结束各给同一仓库的「主检出目录 + 其他已登记会话的 worktree」拍一次快照
  * （已跟踪文件的未提交状态：路径 → 修改时间:大小，加 HEAD），两次之间变了的文件就是「回合期间有人改了别处」。
+ * 不是会话登记的 git worktree（如线上数据目录 position-guard-refresh）和归档清理中的 worktree 不盯，免得外部服务写入或删目录被算成越界。
  *
  * 归属：快照只能说明「这段时间里变了」，说不清是谁改的。所以：
  * - 那棵树的主人（拥有该 worktree 的会话；主检出目录则是直接在主目录里跑、没开 worktree 的会话）回合期间也在跑 → 当成主人自己改的，跳过；
@@ -27,11 +28,14 @@ const real = (p: string): string => { try { return realpathSync(p); } catch { re
 const signatureOf = (file: string): string => { try { const s = statSync(file); return `${s.mtimeMs}:${s.size}`; } catch { return "gone"; } };
 const inside = (child: string, parent: string): boolean => child === parent || child.startsWith(parent.endsWith(sep) ? parent : parent + sep);
 
-async function takeSnapshot(repoRoot: string, own: string): Promise<BoundarySnapshot | undefined> {
+async function takeSnapshot(repoRoot: string, own: string, registered?: readonly string[]): Promise<BoundarySnapshot | undefined> {
   const trees = await listRepoWorktrees(repoRoot);
   if (!trees.length) return undefined;
   const rootReal = real(repoRoot), ownReal = real(own);
-  const others = trees.filter((t) => real(t) !== ownReal).slice(0, MAX_TREES);
+  // 给了登记列表就只盯主检出目录 + 登记中的会话 worktree：线上数据目录等恰好是 git worktree 的目录不归任何会话，变了不算越界
+  const allowed = registered ? new Set(registered.map(real)) : undefined;
+  const watched = trees.filter((t) => allowed ? real(t) === rootReal || allowed.has(real(t)) : true);
+  const others = watched.filter((t) => real(t) !== ownReal).slice(0, MAX_TREES);
   const states = await Promise.all(others.map(async (path): Promise<TreeState | undefined> => {
     const main = real(path) === rootReal;
     const st = await trackedDirtyState(repoRoot, path, main);
@@ -43,11 +47,11 @@ async function takeSnapshot(repoRoot: string, own: string): Promise<BoundarySnap
   return { at: Date.now(), repoRoot, own, trees: states.filter((s): s is TreeState => !!s) };
 }
 
-/** 拍快照；超时或失败返回 undefined（只是不取证，不影响会话）。 */
-export async function snapshotBoundary(repoRoot: string, own: string): Promise<BoundarySnapshot | undefined> {
+/** 拍快照；registered 给出时只盯主检出目录和这些已登记的会话 worktree。超时或失败返回 undefined（只是不取证，不影响会话）。 */
+export async function snapshotBoundary(repoRoot: string, own: string, registered?: readonly string[]): Promise<BoundarySnapshot | undefined> {
   let timer: NodeJS.Timeout | undefined;
   try {
-    return await Promise.race([takeSnapshot(repoRoot, own), new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), SNAPSHOT_TIMEOUT_MS); timer.unref(); })]);
+    return await Promise.race([takeSnapshot(repoRoot, own, registered), new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), SNAPSHOT_TIMEOUT_MS); timer.unref(); })]);
   } catch { return undefined; } finally { if (timer) clearTimeout(timer); }
 }
 

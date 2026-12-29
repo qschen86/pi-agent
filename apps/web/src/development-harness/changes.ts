@@ -168,10 +168,10 @@ export function linksFromFindings(selfHeal: Array<{ id: string; title?: string; 
  * history 里一条部署结果 → 没上线时停在哪一步。
  * failed:integration 不全是冲突：界面检查门禁、发布门禁证据不足、设计 harness 变更日志也记成它，要按备注分。
  */
-export function stageOfOutcome(outcome: string, note: string): ChangeStage {
+export function stageOfOutcome(outcome: string, note: string, failureStep?: string): ChangeStage {
   if (outcome === "ok" || outcome === "already-live") return "delivered";
   if (/^界面检查门禁/.test(note)) return "design_gate";
-  if (outcome === "failed:integration" && (!note.trim() || /^自动合并冲突/.test(note))) return "conflict";
+  if (failureStep === "merge" || (outcome === "failed:integration" && (!note.trim() || /^自动合并冲突/.test(note)))) return "conflict";
   if (outcome.startsWith("failed")) return "gate_failed";
   if (outcome === "rejected") return "rejected";
   if (outcome === "cancelled") return "cancelled";
@@ -183,8 +183,14 @@ export function stageOfOutcome(outcome: string, note: string): ChangeStage {
  * 部署备注 → 给人看的原因。成功或门禁失败时备注常常只是「main 有没有跟上」的标记（main:unchanged、pi/x:contained），
  * 不是原因，换成说人话的一句；其余备注（冲突文件、界面检查、发布门禁）原样保留。
  */
-export function deployReason(outcome: string, note: string): string {
+export function deployReason(outcome: string, note: string, failureStep?: string): string {
   const n = note.trim();
+  const step = failureStep?.trim();
+  if (step) {
+    const detail = n && !/^[\w./-]+:(moved|contained|unchanged|checked-out|diverged|failed)\b/.test(n) ? `：${n}` : "";
+    const code = /^failed:(\d+)$/.exec(outcome)?.[1];
+    return clip(`失败步骤：${step}${detail || (code ? `（退出码 ${code}）` : "")}`, 160);
+  }
   if (n && !/^[\w./-]+:(moved|contained|unchanged|checked-out|diverged|failed)\b/.test(n)) return n;
   if (outcome === "ok" || outcome === "already-live") return "";
   const code = /^failed:(\d+)$/.exec(outcome)?.[1];
@@ -238,7 +244,7 @@ export function buildChanges(input: ChangeInputs): ChangeSet {
     const rework = { gate: 0, conflict: 0, design: 0 };
     const conflictFiles = new Set<string>();
     for (const d of before) {
-      const s = stageOfOutcome(d.outcome, d.note);
+      const s = stageOfOutcome(d.outcome, d.note, d.failureStep);
       if (s === "conflict") { rework.conflict++; for (const f of conflictFilesOf(d.note)) conflictFiles.add(f); }
       else if (s === "design_gate") rework.design++;
       else if (s === "gate_failed") rework.gate++;
@@ -257,8 +263,8 @@ export function buildChanges(input: ChangeInputs): ChangeSet {
     } else if (input.pending?.has(id)) {
       stage = "queued"; stageReason = "部署请求在排队，等空闲时部署"; stageAtMs = last?.atMs ?? now.getTime();
     } else if (last) {
-      stage = stageOfOutcome(last.outcome, last.note);
-      stageReason = clip(deployReason(last.outcome, last.note), 160); stageAtMs = last.atMs;
+      stage = stageOfOutcome(last.outcome, last.note, last.failureStep);
+      stageReason = clip(deployReason(last.outcome, last.note, last.failureStep), 160); stageAtMs = last.atMs;
     } else if (hasCommits) {
       stage = "committed"; stageReason = `分支 ${b.worktree!.branch} 有提交 ${head!.slice(0, 7)}，还没请求部署`; stageAtMs = Date.parse(b.turns?.at(-1)?.endedAt ?? "") || createdMs;
     } else {
@@ -282,7 +288,7 @@ export function buildChanges(input: ChangeInputs): ChangeSet {
       id, title: clip(b.title ?? link?.title ?? "", 80), runtime: b.runtimeKind ?? "unknown", source, ...(sourceRef ? { sourceRef } : {}),
       createdAt: new Date(createdMs).toISOString(), archived,
       stage, stageReason, stageAtMs, abandoned: archived && !LIVE_STAGES.has(stage), internal: !!b.internal,
-      deploys: deploys.map((d) => ({ at: d.at, atMs: d.atMs, outcome: d.outcome, sha: d.sha, note: clip(deployReason(d.outcome, d.note), 200), ...(requestTimeOf(d.requestId) !== undefined ? { requestedAtMs: requestTimeOf(d.requestId)! } : {}) })),
+      deploys: deploys.map((d) => ({ at: d.at, atMs: d.atMs, outcome: d.outcome, sha: d.sha, note: clip(deployReason(d.outcome, d.note, d.failureStep), 200), ...(requestTimeOf(d.requestId) !== undefined ? { requestedAtMs: requestTimeOf(d.requestId)! } : {}) })),
       ...(delivered ? { deliveredAtMs: delivered.atMs, deliveredSha: delivered.deployedSha ?? delivered.sha, leadTimeMs: Math.max(0, delivered.atMs - createdMs), mainSynced: /^main:(moved|contained|unchanged)/.test(delivered.note) } : {}),
       ...(delivered && firstRequest !== undefined && delivered.atMs >= firstRequest ? { requestToLiveMs: delivered.atMs - firstRequest } : {}),
       agentBusyMs, turns, humanFollowUps: turns.human, rework, conflictFiles: [...conflictFiles],

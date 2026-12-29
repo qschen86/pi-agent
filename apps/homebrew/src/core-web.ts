@@ -1,4 +1,6 @@
 import { ConsoleService } from '../../web/src/console.js';
+import { AuthSessions } from '../../web/src/auth-sessions.js';
+import { authenticateApiRequest } from '../../web/src/device-auth.js';
 import { createWebApp } from '../../web/src/server.js';
 import { omittedPathPattern } from '../../web/src/app-manifest.mjs';
 import { appData, ensureDataSkeleton, strayDataNames } from '../../web/src/app-data.js';
@@ -19,13 +21,13 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { piModelPort } from '../../../packages/model-port/src/index.js';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import type { RuntimeDriver } from '../../../packages/runtime-sessions/src/driver.js';
 
 const omitted = omittedPathPattern('homebrew');
 type OptionalRuntimeKind = 'codex' | 'claude-code' | 'antigravity';
-const OPTIONAL_KINDS: readonly OptionalRuntimeKind[] = ['codex', 'claude-code', 'antigravity'];
+const OPTIONAL_KINDS: readonly OptionalRuntimeKind[] = ['codex', 'antigravity'];
 const isOptionalKind = (kind: RuntimeKind): kind is OptionalRuntimeKind => (OPTIONAL_KINDS as readonly string[]).includes(kind);
 
 const disabledDriver = (kind: OptionalRuntimeKind) => ({
@@ -303,7 +305,7 @@ export async function createCore({ root, port, payloadRoot, networkInspector, co
       isolatedCredentials: true,
       runtimes: {
         codex: capFor('codex'),
-        'claude-code': capFor('claude-code'),
+        'claude-code': { ...capFor('claude-code'), enabled: false, installed: false },
         pi: capFor('pi'),
         antigravity: capFor('antigravity'),
         qodercn: capFor('qodercn'),
@@ -351,9 +353,16 @@ export async function createCore({ root, port, payloadRoot, networkInspector, co
   };
 
   const shutdown = new AbortController();
+  // Device session invalidation follows the installed administrator credential hash.
+  // The administrator password itself is never read or persisted here.
+  const deviceAuth = new AuthSessions({
+    password: createHash('sha256').update(readFileSync(join(root, 'credentials/admin.json'))).digest('hex'),
+    file: appData(dataDir, 'auth').path('auth-sessions.json')
+  });
   const app = createWebApp(svc, {
     dataDir,
     port,
+    deviceAuth,
     appSwitches: { edition: 'homebrew' },
     runtime,
     runtimeAuth,
@@ -366,6 +375,10 @@ export async function createCore({ root, port, payloadRoot, networkInspector, co
   return {
     runtime,
     runtimeAuth,
+    authorizeRemoteRequest(request: Request) {
+      const result = authenticateApiRequest(deviceAuth, request.headers.get('authorization') ?? undefined, undefined);
+      return result.ok && result.source === 'bearer' && result.record.kind === 'device';
+    },
     /** 数据目录里不属于公开版任何应用的条目；验收要求为空。 */
     strayData: () => strayDataNames(dataDir, 'homebrew'),
     async activateRuntime(kind: RuntimeKind) {

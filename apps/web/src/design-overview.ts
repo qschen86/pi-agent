@@ -11,9 +11,11 @@
 //   - 视觉基准：design-baselines/（和基准不同、还没人判的画面，按应用合成一件待办；判在「视觉基准」页做）
 // 写什么（都在宿主数据目录 ui-refinement/ 下，不改仓库）：
 //   - design-decisions.json：「不算问题」「知道了」这类人已经看过的待办
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync, openSync, readSync, closeSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { Context, Hono } from 'hono';
+import { cached, jsonLines, tail } from './design-log.js';
+import { designOutcomes } from './design-outcomes.js';
 import { pendingItems } from './design-baselines.js';
 import type { DesignAiJobView } from './design-ai-jobs.js';
 import { designSessions, type DesignSessionRecord } from './design-sessions.js';
@@ -69,6 +71,7 @@ export interface DesignOverviewApp {
   lastCheck: { at: string; ok: boolean } | null;
 }
 export interface DesignOverview {
+  outcomes?: ReturnType<typeof designOutcomes>;
   generatedAt: string;
   days: number;
   status: { tone: 'ok' | 'warn' | 'bad'; title: string; detail: string };
@@ -103,6 +106,8 @@ export interface DesignOverviewOptions {
   contracts: () => Promise<{ available: boolean; apps: ContractApp[] }>;
   /** 交给 AI 的活（design-ai-jobs.ts）；读汇总前先跑一次 reconcile（把空闲下来的落地会话自动起草）。 */
   aiJobs?: { reconcile?: () => Promise<void> | void; list: () => DesignAiJobView[] };
+  /** 只读已生效且未被替代的授权编号。 */
+  activeGrants?: (contracts: ContractApp[]) => ReadonlySet<string>;
   /** 会话标题（运行时的会话登记）；读不到就用上线请求的提交说明或会话号。 */
   sessionTitle?: (sessionId: string) => string | undefined;
   now?: () => Date;
@@ -117,35 +122,7 @@ const SOURCE_TITLE: Record<string, string> = { edited: '在设置页编辑的风
 
 /* ------------------------------ 读文件（带缓存） ------------------------------ */
 
-const fileCache = new Map<string, { stamp: string; value: unknown }>();
-export function cached<T>(file: string, parse: (text: string) => T, fallback: T): T {
-  let stamp: string;
-  try { const st = statSync(file); stamp = `${st.mtimeMs}:${st.size}`; } catch { return fallback; }
-  const hit = fileCache.get(file);
-  if (hit && hit.stamp === stamp) return hit.value as T;
-  let value: T;
-  try { value = parse(readFileSync(file, 'utf8')); } catch { return fallback; }
-  fileCache.set(file, { stamp, value });
-  return value;
-}
-/** 大日志只读尾部，避免每次打开首页都把几 MB 的部署日志整个读进来。 */
-export function tail(file: string, bytes = 1_500_000): string | null {
-  let fd: number | undefined;
-  try {
-    const size = statSync(file).size;
-    const start = Math.max(0, size - bytes);
-    const buf = Buffer.alloc(size - start);
-    fd = openSync(file, 'r');
-    readSync(fd, buf, 0, buf.length, start);
-    const text = buf.toString('utf8');
-    return start ? text.slice(text.indexOf('\n') + 1) : text;
-  } catch { return null; } finally { if (fd !== undefined) closeSync(fd); }
-}
-export const jsonLines = (text: string): Array<Record<string, unknown>> => {
-  const out: Array<Record<string, unknown>> = [];
-  for (const line of text.split('\n')) { if (!line.trim()) continue; try { const v = JSON.parse(line); if (v && typeof v === 'object') out.push(v as Record<string, unknown>); } catch { /* 坏行跳过 */ } }
-  return out;
-};
+export { cached, jsonLines, tail } from './design-log.js';
 export const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 export const atMs = (v: string): number => { const t = Date.parse(v); return Number.isFinite(t) ? t : 0; };
 
@@ -615,14 +592,22 @@ export async function designOverview(opts: DesignOverviewOptions): Promise<Desig
     };
   });
 
+  let outcomes: DesignOverview["outcomes"];
+  if (diag) {
+    try { outcomes = designOutcomes(diag, sinceSummary, quality, opts.activeGrants?.(contracts)); }
+    catch { unavailable.push('设计成效'); }
+  }
+  const gaps = outcomes ? outcomes.coverage.partial + outcomes.coverage.unverified : 0;
   const bypassCount = bypassDecisions.length, others = decisions.length - bypassCount;
   const status: DesignOverview['status'] = bypassCount
     ? { tone: 'bad', title: `有 ${bypassCount} 次紧急绕过检查上线`, detail: '这些改动没等自动检查通过就上线了。看一下原因，确认没问题后点「知道了」。' }
     : others
       ? { tone: 'warn', title: `有 ${others} 件事等你拍板`, detail: '其余的检查、返工和拦截，平台都在后台处理了。' }
-      : { tone: 'ok', title: '一切正常', detail: summary.checks ? `最近 ${SUMMARY_DAYS} 天的界面改动都经过了自动检查，没过的已经自动返工或拦下。` : `最近 ${SUMMARY_DAYS} 天没有界面改动。` };
+      : gaps ? { tone: 'warn', title: '部分检查没有覆盖完整', detail: `最近 ${SUMMARY_DAYS} 天有 ${gaps} 次部署检查仅部分验证或未验证。` }
+      : unavailable.length ? { tone: 'warn', title: '部分记录暂不可用', detail: `缺少${unavailable.join('、')}，无法判断全部检查结果。` }
+      : { tone: 'ok', title: '暂无待处理事项', detail: summary.checks ? `最近 ${SUMMARY_DAYS} 天记录了 ${summary.checks} 次检查。` : `最近 ${SUMMARY_DAYS} 天没有检查记录。` };
 
-  return { generatedAt: now.toISOString(), days: SUMMARY_DAYS, status, summary, decisions, ...(quality ? { reviewQuality: quality } : {}), ...(parkedPages.length ? { parkedPages } : {}), apps, events: events.slice(0, MAX_EVENTS), unavailable };
+  return { generatedAt: now.toISOString(), days: SUMMARY_DAYS, status, summary, ...(outcomes ? { outcomes } : {}), decisions, ...(quality ? { reviewQuality: quality } : {}), ...(parkedPages.length ? { parkedPages } : {}), apps, events: events.slice(0, MAX_EVENTS), unavailable };
 }
 
 /** 检查与上线记录 · 按会话（v4.32）：最近 30 天改过界面的会话，按轮次列出轮前 / 轮后检查和上线结果。单独一个接口，首页不背这份数据。 */

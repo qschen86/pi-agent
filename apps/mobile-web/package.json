@@ -1,0 +1,1 @@
+{"name":"@pi-agent/mobile-web","version":"0.1.0","private":true,"type":"module","dependencies":{"@noble/ciphers":"2.1.1","@noble/curves":"2.0.1","@noble/hashes":"2.0.1","buffer":"6.0.3"}}

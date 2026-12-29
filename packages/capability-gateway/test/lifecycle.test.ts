@@ -146,7 +146,7 @@ it('walks connected → refreshing → needs_reauth when the CLI credential dies
  expect(store.connection(c.id)).toMatchObject({status:'needs_reauth'});
  expect(gateway.audits().map(x=>x.outcome)).toContain('CLI_NOT_AUTHORIZED');
  // 状态不回到 connected：调用直接被拒，而不是拿坏凭据去试。
- await expect(gateway.invoke({sessionId:'s',turnId:'t'},{connectionId:c.id,capabilityId:'github.repo.read',resource,input:{}})).rejects.toMatchObject({code:'POLICY_DENIED'});
+ await expect(gateway.invoke({sessionId:'s',turnId:'t'},{connectionId:c.id,capabilityId:'github.repo.read',resource,input:{}})).rejects.toMatchObject({code:'CONNECTION_NEEDS_REAUTH'});
  // 用户重新登录后刷新即可恢复，版本号前进。
  (gateway as unknown as {cli:unknown}).cli=okCli;
  expect(await gateway.refreshCli(c.id,'owner')).toMatchObject({status:'connected'});

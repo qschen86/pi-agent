@@ -76,6 +76,27 @@ describe("越界写入检查", () => {
     expect(mainBusy.confidence).toBe("shared");
   });
 
+  it("只盯主检出目录和登记中的会话 worktree：未登记的 git worktree 变了不算", async () => {
+    const { root, mine, other, git } = repo();
+    const live = join(root, "..", `live-${Date.now()}`);
+    try {
+      git(root, "worktree", "add", "--detach", "-q", live, "HEAD");
+      const before = await snapshotBoundary(root, mine, [mine, other]);
+      expect(before?.trees.map((t) => t.path).sort()).toEqual([other, root].sort());
+      writeFileSync(join(live, "a.txt"), "live service refresh\n");
+      writeFileSync(join(other, "a.txt"), "other session edit\n");
+      const after = await snapshotBoundary(root, mine, [mine, other]);
+      expect(boundaryChanges(before!, after!)).toMatchObject([{ path: other, main: false, files: ["a.txt"] }]);
+      const registeredOnlyOther = await snapshotBoundary(root, mine, [other]);
+      expect(registeredOnlyOther?.trees.map((t) => t.path).sort()).toEqual([other, root].sort());
+      const onlyMine = await snapshotBoundary(root, mine, [mine]);
+      expect(onlyMine?.trees.map((t) => t.path)).toEqual([root]);
+      writeFileSync(join(root, "a.txt"), "main edit\n");
+      const afterMain = await snapshotBoundary(root, mine, [other]);
+      expect(boundaryChanges(registeredOnlyOther!, afterMain!).map((c) => c.path)).toEqual([root]);
+    } finally { git(root, "worktree", "remove", "--force", live); rmSync(root, { recursive: true, force: true }); }
+  });
+
   it("通知：写清哪棵树哪些文件、能不能确定是本会话，只记录不拦截", () => {
     const a = { confidence: "solo" as const, concurrent: [], changes: [{ path: "/repo", main: true, files: ["apps/web/public/app.js", "b.txt"], preDirty: ["b.txt"] }] };
     expect(boundaryNotice(a)).toContain("主检出目录 /repo（apps/web/public/app.js、b.txt）");

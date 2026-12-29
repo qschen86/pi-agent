@@ -112,7 +112,7 @@ export class ChallengeIconService {
 
   private systemPrompt(): string {
     return [
-      "你给小学三年级（8~9 岁）小朋友的打卡 App 配图标。",
+      "你给小学小朋友的打卡 App 配图标。",
       "规则：",
       "- 只输出 1 个 emoji，不要文字、不要解释、不要标点、不要引号。",
       "- 挑具体、一眼能看出在做什么的那个（跳绳→🤸、整理书包→🎒、背古诗→📜）。",

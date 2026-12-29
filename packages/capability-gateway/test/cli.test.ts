@@ -125,7 +125,7 @@ it('an expired CLI connection denies search and invocation until refreshed',asyn
  t.store.put('connections',{...t.store.connection(connection.id)!,expiresAt:new Date(0).toISOString()});
  expect(t.gateway.connections()[0]).toMatchObject({expired:true});
  expect(t.gateway.search({sessionId:'s',turnId:'t'})).toEqual([]);
- await expect(t.gateway.invoke({sessionId:'s',turnId:'t'},{connectionId:connection.id,capabilityId:'github.repo.read',resource:'repo:owner/repo',input:{}})).rejects.toMatchObject({code:'POLICY_DENIED'});
+ await expect(t.gateway.invoke({sessionId:'s',turnId:'t'},{connectionId:connection.id,capabilityId:'github.repo.read',resource:'repo:owner/repo',input:{}})).rejects.toMatchObject({code:'CONNECTION_EXPIRED'});
 });
 
 it('lists what the credential can see so the user can narrow the resources',async()=>{
@@ -136,7 +136,7 @@ it('lists what the credential can see so the user can narrow the resources',asyn
  const cloudflare=gatewayFor('cloudflare',new CliCredentials({run:async()=>({stdout:''}),home:claim()}),claim());
  const t=gatewayFor('cloudflare',new CliCredentials({run:async()=>({stdout:''}),home:claim()}),claim(),fakeCf().cf);
  expect(await t.gateway.availableResources({cli:'cf'})).toEqual(['zone:'+'a'.repeat(32),'account:'+'b'.repeat(32)]);
- expect(cloudflare.gateway.services().map(x=>x.id)).toEqual(['github','cloudflare','google','aliyun']);
+ expect(cloudflare.gateway.services().map(x=>x.id)).toEqual(['github','cloudflare','google','aliyun','bing']);
 });
 
 it('migrates v1 rows to the api mode and stays idempotent',async()=>{

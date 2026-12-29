@@ -43,6 +43,17 @@ it("loads legacy history without losing settings and keeps Pi history unauthoriz
     history: { pi: { enabled: false, roots: [] }, codex: { enabled: true, roots: ["/tmp"], originators: ["Codex Desktop"] } }
   });
 });
+it("removes only retired choices from saved preferences and falls back to defaults for emptied lists", () => {
+  const dir = mkdtempSync(join(tmpdir(), "rt-legacy-prefs-")); dirs.push(dir);
+  const store = new RuntimeStore(dir);
+  const file = join(store.dir, "settings.json");
+  const prefs = { version: 1, lastRuntimeKind: "pi", drafts: {}, runtimePriority: ["claude-code"] };
+  writeFileSync(file, JSON.stringify({ newSessionPreferences: { ...prefs, disabledRuntimes: ["claude-code"] } }));
+  expect(store.settings().newSessionPreferences).toEqual({ version: 1, lastRuntimeKind: "pi", drafts: {} });
+  // 未知值仍交给原有校验处理，不能借旧配置兼容静默放行。
+  writeFileSync(file, JSON.stringify({ newSessionPreferences: { ...prefs, disabledRuntimes: ["unknown", "claude-code"] } }));
+  expect(store.settings().newSessionPreferences?.disabledRuntimes).toEqual(["unknown"]);
+});
 it("completes partial legacy history entries instead of dropping default roots", () => {
   const dir = mkdtempSync(join(tmpdir(), "rt-partial-")); dirs.push(dir);
   const store = new RuntimeStore(dir);

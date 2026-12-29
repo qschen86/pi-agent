@@ -1,4 +1,7 @@
 "use strict";
+// 多语言（v4.36）：正式页面由 i18n.js 提供；单独加载本文件时（测试）退回中文。
+var _t = (typeof window !== "undefined" && window._t) || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
+var _tlang = () => (typeof window !== "undefined" && window.i18n ? window.i18n.intl() : "zh-CN");
 /*
  * 统计应用（#/stats）：把 pi-agent 各处的统计汇总到一页，分「消耗 / 会话 / 部署」三个模块，
  * 每个模块有若干指标（费用 / Token、会话数、部署数 / 耗时 / 成功率），统一提供：
@@ -8,18 +11,18 @@
  * 地址：#/stats/<domain>?m=<指标>&focus=trend|heat，其它页面的入口都用这个地址跳进来。
  */
 (function () {
-  const RUNTIME_LABEL = { pi: "Pi", "claude-code": "Claude", codex: "Codex", antigravity: "Antigravity", qodercn: "QoderCN", unknown: "未知" };
-  const DEVICE_LABEL = { mobile: "手机", desktop: "PC", auto: "自动", unknown: "未知" };
-  const DIM_LABEL = { runtime: "Runtime", app: "应用 / 功能", device: "发起端", controller: "控制器版本" };
+  const RUNTIME_LABEL = { pi: "Pi", "claude-code": "Claude", codex: "Codex", antigravity: "Antigravity", qodercn: "QoderCN", unknown: _t("未知") };
+  const DEVICE_LABEL = { mobile: _t("手机"), desktop: "PC", auto: _t("自动"), unknown: _t("未知") };
+  const DIM_LABEL = { runtime: "Runtime", app: _t("应用 / 功能"), device: _t("发起端"), controller: _t("控制器版本") };
   const RANGES = [
-    { id: "today", label: "今日", days: 1, offset: 0 },
-    { id: "yesterday", label: "昨日", days: 1, offset: 1 },
-    { id: "7d", label: "近 7 天", days: 7, offset: 0 },
-    { id: "30d", label: "近 30 日", days: 30, offset: 0 },
+    { id: "today", label: _t("今日"), days: 1, offset: 0 },
+    { id: "yesterday", label: _t("昨日"), days: 1, offset: 1 },
+    { id: "7d", label: _t("近 7 天"), days: 7, offset: 0 },
+    { id: "30d", label: _t("近 30 日"), days: 30, offset: 0 },
   ];
   // Runtime 筛选：全部 + 四个 runtime 胶囊（全部 = 不筛），地址里用 rt
   const RUNTIMES = [
-    { id: "", label: "全部" },
+    { id: "", label: _t("全部") },
     { id: "pi", label: "Pi" },
     { id: "claude-code", label: "Claude" },
     { id: "codex", label: "Codex" },
@@ -33,44 +36,46 @@
   // 指标：num / den 是「按日明细里的哪些量」，区间值 = Σnum（有 den 时 = Σnum ÷ Σden）
   const DOMAINS = {
     cost: {
-      label: "消耗", dims: ["runtime", "app", "device"],
+      label: _t("消耗"), dims: ["runtime", "app", "device"],
       metrics: [
-        { id: "usd", label: "费用", num: ["usd"], fmt: "usd", additive: true },
+        { id: "usd", label: _t("费用"), num: ["usd"], fmt: "usd", additive: true },
         { id: "tokens", label: "Token", num: ["tokens"], fmt: "tokens", additive: true },
       ],
     },
     sessions: {
-      label: "会话", dims: ["runtime", "app", "device"],
-      metrics: [{ id: "sessions", label: "会话数", num: ["sessions"], fmt: "count", additive: true }],
+      label: _t("会话"), dims: ["runtime", "app", "device"],
+      metrics: [{ id: "sessions", label: _t("会话数"), num: ["sessions"], fmt: "count", additive: true }],
     },
     deploys: {
-      label: "部署", dims: ["runtime", "controller", "device"],
+      label: _t("部署"), dims: ["runtime", "controller", "device"],
       metrics: [
-        { id: "deploys", label: "部署数", num: ["deploys"], fmt: "count", additive: true },
-        { id: "duration", label: "部署耗时", num: ["durationMs"], den: ["durationN"], fmt: "duration", sub: "n" },
-        { id: "rate", label: "成功率", num: ["ok"], den: ["ok", "failed"], fmt: "rate", sub: "ratio" },
+        { id: "deploys", label: _t("部署数"), num: ["deploys"], fmt: "count", additive: true },
+        { id: "duration", label: _t("部署耗时"), num: ["durationMs"], den: ["durationN"], fmt: "duration", sub: "n" },
+        { id: "rate", label: _t("成功率"), num: ["ok"], den: ["ok", "failed"], fmt: "rate", sub: "ratio" },
       ],
     },
   };
 
   /* ---------------------------------- 格式化 ---------------------------------- */
-  const fmtInt = (n) => Math.round(n).toLocaleString("zh-CN");
+  const fmtInt = (n) => Math.round(n).toLocaleString(_tlang());
   function fmtUsd(n) {
     if (n >= 10000) return `$${(n / 1000).toFixed(1)}k`;
     if (n >= 100) return `$${Math.round(n)}`;
     return `$${n.toFixed(2)}`;
   }
   function fmtToken(n) {
-    if (n >= 100_000_000) return `${(n / 100_000_000).toFixed(1).replace(/\.0$/, "")} 亿`;
-    if (n >= 10_000) return `${(n / 10_000).toFixed(1).replace(/\.0$/, "")} 万`;
+    // 英文用 K / M / B（万、亿是中文计数单位，不能逐字翻译）
+    if (_tlang() !== "zh-CN") return n < 10_000 ? fmtInt(n) : new Intl.NumberFormat(_tlang(), { notation: "compact", maximumFractionDigits: 1 }).format(n);
+    if (n >= 100_000_000) return _t("{v1} 亿", { v1: (n / 100_000_000).toFixed(1).replace(/\.0$/, "") });
+    if (n >= 10_000) return _t("{v1} 万", { v1: (n / 10_000).toFixed(1).replace(/\.0$/, "") });
     return fmtInt(n);
   }
   function fmtDuration(ms) {
     const s = Math.round(ms / 1000);
-    if (s < 60) return `${s} 秒`;
+    if (s < 60) return _t("{s} 秒", { s });
     const m = Math.floor(s / 60);
-    if (m < 60) return `${m} 分 ${String(s % 60).padStart(2, "0")} 秒`;
-    return `${Math.floor(m / 60)} 小时 ${m % 60} 分`;
+    if (m < 60) return _t("{m} 分 {v2} 秒", { m, v2: String(s % 60).padStart(2, "0") });
+    return _t("{v1} 小时 {v2} 分", { v1: Math.floor(m / 60), v2: m % 60 });
   }
   const fmtRate = (r) => `${Math.round(r * 100)}%`;
   const FORMAT = { usd: fmtUsd, tokens: fmtToken, count: fmtInt, duration: fmtDuration, rate: fmtRate };
@@ -79,6 +84,8 @@
   function keyLabel(dim, key) {
     if (dim === "runtime") return RUNTIME_LABEL[key] || key;
     if (dim === "device") return DEVICE_LABEL[key] || key;
+    // 应用 · 功能是服务端按中文记的取值（拿来筛选和拼地址），只在显示时逐段翻译
+    if (dim === "app") return String(key).split(" · ").map((part) => _t(part)).join(" · ");
     return key;
   }
 
@@ -90,7 +97,11 @@
   const monthOf = (day) => day.slice(0, 7);
     const weekdayOf = (day) => { const [y, m, d] = day.split("-").map(Number); return new Date(Date.UTC(y, m - 1, d)).getUTCDay(); };
   const shortDay = (day) => `${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}`;
-  const longDay = (day) => `${Number(day.slice(5, 7))} 月 ${Number(day.slice(8, 10))} 日 周${"日一二三四五六"[weekdayOf(day)]}`;
+  const utcDate = (day) => { const [y, m, d] = day.split("-").map(Number); return new Date(Date.UTC(y, m - 1, d)); };
+  // 日期按界面语言写：中文「12 月 16 日 周三」，英文「Wed, Dec 16」
+  const longDay = (day) => (_tlang() === "zh-CN"
+    ? `${Number(day.slice(5, 7))} 月 ${Number(day.slice(8, 10))} 日 周${"日一二三四五六"[weekdayOf(day)]}` /* i18n-ok: 只在中文界面用 */
+    : utcDate(day).toLocaleDateString(_tlang(), { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" }));
 
   /* ---------------------------------- 聚合 ---------------------------------- */
   function sumParts(days, ids, dim, key) {
@@ -205,10 +216,10 @@
     s.error[domain] = "";
     const flight = api(`/api/stats/${domain}?days=${LOAD_DAYS}`)
       .then((value) => {
-        if (!value || !Array.isArray(value.days)) throw new Error("统计数据格式无效");
+        if (!value || !Array.isArray(value.days)) throw new Error(_t("统计数据格式无效"));
         s.data[domain] = { value, at: Date.now() };
       })
-      .catch((e) => { s.error[domain] = e.message || "读取失败"; })
+      .catch((e) => { s.error[domain] = e.message || _t("读取失败"); })
       .finally(() => { delete s.loading[domain]; if (ui.view === "stats") rerender(); });
     s.loading[domain] = flight;
     if (ui.view === "stats") rerender();
@@ -229,17 +240,17 @@
     const s = state();
     const back = typeof s.returnHash === "string" && s.returnHash.startsWith("#/") && !s.returnHash.startsWith("#/stats") ? s.returnHash : "#/settings";
     return h("header", { class: "stats-head" },
-      h("a", { class: "stats-back", href: back, "aria-label": "返回" }, "‹ 返回"),
-      h("h1", {}, "统计"),
+      h("a", { class: "stats-back", href: back, "aria-label": _t("返回") }, _t("‹ 返回")),
+      h("h1", {}, _t("统计")),
       h("button", {
         type: "button", class: "stats-refresh", "data-key": "stats-refresh", disabled: !!s.loading[s.domain],
         onclick: () => void load(s.domain, true),
-      }, s.loading[s.domain] ? "刷新中…" : "刷新"));
+      }, s.loading[s.domain] ? _t("刷新中…") : _t("刷新")));
   }
 
   function domainTabs() {
     const s = state();
-    return h("div", { class: "pm-tabs stats-domains", role: "tablist", "aria-label": "统计模块" },
+    return h("div", { class: "pm-tabs stats-domains", role: "tablist", "aria-label": _t("统计模块") },
       Object.entries(DOMAINS).map(([id, def]) => tabButton(def.label, s.domain === id, () => {
         if (s.domain === id) return;
         s.domain = id; s.picked = ""; s.focus = "";
@@ -250,7 +261,7 @@
   function metricTabs() {
     const s = state(), def = defOf();
     if (def.metrics.length < 2) return null;
-    return h("div", { class: "inpage-tabs stats-metrics", role: "tablist", "aria-label": "指标" },
+    return h("div", { class: "inpage-tabs stats-metrics", role: "tablist", "aria-label": _t("指标") },
       def.metrics.map((m) => tabButton(m.label, metricOf().id === m.id, () => {
         s.metric[s.domain] = m.id; s.picked = ""; syncHash(); rerender();
       }, { "data-key": `stats-metric-${m.id}` })));
@@ -260,20 +271,20 @@
   // 三个 runtime 直接铺成一行胶囊（前面是「全部」，默认选中）。宽屏和指标行并排；
   // 手机上太占地方，收成一枚「Runtime：全部」的小胶囊，点开才铺开四个选项，选完自动收起。
   function runtimeChips() {
-    const s = state(), label = RUNTIME_LABEL[s.runtime] || "全部";
+    const s = state(), label = RUNTIME_LABEL[s.runtime] || _t("全部");
     return h("div", { class: "stats-runtime-wrap" },
       h("button", {
         type: "button", class: `stats-runtime-toggle${s.runtime ? " on" : ""}`, "data-key": "stats-runtime-toggle",
         "aria-expanded": String(!!s.runtimeOpen), "aria-controls": "stats-runtime-options",
         onclick: () => toggleRuntimeOpen(),
       },
-        h("span", {}, `Runtime：${label}`),
+        h("span", {}, _t("Runtime：{label}", { label })),
         h("span", { class: "stats-runtime-caret", "aria-hidden": "true" }, "▾")),
-      h("div", { id: "stats-runtime-options", class: `stats-runtime${s.runtimeOpen ? " open" : ""}`, role: "group", "aria-label": "按 Runtime 筛选" },
+      h("div", { id: "stats-runtime-options", class: `stats-runtime${s.runtimeOpen ? " open" : ""}`, role: "group", "aria-label": _t("按 Runtime 筛选") },
         h("span", { class: "stats-runtime-label" }, "Runtime"),
         RUNTIMES.map((r) => h("button", {
           type: "button", class: `pm-chip${s.runtime === r.id ? " active" : ""}`, "aria-pressed": String(s.runtime === r.id),
-          "data-key": `stats-runtime-${r.id || "all"}`, title: r.id ? `只看 ${r.label}` : "不按 runtime 筛",
+          "data-key": `stats-runtime-${r.id || "all"}`, title: r.id ? _t("只看 {label}", { label: r.label }) : _t("不按 runtime 筛"),
           onclick: () => setRuntime(r.id),
         }, r.label))));
   }
@@ -299,7 +310,7 @@
 
   function rangeCards(data) {
     const s = state(), metric = metricOf();
-    return h("div", { class: "stats-ranges", role: "group", "aria-label": "区间合计" },
+    return h("div", { class: "stats-ranges", role: "group", "aria-label": _t("区间合计") },
       RANGES.map((range) => {
         const on = s.range === range.id;
         const value = data ? valueOf(metric, rangeDays(data, range)) : undefined;
@@ -316,7 +327,7 @@
   /* ---- 拆解：每个维度一个饼图（环形），三个同时展示，不用切页签 ---- */
   const PIE_VISIBLE = 6; // 图例默认最多显示六项，可展开查看全部
   const RUNTIME_PIE = { pi: "sp-rt-pi", "claude-code": "sp-rt-claude", codex: "sp-rt-codex", antigravity: "sp-rt-antigravity", qodercn: "sp-rt-qodercn" };
-  const CACHE_STATUS = { healthy: "达标", degraded: "偏低", critical: "异常", "no-data": "无样本" };
+  const CACHE_STATUS = { healthy: _t("达标"), degraded: _t("偏低"), critical: _t("异常"), "no-data": _t("无样本") };
   // 按 credit 计量的 runtime：服务端不回传 token 与缓存明细，命中率不适用
   const CREDIT_BILLED = new Set(["qodercn"]);
   const fmtHitPct = (r) => (r === null || r === undefined ? "—" : `${(r * 100).toFixed(1)}%`);
@@ -324,11 +335,11 @@
   function cacheHealthSection(data) {
     const s = state();
     if (s.domain !== "cost") return null;
-    const section = h("section", { class: "stats-section stats-cache-section", id: "stats-cache-health", "aria-label": "热续聊首调缓存命中率" },
+    const section = h("section", { class: "stats-section stats-cache-section", id: "stats-cache-health", "aria-label": _t("热续聊首调缓存命中率") },
       h("div", { class: "stats-section-head" },
-        h("h2", {}, "热续聊首调缓存命中率"),
-        h("span", { class: "muted small" }, "近 7 天")),
-      h("p", { class: "muted small stats-cache-note" }, "仅计第 ≥2 轮、上轮 ≥30k 且在热窗内（Claude 50m / 其余 5m）的首次模型调用；基线 85%（Antigravity 80%）；QoderCN 按 credit 计量，不按 token 与缓存计费，不统计命中率"));
+        h("h2", {}, _t("热续聊首调缓存命中率")),
+        h("span", { class: "muted small" }, _t("近 7 天"))),
+      h("p", { class: "muted small stats-cache-note" }, _t("仅计第 ≥2 轮、上轮 ≥30k 且在热窗内（Claude 50m / 其余 5m）的首次模型调用；基线 85%（Antigravity 80%）；QoderCN 按 credit 计量，不按 token 与缓存计费，不统计命中率")));
     if (!data) {
       section.append(h("div", { class: "stats-cache-grid" },
         [0, 1, 2, 3].map(() => h("div", { class: "stats-cache-card skeleton", "aria-hidden": "true" }))));
@@ -342,25 +353,25 @@
       rows.map((row) => {
         const active = s.runtime === row.runtimeKind;
         const credit = CREDIT_BILLED.has(row.runtimeKind);
-        const sub = credit ? "不按 token / 缓存计费" : row.sampleCount > 0
-          ? `${fmtInt(row.sampleCount)} 轮 · 热窗 ${row.warmWindowMinutes}m${row.anomalyCount > 0 ? ` · 异常 ${row.anomalyCount}` : ""}`
-          : `热窗 ${row.warmWindowMinutes}m · 暂无样本`;
+        const sub = credit ? _t("不按 token / 缓存计费") : row.sampleCount > 0
+          ? _t("{v1} 轮 · 热窗 {warmWindowMinutes}m{v3}", { v1: fmtInt(row.sampleCount), warmWindowMinutes: row.warmWindowMinutes, v3: row.anomalyCount > 0 ? _t(" · 异常 {anomalyCount}", { anomalyCount: row.anomalyCount }) : "" })
+          : _t("热窗 {warmWindowMinutes}m · 暂无样本", { warmWindowMinutes: row.warmWindowMinutes });
         return h("button", {
           type: "button",
           class: `stats-cache-card status-${row.status}${active ? " on" : ""}`,
           "data-key": `stats-cache-${row.runtimeKind}`,
           "aria-pressed": String(active),
-          title: credit ? `${RUNTIME_LABEL[row.runtimeKind] || row.label}：按套餐 credit 计量，服务端不返回 token 与缓存明细，不统计缓存命中率`
+          title: credit ? _t("{v1}：按套餐 credit 计量，服务端不返回 token 与缓存明细，不统计缓存命中率", { v1: RUNTIME_LABEL[row.runtimeKind] || row.label })
             : row.sampleCount > 0
-            ? `${RUNTIME_LABEL[row.runtimeKind] || row.label}：近 ${health.days} 天热续聊首调命中 ${fmtHitPct(row.weightedHitRate)}（基线 ${Math.round(row.baselineRate * 100)}%，共 ${row.sampleCount} 轮）`
-            : `${RUNTIME_LABEL[row.runtimeKind] || row.label}：近 ${health.days} 天暂无符合条件的热续聊样本`,
+            ? _t("{v1}：近 {days} 天热续聊首调命中 {v3}（基线 {v4}%，共 {sampleCount} 轮）", { v1: RUNTIME_LABEL[row.runtimeKind] || row.label, days: health.days, v3: fmtHitPct(row.weightedHitRate), v4: Math.round(row.baselineRate * 100), sampleCount: row.sampleCount })
+            : _t("{v1}：近 {days} 天暂无符合条件的热续聊样本", { v1: RUNTIME_LABEL[row.runtimeKind] || row.label, days: health.days }),
           onclick: () => setRuntime(active ? "" : row.runtimeKind)
         },
           h("span", { class: "stats-cache-head" },
             h("span", { class: "stats-cache-name" },
               h("i", { class: `stats-dot ${RUNTIME_PIE[row.runtimeKind] || "sp-gray"}`, "aria-hidden": "true" }),
               RUNTIME_LABEL[row.runtimeKind] || row.label),
-            h("span", { class: `stats-cache-badge status-${credit ? "credit" : row.status}` }, credit ? "按 credit" : CACHE_STATUS[row.status] || "—")),
+            h("span", { class: `stats-cache-badge status-${credit ? "credit" : row.status}` }, credit ? _t("按 credit") : CACHE_STATUS[row.status] || "—")),
           h("strong", { class: "stats-cache-value" }, fmtHitPct(row.weightedHitRate)),
           h("span", { class: "stats-cache-sub" }, sub));
       })));
@@ -392,7 +403,7 @@
     let angle = -Math.PI / 2, out = "";
     rows.forEach((row, i) => {
       const frac = row.weight / total, cls = pieClass(dim, row.key, i);
-      const label = `${esc(keyLabel(dim, row.key === "__other" ? "其他" : row.key))}：${esc(fmtValue(metric, row.value))}（${Math.round(frac * 100)}%）`;
+      const label = _t("{name}：{value}（{pct}%）", { name: esc(keyLabel(dim, row.key === "__other" ? _t("其他") : row.key)), value: esc(fmtValue(metric, row.value)), pct: Math.round(frac * 100) });
       if (frac >= 0.9999) { out += `<circle class="stats-ring ${cls}" cx="${C}" cy="${C}" r="${(R + r) / 2}" stroke-width="${R - r}"><title>${label}</title></circle>`; return; }
       const next = angle + frac * 2 * Math.PI, large = frac > 0.5 ? 1 : 0;
       out += `<path class="stats-slice ${cls}" d="M${at(R, angle)} A${R} ${R} 0 ${large} 1 ${at(R, next)} L${at(r, next)} A${r} ${r} 0 ${large} 0 ${at(r, angle)} Z"><title>${label}</title></path>`;
@@ -403,22 +414,22 @@
 
   function pieCard(dim, metric, days) {
     const rows = pieRows(metric, dim, days);
-    const card = h("div", { class: `stats-pie${rows.length > 3 ? " stats-pie-wide" : ""}`, "data-pie": dim, role: "group", "aria-label": `按${DIM_LABEL[dim]}拆解` },
+    const card = h("div", { class: `stats-pie${rows.length > 3 ? " stats-pie-wide" : ""}`, "data-pie": dim, role: "group", "aria-label": _t("按{v1}拆解", { v1: DIM_LABEL[dim] }) },
       h("h3", {}, DIM_LABEL[dim]));
-    if (!rows.length) { card.append(h("p", { class: "muted small stats-empty", role: "status" }, "没有数据")); return card; }
+    if (!rows.length) { card.append(h("p", { class: "muted small stats-empty", role: "status" }, _t("没有数据"))); return card; }
     const total = rows.reduce((n, r) => n + r.weight, 0);
     const chart = h("div", { class: "stats-pie-chart" });
     chart.innerHTML = pieSvg(rows, dim, metric);
     // 环中间：累加型显示合计，比率型显示整体值
     chart.append(h("div", { class: "stats-pie-center" },
       h("strong", {}, fmtValue(metric, valueOf(metric, days))),
-      h("span", {}, metric.additive ? "合计" : "整体")));
+      h("span", {}, metric.additive ? _t("合计") : _t("整体"))));
     const legend = h("ul", { class: "stats-pie-legend" }, rows.map((r, i) => {
       const sub = metric.additive ? `${Math.round(r.weight / total * 100)}%`
-        : metric.sub === "n" ? `${fmtInt(r.den)} 次` : `${fmtInt(r.num)}/${fmtInt(r.den)}`;
+        : metric.sub === "n" ? _t("{v1} 次", { v1: fmtInt(r.den) }) : `${fmtInt(r.num)}/${fmtInt(r.den)}`;
       return h("li", { class: "stats-pie-row", hidden: i >= PIE_VISIBLE },
         h("i", { class: `stats-dot ${pieClass(dim, r.key, i)}`, "aria-hidden": "true" }),
-        h("span", { class: "stats-pie-name" }, keyLabel(dim, r.key === "__other" ? "其他" : r.key)),
+        h("span", { class: "stats-pie-name" }, keyLabel(dim, r.key === "__other" ? _t("其他") : r.key)),
         h("span", { class: "stats-pie-meta" },
           h("span", { class: "stats-pie-value" }, fmtValue(metric, r.value)),
           h("span", { class: "stats-pie-sub" }, sub)));
@@ -428,9 +439,9 @@
       const toggle = h("button", { type: "button", class: "stats-pie-toggle", "aria-expanded": "false", onclick: () => {
         const expanded = toggle.getAttribute("aria-expanded") !== "true";
         toggle.setAttribute("aria-expanded", String(expanded));
-        toggle.textContent = expanded ? "收起" : `展开其余 ${rows.length - PIE_VISIBLE} 项`;
+        toggle.textContent = expanded ? _t("收起") : _t("展开其余 {v1} 项", { v1: rows.length - PIE_VISIBLE });
         [...legend.children].forEach((row, i) => { row.hidden = !expanded && i >= PIE_VISIBLE; });
-      } }, `展开其余 ${rows.length - PIE_VISIBLE} 项`);
+      } }, _t("展开其余 {v1} 项", { v1: rows.length - PIE_VISIBLE }));
       legendPanel.append(toggle);
     }
     card.append(h("div", { class: "stats-pie-body" }, chart, legendPanel));
@@ -441,15 +452,15 @@
     const s = state(), metric = metricOf(), def = defOf();
     const range = RANGES.find((r) => r.id === s.range) || RANGES.find((r) => r.id === "7d");
     const days = data ? rangeDays(data, range) : [];
-    const note = metric.additive ? "" : `，饼图按${metric.sub === "n" ? "有耗时记录的部署次数" : "成功 + 失败的次数"}划分`;
+    const note = metric.additive ? "" : _t("，饼图按{v1}划分", { v1: metric.sub === "n" ? _t("有耗时记录的部署次数") : _t("成功 + 失败的次数") });
     const runtime = state().runtime;
-    const picked = runtime ? ` · 只看 ${RUNTIME_LABEL[runtime] || runtime}` : "";
+    const picked = runtime ? _t(" · 只看 {v1}", { v1: RUNTIME_LABEL[runtime] || runtime }) : "";
     const cards = data ? def.dims.map((dim) => pieCard(dim, metric, days))
       : def.dims.map(() => h("div", { class: "stats-pie" }, h("div", { class: "stats-pie-skeleton skeleton", "aria-hidden": "true" })));
     const simple = cards.filter((card) => !card.classList.contains("stats-pie-wide"));
     if (simple.length % 2) simple[simple.length - 1].classList.add("stats-pie-single");
-    return h("section", { class: "stats-section", "aria-label": "拆解" },
-      h("div", { class: "stats-section-head" }, h("h2", {}, "拆解")),
+    return h("section", { class: "stats-section", "aria-label": _t("拆解") },
+      h("div", { class: "stats-section-head" }, h("h2", {}, _t("拆解"))),
       h("p", { class: "muted small stats-section-note" }, `${range.label}${data ? ` · ${rangeSpan(data, range)}` : ""} · ${metric.label}${note}${picked}`),
       // 外壳是容器查询的容器（容器自己不能被自己的查询改样式），里面的 .stats-pies 按宽度排成两列或三列
       h("div", { class: "stats-pies-host" },
@@ -482,12 +493,12 @@
 
   function trendChart(data) {
     const s = state(), metric = metricOf();
-    const section = h("section", { class: "stats-section", id: "stats-trend", "aria-label": "趋势" },
-      h("div", { class: "stats-section-head" }, h("h2", {}, "趋势"), h("span", { class: "muted small" }, `近 ${TREND_DAYS} 天`)));
+    const section = h("section", { class: "stats-section", id: "stats-trend", "aria-label": _t("趋势") },
+      h("div", { class: "stats-section-head" }, h("h2", {}, _t("趋势")), h("span", { class: "muted small" }, _t("近 {TREND_DAYS} 天", { TREND_DAYS }))));
     if (!data) { section.append(h("div", { class: "stats-chart skeleton", "aria-hidden": "true" })); return section; }
     const series = trendSeries(data, metric);
     const values = series.map((p) => p.value).filter((v) => v !== null);
-    if (!values.length) { section.append(h("p", { class: "muted small stats-empty", role: "status" }, "这段时间没有数据")); return section; }
+    if (!values.length) { section.append(h("p", { class: "muted small stats-empty", role: "status" }, _t("这段时间没有数据"))); return section; }
     const max = metric.fmt === "rate" ? 1 : Math.max(...values) || 1;
     const W = 300, H = 110, n = series.length;
     const x = (i) => (n === 1 ? W / 2 : (i / (n - 1)) * W);
@@ -508,7 +519,7 @@
     const grid = [0, 0.5, 1].map((f) => `<line x1="0" x2="${W}" y1="${(3 + (1 - f) * (H - 6)).toFixed(1)}" y2="${(3 + (1 - f) * (H - 6)).toFixed(1)}" />`).join("");
     const svg = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-hidden="true"><g class="stats-grid">${grid}</g><path class="stats-area" d="${area}"/><path class="stats-line" d="${line}" vector-effect="non-scaling-stroke"/></svg>`;
     const picked = s.picked && series.find((p) => p.day === s.picked);
-    const frame = h("div", { class: "stats-chart", role: "img", "aria-label": `${metric.label}趋势图` });
+    const frame = h("div", { class: "stats-chart", role: "img", "aria-label": _t("{label}趋势图", { label: metric.label }) });
     frame.innerHTML = svg;
     frame.append(
       h("span", { class: "stats-axis-top" }, fmtValue(metric, max)),
@@ -529,14 +540,20 @@
     frame.addEventListener("pointermove", (event) => { if (event.pointerType === "mouse" || event.buttons) pick(event); });
     const labels = h("div", { class: "stats-axis-x" }, [0, Math.floor((n - 1) / 2), n - 1].map((i) => h("span", {}, shortDay(series[i].day))));
     const readout = h("p", { class: "stats-readout", role: "status", "aria-live": "polite" },
-      picked ? `${longDay(picked.day)} · ${fmtValue(metric, picked.value)}` : `点按或划过图表，查看某一天的${metric.label}`);
+      picked ? `${longDay(picked.day)} · ${fmtValue(metric, picked.value)}` : _t("点按或划过图表，查看某一天的{label}", { label: metric.label }));
     section.append(frame, labels, readout);
     return section;
   }
 
   /* ---- 热力图：GitHub 贡献图那样的整年（53 周 × 7 天，周一在上），颜色深浅 = 当天的值，上方标月份 ---- */
   const HEAT_WEEKS = 53;
-  const fullDay = (day) => `${day.slice(0, 4)} 年 ${longDay(day)}`;
+  const fullDay = (day) => (_tlang() === "zh-CN"
+    ? `${day.slice(0, 4)} 年 ${longDay(day)}` /* i18n-ok: 只在中文界面用 */
+    : utcDate(day).toLocaleDateString(_tlang(), { timeZone: "UTC", weekday: "short", month: "short", day: "numeric", year: "numeric" }));
+  // 热力图左侧星期标记（周一起，隔行显示一、三、五、日）：2024-01-01 是周一
+  const heatWeekdays = () => [0, 1, 2, 3, 4, 5, 6].map((i) => (i % 2 ? "" : _tlang() === "zh-CN"
+    ? "一二三四五六日"[i] /* i18n-ok: 只在中文界面用 */
+    : utcDate(`2024-01-0${i + 1}`).toLocaleDateString(_tlang(), { timeZone: "UTC", weekday: "short" })));
 
   /** 以「今天所在的那一周」收尾，往前 53 周；每周 7 格，周一开头。 */
   function heatWeeks(data) {
@@ -554,7 +571,7 @@
     let last = "";
     weeks.forEach((week, i) => {
       const month = monthOf(week[0].day);
-      if (month !== last) { marks.push({ index: i, text: `${Number(month.slice(5))}月` }); last = month; }
+      if (month !== last) { marks.push({ index: i, text: _tlang() === "zh-CN" ? `${Number(month.slice(5))}月` /* i18n-ok: 只在中文界面用 */ : utcDate(`${month}-01`).toLocaleDateString(_tlang(), { timeZone: "UTC", month: "short" }) }); last = month; }
     });
     const labels = new Map();
     marks.forEach((mark, i) => { if (i === marks.length - 1 || marks[i + 1].index - mark.index >= 3) labels.set(mark.index, mark.text); });
@@ -566,7 +583,7 @@
     const band = h("div", { class: `stats-heat-band${extra ? ` ${extra}` : ""}` },
       h("div", { class: "stats-heat-months" }, weeks.map((_, i) => h("span", { class: "stats-heat-month" }, labels.get(i) || ""))),
       h("div", { class: "stats-heat-body" },
-        h("div", { class: "stats-heat-weekdays" }, ["一", "", "三", "", "五", "", "日"].map((w) => h("span", {}, w))),
+        h("div", { class: "stats-heat-weekdays" }, heatWeekdays().map((w) => h("span", {}, w))),
         h("div", { class: "stats-heat-grid" }, cells)));
     band.style.setProperty("--heat-cols", String(weeks.length));
     return band;
@@ -574,8 +591,8 @@
 
   function heatmap(data) {
     const s = state(), metric = metricOf();
-    const section = h("section", { class: "stats-section", id: "stats-heat", "aria-label": "热力图" });
-    const head = (...extra) => h("div", { class: "stats-section-head" }, h("h2", {}, "热力图"), ...extra);
+    const section = h("section", { class: "stats-section", id: "stats-heat", "aria-label": _t("热力图") });
+    const head = (...extra) => h("div", { class: "stats-section-head" }, h("h2", {}, _t("热力图")), ...extra);
     if (!data) { section.append(head(), h("div", { class: "stats-heat-skeleton skeleton", "aria-hidden": "true" })); return section; }
     const byDay = new Map(data.days.map((d) => [d.day, valueOf(metric, [d])]));
     const weeks = heatWeeks(data);
@@ -587,14 +604,14 @@
       if (d.future) return h("span", { class: "stats-heat-cell future", "aria-hidden": "true" });
       return h("span", {
         class: `stats-heat-cell l${d.out ? 0 : level(v)}${d.out ? " out" : ""}${s.picked === d.day ? " picked" : ""}`,
-        "data-day": d.day, role: "img", "aria-label": `${fullDay(d.day)}：${d.out ? "没有数据" : fmtValue(metric, v)}`,
+        "data-day": d.day, role: "img", "aria-label": _t("{day}：{value}", { day: fullDay(d.day), value: d.out ? _t("没有数据") : fmtValue(metric, v) }),
       });
     }));
     // 宽屏：53 周一整条；容器放不下（手机）：拆成上下两段（27 + 26 周），整年一眼看全，不用横向拖动。
     // 两种版式都渲染，由容器查询显示其一。
     const half = Math.ceil(weeks.length / 2);
     const readout = h("p", { class: "stats-readout", role: "status", "aria-live": "polite" },
-      s.picked && byDay.has(s.picked) ? `${fullDay(s.picked)} · ${fmtValue(metric, byDay.get(s.picked))}` : `点按格子查看某一天的${metric.label}`);
+      s.picked && byDay.has(s.picked) ? `${fullDay(s.picked)} · ${fmtValue(metric, byDay.get(s.picked))}` : _t("点按格子查看某一天的{label}", { label: metric.label }));
     const pick = (event) => {
       const cell = event.target?.closest?.(".stats-heat-cell");
       const day = cell?.dataset?.day;
@@ -603,14 +620,14 @@
       rerender();
     };
     section.append(
-      head(h("span", { class: "muted small" }, "近一年")),
+      head(h("span", { class: "muted small" }, _t("近一年"))),
       h("div", { class: "stats-heat-layouts", onclick: pick },
         h("div", { class: "stats-heat-wide" }, heatBand(weeks, cellsOf(weeks))),
         h("div", { class: "stats-heat-bands" },
           heatBand(weeks.slice(0, half), cellsOf(weeks.slice(0, half)), "first"),
           heatBand(weeks.slice(half), cellsOf(weeks.slice(half)), "second"))),
       readout,
-      h("div", { class: "stats-legend", "aria-hidden": "true" }, h("span", {}, "少"), [0, 1, 2, 3, 4].map((l) => h("i", { class: `stats-heat-swatch l${l}` })), h("span", {}, "多")));
+      h("div", { class: "stats-legend", "aria-hidden": "true" }, h("span", {}, _t("少")), [0, 1, 2, 3, 4].map((l) => h("i", { class: `stats-heat-swatch l${l}` })), h("span", {}, _t("多"))));
     return section;
   }
 
@@ -618,13 +635,13 @@
     const s = state(), data = viewOf(), error = s.error[s.domain];
     return [
       controls(),
-      error && !data ? h("p", { class: "field-error stats-error", role: "alert" }, `统计读取失败：${error}`, h("button", { type: "button", class: "btn small", onclick: () => void load(s.domain, true) }, "重试")) : null,
+      error && !data ? h("p", { class: "field-error stats-error", role: "alert" }, _t("统计读取失败：{error}", { error }), h("button", { type: "button", class: "btn small", onclick: () => void load(s.domain, true) }, _t("重试"))) : null,
       rangeCards(data),
       cacheHealthSection(data),
       breakdown(data),
       trendChart(data),
       heatmap(data),
-      data && data.notes?.length ? h("div", { class: "stats-notes muted small" }, data.notes.map((note) => h("p", {}, note))) : null,
+      data && data.notes?.length ? h("div", { class: "stats-notes muted small" }, data.notes.map((note) => h("p", {}, _t(note) /* 服务端的固定说明，按原文对照翻译 */))) : null,
     ];
   }
 
@@ -638,7 +655,7 @@
       el.classList.toggle("active", on); el.setAttribute("aria-selected", String(on));
     });
     const refresh = document.querySelector("[data-key='stats-refresh']");
-    if (refresh) { refresh.disabled = !!state().loading[state().domain]; refresh.textContent = state().loading[state().domain] ? "刷新中…" : "刷新"; }
+    if (refresh) { refresh.disabled = !!state().loading[state().domain]; refresh.textContent = state().loading[state().domain] ? _t("刷新中…") : _t("刷新"); }
     focusSection();
   }
 
@@ -656,7 +673,7 @@
     adoptHash();
     const s = state();
     void load(s.domain);
-    const page = h("section", { class: "stats-app", "aria-label": "统计" },
+    const page = h("section", { class: "stats-app", "aria-label": _t("统计") },
       header(),
       h("div", { class: "stats-page" },
         domainTabs(),

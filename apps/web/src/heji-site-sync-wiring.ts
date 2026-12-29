@@ -17,6 +17,7 @@ const ACTIVE = new Set(['creating', 'running', 'waiting-input', 'stopping']);
 const FAILED = new Set(['failed', 'interrupted']);
 
 export async function createHejiSiteSync(input: {
+  backgroundModels?: import("./background-models.js").BackgroundModels;
   repo: string; stateFile: string; port: ModelInvocationPort; runtime: RuntimeSessionManager;
   balances: (providers: string[]) => Promise<ProviderBalance[]>;
   notify: (notice: ServiceNoticeInput) => unknown;
@@ -51,7 +52,7 @@ export async function createHejiSiteSync(input: {
     launch: ({ key, title, prompt, visible }) => launchPrioritizedSession({
       idempotencyKey: key, title, prompt, internal: !visible, label: '官网同步', actor: 'heji-site-sync',
       origin: originOf('harness.heji-site-sync')
-    }, { runtime, workspace: repo, balances: input.balances, log: message => console.warn(`[heji-site-sync] ${message}`) }),
+    }, { runtime, backgroundModels: input.backgroundModels, scene: "siteSync", workspace: repo, balances: input.balances, log: message => console.warn(`[heji-site-sync] ${message}`) }),
     session: (id) => {
       const binding = runtime.store.binding(id);
       return binding ? { active: ACTIVE.has(String(binding.status)), archived: !!binding.archived, failed: FAILED.has(String(binding.status)) } : undefined;

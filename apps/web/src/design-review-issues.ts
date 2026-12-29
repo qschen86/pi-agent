@@ -1,4 +1,4 @@
-import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 
@@ -18,6 +18,7 @@ export interface ReviewIssue {
   category: string;
   viewport?: string;
   theme?: string;
+  state?: string;
   where: string;
   message: string;
   fix?: string;
@@ -48,14 +49,15 @@ export interface PageIssues {
   /** 最近一次真的调了模型的评审。 */
   reviewedAt?: string;
   reviewId?: string;
-  /** 那次评审时这一页的截图：文件名 → sha256。 */
+  /** 实际送审且模型成功返回的截图：文件名 → sha256 与评审编号。旧版没有逐图凭据，不沿用。 */
   shots: Record<string, string>;
+  shotReviewIds?: Record<string, string>;
 }
 export interface IssueLedger { version: 1; pages: Record<string, PageIssues> }
 
 /** 给清单用的最小问题形状（与评审输出同字段）。 */
-export interface IssueFindingInput { severity: string; category: string; appId: string; route: string; viewport?: string; theme?: string; where: string; message: string; fix?: string; rule?: string }
-export interface PageShot { name: string; file: string }
+export interface IssueFindingInput { severity: string; category: string; appId: string; route: string; viewport?: string; theme?: string; state?: string; where: string; message: string; fix?: string; rule?: string }
+export interface PageShot { name: string; file: string; bytes?: Uint8Array }
 
 export const pageKey = (appId: string, route: string): string => `${appId}|${route}`;
 /** 回合末每页最多收几条新问题。 */
@@ -125,7 +127,7 @@ export function seedPageIssues(reviews: readonly LegacyReview[], appId: string, 
   if (!last || rows.slice(rows.indexOf(last) + 1).length >= 2) return page;
   for (const f of last.major) {
     page.issues.push({
-      id: `P${page.nextId++}`, category: f.category, ...(f.viewport ? { viewport: f.viewport } : {}), ...(f.theme ? { theme: f.theme } : {}),
+      id: `P${page.nextId++}`, category: f.category, ...(f.viewport ? { viewport: f.viewport } : {}), ...(f.theme ? { theme: f.theme } : {}), ...(f.state ? { state: f.state } : {}),
       where: f.where ?? "", message: f.message, ...(f.fix ? { fix: f.fix } : {}), ...(f.rule ? { rule: f.rule } : {}),
       firstAt: hits.find((h) => h.major.some((m) => sameIssue(m, f)))?.r.at ?? last.r.at, lastAt: last.r.at,
       seen: Math.max(1, hits.filter((h) => h.major.some((m) => sameIssue(m, f))).length), status: "open", reviewId: last.r.id,
@@ -147,27 +149,39 @@ export async function pageUnchanged(dir: string, page: PageIssues | undefined, s
   const store = pageDirOf(dir, pageKey(page.appId, page.route));
   for (const s of shots) {
     const was = page.shots[s.name];
-    if (!was) return false;
+    if (!was || !page.shotReviewIds?.[s.name]) return false;
     let now: string;
     try { now = sha256(s.file); } catch { return false; }
     if (now === was) continue;
     const copy = join(store, s.name);
     if (!diff || !existsSync(copy)) return false;
-    try { if ((await diff(copy, s.file)).ratio > SAME_SHOT_RATIO) return false; } catch { return false; }
+    try {
+      if (sha256(copy) !== was) return false;
+      const { ratio } = await diff(copy, s.file);
+      if (!Number.isFinite(ratio) || ratio < 0 || ratio > SAME_SHOT_RATIO) return false;
+    } catch { return false; }
   }
   return true;
 }
 
-/** 记下这次评审时这一页的截图（副本 + 哈希），旧的清掉。 */
-export function storePageShots(dir: string, page: PageIssues, shots: readonly PageShot[]): void {
+/** 只写模型实际看过的版本。分批评审保留其他批次已看的图，不信任旧版全页缓存。 */
+export function storePageShots(dir: string, page: PageIssues, shots: readonly PageShot[], merge = false): void {
   const store = pageDirOf(dir, pageKey(page.appId, page.route));
-  const next: Record<string, string> = {};
+  const ids = merge ? { ...page.shotReviewIds } : {};
+  const next = Object.fromEntries(Object.entries(page.shots).filter(([name]) => ids[name]));
   try {
     mkdirSync(store, { recursive: true });
-    for (const s of shots) { copyFileSync(s.file, join(store, s.name)); next[s.name] = sha256(s.file); }
+    for (const s of shots) {
+      if (!page.reviewId) continue;
+      const bytes = s.bytes ?? readFileSync(s.file);
+      writeFileSync(join(store, s.name), bytes);
+      next[s.name] = createHash("sha256").update(bytes).digest("hex");
+      ids[s.name] = page.reviewId;
+    }
     for (const n of readdirSync(store)) if (!(n in next)) rmSync(join(store, n), { force: true });
   } catch { /* 存不下副本：下次就当变了、重新评审 */ }
   page.shots = next;
+  page.shotReviewIds = ids;
 }
 
 /* ------------------------------ 把一次评审的结论记进清单 ------------------------------ */
@@ -178,7 +192,7 @@ export interface ApplyInput {
   reviewId: string;
   /** 模型对已知问题的回答：问题编号 → 结论。 */
   answers: ReadonlyMap<string, KnownAnswer>;
-  /** 这次评审实际交给模型的截图覆盖了哪些「视口-主题」；没看到对应截图的问题不改状态。 */
+  /** 这次评审实际交给模型的截图覆盖了哪些「视口-主题-状态」；没看到对应截图的问题不改状态。 */
   seen: ReadonlySet<string>;
   /** 模型新报的重要问题（这一页的）。 */
   fresh: readonly IssueFindingInput[];
@@ -194,7 +208,8 @@ export interface ApplyResult {
   gone: number;
 }
 
-const visible = (i: { viewport?: string; theme?: string }, seen: ReadonlySet<string>): boolean => !i.viewport || !i.theme || seen.has(`${i.viewport}-${i.theme}`);
+const visible = (i: ReviewIssue, seen: ReadonlySet<string>): boolean =>
+  !i.viewport || !i.theme || seen.has([i.viewport, i.theme, i.state].filter(Boolean).join("-"));
 
 export function applyReviewToPage(page: PageIssues, input: ApplyInput): ApplyResult {
   const touched = new Set<string>();
@@ -224,7 +239,7 @@ export function applyReviewToPage(page: PageIssues, input: ApplyInput): ApplyRes
       continue;
     }
     const issue: ReviewIssue = {
-      id: `P${page.nextId++}`, category: f.category, ...(f.viewport ? { viewport: f.viewport } : {}), ...(f.theme ? { theme: f.theme } : {}),
+      id: `P${page.nextId++}`, category: f.category, ...(f.viewport ? { viewport: f.viewport } : {}), ...(f.theme ? { theme: f.theme } : {}), ...(f.state ? { state: f.state } : {}),
       where: f.where ?? "", message: f.message, ...(f.fix ? { fix: f.fix } : {}), ...(f.rule ? { rule: f.rule } : {}),
       firstAt: input.at, lastAt: input.at, seen: 1, status: "open", reviewId: input.reviewId,
     };

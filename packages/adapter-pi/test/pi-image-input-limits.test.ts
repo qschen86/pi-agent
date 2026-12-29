@@ -67,3 +67,12 @@ describe("送给模型的图片预算", () => {
     expect(maxHeight).toBeLessThanOrEqual(1568);
   });
 });
+
+it("视觉评审的输出预算写入临时模型覆盖，其他模型不受影响", () => {
+  const rt = preparePiRuntime(dir("pi-budget-"), {
+    sourceAgentDir: source(), provider: "deepseek", outputBudget: { model: FLASH, tokens: 2048 }
+  });
+  expect(agentModels(rt.root)?.providers.deepseek.modelOverrides).toEqual({
+    [FLASH]: { maxTokens: 2048 }
+  });
+});

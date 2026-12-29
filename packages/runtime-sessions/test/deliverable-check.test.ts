@@ -7,11 +7,14 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { deliverableProblems, extractDeliverableRefs } from "../src/deliverable-check.js";
 import { ENFORCEMENT_PROMPT_MARK } from "../src/memory-enforcement.js";
 import { RuntimeSessionManager } from "../src/manager.js";
 import { FakeDriver, until, tick } from "./fake-driver.js";
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe("extractDeliverableRefs", () => {
   it("collects markdown links, inline-code paths and bare paths of deliverable types", () => {

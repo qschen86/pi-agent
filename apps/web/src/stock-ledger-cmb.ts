@@ -1,0 +1,10 @@
+// 公开版空桩：该应用不在公开版里（见 apps/web/src/app-manifest.mjs）。
+export function cleanMerchant():undefined{}
+export function validDate():undefined{}
+export function amountCents():undefined{}
+export function categoryOf():undefined{}
+export function mailHeaders():undefined{}
+export function parseCmb():undefined{}
+export function parseCmbPdf():undefined{}
+export function parseStatement():undefined{}
+export const categories=undefined,kinds=undefined,installmentReview=undefined;

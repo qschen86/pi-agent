@@ -1,6 +1,7 @@
+import { checkDriverStop } from "./driver-contract.js";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { homedir, tmpdir } from "node:os";
+import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ClaudeDriver, claudeUsageLimits, projectSessionMessage } from "../src/claude.js";
@@ -8,6 +9,7 @@ import type { ClaudeSdkPort } from "../src/claude.js";
 import { claudeProjectMemoryDirs } from "../src/chat-draft.js";
 import { CodexAppServerClient } from "../src/codex-client.js";
 import { CodexDriver, projectItem } from "../src/codex.js";
+import { CHAT_MODE_INSTRUCTIONS, chatModeInstructions } from "../src/platform-injection.js";
 import type { ApprovalDecision, DriverApproval, DriverEvent, TurnSink } from "../src/driver.js";
 import { bounded, redact } from "../src/redact.js";
 import type { UsageRecord } from "../src/types.js";
@@ -33,11 +35,11 @@ const drivers: CodexDriver[] = [];
 const codexFixtureRoots: string[] = [];
 afterEach(async () => { for (const d of drivers.splice(0)) d.shutdown(); await new Promise(r => setTimeout(r, 30)); for (const root of codexFixtureRoots.splice(0)) rmSync(root,{recursive:true,force:true}); });
 
-function codexDriver(scenario: string): CodexDriver {
+function codexDriver(scenario: string, extraEnv: Record<string, string> = {}, binaryPath: string = process.execPath): CodexDriver {
   const root = mkdtempSync(join(tmpdir(), "codex-fixture-")); codexFixtureRoots.push(root);
   const d = new CodexDriver({
-    binaryPath: process.execPath, evaluationRoot: join(root,"realms"),
-    clientFactory: (_bin, options) => new CodexAppServerClient({ binaryPath: process.execPath, args: [FAKE], cwd: options?.cwd, env: { ...(options?.env ?? process.env as Record<string,string>), FAKE_SCENARIO: scenario, ...(options?.cwd === options?.env?.TMPDIR && options ? {FAKE_BOOTSTRAP_SKILLS:"1"} : {}) } })
+    binaryPath, evaluationRoot: join(root,"realms"),
+    clientFactory: (_bin, options) => new CodexAppServerClient({ binaryPath: process.execPath, args: [FAKE], cwd: options?.cwd, env: { ...(options?.env ?? process.env as Record<string,string>), ...extraEnv, FAKE_SCENARIO: scenario, ...(options?.cwd === options?.env?.TMPDIR && options ? {FAKE_BOOTSTRAP_SKILLS:"1"} : {}) } })
   });
   drivers.push(d);
   return d;
@@ -60,6 +62,38 @@ describe("Codex 驱动 × 协议替身（F02）", () => {
     const r = await client.request("debug/instructions", {}) as { calls: Array<Record<string, unknown>> };
     expect(r.calls).toHaveLength(2);
     for (const entry of r.calls) expect(entry).toMatchObject({ sandbox, approvalPolicy, approvalsReviewer });
+  });
+
+  it("共享进程的 Codex 新建和续聊都把发起平台会话传给部署命令", async () => {
+    const d = codexDriver("normal");
+    const { sink } = recordingSink();
+    for (const [platformSessionId, nativeSessionId] of [["rt-one"], ["rt-two"], ["rt-one", "thr-1"]] as const) {
+      const h = await d.startTurn({
+        workspace: "/tmp", platformSessionId, ...(nativeSessionId ? { nativeSessionId } : {}),
+        prompt: "x", clientMessageId: nativeSessionId ?? platformSessionId,
+        env: { PI_PREVIEW_URL: "preview", PI_AGENT_RUNTIME_SESSION_ID: "stale" }
+      }, sink);
+      await h.done;
+    }
+    const client = (d as unknown as { client: CodexAppServerClient }).client;
+    const { calls } = await client.request("debug/instructions", {}) as { calls: unknown[] };
+    expect(calls).toMatchObject(["rt-one", "rt-two", "rt-one"].map(id => ({
+      config: { shell_environment_policy: { set: { PI_AGENT_RUNTIME_SESSION_ID: id, PI_PREVIEW_URL: "preview" } } }
+    })));
+  });
+
+  it("Codex 只有注入会话 Git 的线程禁用登录 shell，避免 macOS 重排 PATH", async () => {
+    const driver = codexDriver("normal");
+    const { sink } = recordingSink();
+    const path = "/host/scripts/session-bin:/usr/bin";
+    for (const env of [{ PATH: path }, { PATH: "/usr/bin" }]) {
+      const handle = await driver.startTurn({ workspace: "/tmp", platformSessionId: "rt-test", prompt: "x", clientMessageId: env.PATH, env }, sink);
+      await handle.done;
+    }
+    const client = (driver as unknown as { client: CodexAppServerClient }).client;
+    const { calls } = await client.request("debug/instructions", {}) as { calls: Array<{config: Record<string, unknown>}> };
+    expect(calls[0].config).toMatchObject({ allow_login_shell: false, shell_environment_policy: { set: { PATH: path } } });
+    expect(calls[1].config).not.toHaveProperty("allow_login_shell");
   });
 
   it("创建 thread、发 turn、流式合并、用量快照、续聊沿原 ID、历史回读同 key", async () => {
@@ -173,7 +207,7 @@ describe("Codex 驱动 × 协议替身（F02）", () => {
     const ha = await d.startTurn({ workspace: "/tmp", prompt: "A", clientMessageId: "ca" }, a.sink);
     const hb = await d.startTurn({ workspace: "/tmp", prompt: "B", clientMessageId: "cb" }, b.sink);
     await new Promise((r) => setTimeout(r, 30));
-    await ha.interrupt();
+    await checkDriverStop(d.kind, ha);
     expect((await ha.done).status).toBe("interrupted");
     let bDone = false;
     void hb.done.then(() => { bDone = true; });
@@ -204,6 +238,281 @@ describe("Codex 驱动 × 协议替身（F02）", () => {
     expect(r.status).toBe("interrupted");
     expect(r.reason).toContain("app-server 退出");
     expect(r.processEnded).toContain("app-server 进程已退出");
+  });
+});
+
+describe("Codex 问答出稿（权限档案 + 草稿规则钩子）", () => {
+  type Call = { method: string; threadId: string; sandbox?: string; permissions?: string; approvalPolicy?: unknown; approvalsReviewer?: string; developerInstructions?: string | null; config?: Record<string, any> };
+  const DRAFT_NOTE = chatModeInstructions("codex", true);
+  const repoWithDraft = () => {
+    const ws = realpathSync(mkdtempSync(join(tmpdir(), "codex-draft-"))); codexFixtureRoots.push(ws);
+    return { ws, draft: join(ws, ".ui-refinement-runs") };
+  };
+  const calls = async (d: CodexDriver) => ((await (d as unknown as { client: CodexAppServerClient }).client.request("debug/instructions", {})) as { calls: Call[] }).calls;
+  const turn = async (d: CodexDriver, ws: string, draft: string | undefined, extra: Record<string, unknown> = {}) => {
+    const rec = recordingSink(() => ({ approve: false, reason: "不该转给人" }));
+    const h = await d.startTurn({ workspace: ws, prompt: "出个稿", clientMessageId: `draft-${Math.random()}`, permissionMode: "read-only", roleInstructions: DRAFT_NOTE, ...(draft ? { chatDraft: { dir: draft } } : {}), ...extra }, rec.sink);
+    return { result: await h.done, out: rec.out };
+  };
+
+  it("只读档换成草稿区档案：仓库只读、仅草稿目录与私有记忆目录可写，带草稿规则钩子并信任它；续聊照样；不带草稿区的回合仍是只读沙箱", async () => {
+    const d = codexDriver("normal"), { ws, draft } = repoWithDraft();
+    expect((await turn(d, ws, draft)).result.status).toBe("completed");
+    expect((await turn(d, ws, draft, { nativeSessionId: "thr-1" })).result.status).toBe("completed");
+    expect((await turn(d, ws, undefined, { nativeSessionId: "thr-1" })).result.status).toBe("completed");
+    const codexHome = process.env["CODEX_HOME"] && isAbsolute(process.env["CODEX_HOME"]) ? process.env["CODEX_HOME"] : join(homedir(), ".codex");
+    const memDir = realpathSync(join(codexHome, "memories"));
+    const c = await calls(d);
+    expect(c.map((x) => x.method)).toEqual(["thread/start", "thread/resume", "thread/resume"]);
+    for (const x of c.slice(0, 2)) {
+      expect(x.permissions).toBe("pi_chat_draft");
+      // 档案和旧 sandbox 参数不能混用
+      expect(x.sandbox).toBeUndefined();
+      expect(x.approvalPolicy).toEqual({ granular: { sandbox_approval: true, rules: false, mcp_elicitations: true, request_permissions: false, skill_approval: false } });
+      expect(x.config!["default_permissions"]).toBe("pi_chat_draft");
+      expect(x.config!["permissions.pi_chat_draft"]).toEqual({ extends: ":read-only", filesystem: { ":tmpdir": "write", [draft]: "write", [memDir]: "write" }, network: { enabled: true } });
+      const hooks = x.config!["hooks.PreToolUse"][0].hooks as Array<{ command: string }>;
+      expect(hooks).toHaveLength(1);
+      expect(hooks[0]!.command).toContain("chat-draft-codex-hook.mjs");
+      expect(hooks[0]!.command).toContain(`'${draft}'`);
+      expect(hooks[0]!.command).toContain(`'${memDir}'`);
+      expect(Object.values(x.config!["hooks.state"] as Record<string, { trusted_hash: string }>)[0]!.trusted_hash).toMatch(/^sha256:[a-f0-9]{64}$/);
+      expect(x.developerInstructions).toBe(DRAFT_NOTE);
+    }
+    expect(c[2]).toMatchObject({ sandbox: "read-only", approvalPolicy: "never" });
+    expect(c[2]!.permissions).toBeUndefined();
+    expect(d.chatDraftAvailable()).toBe(true);
+  });
+
+  it("平台截图钩子和草稿规则钩子一起挂，两个都要可信", async () => {
+    const d = codexDriver("normal"), { ws, draft } = repoWithDraft();
+    await turn(d, ws, draft, { platformBrowser: { socketPath: "/tmp/b.sock", bridgePath: "/tmp/b.mjs", hookPath: "/tmp/shot-hook.mjs" } });
+    const c = (await calls(d))[0]!;
+    const hooks = (c.config!["hooks.PreToolUse"][0].hooks as Array<{ command: string }>).map((h) => h.command);
+    expect(hooks).toHaveLength(2);
+    expect(hooks[0]).toContain("/tmp/shot-hook.mjs");
+    expect(hooks[1]).toContain("chat-draft-codex-hook.mjs");
+    expect(Object.keys(c.config!["hooks.state"])).toHaveLength(2);
+    expect(c.config!["mcp_servers.platform_browser"]).toMatchObject({ default_tools_approval_mode: "approve" });
+    expect(c.permissions).toBe("pi_chat_draft");
+  });
+
+  it.each(["ask", "full-access"] as const)("能改文件的权限（%s）或群聊只读成员带了草稿区也不换档案", async (permissionMode) => {
+    const d = codexDriver("normal"), { ws, draft } = repoWithDraft();
+    await turn(d, ws, draft, { permissionMode });
+    await turn(d, ws, draft, { readOnlyRoom: true });
+    const c = await calls(d);
+    expect(c.map((x) => x.permissions)).toEqual([undefined, undefined]);
+    expect(c[1]).toMatchObject({ sandbox: "read-only" });
+  });
+
+  it.each([
+    ["draft-profile-ignored", /生效档案是 :read-only/],
+    ["draft-wide-roots", /可写目录不是只有草稿目录/],
+    ["draft-hook-untrusted", /草稿规则钩子没有启用/]
+  ] as const)("开会话后自检对不上（%s）：丢掉这个还没用过的会话，按纯只读重开，说明换回「先问再改」，之后不再试", async (scenario, why) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const d = codexDriver(scenario), { ws, draft } = repoWithDraft();
+      const first = await turn(d, ws, draft);
+      expect(first.result.status).toBe("completed");
+      const c = await calls(d);
+      expect(c.map((x) => [x.method, x.permissions, x.sandbox])).toEqual([["thread/start", "pi_chat_draft", undefined], ["thread/start", undefined, "read-only"]]);
+      expect(c[1]!.approvalPolicy).toBe("never");
+      expect(c[1]!.config?.["default_permissions"]).toBeUndefined();
+      expect(c[1]!.developerInstructions).toBe(CHAT_MODE_INSTRUCTIONS);
+      // 用户看到的是第二个会话；第一个已退订
+      expect([...new Set(first.out.native)]).toEqual(["thr-2"]);
+      const client = (d as unknown as { client: CodexAppServerClient }).client;
+      expect(((await client.request("debug/unsubscribed", {})) as { threads: string[] }).threads).toContain("thr-1");
+      expect(warn.mock.calls.flat().join("\n")).toMatch(why);
+      expect(d.chatDraftAvailable()).toBe(false);
+      await turn(d, ws, draft, { nativeSessionId: "thr-2" });
+      const again = (await calls(d)).at(-1)!;
+      expect(again).toMatchObject({ method: "thread/resume", sandbox: "read-only" });
+      expect(again.permissions).toBeUndefined();
+      expect(again.developerInstructions).toBe(CHAT_MODE_INSTRUCTIONS);
+      // 自检类失败用户无感：30 分钟后再试一次，偶发失败不会一直退回只读
+      const base = Date.now(), clock = vi.spyOn(Date, "now");
+      try {
+        clock.mockReturnValue(base + 29 * 60_000); expect(d.chatDraftAvailable()).toBe(false);
+        clock.mockReturnValue(base + 31 * 60_000); expect(d.chatDraftAvailable()).toBe(true);
+      } finally { clock.mockRestore(); }
+    } finally { warn.mockRestore(); }
+  });
+
+  it.each(["draft-start-rejects", "draft-hook-missing"] as const)("这版 Codex 不认档案 / 钩子登记不上（%s）：退回纯只读，回合照常完成", async (scenario) => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const d = codexDriver(scenario), { ws, draft } = repoWithDraft();
+      const first = await turn(d, ws, draft);
+      expect(first.result.status).toBe("completed");
+      const c = await calls(d);
+      expect(c).toHaveLength(1);
+      expect(c[0]).toMatchObject({ method: "thread/start", sandbox: "read-only", approvalPolicy: "never", developerInstructions: CHAT_MODE_INSTRUCTIONS });
+      expect(c[0]!.permissions).toBeUndefined();
+      expect(d.chatDraftAvailable()).toBe(false);
+    } finally { warn.mockRestore(); }
+  });
+
+  it("续聊时档案续不上：按纯只读再续同一个会话，不换会话", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const d = codexDriver("draft-profile-ignored"), { ws, draft } = repoWithDraft();
+      await turn(d, ws, undefined);
+      const second = await turn(d, ws, draft, { nativeSessionId: "thr-1" });
+      expect(second.result.status).toBe("completed");
+      expect(second.out.native).toEqual(["thr-1"]);
+      const c = await calls(d);
+      expect(c.map((x) => [x.method, x.threadId, x.permissions, x.sandbox])).toEqual([
+        ["thread/start", "thr-1", undefined, "read-only"], ["thread/resume", "thr-1", "pi_chat_draft", undefined], ["thread/resume", "thr-1", undefined, "read-only"]
+      ]);
+      expect(d.chatDraftAvailable()).toBe(false);
+    } finally { warn.mockRestore(); }
+  });
+
+  it("档案回合连续两轮没有输出就失败：之后退回纯只读；Codex 升级（二进制变了）后重新试", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const root = mkdtempSync(join(tmpdir(), "codex-bin-")); codexFixtureRoots.push(root);
+      const bin = join(root, "codex"); writeFileSync(bin, "#!/bin/sh\necho codex-cli 0.0.1\n", { mode: 0o755 });
+      const d = codexDriver("draft-quiet-fail", {}, bin), { ws, draft } = repoWithDraft();
+      expect((await turn(d, ws, draft)).result).toMatchObject({ status: "failed", reason: "failed to load workspace requirements" });
+      expect(d.chatDraftAvailable()).toBe(true);
+      expect((await turn(d, ws, draft, { nativeSessionId: "thr-1" })).result.status).toBe("failed");
+      expect(d.chatDraftAvailable()).toBe(false);
+      expect((await turn(d, ws, draft, { nativeSessionId: "thr-1" })).result.status).toBe("completed");
+      const last = (await calls(d)).at(-1)!;
+      expect(last).toMatchObject({ method: "thread/resume", sandbox: "read-only", developerInstructions: CHAT_MODE_INSTRUCTIONS });
+      // 回合失败用户看得到：不按时间重试，只等 Codex 升级
+      const base = Date.now(), clock = vi.spyOn(Date, "now").mockReturnValue(base + 24 * 3600_000);
+      try { expect(d.chatDraftAvailable()).toBe(false); } finally { clock.mockRestore(); }
+      const later = new Date(Date.now() + 60_000); utimesSync(bin, later, later);
+      expect(d.chatDraftAvailable()).toBe(true);
+    } finally { warn.mockRestore(); }
+  });
+
+  it("有输出的失败（比如额度用尽）不算档案不可用", async () => {
+    const d = codexDriver("quota"), { ws, draft } = repoWithDraft();
+    expect((await turn(d, ws, draft)).result.status).toBe("failed");
+    expect((await turn(d, ws, draft, { nativeSessionId: "thr-1" })).result.status).toBe("failed");
+    expect(d.chatDraftAvailable()).toBe(true);
+  });
+
+  const SKILL_SCRIPTS = join(dirname(fileURLToPath(import.meta.url)), "../../../skills/platform/ui-design-refinement/scripts");
+  const approvals = async (d: CodexDriver) => ((await (d as unknown as { client: CodexAppServerClient }).client.request("debug/approvals", {})) as { responses: Array<Record<string, unknown>> }).responses;
+  it.each([
+    ["导出真实页面", (ws: string) => `/bin/zsh -lc 'node ${SKILL_SCRIPTS}/capture-page.mjs --run ui-20261216-1300-ab12 --route "#/" --out ${ws}/.ui-refinement-runs/ui-20261216-1300-ab12/proto/real.html'`, {}, "accept"],
+    ["停预览", () => `node ${SKILL_SCRIPTS}/start-target.mjs --stop --run ui-20261216-1300-ab12`, {}, "accept"],
+    ["别的命令", () => "npm test", {}, "decline"],
+    ["出稿脚本后面接了别的命令", (ws: string) => `node ${SKILL_SCRIPTS}/capture-page.mjs --out ${ws}/.ui-refinement-runs/r/a.html && git push`, {}, "decline"],
+    ["起页面服务（沙箱里能跑，不用出去）", () => `node ${SKILL_SCRIPTS}/start-target.mjs --app heji-web --run ui-20261216-1300-ab12`, {}, "decline"],
+    ["联网申请", () => `node ${SKILL_SCRIPTS}/start-target.mjs --stop --run ui-20261216-1300-ab12`, { FAKE_APPROVAL_NETWORK: "1" }, "decline"],
+    ["补丁写文件申请", () => `node ${SKILL_SCRIPTS}/start-target.mjs --stop --run ui-20261216-1300-ab12`, { FAKE_APPROVAL_METHOD: "item/fileChange/requestApproval" }, "decline"]
+  ] as const)("申请到沙箱外执行 · %s：平台按规则直接答，不转给人", async (_name, command, env, decision) => {
+    const { ws, draft } = repoWithDraft();
+    const d = codexDriver("approval", { FAKE_APPROVAL_COMMAND: command(ws), ...env });
+    const { result, out } = await turn(d, ws, draft);
+    expect(result.status).toBe("completed");
+    expect(out.approvals).toHaveLength(0);
+    expect(out.statuses).not.toContain("waiting-input");
+    expect(await approvals(d)).toEqual([{ decision }]);
+  });
+
+  it("不是问答出稿的回合：同样的申请照旧转给人批", async () => {
+    const { ws } = repoWithDraft();
+    const d = codexDriver("approval", { FAKE_APPROVAL_COMMAND: `node ${SKILL_SCRIPTS}/start-target.mjs --stop --run ui-20261216-1300-ab12` });
+    const { out } = await turn(d, ws, undefined, { permissionMode: "ask" });
+    expect(out.approvals).toHaveLength(1);
+    expect(await approvals(d)).toEqual([{ decision: "decline" }]);
+  });
+});
+
+describe("Codex 加速", () => {
+  async function setup(legacySchema = false) {
+    const root = mkdtempSync(join(tmpdir(), "codex-speed-")); codexFixtureRoots.push(root);
+    const bin = join(root, "codex");
+    writeFileSync(bin, `#!/bin/sh
+set -eu
+if [ "$1" = "--version" ]; then echo codex-cli; exit 0; fi
+[ "$4" = "--out" ] && [ -d "$5" ] || exit 1
+mkdir -p "$5/v2"
+for params in ThreadStartParams ThreadResumeParams ${legacySchema ? "" : "TurnStartParams"}; do
+  echo '{"properties":{"serviceTier":{"type":["string","null"]}}}' > "$5/v2/$params.json"
+done
+`, { mode: 0o755 });
+    const d = codexDriver("normal", {}, bin);
+    const client = await (d as unknown as { ensureClient(): Promise<CodexAppServerClient> }).ensureClient();
+    const request = client.request.bind(client);
+    const settings = { auth: "chatgpt", enabled: true, threadEnabled: true, model: "gpt-fake" };
+    const rpc = vi.spyOn(client, "request").mockImplementation(async (method, params, timeout) => {
+      if (method === "account/read") return { account: { type: settings.auth } };
+      if (method === "experimentalFeature/list") return { data: [{
+        name: "fast_mode", enabled: settings.enabled && (!(params as { threadId?: string }).threadId || settings.threadEnabled)
+      }] };
+      if (method === "model/list") return { data: [
+        { id: "gpt-fake", isDefault: true, serviceTiers: [{ id: "priority", name: "Fast" }] },
+        { id: "legacy", additionalSpeedTiers: ["fast"] },
+        { id: "limited", serviceTiers: [], additionalSpeedTiers: ["fast"] },
+        { id: "other", serviceTiers: [{ id: "ultrafast" }] }
+      ] };
+      const result = await request(method, params, timeout);
+      if (method === "thread/start" || method === "thread/resume") {
+        // 正在被同一 app-server 加载的线程可能仍回报上轮档位。
+        const tier = method === "thread/resume" ? "priority" : (params as { serviceTier?: string | null }).serviceTier;
+        return { ...result as object, model: settings.model, serviceTier: tier };
+      }
+      return result;
+    });
+    const start = (speed?: "standard" | "fast", nativeSessionId?: string) => d.startTurn({
+      workspace: root, prompt: "x", clientMessageId: "speed", effort: "high", nativeSessionId, speed
+    }, recordingSink().sink);
+    return { d, rpc, settings, start };
+  }
+
+  it("按账号、功能开关和模型目录判断，只有旧目录才回退到 additionalSpeedTiers", async () => {
+    const { d, settings } = await setup();
+    const supported = async () => (await d.probe()).models.filter(m => m.supportsFast).map(m => m.id);
+    expect(await supported()).toEqual(["gpt-fake", "legacy"]);
+    settings.enabled = false;
+    expect(await supported()).toEqual([]);
+    settings.enabled = true;
+    settings.auth = "apiKey";
+    expect(await supported()).toEqual([]);
+  });
+
+  it("新建和续聊都显式传速度，切回标准清除旧档位，推理强度保持独立", async () => {
+    const { rpc, start } = await setup();
+    await (await start("fast")).done;
+    await (await start("standard", "thr-1")).done;
+    await (await start("fast", "thr-1")).done;
+    await (await start()).done;
+    const calls = (method: string) => rpc.mock.calls.filter(([name]) => name === method).map(([, params]) => params);
+    expect(calls("thread/start")).toMatchObject([{ serviceTier: "priority" }, { serviceTier: null }]);
+    expect(calls("thread/resume")).toMatchObject([{ serviceTier: null }, { serviceTier: "priority" }]);
+    expect(calls("turn/start")).toMatchObject(["priority", null, "priority", null].map(serviceTier => ({ serviceTier, effort: "high" })));
+  });
+
+  it("旧协议缺少 turn/start 速度字段时不展示加速，标准回合不带新参数", async () => {
+    const { d, rpc, start } = await setup(true);
+    expect((await d.probe()).models.some(m => m.supportsFast)).toBe(false);
+    await (await start()).done;
+    for (const [method, params] of rpc.mock.calls) {
+      if (method === "thread/start" || method === "turn/start") expect(params).not.toHaveProperty("serviceTier");
+    }
+  });
+
+  it("加速派发前再核对登录和原生实际模型，切换账号或模型后不误发", async () => {
+    const { rpc, settings, start } = await setup();
+    settings.auth = "apiKey";
+    await expect(start("fast")).rejects.toMatchObject({ notExecuted: true });
+    settings.auth = "chatgpt";
+    settings.model = "limited";
+    await expect(start("fast")).rejects.toMatchObject({ notExecuted: true });
+    settings.model = "gpt-fake";
+    settings.threadEnabled = false;
+    await expect(start("fast")).rejects.toMatchObject({ notExecuted: true });
+    expect(rpc.mock.calls.some(([method]) => method === "turn/start")).toBe(false);
   });
 });
 
@@ -379,291 +688,6 @@ function fakeSdk(script: (prompt: AsyncIterable<unknown>, options: Record<string
   };
 }
 
-describe("Claude 插话（追加到输入流，合并进本轮）", () => {
-  const ORIG = "11111111-1111-4111-8111-111111111111", STEER = "22222222-2222-4222-8222-222222222222";
-  it("合并进来时（command_lifecycle started）即报送达；本轮结果出来后拒绝新插话", async () => {
-    const seen: unknown[] = [];
-    const sdk = fakeSdk(async function* (prompt, options) {
-      const it = prompt[Symbol.asyncIterator]();
-      seen.push((await it.next()).value);
-      yield { type: "system", subtype: "init", session_id: options["sessionId"], model: "m" };
-      const steer = (await it.next()).value as { uuid: string; message: { content: unknown } };
-      seen.push(steer);
-      yield { type: "command_lifecycle", command_uuid: steer.uuid, state: "queued" };
-      yield { type: "command_lifecycle", command_uuid: steer.uuid, state: "started" };
-      yield { type: "assistant", message: { id: "m1", content: [{ type: "text", text: "alpha BANANA" }] } };
-      yield { type: "result", subtype: "success", is_error: false, result: "alpha BANANA", user_message_uuids: [ORIG, steer.uuid] };
-      await it.next();
-    });
-    const d = new ClaudeDriver({ sdk });
-    const { sink, out } = recordingSink(); const delivered: string[] = [];
-    const h = await d.startTurn({ workspace: "/tmp", prompt: "x", clientMessageId: ORIG }, { ...sink, steerDelivered: (id) => { delivered.push(id); out.events.push({ key: `delivered:${id}` } as DriverEvent); } });
-    await h.steer!({ clientMessageId: STEER, prompt: "加一句 BANANA" });
-    await expect.poll(() => delivered).toEqual([STEER]);
-    expect(seen[1]).toMatchObject({ type: "user", uuid: STEER, message: { role: "user", content: "加一句 BANANA" } });
-    // 送达先于本轮的最终回复
-    const at = (pred: (e: DriverEvent) => boolean) => out.events.findIndex(pred);
-    await expect.poll(() => at(e => e.role === "assistant" && e.kind === "message")).toBeGreaterThan(-1);
-    expect(at(e => e.key === `delivered:${STEER}`)).toBeLessThan(at(e => e.role === "assistant" && e.kind === "message"));
-    await expect.poll(async () => { try { await h.steer!({ clientMessageId: "33333333-3333-4333-8333-333333333333", prompt: "late" }); return "accepted"; } catch (e) { return (e as Error).message; } }).toContain("本轮已在结束");
-    expect((await h.done).status).toBe("completed");
-  });
-
-  it("结果出来时插话还没合并：保持本轮运行，等 Claude 处理完它（result 带它的 uuid）才收尾", async () => {
-    let release!: () => void; const gate = new Promise<void>(r => { release = r; });
-    const sdk = fakeSdk(async function* (prompt, options) {
-      const it = prompt[Symbol.asyncIterator]();
-      await it.next();
-      yield { type: "system", subtype: "init", session_id: options["sessionId"], model: "m" };
-      await gate;
-      const steer = (await it.next()).value as { uuid: string };
-      yield { type: "assistant", message: { id: "m1", content: [{ type: "text", text: "first" }] } };
-      yield { type: "result", subtype: "success", is_error: false, result: "first", user_message_uuids: [ORIG] };
-      await new Promise(r => setTimeout(r, 2000)); // 超过平台 1.5 秒的静默收尾窗口
-      yield { type: "assistant", message: { id: "m2", content: [{ type: "text", text: "follow-up" }] } };
-      yield { type: "result", subtype: "success", is_error: false, result: "follow-up", user_message_uuids: [steer.uuid] };
-      await it.next();
-    });
-    const d = new ClaudeDriver({ sdk });
-    const { sink } = recordingSink(); const delivered: string[] = [];
-    const h = await d.startTurn({ workspace: "/tmp", prompt: "x", clientMessageId: ORIG }, { ...sink, steerDelivered: (id) => delivered.push(id) });
-    await h.steer!({ clientMessageId: STEER, prompt: "late but accepted" });
-    release();
-    const r = await h.done;
-    expect(r.status).toBe("completed");
-    expect(delivered).toEqual([STEER]);
-  });
-});
-
-describe("Claude 驱动 × SDK 替身（F03）", () => {
-  it.each(["default", "acceptEdits", "plan", "bypassPermissions"] as const)("Claude 创建时的 %s 传给 SDK，续聊保持模式", async (permissionMode) => {
-    const sdk = fakeSdk(async function* (_prompt, options) {
-      yield { type: "system", subtype: "init", session_id: options["sessionId"] ?? options["resume"], model: "m" };
-      yield { type: "result", subtype: "success", is_error: false, result: "ok" };
-    });
-    const d = new ClaudeDriver({ sdk });
-    const { sink } = recordingSink();
-    const first = await d.startTurn({ workspace: "/tmp", prompt: "x", clientMessageId: "cc-1", permissionMode }, sink);
-    await first.done;
-    const nativeId = String(sdk.calls[0]!["sessionId"]);
-    const next = await d.startTurn({ nativeSessionId: nativeId, workspace: "/tmp", prompt: "y", clientMessageId: "cc-2", permissionMode }, sink);
-    await next.done;
-    for (const options of sdk.calls) {
-      expect(options["permissionMode"]).toBe(permissionMode);
-      if (permissionMode === "bypassPermissions") expect(options["allowDangerouslySkipPermissions"]).toBe(true);
-    }
-    d.shutdown();
-  });
-
-  it("预分配 ID、default 权限、环境允许列表；流式片段与完整消息同 key；canUseTool 只放行一次", async () => {
-    const sdk = fakeSdk(async function* (prompt, options) {
-      const it = (prompt as AsyncIterable<{ uuid: string; message: { content: string } }>)[Symbol.asyncIterator]();
-      const first = await it.next();
-      yield { type: "system", subtype: "init", session_id: options["sessionId"], model: "claude-sonnet-5" };
-      yield { type: "stream_event", event: { type: "message_start", message: { id: "msg_A" } } };
-      yield { type: "stream_event", event: { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "收到" } } };
-      yield { type: "assistant", message: { id: "msg_A", model: "claude-sonnet-5", content: [{ type: "text", text: `收到：${first.value!.message.content}` }], usage: { input_tokens: 3, output_tokens: 1, cache_read_input_tokens: 10, cache_creation_input_tokens: 2 } }, parent_tool_use_id: null };
-      // 最终输出 token 在 message_delta 里；之后再来的旧快照不能把它改小
-      yield { type: "stream_event", event: { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 40 } } };
-      yield { type: "assistant", message: { id: "msg_A", model: "claude-sonnet-5", content: [{ type: "text", text: "补充" }], usage: { input_tokens: 3, output_tokens: 1, cache_read_input_tokens: 10, cache_creation_input_tokens: 2 } }, parent_tool_use_id: null };
-      const canUse = options["canUseTool"] as (n: string, i: unknown, o: Record<string, unknown>) => Promise<{ behavior: string; updatedPermissions?: unknown }>;
-      const decision = await canUse("Bash", { command: "rm -rf /tmp/x" }, { signal: new AbortController().signal, toolUseID: "toolu_9", requestId: "req_9", title: "Claude 想运行 rm" });
-      yield { type: "rate_limit_event", rate_limit_info: { status: "allowed", rateLimitType: "five_hour", utilization: 0.31, resetsAt: 1790843529 } };
-      yield { type: "result", subtype: "success", is_error: false, uuid: "res-1", usage: { input_tokens: 3, output_tokens: 4 }, total_cost_usd: 0.01, result: decision.behavior };
-    });
-    const d = new ClaudeDriver({ sdk });
-    const rl: unknown[] = [];
-    const { sink, out } = recordingSink((r) => ({ approve: r.action.startsWith("Bash"), reason: "" }));
-    sink.rateLimit = (s) => { rl.push(s); };
-    const h = await d.startTurn({ platformSessionId: "ps-claude-1", workspace: "/tmp", prompt: "你好", clientMessageId: "11111111-1111-1111-1111-111111111111", presetSessionId: "22222222-2222-2222-2222-222222222222", effort: "high" }, sink);
-    const r = await h.done;
-    expect(r.status).toBe("completed");
-    const opts = sdk.calls[0]!;
-    expect(opts["sessionId"]).toBe("22222222-2222-2222-2222-222222222222");
-    expect(opts["permissionMode"]).toBe("default");
-    expect(opts["effort"]).toBe("high");
-    expect(opts["allowDangerouslySkipPermissions"]).toBeUndefined();
-    const env = opts["env"] as Record<string, string>;
-    expect(Object.keys(env).some((k) => /API_KEY|TOKEN|SECRET/.test(k))).toBe(false);
-    // 会话里的命令（deploy-gui.sh --when-idle）据此回发部署结果
-    expect(env["PI_AGENT_RUNTIME_SESSION_ID"]).toBe("ps-claude-1");
-    // claude.ai 连接器每轮开头重连会让首个请求 tools 与轮内不一致，整段 prompt cache 失效
-    expect(env["ENABLE_CLAUDEAI_MCP_SERVERS"]).toBe("false");
-    expect(out.native).toEqual(["22222222-2222-2222-2222-222222222222"]);
-    expect(out.models).toEqual(["claude-sonnet-5"]);
-    const texts = out.events.filter((e) => e.key === "claude:text:msg_A:0");
-    expect(texts[0]!.partial).toBe(true);
-    expect(texts.at(-1)).toMatchObject({ partial: false, text: "收到：你好" });
-    expect(out.approvals[0]!.title).toBe("Claude 想运行 rm");
-    const reqs = out.usage.filter((u) => u.usageScope === "request");
-    expect(reqs.at(-1)).toMatchObject({ requestId: "msg_A", input: 3, output: 40, cachedInput: 10, cacheCreation: 2 });
-    expect(summarizeUsage(reqs).totals.output).toBe(40);
-    expect((rl[0] as { windows: Array<{ usedPercent: number }> }).windows[0]!.usedPercent).toBe(31);
-  });
-
-  it("AskUserQuestion 变成选项面板：答案以题干为键写进 updatedInput.answers，多选逗号连接，跳过则拒绝", async () => {
-    const asked = { questions: [
-      { question: "用哪个库？", header: "库", multiSelect: false, options: [{ label: "dayjs", description: "轻量" }, { label: "luxon", description: "完整" }] },
-      { question: "要哪些功能？", header: "功能", multiSelect: true, options: [{ label: "时区", description: "" }, { label: "相对时间", description: "" }] }
-    ] };
-    const results: Array<Record<string, unknown>> = [];
-    const sdk = fakeSdk(async function* (prompt, options) {
-      await (prompt as AsyncIterable<unknown>)[Symbol.asyncIterator]().next();
-      yield { type: "system", subtype: "init", session_id: options["sessionId"], model: "claude-sonnet-5" };
-      const canUse = options["canUseTool"] as (n: string, i: unknown, o: Record<string, unknown>) => Promise<Record<string, unknown>>;
-      results.push(await canUse("AskUserQuestion", asked, { signal: new AbortController().signal, toolUseID: "toolu_q1", requestId: "req_q1" }));
-      results.push(await canUse("AskUserQuestion", asked, { signal: new AbortController().signal, toolUseID: "toolu_q2" }));
-      results.push(await canUse("AskUserQuestion", { questions: [] }, { signal: new AbortController().signal, toolUseID: "toolu_q3" }));
-      yield { type: "result", subtype: "success", is_error: false, uuid: "res-q", usage: { input_tokens: 1, output_tokens: 1 } };
-    });
-    const d = new ClaudeDriver({ sdk });
-    let n = 0;
-    const { sink, out } = recordingSink((r) => n++ === 0 ? { approve: true, reason: "", answers: { q1: ["luxon"], q2: ["时区", "相对时间"] } } : { approve: false, reason: "用户跳过" });
-    const h = await d.startTurn({ workspace: "/tmp", prompt: "选库", clientMessageId: "33333333-3333-3333-3333-333333333333" }, sink);
-    expect((await h.done).status).toBe("completed");
-    expect(out.approvals).toHaveLength(2); // 空题目不会到平台
-    expect(out.approvals[0]).toMatchObject({ kind: "question", questions: [
-      { id: "q1", header: "库", multiSelect: false, allowOther: true, options: [{ label: "dayjs", description: "轻量" }, { label: "luxon", description: "完整" }] },
-      { id: "q2", multiSelect: true }
-    ] });
-    expect(results[0]).toMatchObject({ behavior: "allow", updatedInput: { questions: asked.questions, answers: { "用哪个库？": "luxon", "要哪些功能？": "时区, 相对时间" } } });
-    expect(results[1]).toMatchObject({ behavior: "deny", message: "用户跳过" });
-    expect(results[2]).toMatchObject({ behavior: "deny" });
-  });
-
-  it("恢复时先来上一轮后台任务的 result：本轮不提前结束，以带本轮 uuid 的 result 为准，进程退出才结束", async () => {
-    const sdk = fakeSdk(async function* (_prompt, options) {
-      yield { type: "system", subtype: "init", session_id: options["resume"], model: "claude-sonnet-5" };
-      // 上一轮后台任务的结算：不属于本轮
-      yield { type: "result", subtype: "success", is_error: false, uuid: "r-old", user_message_uuids: ["previous-turn"], usage: { input_tokens: 1, output_tokens: 1 } };
-      yield { type: "system", subtype: "session_state_changed", state: "running" };
-      yield { type: "assistant", message: { id: "msg_B", model: "claude-sonnet-5", content: [{ type: "text", text: "1 2 3" }], usage: { input_tokens: 2, output_tokens: 9 } }, parent_tool_use_id: null };
-      yield { type: "result", subtype: "error_during_execution", is_error: true, uuid: "r-mine", user_message_uuids: ["cm-mine"], errors: ["boom"], usage: { input_tokens: 2, output_tokens: 9 } };
-    });
-    const d = new ClaudeDriver({ sdk });
-    const { sink, out } = recordingSink();
-    const h = await d.startTurn({ nativeSessionId: "sess-1", workspace: "/tmp", prompt: "数数", clientMessageId: "cm-mine" }, sink);
-    const r = await h.done;
-    expect(r).toMatchObject({ status: "failed", reason: "boom" });
-    // 本轮的回答在结束前已投影
-    expect(out.events.some((e) => e.key === "claude:text:msg_B:0" && e.text === "1 2 3")).toBe(true);
-  });
-
-  it("本轮结果之后还有后台任务：保持运行，任务完成、Claude 回复后才结束", async () => {
-    let inputClosedAt = 0; let bgDoneAt = 0;
-    const sdk = fakeSdk(async function* (prompt, options) {
-      const it = (prompt as AsyncIterable<unknown>)[Symbol.asyncIterator]();
-      await it.next();
-      void it.next().then(() => { inputClosedAt = Date.now(); });
-      yield { type: "system", subtype: "init", session_id: options["sessionId"], model: "m" };
-      yield { type: "system", subtype: "task_started", task_id: "t1", is_backgrounded: true, description: "sleep 20" };
-      yield { type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "t1", task_type: "bash", description: "sleep" }] };
-      yield { type: "assistant", message: { id: "msg_1", content: [{ type: "text", text: "后台运行中" }] }, parent_tool_use_id: null };
-      yield { type: "result", subtype: "success", is_error: false, uuid: "r1", user_message_uuids: ["cm-bg"] };
-      await new Promise((r) => setTimeout(r, 1800)); // 比静默窗口长：后台任务未结束不能关输入
-      bgDoneAt = Date.now();
-      yield { type: "system", subtype: "background_tasks_changed", tasks: [] };
-      yield { type: "system", subtype: "task_notification", task_id: "t1", status: "completed", output_file: "/tmp/x", summary: "slept" };
-      yield { type: "assistant", message: { id: "msg_2", content: [{ type: "text", text: "slept" }] }, parent_tool_use_id: null };
-      yield { type: "result", subtype: "success", is_error: false, uuid: "r2" };
-      while (!inputClosedAt) await new Promise((r) => setTimeout(r, 20)); // 真 CLI：输入关闭才退出
-    });
-    const d = new ClaudeDriver({ sdk });
-    const { sink, out } = recordingSink();
-    const h = await d.startTurn({ workspace: "/tmp", prompt: "后台 sleep", clientMessageId: "cm-bg" }, sink);
-    const r = await h.done;
-    expect(r.status).toBe("completed");
-    expect(inputClosedAt).toBeGreaterThan(bgDoneAt);
-    expect(out.events.some((e) => e.key === "claude:text:msg_2:0" && e.text === "slept")).toBe(true);
-    expect(out.events.filter((e) => e.key === "claude:task:t1").at(-1)!.text).toContain("后台任务完成");
-    const tasks = out.events.filter(e => e.key === "claude:task:t1");
-    expect(tasks[0].backgroundTask).toMatchObject({ id: "t1", status: "running", description: "sleep 20" });
-    expect(tasks.at(-1)!.backgroundTask).toMatchObject({ status: "completed", startedAt: tasks[0].backgroundTask!.startedAt, description: "sleep 20" });
-    expect(Date.parse(tasks.at(-1)!.backgroundTask!.endedAt!)).toBeGreaterThanOrEqual(Date.parse(tasks[0].backgroundTask!.startedAt!));
-  }, 15_000);
-
-  it("续聊用 resume 沿原 ID；返回另一个 ID 时拒绝改绑", async () => {
-    const sdk = fakeSdk(async function* () { yield { type: "system", subtype: "init", session_id: "different", model: "m" }; });
-    const d = new ClaudeDriver({ sdk });
-    const { sink } = recordingSink();
-    await expect(d.startTurn({ nativeSessionId: "orig", workspace: "/tmp", prompt: "x", clientMessageId: "c" }, sink)).rejects.toThrow(/不静默改绑/);
-    expect(sdk.calls[0]!["resume"]).toBe("orig");
-  });
-
-  it("进程启动即失败：抛出带阶段的错误", async () => {
-    const sdk = fakeSdk(async function* () { throw new Error("not logged in"); });
-    const d = new ClaudeDriver({ sdk });
-    const { sink } = recordingSink();
-    await expect(d.startTurn({ workspace: "/tmp", prompt: "x", clientMessageId: "c" }, sink)).rejects.toMatchObject({ stage: "create" });
-  });
-
-  it("历史：授权根过滤；拆块记录按 message.id 序号合并；同一请求的用量只计一次；HTML 原样当文本", async () => {
-    const d = new ClaudeDriver({ sdk: fakeSdk(async function* () { /* 无 */ }) });
-    const list = await d.listHistory({ roots: ["/tmp"], limit: 10 });
-    expect(list.items.map((i) => i.nativeSessionId)).toEqual(["s-in"]);
-    expect(list.items[0]!.status).toBe("unknown");
-    const h = await d.readHistory("s-in", { workspace: "/tmp" });
-    const keys = h.events.map((e) => e.key);
-    expect(keys).toEqual(["user:u1", "claude:text:msg_1:0", "claude:text:msg_1:1", "claude:tool:toolu_1", "claude:tool:toolu_1"]);
-    expect(h.events[1]).toMatchObject({ kind: "reasoning", availability: "redacted" });
-    expect(h.events[2]!.text).toBe("<script>alert(1)</script>好的");
-    const s = summarizeUsage(h.usage);
-    expect(s.totals).toMatchObject({ input: 5, output: 7, cachedInput: 100 });
-    expect(s.requestCount).toBe(1);
-  });
-
-  it("does not report an account identity when SDK initialization has no login", async () => {
-    const sdk = fakeSdk(async function* () {});
-    const query = sdk.query;
-    sdk.query = ((args: Parameters<typeof query>[0]) => {
-      const q = query(args);
-      q.initializationResult = async () => ({ account: { apiProvider: "firstParty", tokenSource: "none", apiKeySource: "none" }, models: [] }) as never;
-      return q;
-    }) as typeof query;
-    const d = new ClaudeDriver({ sdk });
-    d.settingsSummary = async () => ["fake"];
-    const p = await d.probe();
-    expect(p.state).toBe("needs-login");
-    expect(p.identity).toBeUndefined();
-  });
-
-  it.each([
-    ["fresh endpoint", { rate_limits_available: true, rate_limits: { model_scoped: [], five_hour: { utilization: 20, resets_at: null } }, subscription_type: "pro" }, true],
-    ["cached usage", { rate_limits_available: true, rate_limits: { five_hour: { utilization: 20, resets_at: null } }, subscription_type: "pro" }, false],
-    ["unavailable usage", { rate_limits_available: false, rate_limits: null, subscription_type: "pro" }, false],
-    ["403", new Error("403 Request not allowed"), false],
-    ["401", new Error("401 OAuth access token has expired"), false],
-    ["network failure", new Error("fetch failed"), false]
-  ])("only proves authentication from a fresh usage endpoint response: %s", async (_name, response, verified) => {
-    const sdk = fakeSdk(async function* () {}), query = sdk.query;
-    sdk.query = ((args: Parameters<typeof query>[0]) => {
-      const q = query(args);
-      q.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async () => {
-        if (response instanceof Error) throw response;
-        return response as never;
-      };
-      return q;
-    }) as typeof query;
-    const d = new ClaudeDriver({ sdk });
-    d.settingsSummary = async () => ["fake"];
-    expect((await d.probe()).authVerified === true).toBe(verified);
-  });
-
-  it("探测：订阅登录、模型列表、额度（实验接口，0-100）", async () => {
-    const d = new ClaudeDriver({ sdk: fakeSdk(async function* () { /* 无 */ }) });
-    d.settingsSummary = async () => ["fake"];
-    const p = await d.probe();
-    expect(p.state).toBe("executable");
-    expect(p.identity!.stableAccountId).toBeUndefined();
-    expect(p.identity!.summary).toContain("q***@example.com");
-    expect(p.models.map((m) => m.id)).toEqual(["default", "sonnet"]);
-    expect(p.models[1]!.efforts).toEqual(["low", "high"]);
-    expect(p.models[0]!.efforts).toBeUndefined();
-    expect(p.rateLimit).toMatchObject({ experimental: true, available: true });
-    expect(p.rateLimit!.windows[0]).toMatchObject({ label: "5 小时窗口", usedPercent: 23 });
-  });
-});
-
 describe("脱敏、截断与用量口径（V28-13/14/17）", () => {
   it("常见密钥被遮住，正文保留", () => {
     const r = redact("export ANTHROPIC_API_KEY=sk-ant-api03-abcdefghijklmnopqrstuvwx\nAuthorization: Bearer abcdefghijklmnopqrstuvwxyz0123\nghp_abcdefghijklmnopqrstuvwxyz0123 普通文本");
@@ -682,10 +706,6 @@ describe("脱敏、截断与用量口径（V28-13/14/17）", () => {
     expect(d.unattributed).toBe(1);
   });
 
-  it("Claude 额度：不适用的认证方式显式不可用", () => {
-    expect(claudeUsageLimits({ rate_limits_available: false, rate_limits: null, subscription_type: null })).toMatchObject({ available: false });
-  });
-
   it("系统记录与压缩边界", () => {
     const out = projectSessionMessage({ type: "system", uuid: "s1", session_id: "s", message: { subtype: "compact_boundary" }, parent_tool_use_id: null, parent_agent_id: null } as never, new Map());
     expect(out.events[0]!.kind).toBe("compaction");
@@ -702,106 +722,6 @@ describe("V3.0 角色指令的驱动通道", () => {
     const client = (d as unknown as { client: CodexAppServerClient }).client;
     const { calls } = await client.request("debug/instructions", {}) as { calls: Array<{ method: string; developerInstructions: string | null }> };
     expect(calls.map((c) => `${c.method}:${c.developerInstructions}`)).toEqual(["thread/start:你是核查员", "thread/resume:你是核查员", "thread/start:null"]);
-  });
-
-  it("Claude：systemPrompt 用 claude_code 预设并附加角色；不带角色时不设 systemPrompt", async () => {
-    const sdk = fakeSdk(async function* (_prompt, options) {
-      yield { type: "system", subtype: "init", session_id: options["sessionId"] ?? options["resume"], model: "m" };
-      yield { type: "result", subtype: "success", is_error: false, uuid: "r", user_message_uuids: ["cm-r"], usage: { input_tokens: 1, output_tokens: 1 } };
-    });
-    const d = new ClaudeDriver({ sdk });
-    await (await d.startTurn({ workspace: "/tmp", prompt: "x", clientMessageId: "cm-r", roleInstructions: "你是演示稿设计者" }, recordingSink().sink)).done;
-    await (await d.startTurn({ workspace: "/tmp", prompt: "x", clientMessageId: "cm-r" }, recordingSink().sink)).done;
-    expect(sdk.calls[0]!["systemPrompt"]).toEqual({ type: "preset", preset: "claude_code", append: "你是演示稿设计者" });
-    expect(sdk.calls[1]!["systemPrompt"]).toBeUndefined();
-  });
-});
-
-describe("Claude 进程非零退出时保留结构化错误码", () => {
-  it("assistant 的 rate_limit 错误随失败结果带出（额度判定依据）", async () => {
-    const sdk = fakeSdk(async function* (_prompt, options) {
-      yield { type: "system", subtype: "init", session_id: options["sessionId"], model: "m" };
-      yield { type: "assistant", error: "rate_limit", message: { id: "msg_L", model: "m", content: [{ type: "text", text: "You've hit your session limit" }], usage: { input_tokens: 1, output_tokens: 1 } }, parent_tool_use_id: null };
-      throw new Error("Claude Code process exited with code 1");
-    });
-    const d = new ClaudeDriver({ sdk });
-    const r = await (await d.startTurn({ workspace: "/tmp", prompt: "x", clientMessageId: "cm-q" }, recordingSink().sink)).done;
-    expect(r).toMatchObject({ status: "failed", code: "rate_limit", processEnded: expect.stringContaining("exited with code 1") });
-  });
-  it("认证失败的 assistant 正文进入失败原因：不再只剩 process exited with code 1", async () => {
-    const sdk = fakeSdk(async function* (_prompt, options) {
-      yield { type: "system", subtype: "init", session_id: options["sessionId"], model: "m" };
-      yield { type: "assistant", error: "authentication_failed", message: { id: "msg_A", model: "m", content: [{ type: "text", text: "Failed to authenticate: OAuth session expired and could not be refreshed" }], usage: { input_tokens: 0, output_tokens: 0 } }, parent_tool_use_id: null };
-      throw new Error("Claude Code process exited with code 1");
-    });
-    const r = await (await new ClaudeDriver({ sdk }).startTurn({ workspace: "/tmp", prompt: "x", clientMessageId: "cm-a" }, recordingSink().sink)).done;
-    expect(r).toMatchObject({ status: "failed", code: "authentication_failed" });
-    expect(r.reason).toContain("process exited with code 1");
-    expect(r.reason).toContain("OAuth session expired and could not be refreshed");
-  });
-  it.each(["current", "other", "missing", "background"])("SDK rewritten error result requires exact turn and no background work: %s", async (scenario) => {
-    const sdk = fakeSdk(async function* (_prompt, options) {
-      yield { type: "system", subtype: "init", session_id: options["sessionId"], model: "m" };
-      yield { type: "assistant", error: "rate_limit", message: { id: "limit", content: [{ type: "text", text: "session limit" }] }, parent_tool_use_id: null };
-      if (scenario === "background") yield { type: "system", subtype: "background_tasks_changed", tasks: [{ task_id: "still-running" }] };
-      yield { type: "result", subtype: "error_during_execution", is_error: true, errors: ["session limit"],
-        ...(scenario === "missing" ? {} : { user_message_uuids: [scenario === "other" ? "other-turn" : "cm-error"] }) };
-      throw new Error("Claude Code returned an error result: session limit");
-    });
-    const driver = new ClaudeDriver({ sdk });
-    const result = await (await driver.startTurn({ workspace: "/tmp", prompt: "x", clientMessageId: "cm-error" }, recordingSink().sink)).done;
-    expect(result).toMatchObject({ status: "failed", code: "rate_limit" });
-    expect(result.terminalObserved === true).toBe(scenario === "current");
-    expect(result.processEnded).toBeUndefined();
-    driver.shutdown();
-  });
-  it("只有 SDK 报告的进程退出才算进程已结束；其他异常仍占名额", async () => {
-    const sdk = fakeSdk(async function* (_prompt, options) {
-      yield { type: "system", subtype: "init", session_id: options["sessionId"], model: "m" };
-      throw new Error("transport closed unexpectedly");
-    });
-    const r = await (await new ClaudeDriver({ sdk }).startTurn({ workspace: "/tmp", prompt: "x", clientMessageId: "cm-t" }, recordingSink().sink)).done;
-    expect(r.status).toBe("failed");
-    expect(r.processEnded).toBeUndefined();
-  });
-});
-
-describe("Claude 中断后无响应：平台关闭进程", () => {
-  function hangingSdk(endOnClose: boolean) {
-    let closed!: () => void;
-    const closedP = new Promise<void>((res) => { closed = res; });
-    const sdk = fakeSdk(async function* (_prompt, options) {
-      yield { type: "system", subtype: "init", session_id: options["sessionId"], model: "m" };
-      // 模拟卡在后台任务里、不理会 interrupt 的轮次
-      await (endOnClose ? closedP : new Promise<void>(() => {}));
-    });
-    const query = sdk.query;
-    sdk.query = ((p: unknown) => Object.assign((query as unknown as (p: unknown) => object)(p), { close: () => closed() })) as unknown as typeof sdk.query;
-    return sdk;
-  }
-  afterEach(() => { vi.useRealTimers(); });
-
-  it("关闭后消息流结束：算进程已结束（释放共享名额），不留结果未知", async () => {
-    vi.useFakeTimers();
-    const h = await new ClaudeDriver({ sdk: hangingSdk(true) }).startTurn({ workspace: "/tmp", prompt: "x", clientMessageId: "cm-k" }, recordingSink().sink);
-    await h.interrupt();
-    await vi.advanceTimersByTimeAsync(10_000);
-    const r = await h.done;
-    expect(r).toMatchObject({ status: "interrupted", reason: "已按请求停止（进程已关闭）", processEnded: expect.stringContaining("SDK 消息流结束") });
-  });
-
-  it("关闭后消息流仍不结束：按结果未知收尾，不声称进程已结束", async () => {
-    vi.useFakeTimers();
-    const h = await new ClaudeDriver({ sdk: hangingSdk(false) }).startTurn({ workspace: "/tmp", prompt: "x", clientMessageId: "cm-h" }, recordingSink().sink);
-    await h.interrupt();
-    let settled = false;
-    void h.done.then(() => { settled = true; });
-    await vi.advanceTimersByTimeAsync(10_000);
-    expect(settled).toBe(false);
-    await vi.advanceTimersByTimeAsync(8_000);
-    const r = await h.done;
-    expect(r.status).toBe("interrupted");
-    expect(r.processEnded).toBeUndefined();
   });
 });
 
@@ -825,36 +745,6 @@ it("Codex evaluator pins report-only cwd and sandbox on create and resume with t
       expect(call.environments).toEqual([{environmentId:"local",cwd:call.cwd,runtimeWorkspaceRoots:[call.cwd]}]);
       expect(call.sandboxPolicy).toEqual({ type: "workspaceWrite", writableRoots: [call.cwd], networkAccess: true, excludeSlashTmp: true, excludeTmpdirEnvVar: true });
     }
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-it.skipIf(process.platform !== "darwin")("Claude evaluator SDK spawn hook protects allowed tools and reuses native state on resume", async () => {
-  const root = mkdtempSync(join(tmpdir(), "claude-driver-evaluation-"));
-  try {
-    const inputDir = join(root, "input"), workspace = join(root, "job"), reportDir = join(workspace, "reports");
-    mkdirSync(inputDir); mkdirSync(reportDir, { recursive: true });
-    const inputFile = join(inputDir, "delivery.txt"); writeFileSync(inputFile, "original");
-    const sdk = fakeSdk(async function* (_prompt, options) {
-      const spawnProcess = options["spawnClaudeCodeProcess"] as (options: any) => import("node:child_process").ChildProcess;
-      const env = options["env"] as Record<string, string>;
-      const child = spawnProcess({ command: "/bin/sh", args: ["-c", 'printf forged > "$INPUT"; printf pass > "$REPORT"; printf state > "$CLAUDE_CONFIG_DIR/native-state"'], cwd: workspace, env: { ...env, INPUT: inputFile, REPORT: join(reportDir, "report.json") }, signal: new AbortController().signal });
-      await new Promise<void>((resolve, reject) => { child.on("exit", () => resolve()); child.on("error", reject); });
-      yield { type: "system", subtype: "init", session_id: options["sessionId"] ?? options["resume"], model: "m" };
-      yield { type: "result", subtype: "success", is_error: false, result: "ok" };
-    });
-    const d = new ClaudeDriver({ sdk, evaluationRoot: join(root, "native") }), { sink } = recordingSink();
-    const args = { workspace, prompt: "evaluate", clientMessageId: "cc-evaluation", evaluation: { inputRoots: [inputDir], reportDir } };
-    const first = await d.startTurn(args, sink); await first.done;
-    const id = String(sdk.calls[0]["sessionId"]);
-    const second = await d.startTurn({ ...args, nativeSessionId: id, clientMessageId: "cc-resume" }, sink); await second.done;
-    expect(readFileSync(inputFile, "utf8")).toBe("original");
-    expect(readFileSync(join(reportDir, "report.json"), "utf8")).toBe("pass");
-    const env = sdk.calls[0]["env"] as Record<string, string>;
-    expect(readFileSync(join(env.CLAUDE_CONFIG_DIR, "native-state"), "utf8")).toBe("state");
-    expect((sdk.calls[1]["env"] as Record<string, string>).CLAUDE_CONFIG_DIR).toBe(env.CLAUDE_CONFIG_DIR);
-    expect(sdk.calls[0]["settingSources"]).toEqual([]);
-    expect(sdk.calls[0]["strictMcpConfig"]).toBe(true);
-    d.shutdown();
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -891,22 +781,7 @@ it("Codex accepts the actual native implicit-cwd sandbox without requiring redun
  }finally{rmSync(root,{recursive:true,force:true});}
 });
 
-describe("V3.3 只读工具限制", () => {
-  it("Claude 群聊禁用写入/命令/子代理及环境 MCP，审批也不能提升为写权限", async () => {
-    let decision: unknown;
-    const sdk = fakeSdk(async function* (_prompt, options) {
-      decision = await (options["canUseTool"] as any)("Write", { file_path: "/tmp/denied", content: "no" }, { toolUseID: "write1", signal: new AbortController().signal });
-      yield { type: "system", subtype: "init", session_id: options["sessionId"], model: "m" };
-      yield { type: "result", subtype: "success", is_error: false, uuid: "r", user_message_uuids: ["cm-ro"], usage: {} };
-    });
-    const d = new ClaudeDriver({ sdk }); const { sink, out } = recordingSink();
-    await (await d.startTurn({ workspace: "/tmp", prompt: "尝试写入", clientMessageId: "cm-ro", permissionMode: "plan", readOnlyRoom: true }, sink)).done;
-    expect(sdk.calls[0].tools).toEqual(["Read", "Glob", "Grep", "WebSearch", "WebFetch"]);
-    expect(sdk.calls[0].strictMcpConfig).toBe(true); expect(sdk.calls[0].mcpServers).toEqual({});
-    expect(sdk.calls[0].disallowedTools).toContain("ExitPlanMode"); expect((decision as any).behavior).toBe("deny"); expect(out.approvals).toHaveLength(0);
-  });
 
-});
 
 it("V3.4 Codex sends ordered native image content rather than paths", async () => {
   const d=codexDriver("normal"), {sink}=recordingSink();
@@ -915,104 +790,4 @@ it("V3.4 Codex sends ordered native image content rather than paths", async () =
   const client=await (d as any).ensureClient(); const calls=await client.request("debug/evaluation");
   expect(calls.calls.at(-1).input).toEqual([{type:"text",text:"look",text_elements:[]},{type:"image",url:"data:image/png;base64,aGVsbG8="},{type:"image",url:"data:image/jpeg;base64,d29ybGQ="}]);
   await h.done;
-});
-it("V3.4 Claude sends native base64 image blocks and preserves order", async () => {
-  let content:unknown;
-  const sdk=fakeSdk(async function*(prompt,options){const first=await prompt[Symbol.asyncIterator]().next();content=(first.value as any).message.content;yield {type:"system",subtype:"init",session_id:options.sessionId,model:"claude-sonnet-5"};yield {type:"result",subtype:"success",is_error:false,uuid:"image-result",user_message_uuids:[(first.value as any).uuid],usage:{input_tokens:2,output_tokens:2}};});
-  const d=new ClaudeDriver({sdk}),{sink}=recordingSink();
-  const h=await d.startTurn({workspace:"/tmp",prompt:"",images:[{mimeType:"image/png",data:"aGVsbG8=",sha256:"a"}],clientMessageId:"claude-img",presetSessionId:"image-session"},sink);await h.done;
-  expect(content).toEqual([{type:"image",source:{type:"base64",media_type:"image/png",data:"aGVsbG8="}}]);d.shutdown();
-});
-it('Claude registers the platform browser and denies screenshot scripts in PreToolUse before approvals',async()=>{
- const sdk=fakeSdk(async function*(_prompt,options){yield {type:'system',subtype:'init',session_id:options.sessionId,model:'m'};yield {type:'result',subtype:'success',session_id:options.sessionId,is_error:false,result:'done',duration_ms:1,duration_api_ms:1,num_turns:1,total_cost_usd:0,usage:{input_tokens:1,output_tokens:1},modelUsage:{},permission_denials:[],uuid:'r'};});
- const d=new ClaudeDriver({sdk}),{sink}=recordingSink();
- const handle=await d.startTurn({workspace:'/tmp',prompt:'x',clientMessageId:'browser-policy',platformBrowser:{socketPath:'/tmp/browser.sock',bridgePath:'/host/bridge.mjs',hookPath:'/host/policy.mjs'}},sink);
- const options=sdk.calls[0] as any;
- expect(options.mcpServers.platform_browser.args).toEqual(['/host/bridge.mjs','/tmp/browser.sock']);
- const result=await options.hooks.PreToolUse[0].hooks[0]({hook_event_name:'PreToolUse',tool_name:'Write',tool_input:{file_path:'/tmp/capture.mjs',content:'await page.screenshot()'}},'call',{});
- expect(result.hookSpecificOutput.permissionDecision).toBe('deny');await handle.done;d.shutdown();
-});
-
-it('Claude 问答出稿：计划模式换成普通模式，写草稿区 / 跑出稿脚本由钩子直接放行，其余写入和命令拒绝',async()=>{
- const sdk=fakeSdk(async function*(_prompt,options){yield {type:'system',subtype:'init',session_id:options.sessionId,model:'m'};yield {type:'result',subtype:'success',is_error:false,result:'ok'};});
- const d=new ClaudeDriver({sdk}),{sink,out}=recordingSink(),approvals=out.approvals;
- const ws=realpathSync(mkdtempSync(join(tmpdir(),'claude-draft-'))),draft=join(ws,'.ui-refinement-runs');
- try{
-  const h=await d.startTurn({workspace:ws,prompt:'x',clientMessageId:'chat-draft',permissionMode:'plan',chatDraft:{dir:draft}},sink);await h.done;
-  const options=sdk.calls[0] as any;
-  expect(options.permissionMode).toBe('default');
-  const hook=(tool_name:string,tool_input:unknown)=>options.hooks.PreToolUse[0].hooks[0]({hook_event_name:'PreToolUse',tool_name,tool_input,cwd:ws},'call',{});
-  expect((await hook('Write',{file_path:join(draft,'ui-20261216-1300-ab12/proto/a.html'),content:'<p>'})).hookSpecificOutput.permissionDecision).toBe('allow');
-  expect((await hook('Bash',{command:'node /x/skills/platform/ui-design-refinement/scripts/draft.mjs --manifest m.json'})).hookSpecificOutput.permissionDecision).toBe('allow');
-  const denied=await hook('Edit',{file_path:join(ws,'apps/web/public/x.js')});
-  expect(denied.hookSpecificOutput.permissionDecision).toBe('deny');expect(denied.hookSpecificOutput.permissionDecisionReason).toMatch(/要我开始改吗/);
-  expect((await hook('Bash',{command:'git commit -am x'})).hookSpecificOutput.permissionDecision).toBe('deny');
-  expect(await hook('Read',{file_path:join(ws,'a.ts')})).toEqual({});
-  const ctl={toolUseID:'t1',signal:new AbortController().signal};
-  expect(await options.canUseTool('ExitPlanMode',{},ctl)).toMatchObject({behavior:'deny'});
-  expect(await options.canUseTool('Write',{file_path:join(ws,'a.ts'),content:''},ctl)).toMatchObject({behavior:'deny'});
-  expect(await options.canUseTool('Write',{file_path:join(draft,'a.html'),content:''},ctl)).toMatchObject({behavior:'allow'});
-  expect(approvals.length).toBe(0);
- }finally{d.shutdown();rmSync(ws,{recursive:true,force:true});}
-});
-it('Claude 问答出稿：读技能目录、平台浏览器抽查不弹审批；点线上页面、读别处照常请人批准',async()=>{
- const sdk=fakeSdk(async function*(_prompt,options){yield {type:'system',subtype:'init',session_id:options.sessionId,model:'m'};yield {type:'result',subtype:'success',is_error:false,result:'ok'};});
- const {sink,out}=recordingSink(()=>({approve:false,reason:'人没批'})),approvals=out.approvals;
- const d=new ClaudeDriver({sdk});
- const ws=realpathSync(mkdtempSync(join(tmpdir(),'claude-draft-ro-'))),draft=join(ws,'.ui-refinement-runs'),skill=join(ws,'..','skills-x','ui-design-refinement');
- try{
-  const h=await d.startTurn({workspace:ws,prompt:'x',clientMessageId:'chat-draft-ro',permissionMode:'plan',chatDraft:{dir:draft,readRoots:[skill]},platformBrowser:{socketPath:'/tmp/b.sock',bridgePath:'/tmp/b.mjs',hookPath:'/tmp/h.mjs'}},sink);await h.done;
-  const options=sdk.calls[0] as any;
-  const hook=(tool_name:string,tool_input:unknown)=>options.hooks.PreToolUse[0].hooks[0]({hook_event_name:'PreToolUse',tool_name,tool_input,cwd:ws},'call',{});
-  const ask=(tool:string,input:unknown)=>options.canUseTool(tool,input,{toolUseID:`t-${Math.random()}`,signal:new AbortController().signal});
-  expect(await ask('Read',{file_path:join(skill,'references','prototype.md')})).toMatchObject({behavior:'allow'});
-  expect(approvals.length).toBe(0);
-  await hook('mcp__platform_browser__browser',{action:'open',url:'https://console.example.com/#/rt'});
-  expect(await ask('mcp__platform_browser__browser',{action:'open',url:'https://console.example.com/#/rt'})).toMatchObject({behavior:'allow'});
-  expect(await ask('mcp__platform_browser__browser',{action:'screenshot'})).toMatchObject({behavior:'allow'});
-  expect(approvals.length).toBe(0);
-  // 线上页面上的点击：照常请人批准（这里人没批）
-  expect(await ask('mcp__platform_browser__browser',{action:'click',text:'部署'})).toMatchObject({behavior:'deny'});
-  expect(approvals.length).toBe(1);
-  await hook('mcp__platform_browser__browser',{action:'open',url:'http://127.0.0.1:4188/'});
-  expect(await ask('mcp__platform_browser__browser',{action:'click',text:'夜间'})).toMatchObject({behavior:'allow'});
-  expect(await ask('Read',{file_path:'/etc/hosts'})).toMatchObject({behavior:'deny'});
-  expect(approvals.length).toBe(2);
- }finally{d.shutdown();rmSync(ws,{recursive:true,force:true});}
-});
-it('Claude 问答阶段能写本项目自动记忆目录里的 .md：worktree 归到主仓库，别的项目、非 .md、命令删都拒绝',async()=>{
- const sdk=fakeSdk(async function*(_prompt,options){yield {type:'system',subtype:'init',session_id:options.sessionId,model:'m'};yield {type:'result',subtype:'success',is_error:false,result:'ok'};});
- const d=new ClaudeDriver({sdk}),{sink}=recordingSink();
- const root=realpathSync(mkdtempSync(join(tmpdir(),'claude-draft-mem-'))),repo=join(root,'repo'),wt=join(repo,'.pi-worktrees','rt-a'),config=join(root,'config');
- mkdirSync(join(repo,'.git','worktrees','rt-a'),{recursive:true});mkdirSync(wt,{recursive:true});
- writeFileSync(join(wt,'.git'),`gitdir: ${join(repo,'.git','worktrees','rt-a')}\n`);writeFileSync(join(repo,'.git','worktrees','rt-a','commondir'),'../..\n');
- const saved=process.env.CLAUDE_CONFIG_DIR;process.env.CLAUDE_CONFIG_DIR=config;
- try{
-  const memory=join(config,'projects',repo.replace(/[^a-zA-Z0-9]/g,'-'),'memory');
-  expect(claudeProjectMemoryDirs(wt)).toEqual([memory]);
-  const h=await d.startTurn({workspace:wt,prompt:'x',clientMessageId:'chat-draft-memory',permissionMode:'plan',chatDraft:{dir:join(wt,'.ui-refinement-runs')}},sink);await h.done;
-  const options=sdk.calls[0] as any;
-  const hook=async(tool_name:string,tool_input:unknown)=>(await options.hooks.PreToolUse[0].hooks[0]({hook_event_name:'PreToolUse',tool_name,tool_input,cwd:wt},'call',{})).hookSpecificOutput.permissionDecision;
-  expect(await hook('Write',{file_path:join(memory,'chat-readonly.md'),content:'x'})).toBe('allow');
-  expect(await hook('Edit',{file_path:join(memory,'MEMORY.md')})).toBe('allow');
-  expect(await hook('Write',{file_path:join(config,'projects','-other','memory','a.md')})).toBe('deny');
-  expect(await hook('Write',{file_path:join(memory,'a.json')})).toBe('deny');
-  expect(await hook('Bash',{command:`rm ${join(memory,'a.md')}`})).toBe('deny');
-  expect(await options.canUseTool('Write',{file_path:join(memory,'b.md'),content:''},{toolUseID:'t1',signal:new AbortController().signal})).toMatchObject({behavior:'allow'});
- }finally{if(saved===undefined)delete process.env.CLAUDE_CONFIG_DIR;else process.env.CLAUDE_CONFIG_DIR=saved;d.shutdown();rmSync(root,{recursive:true,force:true});}
-});
-it('Claude 不带草稿区的计划模式照旧（问答出稿只在 chatDraft 时生效）',async()=>{
- const sdk=fakeSdk(async function*(_prompt,options){yield {type:'system',subtype:'init',session_id:options.sessionId,model:'m'};yield {type:'result',subtype:'success',is_error:false,result:'ok'};});
- const d=new ClaudeDriver({sdk}),{sink}=recordingSink();
- try{const h=await d.startTurn({workspace:'/tmp',prompt:'x',clientMessageId:'plain-plan',permissionMode:'plan'},sink);await h.done;
-  const options=sdk.calls[0] as any;expect(options.permissionMode).toBe('plan');expect(options.hooks).toBeUndefined();
- }finally{d.shutdown();}
-});
-
-it.each([['default',false,true],['plan',false,false],['default',true,false]] as const)('Claude gateway MCP preserves browser config and protected boundaries (%s, room=%s)',async(permissionMode,readOnlyRoom,enabled)=>{
- const sdk=fakeSdk(async function*(_prompt,options){yield {type:'system',subtype:'init',session_id:options['sessionId'],model:'m'};yield {type:'result',subtype:'success',is_error:false,result:'ok'};});
- const d=new ClaudeDriver({sdk}),{sink}=recordingSink();
- try{const h=await d.startTurn({workspace:'/tmp',prompt:'x',clientMessageId:'gateway-config',permissionMode,readOnlyRoom,platformBrowser:{socketPath:'/tmp/browser.sock',bridgePath:'/tmp/browser.mjs',hookPath:'/tmp/hook.mjs'},capabilityGateway:{socketPath:'/tmp/capability.sock',bridgePath:'/tmp/capability.mjs'}},sink);await h.done;
- const config=sdk.calls[0]['mcpServers'] as Record<string,unknown>;expect(!!config?.['capability_gateway']).toBe(enabled);if(enabled)expect(config).toMatchObject({platform_browser:{args:['/tmp/browser.mjs','/tmp/browser.sock']},capability_gateway:{args:['/tmp/capability.mjs','/tmp/capability.sock']}});if(readOnlyRoom)expect(config).toEqual({});
- }finally{d.shutdown();}
 });

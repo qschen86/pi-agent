@@ -13,8 +13,8 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
  *      之后在应用之间来回切只覆盖这一条（节点标 viaTab），返回一次就退到进入那一层之前的页面，
  *      不重放中间滑过的应用顺序。页内子 tab 不写地址也不写历史。
  * 2. 小程序（7 个内置 SPA 小程序 + 所有独立 iframe 产物小程序）：
- *    · 内置 SPA 小程序：notes（待办）、web-x（AI浏览器）、position-guard（股票持仓）、
- *      ledger（股票）、communications（通讯录）、open-source-release（开源发布）、footprints（年度足迹）；
+
+
  *    · 独立 iframe 小程序：#/artifacts/<category>/<id>（排除 evals）；
  *    · 每个小程序有独立主页与内部路径栈：从主页进入内部子页记录真实路径，系统返回沿路径逐级回退
  *      （先关浮层/弹层，再退内部路径），退到小程序主页后再按一次系统返回则挂起离开小程序、回到发起入口；
@@ -110,6 +110,13 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
   function isMiniAppHash(hash) {
     return classify(hash).space === "miniapp";
   }
+
+  // 练习册也登记在 games 下，做题时保留提问入口；其余小游戏不显示右下角智能球。
+  function isGameMiniAppId(id) {
+    return typeof id === "string" && id.startsWith("artifact:games/") && id !== "artifact:games/wrong-book";
+  }
+
+  const phoneMedia = window.matchMedia?.("(max-width: 760px)") ?? null;
 
   /* ------------------------------ 状态存储 ------------------------------ */
   /** 线性历史时间线：与 window.history 严格一一对应 */
@@ -300,7 +307,79 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     return stageEl;
   }
 
+  // 只跟随前台应用。纯色可直接同步，渐变和网格须在整窗坐标系里只绘制一次。
+  let releaseRailBackground = null;
+  function syncRailBackground() {
+    releaseRailBackground?.();
+    const entry = activeIframeEntry();
+    if (!entry || entry.section.hidden || phoneMedia?.matches) return;
+    const doc = entry.frame.contentDocument;
+    if (!doc?.body || doc.URL === "about:blank") return;
+    const rail = document.querySelector("body > .topbar");
+    if (!rail) return;
+
+    const { section } = entry;
+    const view = doc.defaultView;
+    const scheme = view.matchMedia("(prefers-color-scheme: dark)");
+    // 独立应用只允许同源样式，不能插入内联 style。样式表归子文档所有，
+    // 仅在前台桌面模式采用，保活切换时不动应用自己的规则。
+    const transparent = "adoptedStyleSheets" in doc ? new view.CSSStyleSheet() : null;
+    const reset = () => {
+      if (transparent) transparent.disabled = true;
+      section.style.removeProperty("background");
+      section.style.removeProperty("--miniapp-overlay");
+      rail.style.removeProperty("background-color");
+    };
+    const update = () => {
+      // 先撤下宿主规则再读应用自身的响应式样式，不改写应用的内联声明。
+      reset();
+      if (entry.frame.contentDocument !== doc || !doc.body) return;
+      const body = view.getComputedStyle(doc.body);
+      const root = view.getComputedStyle(doc.documentElement);
+      const base = body.backgroundImage === "none" && /^rgba\(.*,[ ]*0\)$/.test(body.backgroundColor)
+        ? root : body;
+      if (!transparent || base.backgroundImage === "none") {
+        rail.style.backgroundColor = base.backgroundColor;
+        return;
+      }
+      // 多层背景的简写在部分浏览器里会返回空串，分项保留网格尺寸和每层的位置。
+      for (const prop of ["backgroundColor", "backgroundImage", "backgroundSize", "backgroundPosition",
+        "backgroundRepeat", "backgroundAttachment", "backgroundOrigin", "backgroundClip"]) {
+        section.style[prop] = base[prop];
+      }
+      // 只接管覆盖整个窗口、没有交互的装饰层（如句子侦探社网格上的柔光）。
+      const before = view.getComputedStyle(doc.body, "::before");
+      const overlay = before.position === "fixed" && ["left", "right", "top", "bottom"].every(edge => before[edge] === "0px") &&
+        before.pointerEvents === "none" && before.backgroundImage !== "none";
+      if (overlay) section.style.setProperty("--miniapp-overlay", before.background || before.backgroundImage);
+      transparent.replaceSync(`
+        :root { color-scheme: light dark; }
+        :root, body { background: transparent !important; }
+        ${overlay ? "body::before { background: transparent !important; }" : ""}
+      `);
+      if (!doc.adoptedStyleSheets.includes(transparent)) doc.adoptedStyleSheets.push(transparent);
+      transparent.disabled = false;
+    };
+    const observer = new MutationObserver(update);
+    for (const node of [doc.documentElement, doc.body]) {
+      observer.observe(node, { attributes: true, attributeFilter: ["data-theme", "data-route", "class"] });
+    }
+    scheme.addEventListener("change", update);
+    const resize = window.ResizeObserver && new ResizeObserver(update);
+    resize?.observe(entry.frame);
+    update();
+    releaseRailBackground = () => {
+      observer.disconnect();
+      scheme.removeEventListener("change", update);
+      resize?.disconnect();
+      if (transparent) doc.adoptedStyleSheets = doc.adoptedStyleSheets.filter(sheet => sheet !== transparent);
+      reset();
+      releaseRailBackground = null;
+    };
+  }
+
   function hideAllIframes() {
+    releaseRailBackground?.();
     if (stageEl) stageEl.hidden = true;
     for (const entry of iframePool.values()) {
       entry.section.hidden = true;
@@ -308,16 +387,18 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     document.body.classList.remove("artifact-immersive", "miniapp-iframe");
   }
 
-  function activateIframe(id, item, src, allow) {
+  function activateIframe(id, item, src, allow, onEnter) {
     const stage = ensureStage();
+    let entry = iframePool.get(id);
+    // A render of the visible game (focus, rotation, polling) is not a new launch.
+    const entering = !entry?.section.isConnected || entry.section.hidden || entry.src !== src;
     for (const [key, entry] of iframePool) {
       entry.section.hidden = key !== id;
     }
-    let entry = iframePool.get(id);
     if (!entry || !entry.section.isConnected) {
       const frame = document.createElement("iframe");
       frame.className = "artifact-frame";
-      frame.src = src;
+      if (!onEnter) frame.src = src;
       frame.title = item.name || id;
       frame.setAttribute("allow", allow || "fullscreen; autoplay");
       frame.setAttribute("loading", "eager");
@@ -335,17 +416,24 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
       section.className = "artifact-player artifact-player--immersive";
       section.dataset.miniappId = id;
       section.setAttribute("aria-label", item.name || id);
+      frame.addEventListener("load", () => {
+        if (!section.hidden) syncRailBackground();
+      });
       section.append(frame, fallbackExit);
       stage.append(section);
       entry = { id, src, item, section, frame };
       iframePool.set(id, entry);
     } else if (entry.src !== src) {
       entry.src = src;
-      entry.frame.src = src;
+      if (!onEnter) entry.frame.src = src;
     }
     entry.section.hidden = false;
+    if (miniOrb && miniOrb.parentElement !== entry.section) entry.section.append(miniOrb);
     stage.hidden = false;
+    entry.item = item;
+    if (entering) onEnter?.(entry);
     document.body.classList.add("artifact-immersive", "miniapp-iframe");
+    if (entering) syncRailBackground();
     return entry;
   }
 
@@ -355,63 +443,200 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     return iframePool.get(node.miniAppId) || null;
   }
 
+  /** 只读取当前页面的已呈现正文；不读其他保活应用或输入框内容。 */
+  function pageContext() {
+    const node = currentNode();
+    if (!node || node.space !== "miniapp") return null;
+    const entry = activeIframeEntry();
+    let doc = document, root = document.getElementById("main");
+    let pageUrl = location.href;
+    if (entry) {
+      try {
+        doc = entry.frame.contentDocument;
+        root = doc?.querySelector("main") || doc?.body;
+        pageUrl = entry.frame.contentWindow.location.href;
+      } catch { root = null; }
+    }
+    const appName = miniName(node.miniAppId) || entry?.item?.title || entry?.item?.name || _t("子应用");
+    const title = (root ? [...root.querySelectorAll("h1, h2")].find(el => el.getClientRects().length)?.innerText?.trim() : "") || (entry ? doc?.title : miniTitle(node.hash)) || appName;
+    const content = (root?.innerText || "").trim();
+    const filters = root ? [...root.querySelectorAll('[aria-selected="true"], [aria-pressed="true"], [aria-checked="true"], input[type="search"], select')]
+      .filter(el => el.getClientRects().length && !el.closest('[hidden], [inert]'))
+      .map(el => el.tagName === "SELECT" ? el.selectedOptions?.[0]?.textContent : el.tagName === "INPUT" ? el.value : el.innerText)
+      .filter(Boolean).join(" · ").slice(0, 1000) : "";
+    return { appName, title, url: location.href, pageUrl, hash: node.hash, filters,
+      content: content.slice(0, 12000), truncated: content.length > 12000 };
+  }
+
   /* ------------------------- SPA 小程序顶栏胶囊 ------------------------- */
-  // 左上角：子页时显示 [ ‹ | 🏠 ]（有上一页）或 [ 🏠 ]（直达子页）
-  // 右上角：任意页显示 [ ◉ ] 圆点胶囊（挂起离开小程序，退回发起入口）
+  // 路径只用静态名称，不把联系人号码、版本键或会话 ID 带到公共页头。
+  function miniName(id) {
+    return ({
+      notes: _t("笔记 · 待办 · 日程"),
+
+
+
+    })[id];
+  }
+
+  function miniTitle(hash) {
+    const [, app, page, child] = hash.split("?")[0].split("/");
+
+
+
+    if (app === "notes") {
+      if (page === "relations") return _t("条目关系");
+      return page === "categories" ? _t("分类管理") : _t("日程");
+    }
+
+    return _t("详情");
+  }
+
+  // 显示的目的地与实际退栈使用同一入口。直达且无来源时回会话列表。
+  function exitTarget(node, session) {
+    const idx = node.entryIdx;
+    if (idx >= 0 && idx < cursor && timeline[idx]) return timeline[idx];
+    const hash = session?.entryHash;
+    return { idx: -1, hash: hash && !isMiniAppHash(hash) ? hash : MAIN_HOME };
+  }
+
+  function entryName(hash) {
+    const [, view, detail] = hash.split("?")[0].split("/");
+    if (BUILTIN_MINIAPPS.has(view)) return miniName(view);
+    if (view === "rt") return detail === "new" ? _t("新建会话") : detail ? _t("会话详情") : _t("会话列表");
+    switch (view) {
+      case "artifacts": return _t("产物库");
+      case "settings": return _t("设置");
+      case "resources": return _t("资源");
+      case "memory": return _t("记忆");
+      case "stats": return _t("统计");
+      default: return _t("上一页");
+    }
+  }
+
+  function navigationHooks(id) {
+    const modules = window.piRouteModules;
+    return modules?.has?.(id) ? modules.module(id)?.navigation : null;
+  }
+
+  let miniHead, parentLink, currentLink, destination, miniOrb;
   let leftBarEl = null;
   let leftBackBtn = null;
   let leftHomeBtn = null;
   let leftSepEl = null;
   let rightCapsuleEl = null;
 
+  // 只构造外观。全局 ID 和退栈事件仅在宿主挂载时添加。
+  function miniAppCapsule() {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "pi-miniapp-capsule";
+    button.setAttribute("aria-label", _t("离开小程序"));
+    button.title = _t("离开小程序（回到发起入口，保留当前状态）");
+    button.innerHTML =
+      '<span class="pi-miniapp-dot" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg></span>';
+    const destination = document.createElement("span");
+    destination.className = "pi-miniapp-destination";
+    button.append(destination);
+    return { button, destination };
+  }
+
   function ensureMiniAppChrome() {
     if (!document.body) return;
-    if (!leftBarEl || !leftBarEl.isConnected) {
-      leftBarEl = document.createElement("div");
-      leftBarEl.id = "pi-miniapp-leftbar";
-      leftBarEl.className = "pi-miniapp-leftbar";
-      leftBarEl.hidden = true;
-      leftBarEl.setAttribute("role", "group");
-      leftBarEl.setAttribute("aria-label", _t("小程序导航"));
-
-      leftBackBtn = document.createElement("button");
-      leftBackBtn.type = "button";
-      leftBackBtn.className = "pi-miniapp-leftbar__btn pi-miniapp-leftbar__back";
-      leftBackBtn.setAttribute("aria-label", _t("返回上一页"));
-      leftBackBtn.title = _t("返回上一页");
-      leftBackBtn.innerHTML =
-        '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>';
-      leftBackBtn.addEventListener("click", () => back());
-
-      leftSepEl = document.createElement("span");
-      leftSepEl.className = "pi-miniapp-leftbar__sep";
-      leftSepEl.setAttribute("aria-hidden", "true");
-
-      leftHomeBtn = document.createElement("button");
-      leftHomeBtn.type = "button";
-      leftHomeBtn.className = "pi-miniapp-leftbar__btn pi-miniapp-leftbar__home";
-      leftHomeBtn.setAttribute("aria-label", _t("返回小程序主页"));
-      leftHomeBtn.title = _t("返回小程序主页");
-      leftHomeBtn.innerHTML =
-        '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5.5 9.5V20a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9.5"/></svg>';
-      leftHomeBtn.addEventListener("click", () => miniAppHome());
-
-      leftBarEl.append(leftBackBtn, leftSepEl, leftHomeBtn);
-      document.body.append(leftBarEl);
+    if (miniHead?.isConnected) return;
+    miniHead = document.createElement("header");
+    miniHead.className = "pi-miniapp-head";
+    miniHead.hidden = true;
+    miniHead.innerHTML = '<span class="pi-miniapp-veil" aria-hidden="true"></span>' +
+      '<div class="pi-miniapp-line"><nav><ol><li><a></a></li><li><h1><a aria-current="page"></a></h1></li></ol></nav></div>';
+    const line = miniHead.querySelector(".pi-miniapp-line");
+    line.querySelector("nav").setAttribute("aria-label", _t("页面路径"));
+    parentLink = line.querySelector("a");
+    currentLink = line.querySelector("[aria-current]");
+    parentLink.addEventListener("click", event => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+      event.preventDefault();
+      miniAppHome();
+    });
+    currentLink.addEventListener("click", event => event.preventDefault());
+    const layout = document.querySelector(".layout") || document.getElementById("main");
+    if (layout) layout.before(miniHead);
+    else document.body.prepend(miniHead);
+    if (window.ResizeObserver) new ResizeObserver(() => window.syncViewport?.()).observe(miniHead);
+    // Safari 等未支持 scroll-state 的浏览器也要在正文经过时才显示模糊。
+    if (window.IntersectionObserver && !window.CSS?.supports("container-type: scroll-state")) {
+      const start = document.createElement("span");
+      start.className = "pi-miniapp-start";
+      miniHead.before(start);
+      new IntersectionObserver(([entry]) => miniHead.classList.toggle("is-stuck", !entry.isIntersecting)).observe(start);
     }
-    if (!rightCapsuleEl || !rightCapsuleEl.isConnected) {
-      rightCapsuleEl = document.createElement("button");
-      rightCapsuleEl.type = "button";
-      rightCapsuleEl.id = "pi-miniapp-capsule";
-      rightCapsuleEl.className = "pi-miniapp-capsule";
-      rightCapsuleEl.hidden = true;
-      rightCapsuleEl.setAttribute("aria-label", _t("离开小程序"));
-      rightCapsuleEl.title = _t("离开小程序（回到发起入口，保留当前状态）");
-      rightCapsuleEl.innerHTML =
-        '<span class="pi-miniapp-dot" aria-hidden="true"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none"/></svg></span>';
-      rightCapsuleEl.addEventListener("click", () => leaveMiniApp());
-      document.body.append(rightCapsuleEl);
-    }
+
+    leftBarEl = document.createElement("div");
+    leftBarEl.id = "pi-miniapp-leftbar";
+    leftBarEl.className = "pi-miniapp-leftbar";
+    leftBarEl.hidden = true;
+    leftBarEl.setAttribute("role", "group");
+    leftBarEl.setAttribute("aria-label", _t("小程序导航"));
+
+    leftBackBtn = document.createElement("button");
+    leftBackBtn.type = "button";
+    leftBackBtn.className = "pi-miniapp-leftbar__btn pi-miniapp-leftbar__back";
+    leftBackBtn.setAttribute("aria-label", _t("返回上一页"));
+    leftBackBtn.title = _t("返回上一页");
+    leftBackBtn.innerHTML =
+      '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6"/></svg>';
+    leftBackBtn.addEventListener("click", () => back());
+
+    leftSepEl = document.createElement("span");
+    leftSepEl.className = "pi-miniapp-leftbar__sep";
+    leftSepEl.setAttribute("aria-hidden", "true");
+
+    leftHomeBtn = document.createElement("button");
+    leftHomeBtn.type = "button";
+    leftHomeBtn.className = "pi-miniapp-leftbar__btn pi-miniapp-leftbar__home";
+    leftHomeBtn.setAttribute("aria-label", _t("返回小程序主页"));
+    leftHomeBtn.title = _t("返回小程序主页");
+    leftHomeBtn.innerHTML =
+      '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5.5 9.5V20a1 1 0 0 0 1 1h11a1 1 0 0 0 1-1V9.5"/></svg>';
+    leftHomeBtn.addEventListener("click", () => miniAppHome());
+
+    leftBarEl.append(leftBackBtn, leftSepEl, leftHomeBtn);
+    const backText = document.createElement("span");
+    backText.textContent = _t("返回");
+    leftBackBtn.append(backText);
+    line.prepend(leftBarEl);
+
+    ({ button: rightCapsuleEl, destination } = miniAppCapsule());
+    rightCapsuleEl.id = "pi-miniapp-capsule";
+    rightCapsuleEl.hidden = true;
+    rightCapsuleEl.addEventListener("click", () => leaveMiniApp());
+    line.append(rightCapsuleEl);
+
+    // 独立 iframe 也使用宿主入口，不移动或重载其页面。
+    miniOrb = document.createElement("button");
+    miniOrb.type = "button";
+    miniOrb.className = "pi-miniapp-orb";
+    miniOrb.hidden = true;
+    miniOrb.setAttribute("aria-label", _t("智能球"));
+    miniOrb.setAttribute("aria-haspopup", "dialog");
+    miniOrb.addEventListener("contextmenu", event => event.preventDefault());
+    if (typeof rtCreateFloatingOrb === "function") miniOrb.append(rtCreateFloatingOrb());
+    else miniOrb.textContent = _t("智能球");
+    miniOrb.addEventListener("click", () => {
+      if (typeof rtOpenSessionOrb === "function") rtOpenSessionOrb({ button: miniOrb, entry: "page" });
+    });
+    window.piPhoneOrbPosition?.bind(miniOrb);
+    document.body.append(miniOrb);
+  }
+
+  function syncMiniOrb() {
+    if (!miniOrb) return;
+    const node = currentNode();
+    const inMini = !!node && node.space === "miniapp";
+    const route = inMini ? classify(node.hash) : null;
+    const hideForGame = isGameMiniAppId(route?.id);
+    const isPhone = phoneMedia ? phoneMedia.matches : true;
+    miniOrb.hidden = !isPhone || !inMini || hideForGame;
   }
 
   function syncChrome() {
@@ -420,10 +645,15 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     const node = currentNode();
     const inMini = !!node && node.space === "miniapp";
     const inSpaMini = inMini && node.kind === "spa";
+    const route = inMini ? classify(node.hash) : null;
+    syncMiniOrb();
     const inIframeMini = inMini && node.kind === "iframe";
+    // iframe 舞台高于正文；把入口放在舞台内，导航浮层仍在它上方。
+    const orbHost = inIframeMini ? (activeIframeEntry()?.section || ensureStage()) : document.body;
+    if (miniOrb && miniOrb.parentElement !== orbHost) orbHost.append(miniOrb);
     const session = inMini ? miniApps.get(node.miniAppId) : null;
     const isSubpage = inSpaMini
-      ? !classify(node.hash).isHome
+      ? !route.isHome
       : inIframeMini
         ? (node.iframeDepth || 0) > 0
         : false;
@@ -441,7 +671,27 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     if (rightCapsuleEl) rightCapsuleEl.hidden = !showRight;
     if (leftBarEl) leftBarEl.hidden = !showLeft;
     if (leftBackBtn) leftBackBtn.hidden = !showLeftBack;
-    if (leftSepEl) leftSepEl.hidden = !showLeftBack;
+    miniHead.hidden = !inSpaMini;
+    if (inSpaMini) {
+      const id = node.miniAppId;
+      const appName = miniName(id);
+      const previous = session?.stack.at(-2);
+      const sameHome = previous && classify(previous).isHome && !navigationHooks(id)?.hasAlternateHome?.();
+      leftHomeBtn.hidden = !showLeft || !!sameHome;
+      leftSepEl.hidden = !showLeftBack || leftHomeBtn.hidden;
+      parentLink.parentElement.hidden = !isSubpage;
+      parentLink.href = homeHashFor(id);
+      parentLink.textContent = appName;
+      currentLink.href = node.hash;
+      currentLink.textContent = isSubpage ? miniTitle(node.hash) : appName;
+      const label = entryName(exitTarget(node, session).hash);
+      destination.textContent = _t("回到{label}", { label });
+      rightCapsuleEl.setAttribute("aria-label", _t("离开{name}，回到{label}", { name: appName, label }));
+      rightCapsuleEl.title = rightCapsuleEl.getAttribute("aria-label");
+      document.body.dataset.miniapp = id;
+    } else {
+      delete document.body.dataset.miniapp;
+    }
 
     document.body.classList.toggle("has-miniapp-capsule", showRight);
     document.body.classList.toggle("has-miniapp-leftbar", showLeft);
@@ -799,6 +1049,14 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
   }
 
   function goToIndex(targetIdx, kind, onDone) {
+    // iframe 回主页时会依次报告各层关闭和主页点击。前一跳落地前 cursor 仍是旧值，
+    // 只更新最终目标，让 popstate 根据实际落点补足差额，不能从旧位置重复后退。
+    if (currentNode()?.kind === "iframe" && (kind === "internal" || kind === "home") &&
+        (pendingTraversal?.kind === "internal" || pendingTraversal?.kind === "home")) {
+      pendingTraversal.targetIdx = Math.min(pendingTraversal.targetIdx, targetIdx);
+      if (kind === "home") pendingTraversal.kind = kind;
+      return;
+    }
     const overlayDepth = window.piOverlays?.depth?.() || 0;
     const delta = (targetIdx - cursor) - overlayDepth;
     if (delta === 0) {
@@ -813,33 +1071,31 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     try {
       history.go(delta);
     } catch {
-      clearPending();
-      cursor = Math.max(0, Math.min(timeline.length - 1, targetIdx));
-      if (onDone) onDone();
-      syncChrome();
-      triggerRoute();
+      recoverTraversal("nav-traverse-rejected");
     }
   }
 
-  /** 程序化回退的兜底：浏览器没按预期落地（历史受限 / 条目对不上）就按时间线就地落到目标页。 */
+  /** 历史跳转被拒绝或没有落地时，同步修复地址、时间线和页面。 */
+  function recoverTraversal(reason) {
+    const p = pendingTraversal;
+    clearPending();
+    if (!p) return;
+    const from = cursor;
+    cursor = Math.max(0, Math.min(timeline.length - 1, p.targetIdx));
+    const landed = currentNode();
+    lastMove = "pop";
+    if (landed && (location.hash !== landed.hash || readStateNav(history.state)?.idx !== landed.idx)) {
+      try { history.replaceState(cloneBaseState({ piNav: landed }, true), "", landed.hash); } catch { /* 忽略 */ }
+      reportNav(reason, { kind: p.kind, from, to: p.targetIdx, hops: p.hops || 0 });
+    }
+    if (p.onDone) p.onDone();
+    syncChrome();
+    triggerRoute();
+  }
+
   function armTraversalTimeout() {
     clearTimeout(pendingTimer);
-    pendingTimer = setTimeout(() => {
-      const p = pendingTraversal;
-      clearPending();
-      if (!p) return;
-      const from = cursor;
-      cursor = Math.max(0, Math.min(timeline.length - 1, p.targetIdx));
-      const landed = currentNode();
-      lastMove = "pop";
-      if (landed && (location.hash !== landed.hash || readStateNav(history.state)?.idx !== landed.idx)) {
-        try { history.replaceState(cloneBaseState({ piNav: landed }, true), "", landed.hash); } catch { /* 忽略 */ }
-        reportNav("nav-traverse-timeout", { kind: p.kind, from, to: p.targetIdx, hops: p.hops || 0 });
-      }
-      if (p.onDone) p.onDone();
-      syncChrome();
-      triggerRoute();
-    }, 600);
+    pendingTimer = setTimeout(() => recoverTraversal("nav-traverse-timeout"), 600);
   }
 
   /** 导航异常留一条现场（只带形状，不带会话 id）；同一种情况每次页面加载最多报 3 条。 */
@@ -918,6 +1174,8 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
 
   /** 右上角圆点 ◉：挂起离开当前小程序，退回发起入口（不销毁小程序状态） */
   function leaveMiniApp() {
+    // 连点退出时保留第一次跳转及其截止时间，避免第二跳越过来源页。
+    if (pendingTraversal?.kind === "leave") return;
     if (cursor < 0) initTimeline(location.hash);
     const cur = currentNode();
     if (!cur || cur.space !== "miniapp") {
@@ -928,13 +1186,12 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     suspendCurrentIfMiniApp();
 
     const session = miniApps.get(cur.miniAppId);
-    const targetIdx = cur.entryIdx;
-    if (targetIdx >= 0 && targetIdx < cursor && timeline[targetIdx]) {
+    const { idx: targetIdx, hash: fallback } = exitTarget(cur, session);
+    if (targetIdx >= 0) {
       goToIndex(targetIdx, "leave");
       return;
     }
     // 小程序是冷启动直达（没有发起入口）：退回主应用主页 #/rt
-    const fallback = session?.entryHash && !isMiniAppHash(session.entryHash) ? session.entryHash : MAIN_HOME;
     const info = classify(fallback);
     const node = makeNode(0, info, { iframeDepth: 0, entryIdx: -1 });
     timeline = [node];
@@ -971,6 +1228,15 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     }
 
     // SPA 小程序：退到该小程序段的起点，并确保落在该小程序主页
+    const resetHome = navigationHooks(cur.miniAppId)?.resetHome;
+    const resetTabs = () => {
+      if (!resetHome) return;
+      resetHome();
+      // 等本次同步渲染完毕再记录首页页签，避免快速再次进入时沿用上次详情的选中项。
+      queueMicrotask(() => {
+        if (currentNode()?.hash === session.homeHash) window.piTabHistory?.beginPage?.();
+      });
+    };
     const firstIdx = cur.entryIdx >= 0 ? cur.entryIdx + 1 : 0;
     const homeInfo = classify(session.homeHash);
     session.stack = [session.homeHash];
@@ -980,6 +1246,7 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
         timeline[firstIdx] = makeNode(firstIdx, homeInfo, { iframeDepth: 0, entryIdx: cur.entryIdx });
       }
       goToIndex(firstIdx, "home", () => {
+        resetTabs();
         if (needsReplace) {
           try { history.replaceState(cloneBaseState({ piNav: timeline[firstIdx] }), "", session.homeHash); } catch { /* 忽略 */ }
         }
@@ -987,6 +1254,7 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
       return;
     }
     // 当前就在第一层但不是主页（深链直达子页）：直接原地替换为小程序主页
+    resetTabs();
     const nextNode = makeNode(cursor, homeInfo, { iframeDepth: 0, entryIdx: cur.entryIdx });
     timeline[cursor] = nextNode;
     try {
@@ -1157,7 +1425,7 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
 
     if (pendingTraversal) {
       // 程序化回退还在路上（补跳中）：中间落到的栈内页面不渲染，落到目标页那一下由 popstate 统一渲染
-      if (stateNav && timeline[stateNav.idx] && stateNav.idx !== pendingTraversal.targetIdx) {
+      if (stateNav && timeline[stateNav.idx] && (stateNav.idx !== pendingTraversal.targetIdx || pendingTraversal.skipTab)) {
         pendingTraversal.skipped = (pendingTraversal.skipped || 0) + 1;
         return true;
       }
@@ -1302,10 +1570,22 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     markSynced();
     const stateNav = readStateNav(ev.state);
 
+    // 回退已经落地，立即取消补退。快速再进同一个详情时，地址和下标都可能与起点相同。
+    if (stateNav && stateNav.idx !== cursor) clearPendingBack();
+
     // 1. 若有正在进行的程序化回退（离开小程序 / 回到小程序主页 / 回退内部层 / 整段退出）
     if (pendingTraversal) {
       const p = pendingTraversal;
       if (stateNav && stateNav.idx === p.targetIdx) {
+        // 页签层与主页共用路由下标。「首页」要落到页签切换前的原条目，
+        // 否则下一次返回详情时，tab-history 会把旧页签重新选中。
+        if (p.kind === "home" && navigationHooks(stateNav.miniAppId)?.resetHome && ev.state?.piTabLayer?.base && !p.skipTab) {
+          p.skipTab = true;
+          p.hops++;
+          armTraversalTimeout();
+          try { history.back(); } catch { /* 由回退超时兜底 */ }
+          return;
+        }
         clearPending();
         const prev = currentNode();
         cursor = stateNav.idx;
@@ -1481,17 +1761,21 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     miniApps.delete(id);
     const entry = iframePool.get(id);
     if (entry) {
+      if (!entry.section.hidden) releaseRailBackground?.();
       entry.section.remove();
       iframePool.delete(id);
     }
   }
 
+  phoneMedia?.addEventListener?.("change", syncMiniOrb);
+  phoneMedia?.addEventListener?.("change", syncRailBackground);
   window.addEventListener("pagehide", persistNow);
 
   window.piRouter = {
     MAIN_HOME,
     BUILTIN_MINIAPPS,
     classify,
+    pageContext,
     isMiniAppHash,
     openMiniApp,
     navigate,
@@ -1506,6 +1790,7 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     traversing: () => !!pendingTraversal,
     leaveMiniApp,
     miniAppHome,
+    miniAppCapsule,
     syncBeforeRoute,
     syncChrome,
     activateIframe,

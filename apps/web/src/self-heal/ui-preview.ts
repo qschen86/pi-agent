@@ -22,6 +22,9 @@ export interface UiPreview {
   attempt: number;
   sessionId?: string;
   startedAt: string;
+  pausedMs?: number;
+  waitingForDescription?: boolean;
+  correction?: { fields: string[]; fingerprint: string };
   error?: string;
   /** 因额度 / 服务问题中断、自动重做时不再使用的运行时 */
   excludeRuntimes?: string[];
@@ -78,11 +81,39 @@ const routeMatches = (template: string, route: string) => {
   const a = template.split("/"), b = route.split("/");
   return a.length === b.length && a.every((part, index) => part.startsWith(":") ? !!b[index] : part === b[index]);
 };
+/** 导入和自动验收共用同一套覆盖要求，旧的冻结记录也要核对当前目标。 */
+export function requireUiCoverage(target: string, comparisons: readonly UiComparison[]): void {
+  const routes = new Set(comparisons.map(p => p.route));
+  if (target === "#global-nav") {
+    if (routes.size < 2) throw new Error("全局导航需包含一级与二级页面");
+  } else if (!comparisons.some(p => routeMatches(target, p.route))) throw new Error("截图不是待审核页面");
+  // 可以附带相邻页面，但也必须成套。
+  for (const route of routes) for (const viewport of ["390x844", "1280x800"]) for (const theme of ["light", "dark"]) {
+    if (!comparisons.some(p => p.route === route && p.viewport === viewport && p.theme === theme)) throw new Error(`缺少 ${viewport} ${theme} 对比图`);
+  }
+}
 const PNG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 export const previewImageFile = (dir: string, id: string, attempt: number, index: number, phase: "before" | "after", kind: "preview" | "acceptance" = "preview") => {
   if (!/^[a-zA-Z0-9-]{1,80}$/.test(id) || !Number.isInteger(attempt) || attempt < 1 || !Number.isInteger(index) || index < 0 || index > 19) throw new Error("无效截图编号");
   return join(dir, kind === "acceptance" ? "ui-acceptance" : "ui-previews", id, String(attempt), `${index}-${phase}.png`);
 };
+
+/** 只有版本、截图、回执全部通过后才允许补说明，锁住其余字段和截图登记。 */
+export class UiDescriptionError extends Error {
+  constructor(readonly fields: string[], readonly fingerprint: string) {
+    super(`交付说明须为非空字符串：${fields.join("、")}`);
+  }
+}
+
+function description(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (Array.isArray(value) && value.every(v => typeof v === "string")) return value.map(v => v.trim()).filter(Boolean).join("；");
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const entries = Object.entries(value);
+    if (entries.every(([, v]) => typeof v === "string" && v.trim())) return entries.map(([k, v]) => `${k}：${v}`).join("；");
+  }
+  return "";
+}
 
 /** 未完成、漏图、错配、相同回执、文件被改写一律拒绝；不把部分结果标成 ready。 */
 export function importUiPreview(opts: { root: string; storageDir: string; id: string; preview: UiPreview; context: UiContext; acceptance?: UiAcceptance }): Pick<UiPreview, "summary" | "fixture" | "comparisons"> {
@@ -104,7 +135,6 @@ export function importUiPreview(opts: { root: string; storageDir: string; id: st
   if (!manifest.sourceCommit) throw new Error("截图交付缺少 sourceCommit，无法核实原始巡检版本；请补齐可核实的验收交付");
   if (manifest.sourceCommit !== opts.context.sourceCommit) throw new Error("截图交付与原始巡检代码版本不匹配");
   if (opts.acceptance && (manifest.baseCommit !== opts.acceptance.baseCommit || manifest.head !== opts.acceptance.head)) throw new Error("验收截图与本次修复提交不匹配");
-  if (typeof manifest.summary !== "string" || !manifest.summary.trim() || typeof manifest.fixture !== "string" || !manifest.fixture.trim()) throw new Error("缺少改动说明或演示数据说明");
   const captures = JSON.parse(readFileSync(inside(opts.root, join(dir, "captures.json")), "utf8")).captures;
   if (!Array.isArray(captures) || captures.length < 8 || captures.length > 40) throw new Error("手机 / 桌面明暗对比截图不完整");
   const receipts = new Set<string>();
@@ -125,18 +155,23 @@ export function importUiPreview(opts: { root: string; storageDir: string; id: st
   }
   const comparisons = [...pairs.values()];
   if (comparisons.some((p) => !p.before || !p.after)) throw new Error("Before / After 必须使用相同页面、视口、主题和交互状态");
-  // 待审核页面必须有图；改动涉及的相邻页面（如底栏、入口页）可以一并附上，但同样要四组成套。
-  if (opts.context.route !== "#global-nav" && !comparisons.some((p) => routeMatches(opts.context.route, p.route))) throw new Error("截图不是待审核页面");
-  if (opts.context.route === "#global-nav" && new Set(comparisons.map((p) => p.route)).size < 2) throw new Error("全局导航需包含一级与二级页面");
-  for (const route of new Set(comparisons.map((p) => p.route))) for (const viewport of ["390x844", "1280x800"]) for (const theme of ["light", "dark"]) {
-    if (!comparisons.some((p) => p.route === route && p.viewport === viewport && p.theme === theme)) throw new Error(`缺少 ${viewport} ${theme} 对比图`);
+  requireUiCoverage(opts.context.route, comparisons);
+  const summary = description(manifest.summary), fixture = description(manifest.fixture);
+  const missing = [!summary && "summary", !fixture && "fixture"].filter((k): k is string => !!k);
+  const correction = opts.preview.correction;
+  if (missing.length || correction) {
+    const fields = correction?.fields ?? missing;
+    const retained = Object.keys(manifest).sort().filter(k => !fields.includes(k)).map(k => [k, manifest[k]]);
+    const fingerprint = digest(Buffer.from(JSON.stringify([retained, comparisons])));
+    if (correction && correction.fingerprint !== fingerprint) throw new Error("补交时更改了原截图登记或其他交付字段");
+    if (missing.length) throw new UiDescriptionError(missing, fingerprint);
   }
   for (const [index, pair] of comparisons.entries()) for (const phase of ["before", "after"] as const) {
     const file = previewImageFile(opts.storageDir, opts.id, opts.preview.attempt, index, phase, opts.acceptance ? "acceptance" : "preview");
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(file, buffers.find((b) => b.capture === pair[phase])!.data, { mode: 0o600 });
   }
-  return { summary: manifest.summary.trim().slice(0, 2000), fixture: manifest.fixture.trim().slice(0, 500), comparisons };
+  return { summary: summary.slice(0, 2000), fixture: fixture.slice(0, 500), comparisons };
 }
 
 export function readUiPreviewImage(dir: string, id: string, preview: UiPreview, index: number, phase: "before" | "after", kind: "preview" | "acceptance" = "preview"): Buffer | undefined {

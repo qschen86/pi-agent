@@ -7,7 +7,7 @@
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { flakyKinds, flakyLabel, GATE_FLAKY_MIN_7D, GATE_FLAKY_WINDOW_DAYS, readQuarantine } from "../error-stats/flaky.js";
+import { flakyKinds, flakyLabel, GATE_FLAKY_MIN_7D, GATE_FLAKY_WINDOW_DAYS, readQuarantine, readRedList } from "../error-stats/flaky.js";
 import type { FingerprintStat } from "../error-stats/store.js";
 import { beijingStamp } from "../platform-time.js";
 import type { IntakeItem } from "./intake.js";
@@ -39,6 +39,7 @@ export function flakyStatus(guiRoot: string, now: Date): FlakyStatus {
   return {
     quarantined: q.entries.map((e) => ({ file: e.file, since: e.since, expiresAt: e.expiresAt, ...(e.count !== undefined ? { count: e.count } : {}), runs: e.runs, red: e.red })),
     released: q.released,
+    redList: readRedList(guiRoot, now.getTime()),
     threshold: GATE_FLAKY_MIN_7D, windowDays: GATE_FLAKY_WINDOW_DAYS, max: 12, ttlDays: 14
   };
 }

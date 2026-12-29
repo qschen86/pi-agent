@@ -312,6 +312,61 @@ describe("LocalPrivacyProxy", () => {
     expect(gz.status).toBe(400);
 
     expect(upstream.requests).toHaveLength(0);
+    expect(anthropic.getRequestCount()).toBe(0);
+    expect(openai.getRequestCount()).toBe(0);
+    expect(openai.getRejectedCount()).toBe(3);
+  });
+
+  it("合法 JSON 工具参数递归脱敏失败时拦截，不能回退重试后计作成功", async () => {
+    const engine = new PrivacyGuardEngine();
+    engine.anonymizeJsonValue = async () => { throw new Error("synthetic failure"); };
+    let sent = 0;
+    const proxy = new LocalPrivacyProxy({ engine, fetchImpl: async () => {
+      sent++;
+      return Response.json({ ok: true });
+    } });
+    await proxy.start();
+    cleanups.push(() => proxy.close());
+    const route = proxy.registerRoute({ sessionId: "nested", upstreamBaseUrl: "https://mock.invalid" });
+    const res = await fetch(route.proxyBaseUrl + "/v1/responses", {
+      method: "POST", headers: { "content-type": "application/json" },
+      body: JSON.stringify({ instructions: "测试", input: [{ type: "function_call", arguments: '{"text":"测试"}' }] })
+    });
+    expect(res.status).toBe(400);
+    expect(sent).toBe(0);
+    expect(route.getRequestCount()).toBe(0);
+    expect(route.getRejectedCount()).toBe(1);
+  });
+
+  it("仅用经过脱敏且上游成功接收的模型正文作代理生效证据", async () => {
+    const engine = new PrivacyGuardEngine();
+    let upstreamStatus = 200;
+    const proxy = new LocalPrivacyProxy({
+      engine, fetchImpl: async () => Response.json({ ok: true }, { status: upstreamStatus })
+    });
+    await proxy.start();
+    cleanups.push(() => proxy.close());
+    const route = proxy.registerRoute({ sessionId: "evidence", upstreamBaseUrl: "https://mock.invalid" });
+    const send = (body: object, path = "/v1/chat/completions") => fetch(route.proxyBaseUrl + path, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body)
+    });
+    const payload = { messages: [{ role: "user", content: "普通示例" }] };
+    await fetch(route.proxyBaseUrl + "/v1/models");
+    await send({});
+    await send({ messages: [{ content: [] }] });
+    await send(payload, "/v1/messages/count_tokens");
+    upstreamStatus = 503;
+    await send(payload);
+    expect(route.getRequestCount()).toBe(0);
+    upstreamStatus = 200;
+    await send(payload);
+    expect(route.getRequestCount()).toBe(1);
+    await send({ input: [{ type: "function_call", arguments: '{"value":"工具内容"}' }] }, "/v1/responses");
+    expect(route.getRequestCount()).toBe(2);
+    engine.updateConfig({ enabled: false });
+    expect((await send(payload)).status).toBe(400);
+    expect(route.getRequestCount()).toBe(2);
+    expect(route.getRejectedCount()).toBe(1);
   });
 
   it("sanitizes OpenAI Responses API SSE output_text and function_call_arguments", async () => {

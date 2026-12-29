@@ -12,7 +12,7 @@ import { randomUUID } from "node:crypto";
 import type { HealDoctor } from "./doctors.js";
 import type { BoardId } from "./boards.js";
 import { BOARDS } from "./boards.js";
-import type { InboundItem, IntakeItem, ReplayEntry } from "./intake.js";
+import { mergeIntake, type InboundItem, type IntakeItem, type ReplayEntry } from "./intake.js";
 import type { Plan } from "./policy.js";
 import type { UiContext, UiPreview, UiAcceptance } from "./ui-preview.js";
 import type { RoiEntry } from "./roi.js";
@@ -40,6 +40,11 @@ export interface TaskRef {
   href?: string;
   at: string;
   status?: string;
+  pausedMs?: number;
+  /** 本次修复会话单独确认过的部署提交，只能随原提交接力。 */
+  confirmedDeployHead?: string;
+  /** 界面截图验收覆盖的证据和提交，仅同一次部署的接力可继承。 */
+  uiReviewKey?: string;
 }
 
 /** 影响面：这条结论对应多少真实损耗（判断收益、ROI 排序、页面排序都用它，不再只写在分析文字里）。 */
@@ -83,6 +88,8 @@ export interface Finding {
   /** UI 巡检指出的问题清单（结构化）：点「不修复」时据此记界面裁定 */
   uiIssues?: UiIssueRecord[];
   uiPreview?: UiPreview;
+  /** 运行中预算耗尽：停止确认前不续跑，预算恢复后在原会话接续。 */
+  budgetPause?: { sessionId: string; at: string };
   uiAcceptance?: UiAcceptance;
   /** 分析账：收益档 / 投入档 / ROI。每晚名额按它排序，已分析的不重复花钱，频次翻倍或满 14 天才重算 */
   roi?: RoiEntry;
@@ -96,6 +103,8 @@ export interface Finding {
   failedAttempts?: number;
   /** 因额度 / 服务暂时不可用没能开始的连续次数：不占上面的名额，每晚自动重试，上限更宽（见 failure.ts） */
   transientFailures?: number;
+  /** 来源要求单独确认部署。排队、复发、重评时不可降级，批准修复也不代替确认部署。 */
+  requireDeployConfirm?: boolean;
   /** 暂时性失败后重试用的修复模式（按原来的处置路径再开一次） */
   retryMode?: "gated" | "confirm";
   /** 最近一次启动修复 / 部署的来源：定时夜检统一并入当晚 1 条汇总，指标自愈或人工操作即时通知。 */
@@ -106,14 +115,21 @@ export interface Finding {
   recurrences?: number;
   /** 部署失败后平台已经自动补救过几次（每条结论最多 MAX_DEPLOY_RETRIES 次，人点「确认部署」后清零） */
   deployRetries?: number;
+  /** 部署消息发送前运行时不可执行，等待接力；跨重启保留已确认的部署意图。 */
+  deployBlockedSession?: string;
   /** 自治处置：走哪个通道、AI 评审放行了什么（见 autonomy.ts） */
   autonomy?: Autonomy;
   /** 提交后被退回修复会话返工的记录（补测试 / 反向验证没证明）：每条结论最多 MAX_REWORKS 次 */
   reworks?: Array<{ at: string; head: string; reason: string }>;
-  /** 自动上线后的兜底：24 小时内出现和改动有关的新报错就自动撤回 */
+  /** 自动上线后的兜底：24 小时内同一新异常的栈顶反复命中改动文件才自动撤回 */
   guard?: FixGuard;
   createdAt: string;
   updatedAt: string;
+}
+
+/** 旧版线路指标没保存来源限制，按指标的稳定键恢复，不从文案或审批历史猜测。 */
+export function requiresDeployConfirm(f: Pick<Finding, "source" | "key" | "requireDeployConfirm">): boolean {
+  return f.requireDeployConfirm === true || (f.source === "metric" && /^metric:remote-route:(?:speed|disconnect):/.test(f.key));
 }
 
 /** 自治处置的记录：通道、AI 评审结论与放行项。 */
@@ -126,10 +142,16 @@ export interface Autonomy {
   allowVisible?: boolean;
   /** 大改评审通过：不卡文件数和核心路径 */
   allowLarge?: boolean;
-  /** 界面方案 AI 评审：go 认可 / no 交人 */
-  review?: "go" | "no";
+  /** 界面方案 AI 评审：go 认可 / no 有赞有反交人 / revise 全票反对、已按意见改了方案等复审 */
+  review?: "go" | "no" | "revise";
+  /** 评审全票反对后按意见改过一版方案的时刻（每轮只改一次，改后还不过就放下） */
+  revisedAt?: string;
+  /** 界面方案评审没凑齐两份有效意见的次数（满 3 次放下） */
+  reviewIncomplete?: number;
   /** 实际修复截图 AI 验收：go 自动上线 / no 交人 */
   acceptance?: "go" | "no";
+  /** 自动或人工批准修复时冻结的方案与预览。 */
+  approvedPlanKey?: string;
   /** 实际修复验收截图缺了已经自动补做过一次 */
   acceptanceRetried?: boolean;
   /** 这次上线没经人确认（自动上线后才有 24 小时兜底） */
@@ -144,6 +166,8 @@ export interface FixGuard {
   base?: string;
   head?: string;
   files: string[];
+  /** 撤回正在处理的链路指纹，避免对同一故障并行开修复。 */
+  fingerprints?: string[];
   /** 触发撤回的依据（给人看） */
   reason?: string;
   at?: string;
@@ -270,6 +294,7 @@ export interface Settings { boards: Partial<Record<BoardId, BoardSettings>>; ign
 
 /** 每晚全部测试（nightly-regression.json）的只读状态摘要。 */
 export interface NightlyRegressionStatus {
+  fastLaneWeeklyReport?: { week: string; at: string; text: string };
   state?: string;
   sha?: string;
   startedAt?: string;
@@ -332,6 +357,8 @@ export interface State {
   dailyReports?: DailyReport[];
   /** 自治规则（2026-12-15）上线后第一晚把旧积压按新规则重新处理过的时刻 */
   autonomyMigratedAt?: string;
+  /** 2026-12-18 规则（全票反对退回重做、平台自己的活不交人、红线认否定）上线后把「等你决定」积压全部重新处理过的时刻（不设每晚条数上限） */
+  autonomyMigratedV2At?: string;
   /** 最近一次日报的北京日期：一天只发一份 */
   lastDailyReportDate?: string;
 }
@@ -368,6 +395,7 @@ export class SelfHealStore {
       this.mtime = statSync(this.file).mtimeMs;
       const s = JSON.parse(readFileSync(this.file, "utf8")) as State;
       if (!s || s.version !== 1) return empty();
+      for (const f of s.findings ?? []) if (requiresDeployConfirm(f)) f.requireDeployConfirm = true;
       return { ...empty(), ...s, settings: { boards: s.settings?.boards ?? {}, ignore: s.settings?.ignore ?? [], uiRulings: s.settings?.uiRulings ?? [], ...(s.settings?.budget ? { budget: s.settings.budget } : {}) } };
     } catch { return empty(); }
   }
@@ -485,9 +513,10 @@ export class SelfHealStore {
   addInbound(entry: InboundItem): InboundItem {
     return this.mutate((s) => {
       const cutoff = this.now().getTime() - KEEP_INBOUND_DAYS * DAY_MS;
-      const kept = (s.inbound ?? []).filter((e) => Date.parse(e.at) >= cutoff
-        && !(e.taskId === entry.taskId && e.item.key === entry.item.key));
-      s.inbound = [...kept, entry].slice(-MAX_INBOUND);
+      const valid = (s.inbound ?? []).filter((e) => Date.parse(e.at) >= cutoff);
+      const prev = valid.find((e) => e.taskId === entry.taskId && e.item.key === entry.item.key);
+      if (prev) entry = { ...entry, item: mergeIntake(prev.item, entry.item) };
+      s.inbound = [...valid.filter((e) => e !== prev), entry].slice(-MAX_INBOUND);
       return entry;
     });
   }
@@ -517,8 +546,7 @@ export class SelfHealStore {
       for (const e of s.replay ?? []) if (Date.parse(e.at) >= cutoff) map.set(replayId(e.item), e);
       for (const item of items) {
         const prev = map.get(replayId(item));
-        const members = [...new Set([...(prev?.item.members ?? []), ...(item.members ?? [])])];
-        map.set(replayId(item), { at, item: members.length ? { ...item, members } : item });
+        map.set(replayId(item), { at, item: mergeIntake(prev?.item, item) });
       }
       s.replay = [...map.values()].slice(-MAX_REPLAY);
     });
@@ -549,11 +577,18 @@ export class SelfHealStore {
    * 能接住这条候选的结论：板块 + 去重键完全相同；或者这条键已经是别人的成员（跨板块同源的事故结论
    * 把各板块的簇键都记在 members 里，后来的报错要挂回同一条，不能再另起一条）。
    */
-  reusable(board: BoardId, key: string, now: Date): Finding | undefined {
+  reusable(board: BoardId, key: string, now: Date, aliases?: readonly string[]): Finding | undefined {
     this.refresh();
     const recent = (f: Finding) => now.getTime() - Date.parse(f.updatedAt) < 14 * DAY_MS;
     const open = (f: Finding) => OPEN_RESULTS.has(f.result) || ((f.result === "no-fix" || f.result === "failed") && recent(f));
     const list = this.state.findings;
+    if (aliases?.length) {
+      // 跨版本聚合时可能有多个旧结论。先尊重人工决定，避免被更新的一条低收益记录盖住。
+      const keys = new Set([key, ...aliases]);
+      const matches = [...list].reverse().filter(f => !f.parentId && f.board === board && open(f) && (keys.has(f.key) || f.members?.includes(key)));
+      return matches.find(f => f.result === "no-fix" && f.resultReason.startsWith("你决定不修复"))
+        ?? matches.find(f => OPEN_RESULTS.has(f.result)) ?? matches[0];
+    }
     return [...list].reverse().find((f) => !f.parentId && open(f) && f.board === board && f.key === key)
       ?? [...list].reverse().find((f) => !f.parentId && open(f) && (f.members ?? []).includes(key));
   }
@@ -604,12 +639,13 @@ export class SelfHealStore {
   }
 
   /** 同一问题有没有「修复已上线、还在观察期」的结论：有就不另起一条（没新增 → 挂在它下面；有新增 → 记复发重开）。 */
-  watching(board: BoardId, key: string): Finding | undefined {
+  watching(board: BoardId, key: string, aliases?: readonly string[]): Finding | undefined {
     this.refresh();
     const list = this.state.findings;
     const on = (f: Finding) => !f.parentId && f.result === "fixed" && f.verify?.status === "observing" && f.board === board;
     return [...list].reverse().find((f) => on(f) && f.key === key)
-      ?? [...list].reverse().find((f) => on(f) && (f.members ?? []).includes(key));
+      ?? [...list].reverse().find((f) => on(f) && (f.members ?? []).includes(key))
+      ?? (aliases?.length ? [...list].reverse().find(f => on(f) && aliases.includes(f.key)) : undefined);
   }
 
   addTask(f: Finding, task: Omit<TaskRef, "id" | "at"> & { at?: string }): TaskRef {

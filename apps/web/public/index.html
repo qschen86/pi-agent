@@ -17,23 +17,24 @@
 <link rel="stylesheet" href="/design-harness.css?v=457ffb4b58cd">
 <link rel="stylesheet" href="/security-harness.css?v=fc8d835b5c90">
 <link rel="stylesheet" href="/dev-harness.css?v=794db694c869">
-<link rel="stylesheet" href="/styles.css?v=f5fdbcc77102">
-<link rel="stylesheet" href="/memory-harness.css?v=15c89ced266e">
+<link rel="stylesheet" href="/styles.css?v=5f44c5cc8850"><link rel="stylesheet" href="/memory-harness.css?v=92b04d3cbe9b">
 <link rel="stylesheet" href="/notes.css?v=9ca9cbbd9c76">
-<link rel="stylesheet" href="/rt-desk.css?v=f176bd785fd0">
-<template id="i18n-dicts"><script data-i18n-dict="en" src="/i18n-en.js?v=3bd629d6b53b"></script></template>
-<script src="/i18n.js?v=6853c08a5da3"></script>
+<link rel="stylesheet" href="/rt-desk.css?v=511b2e3515c1">
+<template id="i18n-dicts"><script data-i18n-dict="en" src="/i18n-en.js?v=0d089c252653"></script></template>
+<script src="/i18n.js?v=0a545ddb4e53"></script>
 <script src="/theme.js?v=5dd97205b2f6"></script>
 <script src="/nav-mode.js?v=cee906a483fe"></script>
 <script src="/splash.js?v=2e232456a9c8"></script>
-<script src="/telemetry.js?v=b0c4c42e3013"></script>
+<script src="/telemetry.js?v=a1e7437fe9dc"></script>
 <script src="/toast.js?v=456c2beacc76" defer></script>
-<script src="/pwa.js?v=4819b32a6488" defer></script>
+<script src="/pwa.js?v=f801ec67fa7a" defer></script>
 <script src="/orientation.js?v=91332f1998b7" defer></script>
 <script src="/keyboard.js?v=11b9e20ae92a" defer></script>
-<script src="/overlay-history.js?v=6001d6008929" defer></script>
-<script src="/tab-history.js?v=15391efdc677" defer></script>
-<script src="/seg-indicator.js?v=868f4f1e4690" defer></script>
+<script src="/overlay-history.js?v=434cb7abdfb2" defer></script>
+<script src="/tab-history.js?v=f584696b7a63" defer></script>
+<script src="/seg-indicator.js?v=0b90bd51cc69" defer></script>
+<script src="/desktop-orb.js?v=7939d29d4d25" defer></script>
+<script src="/liquid-glass.js?v=0dd2587533e9" defer></script>
 </head>
 <body>
 <dialog id="startup-recovery" hidden aria-labelledby="startup-recovery-title" tabindex="-1">
@@ -46,7 +47,7 @@
 <header class="topbar">
   <div id="rt-mobile-header" class="rt-mobile-header"></div>
   <div class="nav-zone zone-sessions" data-zone="sessions" role="group" aria-label="会话区">
-    <button class="tab rt-orb-tab" data-view="rt" type="button" title="会话（合己多运行时对话）" aria-label="会话"><span class="rt-orb" aria-hidden="true"><i class="rt-orb-glow"></i><span class="rt-orb-core"><i class="rt-orb-blob b1"></i><i class="rt-orb-blob b2"></i><i class="rt-orb-blob b3"></i></span></span><span class="tab-label">会话</span></button>
+    <button class="tab rt-orb-tab" data-view="rt" type="button" title="智能球（合己多运行时对话）" aria-label="智能球"><span class="rt-orb" aria-hidden="true"><i class="rt-orb-glow"></i><span class="rt-orb-core"><i class="rt-orb-blob b1"></i><i class="rt-orb-blob b2"></i><i class="rt-orb-blob b3"></i></span></span><span class="tab-label">智能球</span></button>
   </div>
   <nav id="primary-navigation" class="tabs nav-zone zone-artifacts" data-zone="artifacts" aria-label="产物空间导航">
     <button class="tab" data-view="artifacts" type="button" title="全部产物（应用、小游戏、图片文档等所有产物）" aria-label="全部产物"><svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><defs><linearGradient id="nav-mosaic-a" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffb23f"/><stop offset="1" stop-color="#f27a0d"/></linearGradient><linearGradient id="nav-mosaic-b" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3fd69a"/><stop offset="1" stop-color="#12a06b"/></linearGradient><linearGradient id="nav-mosaic-c" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#5aa8ff"/><stop offset="1" stop-color="#2f6bff"/></linearGradient><linearGradient id="nav-mosaic-d" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#8a6bff"/><stop offset="1" stop-color="#5a34e6"/></linearGradient></defs><rect x="2" y="2" width="9.4" height="9.4" rx="3" fill="url(#nav-mosaic-a)" stroke="none"/><rect x="12.6" y="2" width="9.4" height="9.4" rx="3" fill="url(#nav-mosaic-b)" stroke="none"/><rect x="2" y="12.6" width="9.4" height="9.4" rx="3" fill="url(#nav-mosaic-c)" stroke="none"/><rect x="12.6" y="12.6" width="9.4" height="9.4" rx="3" fill="url(#nav-mosaic-d)" stroke="none"/></svg><span class="tab-label">全部产物</span></button>
@@ -58,6 +59,7 @@
 
     <button id="nav-more-btn" class="tab-more" type="button" title="更多" aria-label="更多" aria-expanded="false" aria-controls="nav-more"><svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle class="tab-icon-fill" cx="5" cy="12" r="1.2"/><circle class="tab-icon-fill" cx="12" cy="12" r="1.2"/><circle class="tab-icon-fill" cx="19" cy="12" r="1.2"/></svg><span class="tab-label">更多</span></button>
     <div id="nav-more" class="nav-more" hidden>
+      <button id="nav-more-search" class="tab-more rt-nav-more-search" type="button" title="搜索会话" aria-label="搜索会话" aria-controls="rt-search-box"><svg class="tab-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.35-4.35"/></svg><span class="tab-label">搜索会话</span></button>
 
     </div>
   </nav>
@@ -72,27 +74,28 @@
   <main id="main" class="main"></main>
 </div>
 <template id="route-modules">
-  <script data-route-module="rt-list" data-route-soft-dependencies="notes" src="/runtime-directory.js?v=e40673a3433a"></script>
-  <script data-route-module="rt-transcript" data-route-kind="shared" src="/runtime-transcript.js?v=c3a422372da4"></script>
-  <script data-route-module="rt-detail" data-route-dependencies="rt-list rt-transcript" src="/runtime-detail.js?v=2508f638f50d"></script>
-  <script data-route-module="rt-compare" data-route-dependencies="rt-list rt-transcript" src="/runtime-compare-page.js?v=782b82efc2b1"></script>
-  <script data-route-dependencies="rt-list" data-route-module="rt-new" src="/runtime-new.js?v=4c98d010dc8b"></script>
-  <script data-route-module="runtimes" src="/runtime-settings.js?v=9aa83d7a7b7a"></script>
-  <script data-route-dependencies="rt-list" data-route-module="room" src="/room-page.js?v=f0cf998db63d"></script>
+  <script data-route-module="rt-list" src="/runtime-directory.js?v=a30a08375449"></script>
+  <script data-route-module="rt-transcript" data-route-kind="shared" src="/runtime-transcript.js?v=276072dd5eaa"></script>
+  <script data-route-module="a2ui-renderer" data-route-kind="shared" src="/a2ui-renderer.js?v=73464dd07319"></script>
+  <script data-route-module="rt-detail" data-route-dependencies="rt-list rt-transcript" data-route-soft-dependencies="notes" src="/runtime-detail.js?v=d1142b4d46c2"></script>
+  <script data-route-module="rt-compare" data-route-dependencies="rt-list rt-transcript" src="/runtime-compare-page.js?v=8243b18b249c"></script>
+  <script data-route-dependencies="rt-list" data-route-module="rt-new" src="/runtime-new.js?v=21f6b43727ca"></script>
+  <script data-route-module="runtimes" src="/runtime-settings.js?v=6b2bd46edc29"></script>
+  <script data-route-dependencies="rt-list" data-route-module="room" src="/room-page.js?v=77ebdfadbdae"></script>
   <script data-route-module="note-relation-graph" data-route-kind="shared" src="/note-relation-graph.js?v=b426835a0fc5"></script>
-  <script data-route-module="note-relations" data-route-dependencies="notes note-relation-graph" src="/note-relations.js?v=73707f84f240"></script>
-  <script data-route-module="notes" src="/notes.js?v=4d8f170d52c1"></script>
+  <script data-route-module="note-relations" data-route-dependencies="notes note-relation-graph" src="/note-relations.js?v=c45228182170"></script>
+  <script data-route-module="notes" src="/notes.js?v=92b6a75617e6"></script>
   <script data-route-module="memory-architecture" data-route-kind="shared" src="/memory-architecture.js?v=be17701ed5fa"></script>
   <script data-route-module="memory" data-route-dependencies="memory-architecture" src="/memory-public.js?v=09207efa6b56"></script>
-  <script data-route-module="stats" src="/stats.js?v=fb21880f5eb8"></script>
-  <script data-route-module="resources" src="/resources.js?v=0665d6f800f1"></script>
+  <script data-route-module="stats" src="/stats.js?v=c3993b3aacca"></script>
+  <script data-route-module="resources" src="/resources.js?v=ee085db8f600"></script>
   <script data-route-module="share-image-renderer" data-route-kind="shared" src="/share-image-renderer.js?v=e630893d0fe0"></script>
   <script data-route-module="version-share" data-route-kind="shared" src="/version-share.js?v=2b019eea13c2"></script>
-  <script data-route-module="design-harness" src="/design-harness.js?v=2d4ee2d334ae"></script>
-  <script data-route-module="security-harness" src="/security-harness.js?v=aabc16cca11e"></script>
+  <script data-route-module="design-harness" src="/design-harness.js?v=2849bb990837"></script>
+  <script data-route-module="security-harness" src="/security-harness.js?v=c948ded5b737"></script>
   <script data-route-module="dev-harness" src="/dev-harness.js?v=d3ca3a50b72e"></script>
-  <script data-route-module="memory-harness" src="/memory-harness.js?v=5a4f5a00eaf8"></script>
-  <script data-route-dependencies="runtimes" data-route-module="settings" src="/settings.js?v=3e41b6958899"></script>
+  <script data-route-module="memory-harness" src="/memory-harness.js?v=4d6fa165364e"></script>
+  <script data-route-dependencies="runtimes" data-route-module="settings" src="/settings.js?v=e82cce2b883c"></script>
 </template>
 <!--
   页面骨架由 CSS 画出来就能出首帧，脚本只负责接管：全部 defer，避免手机弱网下
@@ -100,40 +103,41 @@
   首帧前初始化主题、启动诊断与加载失败恢复，不再显示应用内品牌开屏。
 -->
 <script src="/route-loader.js?v=45ff1fd727dc" defer></script>
-<script src="/router-stack.js?v=63b007df1fc6" defer></script>
-<script src="/navigation.js?v=5bb629d1cad2" defer></script>
+<script src="/phone-orb-position.js?v=ab4e18375ebe" defer></script>
+<script src="/router-stack.js?v=77f4fe80dd2a" defer></script>
+<script src="/navigation.js?v=d31c9321710c" defer></script>
 <script src="/session-persistence.js?v=62b05ba8d61d" defer></script>
 <script src="/local-first.js?v=752a83b5bb7b" defer></script>
-<script src="/session-sync.js?v=2e72006f389c" defer></script>
-<script src="/app.js?v=ddf7bea69ca8" defer></script>
-<script src="/element-remodel.js?v=de7503793d68" defer></script>
-<script src="/image-zoom.js?v=01d7befa6917" defer></script>
-<script src="/host-stats.js?v=7eff9fcec366" defer></script>
+<script src="/session-sync.js?v=b97dea445fec" defer></script>
+<script src="/app.js?v=80aa12bec6cb" defer></script>
+<script src="/element-remodel.js?v=87bce90e99d2" defer></script>
+<script src="/image-zoom.js?v=aa4846531a09" defer></script>
+<script src="/host-stats.js?v=e010a521c805" defer></script>
 <script src="/app-swipe.js?v=e519190f78e8" defer></script>
-<script src="/nav-settings.js?v=565c2da267dc" defer></script>
-<script src="/session-drawer.js?v=40e5d5bdc15c" defer></script>
+<script src="/nav-settings.js?v=7937d8167d51" defer></script>
+<script src="/session-drawer.js?v=70af18407799" defer></script>
 <script src="/phone-subpage.js?v=65f21b5af805" defer></script>
 <script src="/app-back.js?v=ea790fb9ad4a" defer></script>
 
-<script src="/notes-shared.js?v=e734ec6a6d91" defer></script>
-<script src="/file-chips.js?v=7fcb4014770c" defer></script>
-<script src="/diagram-preview.js?v=d720d4cbeef1" defer></script>
+<script src="/notes-shared.js?v=214e719456bf" defer></script>
+<script src="/file-chips.js?v=fda6642b20bf" defer></script>
+<script src="/diagram-preview.js?v=314411231678" defer></script>
 <script src="/app-icons.js?v=71e7dd252f29" defer></script>
 <script src="/logos.js?v=45774b117695" defer></script>
-<script src="/runtime-chat.js?v=d300e08d7c58" defer></script>
-<script src="/runtime-attachments.js?v=4b186e58f7cf" defer></script>
+<script src="/runtime-chat.js?v=e528f8104bac" defer></script>
+<script src="/runtime-attachments.js?v=f04fdef0a4f2" defer></script>
 <script src="/notifications.js?v=7768aaed8986" defer></script>
-<script src="/runtime.js?v=f3793dc3e4ef" defer></script>
-<script src="/rt-desk.js?v=67f33c057cdc" defer></script>
-<script src="/runtime-compare.js?v=d2fd38bb859d" defer></script>
-<script src="/room.js?v=d0fedae5b036" defer></script>
+<script src="/runtime.js?v=d52e9cc1f43f" defer></script>
+<script src="/rt-desk.js?v=f730064de67f" defer></script>
+<script src="/runtime-compare.js?v=658075a5b3fd" defer></script>
+<script src="/room.js?v=07e2cb4ed053" defer></script>
 <script src="/artifact-collections.js?v=f7ed31ed2e83" defer></script>
-<script src="/artifacts.js?v=2daf9a4e92b0" defer></script>
-<script src="/artifacts-eval.js?v=83b6670f1738" defer></script>
+<script src="/artifacts.js?v=cafb0c4c7052" defer></script>
+<script src="/artifacts-eval.js?v=566ff011319c" defer></script>
 <script src="/image-intake-store.js?v=16995480d2f6" defer></script>
 <script src="/clipboard-history.js?v=120ba09ed26a" defer></script>
 <script src="/clipboard-images.js?v=4887c85ecbc1" defer></script>
-<script src="/image-intake.js?v=9031c7e94851" defer></script>
-<script src="/image-intake-bubble.js?v=626bf86aa3b1" defer></script>
+<script src="/image-intake.js?v=92eff161d7ae" defer></script>
+<script src="/image-intake-bubble.js?v=5fa9ccec43da" defer></script>
 </body>
 </html>

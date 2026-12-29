@@ -5,7 +5,7 @@ import { randomUUID } from "node:crypto";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ModelInvocationPort, ModelResponse, RoleModelConfig } from "@pi-agent/model-port";
 import { RuntimeSessionManager } from "../src/manager.js";
-import { TURN_DIGEST_CONFIG, digestReplyText, turnDigestPrompt, turnDigestSource, validateTurnDigest } from "../src/turn-digest.js";
+import { digestReplyText, turnDigestPrompt, turnDigestSource, validateTurnDigest } from "../src/turn-digest.js";
 import type { ProjectedEvent } from "../src/types.js";
 import { FakeDriver, ev, until, tick } from "./fake-driver.js";
 
@@ -19,6 +19,9 @@ const DIGEST = {
   decision: "现在部署吗？",
   risks: ["手机横屏没验"]
 };
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe("turn digest contract", () => {
   it("normalizes model output and keeps only artifacts quoted verbatim in the replies", () => {
@@ -134,7 +137,9 @@ beforeEach(async () => {
   dir = mkdtempSync(join(tmpdir(), "rt-digest-")); ws = join(dir, "work"); mkdirSync(ws);
   driver = new FakeDriver("codex");
   digest = vi.fn(async () => json(DIGEST));
-  port = { complete: vi.fn(async (config: RoleModelConfig) => config.role === "turnDigest" ? digest() : config.role === "quickReply" ? json({ replies: [{ label: "部署", text: "部署吧" }] }) : titleReply) };
+  port = { complete: vi.fn(async (config: RoleModelConfig) => config.schemaVersion === "turn-assist@1"
+    ? json({ quick: { replies: [{ label: "部署", text: "部署吧" }] }, digest: JSON.parse((await digest()).text) })
+    : config.role === "turnDigest" ? digest() : config.role === "quickReply" ? json({ replies: [{ label: "部署", text: "部署吧" }] }) : titleReply) };
   mgr = new RuntimeSessionManager({ dataDir: join(dir, "data"), drivers: { codex: driver }, skipRecovery: true, titlePort: port });
   mgr.updateSettings({ workspaceRoots: [ws] }, "test"); await mgr.probe("codex");
 });
@@ -156,8 +161,8 @@ describe("manager turn digest", () => {
     expect(await mgr.ensureTurnDigest(id)).toBeUndefined(); // 还在跑
     t.finish({ status: "completed" });
     await until(() => !!mgr.store.binding(id)?.turnDigests?.["0"] || !!mgr.store.binding(id)?.turnDigests?.["1"]);
-    const [config, call] = digestCalls()[0]!;
-    expect(config).toBe(TURN_DIGEST_CONFIG);
+    const [config, call] = port.complete.mock.calls.find(([c]) => c.role === "quickReply")!;
+    expect(config).toMatchObject({ schemaVersion: "turn-assist@1" });
     expect(config).toMatchObject({ provider: "deepseek", model: "deepseek-flash", thinking: "off" });
     const prompt = (call as { prompt: string }).prompt;
     expect(prompt).toContain("把设置页开关统一成一种样式");
@@ -170,7 +175,35 @@ describe("manager turn digest", () => {
     await mgr.ensureTurnDigest(id);
     await mgr.finalQuickReplies(id);
     await tick(20);
+    expect(digestCalls()).toHaveLength(0);
+    expect(port.complete.mock.calls.filter(([c]) => c.role === "quickReply")).toHaveLength(1);
+    expect(digest).toHaveBeenCalledTimes(1);
+  });
+
+  it("repairs only the missing digest and keeps the valid quick replies", async () => {
+    digest.mockResolvedValueOnce(json({}));
+    const { id, t } = await startTurn();
+    t.sink.event(ev("codex:item:a1", "完成了，要部署吗？"));
+    t.finish({ status: "completed" });
+    await until(() => Object.values(mgr.store.binding(id)?.turnDigests ?? {}).some(d => d.state === "ready"));
+    expect((await mgr.quickReplies(id)).state).toBe("ready");
     expect(digestCalls()).toHaveLength(1);
+    expect(port.complete.mock.calls.filter(([c]) => c.role === "quickReply")).toHaveLength(1);
+  });
+
+  it("repairs only malformed quick replies without generating the digest again", async () => {
+    const { id, t } = await startTurn();
+    const original = port.complete.getMockImplementation()!;
+    port.complete.mockImplementation(async (config: RoleModelConfig, call: unknown) => config.schemaVersion === "turn-assist@1"
+      ? json({ digest: DIGEST, quick: {} }) : original(config, call));
+    t.sink.event(ev("codex:item:a1", "已处理本轮独有内容"));
+    t.finish({ status: "completed" });
+    await until(() => Object.values(mgr.store.binding(id)?.turnDigests ?? {}).some(d => d.state === "ready"));
+    expect((await mgr.quickReplies(id)).state).toBe("ready");
+    const calls = port.complete.mock.calls.filter(([c]) => c.role === "quickReply");
+    expect(calls.map(([c]) => c.schemaVersion)).toEqual(["turn-assist@1", "quick-reply@7"]);
+    expect(calls[0]![1].prompt.split("已处理本轮独有内容")).toHaveLength(2);
+    expect(digestCalls()).toHaveLength(0);
   });
 
   it("keeps a failed attempt out of the way and retries after the cool-down", async () => {
@@ -191,4 +224,59 @@ describe("manager turn digest", () => {
     expect(mgr.store.binding(id)!.turnDigests).toBeUndefined();
     expect(digestCalls()).toHaveLength(0);
   });
+});
+
+describe("平台处理认证和额度失败", () => {
+  const assistCalls = () => port.complete.mock.calls.filter(([c]) => ["quickReply", "turnDigest", "phasePlan"].includes(c.role));
+  it.each([
+    ["authentication_failed", "Failed to authenticate: login expired"],
+    ["account_on_hold", "Your account is on hold and can't use Claude Code."],
+    ["rate_limit", "You've hit your session limit · resets 3am"],
+    ["billing_error", "Insufficient credits"]
+  ])("%s 纯错误自动收尾和反复补查都不调用模型", async (code, text) => {
+    const { id, t } = await startTurn();
+    t.sink.event(ev("error-message", text));
+    t.finish({ status: "failed", code, reason: "process exited；" + text });
+    await until(() => !!mgr.store.binding(id)?.turns.at(-1)?.endedAt);
+    await tick(350);
+    for (let i = 0; i < 2; i++) {
+      const replies = await mgr.finalQuickReplies(id);
+      expect(replies.replies.map(r => r.label)).toEqual(["billing_error", "rate_limit"].includes(code) ? ["恢复后继续", "重试本轮"] : ["重试本轮"]);
+      expect(await mgr.ensureTurnDigest(id)).toBeUndefined();
+    }
+    expect(assistCalls()).toHaveLength(0);
+  });
+
+  it.each(["account_on_hold", "rate_limit"])("%s 中途失败保留成果，仅摘要有效内容", async code => {
+    const { id, t } = await startTurn();
+    t.sink.event(ev("a1", "认证失败：已修复登录页面的 401 错误和额度展示"));
+    t.sink.event(ev("a2", "provider refusal"));
+    t.finish({ status: "failed", code, reason: "exit；provider refusal" });
+    await until(() => !!mgr.store.binding(id)?.turns.at(-1)?.endedAt);
+    await mgr.finalQuickReplies(id);
+    expect((await mgr.ensureTurnDigest(id))?.state).toBe("ready");
+    expect(assistCalls().map(([c]) => c.role)).toEqual(["turnDigest"]);
+    expect(assistCalls()[0]![1].prompt).toContain("已修复登录页面的 401 错误和额度展示");
+    expect(assistCalls()[0]![1].prompt).not.toContain("provider refusal");
+  });
+});
+
+it("正常讨论认证和额度仍能提供摘要与快捷回复", async () => {
+  const { id, t } = await startTurn();
+  t.sink.event(ev("normal", "认证失败：已修复 401 和额度展示，是否继续？"));
+  t.finish({ status: "completed" });
+  await until(() => mgr.store.binding(id)?.status === "idle");
+  expect((await mgr.finalQuickReplies(id)).state).toBe("ready");
+  expect((await mgr.ensureTurnDigest(id))?.state).toBe("ready");
+  expect(port.complete.mock.calls.some(([c]) => c.schemaVersion === "turn-assist@1")).toBe(true);
+});
+
+it("历史额度报错无错误码，只有通用进程退出原因，不生成摘要", async () => {
+  const { id, t } = await startTurn();
+  t.sink.event(ev("old", "You've hit your session limit · resets 3am"));
+  t.finish({ status: "interrupted", reason: "Claude Code process exited with code 1" });
+  await until(() => !!mgr.store.binding(id)?.turns.at(-1)?.endedAt);
+  await mgr.finalQuickReplies(id);
+  expect(await mgr.ensureTurnDigest(id)).toBeUndefined();
+  expect(digestCalls()).toHaveLength(0);
 });

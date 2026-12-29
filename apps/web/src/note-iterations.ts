@@ -591,7 +591,7 @@ export class NoteIterations {
   }
   private markDone(t: Task, channel: RecommendationResult["channel"] = "manual") {
     let changed = 0;
-    for (const id of t.noteIds) { const n = this.notes.get(id); if (n && !n.done && this.notes.update(id, { done: true })) changed++; }
+    for (const id of t.noteIds) { const n = this.notes.get(id); if (n && !n.done && n.kind !== "note" && this.notes.update(id, { done: true })?.done) changed++; }
     this.completeTask(t, channel);
     return changed;
   }

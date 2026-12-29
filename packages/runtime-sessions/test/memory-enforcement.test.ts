@@ -1,10 +1,11 @@
 import {createHash} from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { vi } from "vitest";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ENFORCEMENT_PROMPT_MARK, activeRulesOf, modelRuleId, composeFeedback, enforcementRule, frontendFilesOf, memoryCheckResults, runRules, turnEvidence, unfinishedChainStart, type ActiveRule } from "../src/memory-enforcement.js";
+import { ENFORCEMENT_PROMPT_MARK, activeRulesOf, modelRuleId, composeFeedback, enforcementRule, frontendFilesOf, hostEvidenceFrom, memoryCheckResults, runRules, turnEvidence, unfinishedChainStart, type ActiveRule } from "../src/memory-enforcement.js";
 import { RuntimeSessionManager } from "../src/manager.js";
 import type { ProjectedEvent } from "../src/types.js";
 import { dirtyChanges, type WorkspaceSnapshot } from "../src/workspace-evidence.js";
@@ -49,6 +50,53 @@ describe("ui-change-screenshot-table rule", () => {
   it("表格里每行只有一张图（没有并排对照）：不通过", () => {
     const t = ["| 维度 | 截图 |", "| --- | --- |", "| 浅色 | ![a](a.png) |", "| 夜间 | ![b](b.png) |"].join("\n");
     expect(rule.check({ assistantText: t, editInputs: [EDIT] }).pass).toBe(false);
+  });
+  it("宿主已注入证据表时，最终回复必须原样保留图片行（只收紧，不放宽原判定）", () => {
+    const hostEvidence = { tables: ["| 维度 | 改前 | 改后 |\n| --- | --- | --- |\n| 手机 | ![改前](shots/a-before.png) | ![改后](shots/a-after.png) |"], images: ["shots/a-before.png", "shots/a-after.png"] };
+    expect(rule.check({ assistantText: TABLE, editInputs: [EDIT], hostEvidence })).toEqual({ pass: true });
+    const missing = rule.check({ assistantText: TABLE.replace("shots/a-after.png", "shots/other.png"), editInputs: [EDIT], hostEvidence });
+    expect(missing.pass).toBe(false);
+    expect(missing.problem).toContain("宿主已注入证据表");
+    expect(missing.problem).toContain("shots/a-after.png");
+    expect(missing.fix).toContain("原样保留");
+    // 改写成无图表格仍按原有「没有截图对照表」分支拒绝，新分支不替代旧判定
+    const noImages = rule.check({ assistantText: "| 维度 | 改前 | 改后 |\n| --- | --- | --- |\n| 手机 | 无 | 无 |", editInputs: [EDIT], hostEvidence });
+    expect(noImages.pass).toBe(false);
+    expect(noImages.problem).toContain("没有「改前 / 改后」截图对照表");
+  });
+  it("R1 规则与校验器改动只允新增/收紧：原有「不算改动」清单、通过标准与判定分支逐条保留", () => {
+    const baselineScope = [
+      "什么时候查：本回合改过 App 前端文件（apps/<应用>/ 下的 js、css、html、svg、tsx、vue，或 public/ 下的前端文件）",
+      "怎么认定改过：按结果。回合开始和结束各取一次工作区状态（git status 的未提交文件 + 文件修改时间，再加期间本分支自己的提交），期间新增或变化的文件都算，不管是编辑工具、apply_patch、sed、重定向、tee，还是 python / node 脚本、cp、mv 写的；编辑工具事件里的路径一并计入（取并集）；取不到工作区状态时只看工具事件",
+      "中断的回合：额度 / 失败 / 被停止中断的前几轮也算，改动一直记到下一次正常结束并检查为止",
+      "不算改动：",
+      "· docs/、designs/、skills/、videos/ 里的设计稿和示例页，以及各应用 .design/ 里的设计手册与合同页",
+      "· 仅因运行 version-web-assets 更新入口页资源版本号（无其他前端文件改动）",
+      "· 测试和脚本文件（test/、scripts/、*.test.*、*.config.*）、后端 .ts",
+      "· tmp / temp / before / after / shots / evidence 等临时、对照、产物目录",
+      "· ../ 上级路径",
+    ];
+    for (const line of baselineScope) expect(rule.scope).toContain(line);
+    const baselineCriteria = [
+      "通过：",
+      "· 最终回复里有 Markdown 表格（| 开头并结尾的行，分隔行不算）",
+      "· 至少一行里合计 2 张及以上截图（支持 Markdown 图片链接或平台反引号截图路径），改前、改后放同一行即通过",
+      "· 或明确说明是「新页面 / 无改前」且表格里至少 2 行各带真实截图（如浅色 + 夜间或多宽度）",
+      "不校验：图注是否写了「改前 / 改后」，只数图",
+    ];
+    for (const line of baselineCriteria) expect(rule.criteria).toContain(line);
+    const source = readFileSync(new URL("../src/memory-enforcement.ts", import.meta.url), "utf8");
+    const baselineBranches = [
+      "const files = frontendFilesOf(ev.editInputs);\n    return files.length > 0 && !isOnlyAssetVersionBump(ev, files);",
+      "const rows = tableRows(ev.assistantText);",
+      "const compared = rows.filter((r) => r.reduce((n, c) => n + imagesIn(c), 0) >= 2).length;",
+      "if (compared > 0) {",
+      "const singleShotRows = rows.filter((r) => r.reduce((n, c) => n + imagesIn(c), 0) >= 1).length;",
+      "if (singleShotRows >= 2 && NEW_PAGE_HINT.test(ev.assistantText)) return { pass: true };",
+      "const files = frontendFilesOf(ev.editInputs).slice(0, 4).join(\"、\");",
+      "const anyImage = imagesIn(ev.assistantText);",
+    ];
+    for (const fragment of baselineBranches) expect(source).toContain(fragment);
   });
 });
 
@@ -262,13 +310,14 @@ describe("beijing-time rule（时间表达以北京时间为主）", () => {
 describe("manager: 回合结束校验强约束", () => {
   let dir: string, ws: string, mgr: RuntimeSessionManager, driver: FakeDriver;
   beforeEach(async () => {
+    vi.useFakeTimers();
     dir = mkdtempSync(join(tmpdir(), "rt-enf-")); ws = join(dir, "work"); mkdirSync(ws);
     driver = new FakeDriver("codex");
     mgr = new RuntimeSessionManager({ dataDir: join(dir, "data"), drivers: { codex: driver }, skipRecovery: true });
     mgr.updateSettings({ workspaceRoots: [ws] }, "test"); await mgr.probe("codex");
     mgr.setPublicMemoryProvider(() => ({ text: "【平台公共记忆】\n强约束：\n- 界面改动后用表格对照改前改后截图。", count: 1, rules: [RULE] }));
   });
-  afterEach(async () => { mgr.shutdown(); await tick(35); rmSync(dir, { recursive: true, force: true }); });
+  afterEach(async () => { mgr.shutdown(); await tick(35); rmSync(dir, { recursive: true, force: true }); vi.useRealTimers(); });
   const say = (turn: number, text: string, edit = false) => {
     const sink = driver.turns[turn]!.sink;
     if(text===TABLE)for(const name of ["a-before","a-after"]){
@@ -579,10 +628,15 @@ describe("manager: 回合结束校验强约束", () => {
       await until(() => driver.turns.length === 2, 12000);
       expect(driver.turns[1]!.args.prompt).toContain(ENFORCEMENT_PROMPT_MARK);
       expect(driver.turns[1]!.args.prompt).toContain("apps/demo/js/app.js");
-      // 补上对照表 → 补救链的证据仍带着起始回合的改动，通过
-      say(1, TABLE);
+      // 宿主已注入对照表：补齐并保留宿主表格里的图片行 → 补救链通过
+      const hostImages = [...driver.turns[1]!.args.prompt.matchAll(/!\[[^\]]*\]\(([^)]+\.png)\)/g)].map((m) => m[1]!);
+      expect(hostImages.length).toBeGreaterThanOrEqual(2);
+      expect(mgr.store.binding(pid)!.outbox ?? []).toHaveLength(0); // 补救消息接管补送，不再排一份重复消息
+      say(1, `${TABLE}\n${hostImages.map((p) => `![宿主证据](${p})`).join(" ")}`);
       driver.turns[1]!.finish({ status: "completed" });
       await until(() => mgr.store.events(pid).some((e) => e.enforcement?.phase === "passed"), 12000);
+      // 新一轮只改其他文件时，不把前面旧轮次的宿主证据表带进本轮校验
+      expect(turnEvidence(mgr.store.events(pid), 3, 3).hostEvidence).toBeUndefined();
     }, 30000);
 
     it("本回合在工作区里提交了前端文件：同样算改过", async () => {
@@ -709,6 +763,16 @@ describe("2B 规则救回：截图对照表与北京时间误报修复", () => {
     expect(shotRule.check({ assistantText: newPageTable, editInputs: ["apps/web/public/memory-harness.js"] }).pass).toBe(true);
     const oldPageSingle = "| 画面 | 截图 |\n| --- | --- |\n| 手机浅色 | `.platform-browser/rt-1/a.png` |\n| 手机夜间 | `.platform-browser/rt-1/b.png` |";
     expect(shotRule.check({ assistantText: oldPageSingle, editInputs: ["apps/web/public/styles.css"] }).pass).toBe(false);
+    // 5. 宿主经源码反向引用链分析确认改动代码未挂载到任何页面（unmounted）：免除截图对照表检查并给出跳过说明
+    const unmountedEv = {
+      assistantText: "已完成未挂载 P0 组件。",
+      editInputs: ["apps/web/public/a2ui-draft.js"],
+      hostEvidenceSkipped: { unmounted: true, reason: "脚本未挂载到任何页面，无需截对照图" },
+    };
+    expect(shotRule.applies(unmountedEv)).toBe(false);
+    expect(shotRule.skipNote?.(unmountedEv)).toContain("未挂载到任何页面");
+    // 宿主通知不含图片行时不强绑 hostEvidence
+    expect(hostEvidenceFrom([{ key: "ui-evidence:1", kind: "notice", turnNo: 1, text: "仅提供预览地址" } as ProjectedEvent], 1, 1)).toBeUndefined();
   });
 
   it("beijing-time：放行主时刻在前括号补充 UTC 的表格行与北京时间表头，真实违规仍精准拦下", () => {

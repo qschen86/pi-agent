@@ -1,0 +1,51 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#eaf6ff" />
+    <title>心愿挑战岛 · 打卡攒星星换心愿</title>
+    <meta name="description" content="给小朋友的挑战目标小游戏：每天 / 每周目标、拍照打卡、攒星星、兑换心愿池里的礼物。" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="心愿挑战岛" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <link rel="icon" href="icon.svg" type="image/svg+xml" />
+    <link rel="manifest" href="manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="apple-touch-icon.png" />
+
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div id="app">
+      <header id="topbar"></header>
+      <div id="syncBanner" hidden></div>
+      <main id="screen"></main>
+      <nav id="bottomnav" aria-label="主导航"></nav>
+    </div>
+
+    <canvas id="fx" aria-hidden="true"></canvas>
+    <div id="floats" aria-hidden="true"></div>
+    <div id="sheetRoot"></div>
+    <div id="celebrateRoot"></div>
+    <div id="viewerRoot"></div>
+    <div id="toastRoot" aria-live="polite"></div>
+    <p id="live" class="sr-only" aria-live="polite"></p>
+
+    <script src="js/i18n.js"></script>
+    <script src="js/i18n-en.js"></script>
+    <script src="js/core.js"></script>
+    <script src="js/api.js"></script>
+    <script src="js/store.js"></script>
+    <script src="js/audio.js"></script>
+    <script src="js/mascot.js"></script>
+    <script src="js/fx.js"></script>
+    <script src="js/photo.js"></script>
+    <script src="js/poem.js"></script>
+    <script src="js/icon.js"></script>
+    <script src="js/font-cover.js"></script>
+    <script src="js/card.js"></script>
+    <script src="js/capsule.js"></script>
+    <script src="js/app.js"></script>
+    <script src="js/register-sw.js"></script>
+  </body>
+</html>

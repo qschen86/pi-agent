@@ -237,7 +237,7 @@ describe("升级自检：管理器触发与通知", () => {
   });
 
   it("只对登记的 runtime 开放", async () => {
-    await expect(mgr.runUpgradeCheck("claude-code")).rejects.toThrow(/暂不支持/);
+    await expect(mgr.runUpgradeCheck("claude-code")).rejects.toThrow(/已下线/);
   });
 
   it("记录只保留最近 20 条", async () => {

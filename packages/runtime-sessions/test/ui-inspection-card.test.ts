@@ -7,7 +7,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PLATFORM_SKILLS_ROOT } from "../src/platform-skills.js";
 import { RuntimeSessionManager } from "../src/manager.js";
 import { confirmScopeRules, doneCard, inspectionText, inspectionTrigger, inspectionUpdates, outputPath, progressCard, resultOf, scopeCardFromMenu, startedCard, submitScopeSelection } from "../src/ui-inspection-card.js";
@@ -16,6 +16,9 @@ import { FakeDriver, tick, until } from "./fake-driver.js";
 const SKILL = join(PLATFORM_SKILLS_ROOT, "ui-design-refinement");
 const RUN = "ui-20261204-1100-card";
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe("inspectionTrigger / outputPath", () => {
   const cmd = (rest: string) => JSON.stringify({ command: `node /Users/u/.pi-agent-gui/slots/green/skills/platform/ui-design-refinement/scripts/${rest}` });
@@ -209,7 +212,7 @@ describe("inspection card from a real run directory + manager", () => {
     const noReport = { ...stale, inspection: { ...stale.inspection, runDir: undefined } };
     const binding = mgr.store.binding(pid)!;
     const stopped = inspectionUpdates([noReport], { ...binding, turns: binding.turns.map(t => ({ ...t, status: 'completed' })) })[0]!;
-    expect(stopped.inspection?.result).toMatchObject({ verdict: 'partial', scenesPassed: 0, rulesPassed: 0, stopReason: expect.stringContaining('未生成体检报告') });
+    expect(stopped.inspection?.result).toMatchObject({ verdict: 'partial', scenesPassed: 0, rulesPassed: 0, stopReason: expect.stringContaining('未生成示例报告') });
   });
 
   it("builds the card from the lock record when the lock output was redirected, and supersedes the unfinished card of an abandoned run", async () => {

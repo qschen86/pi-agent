@@ -63,12 +63,24 @@ type LinkReply =
   | { location: string }
   | { contentType: string; bytes: Buffer };
 
-export async function downloadLink(url: URL, signal: AbortSignal): Promise<LinkReply> {
+export type LinkProvider = (service: "deepseek-fetch" | "firecrawl", url: string, signal: AbortSignal, format?: "markdown" | "rawHtml") =>
+  Promise<{ url: string; content: string; title?: string } | undefined>;
+
+// Signed or credential-bearing links stay on the local reader.
+export function canSendToProvider(url: URL) {
+  return !Array.from(url.searchParams.keys()).some(key =>
+    /token|secret|passw|signature|credential|authorization|api[-_]?key|sessionid|(?:^|[-_])(?:key|sig|code|auth|session|jwt|policy)(?:$|[-_])/i.test(key));
+}
+
+export async function resolveLinkAddress(url: URL, signal: AbortSignal): Promise<Address> {
   const addresses = await lookupAddresses(url.hostname, signal);
   if (!addresses.length || addresses.some(({ address }) => !isPublicAddress(address))) {
     throw new LinkReadError("LINK_NOT_PUBLIC", "链接域名解析到了本机、内网或保留地址。");
   }
-  const { address, family } = addresses.find(candidate => candidate.family === 4) ?? addresses[0]!;
+  return addresses.find(candidate => candidate.family === 4) ?? addresses[0]!;
+}
+
+export async function downloadLink(url: URL, signal: AbortSignal, { address, family }: Address): Promise<LinkReply> {
   const request = url.protocol === "https:" ? httpsRequest : httpRequest;
 
   return new Promise<LinkReply>((resolve, reject) => {

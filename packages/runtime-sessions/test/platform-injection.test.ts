@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { platformInjectionItem, platformInjections } from "../src/platform-injection.js";
+import { platformInjectionItem, platformInjections, chatModeInstructions, plainChatInstructions } from "../src/platform-injection.js";
+import { quickReplyPrompt } from "../src/quick-replies.js";
 import type { ProjectedEvent } from "../src/types.js";
 
 const event = (patch: Partial<ProjectedEvent>): ProjectedEvent => ({
@@ -47,5 +48,37 @@ describe("platformInjections", () => {
       event({ key: "platform-skill:1", text: "已载入平台技能：界面打磨", injection: { label: "平台技能", text: "【平台技能：界面打磨】…", count: 1 } })
     ]);
     expect(items.map((i) => i.key)).toEqual(["platform-memory:1"]);
+  });
+});
+
+
+describe("问答阶段操作授权与修改源码确认的边界", () => {
+  it.each(["codex", "claude-code", "pi", "qoder-cn"])("%s 普通与出稿说明均明确授权流程，不把授权当成开始改", (kind) => {
+    for (const draft of [false, true]) {
+      const text = chatModeInstructions(kind, draft);
+      expect(text).toContain("操作授权不等于修改源码");
+      expect(text).toContain("邮件搜索、正文读取和附件下载直接走能力网关");
+      expect(text).toContain("发起对应的授权流程");
+      expect(text).toContain("不得为了获取授权而询问「要我开始改吗？」");
+      expect(text).toContain("授权不能解除问答阶段的文件写入限制");
+    }
+  });
+  it("推荐选项明确操作授权不能标成开始改", () => {
+    expect(quickReplyPrompt("请授权读取服务", undefined, { chat: true })).toContain('不得为这类同意添加 "action":"upgrade"');
+  });
+  it("出稿能力回退后仍保留授权边界", () => {
+    expect(plainChatInstructions(chatModeInstructions("codex", true))).toContain("操作授权不等于修改源码");
+  });
+});
+
+describe("问答阶段被工具规则拒绝后的下一步提示", () => {
+  it.each(["codex", "claude-code", "pi", "antigravity"])("%s 普通与出稿说明都要求别重试、改用允许工具或说明后询问", (kind) => {
+    for (const draft of [false, true]) {
+      const text = chatModeInstructions(kind, draft);
+      expect(text).toContain("不要重试同一条命令或换写法绕过");
+      expect(text).toContain("改用允许的工具");
+      expect(text).toContain("是否进入修改阶段");
+      expect(text).toContain("避免使用 node -e");
+    }
   });
 });

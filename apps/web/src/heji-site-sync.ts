@@ -12,7 +12,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import type { ModelInvocationPort } from '@pi-agent/model-port';
-import { invokeStructured } from '@pi-agent/model-port';
+import { invokeUpdateReview } from './update-review.js';
 
 export type SiteSyncMode = 'routine' | 'content';
 export interface SiteSyncRecord {
@@ -199,7 +199,7 @@ export class HejiSiteSync {
 
 /** 判断这几个版本是否需要改官网介绍（版本号与更新日志不算，每次都同步）。 */
 export async function judgeSiteUpdate(port: ModelInvocationPort, notes: ReleaseNote[], site: { copy: string; unreleased: string[] }) {
-  const result = await invokeStructured<{ content: boolean; reasons: string[] }>(port, {
+  const result = await invokeUpdateReview<{ content: boolean; reasons: string[] }>(port, {
     role: 'runtimeUpdateAnalysis', provider: 'deepseek', model: 'deepseek-flash',
     promptVersion: 'heji-site-sync-v1', schemaVersion: '1', timeoutMs: 120_000, maxAttempts: 2
   }, {

@@ -15,8 +15,9 @@ import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { CHAT_DRAFT_DENIED_HINT, chatDraftBrowserAllowed, chatDraftReadAllowed, chatDraftViolation } from "../../pi-runtime/src/chat-draft-policy.mjs";
 import { AcpClient } from "./antigravity-client.js";
 import { readAntigravityContinuation } from "./antigravity-continuation.js";
 import { allowlistedEnv, RpcError } from "./codex-client.js";
@@ -46,12 +47,33 @@ export const ANTIGRAVITY_LINGER_MS = 10 * 60_000;
 const MODE_ID: Record<string, string> = { default: "default", acceptEdits: "accept-edits", auto: "auto", plan: "plan", bypassPermissions: "default" };
 const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
 const FORCE_FINISH_MS = 8_000;
+const MAX_CHAT_DENIAL_RECOVERIES = 2;
+const CHAT_RULE_DENIAL_PREFIX = "平台问答规则自动拒绝：";
 
 type Json = Record<string, unknown>;
 const obj = (v: unknown): Json => (v && typeof v === "object" && !Array.isArray(v) ? v as Json : {});
 const str = (v: unknown): string | undefined => typeof v === "string" ? v : undefined;
 const num = (v: unknown): number | undefined => typeof v === "number" && Number.isFinite(v) ? v : undefined;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const ANTIGRAVITY_BROWSER_TOOL = /^(?:mcp_platform_browser(?:_[0-9a-f]+)?_browser|mcp__platform_browser__browser|platform_browser\.browser)$/;
+const ANTIGRAVITY_UI_TOOL = /^(?:mcp_platform_browser(?:_[0-9a-f]+)?_platform_ui|mcp__platform_browser__platform_ui|platform_browser\.platform_ui)$/;
+
+function isAntigravityPlatformBrowserCall(tc: Json, prior?: Json): boolean {
+  const merged = prior ? { ...prior, ...tc } : tc;
+  const raw = { ...obj(prior?.["rawInput"]), ...obj(tc["rawInput"]) };
+  const name = str(merged["name"]) ?? "";
+  if (ANTIGRAVITY_BROWSER_TOOL.test(name) || ANTIGRAVITY_UI_TOOL.test(name)) return true;
+  const title = str(merged["title"])?.trim() ?? "";
+  if (ANTIGRAVITY_BROWSER_TOOL.test(title) || ANTIGRAVITY_UI_TOOL.test(title)) return true;
+  const kind = str(merged["kind"]) ?? "";
+  if (name === "call_mcp_tool" || (!name && !["execute", "edit", "delete", "move"].includes(kind))) {
+    const server = str(raw["ServerName"]) ?? str(raw["serverName"]);
+    const tool = str(raw["ToolName"]) ?? str(raw["toolName"]);
+    if (server === "platform_browser" && (tool === "browser" || tool === "platform_ui")) return true;
+  }
+  return false;
+}
 
 /** 不用空、错误或残缺的命令结果覆盖上一份有效快照。 */
 export function parseAntigravityQuota(payload: unknown): NonNullable<ProbeOutcome["rateLimit"]> {
@@ -79,7 +101,13 @@ export interface AntigravityDriverOptions { binaryPath?: string; home?: string; 
 
 interface ActiveTurn {
   client: AcpClient; sessionId: string; sink: TurnSink; clientMessageId: string; model?: string;
+  workspace: string; chatDraft?: { dir: string; readRoots?: string[] }; draftBrowserUrl?: string;
   browserSocket?: string; browserOutputLines: number;
+  capabilityGatewayMounted: boolean;
+  /** Host-owned decisions: CLI tool updates must not overwrite the actual refusal reason. */
+  permissionDenials: Map<string, string>;
+  chatDenialRecoveries: number;
+  draftDenialThisAttempt?: string;
   message: string; lastMessage: string; thought: string; messageNo: number; thoughtNo: number; lastText: "message" | "thought" | null;
   /** ACP usage_update 报的上下文占用与窗口上限：本轮最后一次的值，随这一轮的用量记录保存 */
   contextUsed?: number;
@@ -314,7 +342,10 @@ export class AntigravityDriver implements RuntimeDriver {
   }
 
   private async startOwnedTurn(args: StartTurnArgs, sink: TurnSink): Promise<TurnHandle> {
-    const bypass = args.permissionMode === "bypassPermissions" && !args.readOnlyRoom;
+    const mode = args.permissionMode ?? defaultPermissionMode("antigravity");
+    // 问答阶段出稿（v4.37）：计划模式换成普通审批模式，写文件 / 跑命令一律过草稿区闸门，绝不走免审批进程
+    const draft = args.chatDraft && mode === "plan" && !args.readOnlyRoom ? args.chatDraft : undefined;
+    const bypass = mode === "bypassPermissions" && !args.readOnlyRoom && !draft;
     let client: AcpClient;
     try { client = await this.ensureClient(bypass ? "bypass" : "turn"); }
     catch (e) { throw new DriverStageError((e as Error).message, "spawn", args.nativeSessionId, true); }
@@ -354,7 +385,7 @@ export class AntigravityDriver implements RuntimeDriver {
     const current = (id: string) => configs?.find((c) => c.id === id)?.currentValue;
     const modes = obj(opened["modes"]);
     try {
-      const wantMode = MODE_ID[args.permissionMode ?? defaultPermissionMode("antigravity")] ?? "default";
+      const wantMode = MODE_ID[draft ? "default" : mode] ?? "default";
       if (wantMode !== str(modes["currentModeId"])) await client.request("session/set_mode", { sessionId: sid, modeId: wantMode }, 20_000);
       if (args.model && args.model !== current("model")) await client.request("session/set_config_option", { sessionId: sid, configId: "model", value: args.model }, 20_000);
       if (args.effort && args.effort !== current("thought_level")) await client.request("session/set_config_option", { sessionId: sid, configId: "thought_level", value: args.effort }, 20_000);
@@ -374,10 +405,16 @@ export class AntigravityDriver implements RuntimeDriver {
     const done = new Promise<TurnResult>((res) => { finish = res; });
     const turn: ActiveTurn = {
       client, sessionId: sid, sink, clientMessageId: args.clientMessageId, ...(effectiveModel ? { model: effectiveModel } : {}),
-      ...(args.platformBrowser ? { browserSocket: args.platformBrowser.socketPath } : {}), browserOutputLines: 0,
+      workspace: args.workspace, ...(draft ? { chatDraft: draft } : {}),
+      ...(args.platformBrowser && !args.readOnlyRoom ? { browserSocket: args.platformBrowser.socketPath } : {}), browserOutputLines: 0,
+      capabilityGatewayMounted: !!(args.capabilityGateway && !args.readOnlyRoom && args.platformSessionId), permissionDenials: new Map(), chatDenialRecoveries: 0,
       message: "", lastMessage: "", thought: "", messageNo: 0, thoughtNo: 0, lastText: null, readOnly: args.readOnlyRoom === true, tools: new Map(), approvals: new Map(), settled: false, cancelled: false,
       finish: (r) => {
         if (turn.settled) return;
+        const denial = [...turn.permissionDenials.values()].at(-1);
+        if (r.status === "failed" && denial && /(?:user denied|permission (?:check )?denied|denied permission)/i.test(r.reason ?? "") && !r.reason?.includes(denial)) {
+          r = { ...r, reason: bounded(`${denial}。运行时结束信息：${r.reason ?? "本轮失败"}`, LIMITS.message).text };
+        }
         turn.settled = true;
         this.flushText(turn);
         if (this.active.get(sid) === turn) this.active.delete(sid);
@@ -396,33 +433,87 @@ export class AntigravityDriver implements RuntimeDriver {
     this.closeContinuation(sid);
     this.active.set(sid, turn);
     const prompt: Json[] = [{ type: "text", text: args.prompt }, ...(args.images ?? []).map((i) => ({ type: "image", mimeType: i.mimeType, data: i.data }))];
-    let promptRequest: Promise<unknown>;
-    try {
-      promptRequest = client.request("session/prompt", { sessionId: sid, ...(UUID.test(args.clientMessageId) ? { messageId: args.clientMessageId } : {}), prompt }, 0);
-    } catch (e) {
-      closeContinuation();
-      this.active.delete(sid);
-      throw new DriverStageError(`发送 Antigravity 输入失败：${(e as Error).message}`, "dispatch", sid);
-    }
-    promptRequest.then((r) => {
-      const res = obj(r);
-      const usage = obj(res["usage"]);
-      const record = antigravityUsage(usage, turn.clientMessageId, turn.model, new Date().toISOString());
-      if (record) sink.usage({ ...record, ...(turn.contextUsed ? { contextTokens: turn.contextUsed } : {}), ...(turn.contextSize ? { contextWindow: turn.contextSize } : {}) });
-      const stop = str(res["stopReason"]) ?? "end_turn";
-      const quotaNotice = stop === "end_turn" ? antigravityQuotaNotice(turn.message || turn.lastMessage) : undefined;
-      if (quotaNotice) {
-        turn.finish({ status: "failed", code: "usageLimitExceeded", reason: quotaNotice, terminalObserved: true });
+    const emitDenialFallback = (denial: string): void => {
+      const explanation = denial.includes("平台问答规则自动拒绝")
+        ? formatAntigravityChatDenialFallback(denial)
+        : `该操作未获批准：${denial}。本次操作没有执行。`;
+      const b = bounded(explanation, LIMITS.message);
+      turn.lastMessage = b.text;
+      this.emitTurnEvent(turn, { ...this.eventBase(turn, "platform-denial", false), kind: "message", role: "assistant", text: b.text, ...(b.truncated ? { truncated: b.truncated } : {}), occurredAt: new Date().toISOString() });
+      turn.finish({ status: "completed", terminalObserved: true });
+    };
+    const sendPromptAttempt = (attemptPrompt: Json[], attempt: number): void => {
+      let promptRequest: Promise<unknown>;
+      try {
+        promptRequest = client.request("session/prompt", {
+          sessionId: sid,
+          ...(attempt === 0 && UUID.test(args.clientMessageId) ? { messageId: args.clientMessageId } : {}),
+          prompt: attemptPrompt
+        }, 0);
+      } catch (e) {
+        if (attempt === 0) {
+          closeContinuation();
+          this.active.delete(sid);
+          throw new DriverStageError(`发送 Antigravity 输入失败：${(e as Error).message}`, "dispatch", sid);
+        }
+        const denial = [...turn.permissionDenials.values()].at(-1);
+        if (denial) emitDenialFallback(denial);
+        else turn.finish({ status: "failed", reason: `发送 Antigravity 续跑反馈失败：${(e as Error).message}` });
         return;
       }
-      const status: TurnResult["status"] = stop === "end_turn" ? "completed" : stop === "cancelled" ? "cancelled" : "failed";
-      turn.finish({ status, ...(status === "failed" ? { reason: `agy 结束原因：${stop}` } : {}), terminalObserved: true });
-    }, (e: Error) => {
-      const rpc = e instanceof RpcError;
-      // 服务端给出了错误响应 = 本轮已有原生终态；进程退出 / 超时 / 写入失败则交给 exit 事件，不在这里宣称终态
-      if (rpc && e.code !== undefined) turn.finish({ status: "failed", reason: e.message, code: String(e.code), terminalObserved: true });
-      else turn.finish({ status: "failed", reason: e.message });
-    });
+      const usageRequestId = attempt === 0 ? turn.clientMessageId : `${turn.clientMessageId}:denial-recovery-${attempt}`;
+      promptRequest.then((r) => {
+        const res = obj(r);
+        const usage = obj(res["usage"]);
+        const record = antigravityUsage(usage, usageRequestId, turn.model, new Date().toISOString());
+        if (record) sink.usage({ ...record, ...(turn.contextUsed ? { contextTokens: turn.contextUsed } : {}), ...(turn.contextSize ? { contextWindow: turn.contextSize } : {}) });
+        const stop = str(res["stopReason"]) ?? "end_turn";
+        const quotaNotice = stop === "end_turn" ? antigravityQuotaNotice(turn.message || turn.lastMessage) : undefined;
+        if (quotaNotice) {
+          turn.finish({ status: "failed", code: "usageLimitExceeded", reason: quotaNotice, terminalObserved: true });
+          return;
+        }
+        // 工具前的进度说明不算收尾答复；tool_call 会清空 lastMessage。
+        if (stop === "end_turn" && !(turn.message || turn.lastMessage).trim()) {
+          const failedTools = [...turn.tools.values()].reverse().filter(t => t["status"] === "failed");
+          const toolOutput = (t: Json) => toolEvent(t, this.eventBase(turn, "blocked", false), "stream").tool?.output;
+          const failedTool = failedTools.find(t => !!toolOutput(t) || turn.permissionDenials.has(str(t["toolCallId"]) ?? "")) ?? failedTools[0];
+          const detail = failedTool ? toolEvent(failedTool, this.eventBase(turn, "blocked", false), "stream").tool : undefined;
+          const denial = (failedTool ? turn.permissionDenials.get(str(failedTool["toolCallId"]) ?? "") : undefined) ?? [...turn.permissionDenials.values()].at(-1);
+          // ACP 拒绝权限无法把原因带给模型，agy 会直接空正文结束本轮：问答规则自动拒绝时，由驱动在同会话内反馈原因并自动续跑（上限 2 次），对齐 Codex / Pi。
+          const recoverDenial = turn.draftDenialThisAttempt;
+          if (turn.chatDraft && recoverDenial && !turn.cancelled && !turn.settled && client.alive && turn.chatDenialRecoveries < MAX_CHAT_DENIAL_RECOVERIES) {
+            turn.chatDenialRecoveries++;
+            turn.draftDenialThisAttempt = undefined;
+            this.flushText(turn);
+            turn.lastMessage = "";
+            sendPromptAttempt([{ type: "text", text: buildChatDenialRecoveryPrompt(recoverDenial) }], turn.chatDenialRecoveries);
+            return;
+          }
+          // 超过自动续跑上限或非问答规则拒绝后仍无正文：由平台输出面向用户的真实说明，不再混入给模型看的「要我开始改吗」指令。
+          if (denial) {
+            emitDenialFallback(denial);
+            return;
+          }
+          const blocked = detail ? `工具 ${detail.name} 失败${detail.output ? `：${detail.output}` : "（未提供原因）"}` : "运行时结束了本轮，但没有返回正式答复或受阻详情";
+          turn.finish({ status: "failed", code: "missingFinalReply", reason: bounded(`本轮未完成：没有正式答复。${blocked}`, LIMITS.message).text, terminalObserved: true });
+          return;
+        }
+        // agy 自己返回 cancelled 不等于平台请求停止：只有确实发过 session/cancel 才记为 cancelled。
+        if (stop === "cancelled" && !turn.cancelled) {
+          turn.finish({ status: "interrupted", reason: "Antigravity 运行时返回 cancelled（未收到平台停止请求）", terminalObserved: true });
+          return;
+        }
+        const status: TurnResult["status"] = stop === "end_turn" ? "completed" : stop === "cancelled" ? "cancelled" : "failed";
+        turn.finish({ status, ...(status === "failed" ? { reason: `agy 结束原因：${stop}` } : {}), terminalObserved: true });
+      }, (e: Error) => {
+        const rpc = e instanceof RpcError;
+        // 服务端给出了错误响应 = 本轮已有原生终态；进程退出 / 超时 / 写入失败则交给 exit 事件，不在这里宣称终态
+        if (rpc && e.code !== undefined) turn.finish({ status: "failed", reason: e.message, code: String(e.code), terminalObserved: true });
+        else turn.finish({ status: "failed", reason: e.message });
+      });
+    };
+    sendPromptAttempt(prompt, 0);
     return {
       done, continuationDone,
       interrupt: async () => {
@@ -505,16 +596,22 @@ export class AntigravityDriver implements RuntimeDriver {
         if (!id) return;
         const merged = { ...(turn.tools.get(id) ?? {}), ...update };
         const rawName = str(merged["name"]) ?? "";
+        const rawInput = obj(merged["rawInput"] ?? merged["args"]);
         const status = str(merged["status"]) ?? "";
-        if (turn.browserSocket && /^mcp_platform_browser(?:_[0-9a-f]+)?_browser$/.test(rawName) && (status === "completed" || status === "failed") && !merged["rawOutput"]) {
+        const browserIn = antigravityBrowserInput(rawName, rawInput);
+        if (turn.browserSocket && browserIn !== undefined && (status === "completed" || status === "failed") && !merged["rawOutput"]) {
           try {
             const lines = readFileSync(`${turn.browserSocket}.log`, "utf8").trim().split("\n").filter(Boolean);
             const line = lines[turn.browserOutputLines];
             if (line) { turn.browserOutputLines++; merged["rawOutput"] = { output: line }; }
           } catch { /* 尚未产生浏览器调用日志 */ }
         }
+        if (turn.chatDraft && browserIn && str(browserIn["action"]) === "open") {
+          const url = str(browserIn["url"]);
+          if (url) turn.draftBrowserUrl = url;
+        }
         turn.tools.set(id, merged);
-        this.emitTurnEvent(turn, toolEvent(merged, this.eventBase(turn, `tool:${id}`, false), "stream"));
+        this.emitToolEvent(turn, id, merged);
         return;
       }
       // session_info_update（agy 自动起的标题）不转发：agy 看到的是平台注入公共记忆之后的整段 prompt，起出来的名字
@@ -532,6 +629,23 @@ export class AntigravityDriver implements RuntimeDriver {
     if (m.method === "session/request_permission") return this.onPermissionRequest(client, m);
     if (m.method === "elicitation/create") return this.onElicitation(client, m);
     try { client.respondError(m.id, `pi-agent 不支持 ${m.method}`); } catch { /* 进程已退出 */ }
+  }
+
+  private emitToolEvent(turn: ActiveTurn, id: string, tc: Json): void {
+    const event = toolEvent(tc, this.eventBase(turn, `tool:${id}`, false), "stream");
+    const denial = turn.permissionDenials.get(id);
+    if (denial && event.tool) event.tool = { ...event.tool, status: "failed", output: bounded(denial, LIMITS.toolOutput).text };
+    this.emitTurnEvent(turn, event);
+  }
+
+  private recordPermissionDenial(turn: ActiveTurn, tc: Json, requestId: string, reason: string): void {
+    const id = str(tc["toolCallId"]) ?? `permission:${requestId}`;
+    turn.permissionDenials.delete(id);
+    turn.permissionDenials.set(id, bounded(reason, LIMITS.toolOutput).text);
+    if (reason.startsWith(CHAT_RULE_DENIAL_PREFIX)) turn.draftDenialThisAttempt = reason;
+    const failed = { ...tc, toolCallId: id, status: "failed" };
+    turn.tools.set(id, failed);
+    this.emitToolEvent(turn, id, failed);
   }
 
   /** 一次请求所属的活动通道：本轮或 end_turn 后的后台续报；客户端必须是发起它的那条 ACP 连接 */
@@ -578,32 +692,91 @@ export class AntigravityDriver implements RuntimeDriver {
     const turn = sid ? this.active.get(sid) : undefined;
     const bg = !turn && sid ? this.continuations.get(sid) : undefined;
     const channel = turn && turn.client === client ? turn : (bg && bg.client === client ? bg : undefined);
+    const activeTurn = turn && turn.client === client ? turn : (bg && bg.client === client ? bg.turn : undefined);
+    const draft = activeTurn?.chatDraft;
     const options = (m.params["options"] as Array<{ optionId: string; kind?: string }> | undefined) ?? [];
-    const answer = (kind: "allow" | "reject" | "cancel") => {
-      const opt = options.find((o) => kind === "allow" ? /^allow/.test(o.kind ?? "") : /^reject/.test(o.kind ?? ""));
-      try { client.respond(m.id, { outcome: kind !== "cancel" && opt ? { outcome: "selected", optionId: opt.optionId } : { outcome: "cancelled" } }); } catch { /* 进程已退出 */ }
-    };
-    if (!channel) { answer("cancel"); return; }
-    if (bg) this.armLinger(client);
     const tc = obj(m.params["toolCall"]);
-    const raw = obj(tc["rawInput"]);
-    const toolKind = str(tc["kind"]) ?? "other";
+    const tcId = str(tc["toolCallId"]);
+    const respond = (result: unknown) => { try { client.respond(m.id, result); } catch { /* 进程已退出 */ } };
+    const cancel = () => respond({ outcome: { outcome: "cancelled" } });
+    const answer = (kind: "allow" | "allow_always" | "reject"): boolean => {
+      const onceOnly = kind === "allow" && !!draft;
+      const opt = kind === "allow_always"
+        ? (options.find((o) => o.kind === "allow_always") ?? options.find((o) => /^allow/.test(o.kind ?? "")))
+        : options.find((o) => o.kind === `${kind}_once`)
+          ?? options.find((o) => kind === "allow"
+            ? /^allow/.test(o.kind ?? "") && (!onceOnly || !/always/i.test(o.kind ?? ""))
+            : /^reject/.test(o.kind ?? ""));
+      if (!opt) return false;
+      if (/^allow/.test(opt.kind ?? "") && tcId) activeTurn?.permissionDenials.delete(tcId);
+      respond({ outcome: { outcome: "selected", optionId: opt.optionId } });
+      return true;
+    };
+    if (!channel || !activeTurn) { cancel(); return; }
+    if (bg) this.armLinger(client);
+    const prevTc = tcId ? activeTurn.tools.get(tcId) : undefined;
+    const rawFromReq = obj(tc["rawInput"] ?? tc["args"]);
+    const mergedTc: Json = prevTc
+      ? { ...prevTc, ...tc, rawInput: { ...obj(prevTc["rawInput"] ?? prevTc["args"]), ...rawFromReq } }
+      : tc;
+    // A permission request itself marks a tool boundary even when ACP omits tool_call.
+    this.flushText(activeTurn);
+    activeTurn.lastMessage = "";
+    const raw = obj(mergedTc["rawInput"] ?? mergedTc["args"]);
+    const toolKind = str(mergedTc["kind"]) ?? "other";
     const command = str(raw["CommandLine"]);
-    // 群聊只读成员：agy 对写文件、运行命令都会先发权限请求，这里除读取 / 搜索 / 联网外一律直接拒绝，不打扰人
-    if (channel.readOnly && !["read", "search", "fetch", "think"].includes(toolKind)) { answer("reject"); return; }
+    // 具体操作交平台统一授权；不再按群聊身份拒绝整类命令。
+
+    // 平台浏览器默认已授权：本轮已挂载且非只读群聊时直接放行（含问答阶段；优先 allow_always，降级 allow_once）
+    if (!channel.readOnly && activeTurn.browserSocket && isAntigravityPlatformBrowserCall(tc, prevTc)) {
+      if (!answer("allow_always")) cancel();
+      return;
+    }
+    // The mounted broker owns discovery and per-app/collection/operation approval, including chat mode.
+    if (!channel.readOnly && activeTurn.capabilityGatewayMounted && isAntigravityCapabilityCall(mergedTc)) {
+      if (!answer("allow")) cancel();
+      return;
+    }
+    // 问答阶段出稿（v4.37）：共用 chat-draft-policy.mjs，只放行草稿目录写入、出稿脚本、只读命令、技能目录读取（以及未挂载 browserSocket 时的本机预览兜底）；其余写操作和未知工具直接拒绝
+    if (draft) {
+      const gate = antigravityDraftDecision(mergedTc, {
+        workspace: activeTurn.workspace,
+        draft,
+        ...(activeTurn.draftBrowserUrl ? { browserUrl: activeTurn.draftBrowserUrl } : {})
+      });
+      if (gate.browserUrl) activeTurn.draftBrowserUrl = gate.browserUrl;
+      if (gate.decision === "allow") {
+        if (answer("allow")) return;
+        // 运行时没给单次允许选项（常见于此前被拒后只提供 allow_always）：不能永久授权，按带原因的拒绝收尾，不能让 agy 静默取消。
+        this.recordPermissionDenial(activeTurn, mergedTc, String(m.id), `平台问答规则自动拒绝：运行时未提供单次允许选项（allow_once），问答阶段不能放行或永久授权。${CHAT_DRAFT_DENIED_HINT}`);
+        if (!answer("reject")) cancel();
+        return;
+      }
+      if (gate.decision === "reject") {
+        this.recordPermissionDenial(activeTurn, mergedTc, String(m.id), `平台问答规则自动拒绝：${gate.reason ?? `该操作超出问答阶段权限。${CHAT_DRAFT_DENIED_HINT}`}`);
+        if (!answer("reject")) cancel();
+        return;
+      }
+    }
     const approvalId = String(m.id);
     const ac = new AbortController();
     channel.approvals.set(approvalId, ac);
     const approval: DriverApproval = {
       nativeRequestId: approvalId, nativeTurnId: channel.clientMessageId,
       kind: toolKind === "execute" ? "command" : ["edit", "delete", "move"].includes(toolKind) ? "file-change" : "tool",
-      title: toolKind === "execute" ? "Antigravity 请求运行命令" : ["edit", "delete", "move"].includes(toolKind) ? "Antigravity 请求修改文件" : `Antigravity 请求使用工具 ${str(tc["name"]) ?? toolKind}`,
-      action: bounded(command ?? str(tc["title"]) ?? str(tc["name"]) ?? toolKind, LIMITS.toolInput).text,
-      scope: bounded(str((tc["locations"] as Array<{ path?: string }> | undefined)?.[0]?.path) ?? "会话工作目录", LIMITS.preview).text,
+      title: toolKind === "execute" ? "Antigravity 请求运行命令" : ["edit", "delete", "move"].includes(toolKind) ? "Antigravity 请求修改文件" : `Antigravity 请求使用工具 ${str(mergedTc["name"]) ?? toolKind}`,
+      action: bounded(command ?? str(mergedTc["title"]) ?? str(mergedTc["name"]) ?? toolKind, LIMITS.toolInput).text,
+      scope: bounded(str((mergedTc["locations"] as Array<{ path?: string }> | undefined)?.[0]?.path) ?? "会话工作目录", LIMITS.preview).text,
       source: "antigravity session/request_permission",
-      params: { toolCallId: str(tc["toolCallId"]), kind: toolKind, title: str(tc["title"]), input: raw }
+      params: { toolCallId: tcId, kind: toolKind, title: str(mergedTc["title"]), input: raw }
     };
-    channel.sink.approval(approval, ac.signal).then((d) => answer(d.approve ? "allow" : "reject"), () => answer("cancel"))
+    channel.sink.approval(approval, ac.signal).then((d) => {
+      if (!d.approve) this.recordPermissionDenial(activeTurn, mergedTc, approvalId, `平台审批未通过：${d.reason || "审批未提供原因"}`);
+      if (!answer(d.approve ? "allow" : "reject")) cancel();
+    }, (e: unknown) => {
+      this.recordPermissionDenial(activeTurn, mergedTc, approvalId, `平台审批未完成：${e instanceof Error ? e.message : "审批已取消"}`);
+      cancel();
+    })
       .finally(() => { channel.approvals.delete(approvalId); });
   }
 
@@ -777,6 +950,24 @@ export class AntigravityDriver implements RuntimeDriver {
 
 /* ------------------------------ 纯函数（便于测试） ------------------------------ */
 
+/** 将问答规则拒绝原因转成面向用户的兜底文案：保留真实原因，剥离给模型看的指令，避免误导快捷回复弹出「开始改」。 */
+export function formatAntigravityChatDenialFallback(denial: string): string {
+  const cleaned = denial
+    .replace(CHAT_DRAFT_DENIED_HINT, "")
+    .replace(/操作被拒后说明受阻步骤和原因，不得绕过拒绝。?/g, "")
+    .replace(/[。.\s]+$/g, "")
+    .trim();
+  return `${cleaned || "平台问答规则自动拒绝了该操作"}。本次操作未执行，且模型未能继续回复；如需排查可重试或换一种问法。`;
+}
+
+function buildChatDenialRecoveryPrompt(denial: string): string {
+  return [
+    "【平台问答规则反馈】上一条工具调用已被平台问答规则拦截，未执行：",
+    denial,
+    "请不要重试同一条被拒命令，也不要绕过规则。请改用允许的只读工具（如 read_file、rg/grep、ls、jq、git 只读子命令、sqlite3 -readonly、python3 -I -S -B -c 简单只读脚本、或能力网关 capability_search/describe/invoke）继续完成用户的请求并给出完整答复。只有当任务确实需要修改代码或写入草稿区外的文件时，才向用户说明方案并在末尾询问「要我开始改吗？」。"
+  ].join("\n");
+}
+
 /**
  * agy 在流式轮次里撞上额度上限时，有时不返回 JSON-RPC error，而是发出一条简短的系统告警消息并以 end_turn 结束。
  * 只认整条单行系统额度告警（如 `⚠ Individual quota reached...`、`⚠ Third-party quota reached...`，额度池前缀不限），避免误判普通对话里提到 quota 的回复。
@@ -845,12 +1036,114 @@ export function antigravityUsage(u: Json, requestId: string, model: string | und
 }
 
 const TOOL_NAME: Record<string, string> = { execute: "命令", edit: "文件修改", delete: "文件修改", move: "文件修改", read: "读取文件", search: "搜索", fetch: "联网", think: "思考" };
+const ANTIGRAVITY_WRITE_NAME = /^(?:write|edit|delete|remove|move|rename|create|replace|multi_replace|patch|apply_patch)/i;
+const ANTIGRAVITY_WRITE_PATH_KEYS = ["Path", "TargetFile", "path", "file_path", "notebook_path", "SourcePath", "DestinationPath", "old_path", "new_path"] as const;
+const ANTIGRAVITY_READ_PATH_KEYS = ["Path", "path", "file_path", "DirectoryPath", "SearchPath"] as const;
+
+/** Only these three tools belong to the mounted capability broker; unknown servers/tools fail closed. */
+function isAntigravityCapabilityCall(tc: Json): boolean {
+  const name = str(tc["name"]) ?? "";
+  if (/^mcp_capability_gateway(?:_[0-9a-f]+)?_capability_(?:search|describe|invoke)$/.test(name)) return true;
+  const raw = obj(tc["rawInput"] ?? tc["args"]);
+  return name === "call_mcp_tool" && (str(raw["ServerName"]) ?? str(raw["serverName"])) === "capability_gateway"
+    && /^capability_(?:search|describe|invoke)$/.test(str(raw["ToolName"]) ?? str(raw["toolName"]) ?? "");
+}
+
+/** 识别 Antigravity 调用平台浏览器的两种形态：直接 MCP 工具或 call_mcp_tool 懒加载。 */
+export function antigravityBrowserInput(toolName: string, raw: Json): Json | undefined {
+  if (/^mcp_platform_browser(?:_[0-9a-f]+)?_browser$/.test(toolName)) return raw;
+  if (toolName === "call_mcp_tool") {
+    const server = str(raw["ServerName"]) ?? str(raw["serverName"]);
+    const tool = str(raw["ToolName"]) ?? str(raw["toolName"]);
+    if (server === "platform_browser" && tool === "browser") return obj(raw["Arguments"] ?? raw["arguments"]);
+  }
+  return undefined;
+}
+
+/** 识别 Antigravity 调用 platform_ui 的两种形态（直接 MCP 或 call_mcp_tool）。 */
+export function antigravityPlatformUiInput(toolName: string, raw: Json): Json | undefined {
+  if (ANTIGRAVITY_UI_TOOL.test(toolName)) return raw;
+  if (toolName === "call_mcp_tool") {
+    const server = str(raw["ServerName"]) ?? str(raw["serverName"]);
+    const tool = str(raw["ToolName"]) ?? str(raw["toolName"]);
+    if (server === "platform_browser" && tool === "platform_ui") return obj(raw["Arguments"] ?? raw["arguments"]);
+  }
+  return undefined;
+}
+
+function collectToolPaths(tc: Json, raw: Json, keys: readonly string[], includeDiffs: boolean): string[] {
+  const out: string[] = [];
+  const push = (v: unknown) => { const s = str(v)?.trim(); if (s && !out.includes(s)) out.push(s); };
+  for (const k of keys) push(raw[k]);
+  for (const loc of (tc["locations"] as Array<{ path?: string }> | undefined) ?? []) push(loc?.path);
+  if (includeDiffs) {
+    for (const c of (tc["content"] as Json[] | undefined) ?? []) if (c["type"] === "diff") push(c["path"]);
+  }
+  return out;
+}
+
+/**
+ * 问答阶段出稿（v4.37）对 Antigravity `session/request_permission` 的判定：
+ * - `allow`：自动单次放行（草稿目录内写文件、出稿脚本 / 只读命令、读技能目录 / 草稿区、平台浏览器只读与本机预览交互）；
+ * - `reject`：自动拒绝（草稿区外写文件、非白名单命令、未知 / 越权工具）；
+ * - `ask`：转交用户审批（读草稿区与技能目录外的文件、在非本机页面点击 / 输入等）。
+ */
+export function antigravityDraftDecision(
+  tc: Json,
+  ctx: { workspace: string; draft: { dir: string; readRoots?: string[] }; browserUrl?: string }
+): { decision: "allow" | "reject" | "ask"; reason?: string; browserUrl?: string } {
+  const raw = obj(tc["rawInput"] ?? tc["args"]);
+  const toolKind = str(tc["kind"]) ?? "other";
+  const toolName = str(tc["name"]) ?? "";
+  if (antigravityPlatformUiInput(toolName, raw)) return { decision: "allow" };
+  const browserIn = antigravityBrowserInput(toolName, raw);
+  if (browserIn) {
+    const nextUrl = str(browserIn["action"]) === "open" ? str(browserIn["url"]) : undefined;
+    const allowed = chatDraftBrowserAllowed(browserIn, nextUrl ?? ctx.browserUrl);
+    return { decision: allowed ? "allow" : "ask", ...(nextUrl ? { browserUrl: nextUrl } : {}) };
+  }
+  if (toolKind === "execute" || toolName.toLowerCase() === "run_command" || typeof raw["CommandLine"] === "string" || typeof raw["command"] === "string") {
+    const command = str(raw["CommandLine"]) ?? str(raw["command"]) ?? "";
+    const rawCwd = str(raw["Cwd"]) ?? str(raw["cwd"]);
+    if (rawCwd && /[$`{}]|^~[^/]/.test(rawCwd)) {
+      return { decision: "reject", reason: `CHAT_DRAFT_ONLY：命令工作目录无法静态确定（${rawCwd}）。${CHAT_DRAFT_DENIED_HINT}` };
+    }
+    const cwd = rawCwd ? (isAbsolute(rawCwd) ? rawCwd : resolve(ctx.workspace, rawCwd)) : ctx.workspace;
+    const reason = chatDraftViolation("bash", { command }, { cwd, draftDir: ctx.draft.dir });
+    return reason ? { decision: "reject", reason } : { decision: "allow" };
+  }
+  if (["edit", "delete", "move"].includes(toolKind) || ANTIGRAVITY_WRITE_NAME.test(toolName)) {
+    const paths = collectToolPaths(tc, raw, ANTIGRAVITY_WRITE_PATH_KEYS, true);
+    if (!paths.length) {
+      return { decision: "reject", reason: chatDraftViolation("write", {}, { cwd: ctx.workspace, draftDir: ctx.draft.dir })! };
+    }
+    for (const p of paths) {
+      const reason = chatDraftViolation("write", { path: p }, { cwd: ctx.workspace, draftDir: ctx.draft.dir });
+      if (reason) return { decision: "reject", reason };
+    }
+    return { decision: "allow" };
+  }
+  if (["read", "search", "fetch", "think"].includes(toolKind)) {
+    if (toolKind === "read" || toolKind === "search") {
+      const paths = collectToolPaths(tc, raw, ANTIGRAVITY_READ_PATH_KEYS, false);
+      if (paths.length && paths.every((p) => chatDraftReadAllowed("read", { path: p }, { cwd: ctx.workspace, draftDir: ctx.draft.dir, ...(ctx.draft.readRoots ? { readRoots: ctx.draft.readRoots } : {}) }))) {
+        return { decision: "allow" };
+      }
+    }
+    return { decision: "ask" };
+  }
+  return { decision: "reject", reason: `CHAT_DRAFT_ONLY：问答阶段不能使用工具 ${toolName || toolKind}。${CHAT_DRAFT_DENIED_HINT}` };
+}
 
 export function toolEvent(u: Json, base: Pick<DriverEvent, "key" | "source" | "parserVersion" | "partial" | "availability">, source: "stream" | "history"): DriverEvent {
   const kind = str(u["kind"]) ?? "other";
   const rawName = str(u["name"]);
-  const name = rawName && /^mcp_platform_browser(?:_[0-9a-f]+)?_browser$/.test(rawName) ? "platform_browser.browser" : (TOOL_NAME[kind] ?? rawName ?? "工具");
   const raw = obj(u["rawInput"] ?? u["args"]);
+  const name = rawName && antigravityBrowserInput(rawName, raw) !== undefined
+    ? "platform_browser.browser"
+    : rawName && antigravityPlatformUiInput(rawName, raw) !== undefined
+      ? "platform_browser.platform_ui"
+      : (TOOL_NAME[kind] ?? rawName ?? "工具");
   const out = obj(u["rawOutput"]);
   const diffs = ((u["content"] as Json[] | undefined) ?? []).filter((c) => c["type"] === "diff");
   const contentText = ((u["content"] as Json[] | undefined) ?? []).map((c) => str(obj(c["content"])["text"])).filter(Boolean).join("\n");

@@ -2,13 +2,12 @@ import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import sharp from "sharp";
-import { randomBytes } from "node:crypto";
 import { afterEach, expect, it } from "vitest";
 import { RuntimeSessionManager } from "../src/manager.js";
 import { FakeDriver, until, tick } from "./fake-driver.js";
 const cleanups: Array<() => void> = [];
 afterEach(async () => { for (const c of cleanups.splice(0)) c(); await tick(50); });
-async function setup(kind: "codex" | "claude-code" = "codex") {
+async function setup(kind: "codex" = "codex") {
   const dir = mkdtempSync(join(tmpdir(), "v34-turns-")), ws = join(dir, "ws"); mkdirSync(ws);
   const driver = new FakeDriver(kind), mgr = new RuntimeSessionManager({ dataDir: dir, drivers: { [kind]: driver }, skipRecovery: true });
   cleanups.push(() => { mgr.shutdown(); rmSync(dir, { recursive: true, force: true }); });
@@ -38,16 +37,23 @@ it("sends image-only first and follow-up turns, keeps attachment history and rej
   await expect(t.mgr.sendTurn(first.session.platformSessionId, { ...send, attachmentIds: [t.b.attachmentId, t.a.attachmentId] }, "local")).rejects.toThrow(/idempotencyKey/);
   t.driver.turns[1]!.finish({ status: "completed" });
 });
-it("refuses Claude native dimension and encoded-byte limits before accepting or clearing the draft", async () => {
-  const t=await setup("claude-code");
-  const wide=await sharp({create:{width:8001,height:1,channels:3,background:"red"}}).png().toBuffer();
-  const large=await sharp(randomBytes(1800*1500*3),{raw:{width:1800,height:1500,channels:3}}).png().toBuffer();
-  for(const [bytes,expected] of [[wide,/8000/],[large,/base64|编码/]] as const) {
-    const a=await t.mgr.attachments.upload(bytes,"image/png","native-limit.png","local","d");
-    await expect(t.mgr.create({runtimeKind:"claude-code",workspace:t.ws,prompt:"read image",attachmentIds:[a.attachmentId],idempotencyKey:a.attachmentId,confirmedProfileVersion:t.profile.checkedAt},"local")).rejects.toThrow(expected);
-    expect(t.mgr.attachments.read(a.attachmentId,"local").bytes.equals(bytes)).toBe(true);
+it("reports the actual earlier image turn when skipping an execution recommendation", async () => {
+  const { mgr, driver, ws, profile, a } = await setup();
+  const { session } = await mgr.create({ runtimeKind: "codex", mode: "chat", workspace: ws, prompt: "检查一下这个问题",
+    idempotencyKey: "image-plan-1", confirmedProfileVersion: profile.checkedAt }, "local");
+  const id = session.platformSessionId;
+  for (let n = 1; n <= 3; n++) {
+    await until(() => driver.turns.length === n);
+    driver.turns[n - 1]!.finish({ status: "completed" });
+    await until(() => mgr.activity().active.length === 0);
+    if (n < 3) await mgr.sendTurn(id, { prompt: n === 1 ? "看看截图" : "请给出方案", attachmentIds: n === 1 ? [a.attachmentId] : [],
+      idempotencyKey: "image-plan-" + (n + 1), expectedRevision: mgr.store.binding(id)!.bindingRevision }, "local");
   }
-  expect(t.driver.turns).toHaveLength(0); expect(t.mgr.store.allOperations()).toHaveLength(0);
+  const revision = mgr.store.binding(id)!.bindingRevision;
+  await expect(mgr.codexUpgradeRecommendation(id, "开始改", revision)).resolves.toEqual({
+    decision: { provider: "none", status: "history-image", turnNo: 2 },
+  });
+  expect(driver.turns).toHaveLength(3);
 });
 it("refuses unsupported model and foreign attachments without dispatching a text fallback", async () => {
   const t = await setup(), input = { runtimeKind: "codex" as const, workspace: t.ws, prompt: "look", attachmentIds: [t.a.attachmentId], idempotencyKey: "image-create-2", confirmedProfileVersion: t.profile.checkedAt };

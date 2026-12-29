@@ -179,6 +179,7 @@ export class RuntimeAuthFlowManager {
 
   /** 启动指定 runtime 的可视化登录流程；如果已有旧流程，先干净释放。 */
   async start(kind: RuntimeKind): Promise<RuntimeAuthFlowSnapshot> {
+    if (kind === "claude-code") throw new Error("Claude Code runtime 已下线");
     const existing = this.flows.get(kind);
     if (existing && !existing.settled) {
       await this.cancel(kind, existing.snapshot.flowId);
@@ -230,7 +231,6 @@ export class RuntimeAuthFlowManager {
       return this.fail(flow, "QoderCN 暂不支持网页内一键登录，请在本机终端运行 qodercn login 完成浏览器登录后，再回到页面点击「重新检查」");
     }
     if (kind === "codex") return this.startCodex(flow);
-    if (kind === "claude-code") return this.startCliOauth(flow, "claude-code", ["auth", "login"]);
     return this.startCliOauth(flow, "antigravity", ["acp", "--login"]);
   }
 

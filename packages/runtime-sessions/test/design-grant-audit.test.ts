@@ -5,12 +5,15 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { designGrantAuditNotice, type DesignGrantAuditInput, type DesignGrantAuditResult } from "../src/design-grants.js";
 import { RuntimeSessionManager } from "../src/manager.js";
 import { FakeDriver, until, tick } from "./fake-driver.js";
 
 const result = (over: Partial<DesignGrantAuditResult>): DesignGrantAuditResult => ({ appId: "heji-web", appName: "主应用", verdict: "fix", revision: "r0005", signals: [], files: 1, ...over });
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe("回合末授权核对：通知文案", () => {
   it("全部有授权不提示；修复 / 缺授权 / 授权失效各说一句，写明观察期只记录", () => {

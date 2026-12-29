@@ -33,6 +33,7 @@ export interface AppDesignRegistration {
   /** 注册表里登记的 mode；平台设置页改过严格度时 mode 是生效值，这里留原值方便显示「默认」。 */
   registryMode?: DesignMode;
   primaryCss?: string;
+  tokenAuthority?: "design-md" | "legacy-source";
   themes?: string[];
   /** 显式登记的检查目标；省略表示「由 adapter 与应用预览自己枚举」，不要为了填表编路由。 */
   targets?: DesignTargetProfile[];
@@ -156,6 +157,7 @@ function readRegistryFile(root: string, file: string): DesignRegistry | null {
         workspace: t.workspace.trim(),
         adapterId,
         mode: "enforced",
+        ...(t.tokenAuthority === "design-md" || t.tokenAuthority === "legacy-source" ? { tokenAuthority: t.tokenAuthority } : {}),
         ...(typeof t.primaryCss === "string" ? { primaryCss: t.primaryCss } : {}),
         ...(Array.isArray(t.themes) ? { themes: t.themes.filter((x): x is string => typeof x === "string") } : {}),
         ...(Array.isArray(t.targets) ? { targets: t.targets as DesignTargetProfile[] } : {}),

@@ -18,7 +18,7 @@ function setup({ runtime = 'codex', exitValue = exit, typeValue = type, finalExi
   };
   return { calls, options };
 }
-for (const runtime of ['codex', 'claude-code']) {
+for (const runtime of ['codex']) {
   test(`${runtime}: exact-IP two-source checks pass supported non-datacenter and retain mobile flag`, async () => {
     const { calls, options } = setup({ runtime }); const result = await inspectRuntimeNetwork(options);
     assert.equal(evaluateRuntimeNetwork({ ...result, runtime, now: 1000 }).allowed, true);

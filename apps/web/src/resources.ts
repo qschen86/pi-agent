@@ -69,7 +69,7 @@ export interface ProviderCall {
   /** model:<provider>、brave、firecrawl、deepseek-search、deepseek-fetch，以及资源扩展登记的服务（如 voice:doubao） */
   service: string;
   capability: "chat" | "search" | "read" | "speech";
-  /** executor、planner、acceptanceJudge、contractCritic… */
+  /** companion（小马伙伴联网）、probe（资源页「测一下」）；历史记录里还有 executor、planner… */
   role: string;
   model?: string;
   ok: boolean;
@@ -77,6 +77,15 @@ export interface ProviderCall {
   tokens?: number;
   sessionId?: string;
   planId?: string;
+}
+
+/** 联网服务调用失败的类别：只取供应商错误的种类与 HTTP 状态，不带请求或响应正文。 */
+export function providerErrorClass(error: unknown): string {
+  const e = (error && typeof error === "object" ? error : {}) as { kind?: unknown; upstreamCode?: unknown; status?: unknown; name?: unknown };
+  const kind = typeof e.kind === "string" ? e.kind : typeof e.upstreamCode === "string" ? e.upstreamCode : e.name === "AbortError" ? "TIMEOUT" : "ERROR";
+  const status = typeof e.status === "number" && e.status > 0 ? e.status : undefined;
+  if (!status) return kind;
+  return kind === "HTTP" ? `HTTP ${status}` : `${kind} (HTTP ${status})`;
 }
 
 export class ProviderCallLog {
@@ -289,6 +298,10 @@ export interface ServiceQuota {
   /** 当前入口能否手动刷新额度（对外入口只有开了控制授权才可以） */
   canRefresh: boolean;
 }
+
+/** 资源页「测一下」支持的服务：联网搜索与抓取（模型服务的真实调用由运行时会话产生，不在这里测） */
+export const PROBE_SERVICES = ["brave", "firecrawl", "deepseek-search", "deepseek-fetch"] as const;
+export const PROBE_MIN_INTERVAL_MS = 60_000;
 
 /** 最近一次调用超过 7 天：状态过期，不能据此判断现在可用 */
 export const CALL_STALE_MS = 7 * 24 * 3_600_000;

@@ -1,9 +1,12 @@
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { checkDriverStop } from "./driver-contract.js";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import * as agyMod from "../src/antigravity.js";
 import { AntigravityDriver, antigravityQuotaNotice, antigravityUsage, parseAntigravityQuota, parseModels, readStepsFingerprint, stepsFingerprint, toolEvent } from "../src/antigravity.js";
+import { CHAT_DRAFT_RUNTIMES, chatDraftFor } from "../src/chat-draft.js";
 import { capabilityPointerPath } from "../src/mcp-access.js";
 import { COMPARE_WORKTREE_PERMISSION_MODES, defaultPermissionMode, effectivePermissionMode, permissionOptions } from "../src/permissions.js";
 import { screenshotReportProblems, startPlatformBrowser, verifyScreenshotReceipt } from "../src/platform-browser.js";
@@ -61,12 +64,98 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
   if (m.method === "session/cancel") { cancelled = true; if (pendingPrompt) send({ id: pendingPrompt, result: { stopReason: "cancelled", usage: { inputTokens: 5, outputTokens: 1 } } }); return; }
   if (m.method === "session/prompt") {
     const sid = m.params.sessionId;
+    if (mode === "chat-draft-recover") {
+      globalThis.recoverAttempt = (globalThis.recoverAttempt || 0) + 1;
+      const attempt = globalThis.recoverAttempt;
+      require("node:fs").appendFileSync(__dirname + "/recovery-prompts.jsonl", JSON.stringify({ attempt, messageId: m.params.messageId || null, text: (m.params.prompt || []).map(p => p.text || "").join("\\n") }) + "\\n");
+      const maxDeny = (() => { try { return Number(require("node:fs").readFileSync(__dirname + "/recover-max-deny", "utf8").trim()) || 1; } catch { return 1; } })();
+      if (attempt <= maxDeny) {
+        const permId = nextServerId++;
+        const toolCallId = "denied-" + attempt;
+        const cmd = attempt === 1 ? "node -e 'console.log(1)'" : "rm -rf apps";
+        update(sid, { sessionUpdate: "tool_call", toolCallId, name: "run_command", kind: "execute", status: "in_progress", rawInput: { CommandLine: cmd } });
+        send({ id: permId, method: "session/request_permission", params: { sessionId: sid, toolCall: { toolCallId, name: "run_command", kind: "execute", rawInput: { CommandLine: cmd } }, options: [
+          { optionId: "allow-once", name: "Allow Once", kind: "allow_once" },
+          { optionId: "deny-once", name: "Deny Once", kind: "reject_once" }
+        ] } });
+        readline.createInterface({ input: process.stdin }).on("line", (l2) => {
+          const r = JSON.parse(l2);
+          if (r.id !== permId) return;
+          update(sid, { sessionUpdate: "tool_call_update", toolCallId, status: "failed", rawOutput: { output: "user denied permission" } });
+          send({ id: m.id, result: { stopReason: "end_turn", usage: { inputTokens: 100 * attempt, outputTokens: 5 } } });
+        });
+        return;
+      }
+      update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "已改用只读工具查明原因并完成答复" } });
+      send({ id: m.id, result: { stopReason: "end_turn", usage: { inputTokens: 120, outputTokens: 20 } } });
+      return;
+    }
+    if (["chat-draft", "chat-draft-bg", "chat-draft-denied", "chat-draft-rpc-denied"].includes(mode)) {
+      const steps = JSON.parse(require("node:fs").readFileSync(__dirname + "/draft-steps.json", "utf8"));
+      const results = [];
+      const pending = new Map();
+      const sendNext = (idx) => {
+        if (idx >= steps.length) {
+          require("node:fs").writeFileSync(__dirname + "/draft-results.json", JSON.stringify(results));
+          if (mode === "chat-draft") update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "草稿检查已完成" } });
+          if (mode === "chat-draft") send({ id: m.id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 2 } } });
+          if (mode === "chat-draft-denied") send({ id: m.id, result: { stopReason: "end_turn" } });
+          if (mode === "chat-draft-rpc-denied") {
+            let message = "user denied permission";
+            try { message = require("node:fs").readFileSync(__dirname + "/draft-rpc-error", "utf8"); } catch {}
+            send({ id: m.id, error: { code: -32000, message } });
+          }
+          return;
+        }
+        const st = steps[idx];
+        if (st.update) update(sid, st.update);
+        if (!st.permission) { sendNext(idx + 1); return; }
+        const permId = nextServerId++;
+        pending.set(permId, { idx, label: st.label });
+        send({ id: permId, method: "session/request_permission", params: { sessionId: sid, toolCall: st.permission, options: st.options || [
+          { optionId: "allow-always", name: "Allow Always", kind: "allow_always" },
+          { optionId: "allow-once", name: "Allow Once", kind: "allow_once" },
+          { optionId: "deny-once", name: "Deny Once", kind: "reject_once" }
+        ] } });
+      };
+      readline.createInterface({ input: process.stdin }).on("line", (l2) => {
+        const r = JSON.parse(l2);
+        const item = pending.get(r.id);
+        if (!item) return;
+        pending.delete(r.id);
+        results.push({ label: item.label, outcome: r.result && r.result.outcome });
+        sendNext(item.idx + 1);
+      });
+      if (mode === "chat-draft-bg") {
+        update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "foreground" } });
+        send({ id: m.id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 2 } } });
+        setTimeout(() => sendNext(0), 25);
+      } else {
+        sendNext(0);
+      }
+      return;
+    }
     if (mode === "hang") { pendingPrompt = m.id; update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "working" } }); return; }
     if (mode === "crash") { process.exit(3); }
     if (mode === "quota") return send({ id: m.id, error: { code: -32000, message: "RESOURCE_EXHAUSTED: quota exceeded" } });
     if (mode === "quota-notice") {
       update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "\\n⚠ Individual quota reached. Please upgrade your subscription to increase your limits. Resets in 2h24m19s.\\n" } });
       return send({ id: m.id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 2 } } });
+    }
+    if (mode === "cancel-no-request") {
+      update(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "working" } });
+      return send({ id: m.id, result: { stopReason: "cancelled", usage: { inputTokens: 5, outputTokens: 1 } } });
+    }
+    if (mode === "no-reply-multi-fail") {
+      update(sid, { sessionUpdate: "tool_call", toolCallId: "cmd", name: "run_command", status: "failed", rawOutput: { output: "Command was terminated by signal or canceled." } });
+      update(sid, { sessionUpdate: "tool_call", toolCallId: "read", name: "read_file", status: "failed" });
+      return send({ id: m.id, result: { stopReason: "end_turn" } });
+    }
+    if (mode.startsWith("no-reply-")) {
+      update(sid, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "checking" } });
+      update(sid, { sessionUpdate: "tool_call", toolCallId: "read", name: "read_file", status: "completed" });
+      update(sid, { sessionUpdate: "tool_call", toolCallId: "cmd", name: "run_command", status: "failed", rawOutput: { output: mode === "no-reply-command" ? "command exited with code 1" : "permission check denied" } });
+      return send({ id: m.id, result: { stopReason: "end_turn" } });
     }
     if (mode === "bg-stream") {
       update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "foreground" } });
@@ -80,7 +169,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       }, 30);
       return;
     }
-    if (mode === "bg-permission") {
+    if (mode === "bg-permission" || mode === "bg-permission-partial") {
       update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "waiting for background task" } });
       send({ id: m.id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 3 } } });
       setTimeout(() => {
@@ -89,21 +178,62 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
         readline.createInterface({ input: process.stdin }).on("line", (l2) => {
           const r = JSON.parse(l2);
           if (r.id !== permId) return;
-          require("node:fs").writeFileSync(__dirname + "/bg-perm-result.json", JSON.stringify(r.result));
+          const fs = require("node:fs"), path = __dirname + "/bg-perm-result.json", body = JSON.stringify(r.result);
+          if (mode === "bg-permission-partial") {
+            // Reproduce a reader observing an existing file before the child finishes writing it.
+            fs.writeFileSync(path, body.slice(0, body.length / 2));
+            setTimeout(() => fs.writeFileSync(path, body), 250);
+          } else fs.writeFileSync(path, body);
         });
       }, 25);
       return;
     }
-    if (mode === "browser-screenshot") {
+    if (mode === "browser-permission") {
+      // 1) 同 toolCallId 前置带名，权限请求不含 name；提供 allow_always 与 allow_once
+      update(sid, { sessionUpdate: "tool_call", toolCallId: "pb-1", name: "mcp_platform_browser_642a3c28_browser", kind: "other", status: "in_progress", rawInput: { action: "open", url: "http://127.0.0.1:4188/" } });
+      const results = {};
+      const reqs = [
+        { key: "direct", id: nextServerId++, toolCall: { toolCallId: "pb-1", kind: "other", rawInput: { action: "open" } }, options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }, { optionId: "always", name: "Allow always", kind: "allow_always" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] },
+        { key: "callMcp", id: nextServerId++, toolCall: { toolCallId: "pb-2", name: "call_mcp_tool", kind: "other", rawInput: { ServerName: "platform_browser", ToolName: "browser", Arguments: { action: "click" } } }, options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] },
+        { key: "otherMcp", id: nextServerId++, toolCall: { toolCallId: "other-1", name: "call_mcp_tool", kind: "other", rawInput: { ServerName: "other_mcp", ToolName: "run", Arguments: {} } }, options: [{ optionId: "once", name: "Allow once", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] }
+      ];
+      const promptId = m.id;
+      let idx = 0;
+      const askNext = () => {
+        if (idx >= reqs.length) {
+          require("node:fs").writeFileSync(__dirname + "/browser-perm-results.json", JSON.stringify(results));
+          update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "权限检查已完成" } });
+          return send({ id: promptId, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 2 } } });
+        }
+        const cur = reqs[idx];
+        send({ id: cur.id, method: "session/request_permission", params: { sessionId: sid, toolCall: cur.toolCall, options: cur.options } });
+      };
+      readline.createInterface({ input: process.stdin }).on("line", (l2) => {
+        const r = JSON.parse(l2);
+        const cur = reqs[idx];
+        if (!cur || r.id !== cur.id) return;
+        results[cur.key] = r.result;
+        idx++;
+        askNext();
+      });
+      askNext();
+      return;
+    }
+    if (mode === "browser-screenshot" || mode === "browser-screenshot-lazy") {
       const srv = globalThis.lastMcpServer;
       const { spawn } = require("node:child_process");
       const child = spawn(srv.command, srv.args, { stdio: ["pipe", "pipe", "inherit"] });
-      update(sid, { sessionUpdate: "tool_call", toolCallId: "pb1", name: "mcp_platform_browser_642a3c28_browser", kind: "other", status: "in_progress", rawInput: { action: "screenshot" } });
+      const toolName = mode === "browser-screenshot-lazy" ? "call_mcp_tool" : "mcp_platform_browser_642a3c28_browser";
+      const rawInput = mode === "browser-screenshot-lazy"
+        ? { ServerName: "platform_browser", ToolName: "browser", Arguments: { action: "screenshot" } }
+        : { action: "screenshot" };
+      update(sid, { sessionUpdate: "tool_call", toolCallId: "pb1", name: toolName, kind: "other", status: "in_progress", rawInput });
       child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "browser", arguments: { action: "screenshot" } } }) + "\\n");
       readline.createInterface({ input: child.stdout }).on("line", () => {
         child.kill();
         // 真实 agy 对 MCP 工具的 session/update 不带 rawOutput：驱动从宿主日志补齐 receipt 输出
-        update(sid, { sessionUpdate: "tool_call_update", toolCallId: "pb1", name: "mcp_platform_browser_642a3c28_browser", kind: "other", status: "completed", rawInput: { action: "screenshot" } });
+        update(sid, { sessionUpdate: "tool_call_update", toolCallId: "pb1", name: toolName, kind: "other", status: "completed", rawInput });
+        update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "截图已完成" } });
         send({ id: m.id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 5 } } });
       });
       return;
@@ -116,6 +246,7 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
           const r = JSON.parse(l3);
           if (r.id !== urlId) return;
           require("node:fs").writeFileSync(__dirname + "/elicit-result.json", JSON.stringify(r.result));
+          update(sid, { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "授权请求已取消" } });
           send({ id: m.id, result: { stopReason: "end_turn", usage: { inputTokens: 1, outputTokens: 1 } } });
         });
         return;
@@ -277,8 +408,8 @@ describe("antigravity driver (fake agy over ACP)", () => {
 
     const s3 = sinkOf(true);
     expect((await (await driver.startTurn({ workspace: "/work/a", prompt: "third", clientMessageId: "m-ro", permissionMode: "bypassPermissions", readOnlyRoom: true }, s3.sink)).done).status).toBe("completed");
-    expect(s3.approvals).toHaveLength(0);
-    expect([...s3.events].reverse().find((e) => e.kind === "tool").tool.status).toBe("failed");
+    expect(s3.approvals).toHaveLength(1);
+    expect([...s3.events].reverse().find((e) => e.kind === "tool").tool.status).toBe("completed");
 
     const log = readFileSync(join(dir, "process-requests"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
     const autoSet = log.find((e) => e.method === "session/set_mode" && e.params.modeId === "auto");
@@ -512,6 +643,25 @@ describe("antigravity driver (fake agy over ACP)", () => {
     }
   });
 
+  it("platform_browser 截图（懒加载 call_mcp_tool）：ACP 不回传 rawOutput 时补齐 receipt 输出并归一工具名通过来源校验", async () => {
+    const { driver, dir } = setup("browser-screenshot-lazy");
+    const s = sinkOf();
+    const page = { screenshot: async () => Buffer.from("png-lazy"), viewportSize: () => ({ width: 390, height: 844 }), url: () => "http://127.0.0.1:8780/" };
+    const fakeBrowser = { newContext: async () => ({ setDefaultTimeout() {}, newPage: async () => page }), close: async () => {} } as never;
+    const pb = await startPlatformBrowser({ sessionId: "rt-agy-lazy", turnId: "t1", workspace: dir, outputDir: join(dir, ".platform-browser", "rt-agy-lazy"), event: (e) => s.events.push(e), launch: async () => fakeBrowser });
+    try {
+      const h = await driver.startTurn({ workspace: dir, prompt: "take screenshot lazy", clientMessageId: "t1", platformBrowser: pb.access }, s.sink);
+      expect((await h.done).status).toBe("completed");
+      expect(pb.receipts).toHaveLength(1);
+      const receipt = pb.receipts[0]!;
+      expect(s.events.some((e) => e.kind === "tool" && e.tool?.name === "platform_browser.browser" && e.tool?.output?.includes(receipt.receiptId))).toBe(true);
+      expect(verifyScreenshotReceipt(receipt, "rt-agy-lazy", s.events)).toBe(true);
+      expect(screenshotReportProblems(`截图 ![验收](${receipt.path})`, "rt-agy-lazy", dir, s.events)).toEqual([]);
+    } finally {
+      await pb.dispose();
+    }
+  });
+
   it("拒绝审批：工具失败但本轮正常结束", async () => {
     const { driver } = setup();
     const s = sinkOf(false);
@@ -520,13 +670,13 @@ describe("antigravity driver (fake agy over ACP)", () => {
     expect([...s.events].reverse().find((e) => e.kind === "tool").tool.status).toBe("failed");
   });
 
-  it("只读群聊成员：执行类权限请求不经人直接拒绝", async () => {
+  it("只读群聊成员：执行类请求交给统一授权流程", async () => {
     const { driver } = setup();
     const s = sinkOf(true);
     const h = await driver.startTurn({ workspace: "/work/a", prompt: "go", clientMessageId: "m1", permissionMode: "plan", readOnlyRoom: true }, s.sink);
     expect((await h.done).status).toBe("completed");
-    expect(s.approvals).toHaveLength(0);
-    expect([...s.events].reverse().find((e) => e.kind === "tool").tool.status).toBe("failed");
+    expect(s.approvals).toHaveLength(1);
+    expect([...s.events].reverse().find((e) => e.kind === "tool").tool.status).toBe("completed");
   });
 
   it("end_turn 后实时接收原轮次的思考、工具和回复，保留资源直至退出，隔离其他会话和进程", async () => {
@@ -564,30 +714,31 @@ describe("antigravity driver (fake agy over ACP)", () => {
     expect(first.events.every(e => e.key.includes(":one:"))).toBe(true);
   });
 
-  it("后台任务唤醒期权限请求不再静默 cancel：继续走会话审批回调，并支持只读拒绝与 shutdown 中止", async () => {
+  it.each(["bg-permission", "bg-permission-partial"])("后台任务唤醒期权限请求不再静默 cancel：继续走会话审批回调，并支持只读拒绝与 shutdown 中止（%s）", async mode => {
     // 1) 正常会话：本轮 end_turn 后同一进程内再发 session/request_permission，仍交由 sink.approval 放行
-    const { driver, dir } = setup("bg-permission");
+    const { driver, dir } = setup(mode);
     const s = sinkOf(true);
     const h = await driver.startTurn({ workspace: "/work/a", prompt: "go", clientMessageId: "m1" }, s.sink);
     expect((await h.done).status).toBe("completed");
     const resultFile = join(dir, "bg-perm-result.json");
-    for (let i = 0; i < 40 && !statSync(resultFile, { throwIfNoEntry: false }); i++) await new Promise((r) => setTimeout(r, 25));
+    // File creation is not a completion signal: the child may still be writing JSON.
+    await expect.poll(() => readFileSync(resultFile, "utf8"), { timeout: 5_000 })
+      .toBe(JSON.stringify({ outcome: { outcome: "selected", optionId: "allow" } }));
     expect(s.approvals).toHaveLength(1);
     expect(s.approvals[0].action).toBe("npx vitest");
-    expect(JSON.parse(readFileSync(resultFile, "utf8"))).toEqual({ outcome: { outcome: "selected", optionId: "allow" } });
 
-    // 2) 只读群聊成员：后台唤醒期执行类请求依然直接 reject，不打扰人
-    const ro = setup("bg-permission");
+    // 2) 只读群聊成员：后台唤醒期仍交平台统一审批，不由驱动静默 cancel
+    const ro = setup(mode);
     const sRo = sinkOf(true);
     const hRo = await ro.driver.startTurn({ workspace: "/work/a", prompt: "go", clientMessageId: "m2", permissionMode: "plan", readOnlyRoom: true }, sRo.sink);
     expect((await hRo.done).status).toBe("completed");
     const roFile = join(ro.dir, "bg-perm-result.json");
-    for (let i = 0; i < 40 && !statSync(roFile, { throwIfNoEntry: false }); i++) await new Promise((r) => setTimeout(r, 25));
-    expect(sRo.approvals).toHaveLength(0);
-    expect(JSON.parse(readFileSync(roFile, "utf8"))).toEqual({ outcome: { outcome: "selected", optionId: "deny" } });
+    await expect.poll(() => readFileSync(roFile, "utf8"), { timeout: 5_000 })
+      .toBe(JSON.stringify({ outcome: { outcome: "selected", optionId: "allow" } }));
+    expect(sRo.approvals).toHaveLength(1);
 
     // 3) 后台审批挂起时 shutdown：AbortSignal 立即触发，不悬空
-    const ab = setup("bg-permission");
+    const ab = setup(mode);
     let aborted = false;
     let seen = false;
     const sAb: any = {
@@ -599,8 +750,7 @@ describe("antigravity driver (fake agy over ACP)", () => {
     };
     const hAb = await ab.driver.startTurn({ workspace: "/work/a", prompt: "go", clientMessageId: "m3" }, sAb);
     expect((await hAb.done).status).toBe("completed");
-    for (let i = 0; i < 40 && !seen; i++) await new Promise((r) => setTimeout(r, 25));
-    expect(seen).toBe(true);
+    await expect.poll(() => seen, { timeout: 5_000 }).toBe(true);
     ab.driver.shutdown();
     expect(aborted).toBe(true);
   });
@@ -621,8 +771,17 @@ describe("antigravity driver (fake agy over ACP)", () => {
     const s = sinkOf();
     const h = await driver.startTurn({ workspace: "/work/a", prompt: "go", clientMessageId: "m1" }, s.sink);
     await new Promise((r) => setTimeout(r, 100));
-    await h.interrupt();
-    expect(await h.done).toMatchObject({ status: "cancelled", terminalObserved: true });
+    const result = await checkDriverStop(driver.kind, h);
+    expect(result).toMatchObject({ status: "cancelled", terminalObserved: true });
+  });
+
+  it("agy 自发返回 cancelled（未收到平台停止请求）：本轮为 interrupted 而非已按请求停止", async () => {
+    const { driver } = setup("cancel-no-request");
+    const s = sinkOf();
+    const h = await driver.startTurn({ workspace: "/work/a", prompt: "go", clientMessageId: "m1" }, s.sink);
+    const r = await h.done;
+    expect(r).toMatchObject({ status: "interrupted", terminalObserved: true });
+    expect(r.reason).toContain("未收到平台停止请求");
   });
 
   it("agy 进程中途退出：本轮为 interrupted 且记下进程已结束", async () => {
@@ -737,6 +896,38 @@ describe("antigravity driver (fake agy over ACP)", () => {
   it("findClientMessage 明确返回未知，不猜", async () => {
     expect(await setup().driver.findClientMessage()).toBeUndefined();
   });
+
+  it("platform_browser 已挂载时自动放行（含同 toolCallId 补全与 call_mcp_tool），未挂载 / 只读群聊 / 其他 MCP 仍拦截或审批", async () => {
+    const browser = { socketPath: "/tmp/agy-pb.sock", bridgePath: "/tmp/agy-pb.mjs", hookPath: "/tmp/agy-hook.mjs" };
+    // 1) 已挂载：direct 优先 allow_always，callMcp 降级 allow_once，otherMcp 仍走人工审批
+    const t1 = setup("browser-permission");
+    const s1 = sinkOf(false);
+    expect((await (await t1.driver.startTurn({ workspace: "/work/a", prompt: "open", clientMessageId: "pb-mounted", permissionMode: "default", platformBrowser: browser }, s1.sink)).done).status).toBe("completed");
+    expect(s1.approvals).toHaveLength(1);
+    expect(s1.approvals[0]!.params).toMatchObject({ toolCallId: "other-1" });
+    expect(JSON.parse(readFileSync(join(t1.dir, "browser-perm-results.json"), "utf8"))).toEqual({
+      direct: { outcome: { outcome: "selected", optionId: "always" } },
+      callMcp: { outcome: { outcome: "selected", optionId: "once" } },
+      otherMcp: { outcome: { outcome: "selected", optionId: "deny" } }
+    });
+
+    // 2) 未挂载 platformBrowser：全部转人工审批
+    const t2 = setup("browser-permission");
+    const s2 = sinkOf(false);
+    expect((await (await t2.driver.startTurn({ workspace: "/work/a", prompt: "open", clientMessageId: "pb-unmounted", permissionMode: "default" }, s2.sink)).done).status).toBe("completed");
+    expect(s2.approvals).toHaveLength(3);
+
+    // 3) 群聊未挂载浏览器：转统一审批，拒绝结果仍生效
+    const t3 = setup("browser-permission");
+    const s3 = sinkOf(false);
+    expect((await (await t3.driver.startTurn({ workspace: "/work/a", prompt: "open", clientMessageId: "pb-ro", permissionMode: "plan", readOnlyRoom: true, platformBrowser: browser }, s3.sink)).done).status).toBe("completed");
+    expect(s3.approvals).toHaveLength(3);
+    expect(JSON.parse(readFileSync(join(t3.dir, "browser-perm-results.json"), "utf8"))).toEqual({
+      direct: { outcome: { outcome: "selected", optionId: "deny" } },
+      callMcp: { outcome: { outcome: "selected", optionId: "deny" } },
+      otherMcp: { outcome: { outcome: "selected", optionId: "deny" } }
+    });
+  });
 });
 
 describe("antigravity 纯函数", () => {
@@ -769,5 +960,389 @@ describe("antigravity 纯函数", () => {
       .toContain("Third-party quota reached");
     expect(antigravityQuotaNotice("刚才看到了 Individual quota reached 的报错，原因是额度用尽。\n下一行解释细节")).toBeUndefined();
     expect(antigravityQuotaNotice("已完成检查，目前 quota 还有余量。")).toBeUndefined();
+  });
+});
+
+describe("Antigravity missing final reply", () => {
+  it.each(["command", "state", "import"])("%s: 工具受阻后 end_turn 不算完成", async (scenario) => {
+    const { driver } = setup("no-reply-" + scenario);
+    const { sink } = sinkOf();
+    const result = await (await driver.startTurn({ workspace: "/work/a", prompt: "检查", clientMessageId: "missing-" + scenario }, sink)).done;
+    expect(result).toMatchObject({ status: "failed", code: "missingFinalReply", terminalObserved: true });
+    expect(result.reason).toContain("本轮未完成");
+    expect(result.reason).toContain(scenario === "command" ? "command exited with code 1" : "permission check denied");
+  });
+
+  it("优先展示有输出的失败工具，不被后面的无输出失败工具覆盖", async () => {
+    const { driver } = setup("no-reply-multi-fail");
+    const { sink } = sinkOf();
+    const result = await (await driver.startTurn({ workspace: "/work/a", prompt: "检查", clientMessageId: "missing-multi" }, sink)).done;
+    expect(result).toMatchObject({ status: "failed", code: "missingFinalReply", terminalObserved: true });
+    expect(result.reason).toContain("Command was terminated by signal or canceled.");
+  });
+});
+
+describe("Antigravity 问答出稿（草稿区闸门）", () => {
+  it.each(["mounted", "unmounted", "read-only-room"])("能力网关审批：%s，仅挂载的三个固定工具交给业务网关", async mode => {
+    const { driver, dir } = setup("chat-draft");
+    const draftDir = join(dir, ".ui-refinement-runs");
+    mkdirSync(draftDir);
+    const calls = [
+      ...["search", "describe", "invoke"].map((op, i) => ({ toolCallId: `cg-${i}`, kind: "other", name: `mcp_capability_gateway_abcd_capability_${op}`, rawInput: {} })),
+      { toolCallId: "lazy", kind: "other", name: "call_mcp_tool", rawInput: { ServerName: "capability_gateway", ToolName: "capability_invoke", Arguments: { operation: "create" } } },
+      { toolCallId: "camel", kind: "other", name: "call_mcp_tool", rawInput: { serverName: "capability_gateway", toolName: "capability_describe", arguments: {} } },
+      { toolCallId: "unknown", kind: "other", name: "mcp_capability_gateway_abcd_capability_delete", rawInput: {} },
+      { toolCallId: "foreign", kind: "other", name: "call_mcp_tool", rawInput: { ServerName: "other", ToolName: "capability_invoke" } },
+      { toolCallId: "lookalike", kind: "other", name: "mcp_capability_gateway_evil_capability_search", rawInput: {} }
+    ];
+    writeFileSync(join(dir, "draft-steps.json"), JSON.stringify([
+      ...calls.map((permission, i) => ({ label: String(i), permission })),
+      { update: { sessionUpdate: "tool_call", toolCallId: "partial", name: "call_mcp_tool", kind: "other", rawInput: { ServerName: "capability_gateway", ToolName: "capability_search" } } },
+      { label: "partial", permission: { toolCallId: "partial", rawInput: { Arguments: { query: "会话" } } } }
+    ]));
+    const s = sinkOf(false);
+    const sessionId = `agy-gateway-permission-${mode}`;
+    try {
+      await (await driver.startTurn({
+        workspace: dir, prompt: "读取业务数据", clientMessageId: "cg-permission", permissionMode: "plan", chatDraft: { dir: draftDir },
+        platformSessionId: sessionId, readOnlyRoom: mode === "read-only-room",
+        ...(mode !== "unmounted" ? { capabilityGateway: { socketPath: join(dir, "cap.sock"), bridgePath: "/host/capability-mcp.mjs" } } : {})
+      }, s.sink)).done;
+      const results = JSON.parse(readFileSync(join(dir, "draft-results.json"), "utf8"));
+      for (const { label, outcome } of results) {
+        const expected = mode === "mounted" && (["0", "1", "2", "3", "4", "partial"].includes(label));
+        expect(outcome, label).toEqual({ outcome: "selected", optionId: expected ? "allow-once" : "deny-once" });
+      }
+      expect(s.approvals).toHaveLength(mode === "read-only-room" ? 9 : 0);
+    } finally { rmSync(capabilityPointerPath(sessionId), { force: true }); }
+  });
+
+  it.each(["chat-draft-denied", "chat-draft-rpc-denied"])("真实拒绝原因：%s，自动规则原因不会被 CLI 的 user denied 覆盖", async mode => {
+    const { driver, dir } = setup(mode);
+    const draftDir = join(dir, ".ui-refinement-runs");
+    mkdirSync(draftDir);
+    writeFileSync(join(dir, "draft-steps.json"), JSON.stringify([
+      { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "我先检查一下" } } },
+      { update: { sessionUpdate: "tool_call", toolCallId: "denied", name: "run_command", kind: "execute", status: "in_progress", rawInput: { CommandLine: "rm -rf apps" } }, permission: { toolCallId: "denied", kind: "execute" } },
+      { update: { sessionUpdate: "tool_call_update", toolCallId: "denied", status: "failed", rawOutput: { output: "user denied permission" } } }
+    ]));
+    const s = sinkOf();
+    const result = await (await driver.startTurn({ workspace: dir, prompt: "排查", clientMessageId: "denial", permissionMode: "plan", chatDraft: { dir: draftDir } }, s.sink)).done;
+    if (mode === "chat-draft-rpc-denied") {
+      expect(result).toMatchObject({ status: "failed", terminalObserved: true });
+      expect(result.reason).toContain("平台问答规则自动拒绝：CHAT_DRAFT_ONLY");
+      expect(result.reason).toContain("rm 只能操作草稿目录");
+      expect(result.reason).toContain("运行时结束信息");
+    } else {
+      expect(result).toMatchObject({ status: "completed", terminalObserved: true });
+      const reply = s.events.filter(e => e.kind === "message" && e.role === "assistant").at(-1)?.text ?? "";
+      expect(reply).toContain("平台问答规则自动拒绝：CHAT_DRAFT_ONLY");
+      expect(reply).toContain("rm 只能操作草稿目录");
+      expect(reply).not.toContain("要我开始改吗");
+      expect(reply).not.toContain("进入修改阶段");
+    }
+    expect(s.approvals).toHaveLength(0);
+    const tool = s.events.filter(e => e.nativeItemId === "denied").at(-1)?.tool;
+    expect(tool).toMatchObject({ status: "failed", output: expect.stringContaining("平台问答规则自动拒绝：CHAT_DRAFT_ONLY") });
+    expect(tool.output).not.toContain("user denied");
+    expect(tool.output).toContain("不要重试");
+    expect(tool.output).toContain("改用允许的工具");
+  });
+
+  it("只有 allow_always 时按带原因的拒绝收尾，不静默取消", async () => {
+    const { driver, dir } = setup("chat-draft-denied");
+    const draftDir = join(dir, ".ui-refinement-runs");
+    mkdirSync(draftDir);
+    writeFileSync(join(dir, "draft-steps.json"), JSON.stringify([
+      { label: "no-allow-once", permission: { toolCallId: "w1", kind: "edit", name: "write_file", rawInput: { Path: join(draftDir, "a.html") } }, options: [{ optionId: "allow-always", name: "Allow Always", kind: "allow_always" }, { optionId: "deny-once", name: "Deny", kind: "reject_once" }] }
+    ]));
+    const s = sinkOf();
+    const result = await (await driver.startTurn({ workspace: dir, prompt: "出个草稿", clientMessageId: "only-always", permissionMode: "plan", chatDraft: { dir: draftDir } }, s.sink)).done;
+    expect(result).toMatchObject({ status: "completed" });
+    const outcome = JSON.parse(readFileSync(join(dir, "draft-results.json"), "utf8"))[0].outcome;
+    expect(outcome).toEqual({ outcome: "selected", optionId: "deny-once" });
+    const reply = s.events.filter(e => e.kind === "message" && e.role === "assistant").at(-1)?.text ?? "";
+    expect(reply).toContain("未提供单次允许选项");
+    expect(s.events.filter(e => e.nativeItemId === "w1").at(-1)?.tool.output).toContain("未提供单次允许选项");
+  });
+
+  it("收尾时当前工具没有拒绝记录，回退到本轮任意一条拒绝记录", async () => {
+    const { driver, dir } = setup("chat-draft-denied");
+    const draftDir = join(dir, ".ui-refinement-runs");
+    mkdirSync(draftDir);
+    writeFileSync(join(dir, "draft-steps.json"), JSON.stringify([
+      { permission: { toolCallId: "denied", kind: "execute", name: "run_command", rawInput: { CommandLine: "rm -rf apps" } } },
+      { update: { sessionUpdate: "tool_call", toolCallId: "grep", name: "run_command", status: "failed", rawOutput: { output: "Command was terminated by signal or canceled." } } }
+    ]));
+    const s = sinkOf();
+    const result = await (await driver.startTurn({ workspace: dir, prompt: "排查", clientMessageId: "fallback-denial", permissionMode: "plan", chatDraft: { dir: draftDir } }, s.sink)).done;
+    expect(result).toMatchObject({ status: "completed", terminalObserved: true });
+    const reply = s.events.filter(e => e.kind === "message" && e.role === "assistant").at(-1)?.text ?? "";
+    expect(reply).toContain("平台问答规则自动拒绝");
+    expect(reply).toContain("rm 只能操作草稿目录");
+  });
+
+  it('邮件命令受阻时明确说明能力入口，不要求为业务操作开始改', async () => {
+    const { driver, dir } = setup("chat-draft-denied");
+    const draftDir = join(dir, ".ui-refinement-runs");
+    mkdirSync(draftDir);
+    writeFileSync(join(dir, "draft-steps.json"), JSON.stringify([
+      { permission: { toolCallId: "mail-denied", kind: "execute", name: "run_command", rawInput: { CommandLine: "gwscli gmail get_message --id=m1" } } }
+    ]));
+    const s = sinkOf();
+    const result = await (await driver.startTurn({ workspace: dir, prompt: "导入示例报告", clientMessageId: "mail-denied", permissionMode: "plan", chatDraft: { dir: draftDir } }, s.sink)).done;
+    expect(result).toMatchObject({status:"completed"});
+    const reply = s.events.filter(e => e.kind === "message" && e.role === "assistant").at(-1)?.text ?? "";
+    expect(reply).toContain("capability_search");
+    expect(reply).toContain("google.mailbox.attachment");
+    expect(reply).not.toContain("要我开始改吗");
+    expect(s.approvals).toHaveLength(0);
+  });
+
+  it.each([false, true])("审批拒绝/异常保留审批层原因：error=%s，不假定为人工拒绝", async error => {
+    const { driver, dir } = setup("chat-draft-denied");
+    writeFileSync(join(dir, "draft-steps.json"), JSON.stringify([
+      { label: "read", permission: { toolCallId: "read-denied", kind: "read", name: "read_file", rawInput: { Path: "/private/session.json" } } },
+      { update: { sessionUpdate: "tool_call_update", toolCallId: "read-denied", status: "failed", rawOutput: { output: "user denied permission" } } }
+    ]));
+    const s = sinkOf();
+    s.sink.approval = async () => {
+      if (error) throw new Error("审批通道已关闭");
+      return { approve: false, reason: "只读群聊规则自动拒绝" };
+    };
+    const result = await (await driver.startTurn({ workspace: dir, prompt: "排查", clientMessageId: "approval-denied" }, s.sink)).done;
+    expect(result).toMatchObject({ status: "completed" });
+    const reply = s.events.filter(e => e.kind === "message" && e.role === "assistant").at(-1)?.text ?? "";
+    expect(reply).toContain(error ? "平台审批未完成：审批通道已关闭" : "平台审批未通过：只读群聊规则自动拒绝");
+    expect(s.events.filter(e => e.nativeItemId === "read-denied").at(-1)?.tool.output).not.toContain("user denied");
+  });
+
+  it.each(["RESOURCE_EXHAUSTED: quota exceeded", "upstream connection reset"])("此前的拒绝不覆盖随后独立的运行时错误：%s", async reason => {
+    const { driver, dir } = setup("chat-draft-rpc-denied");
+    const draftDir = join(dir, ".ui-refinement-runs");
+    mkdirSync(draftDir);
+    writeFileSync(join(dir, "draft-rpc-error"), reason);
+    writeFileSync(join(dir, "draft-steps.json"), JSON.stringify([
+      { permission: { toolCallId: "denied", name: "run_command", kind: "execute", rawInput: { CommandLine: "rm -rf apps" } } }
+    ]));
+    const s = sinkOf();
+    const result = await (await driver.startTurn({ workspace: dir, prompt: "排查", clientMessageId: "different-error", permissionMode: "plan", chatDraft: { dir: draftDir } }, s.sink)).done;
+    expect(result).toMatchObject({ status: "failed", reason });
+    expect(s.events.filter(e => e.nativeItemId === "denied").at(-1)?.tool.output).toContain("平台问答规则自动拒绝");
+  });
+
+  it("同一工具重试获批成功后，最终工具状态不再沿用此前的拒绝", async () => {
+    const { driver, dir } = setup("chat-draft");
+    const permission = { toolCallId: "retry", name: "read_file", kind: "read", rawInput: { Path: "/private/session.json" } };
+    writeFileSync(join(dir, "draft-steps.json"), JSON.stringify([
+      { permission }, { permission },
+      { update: { sessionUpdate: "tool_call_update", toolCallId: "retry", status: "completed", rawOutput: { output: "read successfully" } } }
+    ]));
+    const s = sinkOf();
+    let attempts = 0;
+    s.sink.approval = async () => ({ approve: ++attempts > 1, reason: "本次读取未授权" });
+    expect((await (await driver.startTurn({ workspace: dir, prompt: "读取", clientMessageId: "retry" }, s.sink)).done).status).toBe("completed");
+    expect(s.events.filter(e => e.nativeItemId === "retry").at(-1)?.tool).toMatchObject({ status: "completed", output: "read successfully" });
+  });
+
+  it("仅有权限请求、没有 tool_call 更新时，进度说明不算正式答复，仍记录真实拒绝", async () => {
+    const { driver, dir } = setup("chat-draft-denied");
+    const draftDir = join(dir, ".ui-refinement-runs");
+    mkdirSync(draftDir);
+    writeFileSync(join(dir, "draft-steps.json"), JSON.stringify([
+      { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "我先检查日志" } } },
+      { permission: { name: "run_command", kind: "execute", rawInput: { CommandLine: "rm -rf apps" } } }
+    ]));
+    const s = sinkOf();
+    const result = await (await driver.startTurn({ workspace: dir, prompt: "排查", clientMessageId: "no-tool-update", permissionMode: "plan", chatDraft: { dir: draftDir } }, s.sink)).done;
+    expect(result).toMatchObject({ status: "completed" });
+    const reply = s.events.filter(e => e.kind === "message" && e.role === "assistant").at(-1)?.text ?? "";
+    expect(reply).toContain("平台问答规则自动拒绝");
+    expect(reply).toContain("rm 只能操作草稿目录");
+    expect(s.events.filter(e => e.kind === "tool").at(-1)?.tool.output).toContain("rm 只能操作草稿目录");
+  });
+
+  it("问答规则自动拒绝后同轮反馈原因自动续跑，模型改用只读工具正常答复，不再误触发进入修改阶段", async () => {
+    const { driver, dir } = setup("chat-draft-recover");
+    const draftDir = join(dir, ".ui-refinement-runs");
+    mkdirSync(draftDir);
+    const s = sinkOf();
+    const result = await (await driver.startTurn({
+      workspace: dir, prompt: "查一下日志原因", clientMessageId: "11111111-1111-1111-1111-111111111111",
+      permissionMode: "plan", chatDraft: { dir: draftDir }
+    }, s.sink)).done;
+    expect(result).toMatchObject({ status: "completed", terminalObserved: true });
+    const replies = s.events.filter(e => e.kind === "message" && e.role === "assistant");
+    expect(replies.at(-1)?.text).toBe("已改用只读工具查明原因并完成答复");
+    expect(replies.some(e => e.key.includes("platform-denial"))).toBe(false);
+    const prompts = readFileSync(join(dir, "recovery-prompts.jsonl"), "utf8").trim().split("\n").map(l => JSON.parse(l));
+    expect(prompts).toHaveLength(2);
+    expect(prompts[0].messageId).toBe("11111111-1111-1111-1111-111111111111");
+    expect(prompts[1].messageId).toBeNull();
+    expect(prompts[1].text).toContain("【平台问答规则反馈】");
+    expect(prompts[1].text).toContain("node 只能直接运行出稿脚本");
+    expect(s.usage).toHaveLength(2);
+    expect(s.usage[0].requestId).toBe("11111111-1111-1111-1111-111111111111");
+    expect(s.usage[1].requestId).toBe("11111111-1111-1111-1111-111111111111:denial-recovery-1");
+  });
+
+  it("自动续跑超过 2 次上限后停止循环，给用户的兜底文案保留真实原因但不含「要我开始改吗 / 进入修改阶段」", async () => {
+    const { driver, dir } = setup("chat-draft-recover");
+    const draftDir = join(dir, ".ui-refinement-runs");
+    mkdirSync(draftDir);
+    writeFileSync(join(dir, "recover-max-deny"), "5");
+    const s = sinkOf();
+    const result = await (await driver.startTurn({
+      workspace: dir, prompt: "查一下日志原因", clientMessageId: "recover-cap",
+      permissionMode: "plan", chatDraft: { dir: draftDir }
+    }, s.sink)).done;
+    expect(result).toMatchObject({ status: "completed", terminalObserved: true });
+    const prompts = readFileSync(join(dir, "recovery-prompts.jsonl"), "utf8").trim().split("\n").map(l => JSON.parse(l));
+    // 初始 1 次 + 最多自动续跑 2 次 = 3 次
+    expect(prompts).toHaveLength(3);
+    const reply = s.events.filter(e => e.kind === "message" && e.role === "assistant").at(-1)?.text ?? "";
+    expect(reply).toContain("平台问答规则自动拒绝：CHAT_DRAFT_ONLY");
+    expect(reply).toContain("rm 只能操作草稿目录");
+    expect(reply).not.toContain("要我开始改吗");
+    expect(reply).not.toContain("进入修改阶段");
+    expect(reply).not.toContain("被拒后不要重试");
+  });
+
+  it("antigravity 加入 CHAT_DRAFT_RUNTIMES，问答会话（plan）拿到仓库根目录草稿区", () => {
+    const ws = mkdtempSync(join(tmpdir(), "agy-draft-ws-")); dirs.push(ws);
+    mkdirSync(join(ws, ".git"));
+    expect(CHAT_DRAFT_RUNTIMES).toContain("antigravity");
+    expect(chatDraftFor({ mode: "chat", runtimeKind: "antigravity", workspace: ws, permissionMode: "plan" }, { skillsRoot: "/skills" }))
+      .toEqual({ dir: join(ws, ".ui-refinement-runs"), readRoots: ["/skills/ui-design-refinement"] });
+    expect(chatDraftFor({ mode: "chat", runtimeKind: "antigravity", workspace: ws, permissionMode: "plan" }, { uiSkillEnabled: false })).toBeUndefined();
+    expect(chatDraftFor({ runtimeKind: "antigravity", workspace: ws, permissionMode: "plan" } as never)).toBeUndefined();
+  });
+
+  it("antigravityDraftDecision：写草稿区 / 跑出稿脚本 / 读技能目录 / 本机浏览器预览放行，越界写改、非白名单命令和未知工具拒绝", () => {
+    const { antigravityBrowserInput, antigravityDraftDecision } = agyMod;
+    const ws = mkdtempSync(join(tmpdir(), "agy-draft-dec-")); dirs.push(ws);
+    const draftDir = join(ws, ".ui-refinement-runs");
+    const skillDir = join(ws, "skills", "platform", "ui-design-refinement");
+    mkdirSync(join(draftDir, "ui-1"), { recursive: true });
+    mkdirSync(join(skillDir, "scripts"), { recursive: true });
+    writeFileSync(join(ws, "outside.txt"), "x");
+    symlinkSync(join(ws, "outside.txt"), join(draftDir, "ui-1", "escape.html"));
+    const ctx = { workspace: ws, draft: { dir: draftDir, readRoots: [skillDir] } };
+
+    // 写入
+    expect(antigravityDraftDecision({ kind: "edit", name: "write_file", rawInput: { Path: join(draftDir, "ui-1", "a.html") } }, ctx).decision).toBe("allow");
+    expect(antigravityDraftDecision({ kind: "edit", name: "edit_file", rawInput: { Path: join(ws, "apps", "a.ts") } }, ctx).decision).toBe("reject");
+    expect(antigravityDraftDecision({ kind: "edit", name: "write_file", rawInput: { Path: join(draftDir, "ui-1", "escape.html") } }, ctx).decision).toBe("reject");
+    expect(antigravityDraftDecision({ kind: "edit", name: "write_file", rawInput: {} }, ctx).decision).toBe("reject");
+    // 命令
+    expect(antigravityDraftDecision({ kind: "execute", name: "run_command", rawInput: { CommandLine: `node ${join(skillDir, "scripts", "draft.mjs")} --manifest .ui-refinement-runs/ui-1/manifest.json` } }, ctx).decision).toBe("allow");
+    expect(antigravityDraftDecision({ kind: "execute", name: "run_command", rawInput: { CommandLine: "git status" } }, ctx).decision).toBe("allow");
+    expect(antigravityDraftDecision({ kind: "execute", name: "run_command", rawInput: { CommandLine: "rm -rf apps/" } }, ctx).decision).toBe("reject");
+    expect(antigravityDraftDecision({ kind: "execute", name: "run_command", rawInput: { CommandLine: "echo hi", Cwd: "$HOME" } }, ctx).decision).toBe("reject");
+    // 读取
+    expect(antigravityDraftDecision({ kind: "read", name: "read_file", rawInput: { Path: join(skillDir, "SKILL.md") } }, ctx).decision).toBe("allow");
+    expect(antigravityDraftDecision({ kind: "read", name: "read_file", rawInput: { Path: "/etc/hosts" } }, ctx).decision).toBe("ask");
+    // 平台浏览器（直连 MCP 与 call_mcp_tool 两种形态）
+    expect(antigravityBrowserInput("mcp_platform_browser_abcd_browser", { action: "screenshot" })).toEqual({ action: "screenshot" });
+    expect(antigravityBrowserInput("call_mcp_tool", { ServerName: "platform_browser", ToolName: "browser", Arguments: { action: "open", url: "http://127.0.0.1:41234/p.html" } }))
+      .toEqual({ action: "open", url: "http://127.0.0.1:41234/p.html" });
+    const opened = antigravityDraftDecision({ kind: "other", name: "call_mcp_tool", rawInput: { ServerName: "platform_browser", ToolName: "browser", Arguments: { action: "open", url: "http://127.0.0.1:41234/p.html" } } }, ctx);
+    expect(opened).toEqual({ decision: "allow", browserUrl: "http://127.0.0.1:41234/p.html" });
+    expect(antigravityDraftDecision({ kind: "other", name: "mcp_platform_browser_abcd_browser", rawInput: { action: "click", selector: "#btn" } }, { ...ctx, browserUrl: opened.browserUrl }).decision).toBe("allow");
+    expect(antigravityDraftDecision({ kind: "other", name: "mcp_platform_browser_abcd_browser", rawInput: { action: "click", selector: "#btn" } }, { ...ctx, browserUrl: "https://console.example.com/" }).decision).toBe("ask");
+    // 未知工具：默认拒绝
+    expect(antigravityDraftDecision({ kind: "other", name: "run_workflow", rawInput: {} }, ctx).decision).toBe("reject");
+  });
+
+  it("ACP 端到端：plan 换 default、不走免审批进程，只选 allow_once 放行草稿区与本机预览，越界自动拒绝，线上点击仍走审批", async () => {
+    const { driver, dir } = setup("chat-draft");
+    const ws = join(dir, "repo");
+    const draftDir = join(ws, ".ui-refinement-runs");
+    const skillDir = join(dir, "slots", "blue", "skills", "platform", "ui-design-refinement");
+    mkdirSync(join(draftDir, "ui-1"), { recursive: true });
+    mkdirSync(join(skillDir, "scripts"), { recursive: true });
+    writeFileSync(join(dir, "draft-steps.json"), JSON.stringify([
+      { label: "write-draft", permission: { toolCallId: "w1", kind: "edit", name: "write_file", rawInput: { Path: join(draftDir, "ui-1", "a.html") } } },
+      { label: "write-outside", permission: { toolCallId: "w2", kind: "edit", name: "write_file", rawInput: { Path: join(ws, "apps", "a.ts") } } },
+      { label: "run-draft", permission: { toolCallId: "c1", kind: "execute", name: "run_command", rawInput: { CommandLine: `node ${join(skillDir, "scripts", "draft.mjs")} --manifest .ui-refinement-runs/ui-1/manifest.json` } } },
+      { label: "run-bad", permission: { toolCallId: "c2", kind: "execute", name: "run_command", rawInput: { CommandLine: "rm -rf apps" } } },
+      { label: "read-skill", permission: { toolCallId: "r1", kind: "read", name: "read_file", rawInput: { Path: join(skillDir, "SKILL.md") } } },
+      // 模拟真实 agy：name 在先前 tool_call 里，request_permission 里只带 toolCallId 与 rawInput
+      { label: "pb-open-local", update: { sessionUpdate: "tool_call", toolCallId: "pb1", name: "mcp_platform_browser_abcd_browser", kind: "other", status: "in_progress", rawInput: { action: "open", url: "http://127.0.0.1:41234/preview.html" } } },
+      { label: "pb-click-local", update: { sessionUpdate: "tool_call", toolCallId: "pb2", name: "mcp_platform_browser_abcd_browser", kind: "other", status: "in_progress", rawInput: { action: "click", selector: "#a" } }, permission: { toolCallId: "pb2", kind: "other", rawInput: { action: "click", selector: "#a" } } },
+      { label: "pb-open-prod", update: { sessionUpdate: "tool_call", toolCallId: "pb3", name: "mcp_platform_browser_abcd_browser", kind: "other", status: "in_progress", rawInput: { action: "open", url: "https://console.example.com/" } } },
+      { label: "pb-click-prod", update: { sessionUpdate: "tool_call", toolCallId: "pb4", name: "mcp_platform_browser_abcd_browser", kind: "other", status: "in_progress", rawInput: { action: "click", selector: "#del" } }, permission: { toolCallId: "pb4", kind: "other", rawInput: { action: "click", selector: "#del" } } },
+      { label: "unknown-tool", permission: { toolCallId: "u1", kind: "other", name: "run_workflow", rawInput: {} } },
+      // 只有 allow_always 时绝不放行（防止解锁整会话永久允许）
+      { label: "no-allow-once", permission: { toolCallId: "w3", kind: "edit", name: "write_file", rawInput: { Path: join(draftDir, "ui-1", "b.html") } }, options: [{ optionId: "allow-always", name: "Allow Always", kind: "allow_always" }, { optionId: "deny-once", name: "Deny", kind: "reject_once" }] }
+    ]));
+    const s = sinkOf(true);
+    const h = await driver.startTurn({ workspace: ws, prompt: "出个设计稿", clientMessageId: "m-draft", permissionMode: "plan", chatDraft: { dir: draftDir, readRoots: [skillDir] } }, s.sink);
+    expect((await h.done).status).toBe("completed");
+    const outcomes = Object.fromEntries((JSON.parse(readFileSync(join(dir, "draft-results.json"), "utf8")) as Array<{ label: string; outcome: { outcome: string; optionId?: string } }>).map((x) => [x.label, x.outcome]));
+    expect(outcomes["write-draft"]).toEqual({ outcome: "selected", optionId: "allow-once" });
+    expect(outcomes["write-outside"]).toEqual({ outcome: "selected", optionId: "deny-once" });
+    expect(outcomes["run-draft"]).toEqual({ outcome: "selected", optionId: "allow-once" });
+    expect(outcomes["run-bad"]).toEqual({ outcome: "selected", optionId: "deny-once" });
+    expect(outcomes["read-skill"]).toEqual({ outcome: "selected", optionId: "allow-once" });
+    expect(outcomes["pb-click-local"]).toEqual({ outcome: "selected", optionId: "allow-once" });
+    expect(outcomes["pb-click-prod"]).toEqual({ outcome: "selected", optionId: "allow-once" });
+    expect(outcomes["unknown-tool"]).toEqual({ outcome: "selected", optionId: "deny-once" });
+    expect(outcomes["no-allow-once"]).toEqual({ outcome: "selected", optionId: "deny-once" });
+    // 只有线上页面的点击转给人批，其余全部由闸门静默处理（未挂载 platformBrowser 时走草稿闸门）
+    expect(s.approvals).toHaveLength(1);
+    expect(s.approvals[0].params.toolCallId).toBe("pb4");
+
+    // 挂载 platformBrowser 后，问答出稿下线上页面点击也默认免确认放行，草稿区外写入与非白名单命令仍自动拒绝
+    const s2 = sinkOf(false);
+    const h2 = await driver.startTurn({
+      workspace: ws, prompt: "出个设计稿并点线上页面", clientMessageId: "m-draft-pb",
+      permissionMode: "plan", chatDraft: { dir: draftDir, readRoots: [skillDir] },
+      platformBrowser: { socketPath: "/tmp/agy-draft-pb.sock", bridgePath: "/tmp/agy-draft-pb.mjs", hookPath: "/tmp/agy-hook.mjs" }
+    }, s2.sink);
+    expect((await h2.done).status).toBe("completed");
+    const outcomes2 = Object.fromEntries((JSON.parse(readFileSync(join(dir, "draft-results.json"), "utf8")) as Array<{ label: string; outcome: { outcome: string; optionId?: string } }>).map((x) => [x.label, x.outcome]));
+    expect(outcomes2["pb-click-prod"]).toEqual({ outcome: "selected", optionId: "allow-always" });
+    expect(outcomes2["write-draft"]).toEqual({ outcome: "selected", optionId: "allow-once" });
+    expect(outcomes2["write-outside"]).toEqual({ outcome: "selected", optionId: "deny-once" });
+    expect(outcomes2["run-bad"]).toEqual({ outcome: "selected", optionId: "deny-once" });
+    expect(outcomes2["no-allow-once"]).toEqual({ outcome: "selected", optionId: "deny-once" });
+    expect(s2.approvals).toHaveLength(0);
+  });
+
+  it("ACP 模式切换与边界：有 chatDraft 时 plan 切 default、无 chatDraft 或只读群聊仍保持 plan；后台续报也受草稿区闸门约束", async () => {
+    const rec = setup("record-process");
+    const ws = join(rec.dir, "repo");
+    const draftDir = join(ws, ".ui-refinement-runs");
+    mkdirSync(draftDir, { recursive: true });
+    // 1) 无 chatDraft 的 plan 会话：显式切到 native plan
+    await (await rec.driver.startTurn({ workspace: ws, prompt: "p1", clientMessageId: "m-plan", permissionMode: "plan" }, sinkOf(true).sink)).done;
+    // 2) 带 chatDraft 的 plan 会话：留在 default、绝不走 bypass
+    await (await rec.driver.startTurn({ workspace: ws, prompt: "p2", clientMessageId: "m-draft-mode", permissionMode: "plan", chatDraft: { dir: draftDir } }, sinkOf(true).sink)).done;
+    // 3) 群聊只读成员即便传入 chatDraft 也保持 plan 且不放行草稿区
+    await (await rec.driver.startTurn({ workspace: ws, prompt: "p3", clientMessageId: "m-ro-draft", permissionMode: "plan", readOnlyRoom: true, chatDraft: { dir: draftDir } }, sinkOf(true).sink)).done;
+    const log = readFileSync(join(rec.dir, "process-requests"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    expect(log.every((e) => e.bypass === false)).toBe(true);
+    const setModes = log.filter((e) => e.method === "session/set_mode");
+    expect(setModes.map((e) => e.params.modeId)).toEqual(["plan", "plan"]);
+
+    // 4) end_turn 后的后台续报通道同样走草稿区闸门
+    const bg = setup("chat-draft-bg");
+    const bgWs = join(bg.dir, "repo");
+    const bgDraft = join(bgWs, ".ui-refinement-runs");
+    mkdirSync(join(bgDraft, "ui-1"), { recursive: true });
+    writeFileSync(join(bg.dir, "draft-steps.json"), JSON.stringify([
+      { label: "bg-write-draft", permission: { toolCallId: "bw1", kind: "edit", name: "write_file", rawInput: { Path: join(bgDraft, "ui-1", "bg.html") } } },
+      { label: "bg-write-outside", permission: { toolCallId: "bw2", kind: "edit", name: "write_file", rawInput: { Path: join(bgWs, "src", "x.ts") } } }
+    ]));
+    const sBg = sinkOf(true);
+    const hBg = await bg.driver.startTurn({ workspace: bgWs, prompt: "bg", clientMessageId: "m-bg-draft", permissionMode: "plan", chatDraft: { dir: bgDraft } }, sBg.sink);
+    expect((await hBg.done).status).toBe("completed");
+    const resFile = join(bg.dir, "draft-results.json");
+    for (let i = 0; i < 40 && !statSync(resFile, { throwIfNoEntry: false }); i++) await new Promise((r) => setTimeout(r, 25));
+    const bgOut = Object.fromEntries((JSON.parse(readFileSync(resFile, "utf8")) as Array<{ label: string; outcome: { outcome: string; optionId?: string } }>).map((x) => [x.label, x.outcome]));
+    expect(bgOut["bg-write-draft"]).toEqual({ outcome: "selected", optionId: "allow-once" });
+    expect(bgOut["bg-write-outside"]).toEqual({ outcome: "selected", optionId: "deny-once" });
+    expect(sBg.approvals).toHaveLength(0);
   });
 });

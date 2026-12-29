@@ -5,7 +5,7 @@
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RuntimeSessionManager } from "../src/manager.js";
 import { FakeDriver, tick, until } from "./fake-driver.js";
 
@@ -33,6 +33,9 @@ async function start() {
 const tool = (key: string, input: string, status: string, name = "bash") => ({ key, kind: "tool" as const, tool: { name, input, status }, source: "stream" as const, parserVersion: "fake", availability: "recorded" as const });
 const notices = (id: string) => mgr.store.events(id).filter((e) => e.kind === "notice" && /已运行|没有新输出|超出命令/.test(e.text ?? ""));
 const progress = (key: string, output: string) => ({ key, kind: "tool" as const, partial: true, tool: { name: "bash", output, status: "running" }, source: "stream" as const, parserVersion: "fake", availability: "recorded" as const });
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe("卡住看门狗", () => {
   it("按阈值逐档提醒，工具结束后不再有新的提醒", async () => {

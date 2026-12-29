@@ -32,7 +32,7 @@ const QODERCN: PermissionOption[] = [
 ];
 const PI: PermissionOption[] = [
   { id: "pi-read-only", label: "只读", detail: "仅提供读取和搜索工具；禁用写入、编辑与命令工具。文件沙箱禁止工作区写入并保护宿主私有目录与敏感文件；模型联网保持可用。" },
-  { id: "pi-ask", label: "工作区沙盒", detail: "常规读取、工作区内编辑、构建、测试与浏览器工具直接执行；删除、危险命令与扩大权限时审批。保留工作区文件沙盒：沙盒本来就会拒绝的操作（读家目录、写工作区外）直接拒绝，不再弹授权；Git 写入与浏览器测试可申请单次扩大权限，不继承会话授权；模型联网保持可用。" },
+  { id: "pi-ask", label: "工作区沙盒", detail: "常规读取、工作区内编辑、构建、测试与浏览器工具直接执行；删除、危险命令与扩大权限时审批。保留工作区文件沙盒：沙盒本来就会拒绝的操作（读家目录、写工作区外）直接拒绝，不再弹授权；Git 写入与浏览器测试可申请扩大权限，可选批准本次或本会话全部允许，撤销后恢复审批；模型联网保持可用。" },
   { id: "pi-native", label: "原生工具权限", detail: "工具执行不询问，使用本机原生权限；不提供受限文件沙箱。" }
 ];
 export function defaultPermissionMode(kind: RuntimeKind): PermissionMode { return kind === "codex" ? "ask" : kind === "pi" ? "pi-native" : kind === "antigravity" || kind === "qodercn" ? "auto" : "default"; }
@@ -46,6 +46,8 @@ export function effectivePermissionMode(context: { runtimeKind: RuntimeKind; per
   if ((context.runtimeKind === "antigravity" || context.runtimeKind === "qodercn") && context.evaluation) return "default";
   return defaultPermissionMode(context.runtimeKind);
 }
+/** 各运行时「不再询问审批」的档：Codex Full access、Claude / Antigravity / QoderCN bypassPermissions、Pi 原生工具权限。问答会话「开始改」后默认用它。 */
+export function fullAccessPermissionMode(kind: RuntimeKind): PermissionMode { return kind === "codex" ? "full-access" : kind === "pi" ? "pi-native" : "bypassPermissions"; }
 /**
  * 对比模式（首期）各运行时的只读权限：多条通道共用同一工作目录，只读才不会互相覆盖。
  * Claude / Antigravity 用原生 plan 模式；QoderCN 用原生 dontAsk（不询问直接拒绝写操作）。

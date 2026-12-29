@@ -1,4 +1,4 @@
-export const OPTIONAL_RUNTIMES: readonly ['codex', 'claude-code', 'antigravity'];
+export const OPTIONAL_RUNTIMES: readonly ['codex', 'antigravity'];
 export function componentPath(root: string, runtime: string): string;
 export function componentBinary(root: string, runtime: string): string;
 export function isComponentInstalled(root: string, runtime: string): boolean;

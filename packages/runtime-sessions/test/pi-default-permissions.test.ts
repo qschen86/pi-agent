@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { RuntimeStore } from "../src/store.js";
-import { defaultPermissionMode, effectivePermissionMode } from "../src/permissions.js";
+import { defaultPermissionMode, effectivePermissionMode, permissionOption } from "../src/permissions.js";
 import type { SessionBinding } from "../src/types.js";
 
 const dirs: string[] = [];
@@ -43,4 +43,10 @@ it("migrates completed ordinary sessions and excludes imported history", () => {
   const s = store(); s.putBinding(binding("done", {status:"completed",permissionMode:undefined}));
   s.putBinding(binding("history", {sourceMode:"external-discovered",permissionMode:undefined}));
   expect(s.migratePiNativePermissions()).toEqual(["done"]);
+});
+
+it("Pi 沙盒说明与扩大权限的会话授权规则一致", () => {
+  const detail = permissionOption("pi", "pi-ask")!.detail;
+  expect(detail).not.toContain("不继承会话授权");
+  expect(detail).toContain("本会话全部允许");
 });

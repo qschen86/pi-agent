@@ -11,7 +11,8 @@ describe("design polish: pure helpers", () => {
   });
   it("UI files are the ratchet's files plus the main app's HTML entry points", () => {
     for (const p of ["apps/web/public/styles.css", "apps/web/public/app.js", "apps/web/public/index.html", "apps/wrong-book/styles.css"]) expect(isPolishUiFile(p), p).toBe(true);
-    for (const p of ["apps/web/src/server.ts", "apps/web/public/sub/x.html", "docs/design/ui-principles.md", "README.md"]) expect(isPolishUiFile(p), p).toBe(false);
+    for (const p of ["apps/web/src/server.ts", "apps/web/public/sub/x.html", "apps/web/public/i18n-en.js", "apps/web/public/sw.js", "apps/homebrew/src/local-service.mjs", "apps/homebrew/test/cli.test.mjs", "apps/mobile-web/build.mjs", "docs/design/ui-principles.md", "README.md"]) expect(isPolishUiFile(p), p).toBe(false);
+    for (const p of ["apps/mobile-web/src/page.js", "apps/homebrew/web/setup.js"]) expect(isPolishUiFile(p), p).toBe(true);
   });
 
   it("only blocking kinds trigger a fix request; tap-target / small-font / double-back are record-only", () => {
@@ -63,7 +64,7 @@ import { isPolishUiFile as gateIsUi, pickRoutes as gatePickRoutes } from "../../
 
 describe("design polish: P2 门禁与 TS 口径一致 / 台账记录", () => {
   it("门禁脚本的界面文件判定、路由挑选与这里一致（两份实现不许悄悄分叉）", () => {
-    const paths = ["apps/web/public/styles.css", "apps/web/public/app.js", "apps/web/public/index.html", "apps/web/public/sub/x.html", "apps/wrong-book/styles.css", "apps/web/src/server.ts", "docs/design/README.md", "apps/web/public/img/a.png"];
+    const paths = ["apps/web/public/styles.css", "apps/web/public/app.js", "apps/web/public/index.html", "apps/web/public/sub/x.html", "apps/wrong-book/styles.css", "apps/web/src/server.ts", "apps/homebrew/src/local-service.mjs", "apps/word-detective/test/content.test.ts", "apps/word-detective/build.mjs", "apps/web/public/i18n-en.js", "apps/mobile-web/src/page.js", "docs/design/README.md", "apps/web/public/img/a.png"];
     for (const p of paths) expect(gateIsUi(p), p).toBe(isPolishUiFile(p));
     const routes = ["/", "/open-source-release", "/open-source-release/flow", "/notes", "/settings"];
     for (const files of [["apps/web/public/open-source-release.js"], ["apps/web/public/styles.css"], ["apps/web/public/notes-edit.js", "apps/web/public/settings.js"], ["apps/web/public/open-source-releaser.js"]])
@@ -91,4 +92,11 @@ describe("design polish: P2 门禁与 TS 口径一致 / 台账记录", () => {
     expect(keepPassedEntries([entry("a.css", "1", "skipped")], existing).map(e => e.status)).toEqual(["skipped"]);
     expect(keepPassedEntries([entry("styles.css", "1", "passed")], existing).map(e => e.status)).toEqual(["passed"]);
   });
+});
+
+it('回合末逐文件记账：同一批的抽样范围和完整范围必须分别保留', () => {
+  const files = [{ path: 'app.js', blob: '1' }, { path: 'notes.js', blob: '2' }];
+  const fileResults = files.map(({ path }, i) => ({ path, status: 'passed' as const, scope: i ? 'full' as const : 'sample' as const, targets: [{ appId: 'heji-web', route: '/notes' }] }));
+  const rows = designPolishLedgerEntries({ files, result: { status: 'passed', problems: [], fileResults }, at: 't' });
+  expect(rows.map(r => r.scope)).toEqual(['sample', 'full']);
 });

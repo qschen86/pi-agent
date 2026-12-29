@@ -1,4 +1,6 @@
 "use strict";
+// 多语言（v4.36）：正式页面由 i18n.js 提供；单独加载本文件时（测试）退回中文与北京时间。
+var _t = (typeof window !== "undefined" && window._t) || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
 /*
  * PC 端会话快捷栏右侧工作台（日程周/月、待办/笔记置顶时间轴与右侧文件式预览）。
  * 仅在桌面端（>760px）的会话工作台内生效，不改变手机端的行为。
@@ -8,10 +10,23 @@
   if (window.piRtDesk) return;
 
   const PHONE_MQ = window.matchMedia("(max-width: 760px)");
-  const HOUR_START = 8;
-  const HOUR_END = 22;
+  // 周视图默认显示 8:00–22:00；本周有更早 / 更晚的日程（如英文界面按设备时区换算后，北京晚上的日程落到清晨）时自动向外扩，不再把它们挤在边上。
+  const DAY_START = 8;
+  const DAY_END = 22;
+  let HOUR_START = DAY_START;
+  let HOUR_END = DAY_END;
   const HOUR_PX = 56;
-  const TZ = "Asia/Shanghai";
+  // 显示 / 换算时区跟 notes-shared.js 一致：中文北京时间，英文跟随设备（v4.36 · 日程时区）。
+  const zone = () => (typeof noteZone === "function" ? noteZone() : "Asia/Shanghai");
+  /** 表头 / 详情里的时区名：北京时间照旧写「北京时间」，其他时区用 Intl 的简称（如 PT、GMT+1）。 */
+  function zoneLabel() {
+    const z = zone();
+    if (z === "Asia/Shanghai") return _t("北京时间");
+    try {
+      const part = new Intl.DateTimeFormat("en-US", { timeZone: z, timeZoneName: "shortGeneric" }).formatToParts(new Date()).find((x) => x.type === "timeZoneName");
+      return part ? part.value : z;
+    } catch { return z; }
+  }
 
   const state = {
     kind: "", // "" | "event" | "todo" | "note"
@@ -69,12 +84,16 @@
   const btn = (html, act, cls = "", attr = "") =>
     `<button type="button" class="${cls}" data-act="${act}" ${attr}>${html}</button>`;
 
-  /* ------------------------------ 北京时间日期工具 ------------------------------ */
+  /* ------------------------------ 日期工具（显示时区：中文北京时间，英文设备时区） ------------------------------ */
   const pad2 = (n) => String(n).padStart(2, "0");
 
   function bjParts(date) {
     const d = date instanceof Date ? date : new Date(date);
     const ms = Number.isNaN(d.getTime()) ? Date.now() : d.getTime();
+    if (typeof noteBeijingParts === "function") {
+      const p = noteBeijingParts(ms);
+      return { y: p.year, m: p.month, d: p.day, hh: p.hour, mm: p.minute, wd: (p.weekday + 6) % 7 };
+    }
     const bj = new Date(ms + 8 * 3600_000);
     return {
       y: bj.getUTCFullYear(),
@@ -99,6 +118,7 @@
 
   function isoToBjMs(iso, minutes = 0) {
     const [y, m, d] = iso.split("-").map(Number);
+    if (typeof noteZoneWallMs === "function") return noteZoneWallMs(y, m, d, 0, minutes);
     return Date.UTC(y, m - 1, d, 0, minutes) - 8 * 3600_000;
   }
 
@@ -110,9 +130,16 @@
     return (Number.isFinite(h) ? h : 10) * 60 + (Number.isFinite(m) ? m : 0);
   };
 
+  // 日期与星期跟随界面语言：notes-shared.js 先于本文件加载，提供 noteMonthDayText / noteWeekdayText（英文 Dec 16 / Mon）
+  const monthDayText = (m, d) => (typeof noteMonthDayText === "function" ? noteMonthDayText(m, d) : `${m} 月 ${d} 日`); // i18n-ok: 中文日期格式
+  const dayOnlyText = (d) => (typeof noteDayOnlyText === "function" ? noteDayOnlyText(d) : `${d} 日`); // i18n-ok: 中文日期格式
+  /** wd：0 = 周一 … 6 = 周日（本文件的周从周一开始） */
+  const weekdayText = (wd) => (typeof noteWeekdayText === "function" ? noteWeekdayText((wd + 1) % 7) : `周${"一二三四五六日"[wd]}`); // i18n-ok: 中文星期格式
+  const deskEn = () => !!(window.i18n && typeof window.i18n.locale === "function" && window.i18n.locale() === "en");
+
   function fmtDateCN(iso) {
     const [, m, d] = iso.split("-").map(Number);
-    return `${m} 月 ${d} 日`;
+    return monthDayText(m, d);
   }
 
   function dayHeading(iso) {
@@ -120,10 +147,10 @@
     const yesterday = addDays(today, -1);
     const [y, m, d] = iso.split("-").map(Number);
     const wd = (new Date(Date.UTC(y, m - 1, d)).getUTCDay() + 6) % 7;
-    const wdStr = `周${"一二三四五六日"[wd]}`;
-    if (iso === today) return { primary: "今天", sub: `${m} 月 ${d} 日 · ${wdStr}` };
-    if (iso === yesterday) return { primary: "昨天", sub: `${m} 月 ${d} 日 · ${wdStr}` };
-    return { primary: `${m} 月 ${d} 日`, sub: wdStr };
+    const wdStr = weekdayText(wd);
+    if (iso === today) return { primary: _t("今天"), sub: `${monthDayText(m, d)} · ${wdStr}` };
+    if (iso === yesterday) return { primary: _t("昨天"), sub: `${monthDayText(m, d)} · ${wdStr}` };
+    return { primary: monthDayText(m, d), sub: wdStr };
   }
 
   function weekStartIso() {
@@ -161,13 +188,68 @@
 
   function noteTitleAndBody(text) {
     const raw = String(text || "").trim();
-    if (!raw) return { title: "无标题记录", body: "" };
+    if (!raw) return { title: _t("无标题记录"), body: "" };
     const lines = raw.split(/\r?\n/);
     const first = lines[0].trim();
     if (lines.length === 1 && first.length <= 36) return { title: first, body: "" };
     const title = first.length > 42 ? first.slice(0, 42) + "…" : first;
     const rest = lines.slice(1).join("\n").trim() || (first.length > 42 ? raw : "");
     return { title, body: rest };
+  }
+
+  /* ------------------------- 正文里的链接（与手机笔记页一致） ------------------------- */
+  // 网址识别、短链接、图标在 notes-shared.js（先于本文件加载）；抓到标题显示「图标 + 标题」，没抓到显示短链接。
+  function noteSegments(note) {
+    if (typeof noteLinkSegments === "function") return noteLinkSegments(note?.text, note?.linkTitles);
+    return [{ text: String(note?.text ?? "") }];
+  }
+  /** 把网址换成标题 / 短链接后的纯文字：用在标题、读屏标签和撤销提示里。 */
+  function noteDisplayText(note) {
+    return noteSegments(note).map((seg) => seg.url ? seg.label : seg.text).join("");
+  }
+  function linkHtml(seg, label = seg.label) {
+    const icon = seg.titled && typeof NOTE_LINK_ICON === "string" ? `<span class="note-link-icon" aria-hidden="true">${NOTE_LINK_ICON}</span>` : "";
+    return `<a class="note-link${seg.titled ? "" : " is-plain"}" href="${esc(seg.url)}" target="_blank" rel="noopener noreferrer" title="${esc(seg.url)}">${icon}<span class="note-link-title">${esc(label)}</span></a>`;
+  }
+  /** 一段正文的 HTML：网址换成链接；超过 max 个字就截断加「…」（按显示出来的字数算）。 */
+  function richHtml(segments, max = Infinity) {
+    let left = max, html = "";
+    for (const seg of segments) {
+      const shown = seg.url ? seg.label : seg.text;
+      if (shown.length > left) return html + (seg.url ? linkHtml(seg, shown.slice(0, left) + "…") : esc(shown.slice(0, left)) + "…");
+      html += seg.url ? linkHtml(seg) : esc(seg.text);
+      left -= shown.length;
+    }
+    return html;
+  }
+  /** 按行切段：保留每段在原文里的网址信息，供标题行 / 正文分别渲染。 */
+  function splitSegments(segments) {
+    const lines = [[]];
+    for (const seg of segments) {
+      if (seg.url) { lines[lines.length - 1].push(seg); continue; }
+      seg.text.split(/\r?\n/).forEach((part, i) => { if (i) lines.push([]); if (part) lines[lines.length - 1].push({ text: part }); });
+    }
+    return lines;
+  }
+  const segLength = (segs) => segs.reduce((n, seg) => n + (seg.url ? seg.label : seg.text).length, 0);
+  const trimSegs = (segs) => {
+    const out = segs.map((seg) => ({ ...seg }));
+    while (out.length && !out[0].url && !(out[0].text = out[0].text.replace(/^\s+/, ""))) out.shift();
+    while (out.length && !out[out.length - 1].url && !(out[out.length - 1].text = out[out.length - 1].text.replace(/\s+$/, ""))) out.pop();
+    return out;
+  };
+  /** 卡片的标题行与正文（HTML），规则同 noteTitleAndBody，只是网址显示成链接。 */
+  function noteTitleAndBodyHtml(note) {
+    const lines = splitSegments(noteSegments(note)).map(trimSegs);
+    while (lines.length && !lines[0].length) lines.shift();
+    while (lines.length && !lines[lines.length - 1].length) lines.pop();
+    if (!lines.length) return { titleHtml: esc(_t("无标题记录")), bodyHtml: "" };
+    const first = lines[0], firstLen = segLength(first);
+    if (lines.length === 1 && firstLen <= 36) return { titleHtml: richHtml(first), bodyHtml: "" };
+    const join = (rows) => rows.flatMap((row, i) => i ? [{ text: "\n" }, ...row] : row);
+    const rest = lines.slice(1);
+    const body = rest.length ? join(rest) : firstLen > 42 ? join(lines) : [];
+    return { titleHtml: richHtml(first, 42), bodyHtml: body.length ? richHtml(body) : "" };
   }
 
   function noteCategoryLabels(note) {
@@ -201,7 +283,7 @@
         noteId: ev.noteId || "",
         source: ev.source || "pi",
         editable: ev.source === "pi" && !!ev.noteId,
-        title: String(ev.title || "未命名日程"),
+        title: String(ev.title || _t("未命名日程")),
         date: startDate,
         endDate,
         start: 9 * 60,
@@ -222,18 +304,18 @@
       noteId: ev.noteId || "",
       source: ev.source || "pi",
       editable: ev.source === "pi" && !!ev.noteId,
-      title: String(ev.title || "未命名日程"),
+      title: String(ev.title || _t("未命名日程")),
       date,
       endDate: endDate >= date ? endDate : date,
       start: startMin,
-      end: endDate > date ? Math.min(23 * 60 + 55, Math.max(startMin + 60, HOUR_END * 60)) : Math.min(23 * 60 + 55, endMin),
+      end: endDate > date ? Math.min(23 * 60 + 55, Math.max(startMin + 60, DAY_END * 60)) : Math.min(23 * 60 + 55, endMin),
       allDay: false,
       note: ev.description || "",
     };
   }
 
   function eventTimeSummary(ev) {
-    if (ev.allDay) return ev.endDate > ev.date ? `${fmtDateCN(ev.date)} – ${fmtDateCN(ev.endDate)} · 全天` : `${fmtDateCN(ev.date)} · 全天`;
+    if (ev.allDay) return ev.endDate > ev.date ? _t("{v1} – {v2} · 全天", { v1: fmtDateCN(ev.date), v2: fmtDateCN(ev.endDate) }) : _t("{v1} · 全天", { v1: fmtDateCN(ev.date) });
     return `${fmtDateCN(ev.date)} ${fmtMin(ev.start)} – ${fmtMin(ev.end)}`;
   }
 
@@ -255,7 +337,7 @@
       ...options,
     });
     if (!res.ok) {
-      let msg = `请求失败 (${res.status})`;
+      let msg = _t("请求失败 ({status})", { status: res.status });
       try { const j = await res.json(); if (j?.error) msg = j.error; } catch { /* ignore */ }
       throw new Error(msg);
     }
@@ -264,6 +346,8 @@
 
   async function loadData(silent = false) {
     if (!state.kind) return;
+    // 工作台打开后再预加载笔记模块。发起会话使用常驻的引用逻辑，不等模块下载。
+    if (window.piRouteModules?.has("notes")) void window.piRouteModules.ensure("notes").catch(() => {});
     const seq = ++state.loadSeq;
     if (!silent) {
       state.loading = true;
@@ -309,7 +393,7 @@
     } catch (err) {
       if (seq !== state.loadSeq) return;
       state.loading = false;
-      state.error = err?.message || "加载数据失败，请重试";
+      state.error = err?.message || _t("加载数据失败，请重试");
       render();
     }
   }
@@ -331,7 +415,7 @@
       if (state.drawer?.id === note.id) renderDrawer();
     } catch (err) {
       note.pinned = !nextPinned;
-      state.error = err?.message || "更新置顶状态失败";
+      state.error = err?.message || _t("更新置顶状态失败");
       render();
       if (state.drawer?.id === note.id) renderDrawer();
     }
@@ -354,7 +438,7 @@
       if (state.drawer?.id === note.id) renderDrawer();
     } catch (err) {
       note.done = !nextDone;
-      state.error = err?.message || "更新完成状态失败";
+      state.error = err?.message || _t("更新完成状态失败");
       render();
     }
   }
@@ -371,7 +455,7 @@
       await loadData(true);
     } catch (err) {
       if (removed) state.notes.splice(idx, 0, removed);
-      state.error = err?.message || "删除失败";
+      state.error = err?.message || _t("删除失败");
       render();
     }
   }
@@ -390,24 +474,24 @@
   async function scheduleTodo(todoId, iso, startMin = 10 * 60) {
     const note = state.notes.find((n) => n.id === todoId);
     if (!note) return;
-    const schedule = buildSchedulePayload(iso, iso, startMin, Math.min(HOUR_END * 60, startMin + 60), false);
+    const schedule = buildSchedulePayload(iso, iso, startMin, Math.min(DAY_END * 60, startMin + 60), false);
     const prevSchedule = note.schedule ?? null;
     try {
       await callApi(`/api/notes/${encodeURIComponent(note.id)}`, {
         method: "PATCH",
-        body: JSON.stringify({ schedule, timeZone: TZ }),
+        body: JSON.stringify({ schedule, timeZone: zone() }),
       });
-      const { title } = noteTitleAndBody(note.text);
+      const { title } = noteTitleAndBody(noteDisplayText(note));
       state.lastUndo = {
         type: "patch-schedule",
         noteId: note.id,
         schedule: prevSchedule,
-        label: `已排期：${title} · ${fmtDateCN(iso)} ${fmtMin(startMin)}`,
+        label: _t("已排期：{title} · {v2} {v3}", { title, v2: fmtDateCN(iso), v3: fmtMin(startMin) }),
       };
       syncGlobalCaches();
       await loadData(true);
     } catch (err) {
-      state.error = err?.message || "安排时间失败";
+      state.error = err?.message || _t("安排时间失败");
       render();
     }
   }
@@ -424,13 +508,13 @@
     try {
       await callApi(`/api/notes/${encodeURIComponent(ev.noteId)}`, {
         method: "PATCH",
-        body: JSON.stringify({ schedule: nextSchedule, timeZone: TZ }),
+        body: JSON.stringify({ schedule: nextSchedule, timeZone: zone() }),
       });
       state.lastUndo = { type: "patch-schedule", noteId: ev.noteId, schedule: prevSchedule, label };
       syncGlobalCaches();
       await loadData(true);
     } catch (err) {
-      state.error = err?.message || "调整时间失败";
+      state.error = err?.message || _t("调整时间失败");
       await loadData(true);
     }
   }
@@ -443,14 +527,14 @@
     try {
       await callApi(`/api/notes/${encodeURIComponent(ev.noteId)}`, {
         method: "PATCH",
-        body: JSON.stringify({ text: nextText, timeZone: TZ }),
+        body: JSON.stringify({ text: nextText, timeZone: zone() }),
       });
-      state.lastUndo = { type: "patch-text", noteId: ev.noteId, text: prevText, label: `已修改文案：${nextText}` };
+      state.lastUndo = { type: "patch-text", noteId: ev.noteId, text: prevText, label: _t("已修改文案：{nextText}", { nextText }) };
       syncGlobalCaches();
       await loadData(true);
     } catch (err) {
       ev.title = prevText;
-      state.error = err?.message || "修改文案失败";
+      state.error = err?.message || _t("修改文案失败");
       render();
     }
   }
@@ -465,49 +549,54 @@
       } else if (u.type === "patch-schedule") {
         await callApi(`/api/notes/${encodeURIComponent(u.noteId)}`, {
           method: "PATCH",
-          body: JSON.stringify({ schedule: u.schedule, timeZone: TZ }),
+          body: JSON.stringify({ schedule: u.schedule, timeZone: zone() }),
         });
       } else if (u.type === "patch-text") {
         await callApi(`/api/notes/${encodeURIComponent(u.noteId)}`, {
           method: "PATCH",
-          body: JSON.stringify({ text: u.text, timeZone: TZ }),
+          body: JSON.stringify({ text: u.text, timeZone: zone() }),
         });
       }
       syncGlobalCaches();
       await loadData(true);
     } catch (err) {
-      state.error = err?.message || "撤回失败";
+      state.error = err?.message || _t("撤回失败");
       render();
     }
   }
 
   /* ------------------------------ 渲染：顶栏与主体 ------------------------------ */
   function renderHeading() {
-    const titles = { event: "日程", todo: "待办", note: "笔记" };
-    const closePill = `<div class="desk-pill">${btn(IC_CLOSE, "close", "icon-only", 'title="关闭并返回会话 (Esc)" aria-label="关闭并返回会话"')}</div>`;
-    const busyHtml = state.loading ? '<span class="desk-busy" role="status"><i class="desk-busy-dot" aria-hidden="true"></i>同步中</span>' : "";
+    const titles = { event: _t("日程"), todo: _t("待办"), note: _t("笔记") };
+    const closePill = `<div class="desk-pill">${btn(IC_CLOSE, "close", "icon-only", `title="${_t("关闭并返回会话 (Esc)")}" aria-label="${_t("关闭并返回会话")}"`)}</div>`;
+    const busyHtml = state.loading ? `<span class="desk-busy" role="status"><i class="desk-busy-dot" aria-hidden="true"></i>${_t("同步中")}</span>` : "";
 
     if (state.kind === "event") {
       let rangeHtml = "";
       if (state.calView === "week") {
         const s = weekStartIso();
         const e = addDays(s, 6);
-        rangeHtml = `<h2>${fmtDateCN(s)} – ${s.slice(0, 7) === e.slice(0, 7) ? `${Number(e.slice(8))} 日` : fmtDateCN(e)}</h2>`;
+        rangeHtml = `<h2>${fmtDateCN(s)} – ${s.slice(0, 7) === e.slice(0, 7) ? dayOnlyText(Number(e.slice(8))) : fmtDateCN(e)}</h2>`;
       } else {
         const mm = monthGridMeta();
-        rangeHtml = `<h2>${mm.y} 年 ${mm.m} 月</h2>`;
+        rangeHtml = `<h2>${deskEn() ? `${new Intl.DateTimeFormat("en", { month: "short" }).format(new Date(Date.UTC(mm.y, mm.m - 1, 15)))} ${mm.y}` : `${mm.y} 年 ${mm.m} 月`}</h2>`; // i18n-ok: 中文年月格式
       }
-      const navPill = `<div class="desk-pill">${btn(IC_PREV, "cal-prev", "icon-only", `aria-label="${state.calView === "week" ? "上一周" : "上一月"}"`)}${btn(state.calView === "week" ? "本周" : "本月", "cal-today")}${btn(IC_NEXT, "cal-next", "icon-only", `aria-label="${state.calView === "week" ? "下一周" : "下一月"}"`)}</div>`;
-      const periodSeg = `<div class="desk-seg" role="group" aria-label="日历周期">${btn("周", "view:week", state.calView === "week" ? "sel" : "", `aria-pressed="${state.calView === "week"}"`)}${btn("月", "view:month", state.calView === "month" ? "sel" : "", `aria-pressed="${state.calView === "month"}"`)}</div>`;
-      const createBtn = btn(`${IC_PLUS}新建日程`, "new-event", "desk-cta");
-      return `<div class="desk-head"><div class="desk-bar"><h1>日程</h1>${rangeHtml}${navPill}${busyHtml}</div><div class="desk-bar">${periodSeg}${createBtn}${closePill}</div></div>`;
+      const navPill = `<div class="desk-pill">${btn(IC_PREV, "cal-prev", "icon-only", `aria-label="${state.calView === "week" ? _t("上一周") : _t("上一月")}"`)}${btn(state.calView === "week" ? _t("本周") : _t("本月"), "cal-today")}${btn(IC_NEXT, "cal-next", "icon-only", `aria-label="${state.calView === "week" ? _t("下一周") : _t("下一月")}"`)}</div>`;
+      const periodSeg = `<div class="desk-seg" role="group" aria-label="${_t("日历周期")}">${btn(_t("周"), "view:week", state.calView === "week" ? "sel" : "", `aria-pressed="${state.calView === "week"}"`)}${btn(_t("月"), "view:month", state.calView === "month" ? "sel" : "", `aria-pressed="${state.calView === "month"}"`)}</div>`;
+      const createBtn = btn(`${IC_PLUS}${_t("新建日程")}`, "new-event", "desk-cta");
+      return `<div class="desk-head"><div class="desk-bar"><h1>${_t("日程")}</h1>${rangeHtml}${navPill}${busyHtml}</div><div class="desk-bar">${periodSeg}${createBtn}${closePill}</div></div>`;
     }
 
     const f = state.filters[state.kind];
     const activeCnt = Number(!!f.cat) + Number(!!f.link);
-    const searchBox = `<label class="desk-lookup">${IC_SEARCH}<input type="search" aria-label="搜索标题和正文" placeholder="搜索${state.kind === "todo" ? "待办" : "笔记"}" value="${esc(f.q)}"></label>`;
-    const filterBtn = btn(`${IC_FILTER}筛选${activeCnt ? ` ${activeCnt}` : ""}`, "toggle-facets", `desk-sift ${activeCnt || f.open ? "sel" : ""}`, `aria-expanded="${f.open}"`);
-    return `<div class="desk-head"><div class="desk-bar"><h1>${titles[state.kind]}</h1>${busyHtml}</div><div class="desk-bar">${searchBox}${filterBtn}${closePill}</div></div>`;
+    const searchBox = `<label class="desk-lookup">${IC_SEARCH}<input type="search" aria-label="${_t("搜索标题和正文")}" placeholder="${state.kind === "todo" ? _t("搜索待办") : _t("搜索笔记")}" value="${esc(f.q)}"></label>`;
+    const filterBtn = btn(`${IC_FILTER}${_t("筛选")}${activeCnt ? ` ${activeCnt}` : ""}`, "toggle-facets", `desk-sift ${activeCnt || f.open ? "sel" : ""}`, `aria-expanded="${f.open}"`);
+    return `<div class="desk-head"><div class="desk-bar"><h1>${titles[state.kind]}</h1>${busyHtml}</div><div class="desk-bar">${searchBox}${filterBtn}${newRecordBtn()}${closePill}</div></div>`;
+  }
+
+  // 待办 / 笔记页的「新建」主按钮：顶栏和空列表共用，样式同「新建日程」
+  function newRecordBtn() {
+    return btn(`${IC_PLUS}${state.kind === "todo" ? _t("新建待办") : _t("新建笔记")}`, "new-record", "desk-cta");
   }
 
   function renderCalSubbar() {
@@ -516,7 +605,7 @@
       .sort((a, b) => Number(!!b.pinned) - Number(!!a.pinned));
     if (freeTodos.length && !freeTodos.some((t) => t.id === state.pickTodoId)) state.pickTodoId = freeTodos[0].id;
     const shown = freeTodos.slice(0, 6);
-    const tray = `<div class="desk-tray"><span class="desk-tray-label">待排期</span>${
+    const tray = `<div class="desk-tray"><span class="desk-tray-label">${_t("待排期")}</span>${
       shown.length
         ? shown
             .map((t) => {
@@ -529,12 +618,27 @@
               );
             })
             .join("")
-        : "<small>暂无待排期待办</small>"
+        : `<small>${_t("暂无待排期待办")}</small>`
     }</div>`;
     const hint = state.lastUndo
-      ? `<div class="desk-cal-hint"><span>${esc(state.lastUndo.label)}</span>${btn("撤回", "cal-undo", "desk-undo-btn")}</div>`
-      : `<div class="desk-cal-hint"><span>${state.calView === "week" ? "拖选空白时段新建 · 拖动调时间 · 拉底边改时长 · 点日程改文案" : "点击或横向拖选日期新建 · 拖动日程改期 · 点日程改文案"}</span></div>`;
+      ? `<div class="desk-cal-hint"><span>${esc(state.lastUndo.label)}</span>${btn(_t("撤回", { _ctx: "undo" }), "cal-undo", "desk-undo-btn")}</div>`
+      : `<div class="desk-cal-hint"><span>${state.calView === "week" ? _t("拖选空白时段新建 · 拖动调时间 · 拉底边改时长 · 点日程改文案") : _t("点击或横向拖选日期新建 · 拖动日程改期 · 点日程改文案")}</span></div>`;
     return `<div class="desk-cal-subbar">${tray}${hint}</div>`;
+  }
+
+  /** 周视图显示的小时范围：至少 8–22 点，向外扩到覆盖本周所有带时刻的日程和当前时刻。 */
+  function weekHourRange(events, nowMin) {
+    let lo = DAY_START * 60;
+    let hi = DAY_END * 60;
+    for (const ev of events) {
+      lo = Math.min(lo, ev.start);
+      hi = Math.max(hi, ev.end);
+    }
+    if (nowMin != null) {
+      lo = Math.min(lo, nowMin);
+      hi = Math.max(hi, nowMin + 1);
+    }
+    return { start: Math.max(0, Math.floor(lo / 60)), end: Math.min(24, Math.ceil(hi / 60)) };
   }
 
   function renderWeekCalendar() {
@@ -543,26 +647,29 @@
     const nowP = bjParts(new Date());
     const nowMin = nowP.hh * 60 + nowP.mm;
     const days = Array.from({ length: 7 }, (_, i) => addDays(startIso, i));
-    const wds = "一二三四五六日";
+    const weekTimed = state.calEvents.filter((ev) => !ev.allDay && ev.date <= days[6] && (ev.endDate || ev.date) >= days[0]);
+    const range = weekHourRange(weekTimed, days.includes(today) ? nowMin : null);
+    HOUR_START = range.start;
+    HOUR_END = range.end;
 
-    let head = '<div class="desk-week-head"><div class="desk-week-head-cell tz">北京时间</div>';
+    let head = `<div class="desk-week-head"><div class="desk-week-head-cell tz">${esc(zoneLabel())}</div>`;
     days.forEach((iso, i) => {
       const isToday = iso === today;
-      head += `<div class="desk-week-head-cell${i >= 5 ? " weekend" : ""}${isToday ? " is-today" : ""}"><small>周${wds[i]}</small><span class="desk-date-num${isToday ? " today" : ""}">${Number(iso.slice(8))}</span></div>`;
+      head += `<div class="desk-week-head-cell${i >= 5 ? " weekend" : ""}${isToday ? " is-today" : ""}"><small>${weekdayText(i)}</small><span class="desk-date-num${isToday ? " today" : ""}">${Number(iso.slice(8))}</span></div>`;
     });
     head += "</div>";
 
     let allDayRow = "";
     const hasAllDay = days.some((iso) => state.calEvents.some((ev) => ev.allDay && ev.date <= iso && (ev.endDate || ev.date) >= iso));
     if (hasAllDay) {
-      allDayRow = `<div class="desk-week-allday"><div class="desk-week-allday-label">全天</div>${days
+      allDayRow = `<div class="desk-week-allday"><div class="desk-week-allday-label">${_t("全天")}</div>${days
         .map((iso, i) => {
           const isToday = iso === today;
           const evs = state.calEvents.filter((ev) => ev.allDay && ev.date <= iso && (ev.endDate || ev.date) >= iso);
           const chips = evs
             .map((ev) => {
               const srcCls = ev.source === "google" ? " source-google" : ev.source === "agent" ? " source-agent" : "";
-              return `<button type="button" class="desk-month-chip${srcCls}" data-ev-id="${esc(ev.id)}" data-act="open-ev:${esc(ev.id)}" title="${esc(ev.title)}"><span class="desk-month-chip-time">全天</span><span class="desk-month-chip-text">${esc(ev.title)}</span></button>`;
+              return `<button type="button" class="desk-month-chip${srcCls}" data-ev-id="${esc(ev.id)}" data-act="open-ev:${esc(ev.id)}" title="${esc(ev.title)}"><span class="desk-month-chip-time">${_t("全天")}</span><span class="desk-month-chip-text">${esc(ev.title)}</span></button>`;
             })
             .join("");
           return `<div class="desk-week-allday-cell${i >= 5 ? " weekend" : ""}${isToday ? " is-today" : ""}">${chips}</div>`;
@@ -586,10 +693,10 @@
         const height = Math.max(28, ((clampedEnd - clampedStart) / 60) * HOUR_PX);
         const srcCls = ev.source === "google" ? " source-google" : ev.source === "agent" ? " source-agent" : "";
         const timeStr = `${fmtMin(ev.start)} – ${fmtMin(ev.end)}`;
-        evHtml += `<div class="desk-cal-event${srcCls}${ev.editable ? "" : " is-readonly"}" data-ev-id="${esc(ev.id)}" data-top="${top}" data-height="${height}"${ev.editable ? ' draggable="true"' : ""} title="${ev.editable ? "点击编辑，双击改文案，拖动调时间" : "只读外部日程，点击查看详情"}">
+        evHtml += `<div class="desk-cal-event${srcCls}${ev.editable ? "" : " is-readonly"}" data-ev-id="${esc(ev.id)}" data-top="${top}" data-height="${height}"${ev.editable ? ' draggable="true"' : ""} title="${ev.editable ? _t("点击编辑，双击改文案，拖动调时间") : _t("只读外部日程，点击查看详情")}">
           <div class="desk-cal-event-time">${esc(timeStr)}</div>
           <div class="desk-cal-event-title">${esc(ev.title)}</div>
-          ${ev.editable ? `<div class="desk-cal-event-resize" data-resize-ev="${esc(ev.id)}" title="拖动调整时长" aria-hidden="true"></div>` : ""}
+          ${ev.editable ? `<div class="desk-cal-event-resize" data-resize-ev="${esc(ev.id)}" title="${_t("拖动调整时长")}" aria-hidden="true"></div>` : ""}
         </div>`;
       });
       const showNow = isToday && nowMin >= HOUR_START * 60 && nowMin <= HOUR_END * 60;
@@ -598,13 +705,13 @@
       cols += `<div class="desk-day-col${i >= 5 ? " weekend" : ""}${isToday ? " is-today" : ""}" data-col-date="${iso}">${nowLine}${evHtml}</div>`;
     });
 
-    return `<div class="desk-paper desk-week-wrap">${head}${allDayRow}<div class="desk-week-body">${timeCol}${cols}</div></div>`;
+    return `<div class="desk-paper desk-week-wrap">${head}${allDayRow}<div class="desk-week-body" data-hours="${HOUR_END - HOUR_START}">${timeCol}${cols}</div></div>`;
   }
 
   function renderMonthCalendar() {
     const mm = monthGridMeta();
     const today = todayIso();
-    const wds = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+    const wds = Array.from({ length: 7 }, (_, i) => weekdayText(i));
     const head = `<div class="desk-month-weekdays">${wds.map((w, i) => `<div class="desk-month-wd${i >= 5 ? " weekend" : ""}">${w}</div>`).join("")}</div>`;
     const cells = mm.cells
       .map((c) => {
@@ -614,13 +721,13 @@
           .slice(0, 3)
           .map((ev) => {
             const srcCls = ev.source === "google" ? " source-google" : ev.source === "agent" ? " source-agent" : "";
-            const tag = ev.allDay ? "全天" : fmtMin(ev.start);
+            const tag = ev.allDay ? _t("全天") : fmtMin(ev.start);
             return `<button type="button" class="desk-month-chip${srcCls}"${ev.editable ? ' draggable="true"' : ""} data-ev-id="${esc(ev.id)}" data-act="open-ev:${esc(ev.id)}" title="${esc(ev.title)}"><span class="desk-month-chip-time">${esc(tag)}</span><span class="desk-month-chip-text">${esc(ev.title)}</span></button>`;
           })
           .join("");
-        const more = dayEvs.length > 3 ? `<span class="desk-month-more">+${dayEvs.length - 3} 项</span>` : "";
+        const more = dayEvs.length > 3 ? `<span class="desk-month-more">${_t("+{n} 项", { n: dayEvs.length - 3 })}</span>` : "";
         return `<div class="desk-month-cell${c.weekend ? " weekend" : ""}${c.outside ? " outside" : ""}${isToday ? " is-today" : ""}" data-cell-date="${c.iso}">
-          <div class="desk-month-cell-head"><span class="desk-month-day-meta"><span class="desk-month-day-num${isToday ? " today" : ""}">${c.d}</span></span>${btn(IC_PLUS, `quick-day:${c.iso}`, "desk-month-add", `aria-label="在 ${fmtDateCN(c.iso)} 新建日程" title="在此日新建日程"`)}</div>
+          <div class="desk-month-cell-head"><span class="desk-month-day-meta"><span class="desk-month-day-num${isToday ? " today" : ""}">${c.d}</span></span>${btn(IC_PLUS, `quick-day:${c.iso}`, "desk-month-add", `aria-label="${_t("在 {date} 新建日程", { date: fmtDateCN(c.iso) })}" title="${_t("在此日新建日程")}"`)}</div>
           <div class="desk-month-events">${shown}${more}</div>
         </div>`;
       })
@@ -635,7 +742,8 @@
   }
 
   function renderRecordCard(note, isTodo, showDate) {
-    const { title, body } = noteTitleAndBody(note.text);
+    const { title } = noteTitleAndBody(noteDisplayText(note));
+    const { titleHtml, bodyHtml } = noteTitleAndBodyHtml(note);
     const created = noteCreatedInfo(note);
     const cats = noteCategoryLabels(note);
     const firstSession = Array.isArray(note.sessions) && note.sessions.length ? note.sessions[0] : null;
@@ -643,36 +751,36 @@
     const moreOpen = state.openMoreId === note.id;
     const timeText = showDate ? `${created.dayPrimary} ${created.hm}` : created.hm;
     const pinBadge = note.pinned
-      ? btn(IC_PIN, `toggle-pin:${esc(note.id)}`, "desk-pin-pill", `title="点击取消置顶" aria-label="取消置顶：${esc(title)}"`)
+      ? btn(IC_PIN, `toggle-pin:${esc(note.id)}`, "desk-pin-pill", `title="${_t("点击取消置顶")}" aria-label="${_t("取消置顶：{title}", { title: esc(title) })}"`)
       : "";
     const menuHtml = moreOpen
       ? `<div class="desk-more-menu" role="menu">
-          ${btn(`${IC_PIN}${note.pinned ? "取消置顶" : "置顶"}`, `toggle-pin:${esc(note.id)}`, "", 'role="menuitem"')}
-          ${isTodo ? btn(`${IC_CHECK}${note.done ? "取消完成" : "标记完成"}`, `toggle-done:${esc(note.id)}`, "", 'role="menuitem"') : ""}
-          ${btn(`${IC_TRASH}删除`, `delete-rec:${esc(note.id)}`, "danger", 'role="menuitem"')}
+          ${btn(`${IC_PIN}${note.pinned ? _t("取消置顶") : _t("置顶")}`, `toggle-pin:${esc(note.id)}`, "", 'role="menuitem"')}
+          ${isTodo ? btn(`${IC_CHECK}${note.done ? _t("取消完成") : _t("标记完成")}`, `toggle-done:${esc(note.id)}`, "", 'role="menuitem"') : ""}
+          ${btn(`${IC_TRASH}${_t("删除")}`, `delete-rec:${esc(note.id)}`, "danger", 'role="menuitem"')}
         </div>`
       : "";
     let planChip = "";
     if (isTodo && note.schedule?.start) {
       const sp = bjParts(note.schedule.start);
-      planChip = `<span class="desk-chip-plan">${sp.m} 月 ${sp.d} 日${note.schedule.allDay ? "" : ` ${pad2(sp.hh)}:${pad2(sp.mm)}`}</span>`;
+      planChip = `<span class="desk-chip-plan">${monthDayText(sp.m, sp.d)}${note.schedule.allDay ? "" : ` ${pad2(sp.hh)}:${pad2(sp.mm)}`}</span>`;
     }
-    return `<article class="desk-card${note.done ? " is-done" : ""}${note.pinned ? " is-pinned" : ""}${isActive ? " is-active" : ""}${moreOpen ? " more-open" : ""}" data-note-id="${esc(note.id)}">
+    return `<article class="desk-card${isTodo && note.done ? " is-done" : ""}${note.pinned ? " is-pinned" : ""}${isActive ? " is-active" : ""}${moreOpen ? " more-open" : ""}" data-note-id="${esc(note.id)}">
       <div class="desk-openrow" role="button" tabindex="0" data-act="peek:${esc(note.id)}">
         <div class="desk-openrow-top">
-          <span class="desk-openrow-title-wrap">${pinBadge}<strong>${esc(title)}</strong></span>
-          <time class="desk-openrow-time" title="创建于 ${created.dateIso} ${created.hm}">${esc(timeText)}</time>
+          <span class="desk-openrow-title-wrap">${pinBadge}<strong>${titleHtml}</strong></span>
+          <time class="desk-openrow-time" title="${_t("创建于 {date} {time}", { date: created.dateIso, time: created.hm })}">${esc(timeText)}</time>
         </div>
-        ${body ? `<p>${esc(body)}</p>` : ""}
+        ${bodyHtml ? `<p>${bodyHtml}</p>` : ""}
       </div>
       <div class="desk-foot">
         ${cats.length ? `<span class="desk-chip-tag">${esc(cats[0])}</span>` : ""}
         ${planChip}
-        ${firstSession ? `<span class="desk-chip-link" title="${esc(firstSession.title || "关联会话")}">${IC_CHAT}${esc(firstSession.title || "关联会话")}</span>` : ""}
+        ${firstSession ? `<span class="desk-chip-link" title="${esc(firstSession.title || _t("关联会话"))}">${IC_CHAT}${esc(firstSession.title || _t("关联会话"))}</span>` : ""}
         <span class="desk-foot-acts">
-          ${btn("发起对话", `talk:${esc(note.id)}`, "talk")}
-          ${btn("编辑", `edit:${esc(note.id)}`)}
-          <span class="desk-more">${btn(IC_MORE, `more:${esc(note.id)}`, "", `aria-haspopup="menu" aria-expanded="${moreOpen}" aria-label="更多操作：${esc(title)}"`)}${menuHtml}</span>
+          ${btn(_t("发起对话"), `talk:${esc(note.id)}`, "talk")}
+          ${btn(_t("编辑"), `edit:${esc(note.id)}`)}
+          <span class="desk-more">${btn(IC_MORE, `more:${esc(note.id)}`, "", `aria-haspopup="menu" aria-expanded="${moreOpen}" aria-label="${_t("更多操作：{title}", { title: esc(title) })}"`)}${menuHtml}</span>
         </span>
       </div>
     </article>`;
@@ -680,7 +788,7 @@
 
   function renderTimelineRows() {
     if (state.error) {
-      return `<div class="desk-paper desk-empty" role="alert"><span>${esc(state.error)}</span>${btn("重试", "retry", "desk-talk")}</div>`;
+      return `<div class="desk-paper desk-empty" role="alert"><span>${esc(state.error)}</span>${btn(_t("重试"), "retry", "desk-talk")}</div>`;
     }
     if (state.loading && !state.notes.length) {
       return `<div class="desk-timeline"><div class="desk-day"><div class="desk-day-grid"><div class="desk-skel-card"></div><div class="desk-skel-card"></div></div></div></div>`;
@@ -702,7 +810,7 @@
 
     if (!filtered.length) {
       const hasFilter = Boolean(f.q.trim() || f.cat || f.link || (isTodo && state.todoTab !== 0));
-      return `<div class="desk-paper desk-empty"><span>${hasFilter ? `没有符合条件的${isTodo ? "待办" : "笔记"}` : `还没有${isTodo ? "待办" : "笔记"}`}</span>${hasFilter ? btn("重置筛选条件", "reset-facets", "desk-talk") : ""}</div>`;
+      return `<div class="desk-paper desk-empty"><span>${hasFilter ? (isTodo ? _t("没有符合条件的待办") : _t("没有符合条件的笔记")) : (isTodo ? _t("还没有待办") : _t("还没有笔记"))}</span>${hasFilter ? btn(_t("重置筛选条件"), "reset-facets", "desk-talk") : newRecordBtn()}</div>`;
     }
 
     const pinnedList = filtered.filter((n) => !!n.pinned);
@@ -718,7 +826,7 @@
     const pinnedHtml = pinnedList.length
       ? `<li class="desk-day is-pinned-group" data-group="pinned">
           <span class="desk-pin-node" aria-hidden="true">${IC_PIN}</span>
-          <div class="desk-day-head"><h2 class="desk-day-label"><strong>已置顶</strong><span>优先固定在顶部，取消置顶回到原创建时间</span></h2><span class="desk-day-count">${pinnedList.length} 条</span></div>
+          <div class="desk-day-head"><h2 class="desk-day-label"><strong>${_t("已置顶")}</strong><span>${_t("优先固定在顶部，取消置顶回到原创建时间")}</span></h2><span class="desk-day-count">${_t("{n} 条", { n: pinnedList.length })}</span></div>
           <div class="desk-day-grid">${pinnedList.map((n) => renderRecordCard(n, isTodo, true)).join("")}</div>
         </li>`
       : "";
@@ -726,7 +834,7 @@
     const regularHtml = groups
       .map(
         (g) => `<li class="desk-day" data-group="${g.dateIso}">
-          <div class="desk-day-head"><h2 class="desk-day-label"><strong>${esc(g.primary)}</strong><span>${esc(g.sub)}</span></h2><span class="desk-day-count">${g.items.length} 条</span></div>
+          <div class="desk-day-head"><h2 class="desk-day-label"><strong>${esc(g.primary)}</strong><span>${esc(g.sub)}</span></h2><span class="desk-day-count">${_t("{n} 条", { n: g.items.length })}</span></div>
           <div class="desk-day-grid">${g.items.map((n) => renderRecordCard(n, isTodo, false)).join("")}</div>
         </li>`
       )
@@ -741,7 +849,7 @@
     const cats = [...new Set(state.notes.flatMap(noteCategoryLabels))];
     let top = "";
     if (isTodo) {
-      top += `<div class="desk-bar"><div class="desk-seg" role="tablist" aria-label="待办状态">${["未完成", "待排期", "已完成"]
+      top += `<div class="desk-bar"><div class="desk-seg" role="tablist" aria-label="${_t("待办状态")}">${[_t("未完成"), _t("待排期"), _t("已完成")]
         .map((lbl, idx) =>
           btn(
             `${lbl} ${state.notes.filter((n) => todoMatchesTab(n, idx)).length}`,
@@ -754,12 +862,12 @@
     }
     if (f.open) {
       top += `<div class="desk-paper desk-facets">
-        <div class="desk-bar"><small>分类</small>${["全部", ...cats]
+        <div class="desk-bar"><small>${_t("分类")}</small>${[_t("全部"), ...cats]
           .map((c, i) => btn(esc(c), `cat:${esc(i ? c : "")}`, (i ? c : "") === f.cat ? "sel" : ""))
           .join("")}</div>
-        <div class="desk-bar"><small>关联对话</small>${["全部", "已关联", "未关联"]
+        <div class="desk-bar"><small>${_t("关联对话")}</small>${[_t("全部"), _t("已关联"), _t("未关联")]
           .map((c, i) => btn(c, `link:${i}`, i === f.link ? "sel" : ""))
-          .join("")}${btn("清除筛选", "clear-facets", "desk-clear")}</div>
+          .join("")}${btn(_t("清除筛选"), "clear-facets", "desk-clear")}</div>
       </div>`;
     }
     return `${top}<div class="desk-scroll" aria-live="polite">${renderTimelineRows()}</div>`;
@@ -812,6 +920,12 @@
     renderDrawer();
   }
 
+  function openNewRecordDrawer() {
+    state.openMoreId = "";
+    state.drawer = { type: state.kind === "note" ? "note" : "todo", id: "", mode: "edit", isNew: true, draft: "", saving: false };
+    renderDrawer();
+  }
+
   function openEventDrawer(ev, isNew = false) {
     state.drawer = { type: "event", id: ev.id || "", isNew, draft: { ...ev } };
     renderDrawer();
@@ -828,20 +942,20 @@
       const ev = state.drawer.draft;
       const isNew = !!state.drawer.isNew;
       const editable = isNew || ev.editable;
-      const sub = `${eventTimeSummary(ev)} · 北京时间`;
+      const sub = `${eventTimeSummary(ev)} · ${zoneLabel()}`;
       if (!editable) {
         d.innerHTML = `<div class="file-preview-panel" tabindex="-1">
           <header class="file-preview-head">
             <div class="file-preview-title"><span class="file-preview-icon">${IC_CAL}</span><strong id="rt-desk-drawer-title">${esc(ev.title)}</strong></div>
-            <div class="file-preview-tools">${btn("关闭", "drawer-close", "btn small ghost")}</div>
+            <div class="file-preview-tools">${btn(_t("关闭"), "drawer-close", "btn small ghost")}</div>
             <p class="file-preview-path">${esc(sub)}</p>
-            <p class="file-preview-meta">${ev.source === "google" ? "外部日历（只读）" : "Agent 定时任务（只读）"}</p>
+            <p class="file-preview-meta">${ev.source === "google" ? _t("外部日历（只读）") : _t("Agent 定时任务（只读）")}</p>
           </header>
           <div class="file-preview-body">
-            ${ev.note ? `<div class="desk-drawer-prose">${esc(ev.note)}</div>` : '<p class="muted">暂无补充说明</p>'}
-            <dl class="desk-drawer-meta"><dt>时间</dt><dd>${esc(sub)}</dd><dt>来源</dt><dd>${ev.source === "google" ? "Google 日历" : "Agent 日历"}</dd></dl>
+            ${ev.note ? `<div class="desk-drawer-prose">${esc(ev.note)}</div>` : `<p class="muted">${_t("暂无补充说明")}</p>`}
+            <dl class="desk-drawer-meta"><dt>${_t("时间")}</dt><dd>${esc(sub)}</dd><dt>${_t("来源")}</dt><dd>${ev.source === "google" ? _t("Google 日历") : _t("Agent 日历")}</dd></dl>
           </div>
-          <div class="file-preview-actions">${btn("关闭", "drawer-close", "btn")}</div>
+          <div class="file-preview-actions">${btn(_t("关闭"), "drawer-close", "btn")}</div>
         </div>`;
         if (!d.open) d.showModal();
         d.querySelector(".file-preview-panel")?.focus();
@@ -850,26 +964,26 @@
 
       d.innerHTML = `<div class="file-preview-panel" tabindex="-1">
         <header class="file-preview-head">
-          <div class="file-preview-title"><span class="file-preview-icon">${IC_CAL}</span><strong id="rt-desk-drawer-title">${isNew ? "新建日程" : "编辑日程"}</strong></div>
-          <div class="file-preview-tools">${btn("关闭", "drawer-close", "btn small ghost")}</div>
+          <div class="file-preview-title"><span class="file-preview-icon">${IC_CAL}</span><strong id="rt-desk-drawer-title">${isNew ? _t("新建日程") : _t("编辑日程")}</strong></div>
+          <div class="file-preview-tools">${btn(_t("关闭"), "drawer-close", "btn small ghost")}</div>
           <p class="file-preview-path">${esc(sub)}</p>
-          <p class="file-preview-meta">${isNew ? "框选 / 快捷创建" : "修改文案与时间"}</p>
+          <p class="file-preview-meta">${isNew ? _t("框选 / 快捷创建") : _t("修改文案与时间")}</p>
         </header>
         <form id="rt-desk-ev-form" class="file-preview-body">
-          <div class="desk-field"><label for="desk-ev-title">日程文案</label><input id="desk-ev-title" name="title" type="text" required placeholder="输入日程名称，按 Enter 保存…" value="${esc(ev.title)}"></div>
+          <div class="desk-field"><label for="desk-ev-title">${_t("日程文案")}</label><input id="desk-ev-title" name="title" type="text" required placeholder="${_t("输入日程名称，按 Enter 保存…")}" value="${esc(ev.title)}"></div>
           <div class="desk-row2">
-            <div class="desk-field"><label for="desk-ev-date">开始日期</label><input id="desk-ev-date" name="date" type="date" value="${esc(ev.date)}"></div>
-            <div class="desk-field"><label for="desk-ev-enddate">结束日期</label><input id="desk-ev-enddate" name="endDate" type="date" value="${esc(ev.endDate || ev.date)}"></div>
+            <div class="desk-field"><label for="desk-ev-date">${_t("开始日期")}</label><input id="desk-ev-date" name="date" type="date" value="${esc(ev.date)}"></div>
+            <div class="desk-field"><label for="desk-ev-enddate">${_t("结束日期")}</label><input id="desk-ev-enddate" name="endDate" type="date" value="${esc(ev.endDate || ev.date)}"></div>
           </div>
           <div class="desk-row3">
-            <div class="desk-field"><label for="desk-ev-start">开始时间</label><input id="desk-ev-start" name="start" type="time" step="1800" value="${fmtMin(ev.start)}"></div>
-            <div class="desk-field"><label for="desk-ev-end">结束时间</label><input id="desk-ev-end" name="end" type="time" step="1800" value="${fmtMin(ev.end)}"></div>
+            <div class="desk-field"><label for="desk-ev-start">${_t("开始时间")}</label><input id="desk-ev-start" name="start" type="time" step="1800" value="${fmtMin(ev.start)}"></div>
+            <div class="desk-field"><label for="desk-ev-end">${_t("结束时间")}</label><input id="desk-ev-end" name="end" type="time" step="1800" value="${fmtMin(ev.end)}"></div>
           </div>
         </form>
         <div class="file-preview-actions">
-          <button type="submit" form="rt-desk-ev-form" class="btn primary">${isNew ? "创建日程" : "保存修改"}</button>
-          ${btn("取消", "drawer-close", "btn")}
-          ${isNew ? "" : btn("删除日程", "ev-delete", "btn ghost btn-danger")}
+          <button type="submit" form="rt-desk-ev-form" class="btn primary">${isNew ? _t("创建日程") : _t("保存修改")}</button>
+          ${btn(_t("取消"), "drawer-close", "btn")}
+          ${isNew ? "" : btn(_t("删除日程"), "ev-delete", "btn ghost btn-danger")}
         </div>
       </div>`;
       if (!d.open) d.showModal();
@@ -878,51 +992,84 @@
       return;
     }
 
+    if (state.drawer.isNew) {
+      // 新建待办 / 笔记：沿用查看/编辑抽屉的壳，正文为空、光标直接进输入框。
+      // 草稿存在 state 里，后台刷新列表重画抽屉时不丢字。
+      const isTodoNew = state.drawer.type === "todo";
+      const draft = String(state.drawer.draft || "");
+      const canSave = !!draft.trim() && !state.drawer.saving;
+      d.innerHTML = `<div class="file-preview-panel" tabindex="-1">
+        <header class="file-preview-head">
+          <div class="file-preview-title"><span class="file-preview-icon">${isTodoNew ? IC_TODO : IC_NOTE}</span><strong id="rt-desk-drawer-title">${isTodoNew ? _t("新建待办") : _t("新建笔记")}</strong></div>
+          <div class="file-preview-tools">${btn(_t("关闭"), "drawer-close", "btn small ghost")}</div>
+          <p class="file-preview-path">${_t("第一行作为标题")}</p>
+        </header>
+        <div class="file-preview-body"><form id="rt-desk-rec-form" class="desk-field"><label for="desk-rec-text">${_t("正文内容")}</label><textarea id="desk-rec-text" name="text" required placeholder="${_t("第一行作为标题…")}">${esc(draft)}</textarea></form></div>
+        <div class="file-preview-actions">
+          <button type="submit" form="rt-desk-rec-form" class="btn primary"${canSave ? "" : " disabled"}>${isTodoNew ? _t("创建待办") : _t("创建笔记")}</button>
+          ${btn(_t("取消"), "drawer-close", "btn")}
+        </div>
+      </div>`;
+      if (!d.open) d.showModal();
+      const ta = d.querySelector("#desk-rec-text");
+      const submitBtn = d.querySelector('button[type="submit"]');
+      if (ta) {
+        ta.addEventListener("input", () => {
+          if (!state.drawer?.isNew) return;
+          state.drawer.draft = ta.value;
+          if (submitBtn) submitBtn.disabled = !ta.value.trim() || !!state.drawer.saving;
+        });
+        ta.focus();
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+      }
+      return;
+    }
+
     const note = state.notes.find((n) => n.id === state.drawer.id);
     if (!note) { closeDrawer(); return; }
     const isTodo = state.drawer.type === "todo";
     const mode = state.drawer.mode;
-    const { title } = noteTitleAndBody(note.text);
+    const { title } = noteTitleAndBody(noteDisplayText(note));
     const created = noteCreatedInfo(note);
     const cats = noteCategoryLabels(note);
     const sessions = Array.isArray(note.sessions) ? note.sessions : [];
     const headIcon = isTodo ? IC_TODO : IC_NOTE;
-    const metaPath = `${isTodo ? "待办" : "笔记"}${cats.length ? ` · ${cats[0]}` : ""} · 创建于 ${created.dateIso} ${created.hm}`;
-    const metaRight = `${note.pinned ? "已置顶 · " : ""}${note.done ? "已完成" : note.schedule ? "已排期" : sessions.length ? "已关联会话" : `${String(note.text || "").length} 字`}`;
+    const metaPath = _t("{v1}{v2} · 创建于 {dateIso} {hm}", { v1: isTodo ? _t("待办", { _ctx: "one" }) : _t("笔记", { _ctx: "one" }), v2: cats.length ? ` · ${cats[0]}` : "", dateIso: created.dateIso, hm: created.hm });
+    const metaRight = `${note.pinned ? _t("已置顶 · ") : ""}${isTodo && note.done ? _t("已完成") : note.schedule ? _t("已排期") : sessions.length ? _t("已关联会话") : _t("{n} 字", { n: String(note.text || "").length })}`;
     const pinTool = btn(
-      `${IC_PIN}${note.pinned ? "已置顶" : "置顶"}`,
+      `${IC_PIN}${note.pinned ? _t("已置顶") : _t("置顶")}`,
       "drawer-pin",
       `btn small ghost desk-drawer-pin${note.pinned ? " is-pinned" : ""}`,
-      `aria-pressed="${Boolean(note.pinned)}" title="${note.pinned ? "点击取消置顶" : "置顶到列表顶部"}"`
+      `aria-pressed="${Boolean(note.pinned)}" title="${note.pinned ? _t("点击取消置顶") : _t("置顶到列表顶部")}"`
     );
-    const toolsHtml = `${pinTool}${mode !== "edit" ? btn("复制", "drawer-copy", "btn small ghost") + btn("编辑", "drawer-mode:edit", "btn small ghost") : btn("预览", "drawer-mode:peek", "btn small ghost")}${btn("关闭", "drawer-close", "btn small ghost")}`;
+    const toolsHtml = `${pinTool}${mode !== "edit" ? btn(_t("复制"), "drawer-copy", "btn small ghost") + btn(_t("编辑"), "drawer-mode:edit", "btn small ghost") : btn(_t("预览"), "drawer-mode:peek", "btn small ghost")}${btn(_t("关闭"), "drawer-close", "btn small ghost")}`;
 
     let bodyHtml = "";
     if (mode === "edit") {
-      bodyHtml = `<form id="rt-desk-rec-form" class="desk-field"><label for="desk-rec-text">正文内容</label><textarea id="desk-rec-text" name="text" required>${esc(note.text || "")}</textarea></form>`;
+      bodyHtml = `<form id="rt-desk-rec-form" class="desk-field"><label for="desk-rec-text">${_t("正文内容")}</label><textarea id="desk-rec-text" name="text" required>${esc(note.text || "")}</textarea></form>`;
     } else {
-      let planText = "尚未排期";
+      let planText = _t("尚未排期");
       if (note.schedule?.start) {
         const sp = bjParts(note.schedule.start);
-        planText = `${sp.m} 月 ${sp.d} 日${note.schedule.allDay ? " 全天" : ` ${pad2(sp.hh)}:${pad2(sp.mm)}`}`;
+        planText = `${monthDayText(sp.m, sp.d)}${note.schedule.allDay ? ` ${_t("全天")}` : ` ${pad2(sp.hh)}:${pad2(sp.mm)}`}`;
       }
-      bodyHtml = `<div class="desk-drawer-prose">${esc(note.text || "")}</div>
+      bodyHtml = `<div class="desk-drawer-prose">${richHtml(noteSegments(note))}</div>
         <dl class="desk-drawer-meta">
-          <dt>创建时间</dt><dd>${esc(`${created.dateIso} ${created.hm}（${created.dayPrimary}）`)}</dd>
-          <dt>置顶状态</dt><dd>${note.pinned ? "已置顶（固定在列表顶部）" : "未置顶"}</dd>
-          <dt>分类</dt><dd>${esc(cats.join("、") || "未分类")}</dd>
-          ${isTodo ? `<dt>排期状态</dt><dd>${esc(planText)}</dd>` : ""}
-          <dt>关联对话</dt><dd>${sessions.length ? sessions.map((s) => `<button type="button" class="desk-drawer-link" data-act="open-session:${esc(s.id)}">${esc(s.title || s.id)}</button>`).join(" · ") : "未关联"}</dd>
+          <dt>${_t("创建时间")}</dt><dd>${esc(`${created.dateIso} ${created.hm}${_t("（{v}）", { v: created.dayPrimary })}`)}</dd>
+          <dt>${_t("置顶状态")}</dt><dd>${note.pinned ? _t("已置顶（固定在列表顶部）") : _t("未置顶")}</dd>
+          <dt>${_t("分类")}</dt><dd>${esc(cats.join(_t("、")) || _t("未分类"))}</dd>
+          ${isTodo ? `<dt>${_t("排期状态")}</dt><dd>${esc(planText)}</dd>` : ""}
+          <dt>${_t("关联对话")}</dt><dd>${sessions.length ? sessions.map((s) => `<button type="button" class="desk-drawer-link" data-act="open-session:${esc(s.id)}">${esc(s.title || s.id)}</button>`).join(" · ") : _t("未关联")}</dd>
         </dl>`;
     }
 
     let footHtml = "";
     if (mode === "edit") {
-      footHtml = `<button type="submit" form="rt-desk-rec-form" class="btn primary">保存修改</button>${btn("取消", "drawer-mode:peek", "btn")}`;
+      footHtml = `<button type="submit" form="rt-desk-rec-form" class="btn primary">${_t("保存修改")}</button>${btn(_t("取消"), "drawer-mode:peek", "btn")}`;
     } else if (isTodo) {
-      footHtml = `${!note.done ? btn(note.schedule ? "查看日程" : "安排时间", "rec-plan", "btn primary") : ""}${btn("发起对话", "rec-talk", "btn")}${btn(note.done ? "取消完成" : "标记完成", "rec-done", "btn")}${note.schedule ? btn("撤回排期", "rec-unplan", "btn ghost") : ""}`;
+      footHtml = `${!note.done ? btn(note.schedule ? _t("查看日程") : _t("安排时间"), "rec-plan", "btn primary") : ""}${btn(_t("发起对话"), "rec-talk", "btn")}${btn(note.done ? _t("取消完成") : _t("标记完成"), "rec-done", "btn")}${note.schedule ? btn(_t("撤回排期"), "rec-unplan", "btn ghost") : ""}`;
     } else {
-      footHtml = `${btn("发起对话", "rec-talk", "btn primary")}${btn("编辑笔记", "drawer-mode:edit", "btn")}${btn("复制全文", "drawer-copy", "btn ghost")}`;
+      footHtml = `${btn(_t("发起对话"), "rec-talk", "btn primary")}${btn(_t("编辑笔记"), "drawer-mode:edit", "btn")}${btn(_t("复制全文"), "drawer-copy", "btn ghost")}`;
     }
 
     d.innerHTML = `<div class="file-preview-panel" tabindex="-1">
@@ -958,25 +1105,59 @@
         if (state.drawer.isNew) {
           const created = await callApi("/api/notes", {
             method: "POST",
-            body: JSON.stringify({ text: title, kind: "event", schedule, timeZone: TZ }),
+            body: JSON.stringify({ text: title, kind: "event", schedule, timeZone: zone() }),
           });
           if (created?.id) {
-            state.lastUndo = { type: "delete-created", noteId: created.id, label: `已新建日程：${title}` };
+            state.lastUndo = { type: "delete-created", noteId: created.id, label: _t("已新建日程：{title}", { title }) };
           }
         } else if (state.drawer.draft.noteId) {
           await callApi(`/api/notes/${encodeURIComponent(state.drawer.draft.noteId)}`, {
             method: "PATCH",
-            body: JSON.stringify({ text: title, schedule, timeZone: TZ }),
+            body: JSON.stringify({ text: title, schedule, timeZone: zone() }),
           });
-          state.lastUndo = { type: "patch-text", noteId: state.drawer.draft.noteId, text: state.drawer.draft.title, label: `已修改日程：${title}` };
+          state.lastUndo = { type: "patch-text", noteId: state.drawer.draft.noteId, text: state.drawer.draft.title, label: _t("已修改日程：{title}", { title }) };
         }
         syncGlobalCaches();
         closeDrawer();
         await loadData(true);
       } catch (err) {
-        state.error = err?.message || "保存日程失败";
+        state.error = err?.message || _t("保存日程失败");
         closeDrawer();
         render();
+      }
+      return;
+    }
+    if (e.target.id === "rt-desk-rec-form" && state.drawer?.isNew) {
+      const drawer = state.drawer;
+      const text = String(new FormData(e.target).get("text") || "").trim();
+      if (!text || drawer.saving) return;
+      const kind = drawer.type === "note" ? "note" : "todo";
+      drawer.saving = true;
+      drawer.draft = text;
+      renderDrawer();
+      try {
+        const created = await callApi("/api/notes", {
+          method: "POST",
+          body: JSON.stringify({ text, kind, timeZone: zone() }),
+        });
+        const { title } = noteTitleAndBody(text);
+        if (state.drawer === drawer) closeDrawer();
+        syncGlobalCaches();
+        if (created?.id) {
+          window.piNotice?.show({
+            key: "rt-desk-create",
+            tone: "success",
+            scene: "action",
+            text: kind === "todo" ? _t("已新建待办：{title}", { title }) : _t("已新建笔记：{title}", { title }),
+            action: { label: _t("撤回", { _ctx: "undo" }), run: () => void mutateDeleteNote(created.id) },
+          });
+        }
+        await loadData(true);
+      } catch (err) {
+        // 失败时抽屉留着、正文不丢，方便直接重试
+        drawer.saving = false;
+        window.piNotice?.show({ key: "rt-desk-create", tone: "error", scene: "action", text: err?.message || _t("保存失败") });
+        if (state.drawer === drawer) renderDrawer();
       }
       return;
     }
@@ -988,7 +1169,7 @@
       try {
         const updated = await callApi(`/api/notes/${encodeURIComponent(note.id)}`, {
           method: "PATCH",
-          body: JSON.stringify({ text, timeZone: TZ }),
+          body: JSON.stringify({ text, timeZone: zone() }),
         });
         if (updated) Object.assign(note, updated);
         else note.text = text;
@@ -997,7 +1178,7 @@
         renderDrawer();
         render();
       } catch (err) {
-        state.error = err?.message || "保存失败";
+        state.error = err?.message || _t("保存失败");
         render();
       }
     }
@@ -1005,15 +1186,8 @@
 
   function startConversationFromNote(note) {
     closeDrawer();
-    close(false);
-    if (typeof window.noteStartConversation === "function") {
-      window.noteStartConversation(note);
-      return;
-    }
-    if (typeof window.rtStartNewSession === "function") {
-      const kindLbl = noteKindOf(note) === "note" ? "笔记" : "待办";
-      window.rtStartNewSession(`关于这条${kindLbl}：\n${note.text || ""}`, { noteId: note.id });
-    }
+    // 工作台不依赖笔记页模块，和笔记页共用常驻的引用及附件逻辑。
+    window.noteStartConversation(note);
   }
 
   async function onDrawerClick(e) {
@@ -1046,7 +1220,7 @@
     if (a === "rec-done") return mutateDone(note);
     if (a === "rec-talk") return startConversationFromNote(note);
     if (a === "drawer-copy") {
-      navigator.clipboard?.writeText(note.text || "").then(() => { el.textContent = "已复制"; }).catch(() => { el.textContent = "请手动复制"; });
+      navigator.clipboard?.writeText(note.text || "").then(() => { el.textContent = _t("已复制"); }).catch(() => { el.textContent = _t("请手动复制"); });
       return;
     }
     if (a === "rec-plan") {
@@ -1059,7 +1233,7 @@
       try {
         const updated = await callApi(`/api/notes/${encodeURIComponent(note.id)}`, {
           method: "PATCH",
-          body: JSON.stringify({ schedule: null, timeZone: TZ }),
+          body: JSON.stringify({ schedule: null, timeZone: zone() }),
         });
         if (updated) Object.assign(note, updated);
         else delete note.schedule;
@@ -1067,7 +1241,7 @@
         renderDrawer();
         render();
       } catch (err) {
-        state.error = err?.message || "撤回排期失败";
+        state.error = err?.message || _t("撤回排期失败");
         render();
       }
     }
@@ -1082,6 +1256,7 @@
         el.style.top = `${Number(el.dataset.top) || 0}px`;
         if (el.dataset.height) el.style.height = `${Number(el.dataset.height) || 28}px`;
       });
+      deskEl.querySelectorAll(".desk-week-body[data-hours]").forEach((el) => el.style.setProperty("--desk-hours", String(Number(el.dataset.hours) || DAY_END - DAY_START)));
       deskEl.querySelectorAll(".desk-day-col").forEach((col) => {
         const iso = col.dataset.colDate;
         col.addEventListener("pointerdown", (e) => {
@@ -1100,7 +1275,7 @@
             const hi = Math.max(lo + 30, Math.max(a, b));
             ghost.style.top = `${((lo - HOUR_START * 60) / 60) * HOUR_PX}px`;
             ghost.style.height = `${((hi - lo) / 60) * HOUR_PX}px`;
-            ghost.textContent = `${fmtMin(lo)} – ${fmtMin(hi)} 新建日程`;
+            ghost.textContent = _t("{v1} – {v2} 新建日程", { v1: fmtMin(lo), v2: fmtMin(hi) });
           };
           paint(startM, curEndM);
           col.append(ghost);
@@ -1152,7 +1327,7 @@
             if (ev && ev.editable) {
               const dur = Math.max(30, ev.end - ev.start);
               const hi = Math.min(HOUR_END * 60, startM + dur);
-              void updateEventTime(ev, iso, iso, startM, hi, `已调整时间：${ev.title} → ${fmtDateCN(iso)} ${fmtMin(startM)}–${fmtMin(hi)}`);
+              void updateEventTime(ev, iso, iso, startM, hi, _t("已调整时间：{title} → {v2} {v3}–{v4}", { title: ev.title, v2: fmtDateCN(iso), v3: fmtMin(startM), v4: fmtMin(hi) }));
             }
           } else if (state.dragTodoId) {
             void scheduleTodo(state.dragTodoId, iso, startM);
@@ -1183,7 +1358,7 @@
             window.removeEventListener("pointermove", onMove);
             window.removeEventListener("pointerup", onUp);
             if (liveEnd !== prevEnd) {
-              void updateEventTime(ev, ev.date, ev.endDate, ev.start, liveEnd, `已调整时长：${ev.title} → ${fmtMin(ev.start)}–${fmtMin(liveEnd)}`);
+              void updateEventTime(ev, ev.date, ev.endDate, ev.start, liveEnd, _t("已调整时长：{title} → {v2}–{v3}", { title: ev.title, v2: fmtMin(ev.start), v3: fmtMin(liveEnd) }));
             }
           };
           window.addEventListener("pointermove", onMove);
@@ -1279,7 +1454,7 @@
             if (ev && ev.editable) {
               const spanDays = Math.max(0, Math.round((Date.parse(ev.endDate || ev.date) - Date.parse(ev.date)) / 86_400_000));
               const nextEnd = addDays(iso, spanDays);
-              void updateEventTime(ev, iso, nextEnd, ev.start, ev.end, `已改期：${ev.title} → ${fmtDateCN(iso)}`);
+              void updateEventTime(ev, iso, nextEnd, ev.start, ev.end, _t("已改期：{title} → {v2}", { title: ev.title, v2: fmtDateCN(iso) }));
             }
           } else if (state.dragTodoId) {
             void scheduleTodo(state.dragTodoId, iso, 10 * 60);
@@ -1302,7 +1477,7 @@
     if (deskEl) return deskEl;
     deskEl = document.createElement("section");
     deskEl.id = "rt-desk";
-    deskEl.setAttribute("aria-label", "桌面日程、待办与笔记工作台");
+    deskEl.setAttribute("aria-label", _t("桌面日程、待办与笔记工作台"));
 
     deskEl.addEventListener("input", (e) => {
       if (e.target.type === "search" && (state.kind === "todo" || state.kind === "note")) {
@@ -1343,6 +1518,8 @@
     });
 
     deskEl.addEventListener("click", (e) => {
+      // 卡片里的链接直接在新窗口打开，不顺带打开详情抽屉。
+      if (e.target.closest("a.note-link")) return;
       const el = e.target.closest("[data-act]");
       if (!el) return;
       const idx = el.dataset.act.indexOf(":");
@@ -1356,6 +1533,7 @@
       if (a === "cal-next") { if (state.calView === "week") state.weekOffset++; else state.monthOffset++; render(); void loadData(true); return; }
       if (a === "cal-today") { state.weekOffset = 0; state.monthOffset = 0; render(); void loadData(true); return; }
       if (a === "new-event") return openEventDrawer({ id: "", noteId: "", source: "pi", editable: true, title: "", date: todayIso(), endDate: todayIso(), start: 14 * 60, end: 15 * 60, allDay: false }, true);
+      if (a === "new-record") return openNewRecordDrawer();
       if (a === "quick-day") return openEventDrawer({ id: "", noteId: "", source: "pi", editable: true, title: "", date: v, endDate: v, start: 10 * 60, end: 11 * 60, allDay: false }, true);
       if (a === "open-ev") { const ev = state.calEvents.find((x) => x.id === v); if (ev) openEventDrawer(ev, false); return; }
       if (a === "pick-todo") { state.pickTodoId = v; render(); return; }

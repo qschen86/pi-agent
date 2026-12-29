@@ -103,7 +103,7 @@ describe("preparePiChatBoundary 的联网检索装配", () => {
     const args = layout();
     const boundary = await preparePiChatBoundary({ ...args, mode: "pi-read-only", webResearch: { sourceDomains: ["*"] } });
     boundaries.push(boundary);
-    expect(toolList(boundary.argsPrefix)).toEqual(["read", "grep", "find", "ls", "web_search", "web_open", "codemode"]);
+    expect(toolList(boundary.argsPrefix)).toEqual(["read", "grep", "find", "ls", "bash", "web_search", "web_open", "codemode"]);
     const socketPath = boundary.env["PI_WEB_RESEARCH_SOCKET"]!;
     expect(existsSync(socketPath)).toBe(true);
     await boundary.dispose();

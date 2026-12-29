@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MAX_CANDIDATES_PER_TURN, MAX_CARD_LINES, MAX_CARD_SHOTS, deriveCandidateState, designCandidateCard, designCandidateNotice, previewRunsOfTurn, recentPreviewRuns, type DesignCandidateCheckInput, type DesignCandidateCheckResult, type DesignCandidateSummary } from "../src/design-candidate.js";
 import { RuntimeSessionManager } from "../src/manager.js";
 import type { ProjectedEvent } from "../src/types.js";
@@ -20,6 +20,9 @@ const summary = (o: Partial<DesignCandidateSummary> = {}): DesignCandidateSummar
   l0: [{ rule: "color-literal", key: "color|#f00", source: "own", line: 3, text: "color: #f00", hint: "改用 var(--…)", screens: ["A/list"] }],
   reasons: ["规范检查发现 1 处问题", "浏览器检查：尚未接入原型（P0-b）"], ...o,
 });
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe("认出本轮交付的原型", () => {
   it("已部署技能的 draft.mjs 输出里的 runId；回复里带目录的 preview.html 也算", () => {
@@ -133,6 +136,23 @@ describe("manager：回合结束后后台建档，只记录、不续发", () => 
     expect(notice.text).toContain("观察期，只记录、不拦");
     expect(notice.designCandidate).toMatchObject({ runId: RUN, state: "needs-review", mode: "shadow", l0Total: 1, shots: [] });
     expect(driver.turns).toHaveLength(1);
+  });
+
+  it("只有用户明确给出稿件意见才回传本会话已出过的候选，不采集普通讨论", async () => {
+    const record = vi.fn();
+    mgr.setDesignFeedback({ record, guidance: () => [] });
+    const pid = await start();
+    finish(0, `.ui-refinement-runs/${RUN}/preview.html。本次未使用界面打磨`);
+    await settle(pid);
+    const prompt = `${RUN} 否决方案 A，层级太深`;
+    for (const [i, message] of ["喜欢这里的布局", prompt].entries()) {
+      await mgr.sendTurn(pid, { idempotencyKey: "feedback-" + i, prompt: message, expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+      await until(() => driver.turns.length === i + 2);
+      finish(i + 1, "收到");
+      await settle(pid);
+    }
+    expect(record).toHaveBeenCalledTimes(1);
+    expect(record).toHaveBeenCalledWith({ session: pid, turnNo: 3, prompt, candidates: [expect.objectContaining({ runId: RUN, version: "f" })] });
   });
 
   it("没交付原型：不调用检查器", async () => {

@@ -29,7 +29,7 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
   const SETTLE_MS = 200;      // 帘子盖满 / 页面滑出的时长
   const FADE_MS = 200;        // 帘子淡出的时长
   const IGNORE = "input, textarea, select, [contenteditable], pre, table, canvas, iframe, dialog, [popover], .rt-lightbox, .image-zoom, .notes-new-fab, .rt-new-btn";
-  const OVERLAYS = "dialog[open], .rt-lightbox, .image-zoom, #nav-more:not([hidden]), body.notes-sheet-open";
+  const OVERLAYS = "dialog[open], .rt-orb-sheet, .rt-lightbox, .image-zoom, #nav-more:not([hidden]), body.notes-sheet-open";
 
   const isUp = (kind) => kind === "return";
   const thresholdOf = (kind) => (isUp(kind) ? UP_THRESHOLD : PULL_THRESHOLD);
@@ -263,7 +263,7 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     strip.setAttribute("aria-label", _t("回到会话列表"));
     strip.innerHTML = '<span class="session-return-grip" aria-hidden="true"></span>'
       + '<span class="session-return-row"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5.5h14a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2h-6.5L8 21v-3.5H5a2 2 0 0 1-2-2v-8a2 2 0 0 1 2-2z"/></svg>'
-      + _t('<span class="session-return-title">会话</span>')
+      + '<span class="session-return-title">' + _t("会话") + '</span>'
       + '<svg class="session-return-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 14l6-6 6 6"/></svg></span>';
     strip.addEventListener("click", () => run("return"));
     document.body.append(strip);

@@ -1,8 +1,10 @@
 /*
- * 连接状态弹层里的「Mac Mini」资源状态：CPU / GPU / 内存 / 硬盘占比 + 最近的网速。
+ * 连接状态弹层里的「主机」资源状态：CPU / GPU / 内存 / 硬盘占比 + 最近的网速。
  * 数据来自 GET /api/host/stats（服务端只在有人读取时采样）。只在弹层打开且页面可见时每 3 秒刷新一次，
  * 关闭或切到后台就停；读取失败保留上一次的数值并标明，不影响连接状态本身。
  */
+// 多语言（v4.36）：正式页面由 i18n.js 提供 _t；单独加载本文件时（测试）退回中文。
+var _t = (typeof window !== "undefined" && window._t) || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
 (() => {
   const POLL_MS = 3000, TIMEOUT_MS = 6000;
 
@@ -43,18 +45,18 @@
     const net = stats.network || {};
     // 空位（null）必须滤掉：replaceChildren 会把 null 当文字「null」画出来。
     box.replaceChildren(...[
-      element("p", { class: "conn-host-title" }, "Mac Mini 状态"),
-      meter("cpu", "CPU", stats.cpu?.percent, stats.cpu?.cores ? `${stats.cpu.cores} 核` : ""),
+      element("p", { class: "conn-host-title" }, _t("主机 状态")),
+      meter("cpu", "CPU", stats.cpu?.percent, stats.cpu?.cores ? _t("{cores} 核", { cores: stats.cpu.cores }) : ""),
       meter("gpu", "GPU", stats.gpu?.percent, ""),
-      meter("memory", "内存", stats.memory?.percent, stats.memory ? pair(stats.memory.usedBytes, stats.memory.totalBytes) : ""),
-      meter("disk", "硬盘", stats.disk?.percent, stats.disk ? pair(stats.disk.usedBytes, stats.disk.totalBytes) : ""),
+      meter("memory", _t("内存"), stats.memory?.percent, stats.memory ? pair(stats.memory.usedBytes, stats.memory.totalBytes) : ""),
+      meter("disk", _t("硬盘"), stats.disk?.percent, stats.disk ? pair(stats.disk.usedBytes, stats.disk.totalBytes) : ""),
       element("div", { class: "conn-host-row conn-host-net", "data-host": "network" },
-        element("span", { class: "conn-host-label" }, "网速"),
+        element("span", { class: "conn-host-label" }, _t("网速")),
         element("span", { class: "conn-host-speed" },
-          element("span", { "data-dir": "down", title: "下行（接收）" }, `↓ ${formatRate(net.rxBytesPerSec)}`),
-          element("span", { "data-dir": "up", title: "上行（发送）" }, `↑ ${formatRate(net.txBytesPerSec)}`)),
-        net.interface ? element("span", { class: "conn-host-detail" }, `${net.interface} · 近 ${stats.windowSec ?? "?"} 秒`) : null),
-      failed ? element("p", { class: "conn-host-stale", role: "status" }, "刷新失败，显示的是上一次的数据") : null].filter(Boolean));
+          element("span", { "data-dir": "down", title: _t("下行（接收）") }, `↓ ${formatRate(net.rxBytesPerSec)}`),
+          element("span", { "data-dir": "up", title: _t("上行（发送）") }, `↑ ${formatRate(net.txBytesPerSec)}`)),
+        net.interface ? element("span", { class: "conn-host-detail" }, _t("{interface} · 近 {v2} 秒", { interface: net.interface, v2: stats.windowSec ?? "?" })) : null),
+      failed ? element("p", { class: "conn-host-stale", role: "status" }, _t("刷新失败，显示的是上一次的数据")) : null].filter(Boolean));
     box.classList.toggle("conn-host-pending", stats === SKELETON);
   }
 
@@ -83,7 +85,7 @@
     const item = (label, percent) => element("span", { class: "nav-host-item", "data-level": level(percent) }, `${label} `, element("b", {}, formatPercent(percent)));
     const net = stats.network || {};
     host.replaceChildren(
-      item("CPU", stats.cpu?.percent), item("GPU", stats.gpu?.percent), item("内存", stats.memory?.percent), item("硬盘", stats.disk?.percent),
+      item("CPU", stats.cpu?.percent), item("GPU", stats.gpu?.percent), item(_t("内存", { _ctx: "short" }), stats.memory?.percent), item(_t("硬盘", { _ctx: "short" }), stats.disk?.percent),
       element("span", { class: "nav-host-item nav-host-net" }, `↓${compactRate(net.rxBytesPerSec)} ↑${compactRate(net.txBytesPerSec)}`));
     host.dataset.stale = stale ? "1" : "";
     host.dataset.pending = "";
@@ -105,7 +107,7 @@
     if (box && popoverOpen) {
       box.hidden = false;
       if (last) render(box, last, failed);
-      else box.replaceChildren(element("p", { class: "conn-host-stale", role: "status" }, "暂时读不到 Mac Mini 状态"));
+      else box.replaceChildren(element("p", { class: "conn-host-stale", role: "status" }, _t("暂时读不到 主机 状态")));
     }
     for (const host of compacts.keys()) { if (last) renderCompact(host, last, failed); else renderCompactSkeleton(host); }
   }

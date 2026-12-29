@@ -35,7 +35,7 @@ function categoryNames(note: Note): string[] {
 
 /** 一条记录里所有可搜索的文字（已归一，字段之间用换行隔开，避免词跨字段拼接命中）。 */
 export function noteSearchHaystack(note: Note, sessionTitles: readonly string[] = []): string {
-  const parts = [note.text, ...categoryNames(note), ...(note.images ?? []).map((i) => i.name), ...sessionTitles];
+  const parts = [note.text, ...categoryNames(note), ...(note.images ?? []).map((i) => i.name), ...Object.values(note.linkTitles ?? {}).filter(Boolean), ...sessionTitles];
   return normalizeNoteSearchText(parts.join("\n"));
 }
 

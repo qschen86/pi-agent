@@ -22,8 +22,12 @@ it('claude-code gets an mcpServers map with fixed argv',()=>{
  expect(CAPABILITY_MCP_SERVER).toBe('capability_gateway');
 });
 
+const gatewayApproval = {
+ default_tools_approval_mode: 'approve',
+ enabled_tools: ['capability_search', 'capability_describe', 'capability_invoke']
+};
 it('codex gets config override keys with the same command and bounded timeouts',()=>{
- expect(codexCapabilityMcp(access())).toEqual({'mcp_servers.capability_gateway':{command:process.execPath,args:['/host/capability-mcp.mjs','/run/turn.sock'],startup_timeout_sec:15,tool_timeout_sec:900}});
+ expect(codexCapabilityMcp(access())).toEqual({'mcp_servers.capability_gateway':{command:process.execPath,args:['/host/capability-mcp.mjs','/run/turn.sock'],startup_timeout_sec:15,tool_timeout_sec:900,...gatewayApproval}});
 });
 
 it('antigravity gets a session-stable pointer so tool declarations never change across turns',()=>{
@@ -75,7 +79,7 @@ it('http config shapes match what the three real clients accept',()=>{
  const a=access({http:{url:'http://127.0.0.1:1234/mcp',token:'t',expiresAt:'2026-11-29T00:00:00.000Z'}});
  // 形状来自 2026-11-29 真机验证：Claude 2.1.329 / Codex CLI / agy acp 都能连上。
  expect(claudeCapabilityHttpMcp(a)).toEqual({capability_gateway:{type:'http',url:'http://127.0.0.1:1234/mcp',headers:{authorization:'Bearer t'}}});
- expect(codexCapabilityHttpMcp(a)).toEqual({'mcp_servers.capability_gateway':{url:'http://127.0.0.1:1234/mcp',http_headers:{Authorization:'Bearer t'}}});
+ expect(codexCapabilityHttpMcp(a)).toEqual({'mcp_servers.capability_gateway':{url:'http://127.0.0.1:1234/mcp',http_headers:{Authorization:'Bearer t'},...gatewayApproval}});
  expect(antigravityCapabilityHttpMcp(a)).toEqual({name:'capability_gateway',type:'http',url:'http://127.0.0.1:1234/mcp',headers:[{name:'Authorization',value:'Bearer t'}]});
 });
 

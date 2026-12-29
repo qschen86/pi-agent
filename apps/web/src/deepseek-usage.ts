@@ -9,7 +9,7 @@
 import { appData } from "./app-data.js";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import type { ModelInvocationPort, RoleModelConfig } from "@pi-agent/model-port";
+import type { ModelInvocationPort, RoleModelConfig, StructuredResult } from "@pi-agent/model-port";
 import type { SessionBinding, UsageRecord } from "@pi-agent/runtime-sessions";
 import { OFF_PEAK_FACTOR, PEAK_RULE_TEXT, isPeak } from "./deepseek-peak.js";
 
@@ -28,6 +28,8 @@ const ROLE_CHANNELS: Record<string, DeepSeekChannel> = {
   sessionTitle: { app: "会话", feature: "自动标题" },
   quickReply: { app: "会话", feature: "快捷回复" },
   turnDigest: { app: "会话", feature: "摘要回复" },
+  mailDigest: { app: "邮件", feature: "每日汇总" },
+  browserSubscription: { app: "AI浏览器", feature: "周期订阅" },
   phasePlan: { app: "会话", feature: "阶段计划" },
   noteCategory: { app: "待办", feature: "智能分类" },
   noteKind: { app: "待办", feature: "大类判断" },
@@ -38,11 +40,11 @@ const ROLE_CHANNELS: Record<string, DeepSeekChannel> = {
   challengePoem: { app: "产物", feature: "打卡小诗" },
   challengeIcon: { app: "产物", feature: "目标图标" },
   ledgerChat: { app: "股票", feature: "记账助手" },
-  wrongBookRead: { app: "产物", feature: "错题本识别" },
-  wrongBookQuiz: { app: "产物", feature: "错题本出题" },
-  wrongBookVerify: { app: "产物", feature: "错题本验题" },
-  wrongBookExplain: { app: "产物", feature: "错题本讲解" },
-  policyBookRead: { app: "产物", feature: "保单截图识别" },
+  wrongBookRead: { app: "产物", feature: "练习册识别" },
+  wrongBookQuiz: { app: "产物", feature: "练习册出题" },
+  wrongBookVerify: { app: "产物", feature: "练习册验题" },
+  wrongBookExplain: { app: "产物", feature: "练习册讲解" },
+  policyBookRead: { app: "产物", feature: "文档识别" },
   artifactCategory: { app: "产物", feature: "智能打标" },
   planner: { app: "平台", feature: "需求填充" },
   contractCritic: { app: "平台", feature: "合约评审" },
@@ -68,6 +70,7 @@ const MEMORY_STAGES: ReadonlyArray<[prefix: string, feature: string]> = [
   ["memory-rule-draft", "强约束规则"],
   ["memory-constraint", "强约束规则"],
   ["memory-soft-sample", "软约束抽样"],
+  ["memory-align", "记忆对齐"],
   ["memory-scope", "归属复判"],
   ["memory-ownership-audit", "归属审计"],
   ["memory-attach", "主题整理"],
@@ -78,6 +81,12 @@ const MEMORY_STAGES: ReadonlyArray<[prefix: string, feature: string]> = [
 
 /** 角色到应用-功能的映射；同一角色有审查/记忆等变体时按提示词版本再细分。 */
 export function deepSeekChannelOf(config: Pick<RoleModelConfig, "role" | "promptVersion"> & { model?: string }): DeepSeekChannel {
+  if (config.role === "quickReply" && config.promptVersion.startsWith("turn-assist@")) return { app: "会话", feature: "快捷回复与摘要" };
+  if (config.role === "runtimeUpdateAnalysis") {
+    if (config.promptVersion.startsWith("open-source-release-")) return { app: "平台", feature: "开源发布分析" };
+    if (config.promptVersion.startsWith("open-source-privacy-audit-")) return { app: "平台", feature: "开源隐私审计" };
+    if (config.promptVersion.startsWith("heji-site-sync-")) return { app: "平台", feature: "官网更新判断" };
+  }
   if (config.role === "memoryCandidate") {
     const stage = MEMORY_STAGES.find(([prefix]) => (config.promptVersion ?? "").startsWith(prefix));
     if (stage) return { app: "记忆", feature: stage[1] };
@@ -484,6 +493,13 @@ function publicMetrics(m: MutableMetrics): DeepSeekUsageMetrics {
       cacheWrite: m.costCacheWrite, total: m.costTotal, partial: m.unpricedTokens > 0
     } } : {})
   };
+}
+
+/** 切换候选后按实际模型逐次计价，订阅模型不套用原来的 DeepSeek 单价。 */
+export function invocationCostUsd(result: StructuredResult<unknown>, fallback: string, at: Date): number {
+  const billed = result.attempts?.filter(a => a.usage) ?? [];
+  if (!billed.some(a => a.route)) return result.usage ? deepSeekCostUsd(fallback, result.usage, at) : 0;
+  return billed.reduce((total, a) => total + deepSeekCostUsd(a.route ? a.model || a.route.requestedModel : fallback, a.usage!, at), 0);
 }
 
 /** 按调用发生时刻算一次调用的 USD 估算；分诊预算与账本共用同一口径。 */

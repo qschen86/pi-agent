@@ -1,7 +1,7 @@
 /**
  * 自愈多模型风险评估的席位解析：
  * - 1 号位固定用 Pi 的默认模型配置（没配时回退 deepseek/deepseek-flash:high）；
- * - 2 号位按优先级（claude-code > antigravity > codex）读取各 runtime 的默认模型配置，
+ * - 2 号位按优先级（antigravity > codex）读取各 runtime 的默认模型配置，
  *   调用前先查额度快照：已耗尽的直接跳过不试，挑第 1 个可用的发起无副作用只读单轮评审；
  * - 所有备选都没有可用额度时交由 evaluateRisk 直接转人工。
  */
@@ -10,6 +10,7 @@ import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { ModelInvocationPort, RoleModelConfig } from "@pi-agent/model-port";
 import {
+  summarizeUsage, type UsageRecord,
   readOnlyPermissionMode,
   stillExhaustedUntil,
   type RateLimitSnapshot,
@@ -21,8 +22,8 @@ import {
 import { parseModelChoice } from "@pi-agent/schemas";
 import { roleConfig, type RiskEvaluationPlan, type RiskReviewer } from "./policy.js";
 
-/** 2 号位 runtime 优先级顺序：Claude Code > Antigravity > Codex。 */
-export const RISK_BACKUP_RUNTIMES: readonly RuntimeKind[] = ["claude-code", "antigravity", "codex"];
+/** 2 号位 runtime 优先级顺序：Antigravity > Codex。 */
+export const RISK_BACKUP_RUNTIMES: readonly RuntimeKind[] = ["antigravity", "codex"];
 
 const DEFAULT_PI_MODEL = "deepseek/deepseek-flash";
 const DEFAULT_PI_EFFORT: NonNullable<RoleModelConfig["thinking"]> = "high";
@@ -101,28 +102,33 @@ export function createDriverModelPort(
       if (fatalCallError) throw fatalCallError;
       const started = Date.now();
       const messages = new Map<string, string>();
+      const records: UsageRecord[] = [];
       let effectiveModel: string | undefined;
       const workspace = join(workspaceRoot, randomUUID());
       mkdirSync(workspace, { recursive: true, mode: 0o700 });
       let timeout: ReturnType<typeof setTimeout> | undefined;
       try {
-        const handle = await driver.startTurn(
+        const rules = opts.purpose === "后台模型调用" ? "严格按要求输出，" : "只输出符合要求的 JSON，";
+        const instructions = `${call.system}\n${rules}不要调用任何工具、不要读取文件、不要访问网络。`;
+        const starting = driver.startTurn(
           {
             workspace,
             model: opts.model,
             ...(opts.effort ? { effort: opts.effort } : {}),
             clientMessageId: randomUUID(),
-            prompt: call.prompt,
+            // QoderCN 的 ACP 不接受 roleInstructions，任务约束需随首条输入传入。
+            ...(driver.kind === "qodercn"
+              ? { prompt: instructions + "\n\n" + call.prompt }
+              : { prompt: call.prompt, roleInstructions: instructions }),
             // 看图评审（v4.30 P0-c）：模型端口收到的图片原样交给 runtime 驱动（Claude / Codex 都支持图片输入）
             ...(call.images?.length ? { images: call.images.map((i) => { const data = Buffer.from(i.bytes).toString("base64"); return { mimeType: i.mediaType, data, sha256: createHash("sha256").update(i.bytes).digest("hex") }; }) } : {}),
-            roleInstructions: `${call.system}\n只输出符合要求的 JSON，不要调用任何工具、不要读取文件、不要访问网络。`,
             readOnlyRoom: true,
             permissionMode: readOnlyPermissionMode(driver.kind)
           },
           {
             nativeSession(_id, info) { effectiveModel = info.effectiveModel; },
             nativeTurn() {},
-            usage() {},
+            usage(record) { records.push(record); },
             rateLimit(s) { opts.onRateLimit?.(s); },
             status() {},
             event(event) {
@@ -135,18 +141,23 @@ export function createDriverModelPort(
         );
         const deadline = new Promise<never>((_, reject) => {
           timeout = setTimeout(() => {
-            void handle.interrupt().catch(() => {});
+            void starting.then(handle => handle.interrupt()).catch(() => {});
             reject(new Error(`${driver.kind} ${purpose}调用超时`));
           }, config.timeoutMs);
           timeout.unref();
         });
-        const result = await Promise.race([handle.done, deadline]);
+        const result = await Promise.race([starting.then(handle => handle.done), deadline]);
         const text = [...messages.values()].join("\n").trim();
         if (result.status !== "completed" || result.terminalObserved !== true || !text) {
           const detail = result.reason || result.code || (text ? `状态 ${result.status}` : "未返回内容");
           throw new Error(`${driver.kind} 调用未完成（${detail}）`);
         }
-        return { text, durationMs: Date.now() - started, ...(effectiveModel ? { model: effectiveModel } : {}), stopReason: "stop" };
+        const t = summarizeUsage(records).totals;
+        const usage = t.total !== undefined || t.input !== undefined || t.output !== undefined ? {
+          input: t.input ?? 0, output: t.output ?? 0, reasoning: t.reasoningOutput,
+          cacheRead: t.cachedInput ?? 0, cacheWrite: t.cacheCreation ?? 0, totalTokens: t.total ?? ((t.input ?? 0) + (t.output ?? 0))
+        } : undefined;
+        return { text, ...(usage ? { usage } : {}), durationMs: Date.now() - started, ...(effectiveModel ? { model: effectiveModel } : {}), stopReason: "stop" };
       } catch (e) {
         fatalCallError = e instanceof Error ? e : new Error(String(e));
         throw fatalCallError;

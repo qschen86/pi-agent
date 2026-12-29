@@ -3,7 +3,7 @@ import { SHOT_NAME, type SiteHistoryService, type SiteRelease, type SiteReleaseD
 import type { OpenSourceRelease } from './open-source-release.js';
 
 /** HTTP contract shared by the real publisher and the UI-only preview. */
-export type ReleaseService = Pick<OpenSourceRelease, 'status' | 'inspect' | 'approve' | 'cancel' | 'dismiss' | 'retry'>;
+export type ReleaseService = Pick<OpenSourceRelease, 'status' | 'inspect' | 'approve' | 'cancel' | 'dismiss' | 'retry'> & Partial<Pick<OpenSourceRelease,'localJobs'>>;
 
 /**
  * demo：正常流程；empty：没有历史版本；analysis-failed：检测会失败；build-failed：构建会失败（可「继续发布」再失败）；
@@ -161,4 +161,33 @@ export class PreviewHejiSiteHistory implements SiteHistoryService {
     if (!SHOT_NAME.test(name) || name.includes('/')) throw Error('截图参数不对');
     return readFile(new URL(`../../../sites/heji/assets/shots/${name}`, import.meta.url));
   }
+}
+
+/** UI 演示用的官网流量：固定 7 天演示数据（昨天带一条「还差几步」和 Bing 搜索）；刷新只回同一份，不碰 Cloudflare 或 GitHub。 */
+export class PreviewHejiTraffic {
+  constructor(private readonly mode: PreviewReleaseMode) {}
+  async report() {
+    if (this.mode === 'empty') return { days: [], runHour: 9, nextRunAt: new Date(Date.now() + 3_600_000).toISOString() };
+    const today = Date.parse(`${new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10)}T12:00:00+08:00`);
+    const visits = [128, 114, 96, 132, 88, 75, 102];
+    const day = (back: number) => new Date(today - back * 86_400_000 + 8 * 3_600_000).toISOString().slice(0, 10);
+    const days = visits.map((count, i) => ({
+      date: day(i + 1),
+      collectedAt: new Date(today - i * 86_400_000).toISOString(),
+      problems: i === 0 ? ['beacon-blocked' as const] : [],
+      visitors: {
+        visits: count, pageViews: Math.round(count * 2.6),
+        referers: [{ name: 'Google', visits: Math.round(count * 0.41) }, { name: 'GitHub', visits: Math.round(count * 0.27) }, { name: '直接访问', visits: Math.round(count * 0.18) }, { name: 'V2EX', visits: Math.round(count * 0.08) }],
+        paths: [{ name: '中文首页', visits: Math.round(count * 1.9) }, { name: 'English', visits: Math.round(count * 0.7) }],
+        countries: [{ name: '中国', visits: Math.round(count * 0.62) }, { name: '美国', visits: Math.round(count * 0.21) }, { name: '日本', visits: Math.round(count * 0.06) }],
+        devices: [{ name: '电脑', visits: Math.round(count * 0.74) }, { name: '手机', visits: Math.round(count * 0.26) }]
+      },
+      edge: { requests: count * 9 + 52, pageViews: count * 4, threats: 0 },
+      github: { views: count, uniques: Math.round(count * 0.18), fromSite14d: 41, downloadsTotal: 160 - i * 8, downloads: 9 - (i % 3) },
+      // Bing 晚 2 天出数：报表日的 Bing 卡片显示两天前的展示与点击
+      bing: { date: day(i + 3), impressions: 412 - i * 23, clicks: 17 - i, previous: { date: day(i + 4), impressions: 368 - i * 23, clicks: 15 - i } }
+    }));
+    return { days, runHour: 9, nextRunAt: new Date(today + 21 * 3_600_000).toISOString() };
+  }
+  refresh() { return this.report(); }
 }

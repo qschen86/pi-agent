@@ -27,7 +27,8 @@ export function willResumeDeploymentTask(
   const s = mgr.store.binding(sessionId);
   if (!s) return false;
   const round = s.deployRounds?.at(-1);
-  if (!round || !last || last.outcome !== "ok" || last.sessionId !== s.platformSessionId ||
+  const owns = !!s.nativeSessionId && last?.sessionId === s.nativeSessionId;
+  if (!round || !last || last.outcome !== "ok" || (last.sessionId !== s.platformSessionId && !owns) ||
       last.requestId !== round.requestId || !round.sha.startsWith(last.sha) ||
       idempotencyKey !== "deploy-when-idle-" + round.requestId ||
       s.status !== "idle" || s.archived || s.conflict || s.outbox?.length || s.turns.at(-1)?.status !== "completed") return false;
@@ -44,7 +45,8 @@ export function willResumeDeploymentTask(
 export async function resumeDeploymentTask(mgr: RuntimeSessionManager, result: ReturnType<RuntimeSessionManager["recordSystemNotice"]>, last: DeployHistoryEntry | undefined) {
   const { session: s, event } = result;
   const round = s.deployRounds?.at(-1);
-  if (!round || !last || last.outcome !== "ok" || last.sessionId !== s.platformSessionId ||
+  const owns = !!s.nativeSessionId && last?.sessionId === s.nativeSessionId;
+  if (!round || !last || last.outcome !== "ok" || (last.sessionId !== s.platformSessionId && !owns) ||
       last.requestId !== round.requestId || !round.sha.startsWith(last.sha) ||
       event.key !== "platform:notice:deploy-when-idle-" + round.requestId ||
       s.status !== "idle" || s.archived || s.conflict || s.outbox?.length || s.turns.at(-1)?.status !== "completed") return;

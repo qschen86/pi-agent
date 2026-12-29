@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DesignPolishResult } from "../src/design-polish.js";
 import { ENFORCEMENT_PROMPT_MARK } from "../src/memory-enforcement.js";
 import { RuntimeSessionManager } from "../src/manager.js";
@@ -10,6 +10,9 @@ import { FakeDriver, until, tick } from "./fake-driver.js";
 
 const failed = (): DesignPolishResult => ({ status: "failed", routes: ["/open-source-release"], advisories: [], shots: [], problems: [{ route: "/open-source-release", viewport: "phone", theme: "light", state: "initial", kind: "text-overlap", detail: "h1 与 p 互相覆盖", where: "h1 × p" }] });
 const passed = (): DesignPolishResult => ({ status: "passed", routes: ["/open-source-release"], advisories: [], problems: [], shots: [] });
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe("manager: 交付前自动打磨 L1", () => {
   let dir: string, ws: string, mgr: RuntimeSessionManager, driver: FakeDriver;

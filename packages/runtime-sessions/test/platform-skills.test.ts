@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PLATFORM_SKILLS_ROOT, USER_MESSAGE_MARK, expandPlatformSkills, listPlatformSkills, mentionedPlatformSkills, platformSkillIndex, preparePlatformPrompt, prependPlatformPreamble, userVisiblePrompt } from "../src/platform-skills.js";
 import { LOCALE_INSTRUCTIONS_EN } from "../src/locale-instructions.js";
 import { RuntimeStore } from "../src/store.js";
@@ -16,6 +16,9 @@ const skill = (dir: string, front: string, body = "第一步：做事。\n工具
 };
 beforeEach(() => { root = mkdtempSync(join(tmpdir(), "platform-skills-")); });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe("platform skill registry", () => {
   it("lists valid skills and silently skips broken, duplicate and oversize ones", () => {

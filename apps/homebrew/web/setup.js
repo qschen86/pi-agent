@@ -14,7 +14,7 @@ const RUNTIME_META = {
 const optional = () => runtimeKind !== 'pi';
 // 统一线条对勾（和工作台同一图形），不用对勾字符：系统字体里那是手写体
 const CHECK = '<svg class="pi-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.6l4.4 4.4L19 7.4"/></svg>';
-const choices = () => `<div class="runtime-choices" role="group" aria-label="${H.t("账号类型")}">${['pi', 'codex', 'claude-code', 'antigravity'].map(id => `<button type="button" data-runtime="${id}" aria-pressed="${runtimeKind === id}" ${state?.configured || working ? 'disabled' : ''}>${RUNTIME_META[id].label}</button>`).join('')}</div>`;
+const choices = () => `<div class="runtime-choices" role="group" aria-label="${H.t("账号类型")}">${['pi', 'codex', 'antigravity'].map(id => `<button type="button" data-runtime="${id}" aria-pressed="${runtimeKind === id}" ${state?.configured || working ? 'disabled' : ''}>${RUNTIME_META[id].label}</button>`).join('')}</div>`;
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 /** 拼进 HTML 的界面文字：先翻译再转义（写成 H.t，多语言棘轮按 .t( 认出词典键） */
 const H = { t: (zh, params) => escape(_t(zh, params)) };

@@ -4,12 +4,14 @@
  * - 只有清单里 `switchable` 的应用能开关；基础应用始终开启，私有应用不在这里出现。
  * - 默认值按实例类型：完整实例（维护者自己的）沿用现状全部开启；公开版（homebrew）默认只开基础，可选应用要自己打开。
  * - 关闭只是隐藏入口、拒绝请求、停掉后台任务，**不删任何数据**；重新打开后数据原样回来。
+ * - 公开版里「首发不带」的应用（清单里不属于这个版本的）一律算不可用，和用户关掉的同样对待（需求 v4.35）：
+ *   页面判断「关没关」的入口对它们自动生效，不会露出一个点了没反应的入口。它们不出现在开关列表里，也不能打开。
  * - 有硬依赖的应用跟着走：关掉笔记，依赖它的日程一起不可用；打开日程依赖的笔记会一并打开。
  * - 配置属于这个实例（所有设备共用），整份落盘：临时文件 → rename；文件损坏时按默认值启动，不覆盖原文件，等下一次保存再重写。
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { APPS, appById, switchableApps, withDependents } from "./app-manifest.mjs";
+import { APPS, appById, omittedApps, switchableApps, withDependents } from "./app-manifest.mjs";
 import type { AppEntry, InstanceEdition } from "./app-manifest.mjs";
 
 export class AppSwitchError extends Error {
@@ -58,21 +60,24 @@ function read(file: string): Stored {
 export class AppSwitches {
   private state: Stored;
   private readonly switchable: AppEntry[];
+  /** 这个版本没带的应用（完整实例为空） */
+  private readonly unshipped: string[];
 
   /**
    * @param defaultOn 'all'：可选应用默认全开（完整实例，保持现状）；'core'：默认只开基础（公开版）
    */
   constructor(private readonly file: string, private readonly options: { edition: InstanceEdition; defaultOn: "all" | "core"; apps?: AppEntry[] }) {
     this.switchable = switchableApps(options.edition, options.apps ?? APPS);
+    this.unshipped = options.edition === "full" ? [] : omittedApps(options.edition, options.apps ?? APPS).map((app) => app.id);
     this.state = read(file);
   }
 
   private isOn(id: string): boolean { return this.state.enabled[id] ?? this.options.defaultOn === "all"; }
 
-  /** 当前不可用的应用 id：用户关掉的，加上依赖它们的。 */
+  /** 当前不可用的应用 id：用户关掉的、这个版本没带的，加上依赖它们的。 */
   disabledIds(): Set<string> {
     const off = this.switchable.filter((app) => !this.isOn(app.id)).map((app) => app.id);
-    return withDependents(off, this.options.apps ?? APPS);
+    return withDependents([...off, ...this.unshipped], this.options.apps ?? APPS);
   }
 
   enabled(id: string): boolean { return !this.disabledIds().has(id); }

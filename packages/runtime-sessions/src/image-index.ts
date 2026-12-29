@@ -36,11 +36,11 @@ export function sessionImageIndex(events: readonly ProjectedEvent[]) {
       const path = imagePath(e.image.path);
       if (path) add(e.kind === "image" ? "generated" : "file", path, posix.basename(path));
     }
-    for (const text of [e.text, e.tool?.input, e.tool?.output]) {
-      if (!text) continue;
-      const hints = directoryHints(text);
-      // 正文里行内代码只写了图片文件名也算引用（工具输入输出里的裸文件名不算）
-      for (const path of imageReferences(text, text === e.text)) add("file", path, posix.basename(path), /^(?:\/|~\/|file:\/\/)/.test(path) ? undefined : hints);
+    // 只收消息正文里写出来的图（界面上会显示成缩略图或可点的文件名）；工具命令和输出里的路径大多是中间产物或已删除的临时文件，不进图库。
+    // 行内代码只写了图片文件名也算引用。
+    if (e.text && e.kind !== "tool") {
+      const hints = directoryHints(e.text);
+      for (const path of imageReferences(e.text, true)) add("file", path, posix.basename(path), /^(?:\/|~\/|file:\/\/)/.test(path) ? undefined : hints);
     }
   }
   return { firstSeq: events[0]?.seq, lastSeq: events.at(-1)?.seq, items };
@@ -70,7 +70,8 @@ function imageReferences(text: string, bare = false) {
     // A suffix literal or an entire command is not a file reference. Relative basenames remain valid in explicit Markdown links.
     if (/^(?:\/|~\/|file:\/\/|\.\.?\/)|^[\w一-龥.-]+\//.test(m[1]!.trim())) add(m[1]!, m.index!, m[0].length);
   }
-  const plain = /(?<![\w:/.])(?:file:\/\/\/|~\/|\/|\.\.?\/|[\w一-龥.-]+\/)[^\s<>"'`|()\[\]，。；！？;,]*?\.(?:png|jpe?g|gif|webp)(?::\d+(?::\d+)?)?(?=$|[\s，。,;；:：!?！？)\]}"'`]|\.(?=\s|$))/gi;
+  // 「…/a.png」「.../a.png」是省略写法，不是能打开的路径
+  const plain = /(?<![\w:/.…])(?:file:\/\/\/|~\/|\/|\.\.?\/|[\w一-龥.-]+\/)[^\s<>"'`|()\[\]，。；！？;,]*?\.(?:png|jpe?g|gif|webp)(?::\d+(?::\d+)?)?(?=$|[\s，。,;；:：!?！？)\]}"'`]|\.(?=\s|$))/gi;
   for (const m of text.matchAll(plain)) add(m[0], m.index!, m[0].length);
   return paths.sort((a, b) => a.index - b.index).map(item => item.path);
 }
@@ -82,6 +83,7 @@ function imagePath(raw: string, decode = false) {
     else if (decode) path = decodeURIComponent(path);
   } catch { return null; }
   path = path.replace(/:\d+(?::\d+)?$/, "");
+  if (path.includes("…") || path.split("/").some(segment => /^\.{3,}$/.test(segment))) return null;
   if (!path || path.length > 4096 || /[\0\r\n<>|]|;\s|\s&&\s|[?&][\w-]+=/.test(path) || /^[a-z][a-z0-9+.-]*:/i.test(path) || !BITMAP.test(path)) return null;
   return posix.normalize(path);
 }

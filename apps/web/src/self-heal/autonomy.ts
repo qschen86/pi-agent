@@ -29,6 +29,26 @@ export const REDLINE_FILE_PATTERN = new RegExp([
 /** 方案 / 标题里的红线信号：碰权限、凭据、自治边界、删用户数据，或者想放宽门禁。 */
 export const REDLINE_TEXT_PATTERN = /鉴权|登录态|登录凭|口令|密码|密钥|凭据|令牌|权限|自治边界|审批策略|越界写入|删除用户数据|清空(?:用户)?数据|批量删除|(?:放宽|跳过|豁免|关掉|移出|降低)[^，。；\n]{0,8}(?:门禁|检查|测试|阈值|基线)|隔离名单/;
 
+/**
+ * 命中词前面紧挨着否定（同一分句里）的不算红线：方案常写「不放宽任何现有门禁」「不跳过或减少已有门禁」「不涉及登录态」。
+ * 否定词和命中词之间最多夹一个动词（不涉及 / 不改 / 不碰）和「任何」这类限定词。
+ * 「不仅 / 不只 / 不但 / 不光」不是否定；「不得不 / 不能不」是双重否定，照样算命中。
+ */
+const NEGATED_BEFORE = /(?:不|勿|别|未|没有?|无需|无须|禁止|严禁|避免|绝不|决不|并不|从不)(?:会|能|得|要|再|应|可以?|允许|需要|打算)?(?:涉及|改动?|动|碰|触及|修改|影响|新增|使用|读取|放开)?(?:任何|擅自|主动|自动|顺带)?$/;
+const DOUBLE_NEGATION = /(?:得|能|可|会)不(?:涉及|改动?|动|碰|触及|修改|影响|新增|使用|读取|放开)?(?:任何|擅自|主动|自动|顺带)?$/;
+
+/** 文字里真正碰红线的片段（否定写法不算）；没有返回 null。 */
+export function redlineText(text: string): string | null {
+  const re = new RegExp(REDLINE_TEXT_PATTERN.source, "g");
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    const clause = text.slice(0, m.index).split(/[，。；！？,;!?\n]/).pop() ?? "";
+    const before = clause.slice(-10);
+    if (NEGATED_BEFORE.test(before) && !DOUBLE_NEGATION.test(before)) continue;
+    return m[0];
+  }
+  return null;
+}
+
 /** 「流程」：操作步骤、确认环节、通知时机，以及约束 AI 怎么工作的强约束规则。 */
 export const FLOW_TEXT_PATTERN = /(?:改|调整|新增|去掉|取消|合并|拆分)[^，。；\n]{0,8}(?:流程|步骤|确认环节|审核环节|通知时机|提醒规则|强约束)/;
 
@@ -57,8 +77,8 @@ export function laneOf(input: LaneInput): LaneVerdict {
   const text = (input.texts ?? []).join("\n");
   const red = redlineFiles(files);
   if (red.length) return { lane: "redline", reason: `碰到安全红线文件：${red.slice(0, 4).join("、")}` };
-  const redText = REDLINE_TEXT_PATTERN.exec(text);
-  if (redText) return { lane: "redline", reason: `方案涉及安全红线（「${redText[0]}」）` };
+  const redText = redlineText(text);
+  if (redText) return { lane: "redline", reason: `方案涉及安全红线（「${redText}」）` };
   if (input.source === "ui") return { lane: "ui-flow", reason: "界面巡检出的界面问题" };
   if (input.perceptible) return { lane: "ui-flow", reason: "用户看得到的界面 / 文案改动" };
   if (input.promoteTo === "rule" || input.promoteTo === "tooling") return { lane: "ui-flow", reason: input.promoteTo === "rule" ? "改约束 AI 工作方式的规则（流程类）" : "改工具流程（流程类）" };

@@ -36,6 +36,8 @@
   const repaint = () => {
     if (typeof ui === "undefined" || ui.view !== "artifacts" || ui.artifactGame) return;
     if (!ui.artifactEval) {
+      const desktop = document.querySelector(".artifact-desktop");
+      if (desktop) { desktop.refreshCatalog(); return; }
       // 列表页：评测区块在页面上就原地换掉；不在（当前停在别的分类）就什么都不用画
       const old = document.querySelector(".eval-section") || document.querySelector(".artifact-eval-group");
       if (old && S.category) old.replaceWith(renderSection(S.category, S.scope));

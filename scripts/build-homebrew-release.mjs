@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { assertSafeTree } from '../apps/homebrew/src/release-safety.mjs';
 import { validatePayload } from '../apps/homebrew/src/payload.mjs';
 import { renderFormula } from '../apps/homebrew/src/formula.mjs';
+import { PUBLIC_SAMPLE_IDS, isPublicSourceFile, workspaceManifests } from './lib/homebrew-resources.mjs';
 import { PUBLIC_SCRIPTS } from './lib/public-source-scripts.mjs';
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -14,7 +15,7 @@ const digest = path => createHash('sha256').update(readFileSync(path)).digest('h
 const run = (command, args) => execFileSync(command, args, { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, COPYFILE_DISABLE: '1' } });
 const blocked = new Set(['node_modules', 'dist', '.git', '.pi-agent', '.diagnostics', 'evidence', '.release', '.platform-browser']);
 // 导出模块只在维护者仓库里有（公开源码包不带它）：有就按清单导出——私有 / 未发布应用换空桩、index.html 裁剪、
-// 域名与本机用户名匿名化，并在写出前跑一遍公开前扫描，命中就中止；没有说明源码已经是导出后的，沿用整目录拷贝。
+// 域名与本机用户名匿名化，并在写出前跑一遍公开前扫描，命中就中止。公开树重建仍按同一份资源清单过滤。
 const exporterPath = new URL('./lib/public-export.mjs', import.meta.url);
 const exporter = existsSync(exporterPath) ? await import(exporterPath.href) : null;
 function copySourcesFromManifest(destination) {
@@ -42,16 +43,22 @@ export function copySources(destination) {
     assertSafeTree(destination);
     return;
   }
-  const copy = path => cpSync(join(repo, path), join(destination, path), { recursive: true, dereference: false, filter: file => {
-    const parts = relative(repo, file).split(sep);
-    if (parts.some(part => blocked.has(part) || part.startsWith('.env') || part === '.DS_Store' || part === 'ACCEPTANCE.md')) return false;
+  // Create parents only for approved files. Even an empty private directory can reveal its name.
+  const copy = path => {
+    const file = join(repo, path);
+    if (path.split('/').some(part => blocked.has(part) || part.startsWith('.') || part === 'ACCEPTANCE.md')) return;
     const stat = lstatSync(file);
     if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile())) throw Error('公开源码不得含符号链接或特殊文件');
-    return !/\.(?:dmg|pem|key|p12|keystore|jks|log)$/i.test(file);
-  } });
-  for (const path of ['LICENSE', 'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.base.json', 'apps/homebrew', 'apps/web/src', 'apps/web/public', 'packages']) copy(path);
+    if (stat.isDirectory()) {
+      for (const name of readdirSync(file)) copy(path + '/' + name);
+    } else if (isPublicSourceFile(path)) {
+      mkdirSync(dirname(join(destination, path)), { recursive: true });
+      cpSync(file, join(destination, path));
+    }
+  };
+  for (const path of [...PUBLIC_SAMPLE_IDS.map(id => 'apps/' + id), 'LICENSE', 'package.json', 'package-lock.json', 'tsconfig.json', 'tsconfig.base.json', 'apps/homebrew', 'apps/web/src', 'apps/web/public', 'packages']) copy(path);
   // Keep workspace manifests so npm ci can reproduce the root lockfile.
-  for (const name of readdirSync(join(repo, 'apps'))) if (existsSync(join(repo, 'apps', name, 'package.json'))) copy(`apps/${name}/package.json`);
+  for (const path of workspaceManifests) if (existsSync(join(repo, path))) copy(path);
   // 与维护者导出共用同一份脚本清单：公开树重建时缺一个脚本，esbuild 会直接解析失败。
   for (const path of PUBLIC_SCRIPTS) if (existsSync(join(repo, path))) copy(path);
   cpSync(join(repo, 'apps/homebrew/README.md'), join(destination, 'README.md'));
@@ -59,9 +66,37 @@ export function copySources(destination) {
 }
 /** 公开树重建（没有维护者导出模块）时使用的脚本清单；导出与重建必须同源，测试据此防漂移。 */
 export { PUBLIC_SCRIPTS };
+// Only archive the already filtered and scanned public tree. Never tar the checkout.
+export function packSelfModSource(archive) {
+  const stage = mkdtempSync(join(tmpdir(), 'pi-custom-source-'));
+  try {
+    copySources(stage);
+    // Keep one copy of byte-identical runtime files (especially fonts) in libexec.
+    const reused = {};
+    const collect = dir => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const file = join(dir, entry.name);
+        if (entry.isDirectory()) { collect(file); continue; }
+        const name = relative(stage, file);
+        if (!/^(?:apps|packages)\//.test(name)) continue;
+        const installed = join(dirname(archive), 'layout', name);
+        if (!existsSync(installed) || !lstatSync(installed).isFile()) continue;
+        const sha = digest(file);
+        if (sha !== digest(installed)) continue;
+        reused[name] = sha;
+        rmSync(file);
+      }
+    };
+    collect(stage);
+    writeFileSync(join(stage, 'source-resources.json'), JSON.stringify(reused));
+    run('/usr/bin/tar', ['-czf', resolve(archive), '-C', stage, '.']);
+  } finally { rmSync(stage, { recursive: true, force: true }); }
+}
+
 export function buildRelease({ payload, imageSources, output, repository }) {
   const manifest = validatePayload(payload);
   assertSafeTree(payload);
+  if (!manifest.files['source.tar.gz']) throw Error('载荷缺少本地改造源码包');
   renderFormula({ repository, version: manifest.version, sha256: '0'.repeat(64) });
   output = resolve(output);
   if (existsSync(output)) throw Error('发行输出目录已存在，拒绝覆盖');

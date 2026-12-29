@@ -1,0 +1,14 @@
+{
+  "name": "夜市套圈摊",
+  "short_name": "套圈摊",
+  "description": "选好圈数和奖品，手指上滑控制力道与旋转，套中就真的归你！",
+  "lang": "zh-CN",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#fdf6ec",
+  "theme_color": "#fdf6ec",
+  "categories": ["games", "entertainment"],
+  "icons": [{ "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

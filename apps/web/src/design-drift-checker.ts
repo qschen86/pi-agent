@@ -52,7 +52,7 @@ export async function createDesignDriftChecker(hostRoot = HOST_ROOT): Promise<De
     const violations = ratchet.compare(ratchet.scanRepo(root), baseline).violations
       .filter((v) => touched.has(v.file))
       .map((v): DesignDriftProblem => ({ file: v.file, rule: v.rule, key: v.key, lines: v.lines, hint: ratchet.RULES[v.rule] ?? "改用设计 token" }));
-    // 基线不可用只算到本轮改过界面文件的应用头上：改家庭保单的会话不该因为主应用的基线被打回
+    // 基线不可用只算到本轮改过界面文件的应用头上：改子应用的会话不该因为主应用的基线被打回
     const workspaces = workspacesOf(root);
     const touchedApps = new Set(meta?.apps?.map((a) => a.appId) ?? []);
     for (const [appId, ws] of workspaces) if (changed.some((f) => f.startsWith(`${ws}/`))) touchedApps.add(appId);

@@ -37,6 +37,12 @@ try {
     method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ enabled: true })
   }))).status, 200);
   for (const path of ['/api/notes', '/api/artifacts', '/api/memory/public']) await get(path);
+  const samples = await (await get('/api/artifact-samples')).json();
+  assert.equal(samples.items.length, 3, '安装包必须提供三个示例');
+  for (const id of ['challenge-island', 'word-detective', 'ring-toss']) {
+    const page = await (await get('/samples/' + id + '/')).text();
+    assert.ok(page.includes('/samples/sample-mode.js'), `试玩入口缺失：${id}`);
+  }
   const cost = await (await get('/api/platform/today-cost')).json();
   assert.equal(cost.total, 0, 'empty installation has no purchased subscriptions or usage');
   assert.equal(process.env.PI_AGENT_GUI_ROOT, root);

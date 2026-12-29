@@ -16,6 +16,7 @@ import { buildRelationIndex, validateMetadata } from "./note-relations.js";
 import { prepareRelationHistory } from "./note-relation-history.js";
 import type { LunarRule } from "./lunar.js";
 import { RelationError, emptyRelations, type RelationReceipt, type RelationContext } from "./note-relation-types.js";
+import { NOTE_LINK_TITLE_MAX, NOTE_LINK_TITLE_MAX_LENGTH, keepPresentLinkTitles } from "./note-links.js";
 
 export type NoteImageMime = "image/png" | "image/jpeg" | "image/webp";
 
@@ -248,6 +249,8 @@ export interface Note {
   pinned?: boolean;
   /** 置顶时刻；取消置顶时清空 */
   pinnedAt?: string;
+  /** 正文里网址的文章标题（后台抓取，见 note-links.ts）：键是网址，值是标题；抓过没拿到记空串 */
+  linkTitles?: Record<string, string>;
 }
 
 /** 单条上限：再长就属于文档而不是「小想法」了 */
@@ -358,7 +361,8 @@ function cloneNote(note: Note): Note {
     ...(note.images ? { images: note.images.map((i) => ({ ...i })) } : {}),
     ...(note.documents ? { documents: note.documents.map((d) => ({ ...d })) } : {}),
     ...(note.schedule ? { schedule: cloneSchedule(note.schedule) } : {}),
-    ...(note.schedulePending ? { schedulePending: cloneSchedulePending(note.schedulePending) } : {})
+    ...(note.schedulePending ? { schedulePending: cloneSchedulePending(note.schedulePending) } : {}),
+    ...(note.linkTitles ? { linkTitles: { ...note.linkTitles } } : {})
   };
 }
 
@@ -385,6 +389,30 @@ function cleanKind(note: Note): Note {
   if (cleaned.kind !== "note" && cleaned.kind !== "todo") delete cleaned.kind;
   if (cleaned.kindSource !== "ai" && cleaned.kindSource !== "user") delete cleaned.kindSource;
   if (cleaned.kindPending !== true) delete cleaned.kindPending;
+  return cleaned;
+}
+
+export function isLinkTitles(value: unknown): value is Record<string, string> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const entries = Object.entries(value);
+  return entries.length > 0 && entries.length <= NOTE_LINK_TITLE_MAX
+    && entries.every(([url, title]) => /^https?:\/\//.test(url) && url.length <= 8192 && typeof title === "string" && title.length <= NOTE_LINK_TITLE_MAX_LENGTH);
+}
+
+/** 链接标题是新加的：结构不对只丢掉标题（页面退回短链接，后台会重抓），不丢掉整条记录。 */
+function cleanLinkTitles(note: Note): Note {
+  if (note.linkTitles === undefined || isLinkTitles(note.linkTitles)) return note;
+  const cleaned = { ...note };
+  delete cleaned.linkTitles;
+  return cleaned;
+}
+
+/** 笔记没有完成状态：旧版本里被归档会话、推荐任务等入口误标的完成，读盘时清掉，下次写盘一并落地。 */
+function cleanNoteDone(note: Note): Note {
+  if (note.kind !== "note" || (note.done === undefined && note.doneAt === undefined)) return note;
+  const cleaned = { ...note };
+  delete cleaned.done;
+  delete cleaned.doneAt;
   return cleaned;
 }
 
@@ -743,7 +771,7 @@ export class NoteStore {
       if (!Array.isArray(parsed)) { this.writeProblem = "记录文件结构损坏"; return []; }
       try { this.retiredReceipts = archiveReceipts(parsed); } catch(e) { this.writeProblem = (e as Error).message; }
       // 日程字段是新加的：旧记录没有它；损坏的日程只丢掉时间，不丢掉整条待办。
-      const notes = parsed.filter(isNote).map(cleanKind).map(cleanPinned).map((note) => {
+      const notes = parsed.filter(isNote).map(cleanKind).map(cleanNoteDone).map(cleanPinned).map(cleanLinkTitles).map((note) => {
         if (note.schedule && !isSchedule(note.schedule)) {
           const cleaned = { ...note };
           delete cleaned.schedule;
@@ -885,7 +913,7 @@ export class NoteStore {
    * 只改提供的字段；改文字、图片或日程时刷新 updatedAt（`touch: false` 时不刷新，例如 AI 判断大类写入时间），
    * 改完成状态时维护 doneAt。kindSource 传 null 表示清掉。
    */
-  update(id: string, patch: { text?: string; images?: NoteImage[]; documents?: NoteDocument[]; done?: boolean; schedule?: NoteSchedule | null; schedulePending?: NoteSchedulePending | null; kind?: NoteKind; kindSource?: "ai" | "user" | null; kindPending?: boolean; titleFromAi?: boolean; pinned?: boolean; touch?: boolean; writing?: NoteWriting | null }, at = new Date().toISOString()): Note | undefined {
+  update(id: string, patch: { text?: string; images?: NoteImage[]; documents?: NoteDocument[]; done?: boolean; schedule?: NoteSchedule | null; schedulePending?: NoteSchedulePending | null; kind?: NoteKind; kindSource?: "ai" | "user" | null; kindPending?: boolean; titleFromAi?: boolean; pinned?: boolean; touch?: boolean; writing?: NoteWriting | null; linkTitles?: Record<string, string> | null }, at = new Date().toISOString()): Note | undefined {
     const index = this.notes.findIndex((n) => n.id === id);
     if (index < 0) return undefined;
     // 把旧告警识别出的来源一并保留，编辑正文后也不会退回人的日历。
@@ -894,6 +922,12 @@ export class NoteStore {
     // 直接存储层改正文也必须丢弃旧建议，除非同时提供了对应的新结果。
     if (patch.text !== undefined && patch.text !== this.notes[index]!.text && patch.writing === undefined) delete next.writing;
     if (patch.writing !== undefined) { if (patch.writing) next.writing = { ...patch.writing }; else delete next.writing; }
+    if (patch.linkTitles !== undefined) {
+      if (patch.linkTitles && !isLinkTitles(patch.linkTitles)) throw new Error("链接标题格式不正确");
+      if (patch.linkTitles) next.linkTitles = { ...patch.linkTitles }; else delete next.linkTitles;
+    }
+    // 改正文删掉的网址，标题一起清掉；留下的网址不用重抓。
+    if (patch.text !== undefined && next.linkTitles) { const kept = keepPresentLinkTitles(next.text, next.linkTitles); if (kept) next.linkTitles = kept; else delete next.linkTitles; }
     if (patch.images !== undefined) { if (patch.images.length) next.images = patch.images.map((i) => ({ ...i })); else delete next.images; }
     if (patch.documents !== undefined) { if (patch.documents.length) next.documents = patch.documents.map((d) => ({ ...d })); else delete next.documents; }
     if (patch.done !== undefined) { next.done = patch.done; if (patch.done) next.doneAt = at; else delete next.doneAt; }
@@ -907,6 +941,8 @@ export class NoteStore {
       else delete next.schedulePending;
     }
     if (patch.kind !== undefined) next.kind = patch.kind;
+    // 笔记没有完成状态：任何入口（归档会话、推荐任务、直接调用）要把笔记标完成都不生效；改成笔记时清掉原来的完成状态。
+    if (next.kind === "note") { delete next.done; delete next.doneAt; }
     if (patch.kindSource !== undefined) { if (patch.kindSource) next.kindSource = patch.kindSource; else delete next.kindSource; }
     if (patch.kindPending !== undefined) { if (patch.kindPending) next.kindPending = true; else delete next.kindPending; }
     if (patch.titleFromAi !== undefined) { if (patch.titleFromAi) next.titleFromAi = true; else delete next.titleFromAi; }

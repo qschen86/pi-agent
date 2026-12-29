@@ -9,3 +9,17 @@ export function isSelfHealSession(store: Pick<RuntimeStore, 'operation'>, bindin
   return operation?.kind === 'create' && operation.platformSessionId === binding.platformSessionId
     && operation.idempotencyKey.startsWith('self-heal-');
 }
+
+/** 两端和重启补发共用同一请求键，通知寿命从确认终态时起算。 */
+export function deploymentNotices(b: SessionBinding) {
+  const results = b.deploymentResults ?? [];
+  // 升级前的成功回执仍可在有效期内补发，不为历史会话补造未读。
+  const old = b.autoDeployment;
+  const events = old?.succeededAt && !results.some(r => r.requestId === old.requestId)
+    ? [{ requestId: old.requestId, at: old.succeededAt, failed: false }, ...results] : results;
+  return events.map(r => ({
+    id: `deploy:${b.platformSessionId}:${r.requestId}`,
+    kind: r.failed ? "failed" as const : "completed" as const,
+    at: Date.parse(r.at)
+  }));
+}

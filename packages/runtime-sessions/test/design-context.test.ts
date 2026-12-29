@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { activateRevision, createDraftRevision, digestOfAssets, listRevisions } from "../../../scripts/lib/design-revisions.mjs";
 import { DESIGN_CONTEXT_MARK } from "../src/design-drift.js";
 import { MAX_CONTEXT_APPS, digestOfSnapshot, designRevisionSigned, renderDesignAppSection, renderDesignRevisionChange, resolveDesignContext, revisionStoreRoot, type DesignContextResolution } from "../src/design-context.js";
@@ -34,6 +34,9 @@ const REGISTRY = {
   ],
 };
 
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
+
 describe("design context: 生效合同解析", () => {
   let dir: string, root: string, dataDir: string, storeRoot: string;
   const put = (rel: string, text = "x") => { mkdirSync(dirname(join(root, rel)), { recursive: true }); writeFileSync(join(root, rel), text); };
@@ -58,6 +61,14 @@ describe("design context: 生效合同解析", () => {
     storeRoot = revisionStoreRoot(dataDir);
   });
   afterEach(() => { rmSync(dir, { recursive: true, force: true }); });
+
+  it("尚未签发的应用遵循工作区 DESIGN.md 权威，不把生成物当来源", () => {
+    put("skills/platform/ui-design-refinement/targets.json", JSON.stringify({ ...REGISTRY, targets: [{ ...REGISTRY.targets[1], tokenAuthority: "design-md" }] }));
+    put("apps/policy-book/.design/DESIGN.md", DESIGN_MD);
+    const result = resolveDesignContext(root, { storeRoot, appIds: ["policy-book"] });
+    expect(result.contexts[0]).toMatchObject({ state: "unversioned", authority: "design-md", tokenEntries: ["apps/policy-book/.design/DESIGN.md"] });
+    expect(renderDesignAppSection(result)).toContain("不要手改 .design/design-tokens.css");
+  });
 
   it("DESIGN.md 权威的生效应用：入口是 DESIGN.md，并明确「改 DESIGN.md 再 generate，别手改生成的 CSS」；遗留权威与未签发的应用不带这句", () => {
     const made = draft("policy-book", { authority: "design-md" } as never);
@@ -233,6 +244,22 @@ describe("manager: 生效设计上下文注入", () => {
     await until(() => driver.turns.length === 1);
     return session.platformSessionId;
   };
+
+  it("普通问答目录只读借用平台合同，设计稿和工作区仍在原目录", async () => {
+    const made = draft();
+    activateRevision({ storeRoot, appId: "heji-web", revision: made.revision, expectedRevision: null, approvedBy: "张三" });
+    mgr.shutdown();
+    const root = join(ws, "skills/platform");
+    ws = join(dir, "Documents");
+    mkdirSync(ws);
+    mgr = new RuntimeSessionManager({ dataDir: join(dir, "rt-qa"), drivers: { codex: driver }, skipRecovery: true, designRevisionsRoot: storeRoot, platformSkills: { root } });
+    mgr.updateSettings({ workspaceRoots: [ws] }, "test");
+    await mgr.probe("codex");
+    const pid = await start("给主应用出一个设计稿");
+    expect(mgr.store.binding(pid)?.workspace).toBe(ws);
+    expect(mgr.store.events(pid).find(e => e.key === "platform-design:1")?.injection?.apps).toBe("heji-web r0001");
+    expect(driver.turns[0]!.args.prompt).toContain("只读");
+  });
 
   it("首轮注入就把「哪个应用哪一版合同在生效」和 token 入口带给模型", async () => {
     const made = draft();

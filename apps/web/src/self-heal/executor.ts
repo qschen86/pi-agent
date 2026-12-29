@@ -1,6 +1,7 @@
-/** 修复执行器：只在创建前择优；已创建的会话始终沿用原运行时。 */
+/** 修复执行器：只在创建前择优；部署额度中断可按同一策略接力原 worktree。 */
 import { DEFAULT_RUNTIME_PRIORITY, originOf, REQUIRED_FOR_CREATE, RUNTIME_KINDS, type CreateInput, type RuntimeKind, type RuntimeSessionManager } from "@pi-agent/runtime-sessions";
 import { filterQuotaWindowsForModel } from "../../../../packages/runtime-sessions/src/quota-resume.js";
+import { chooseModel, type BackgroundModels, type Scene } from "../background-models.js";
 import { resolveRuntimeDefaultModel } from "./risk-reviewers.js";
 import type { LaunchInput } from "./service.js";
 import type { ProviderBalance } from "../runtime-routes.js";
@@ -11,10 +12,12 @@ type Runtime = Pick<RuntimeSessionManager, "settings" | "profile" | "refreshRate
 };
 
 type LaunchDeps = {
+  backgroundModels?: BackgroundModels; scene?: Scene;
   runtime: Runtime; workspace: string;
   balances: (providers: string[]) => Promise<ProviderBalance[]>;
   log: (message: string) => void;
   now?: () => number;
+  execute?: (input: CreateInput) => Promise<Launched>;
 };
 type Launched = { sessionId: string; runtime?: string; model?: string; requestedModel?: string; effort?: string };
 
@@ -50,21 +53,31 @@ export async function launchPrioritizedSession(spec: {
     return { sessionId: binding.platformSessionId, ...(binding.runtimeKind ? { runtime: binding.runtimeKind } : {}), ...(binding.effectiveModel ? { model: binding.effectiveModel } : {}), ...(binding.requestedModel ? { requestedModel: binding.requestedModel } : {}), ...(binding.effectiveEffort || binding.requestedEffort ? { effort: binding.effectiveEffort || binding.requestedEffort } : {}) };
   }
   const settings = runtime.settings();
-  const order = [...new Set([...(settings.newSessionPreferences?.runtimePriority ?? []), ...DEFAULT_RUNTIME_PRIORITY])]
+  const disabledSet = new Set(settings.newSessionPreferences?.disabledRuntimes ?? []);
+  const configured = deps.scene && deps.backgroundModels?.order(deps.scene);
+  const order = configured?.map(c => c.runtime) ?? [...new Set([...(settings.newSessionPreferences?.runtimePriority ?? []), ...DEFAULT_RUNTIME_PRIORITY])]
     .filter((kind) => RUNTIME_KINDS.includes(kind));
+  const started = Date.now();
+  const reasons: string[] = [];
+  const record = (ok: boolean, kind = "", model?: string) => {
+    if (deps.scene) deps.backgroundModels?.record(deps.scene, started, kind, model, reasons, ok);
+  };
   const skipped: string[] = [];
   let reserved = false;
   const skip = (kind: RuntimeKind, reason: string) => {
+    reasons.push(kind + " " + (/额度|余额/.test(reason) ? "额度或余额不足" : "未通过创建检查"));
     skipped.push(`${kind}：${reason}`);
     deps.log(`${spec.label}执行器跳过 ${kind}：${reason}`);
   };
   for (const kind of order) {
+    if (disabledSet.has(kind)) { skip(kind, "已在设置中停用"); continue; }
     if (spec.excludeRuntimes?.includes(kind)) { skip(kind, "上一个会话因额度或服务问题中断，本次换用其他运行时"); continue; }
     const profile = runtime.profile(kind);
     if (!profile || profile.state !== "executable" || !profile.identity) { skip(kind, profile?.stateReason || "尚未就绪"); continue; }
     const missing = REQUIRED_FOR_CREATE.filter((c) => profile.capabilities[c]?.status !== "supported");
     if (missing.length) { skip(kind, `缺少能力 ${missing.join("、")}`); continue; }
-    const chosen = resolveRuntimeDefaultModel(kind, profile, settings);
+    const choice = configured?.find(c => c.runtime === kind);
+    const chosen = choice ? chooseModel(choice, profile, settings) : resolveRuntimeDefaultModel(kind, profile, settings);
     const allowed = settings.enabledModelsByRuntime?.[kind];
     if (!chosen || (allowed && !allowed.includes(chosen.model))) { skip(kind, "没有已启用的默认模型"); continue; }
     if (kind === "pi") {
@@ -108,9 +121,20 @@ export async function launchPrioritizedSession(spec: {
     catch (e) { skip(kind, (e as Error).message); continue; }
     deps.log(`${spec.label}执行器选择 ${kind}/${chosen.model}${chosen.effort ? `（${chosen.effort}）` : ""}；按运行时优先级，跳过 ${skipped.length} 项`);
     // 创建可能已产生副作用，失败不在这里切换运行时，交由平台对账和原有重试处理。
-    const created = await runtime.create(create, spec.actor);
-    return { sessionId: created.session.platformSessionId, runtime: kind, requestedModel: chosen.model, ...(created.session.effectiveModel ? { model: created.session.effectiveModel } : {}), ...(chosen.effort ? { effort: chosen.effort } : {}) };
+    try {
+      const launched = deps.execute ? await deps.execute(create) : await runtime.create(create, spec.actor).then(({ session }) => ({
+        sessionId: session.platformSessionId, runtime: kind, requestedModel: chosen.model,
+        ...(session.effectiveModel ? { model: session.effectiveModel } : {}), ...(chosen.effort ? { effort: chosen.effort } : {})
+      }));
+      record(true, kind, launched.model ?? chosen.model);
+      return launched;
+    } catch (e) {
+      reasons.push(kind + " 创建失败");
+      record(false, kind, chosen.model);
+      throw e;
+    }
   }
+  record(false);
   // 有运行时是因为「给用户留的额度」被跳过的：说清楚，自愈据此排到明天而不是记失败（其余运行时不可用也一样是等）
   throw new Error(reserved ? `${QUOTA_RESERVE_MARK}：${skipped.join("；")}` : `${spec.label}运行时暂时不可用，等待恢复后重试：${skipped.join("；")}`);
 }

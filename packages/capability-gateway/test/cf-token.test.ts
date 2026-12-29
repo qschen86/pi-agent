@@ -14,6 +14,8 @@ const groups=[
  {id:'1a71c399035b4950a1bd1466bbe4f420',name:'Workers Scripts Read'},
  {id:'e247aedd66bd41cc9193af0213416666',name:'Pages Read'},
  {id:'8d28297797f24fb8a0c332fe0866ec89',name:'Pages Write'},
+ {id:'b89a480218d04ceb98b4fe57ca29dc1f',name:'Account Analytics Read'},
+ {id:'9c88f9c5bce24ce7af9a958ba9c504db',name:'Analytics Read'},
  {id:'e6d2666161e84845a636613608cee8d5',name:'Zone Write'} // 不在平台清单里，不该被申请
 ];
 
@@ -43,14 +45,14 @@ it('用已登录的 cf 建令牌：只申请平台用到的权限组，账号级
  expect(createCall[createCall.indexOf('--name')+1]).toBe('pi-agent 平台令牌 2026-11-28');
  const policies=JSON.parse(createCall[createCall.indexOf('--policies')+1]) as {effect:string;permission_groups:{id:string}[];resources:Record<string,string>}[];
  // 每个权限组一条策略：账号级只点到这个账号，区域级只点到选中的区域。
- expect(policies).toHaveLength(6);
+ expect(policies).toHaveLength(8);
  const account=policies.filter(p=>Object.keys(p.resources).join()==='com.cloudflare.api.account.'+accountId);
  const zone=policies.filter(p=>Object.keys(p.resources).join()==='com.cloudflare.api.account.zone.'+zoneId);
- expect(account).toHaveLength(3);
- expect(zone).toHaveLength(3);
+ expect(account).toHaveLength(4);
+ expect(zone).toHaveLength(4);
  expect(policies.every(p=>p.effect==='allow'&&p.permission_groups.length===1&&Object.values(p.resources).join()==='*')).toBe(true);
- expect(account.map(p=>p.permission_groups[0].id).sort()).toEqual(['1a71c399035b4950a1bd1466bbe4f420','8d28297797f24fb8a0c332fe0866ec89','e247aedd66bd41cc9193af0213416666']);
- expect(zone.map(p=>p.permission_groups[0].id).sort()).toEqual(['4755a26eedb94da69e1066d98aa820be','82e64a83756745bbbb1c9c2701bf816b','c8fed203ed3043cba015a93ad1616f1f']);
+ expect(account.map(p=>p.permission_groups[0].id).sort()).toEqual(['1a71c399035b4950a1bd1466bbe4f420','8d28297797f24fb8a0c332fe0866ec89','b89a480218d04ceb98b4fe57ca29dc1f','e247aedd66bd41cc9193af0213416666']);
+ expect(zone.map(p=>p.permission_groups[0].id).sort()).toEqual(['4755a26eedb94da69e1066d98aa820be','82e64a83756745bbbb1c9c2701bf816b','9c88f9c5bce24ce7af9a958ba9c504db','c8fed203ed3043cba015a93ad1616f1f']);
  // 平台清单外的权限组（如 Zone Write）一律不申请。
  expect(JSON.stringify(policies)).not.toContain('e6d2666161e84845a636613608cee8d5');
 });
@@ -61,7 +63,7 @@ it('只选账号资源时不建区域级策略，只选区域时用账号兜底'
  expect(created.tokenId).toBe('d'.repeat(32));
  const createCall=only.calls.find(args=>args[3]==='create')!;
  const policies=JSON.parse(createCall[createCall.indexOf('--policies')+1]) as {resources:Record<string,string>}[];
- expect(policies).toHaveLength(3);
+ expect(policies).toHaveLength(4);
  expect(policies.every(p=>Object.keys(p.resources)[0]==='com.cloudflare.api.account.'+accountId)).toBe(true);
  expect(await only.cli.accountOf(['zone:'+zoneId])).toBe(accountId);
  expect(await only.cli.accountOf(['account:'+accountId,'zone:'+zoneId])).toBe(accountId);

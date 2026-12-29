@@ -1,5 +1,14 @@
-import {CapabilityGateway,GatewayStore,FileVault} from '@pi-agent/capability-gateway';
-import { loadPrivacyConfigFile, PrivacyGuardEngine, savePrivacyConfigFile, type PrivacyConfig } from '@pi-agent/privacy-guard';
+import { DigestError, digestError } from './mail-digest-error.js';
+import { modelSummarizer } from './mail-digest-model.js';
+import { MailDigest } from './mail-digest.js';
+import { mountBrowserSubscriptions } from './browser-subscriptions/index.js';
+import { publishMailDigest } from './mail-digest-notification.js';
+import * as local from './local-collections.js';
+import { registerRuntimeAttachments } from './runtime-attachment-collections.js';
+import { registerCommunications } from './communications-local-collections.js';
+import { registerFootprints } from './footprints-local-collections.js';
+import {LocalDataRegistry,CapabilityGateway,GatewayStore,FileVault} from '@pi-agent/capability-gateway';
+import { parsePrivacyConfigJson, PrivacyConfigError, PrivacyGuardEngine, type PrivacyConfig } from '@pi-agent/privacy-guard';
 import {mountCapabilityRoutes} from './capability-routes.js';
 import {redact as redactCapabilityText} from '../../../packages/runtime-sessions/src/redact.js';
 import type { ReleaseService } from './ui-preview-release.js';
@@ -25,6 +34,12 @@ import { mountPublicMemoryRoutes } from './memory/public/routes.js';
 import { PipelineService, needsInstantIntake, pendingCountsOf, pipelineRoot } from './memory/public/pipeline/service.js';
 import { memoryHeldNotice, memoryPendingNotice } from './memory/public/pending-notice.js';
 import { MemoryHarnessService } from './memory/harness/service.js';
+import type { AttentionItem } from './memory/harness/metrics.js';
+import { MemoryAlignmentService } from './memory/alignment/service.js';
+import { createRuntimeReader } from './memory/alignment/readers.js';
+import { mountMemoryAlignmentRoutes } from './memory/alignment/routes.js';
+import { VERDICT_FILE } from './memory/alignment/prompts.js';
+import { launchPrioritizedSession } from './self-heal/executor.js';
 import { mountMemoryHarnessRoutes } from './memory/harness/routes.js';
 import { turnOrigin } from './development-harness/changes.js';
 import { watchQuotaRecovery } from './runtime-quota-notifications.js';
@@ -61,7 +76,11 @@ import type { PickFolderInput } from "./console.js";
 import { NOTE_IMAGE_MAX_BYTES, NOTE_DOCUMENT_MAX_BYTES, NoteDocumentError, type NoteImage } from "./notes.js";
 import { noteCalendarEvents, eventsInRange } from "./calendar.js";
 import { pendingRepeatLabel, pendingScheduleHint } from "./note-schedule-pending.js";
-import { beijingDateKey, beijingDayStartMs } from "./platform-time.js";
+import { validTimeZone, zoneDateKey, zoneDayStartMs } from "./platform-time.js";
+import { adoptDeviceTimeZone, loadScheduleTimeZone, scheduleTimeZone, scheduleTimeZoneState, setScheduleTimeZone } from "./schedule-time-zone.js";
+// 待办 / 日程的「今天」按实例「日程时区」（默认北京时间；schedule-time-zone.ts）。
+const beijingDayStartMs = (day: string) => zoneDayStartMs(day, scheduleTimeZone());
+const beijingDateKey = (value: Date) => zoneDateKey(value, scheduleTimeZone());
 import type { DeepSeekRuntimeSession } from "./deepseek-usage.js";
 import { readBilling, todayCost } from "./platform-billing.js";
 import { STATS_DEFAULT_DAYS, STATS_MAX_DAYS, StatsService } from "./stats.js";
@@ -75,11 +94,13 @@ import { createDesignDriftChecker, withDesignDriftStats } from "./design-drift-c
 import { createDesignMwgChecker, designMwgOverview, withDesignMwgStats } from "./design-mwg-checker.js";
 import { BaselineCaptures, compareWithBaselines, mountDesignBaselines, summarizeCompare } from "./design-baselines.js";
 import { ManualDesignReviews, createDesignVisualReviewer, mountDesignVisualReview } from "./design-visual-review.js";
+import { designGuidance, recordDesignOpinions } from "./design-outcomes.js";
+import { compareApproved } from "./design-fidelity.js";
 import { createDesignPolishChecker } from "./design-polish-checker.js";
 import { createDesignPreviewChecker, mountDesignCandidateShots } from "./design-preview-checker.js";
 import { PREVIEW_REVIEW_CONFIG_BASE, PREVIEW_REVIEW_RUNTIMES, createPreviewReviewer, requireImageSeat } from "./design-preview-review.js";
 import { resolveRuntimeSeat } from "./self-heal/risk-reviewers.js";
-import { RuntimeAuthFlowManager, allowlistedEnv, readDesignDriftEvents, revisionStoreRoot, summarizeDesignDrift, type RuntimeKind, type RuntimeSessionManager, type UsageRecord } from "@pi-agent/runtime-sessions";
+import { RuntimeAuthFlowManager, RUNTIME_KINDS, allowlistedEnv, originOf, readDesignDriftEvents, revisionStoreRoot, summarizeDesignDrift, type RuntimeKind, type RuntimeSessionManager, type UsageRecord } from "@pi-agent/runtime-sessions";
 import { diagnosticsDir } from "./diagnostics/server-diagnostics.js";
 import { mountRuntimeRoutes, type RuntimeAuthCapability, type RuntimeAuthService } from "./runtime-routes.js";
 import { mountUploadRequestDiagnostics } from "./upload-diagnostics.js";
@@ -95,7 +116,7 @@ import { NoteReminders, scanNoteReminders } from "./note-reminders.js";
 import type { NativeNotifications } from "./native-notifications.js";
 import { mountNativeNotificationRoutes } from "./native-notification-routes.js";
 import { fcmFromServiceAccount } from "./native-fcm.js";
-import { mountAndroidReleaseRoutes } from "./android-release-routes.js";
+import { localAndroidRelease, mountAndroidReleaseRoutes } from "./android-release-routes.js";
 import { resolveAndroidConfig } from "./android-config.js";
 import { loadProbeKey, mountLanNetworkRoute, probePort } from "./lan-probe.js";
 import { mountHostStatsRoute } from "./host-stats.js";
@@ -104,10 +125,10 @@ import { designContracts, loadRevisionsModule, mountDesignContracts } from "./de
 import { mountDesignOverview, readAcceptedFindings } from "./design-overview.js";
 import { appendDesignTurn } from "./design-sessions.js";
 import { aiJobViews, mountDesignAiJobs, reconcileAiJobs, watchAiJobs, type AiJobRevisions, type AiJobSession, type AiJobSessions } from "./design-ai-jobs.js";
-import { carryUpgradeGrants, grantLandingText, mountDesignGrants, sessionGrantViews, watchDesignGrants, type GrantRevisions, type UpgradeAwareSessions } from "./design-grants.js";
+import { carryUpgradeGrants, grantView, readGrants, grantLandingText, mountDesignGrants, sessionGrantViews, watchDesignGrants, type GrantRevisions, type UpgradeAwareSessions } from "./design-grants.js";
 import { auditTurn, watchDeployGrantAudit, type DeployRequestLike } from "./design-grant-audit.js";
 import { RevisionShots, mountRevisionShots } from "./design-revision-shots.js";
-import { mountSecurityHarness } from "./security-harness.js";
+import { mountSecurityHarness, privacyConfigView } from "./security-harness.js";
 import type { CodexResetService } from "./codex-reset/service.js";
 import { mountCodexResetRoutes } from "./codex-reset/routes.js";
 import type { RuntimeUpdatesService } from "./runtime-updates/service.js";
@@ -124,22 +145,19 @@ import { ArtifactTagger } from './artifact-tagging.js';
 import { mountArtifactCollectionRoutes } from './artifact-collection-routes.js';
 import { checkPreviewFile, readPreviewFile, temporaryFileReferences } from './file-preview.js';
 import {EvalArtifacts, EVAL_CSP, evalEtag} from './eval-artifacts.js';
-import { StockLedger } from './stock-ledger.js';
 import { authenticateApiRequest } from './device-auth.js';
 import { anonymousDevicePairRequest, mountDevicePairRoutes } from './device-pair-routes.js';
 import { RemoteConnectStore } from './remote-connect-store.js';
 import { RemoteConnectService } from './remote-connect-service.js';
 import { mountRemoteConnectRoutes } from './remote-connect-routes.js';
-import { mountStockLedgerRoutes } from './stock-ledger-routes.js';
 import { NavigationPreferences, NavigationPreferencesError } from './navigation-preferences.js';
-import { LedgerChatService } from './ledger-chat.js';
 import type { ModelInvocationPort } from '@pi-agent/model-port';
 import { ArtifactShares } from './artifact-shares.js';
 import { isSharePath, mountShareRoutes } from './share-routes.js';
 import { challengeShareExtension } from './challenge-share.js';
 import { appData } from './app-data.js';
 import { AppSwitchError, AppSwitches } from './app-switches.js';
-import { appOfArtifact, isPathOfApps } from './app-manifest.mjs';
+import { appById, appOfArtifact, isPathOfApps } from './app-manifest.mjs';
 import { ChallengeStore } from './challenge-store.js';
 import { mountChallengeRoutes } from './challenge-routes.js';
 import { ChallengeSample } from './challenge-sample.js';
@@ -147,11 +165,6 @@ import { ARTIFACT_SAMPLES, SAMPLE_MODE_JS, sampleOf, withSampleScript } from './
 import { FootprintStore, mountFootprintRoutes } from './footprints-store.js';
 import { ChallengeIconService } from './challenge-icon.js';
 import { ChallengePoemService } from './challenge-poem.js';
-import { WrongBookStore } from './wrong-book-store.js';
-import { WrongBookService } from './wrong-book-service.js';
-import { mountWrongBookRoutes } from './wrong-book-routes.js';
-import { PolicyBookService, PolicyBookStore, policyBookFile } from './policy-book.js';
-import { mountPolicyBookRoutes } from './policy-book-routes.js';
 import { mountDiagramRoutes, type PlantUmlRenderer } from './diagram-render.js';
 import { GameCompanionError, GameCompanionService } from './game-companion.js';
 import type { ServerDiagnostics } from './diagnostics/server-diagnostics.js';
@@ -164,6 +177,7 @@ import { managedRepairRequiresWorktree } from './development-harness/managed-wor
 import { mountDevelopmentHarness } from './development-harness/routes.js';
 import { resolveRepoRoot } from './repo-root.js';
 import { SHOT_NAME as SITE_SHOT_NAME } from './heji-site-history.js';
+import { pushHejiTraffic } from './heji-traffic-wiring.js';
 import { markEdition } from './i18n.js';
 
 const PUBLIC_DIR = join(dirname(fileURLToPath(import.meta.url)), "../public");
@@ -272,19 +286,15 @@ export function reconcileSessionNoteRefs(svc: ConsoleService, runtime: RuntimeSe
   } catch (e) { console.error("会话关联待办对账失败：", e); return 0; }
 }
 
-export function createWebApp(svc: ConsoleService, options: { port?: number; dataDir?: string; googleCalendar?: GoogleCalendarService; googleSync?: GoogleCalendarSync; publicHosts?: string[]; login?: LoginOptions; runtime?: RuntimeSessionManager; runtimeAuth?: RuntimeAuthService; rooms?: RoomService; revealFile?: (absPath: string) => Promise<void>; deployQueue?: DeployQueue; verifyService?: VerifyService; platformReports?: (body: Record<string, unknown>) => Promise<unknown>; sessionSyncEnabled?:boolean;sessionSyncJournal?:SessionSyncJournal;shutdownSignal?:AbortSignal;submissionsServing?:()=>Promise<boolean>;proxyPort?:number;codexReset?:CodexResetService;runtimeUpdates?:RuntimeUpdatesService; webPush?: WebPushConfig; staticCompression?:boolean;staticEncodingDir?:string;staticReleaseDir?:string; shareFile?: string; evalDir?: string; gameCompanion?: GameCompanionService; plantUml?: PlantUmlRenderer;
-  /** 股票页左侧记账助手用的模型端口（默认 DeepSeek Flash + 高推理；不传则页面提示暂时不可用） */
-  ledgerChatPort?: ModelInvocationPort;
+export function createWebApp(svc: ConsoleService, options: { port?: number; dataDir?: string; googleCalendar?: GoogleCalendarService; googleSync?: GoogleCalendarSync; publicHosts?: string[]; deviceAuth?: AuthSessions; login?: LoginOptions; runtime?: RuntimeSessionManager; runtimeAuth?: RuntimeAuthService; rooms?: RoomService; revealFile?: (absPath: string) => Promise<void>; deployQueue?: DeployQueue; ciQueues?: readonly DeployQueue[]; verifyService?: VerifyService; platformReports?: (body: Record<string, unknown>) => Promise<unknown>; sessionSyncEnabled?:boolean;sessionSyncJournal?:SessionSyncJournal;shutdownSignal?:AbortSignal;submissionsServing?:()=>Promise<boolean>;proxyPort?:number;codexReset?:CodexResetService;runtimeUpdates?:RuntimeUpdatesService; webPush?: WebPushConfig; staticCompression?:boolean;staticEncodingDir?:string;staticReleaseDir?:string; shareFile?: string; evalDir?: string; mailDigestPort?: import('@pi-agent/model-port').ModelInvocationPort; gameCompanion?: GameCompanionService; plantUml?: PlantUmlRenderer;
   /** 心愿挑战岛打卡纪念卡小诗（默认 DeepSeek Flash，关闭推理）。 */
   challengePoemPort?: ModelInvocationPort;
   /** 心愿挑战岛「自动配一个图标」：按名字挑一个 emoji（默认 DeepSeek Flash，关闭推理）。 */
   challengeIconPort?: ModelInvocationPort;
-  /** 错题本：识图、出题、验题、讲解共用的模型端口；不传就只能浏览已有数据。 */
-  wrongBookPort?: ModelInvocationPort;
+  browserSubscriptionPort?: ModelInvocationPort;
   /** 应用界面 AI 视觉评审（设计 harness WP9）：看图模型，用量记「平台 · 视觉评审」；不配就不启用。 */
+  backgroundRouter?: import("./background-router.js").BackgroundRouter;
   designReviewPort?: ModelInvocationPort;
-  /** 家庭保单：截图识别（抄字段，不直接入库）；不传就只能手填。 */
-  policyBookPort?: ModelInvocationPort;
   /** 可选应用开关（设置里启用 / 关闭）：edition 'full' 是完整实例（默认全开，保持现状）；'homebrew' 是公开版（默认只开基础）。不传按完整实例。 */
   openSourceRelease?: ReleaseService;
   /** 开源发布 → 官网 heji.pro 同步（只在维护实例里有） */
@@ -302,8 +312,10 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
   /** V1.4 故障诊断：请求 ID、服务端事件、前端事件与证据包（main.ts 创建；不传则只有请求 ID） */
   memorySyncEnabled?: boolean; diagnostics?: ServerDiagnostics; cacheAlerts?: CacheAlertService;
   /** 可逆隐私脱敏引擎与配置文件路径（默认落在宿主机 shell 数据目录，0600 权限） */
-  privacy?: { engine: PrivacyGuardEngine; configFile?: string } } = {}): Hono & { appSwitches: AppSwitches | null; remoteConnect: RemoteConnectService | null } {
+  privacy?: { engine: PrivacyGuardEngine; configFile?: string } } = {}): Hono & { appSwitches: AppSwitches | null; remoteConnect: RemoteConnectService | null; memoryAlignment: MemoryAlignmentService | null } {
   const app = new Hono();
+  // 实例「日程时区」：数据目录里有设置就用，没有就是北京时间。
+  { const dir = options.dataDir ?? svc.dataDir; if (dir) loadScheduleTimeZone(join(dir, "schedule-time-zone.json")); }
   if (options.runtime && svc.serviceNotifications) watchQuotaRecovery(options.runtime, svc.serviceNotifications, options.shutdownSignal);
   // 日历服务按需创建：通知等测试替身没有 dataDir，不应因为无关接口而报错。
   let googleCalendar: GoogleCalendarService | undefined = options.googleCalendar;
@@ -353,16 +365,11 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
 
   const staticRelease=new StaticRelease(options.staticReleaseDir??join(PUBLIC_DIR,'.release'));
   const artifacts = new ArtifactLibrary();
-  // 股票账户记账：页面与 agent 共用一套接口；写入后通过站内 SSE 让其它标签页刷新。
-  // 只实现了部分方法的测试替身可能没有 dataDir；那种装配不挂记账接口，不影响生产。
   const ledgerDir = options.dataDir ?? svc.dataDir;
   // 产物里的「我的」内容：图片 / 视频 / md / html 打标签收进来，条目只记来源。
   const artifactCollections = ledgerDir ? new ArtifactCollections(appData(ledgerDir, 'artifacts').path('artifact-collections.json')) : null;
   const artifactTagger = options.artifactTagPort ? new ArtifactTagger(options.artifactTagPort) : null;
-  const stockLedger = ledgerDir && options.appSwitches?.edition !== 'homebrew'
-    ? new StockLedger(appData(ledgerDir, 'ledger').path('stock-ledger.json'), () => svc.emit('update', { sessionId: '', kind: 'ledger' }))
-    : null;
-  // 心愿挑战岛：打卡记录、照片、积分都落在 Mac Mini 的数据目录，换设备不会丢。
+  // 心愿挑战岛：打卡记录、照片、积分都落在 主机 的数据目录，换设备不会丢。
   const challenge = ledgerDir ? new ChallengeStore(ledgerDir) : null;
   // 年度足迹：手机扫描相册后把坐标点同步过来，电脑 / 其它设备只读展示同一份。
   const footprints = ledgerDir ? new FootprintStore(ledgerDir) : null;
@@ -373,9 +380,42 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
   // 一级导航偏好是账号级配置：保存到服务端数据目录，登录的其它设备读取同一份。
   // 可选应用开关：同样是实例级配置，关闭只隐藏入口、拒绝请求、停后台任务，不删数据。
   const appSwitchEdition = options.appSwitches?.edition ?? 'full';
+  if (appSwitchEdition === 'homebrew') svc.serviceNotifications?.setSceneAvailable('browser-subscription', false);
   const appSwitches = ledgerDir ? new AppSwitches(appData(ledgerDir, 'shell').path('app-switches.json'), { edition: appSwitchEdition, defaultOn: appSwitchEdition === 'full' ? 'all' : 'core' }) : null;
   const navigationPreferences = ledgerDir ? new NavigationPreferences(appData(ledgerDir, 'shell').path('navigation.json')) : null;
+  const localData = new LocalDataRegistry(id=>!!appById(id) && !!appSwitches?.enabled(id) && !options.shutdownSignal?.aborted);
+  const attachmentHistory = options.runtime && registerRuntimeAttachments(localData, options.runtime);
+  if (options.runtime) {
+    const runtime=options.runtime;
+    if (svc.notes) local.registerNotes(localData,svc,runtime);
+    localData.register({app:'runtime-sessions',name:'sessions',title:'会话目录',sensitive:true,
+      fields:['platformSessionId','title','runtimeKind','mode','status','archived','createdAt','updatedAt'],
+      rows:()=>runtime.store.allBindings().filter(b=>b.sourceMode==='platform-managed'&&!b.evaluation&&!b.roomRef)});
+    if (svc.callLog) localData.register({app:'resources',name:'usage',title:'资源用量 模型调用记录',sensitive:true,
+      fields:['at','service','capability','role','model','ok','errorClass','tokens'],rows:()=>svc.callLog.read()});
+    if (svc.serviceNotifications) {
+      localData.register({app:'notifications',name:'inbox',title:'通知服务 历史通知',sensitive:true,
+        fields:['id','app','title','body','seq','at'],rows:()=>{
+          const rows = svc.serviceNotifications.list(undefined,100);
+          for (let page=rows;page.length===100;) {
+            page=svc.serviceNotifications.list(page[0].seq,100);
+            rows.push(...page);
+          }
+          return rows.sort((a,b)=>b.seq-a.seq);
+        }});
+      localData.register({app:'notifications',name:'scenes',title:'通知场景 开关',fields:['id','name','enabled'],
+        rows:()=>svc.serviceNotifications.settings().scenes,
+        writes:{update:{fields:['enabled'],run:(id,d)=>{svc.serviceNotifications.setScene(id,d.enabled);}}}});
+    }
+  }
+  if (navigationPreferences) localData.register({app:'shell',name:'navigation',title:'设置 导航偏好',fields:['id','label','position'],
+    rows:()=>navigationPreferences.get().items});
+  if (challenge) local.registerChallenge(localData,challenge);
+  if (artifactCollections) local.registerArtifacts(localData,artifactCollections);
+  if (footprints) registerFootprints(localData,footprints);
   const diagnostics = options.diagnostics;
+  if (diagnostics) localData.register({app:'deploy-ops',name:'findings',title:'诊断 故障 发现',sensitive:true,
+    fields:['id','status','component','summary','occurrences','sessions','firstSeen','lastSeen','noteId'],rows:()=>diagnostics.findings.all()});
   diagnostics?.attachRelease(() => staticRelease.manifest);
   // 诊断待办不进推荐整理器的合并池，直接成为单条推荐（V1.4 §7.2）
   if (diagnostics) svc.noteIterations.setDirectSingles((noteId) => diagnostics.findings.noteIds().has(noteId) || (diagnostics.errorStatsNoteIds?.().has(noteId) ?? false));
@@ -401,12 +441,12 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     enabled: () => !!options.runtime?.settings().publicControl
   });
   // V2.8：每次登录一个随机 token，服务端可让它过期、单独吊销（旧的密码派生固定 token 不再有效）
-  const auth = options.login ? new AuthSessions({
+  const auth = options.deviceAuth ?? (options.login ? new AuthSessions({
     password: options.login.password,
     ...(options.login.sessionFile ? { file: options.login.sessionFile } : {}),
     ...(options.login.sessionTtlMs ? { ttlMs: options.login.sessionTtlMs } : {}),
     ...(options.login.sessionIdleMs ? { idleMs: options.login.sessionIdleMs } : {})
-  }) : undefined;
+  }) : undefined);
   // 验收登录态：上个进程没来得及作废的一律作废；本进程按会话签发、由平台浏览器写进自己的 Cookie，模型拿不到令牌。
   if (auth) {
     const swept = auth.revokeAllAcceptance("服务启动清扫");
@@ -570,6 +610,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     store: new RemoteConnectStore(remoteFile),
     targetOrigin: `http://127.0.0.1:${port}`,
     ...(auth ? { auth } : {}),
+    ...(options.appSwitches?.edition === 'homebrew' ? { webPairingOrigin: 'https://relay.heji.pro' } : {}),
   }) : null;
   if (remoteConnect) {
     mountRemoteConnectRoutes(app, remoteConnect);
@@ -626,6 +667,10 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
   const grantNotify = (sessionId: string, key: string, text: string) => { try { options.runtime?.recordSystemNotice(sessionId, { idempotencyKey: key.replace(/[^A-Za-z0-9_-]/g, '-').slice(0, 80), text }, 'platform'); } catch { /* 会话不在了就不提示 */ } };
   mountDesignGrants(app, designControl, { candidatesDir: ledgerDir ? join(diagnosticsDir(ledgerDir), "design-candidates") : null, storeRoot: contractStore, sessions: aiJobSessions, revisions: grantRevisions, actor: (c) => authId(c) ?? (isPublic(c) ? 'public' : 'local'), notify: grantNotify });
   if (options.runtime && aiJobSessions && contractStore) {
+    if (ledgerDir && typeof options.runtime.setDesignFeedback === "function") {
+      const dir = join(diagnosticsDir(ledgerDir), "design-candidates");
+      options.runtime.setDesignFeedback({ record: (turn) => recordDesignOpinions(dir, turn), guidance: (ids) => designGuidance(dir, ids) });
+    }
     if (typeof options.runtime.setDesignGrantsProvider === 'function') options.runtime.setDesignGrantsProvider((id) => {
       // 问答阶段确认的稿子：「开始改」后授权跟到新会话（v4.37 问答出稿）
       try { carryUpgradeGrants(contractStore, id, aiJobSessions as unknown as UpgradeAwareSessions); } catch { /* 迁不动就按原会话读 */ }
@@ -636,13 +681,22 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     options.shutdownSignal?.addEventListener('abort', stopGrants, { once: true });
     // 第二批（观察期只记录不拦）：回合末核对改界面有没有授权；部署请求逐个核对一次，结果写台账并在发起会话里留一句。
     if (typeof options.runtime.setDesignGrantAuditor === 'function') options.runtime.setDesignGrantAuditor((input) => auditTurn({ storeRoot: contractStore, baselinesDir: designBaselineDir, input }));
-    const deployQueue = options.deployQueue;
-    if (deployQueue?.rawRequests) {
-      const stopDeployAudit = watchDeployGrantAudit({ storeRoot: contractStore, readRequests: () => (deployQueue.rawRequests?.() ?? []) as DeployRequestLike[], notify: grantNotify });
+    const auditQueues = [options.deployQueue, ...(options.ciQueues ?? [])].filter(q => q?.rawRequests);
+    if (auditQueues.length) {
+      const stopDeployAudit = watchDeployGrantAudit({ storeRoot: contractStore, readRequests: () => {
+        const all = options.runtime?.store.allBindings() ?? [];
+        const platformOf = new Map(all.flatMap((b) => (b.nativeSessionId ? [[b.nativeSessionId, b.platformSessionId] as const] : [])));
+        return auditQueues.flatMap(queue => queue?.rawRequests?.() ?? []).map((q) => ({ ...q, ...(q.notifySession && platformOf.has(q.notifySession) ? { notifySession: platformOf.get(q.notifySession) } : {}) })) as DeployRequestLike[];
+      }, notify: grantNotify });
       options.shutdownSignal?.addEventListener('abort', stopDeployAudit, { once: true });
     }
   }
   mountDesignOverview(app, designControl, { root: DESIGN_ROOT, storeRoot: contractStore, diagnosticsDir: ledgerDir ? diagnosticsDir(ledgerDir) : null, whenIdleDir: join(process.env["PI_AGENT_GUI_ROOT"] ?? join(homedir(), ".pi-agent-gui"), "when-idle"), contracts: () => designContracts(DESIGN_ROOT, contractStore),
+    activeGrants: (contracts) => {
+      const revisions = new Map(contracts.map((c) => [c.appId, c.activeRevision]));
+      return new Set(readGrants(contractStore).filter((g) => g.status === "active" && revisions.has(g.appId)
+        && grantView(g, revisions.get(g.appId)!).valid).map((g) => g.id));
+    },
     aiJobs: { reconcile: async () => { if (aiJobSessions && contractStore) reconcileAiJobs({ storeRoot: contractStore, sessions: aiJobSessions, revisions: await aiJobRevisions(), onDraft: onAiDraft }); }, list: () => aiJobViews(contractStore, aiJobSessions) },
     sessionTitle: (id) => { try { const t = options.runtime?.store.binding(id)?.title; return typeof t === 'string' && t.trim() ? t.trim() : undefined; } catch { return undefined; } } });
   app.post('/api/auth/device-session/renew', c => {
@@ -688,6 +742,13 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     return c.json({ ok: true });
   });
   mountDiagnosticsRoutes(app, diagnostics);
+  // 主机清理会枚举并永久删除本机文件，远程只读设备不可调用。
+  app.use("/api/self-heal/host-guard/cleanup/*", async (c, next) => {
+    if (isPublic(c) && (!authId(c) || !options.runtime?.settings().publicControl)) {
+      return c.json({ error: "需要平台控制权限才能清理硬盘", code: "RT_FORBIDDEN" }, 403);
+    }
+    return next();
+  });
   mountSelfHealRoutes(app, diagnostics);
   // harness 成绩单（docs/requirements/harness-scorecard）：只读——状态、最近 7 天滚动预览、上一份发出的周成绩单
   app.get("/api/harness-scorecard", (c) => {
@@ -759,8 +820,12 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     });
   }
 
+  let gatewayAccess: (() => CapabilityGateway) | undefined;
+  let pushDailyReport: ((notice: { id: string; title: string; body: string; url: string }) => void) | undefined;
   const openSourceRelease = options.openSourceRelease;
   if (appSwitchEdition === 'full' && openSourceRelease) {
+    if (openSourceRelease.localJobs) localData.register({app:'open-source-release',name:'jobs',title:'开源发布 本地任务',fields:['id','version','phase','startedAt','run'],
+      rows:()=>openSourceRelease.localJobs!()});
     // 管理员 = 浏览器密码登录，或经浏览器登录批准配对的设备（device-pair-routes 要求浏览器会话才能配对），
     // 以及不对外暴露的本地控制台。只认浏览器 cookie 会让手机上的原生 App 只能看到 403。
     const authorizeRelease = (c: Context) => {
@@ -773,7 +838,11 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
       catch (error) { return c.json({ error: String((error as Error).message).split('\n')[0]?.slice(0, 400) }, 409); }
     };
     app.get('/api/open-source-release', c => releaseRequest(c, () => openSourceRelease.status()));
-    app.post('/api/open-source-release/analyze', c => releaseRequest(c, () => openSourceRelease.inspect(true)));
+    app.post('/api/open-source-release/analyze', c => releaseRequest(c, async () => {
+      const raw = await c.req.text();
+      const repairId: unknown = raw ? JSON.parse(raw)?.repairId : undefined;
+      return repairId === undefined ? openSourceRelease.inspect(true) : openSourceRelease.inspect(true, false, repairId);
+    }));
     app.post('/api/open-source-release/publish', c => releaseRequest(c, async () => {
       const body = await c.req.json<{ id?: string; selected?: unknown }>();
       return openSourceRelease.approve(body.id, body.selected);
@@ -837,20 +906,37 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
   // Communications never inherit anonymous local or public-history access.
   if (ledgerDir && appSwitchEdition === 'full') {
     const commAuth = (c: Context) => auth ? authenticateApiRequest(auth, c.req.header('authorization') ?? (getCookie(c, DEVICE_SESSION_COOKIE) ? `Bearer ${getCookie(c, DEVICE_SESSION_COOKIE)}` : undefined), getCookie(c, SESSION_COOKIE)) : undefined;
-    mountCommunicationsRoutes(app, new CommunicationsStore(appData(ledgerDir, 'communications').path('communications')), {
+    const communications = new CommunicationsStore(appData(ledgerDir, 'communications').path('communications'), Date.now, () => undefined);
+    registerCommunications(localData,communications);
+    mountCommunicationsRoutes(app, communications, {
       // Local console access follows the same trust boundary as other local APIs.
       reader: c => !isPublic(c) || commAuth(c)?.ok === true,
       device: c => { const result = auth && authenticateApiRequest(auth, c.req.header('authorization'), undefined); return result && result.ok && result.source === 'bearer' && result.record.kind === 'device' ? result.record.id : undefined; }
     });
   }
   const androidConfig: ReturnType<typeof resolveAndroidConfig> = appSwitchEdition === 'full' ? resolveAndroidConfig(process.env, ledgerDir) : {};
+  if (androidConfig.releaseDir) localData.register({app:'android',name:'release',sensitive:false,title:'Android 正式版本 更新说明',
+    fields:['versionCode','versionName','minSdk','notes'],rows:async()=>{
+      const release=await localAndroidRelease(androidConfig.releaseDir!);
+      return release?[release]:[];
+    }});
   mountAndroidReleaseRoutes(app, { dir: androidConfig.releaseDir, isPublic, serviceNotifications: svc.serviceNotifications, canRead: c => !!authId(c) && (!isPublic(c) || !!(options.runtime?.settings().publicHistory || options.runtime?.settings().publicControl)) });
   // V3.52：局域网直连识别。探针本身在 main.ts 里监听；这里只给已登录设备读取候选地址、端口与验证密钥。测试不带数据目录时不开。
   if (ledgerDir) mountLanNetworkRoute(app, { canRead: c => !!authId(c) && (!isPublic(c) || !!(options.runtime?.settings().publicHistory || options.runtime?.settings().publicControl)), key: loadProbeKey(ledgerDir), port: probePort(process.env), appPort: lanAppPort(process.env) });
-  // 连接状态弹层里的 Mac Mini 资源占比与网速；与局域网探测同一读取权限。
+  // 连接状态弹层里的 主机 资源占比与网速；与局域网探测同一读取权限。
   mountHostStatsRoute(app, { canRead: c => !!authId(c) && (!isPublic(c) || !!(options.runtime?.settings().publicHistory || options.runtime?.settings().publicControl)) });
   if (ledgerDir) {
     let capabilityGateway:CapabilityGateway|undefined;
+    if (appSwitchEdition === 'full' && svc.serviceNotifications) {
+      mountBrowserSubscriptions(app, {
+        file: appData(ledgerDir, 'web-x').path('browser-subscriptions', 'subscriptions.sqlite'),
+        registry: localData, inbox: svc.serviceNotifications, port: options.browserSubscriptionPort,
+        enabled: () => !!appSwitches?.enabled('web-x'),
+        allowed: (c: Context, write: boolean) => !isPublic(c) || !!(options.runtime?.settings().publicControl ||
+          (!write && options.runtime?.settings().publicHistory)),
+        serving: options.submissionsServing, signal: options.shutdownSignal,
+      });
+    }
     const gateway=()=>{
       if(!capabilityGateway){
         const root=appData(ledgerDir,'resources').path('capability-gateway');
@@ -859,8 +945,47 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
       }
       return capabilityGateway;
     };
+    const mailDigest = new MailDigest(appData(ledgerDir,'resources').path('mail-digest.json'), gateway,
+      report => publishMailDigest(report, svc.serviceNotifications, pushDailyReport),
+      options.mailDigestPort ? modelSummarizer(options.mailDigestPort) : undefined);
+    const digestBody = (c: Context) => c.req.json().catch(() => { throw new DigestError('INVALID_RULES'); });
+    const digestRequest = async (c: Context, work: () => Promise<object>, respondAsync = false) => {
+      c.header('Cache-Control','private, no-store');
+      if (isPublic(c) && !options.runtime?.settings().publicControl) return c.json({ error: '需要控制权限' },403);
+      try {
+        const result = await work();
+        const pending = respondAsync && (('previewRequest' in result &&
+          (result.previewRequest as { status?: string } | undefined)?.status === 'pending') || ('importRequest' in result &&
+          (result.importRequest as { status?: string } | undefined)?.status === 'pending'));
+        return c.json(result, pending ? 202 : 200);
+      } catch (error) {
+        const failure = digestError(error);
+        return c.json({ code: failure.code, error: failure.message }, failure.status);
+      }
+    };
+    app.get('/api/mail-digest', c => digestRequest(c, () => {
+      const requestId = c.req.query('previewRequestId');
+      return requestId ? mailDigest.previewStatus(requestId) : mailDigest.view();
+    }));
+    app.post('/api/mail-digest/preview', c => {
+      const respondAsync = c.req.header('Prefer')?.toLowerCase() === 'respond-async';
+      return digestRequest(c, async () => {
+        const raw = await digestBody(c);
+        return respondAsync ? mailDigest.startPreview(raw) : mailDigest.preview(raw);
+      }, respondAsync);
+    });
+    app.post('/api/mail-digest/configure', c => digestRequest(c, async () => mailDigest.configure(await digestBody(c))));
+    app.post('/api/mail-digest/retry', c => digestRequest(c, async () => mailDigest.retry()));
+    app.post('/api/mail-digest/imports/retry', c => digestRequest(c, async () => mailDigest.startImportRetry(), true));
+    // Existing serving predicate prevents blue/green duplicate generation. No predicate: no background work.
+    if (options.submissionsServing) {
+      const timer = setInterval(() => { void options.submissionsServing!().then(async active => { if (active) await mailDigest.tick(); }).catch(() => {}); }, 60000);
+      timer.unref();
+      options.shutdownSignal?.addEventListener('abort', () => clearInterval(timer), { once: true });
+    }
     // Initialize storage only when an enabled session or connection-management request needs it.
-    options.runtime?.setCapabilityGateway(gateway);
+    options.runtime?.setCapabilityGateway(gateway,localData);
+    gatewayAccess = gateway;
     mountCapabilityRoutes(app,gateway,options.runtime,()=>{
       const calendar=calendarService().status();
       const devices=new CommunicationsStore(appData(ledgerDir,'communications').path('communications')).devices();
@@ -923,6 +1048,8 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     }
     // 两个推送通道都就绪后再开始扫描。
     noteReminderService?.start();
+    // 邮件日报提醒：和日程提醒同一套两路推送（各通道的保留时长见 pushHejiTraffic）。
+    pushDailyReport = (notice) => pushHejiTraffic(notice, { ...(webReminders ? { web: webReminders } : {}), ...(nativeReminders ? { native: nativeReminders } : {}) });
     // runtime 升级自检不兼容：推送到所有已开启通知的设备（成功只在设置页卡片留痕，不推送）
     if (options.runtime && typeof options.runtime.on === "function") {
       const onUpgradeCheck = ({ record, notify }: { record: import("@pi-agent/runtime-sessions").UpgradeCheckRecord; notify: boolean }) => {
@@ -950,6 +1077,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
       return false;
     };
     app.get('/api/session-sync/capabilities', (c) => { c.header('Cache-Control', 'private, no-store'); return c.json({ protocolVersion: 1, persistence: { supported: true, schema: 1 }, incremental: { supported: enabled,protocolVersion:1 }, restore:{supported:true,schema:1} }); });
+    local.registerRooms(localData,rooms);
     mountRoomRoutes(app, rooms, { isPublic, actor: (c) => authId(c) ?? (isPublic(c) ? "public" : "local"), authPartition: (c) => authId(c) ?? null,stillAuthenticated,sync:{enabled,journal,sources:new RoomSyncSources(rooms)} });
     const sessionMemoryPort=new RuntimeMemoryPort();
     const resolveLocalRuntimeBin = (kind: Exclude<RuntimeKind, "pi">): string | undefined => {
@@ -1012,7 +1140,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
           isolatedCredentials: false,
           runtimes: {
             codex: capOf("codex"),
-            "claude-code": capOf("claude-code"),
+            "claude-code": { ...capOf("claude-code"), enabled: false, installed: false },
             pi: capOf("pi"),
             antigravity: capOf("antigravity"),
             qodercn: capOf("qodercn"),
@@ -1070,6 +1198,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
         evidenceLedgerFile, designRevisionsRoot: revisionStoreRoot(ledgerDir),
         rulings: () => (rulingStore()?.uiRulings() ?? []).filter((r) => r.source === "polish"),
         onRulingHits: (ids) => rulingStore()?.hitUiRulings(ids),
+        fidelity: (o) => compareApproved(join(diagnosticsDir(ledgerDir), "design-candidates"), revisionStoreRoot(ledgerDir), o),
         baselines: async (o) => summarizeCompare(await compareWithBaselines({ dir: join(diagnosticsDir(ledgerDir), "design-baselines"), shots: o.shots, routes: o.routes, root: o.root, source: "turn-end", ...(o.session ? { session: o.session } : {}), ...(o.turnNo ? { turnNo: o.turnNo } : {}) })),
       })
         .then((checker) => { if (checker) mgr.setDesignPolishChecker(checker); }).catch(() => {});
@@ -1080,17 +1209,37 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
       // L2 看图评审（P0-c）：订阅制 runtime 按自愈风险评审 2 号位同一顺位（Claude → Antigravity → Codex），每次评审时现解析席位
       // （登录、额度会变），额度耗尽就换下一个，默认模型看不了图的跳过；都不可用就记「没评成」
       const reviewWork = join(appData(ledgerDir, 'deploy-ops').foreign('runtime-sessions', 'runtime'), 'design-preview-review');
-      const reviewer = createPreviewReviewer(async () => Promise.all(PREVIEW_REVIEW_RUNTIMES.map((kind) => resolveRuntimeSeat(kind, {
-        workspaceRoot: reviewWork,
-        settings: () => mgr.settings(),
-        profile: (k) => mgr.profile(k),
-        driver: (k) => mgr.drivers[k],
-        readRateLimit: async (k, scopeId) => { try { return await mgr.refreshRateLimit(k, { automatic: true }); } catch { return mgr.store.rateLimits()[scopeId]; } },
-      }, PREVIEW_REVIEW_CONFIG_BASE, '原型视觉评审').then((seat) => requireImageSeat(seat, mgr.profile(kind))))));
+      const reviewer = createPreviewReviewer(async () => {
+        const router = options.backgroundRouter;
+        const configured = await router?.seats("ui-preview-review", { ...PREVIEW_REVIEW_CONFIG_BASE, provider: "", model: "" }, true);
+        if (configured) return configured;
+        const seats = await Promise.all(PREVIEW_REVIEW_RUNTIMES.map(async kind => {
+          const seat = await resolveRuntimeSeat(kind, {
+            workspaceRoot: reviewWork,
+            settings: () => mgr.settings(),
+            profile: k => mgr.profile(k),
+            driver: k => mgr.drivers[k],
+            readRateLimit: async (k, scopeId) => { try { return await mgr.refreshRateLimit(k, { automatic: true }); } catch { return mgr.store.rateLimits()[scopeId]; } },
+          }, PREVIEW_REVIEW_CONFIG_BASE, "原型视觉评审");
+          return { ...requireImageSeat(seat, mgr.profile(kind)), runtime: kind };
+        }));
+        return router?.observeSeats("ui-preview-review", seats) ?? seats;
+      });
       void createDesignPreviewChecker({ storeDir: join(diagnosticsDir(ledgerDir), "design-candidates"), designRevisionsRoot: revisionStoreRoot(ledgerDir), reviewer })
         .then((checker) => { if (checker) mgr.setDesignCandidateChecker(checker); }).catch(() => {});
     }
     mountRuntimeRoutes(app, options.runtime, {
+      backgroundModels: options.backgroundRouter?.models,
+      isUiFixSession: id => diagnostics?.selfHeal?.isUiFixSession(id) ?? false,
+      isUserSession: c => {
+        const id = authId(c);
+        if (!id || !auth) return false;
+        // Bearer 和设备 Cookie 已由 authenticateApiRequest 刷新并排除验收登录。
+        if (c.get("authSource" as never) === "bearer") return true;
+        const token = getCookie(c, SESSION_COOKIE);
+        const login = c.req.method === "GET" ? auth.inspect(token) : auth.inspectFresh(token);
+        return login.ok && login.record.id === id && login.record.kind === "browser";
+      },
       serviceNotifications: svc.serviceNotifications,
       ...(defaultRuntimeAuth ? { runtimeAuth: defaultRuntimeAuth } : {}),
       ...(options.codexReset ? { codexReset: options.codexReset } : {}),
@@ -1106,6 +1255,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
       ...(options.submissionsServing ? { submissionsServing: options.submissionsServing } : {}),
       ...(options.revealFile ? { revealFile: options.revealFile } : {}),
       ...(options.deployQueue ? { deployQueue: options.deployQueue } : {}),
+      ...(options.ciQueues ? { ciQueues: options.ciQueues } : {}),
       ...(verifyService ? { verifyService } : {}),
       ...(options.platformReports ? { platformReports: options.platformReports } : {}),
       providerBalances: (providers) => svc.modelBalances(providers, { waitMs: 0 }),
@@ -1136,6 +1286,8 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
 
   if (verifyService) mountVerifyRoutes(app, verifyService);
   let publicMemoryService: PublicMemoryService | undefined;
+  // 记忆对齐（docs/requirements/memory-alignment）：平台记忆与各 runtime 私有记忆的冲突，每晚发现并交给 runtime 自己修
+  let memoryAlignment: MemoryAlignmentService | undefined;
   const memorySync = options.runtime && ledgerDir ? new MemorySyncService({root:appData(ledgerDir,'memory').path('memory'),runtime:options.runtime,...(options.memorySyncEnabled === undefined ? {} : {enabled:options.memorySyncEnabled})}) : undefined;
   if(memorySync && options.runtime) {
     const runtime=options.runtime;
@@ -1151,7 +1303,10 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     });
     // 新会话首轮注入：开关默认关；关闭或没有可注入条目时返回 null（manager 不动提示词）
     const injecting=publicMemoryService;
-    if(typeof runtime.setPublicMemoryProvider==='function')runtime.setPublicMemoryProvider(ctx=>{const block=injecting.injectionFor(projectAliasesOf({workspace:ctx.workspace,repoRoot:ctx.repoRoot}),{...(ctx.prompt!==undefined?{prompt:ctx.prompt}:{}),...(ctx.onlyScenes?.length?{onlyScenes:ctx.onlyScenes}:{})});return block?{text:block.text,count:block.count,onDemand:block.onDemand,...(block.rules.length?{rules:block.rules}:{}),...(block.sceneSupplement?{sceneSupplement:true}:{}),topicIds:block.topicIds}:null;});
+    if(typeof runtime.setPublicMemoryProvider==='function')runtime.setPublicMemoryProvider(ctx=>{const block=injecting.injectionFor(projectAliasesOf({workspace:ctx.workspace,repoRoot:ctx.repoRoot}),{...(ctx.prompt!==undefined?{prompt:ctx.prompt}:{}),...(ctx.onlyScenes?.length?{onlyScenes:ctx.onlyScenes}:{})});
+      // Codex 的保险：它的主记忆由后台合并生成、手记可能被覆盖，还没核对通过的更正在首轮一起告诉它（只首轮，不进场景补载）
+      const correction=block&&ctx.runtimeKind==='codex'&&!ctx.onlyScenes?.length?memoryAlignment?.codexCorrection():null;
+      return block?{text:correction?`${block.text}\n\n${correction}`:block.text,count:block.count,onDemand:block.onDemand,...(block.rules.length?{rules:block.rules}:{}),...(block.sceneSupplement?{sceneSupplement:true}:{}),topicIds:block.topicIds}:null;});
     if(typeof runtime.setPublicMemorySupplementProvider==='function')runtime.setPublicMemorySupplementProvider(ctx=>{const s=injecting.settings();if(!s.injectEnabled||!s.proactiveSupplement)return{active:false,block:null};const block=injecting.supplementFor(projectAliasesOf({workspace:ctx.workspace,repoRoot:ctx.repoRoot}),{prompt:ctx.prompt,excludeTopicIds:ctx.excludeTopicIds,...(ctx.extraScenes?.length?{extraScenes:ctx.extraScenes}:{})});return{active:true,block:block?{text:block.text,count:block.count,topicIds:block.topicIds}:null};});
     if(typeof runtime.setPublicMemoryReinjectProvider==='function')runtime.setPublicMemoryReinjectProvider(ctx=>{const block=injecting.reinjectionFor(projectAliasesOf({workspace:ctx.workspace,repoRoot:ctx.repoRoot}),{topicIds:ctx.topicIds});return block?{text:block.text,count:block.count,topicIds:block.topicIds}:null;});
     // 回合结束按最新规则检查：老会话登记的是首轮快照，规则后来改挂代码规则 / 补了触发词，下一轮就用上
@@ -1199,6 +1354,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
       ownershipAuditEstimate:()=>{if(!instantPipeline)throw new Error('流水线服务未启动');return instantPipeline.ownershipAuditEstimate();},
       auditOwnership:()=>{if(!instantPipeline)throw new Error('流水线服务未启动');return instantPipeline.auditOwnership();},
       deployCheckContext:sessionId=>{try{const b=runtime.store.binding(sessionId);if(!b)return null;const events=runtime.store.events(sessionId);const turnNo=b.turns.at(-1)?.turnNo??1;const lastOrigin=b.turns.at(-1)?.origin;const isAutoRetry=!!(lastOrigin&&lastOrigin.kind!=='user');return{runtime:b.runtimeKind,turnNo,userConfirmation:extractUserConfirmationFact({turns:b.turns,events,turnNo,isAutoRetry})};}catch{return null;}},
+      alignmentAttention:()=>(memoryAlignment?.attention()??[]) as AttentionItem[],
       recordDeployCheckNotice:input=>{try{runtime.recordSystemNotice(input.sessionId,{idempotencyKey:input.key.replace(/[^A-Za-z0-9_-]/g,'-').slice(0,80),text:input.text},'platform');}catch{/* 会话不在了就不提示 */}},
       log:m=>console.warn(`[memory-harness] ${m}`)
     });
@@ -1233,8 +1389,40 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
         onHeld:held=>{try{svc.serviceNotifications.publish(memoryHeldNotice(held));}catch(e){console.warn(`[memory-pipeline] 挂起通知写入失败：${(e as Error).message}`);}},
         // 进展标题：集成部署的“Merge commit …”换成会话自己的提交标题（到各项目的仓库根里查）
         resolveTitle:gitTitleResolver(()=>[...new Set([...runtime.store.allBindings()].map(b=>b.worktree?.repoRoot).filter((r):r is string=>!!r))])});
+      local.registerMemory(localData,pipeline);
       instantPipeline=pipeline;
       mountPipelineRoutes(app,pipeline,{allowed:c=>!isPublic(c)||runtime.settings().publicControl});
+      // 记忆对齐：平台不直接写任何 runtime 的记忆库，冲突交给该 runtime 自己的会话改；花费和会话计入自愈预算
+      const alignRepo=resolveRepoRoot(fileURLToPath(new URL("../../../", import.meta.url)));
+      memoryAlignment=new MemoryAlignmentService({
+        root:pipelineRoot(ledgerDir),
+        topics:()=>pipelineStore.topics(),
+        readRuntime:createRuntimeReader({projects:()=>catalog().names,workspace:alignRepo,pi:new RuntimeMemoryPort(),log:m=>console.warn(`[memory-align] ${m}`)}),
+        port:options.memoryTitlePort,
+        budget:()=>{const sh=diagnostics?.selfHeal;if(!sh)return null;const b=sh.budget();return{usdLeft:b.usd.left,sessionsLeft:b.sessions.left};},
+        spend:usd=>diagnostics?.selfHeal?.recordExtraSpend(usd),
+        launch:input=>launchPrioritizedSession({
+          idempotencyKey:input.key,title:input.title,prompt:input.prompt,internal:true,label:'记忆对齐',actor:'memory-align',
+          origin:originOf('harness.memory-align',{}),
+          ...(input.runtime?{excludeRuntimes:RUNTIME_KINDS.filter(k=>k!==input.runtime)}:{}),
+          ...(diagnostics?.selfHeal?{quotaCeilingPct:diagnostics.selfHeal.budget().quotaCeilingPct}:{})
+        },{runtime,backgroundModels:options.backgroundRouter?.models,scene:input.runtime?"correctMemory":"verifyFacts",workspace:alignRepo,balances:providers=>svc.modelBalances(providers,{waitMs:5_000}),log:m=>console.warn(`[memory-align] ${m}`)}),
+        sessionActive:id=>{const b=runtime.store.binding(id);if(!b)return false;const turn=b.turns.at(-1);return['creating','running','waiting-input','stopping'].includes(String(b.status))||['queued','running','waiting-input'].includes(String(turn?.status));},
+        readVerdicts:id=>{const wt=runtime.store.binding(id)?.worktree?.path;if(!wt)return null;const f=join(wt,VERDICT_FILE);try{return existsSync(f)?JSON.parse(readFileSync(f,'utf8')):null;}catch{return null;}},
+        platform:{
+          alignStatement:(topicId,statement,note)=>{pipeline.alignStatement(topicId,statement,note);},
+          addTopic:input=>({topicId:pipeline.addAlignedTopic(input).topicId}),
+          mergeDuplicate:(keepId,dropId)=>{pipeline.mergeDuplicate(keepId,dropId);}
+        },
+        notify:notice=>svc.serviceNotifications.publish(notice),
+        onChange:()=>memoryHarness.invalidate(),
+        ...(options.submissionsServing?{isServing:options.submissionsServing}:{}),
+        log:m=>console.warn(`[memory-align] ${m}`)
+      });
+      const alignment=memoryAlignment;
+      mountMemoryAlignmentRoutes(app,alignment,{allowed:c=>!isPublic(c)||runtime.settings().publicControl});
+      const stopAlignment=alignment.startScheduler();
+      options.shutdownSignal?.addEventListener('abort',stopAlignment,{once:true});runtime.on('shutdown',stopAlignment);
       const stopPipeline=pipeline.startScheduler();
       options.shutdownSignal?.addEventListener('abort',stopPipeline,{once:true});runtime.on('shutdown',stopPipeline);
     }
@@ -1245,55 +1433,58 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
 
   // 可逆隐私脱敏配置接口（本机，或已登录且开启对外控制 publicControl 的远程/手机端可编辑；与公共记忆/资源管理同口径）
   const privacyConfigFile = options.privacy?.configFile ?? (ledgerDir ? appData(ledgerDir, 'shell').path('privacy-config.json') : undefined);
-  const privacyEngine = options.privacy?.engine ?? options.runtime?.privacyEngine ?? new PrivacyGuardEngine({
-    config: privacyConfigFile ? loadPrivacyConfigFile(privacyConfigFile) : undefined
-  });
+  const privacyEngine = options.privacy?.engine ?? options.runtime?.privacyEngine ?? new PrivacyGuardEngine();
+  if (privacyConfigFile) privacyEngine.getConfigHealth(privacyConfigFile);
   const canReadPrivacy = (c: Context) => {
+    if (!isPublic(c)) return true;
     const settings = options.runtime?.settings();
-    return !(isPublic(c) && options.runtime && (!settings || (!settings.publicHistory && !settings.publicControl)));
+    return !!(settings?.publicHistory || settings?.publicControl);
   };
   const canEditPrivacy = (c: Context) => !isPublic(c) || !!options.runtime?.settings().publicControl;
-  const privacyPayload = (c: Context) => {
-    const config = privacyEngine.getConfig();
-    return {
-      config,
-      editable: canEditPrivacy(c),
-      engine: config.l2Presidio?.enabled ? "node-l1+presidio" : "node-l1"
-    };
-  };
   app.get("/api/privacy/config", (c) => {
+    c.header("Cache-Control", "private, no-store");
     if (!canReadPrivacy(c)) {
       return c.json({ error: "对外入口未开放查看权限", code: "PRIVACY_FORBIDDEN" }, 403);
     }
-    return c.json(privacyPayload(c));
+    return c.json(privacyConfigView(privacyEngine, canEditPrivacy(c)));
   });
   app.put("/api/privacy/config", async (c) => {
-    if (!canEditPrivacy(c)) return c.json({ error: "对外入口未启用控制权限，不能修改隐私脱敏配置", code: "PRIVACY_FORBIDDEN" }, 403);
+    c.header("Cache-Control", "private, no-store");
+    const forbidden = () => c.json({ error: "对外入口未启用控制权限，不能修改隐私脱敏配置", code: "PRIVACY_FORBIDDEN" }, 403);
+    if (!canEditPrivacy(c)) return forbidden();
     let body: Partial<PrivacyConfig>;
     try {
-      body = (await c.req.json()) as Partial<PrivacyConfig>;
+      body = parsePrivacyConfigJson(await c.req.arrayBuffer()) as Partial<PrivacyConfig>;
       if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("配置格式必须是对象");
-    } catch (e) {
-      return c.json({ error: `无效的隐私配置：${(e as Error).message}` }, 400);
+    } catch {
+      return c.json({ error: "无效的隐私配置" }, 400);
     }
-    const next = privacyConfigFile
-      ? savePrivacyConfigFile(privacyConfigFile, { ...privacyEngine.getConfig(), ...body })
-      : privacyEngine.updateConfig(body);
-    privacyEngine.updateConfig(next);
-    return c.json(privacyPayload(c));
+    if (!canEditPrivacy(c)) return forbidden();
+    try {
+      if (privacyConfigFile) {
+        // 未携带版本的词库只可首次创建，不能借用后台刚读到的修复版本覆盖已有词库。
+        const revision = c.req.header("If-Match") ?? (body.lexicon !== undefined ? '"default"' : undefined);
+        privacyEngine.saveConfig(privacyConfigFile, body, revision);
+      } else privacyEngine.updateConfig(body);
+    } catch (error) {
+      if (error instanceof PrivacyConfigError) return c.json({ error: error.message, code: error.code }, 409);
+      return c.json({ error: "无法保存隐私配置，请检查文件权限" }, 500);
+    }
+    return c.json(privacyConfigView(privacyEngine, true));
   });
   mountSecurityHarness(app, {
     engine: privacyEngine,
+    proxyHealth: () => options.runtime?.privacyProxyHealth?.(),
     allowed: canReadPrivacy,
     canEdit: canEditPrivacy
   });
-  // 研发记录（docs/requirements/development-harness §P1a）：只读，和安全 Harness 同一个查看权限
+  // 研发记录（docs/requirements/development-harness §P1a）保留不挂载运行时的独立只读模式。
   mountDevelopmentHarness(app, {
     ...(options.runtime ? { runtime: options.runtime } : {}),
     repoRoot: resolveRepoRoot(fileURLToPath(new URL("../../../", import.meta.url))),
     ...(diagnostics ? { diagnosticsFindings: () => diagnostics.findings.all(), selfHealFindings: () => diagnostics.selfHeal?.store.state.findings ?? [], autoReverse: () => diagnostics.autoReverse } : {}),
     ...(ledgerDir ? { postReleaseCacheFile: join(diagnosticsDir(ledgerDir), "development-harness", "release-content.json") } : {}),
-    allowed: canReadPrivacy
+    allowed: c => !options.runtime || canReadPrivacy(c)
   });
 
   /**
@@ -1387,12 +1578,17 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
       const { runtimeConfigs: _runtimeConfigs, ...rest } = withUsage;
       return rest;
     }
-    const withLocalClis = { ...withUsage, localClis: await localCliInventory.read() };
+    const withLocalClis = { ...withUsage, localClis: await localCliInventory.read(), decisionService: runtime?.codexDecisionUsage?.() };
     if (!runtime || !settings) return withLocalClis;
     const runtimes = runtimeQuotaServices(runtime.profiles(), { canRefresh: !isPublic(c) || settings.publicControl });
     return runtimes.length ? { ...withLocalClis, services: [...base.services, ...runtimes] } : withLocalClis;
   }));
   app.post("/api/resources/:service/refresh", (c) => handle(c, async () => svc.refreshBalance(c.req.param("service"))));
+  // 「测一下」：对联网搜索 / 抓取服务发一次最小请求，结果写进调用日志；会消耗服务商额度，对外入口沿用 runtime 控制授权。
+  app.post("/api/resources/:service/probe", (c) => {
+    if (isPublic(c) && !options.runtime?.settings()?.publicControl) return c.json({ error: "对外入口未启用 runtime 控制，不能测试服务", code: "RESOURCE_FORBIDDEN" }, 403);
+    return handle(c, async () => svc.probeService(c.req.param("service")));
+  });
   // 基础设施（自购 VPS）的到期日只能人工登记：服务商接口不返回账单字段，所以单独一个只写日期的入口。
   app.post("/api/resources/bandwagon/next-due", (c) => {
     const settings = options.runtime?.settings();
@@ -1696,6 +1892,18 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
   };
   // 会话列表顶部快捷栏的两个数字（只有数字，不含正文）：置顶未完成的记录几条（待办 + 日程，与「今日推荐」里的置顶同口径）、
   // 今天还没结束的日程几件事（周期日程同一件事当天只算一次）。删完 / 改完后的记录不再计入。
+  // 日程时区（v4.36 · P2 3a）：设置 → 语言页读写；公开版英文设备第一次进来时上报自己的时区作为默认值。
+  app.get("/api/schedule-time-zone", (c) => handle(c, async () => ({ ...scheduleTimeZoneState(), edition: appSwitchEdition })));
+  app.put("/api/schedule-time-zone", (c) => handle(c, async () => {
+    const body = await c.req.json().catch(() => ({})) as { timeZone?: unknown };
+    if (!validTimeZone(body.timeZone)) throw new ConsoleError("时区名不合法");
+    return { ...setScheduleTimeZone(body.timeZone), edition: appSwitchEdition };
+  }));
+  app.post("/api/schedule-time-zone/device", (c) => handle(c, async () => {
+    const body = await c.req.json().catch(() => ({})) as { timeZone?: unknown; locale?: unknown };
+    const adopted = adoptDeviceTimeZone(body.timeZone, { edition: appSwitchEdition, locale: body.locale });
+    return { adopted, ...scheduleTimeZoneState(), edition: appSwitchEdition };
+  }));
   app.get("/api/notes/badges", (c) => handle(c, async () => {
     const now = Date.now();
     const dayStart = beijingDayStartMs(beijingDateKey(new Date(now)));
@@ -1822,7 +2030,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     c.header("Cache-Control", "private, no-store");
     const catalog = artifacts.catalog();
     const off = appSwitches?.disabledIds();
-    // 关闭的应用（小游戏、心愿挑战岛、错题本）不再出现在产物目录里；数据与文件原样保留。
+    // 关闭的应用（小游戏、心愿挑战岛、练习册）不再出现在产物目录里；数据与文件原样保留。
     return c.json(off?.size ? { ...catalog, items: catalog.items.filter((item) => { const owner = appOfArtifact(item.id); return !owner || !off.has(owner.id); }) } : catalog);
   });
   if (artifactCollections) mountArtifactCollectionRoutes(app, artifactCollections, {
@@ -1841,42 +2049,19 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     ...(options.runtime ? { sessionExists: (id: string) => { try { return !!options.runtime!.store.binding(id); } catch { return false; } } } : {}),
     ...(artifactTagger ? { tagging: artifactTagger } : {}),
   });
-  if (stockLedger) mountStockLedgerRoutes(app, stockLedger, { chat: new LedgerChatService(stockLedger, options.ledgerChatPort) });
   if (footprints) mountFootprintRoutes(app, footprints);
   // Codex reset 卡：每晚扫描一次（service 由 main.ts 创建并挂调度器），这里只挂读取与手动扫描。
   mountCodexResetRoutes(app, options.codexReset);
   // runtime 版本更新：每天检测 Pi / Claude Code / Codex 的新稳定版（只检测与提示，升级由人手动做）。
   mountRuntimeUpdatesRoutes(app, options.runtimeUpdates);
   if (challenge) mountChallengeRoutes(app, challenge, { ...(challengePoem ? { poem: challengePoem } : {}), ...(challengeIcon ? { icon: challengeIcon } : {}) });
-  // 错题本：拍照识题、知识点掌握度、每周测验；数据在数据目录的 wrong-book/，每周按设置的时间自动出题。
-  if (ledgerDir) {
-    const wrongBook = new WrongBookService(new WrongBookStore(ledgerDir), { ...(options.wrongBookPort ? { port: options.wrongBookPort } : {}), ...(appSwitches ? { enabled: () => appSwitches.enabled('wrong-book') } : {}) });
-    mountWrongBookRoutes(app, wrongBook);
-    if (options.wrongBookPort) {
-      wrongBook.start();
-      options.shutdownSignal?.addEventListener('abort', () => wrongBook.stop(), { once: true });
-    }
-  }
-  // 家庭保单：一家人的保单账本。进入提前量窗口时写一条平台待办，缴费前 7 天起每天推一次，
-  // 所以应用没打开、手机在兜里，提醒照样到；账本在数据目录的 policy-book/。
-  // 只在私有版装配：公开版里这个模块是空桩（没有 start/stop），而 main.ts 只有私有版会传 policyBookPort。
-  if (ledgerDir && options.policyBookPort) {
-    const policyBook = new PolicyBookService(new PolicyBookStore(policyBookFile(ledgerDir)), {
-      todos: {
-        add: (text, schedule) => ({ id: svc.addNote(text, undefined, schedule, { kind: 'todo', skipWriting: true }).id }),
-        exists: (noteId) => !!svc.notes.get(noteId),
-        complete: (noteId) => { const note = svc.notes.get(noteId); if (note && !note.done) svc.updateNote(noteId, { done: true }); }
-      },
-      ...(appSwitches ? { enabled: () => appSwitches.enabled('policy-book') } : {}),
-      log: (message) => console.error(message)
-    });
-    mountPolicyBookRoutes(app, policyBook, { readPort: options.policyBookPort });
-    policyBook.start();
-    options.shutdownSignal?.addEventListener('abort', () => policyBook.stop(), { once: true });
-  }
   // 独立版里未发布的分享扩展只有空桩（返回 undefined）：列表里不能放 undefined，否则整套 API 一起挂。
   const challengeShare = challenge ? challengeShareExtension({ store: challenge, ...(challengePoem ? { poem: challengePoem } : {}), ...(challengeIcon ? { icon: challengeIcon } : {}) }) : undefined;
-  mountShareRoutes(app, { artifacts, shares: new ArtifactShares(options.shareFile), publicHosts,
+  const shares = new ArtifactShares(options.shareFile);
+  localData.register({app:'artifact-shares',name:'links',title:'产物分享记录 撤销链接',sensitive:true,
+    fields:['id','artifactId','label','status','createdAt','expiresAt','opens','maxDevices'],rows:()=>shares.list(),
+    writes:{delete:{fields:[],run:id=>{if(!shares.revoke(id))throw new Error('Missing share');}}}});
+  mountShareRoutes(app, { artifacts, shares, publicHosts,
     extensions: challengeShare ? [challengeShare] : [] });
   // 消息里的 Mermaid / PlantUML 图表预览
   mountDiagramRoutes(app, options.plantUml ? { plantuml: options.plantUml } : {});
@@ -1884,9 +2069,12 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
   // 评测产物：固定的 TestCase 集 + 各 runtime / 各版本跑出来的 HTML。结果页带 CSP sandbox（不透明源），
   // 只能被控制台自己嵌入；走和其他接口一样的登录。
   const evalArtifacts = new EvalArtifacts(options.evalDir);
+  localData.register({app:'runtime-extras',name:'evaluations',title:'评测产物 评测结果',
+    fields:['suite','caseId','id','runtime','model','version','status','createdAt'],
+    rows:()=>evalArtifacts.catalog().suites.flatMap(s=>s.cases.flatMap(c=>c.results.map(r=>({...r,suite:s.id,caseId:c.id}))))});
   if (artifactCollections) {
     // 系统产物按目录里的分类名导入成用户目录的同一棵分类树：小游戏归小游戏、评测归评测。
-    // 工具型产物（category "apps"，如股票持仓）不导入目录——它们跟内置应用一起放在「应用」页签，
+    // 工具型产物不导入目录——它们跟内置应用一起放在「应用」页签，
     // 单开一个分类就会多出一个「持仓」页签（2026-11-28 用户反馈）。
     const catalog = artifacts.catalog();
     const groups = catalog.categories
@@ -1975,8 +2163,16 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
       payload = artifacts.read(id, rel);
     }
     if (!payload) return c.json({ error: "not found" }, 404);
+    // Pin the whole offline shell to one release, including across a slot switch.
+    const version = id === "blue-claw" ? artifacts.version(id) : null;
+    const expected = c.req.header("X-Pi-Artifact-Version");
+    if (version && expected && expected !== version) return c.json({ error: "version changed" }, 409);
+    if (version && rel === "index.html") {
+      payload.body = Buffer.from(payload.body.toString("utf8").replace("<html ", `<html data-artifact-version="${version}" `));
+    }
     const etag = `"${createHash("sha256").update(payload.body).digest("hex").slice(0, 32)}"`;
     const headers = {
+      ...(version ? { "X-Pi-Artifact-Version": version } : {}),
       "content-type": payload.type,
       "cache-control": payload.type.startsWith("image/") ? "public, max-age=86400" : "private, no-cache",
       "content-security-policy": ARTIFACT_CSP,
@@ -2030,7 +2226,7 @@ export function createWebApp(svc: ConsoleService, options: { port?: number; data
     return c.text("Internal Server Error", 500);
   });
   // 装配入口（main.ts）要用开关去管后台监听（局域网端口等），所以挂在返回值上。
-  return Object.assign(app, { appSwitches, remoteConnect });
+  return Object.assign(app, { appSwitches, remoteConnect, memoryAlignment: memoryAlignment ?? null });
 }
 async function handle(c: Context, fn: () => Promise<unknown>, okStatus: 200 | 201 = 200, timing = false): Promise<Response> {
   try {

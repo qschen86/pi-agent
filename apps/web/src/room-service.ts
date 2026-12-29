@@ -4,9 +4,10 @@ import { realpathSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { addWorktree, applyPatch, bounded, COMPARE_DIR, COMPARE_WORKTREE_PERMISSION_MODES, gitWorkspaceInfo, insideRepo, laneDiff, readOnlyPermissionMode, removeWorktree, RuntimeError, RUNTIME_KINDS, underRoots } from "@pi-agent/runtime-sessions";
 import type { LaneDiff } from "@pi-agent/runtime-sessions";
-import type { CreateInput, RuntimeSessionManager, TurnRecord } from "@pi-agent/runtime-sessions";
-import { originOf } from "@pi-agent/runtime-sessions";
-import type { Room, RoomCreateInput, RoomDelivery, RoomMember, RoomMemberInput, RoomMessage, RoomPostInput, RoomRound, RoomSettings } from "./room-types.js";
+import type { CreateInput, RuntimeKind, RuntimeSessionManager, TurnRecord } from "@pi-agent/runtime-sessions";
+import { originOf, extractUserContent, redact } from "@pi-agent/runtime-sessions";
+import type { Room, RoomBoardInput, RoomBoardItem, RoomBoardPatch, RoomCreateInput, RoomDelivery, RoomMember, RoomMemberInput, RoomMessage, RoomPostInput, RoomRound, RoomSettings } from "./room-types.js";
+import { BOARD_KINDS, BOARD_MAX_ITEMS, BOARD_TEXT_MAX, parseBoardProposals } from "./room-board.js";
 import { renderRoomDelivery, roomHash, roomInstructions } from "./room-prompts.js";
 import { checkSnapshotPath, deleteRoomSnapshot, ROUND_DONE, writeRoomSnapshot } from "./room-snapshot.js";
 
@@ -74,6 +75,34 @@ export class RoomService {
   private writable(roomId: string): Room { const r = this.room(roomId); if (r.archived) fail("群聊已归档，请先恢复", 409); return r; }
   private notify(roomId: string, type: "room-message" | "member-status" | "delivery"): void { this.mgr.emit("room", { roomId, type }); this.mgr.emit("directory", {}); }
   list(): Room[] { return Object.values(this.rooms).map((r) => ({ ...r, messages: [] })); }
+  /** 活跃群成员当前未结束的投递状态（running > dispatching > queued），供目录与视图标出「回复中」。 */
+  memberDeliveryStatus(roomId: string, memberId: string): "running" | "dispatching" | "queued" | undefined {
+    const room = this.rooms[roomId];
+    if (!room || room.archived) return undefined;
+    const member = room.members.find((m) => m.memberId === memberId);
+    if (!member || member.removedAt) return undefined;
+    let state: "running" | "dispatching" | "queued" | undefined;
+    for (const msg of room.messages) for (const d of msg.deliveries) {
+      if (d.memberId !== memberId) continue;
+      if (d.status === "running") return "running";
+      if (d.status === "dispatching") state = "dispatching";
+      else if (d.status === "queued" && !state) state = "queued";
+    }
+    return state;
+  }
+  /** 全部未归档群聊成员的活跃投递状态（按 platformSessionId 索引），供会话目录合并。 */
+  activeDeliveries(): Map<string, "running" | "dispatching" | "queued"> {
+    const map = new Map<string, "running" | "dispatching" | "queued">();
+    for (const room of Object.values(this.rooms)) {
+      if (room.archived) continue;
+      for (const m of room.members) {
+        if (m.removedAt || !m.platformSessionId) continue;
+        const st = this.memberDeliveryStatus(room.roomId, m.memberId);
+        if (st) map.set(m.platformSessionId, st);
+      }
+    }
+    return map;
+  }
   view(roomId: string, q: { before?: number; limit?: number } = {}) {
     const room = this.room(roomId);
     const limit = Math.min(100, Math.max(1, Math.floor(q.limit ?? 50) || 50));
@@ -83,14 +112,15 @@ export class RoomService {
       members: room.members.map((m) => {
         const session = this.mgr.store.binding(m.platformSessionId);
         const queue = room.messages.flatMap((msg) => msg.deliveries.filter((d) => d.memberId === m.memberId && d.status === "queued"));
-        return { ...m, session, approvals: this.mgr.pendingApprovals().filter((a) => a.platformSessionId === m.platformSessionId), queuePosition: this.mgr.queuePosition(m.platformSessionId), pendingDeliveries: queue.length };
+        const roomDelivery = this.memberDeliveryStatus(room.roomId, m.memberId);
+        return { ...m, session, approvals: this.mgr.pendingApprovals().filter((a) => a.platformSessionId === m.platformSessionId), queuePosition: this.mgr.queuePosition(m.platformSessionId), pendingDeliveries: queue.length, ...(roomDelivery ? { roomDelivery } : {}) };
       }) };
   }
   private settings(input?: Partial<RoomSettings>): RoomSettings {
     const s: RoomSettings = { attribution: "shown", shareScope: "summary", ...input };
     if (!["shown", "anonymous"].includes(s.attribution) || !["replies", "summary", "full"].includes(s.shareScope)) fail("群聊设置无效"); return s;
   }
-  private memberInput(room: Pick<Room, "roomId" | "workspace" | "members" | "title" | "worktree">, input: RoomMemberInput, versions?: RoomCreateInput["confirmedProfileVersions"]) {
+  private memberInput(room: Pick<Room, "roomId" | "workspace" | "members" | "title" | "worktree">, input: RoomMemberInput, versions?: RoomCreateInput["confirmedProfileVersions"], opts?: { allowDisabledRuntime?: boolean }) {
     if (!input || typeof input.alias !== "string" || input.alias !== input.alias.trim() || !/^[^@/\\<>\x00-\x1f\x7f]{1,32}$/.test(input.alias) || [".", "..", "全部"].includes(input.alias)) fail("成员别名无效（1–32 字符，不含 @、路径或控制字符）");
     if (room.members.some((m) => m.alias === input.alias)) fail(`成员 @${input.alias} 的别名已存在`);
     const kind = input.runtimeKind; if (!RUNTIME_KINDS.includes(kind)) fail(`成员 @${input.alias} 的 runtime 无效`);
@@ -112,11 +142,38 @@ export class RoomService {
     }
     const args: CreateInput = { idempotencyKey: `room-${room.roomId}-${member.memberId}`, workspace: room.workspace, prompt: "等待人类 @", title: `${room.title} · @${member.alias}`, ...member.binding,
       roomRef: { roomId: room.roomId, memberId: member.memberId }, deferFirstTurn: true,
+      ...(opts?.allowDisabledRuntime ? { allowDisabledRuntime: true } : {}),
       confirmedProfileVersion: input.confirmedProfileVersion ?? versions?.[kind] ?? profile?.checkedAt ?? "",
       role: { definitionRef: "room-member@1", templateVersion: "room@1", instructions: roomInstructions(room.roomId, member.alias, writable) } };
     try { this.mgr.preflightCreate(args); } catch (e) { const err = e as RuntimeError; throw new RuntimeError(`成员 @${member.alias}：${err.message}`, err.status ?? 400, err.code ?? "ROOM_ELIGIBILITY"); }
     return { member, args };
   }
+  sourceChat(id: string) {
+    const b = this.mgr.store.binding(id) ?? fail("找不到原单聊", 404);
+    if (b.roomRef || b.comparisonRef || b.archived) fail("只能从未归档的单聊建群");
+    const lines: string[] = [];
+    let remaining = 32000, truncated = false;
+    const events = this.mgr.store.events(id);
+    for (let i = events.length - 1; i >= 0; i--) {
+      const e = events[i];
+      if (e.kind !== "message" || e.partial || e.remediation) continue;
+      const body = e.role === "assistant" ? e.text : extractUserContent(e);
+      if (!body?.trim()) continue;
+      const safe = redact(body.trim()).text;
+      const line = (e.role === "assistant" ? b.runtimeKind : "我") + "：" +
+        (b.nativeSessionId ? safe.split(b.nativeSessionId).join("[原生会话 ID 已隐藏]") : safe);
+      if (line.length > remaining) {
+        truncated = true;
+        if (!lines.length) lines.push(line.slice(0, remaining) + "…");
+        break;
+      }
+      lines.unshift(line);
+      remaining -= line.length + 2;
+    }
+    const data = { runtimeKind: b.runtimeKind, workspace: b.workspace, text: lines.join("\n\n"), count: lines.length, truncated };
+    return { ...data, hash: roomHash(JSON.stringify(data)) };
+  }
+
   create(input: RoomCreateInput, actor: string): Promise<{ room: Room; replayed: boolean }> {
     return this.serial(async () => {
       keyOf(input.idempotencyKey); const hash = roomHash(JSON.stringify(input));
@@ -125,10 +182,27 @@ export class RoomService {
       if (typeof input.title !== "string" || !input.title.trim() || input.title.length > 120) fail("标题需要 1–120 字符");
       if (!Array.isArray(input.members) || !input.members.length || input.members.length > 8) fail("群聊需要 1–8 名成员");
       const room: Room = { roomId: id("room"), title: input.title.trim(), workspace: input.workspace, idempotencyKey: input.idempotencyKey, requestHash: hash, createdAt: now(), createdBy: actor, archived: false, members: [], messages: [], settings: this.settings(input.settings) };
+      let sourceRuntimeKind: RuntimeKind | undefined;
+      if (input.sourceChat !== undefined) {
+        const source = this.sourceChat(input.sourceChat.id);
+        sourceRuntimeKind = source.runtimeKind;
+        if (source.hash !== input.sourceChat.hash) fail("单聊已更新，请重新预览后确认", 409, "ROOM_SOURCE_CHANGED");
+        if (input.workspace !== source.workspace || !input.members.some(m => m.runtimeKind === source.runtimeKind)
+          || !input.members.some(m => m.runtimeKind !== source.runtimeKind)) fail("请保留原会话目录、当前成员并邀请其他运行时");
+        if (source.count) room.messages.push({ seq: 1, kind: "system", author: "单聊记录", text: source.text,
+          historyCount: source.count, createdAt: room.createdAt, quotes: [], mentions: [], deliveries: [] });
+      }
       // 工作目录在有 commit 的 git 仓库里：记下起点，可写成员的 worktree 都从这里切出
       const git = typeof input.workspace === "string" && input.workspace.startsWith("/") && existsSync(input.workspace) ? await gitWorkspaceInfo(input.workspace) : undefined;
       if (git) room.worktree = { repoRoot: git.repoRoot, subdir: git.subdir, baseCommit: git.head, ...(git.branch ? { baseBranch: git.branch } : {}), dirtyAtCreate: git.dirty };
-      const checked = input.members.map((m) => { const checked = this.memberInput(room, m, input.confirmedProfileVersions); room.members.push(checked.member); return checked; });
+      let sourceCarryUsed = false;
+      const checked = input.members.map((m) => {
+        const allowDisabledRuntime = !!sourceRuntimeKind && !sourceCarryUsed && m.runtimeKind === sourceRuntimeKind;
+        if (allowDisabledRuntime) sourceCarryUsed = true;
+        const checked = this.memberInput(room, m, input.confirmedProfileVersions, allowDisabledRuntime ? { allowDisabledRuntime: true } : undefined);
+        room.members.push(checked.member);
+        return checked;
+      });
       const writers = checked.filter((c) => c.member.worktree);
       if (writers.length && input.confirmedBaseCommit !== git!.head) fail("仓库的 HEAD 在你确认之后变了（或没有确认起点），请重新确认后再建群", 409, "ROOM_BASE_CHANGED");
       // 用 runtime 已核验的 realpath，避免 workspace 经符号链接漂移。
@@ -216,6 +290,7 @@ export class RoomService {
       const text = successful ? answer!.text! : `@${member.alias} 第 ${turn.turnNo} 轮：${reason}`;
       const source = { memberId: member.memberId, alias: member.alias, ...(member.agentRef ? { agentRef: member.agentRef } : {}), runtimeKind: member.binding.runtimeKind, model: b?.effectiveModel ?? member.binding.model, platformSessionId: member.platformSessionId, turnNo: turn.turnNo, seqStart: events[0]?.seq ?? 0, seqEnd: events.at(-1)?.seq ?? 0 };
       room.messages.push({ seq, kind: successful ? "member" : "system", author: `@${member.alias}`, memberId: member.memberId, replyTo: message.seq, text: b?.nativeSessionId ? text.split(b.nativeSessionId).join("[原生会话 ID 已隐藏]") : text, createdAt: now(), source, quotes: [], mentions: [], deliveries: [] });
+      if (successful) this.collectProposals(room, member, seq, text);
       const op = d.operationId ? this.mgr.store.operation(d.operationId) : undefined;
       d.retryable = !!op && op.state === "failed" && op.steps.some((s) => ["create-failed", "role-missing", "cancelled"].includes(s.step) || (s.step === "restart" && /未发出|未送达/.test(s.detail)) || (s.step === "shared-slot-terminal" && s.detail === "not-executed"));
       d.resultSeq = seq; d.status = successful ? "completed" : turn.status === "unknown" ? "unknown" : "failed"; if (!successful) d.error = reason;
@@ -223,6 +298,67 @@ export class RoomService {
     }
     if (changed) { this.save(); try { writeRoomSnapshot(room, this.mgr); } catch (e) { console.error("群聊快照更新失败", e); } this.notify(roomId, "room-message"); }
     this.notify(roomId, "member-status"); this.pump(room);
+  }
+  /** 成员回复末尾的「【共识】」块 → 待确认条目（由人确认后才生效） */
+  private collectProposals(room: Room, member: RoomMember, seq: number, text: string): void {
+    const proposals = parseBoardProposals(text, room.members);
+    if (!proposals.length) return;
+    const board = room.board ??= [];
+    for (const p of proposals) {
+      if (board.length >= BOARD_MAX_ITEMS) break;
+      const at = now();
+      const owner = p.kind !== "owner" ? {} : p.ownerAlias === null ? { ownerMemberId: null } : p.ownerAlias ? { ownerMemberId: room.members.find((m) => m.alias === p.ownerAlias)?.memberId ?? null } : {};
+      board.push({ id: id("cb"), kind: p.kind, text: p.text, state: "proposed", ...owner, source: { seq, by: `@${member.alias}`, memberId: member.memberId }, createdAt: at, updatedAt: at });
+    }
+  }
+  private boardInput(room: Room, input: { kind?: unknown; text?: unknown; ownerMemberId?: unknown }, partial: boolean) {
+    if (!partial || input.kind !== undefined) if (!BOARD_KINDS.includes(input.kind as never)) fail("共识类型只能是 decided / open / owner");
+    if (!partial || input.text !== undefined) if (typeof input.text !== "string" || !input.text.trim() || input.text.trim().length > BOARD_TEXT_MAX) fail(`共识内容需要 1–${BOARD_TEXT_MAX} 字符`);
+    if (input.ownerMemberId !== undefined && input.ownerMemberId !== null && (typeof input.ownerMemberId !== "string" || !room.members.some((m) => m.memberId === input.ownerMemberId))) fail("负责人只能是本群成员或人");
+  }
+  private boardChanged(room: Room): void { this.save(); try { writeRoomSnapshot(room, this.mgr); } catch (e) { console.error("群聊快照更新失败", e); } this.notify(room.roomId, "room-message"); }
+  /** 人直接加一条共识（直接生效） */
+  addBoardItem(roomId: string, input: RoomBoardInput, actor: string): Promise<RoomBoardItem> {
+    return this.serial(() => {
+      const room = this.writable(roomId); this.boardInput(room, input ?? {}, false);
+      const board = room.board ??= [];
+      if (board.length >= BOARD_MAX_ITEMS) fail(`共识板最多 ${BOARD_MAX_ITEMS} 条`, 409);
+      const at = now();
+      const item: RoomBoardItem = { id: id("cb"), kind: input.kind, text: input.text.trim(), state: "confirmed", ...(input.kind === "owner" ? { ownerMemberId: input.ownerMemberId ?? null } : {}), source: { by: actor }, createdAt: at, updatedAt: at, decidedBy: actor };
+      board.push(item); this.boardChanged(room); return item;
+    });
+  }
+  /** 确认 / 忽略 / 修改 / 标记完成；改内容只在确认前或人自己维护时有意义，平台不区分 */
+  updateBoardItem(roomId: string, itemId: string, patch: RoomBoardPatch, actor: string): Promise<RoomBoardItem> {
+    return this.serial(() => {
+      const room = this.writable(roomId), item = room.board?.find((x) => x.id === itemId) ?? fail("共识条目不存在", 404, "RT_NOT_FOUND");
+      if (!patch || typeof patch !== "object") fail("请求格式无效");
+      if (patch.state !== undefined && !["confirmed", "dismissed"].includes(patch.state)) fail("state 只能是 confirmed 或 dismissed");
+      if (patch.done !== undefined && typeof patch.done !== "boolean") fail("done 必须是布尔值");
+      this.boardInput(room, patch, true);
+      const kind = patch.kind ?? item.kind;
+      if (patch.done !== undefined && kind !== "owner") fail("只有负责项可以标记完成");
+      if (item.state === "dismissed" && patch.state !== "confirmed") fail("条目已忽略", 409);
+      if (patch.kind !== undefined) { item.kind = patch.kind; if (patch.kind !== "owner") { delete item.ownerMemberId; delete item.done; } else if (item.ownerMemberId === undefined) item.ownerMemberId = null; }
+      if (patch.text !== undefined) item.text = patch.text.trim();
+      if (patch.ownerMemberId !== undefined && item.kind === "owner") item.ownerMemberId = patch.ownerMemberId;
+      if (patch.done !== undefined) item.done = patch.done;
+      if (patch.state !== undefined && patch.state !== item.state) { item.state = patch.state; item.decidedBy = actor; }
+      item.updatedAt = now(); this.boardChanged(room); return item;
+    });
+  }
+  /** 选出最佳回复 → 自动生成一条已确认的「已定」；改成都不满意时忽略这一条 */
+  private verdictBoard(room: Room, message: RoomMessage, actor: string): void {
+    const verdict = message.verdict!, board = room.board ??= [];
+    const existing = board.find((x) => x.verdictOf === message.seq);
+    const at = now();
+    if (verdict.memberId === null) { if (existing && existing.state !== "dismissed") { existing.state = "dismissed"; existing.updatedAt = at; existing.decidedBy = actor; } return; }
+    const member = room.members.find((m) => m.memberId === verdict.memberId);
+    const reply = message.deliveries.find((d) => d.memberId === verdict.memberId)?.resultSeq;
+    const text = `采用 @${member?.alias ?? verdict.memberId}${reply ? ` 在 #${reply}` : ""} 的方案${verdict.note ? `：${verdict.note}` : ""}`.slice(0, BOARD_TEXT_MAX);
+    if (existing) { Object.assign(existing, { kind: "decided", text, state: "confirmed", updatedAt: at, decidedBy: actor, source: { seq: reply ?? message.seq, by: actor } }); return; }
+    if (board.length >= BOARD_MAX_ITEMS) return;
+    board.push({ id: id("cb"), kind: "decided", text, state: "confirmed", source: { seq: reply ?? message.seq, by: actor }, verdictOf: message.seq, createdAt: at, updatedAt: at, decidedBy: actor });
   }
   /** 一轮：人类消息 + 被 @ 成员的投递与回复，指标按这一轮计算（轮内对比视图） */
   round(roomId: string, seq: number): RoomRound {
@@ -255,7 +391,8 @@ export class RoomService {
       if (input.memberId !== null && (typeof input.memberId !== "string" || !message.deliveries.some((d) => d.memberId === input.memberId))) fail("最佳回复只能选这一轮被 @ 的成员");
       const note = typeof input.note === "string" ? input.note.trim().slice(0, 2000) : "";
       message.verdict = { memberId: input.memberId, note, at: now(), by: actor };
-      this.save(); this.notify(roomId, "room-message");
+      this.verdictBoard(room, message, actor);
+      this.boardChanged(room);
       return this.round(roomId, seq);
     });
   }
@@ -308,7 +445,7 @@ export class RoomService {
       if (!d || d.status !== "failed" || (d.operationId && !d.retryable)) return fail("只能重试明确未发送的失败投递；已运行或未知结果请新发指令", 409);
       if (!room.members.some((m) => m.memberId === memberId && !m.removedAt)) fail("成员已移出", 409);
       if (d.operationId) { d.retryNo = (d.retryNo ?? 0) + 1; d.key = `${d.key.replace(/-r[0-9]+$/, "")}-r${d.retryNo}`; }
-      d.status = "queued"; delete d.error; delete d.operationId; delete d.turnNo; delete d.resultSeq; delete d.retryable; this.save(); this.pump(room); return d;
+      d.status = "queued"; delete d.error; delete d.operationId; delete d.turnNo; delete d.resultSeq; delete d.retryable; this.save(); this.notify(roomId, "delivery"); this.pump(room); return d;
     });
   }
   addMember(roomId: string, input: RoomMemberInput, actor: string) {

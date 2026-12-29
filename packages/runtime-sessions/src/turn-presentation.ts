@@ -13,10 +13,10 @@ export function visibleTurns(turns: readonly TurnRecord[], deployRounds: readonl
  * 显示轮次号：对话轮次与用户手动触发的部署轮按时间一起编号（部署轮登记时间早于某一轮开始，就排在它前面）。
  * 执行轮次号（turnNo）不变；没有开始时间的旧轮次不让部署轮插到它前面。
  */
-export function presentRounds(turns: readonly TurnRecord[], deployRounds: readonly DeployRound[] = []): { turns: TurnRecord[]; deployRounds: DeployRound[] } {
+export function presentRounds(turns: readonly TurnRecord[], deployRounds: readonly DeployRound[] = [], roundOffset = 0): { turns: TurnRecord[]; deployRounds: DeployRound[] } {
   const list = groupTurns(turns);
   const rounds = deployRounds.filter(r => Number.isFinite(Date.parse(r.at))).map(r => ({ ...r })).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-  let n = 0, i = 0;
+  let n = roundOffset, i = 0;
   for (const turn of list) {
     const start = Date.parse(turn.startedAt ?? "");
     while (i < rounds.length && Number.isFinite(start) && Date.parse(rounds[i]!.at) < start) rounds[i++]!.displayTurnNo = ++n;
@@ -42,7 +42,7 @@ function groupTurns(turns: readonly TurnRecord[]): TurnRecord[] {
     return turn;
   });
 }
-export function visibleBinding(binding: SessionBinding): SessionBinding {
-  const { turns, deployRounds } = presentRounds(binding.turns, binding.deployRounds), last = turns.at(-1);
+export function visibleBinding(binding: SessionBinding, roundOffset = 0): SessionBinding {
+  const { turns, deployRounds } = presentRounds(binding.turns, binding.deployRounds, roundOffset), last = turns.at(-1);
   return { ...binding, turns, ...(deployRounds.length ? { deployRounds } : {}), ...(last?.completionPending && !binding.conflict && !binding.archived ? { status: "running" as const, statusReason: last.statusReason } : {}) };
 }

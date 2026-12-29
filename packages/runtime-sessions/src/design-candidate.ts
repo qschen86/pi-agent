@@ -85,7 +85,7 @@ export interface DesignCandidateSummary {
   /** 方案列表（确认时选哪个方案）；contractChanges = 这个方案带来几处合同改动。 */
   directions?: DesignCandidateDirection[];
 }
-export interface DesignCandidateDirection { id: string; name: string; contractChanges: number }
+export interface DesignCandidateDirection { id: string; name: string; contractChanges: number; recommended?: boolean; fidelity?: DesignL2Summary["fidelity"] }
 
 export type DesignCandidateCheckResult =
   | { status: "ok"; candidate: DesignCandidateSummary }

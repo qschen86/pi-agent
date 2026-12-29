@@ -21,6 +21,7 @@ import { appendChanges, diffChanges } from './changes.js';
 import { applyReviewUnits, prepareManualReview, type ReviewSummary } from './manual-review.js';
 import type { HeldDistill, PipelineState } from './types.js';
 import { rebuildTopic, topicIdFor } from './topics.js';
+import { mergeTopics } from './topic-review.js';
 import { HUMAN_SCOPE_KEEP, PERSONAL_SUBS, PROGRESS_SUB, trimRuns, type ChangeEntry, type RuleSpec, type Domain, type HumanScopeLabel, type Observation, type PendingObservation, type PersonalSub, type RunRecord, type Shipped, type Tier, type Topic, type TopicHandoff, type TopicOwnership } from './types.js';
 
 export const FEED_UNREAD_DEFAULT_DAYS = 7;
@@ -873,6 +874,85 @@ export class PipelineService {
         tier: t.tier, domain: t.domain, project: t.project, trigger: 'human',
         ...(quote ? { quote } : {}), ...(sessionId ? { sessionId } : {}),
         note: `你删除了这条记忆（${t.memberIds.length} 条依据一并退役）${note ? `：${note}` : ''}`
+      };
+      appendChanges(st, [change]);
+      this.store.write(st);
+      try { this.opts.onChange?.(); } catch { /* 索引下次读取时会重新生成 */ }
+      return change;
+    } finally { release(); }
+  }
+
+  /**
+   * 记忆对齐（docs/requirements/memory-alignment）：你确认 runtime 记的新说法才是你现在的要求时，按它改平台条目的陈述。
+   * 写 override.statement（人工决定，流水线不再改写），旧陈述进 history，记一条 trigger=human 的 updated 变更。
+   */
+  alignStatement(topicId: string, statement: string, note: string): ChangeEntry {
+    const text = statement.trim().slice(0, 400);
+    if (!text) throw new PipelineError('invalid-input', '新说法不能为空');
+    return this.mutateTopic(topicId, 'align-statement', (t, now) => {
+      const at = now.toISOString();
+      if (t.statement !== text) t.history = [...t.history, { at, statement: t.statement }].slice(-8);
+      t.override = { ...(t.override ?? {}), statement: text, reason: note, at };
+      t.statement = text;
+      return { note: `${note}：${text}`, result: {} };
+    }).change;
+  }
+
+  /**
+   * 记忆对齐：补一条平台条目（你在记忆 harness 里确认的说法，你的确认就是原话）。
+   * 按「导入」条目处理：没有会话成员，不参与重算 / 上限 / 过期，按需层，由你决定去留；同一个对齐编号只补一次。
+   */
+  addAlignedTopic(input: { statement: string; project: string | null; evidence: string; key: string }): { topicId: string; change: ChangeEntry } {
+    const statement = input.statement.trim().slice(0, 400);
+    if (!statement) throw new PipelineError('invalid-input', '说法不能为空');
+    if (this.running) throw new PipelineError('busy', '流水线正在运行，稍后再试');
+    const release = this.store.acquire(this.now().getTime());
+    if (!release) throw new PipelineError('busy', '别的进程正在运行流水线，稍后再试');
+    try {
+      const st = this.store.read();
+      const legacyId = `align:${input.key}`;
+      const existing = Object.values(st.topics).find(t => t.imported?.legacyId === legacyId);
+      const at = this.now().toISOString();
+      const id = existing?.id ?? `t-${createHash('sha256').update(legacyId).digest('hex').slice(0, 16)}`;
+      const title = statement.replace(/[。；;，,].*$/s, '').slice(0, 20) || statement.slice(0, 20);
+      const domain: Domain = input.project ? 'project' : 'personal';
+      const topic: Topic = {
+        id, domain, project: input.project, topic: title, statement,
+        ...(domain === 'personal' ? { sub: '流程' as const } : { module: CROSS_MODULE }),
+        tier: 'B', score: 4,
+        signals: { explicit: 1, sessions: 0, redLine: false, crossFeature: true, firstAt: at, lastAt: at },
+        sessionIds: [], evidence: [], history: existing ? [...existing.history, { at, statement: existing.statement }].slice(-8) : [],
+        asOf: at, memberIds: [], basis: legacyId, origin: 'imported',
+        imported: { legacyId, evidence: input.evidence.slice(0, 300), at }
+      };
+      st.topics[id] = topic;
+      const change: ChangeEntry = {
+        id: createHash('sha256').update(`${at}|human|align-add|${id}`).digest('hex').slice(0, 12),
+        at, kind: existing ? 'updated' : 'added', topicId: id, topic: topic.topic, statement, tier: 'B', domain, project: input.project, trigger: 'human', note: input.evidence.slice(0, 120)
+      };
+      appendChanges(st, [change]);
+      this.store.write(st);
+      try { this.opts.onChange?.(); } catch { /* 索引下次读取时会重新生成 */ }
+      return { topicId: id, change };
+    } finally { release(); }
+  }
+
+  /** 记忆对齐：两条平台条目讲的是同一个要求，你点了合并（保留 keepId，并入 dropId）。导入 / 待裁决的条目不能这样合并。 */
+  mergeDuplicate(keepId: string, dropId: string): ChangeEntry {
+    if (this.running) throw new PipelineError('busy', '流水线正在运行，稍后再试');
+    const release = this.store.acquire(this.now().getTime());
+    if (!release) throw new PipelineError('busy', '别的进程正在运行流水线，稍后再试');
+    try {
+      const st = this.store.read();
+      const drop = st.topics[dropId];
+      if (!st.topics[keepId] || !drop) throw new PipelineError('not-found', '这条记忆不在了（可能已被合并或移除）');
+      let merged: Topic;
+      try { merged = mergeTopics(st, dropId, keepId, this.now()); } catch (e) { throw new PipelineError('invalid-input', (e as Error).message); }
+      const at = this.now().toISOString();
+      const change: ChangeEntry = {
+        id: createHash('sha256').update(`${at}|human|align-merge|${keepId}|${dropId}`).digest('hex').slice(0, 12),
+        at, kind: 'merged', topicId: merged.id, topic: merged.topic, statement: merged.statement, before: drop.statement,
+        tier: merged.tier, domain: merged.domain, project: merged.project, trigger: 'human', note: '记忆对齐：你确认两条是同一个要求，合并'
       };
       appendChanges(st, [change]);
       this.store.write(st);

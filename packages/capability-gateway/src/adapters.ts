@@ -1,5 +1,6 @@
 import {GatewayError,resourceId,type Provider,type Capability} from './contracts.js';
-export interface PreparedCall {method:'GET'|'POST'|'PATCH';url:string;body?:Record<string,unknown>;form?:Record<string,string>}
+import {BING_ORIGIN} from './bing-webmaster.js';
+export interface PreparedCall {method:'GET'|'POST'|'PATCH';url:string;body?:Record<string,unknown>;form?:Record<string,string>;graphql?:boolean}
 /** 上游返回里出现的凭据一律打码；驱动在返回结果前调用它。 */
 export function scrub(value:unknown,token:string):unknown{
  if(typeof value==='string')return value.split(token).join('[已脱敏]');
@@ -8,6 +9,21 @@ export function scrub(value:unknown,token:string):unknown{
  return value;
 }
 const gh='https://api.github.com',cf='https://api.cloudflare.com/client/v4';
+/**
+ * 访问统计只走这两条固定 GraphQL 查询：调用方只能给时间窗和域名，不能传任意查询。
+ * Web Analytics（浏览器端信标）是真人访问；域名请求统计是边缘看到的全部请求，含爬虫。
+ */
+const RUM_GROUP='rumPageloadEventsAdaptiveGroups';
+const RUM_QUERY=`query($account:string!,$filter:AccountRumPageloadEventsAdaptiveGroupsFilter_InputObject!){viewer{accounts(filter:{accountTag:$account}){
+total:${RUM_GROUP}(limit:1,filter:$filter){count sum{visits}}
+referers:${RUM_GROUP}(limit:10,filter:$filter,orderBy:[sum_visits_DESC]){count sum{visits} dimensions{refererHost}}
+paths:${RUM_GROUP}(limit:10,filter:$filter,orderBy:[count_DESC]){count sum{visits} dimensions{requestPath}}
+countries:${RUM_GROUP}(limit:10,filter:$filter,orderBy:[sum_visits_DESC]){count sum{visits} dimensions{countryName}}
+devices:${RUM_GROUP}(limit:5,filter:$filter,orderBy:[sum_visits_DESC]){count sum{visits} dimensions{deviceType}}
+}}}`;
+const TRAFFIC_QUERY=`query($zone:string!,$since:Time!,$until:Time!){viewer{zones(filter:{zoneTag:$zone}){
+hours:httpRequests1hGroups(limit:72,filter:{datetime_geq:$since,datetime_lt:$until}){sum{requests pageViews threats}}
+}}}`;
 export function prepareCall(cap:Capability,resource:string,input:Record<string,unknown>):PreparedCall{
  resourceId(cap.provider,resource);if(!resource.startsWith(cap.resourceKind+':'))throw new GatewayError('INVALID_RESOURCE');
  const id=resource.slice(resource.indexOf(':')+1),parts=cap.id.split('.'),kind=parts[1],action=parts[2];
@@ -17,12 +33,23 @@ export function prepareCall(cap:Capability,resource:string,input:Record<string,u
   if(!(kind in suffix))throw new GatewayError('UNKNOWN_CAPABILITY');
   return {method:action==='read'?'GET':'POST',url:root+suffix[kind]+(kind!=='repo'&&action==='read'?'?per_page=30':''),...(action!=='read'?{body:input}:{})};
  }
+ // Bing：Key 只在驱动里拼进地址，这里给出的只是不含 Key 的调用描述（审批与审计里展示用）。
+ if(cap.provider==='bing'){
+  if(kind==='traffic'&&action==='read')return {method:'GET',url:BING_ORIGIN+'/webmaster/api.svc/json/GetRankAndTrafficStats?site='+encodeURIComponent(id)};
+  throw new GatewayError('UNKNOWN_CAPABILITY');
+ }
+ if(cap.provider!=='cloudflare')throw new GatewayError('UNKNOWN_CAPABILITY');
  const base=cf+(cap.resourceKind==='zone'?'/zones/':'/accounts/')+id;
  if(kind==='zone'&&action==='read')return {method:'GET',url:base};
  if(kind==='dns'&&action==='read')return {method:'GET',url:base+'/dns_records?per_page=30'};
  if(kind==='dns'&&action==='update'){const {recordId,...body}=input;return {method:'PATCH',url:base+'/dns_records/'+encodeURIComponent(String(recordId)),body};}
  if(kind==='workers'&&action==='read')return {method:'GET',url:base+'/workers/scripts'};
  if(kind==='pages'&&action==='read')return {method:'GET',url:base+'/pages/projects'};
+ if(kind==='analytics'&&action==='read'){
+  const host=String(input.host);
+  return {method:'POST',url:cf+'/graphql',graphql:true,body:{query:RUM_QUERY,variables:{account:id,filter:{AND:[{datetime_geq:String(input.since),datetime_lt:String(input.until)},{requestHost_in:[host,'www.'+host]}]}}}};
+ }
+ if(kind==='traffic'&&action==='read')return {method:'POST',url:cf+'/graphql',graphql:true,body:{query:TRAFFIC_QUERY,variables:{zone:id,since:String(input.since),until:String(input.until)}}};
  if(kind==='deployment')return {method:action==='read'?'GET':'POST',url:base+'/pages/projects/'+encodeURIComponent(String(input.project))+'/deployments',...(action==='create'?{form:{branch:String(input.branch)}}:{})};
  throw new GatewayError('UNKNOWN_CAPABILITY');
 }
@@ -39,6 +66,13 @@ export class RestAdapters {
   const reader=res.body?.getReader();let total=0;const chunks:Uint8Array[]=[];
   if(reader)try{for(;;){const {done,value}=await reader.read();if(done)break;total+=value.byteLength;if(total>240*1024)throw new GatewayError('RESULT_TOO_LARGE');chunks.push(value);}}finally{await reader.cancel().catch(()=>{});}
   let data:unknown;try{data=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{throw new GatewayError('INVALID_UPSTREAM');}
+  // GraphQL 不走 REST 信封：权限不够时照样回 200，错误放在 errors 里。
+  if(provider==='cloudflare'&&call.graphql){
+   const view=data as {data?:unknown;errors?:{message?:unknown}[]|null};
+   if(Array.isArray(view.errors)&&view.errors.length)throw new GatewayError(view.errors.some(e=>/authoriz|permission|access/i.test(String(e?.message??'')))?'AUTH_FAILED':'UPSTREAM_FAILED');
+   if(!view.data||typeof view.data!=='object')throw new GatewayError('INVALID_UPSTREAM');
+   return view.data;
+  }
   if(provider==='cloudflare'){const envelope=data as {success?:boolean;result?:unknown};if(envelope.success!==true)throw new GatewayError('UPSTREAM_FAILED');return envelope.result;}
   return data;
  }

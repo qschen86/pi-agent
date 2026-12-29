@@ -10,11 +10,11 @@ import { mainRoutes } from "../../../scripts/design-polish-targets.mjs";
 export type DesignPolishViewport = "phone" | "pc";
 export type DesignPolishTheme = "light" | "dark";
 /** 首屏、滚到底，以及检查器拦截接口造出来的三种状态：加载中（接口不回）、空数据、接口出错。 */
-export type DesignPolishState = "initial" | "scrolled" | "loading" | "empty" | "error";
+export type DesignPolishState = "initial" | "scrolled" | "loading" | "empty" | "error" | "narrow" | "overlay-open" | "input" | "return" | "expand" | "submit" | "switch";
 /** 阻断类：命中就要求会话修。 */
 export type DesignPolishBlockingKind = "script-error" | "console-error" | "image-broken" | "h-scroll" | "text-clipped" | "text-overlap" | "state-blank";
 /** 仅记录：存量多、误报风险高，先收数据，不触发续发。 */
-export type DesignPolishAdvisoryKind = "tap-target" | "small-font" | "double-back" | "stuck-loading";
+export type DesignPolishAdvisoryKind = "tap-target" | "small-font" | "double-back" | "stuck-loading" | "safe-area" | "layout-shift" | "contrast" | "interaction";
 export type DesignPolishKind = DesignPolishBlockingKind | DesignPolishAdvisoryKind;
 
 export interface DesignPolishProblem {
@@ -36,6 +36,8 @@ export interface DesignPolishResult {
   /** 阻断类问题（status=failed 时非空）。 */
   problems: DesignPolishProblem[];
   advisories: DesignPolishProblem[];
+  /** 关键操作与恢复步骤。来源是脱敏预览中的实际检查，缺步骤不推断为通过。 */
+  journeys?: Array<{ appId: string; route: string; viewport: string; theme: string; state: string; status: "passed" | "not_run" | "failed" | "not_applicable"; reason?: string }>;
   /** 命中界面裁定（人判过「不用修」的先例）而放行的问题，不算阻断。 */
   ruled?: Array<DesignPolishProblem & { rulingId: string }>;
   /** 截图文件（相对工作区）。 */
@@ -46,12 +48,14 @@ export interface DesignPolishResult {
   fingerprint?: string;
   files?: string[];
   durationMs?: number;
-  fileResults?: Array<{ path: string; status: "passed" | "failed" | "skipped"; reason?: string; targets: Array<{ appId: string; route: string }> }>;
+  fileResults?: Array<{ path: string; scope?: "sample" | "full"; incomplete?: boolean; status: "passed" | "failed" | "skipped"; reason?: string; targets: Array<{ appId: string; route: string }> }>;
   /**
    * 发布门禁证据（WP7）：这次检查按新证据合同写了几条、有没有算不出指纹而跳过的应用。
    * 缺这条记录时部署门禁不会把这轮检查当成候选证据，所以失败要显式带出来。
    */
   evidence?: { written: number; ledger?: string; error?: string; skipped?: Array<{ appId: string; reason: string }> };
+  /** 本轮实现图与同会话确认稿的对照摘要，包含未能对照的画面。 */
+  fidelity?: string;
   /** 视觉基准比对（只提醒）：首屏截图和人确认过的基准比，变了几张、新页面几张、涉及哪些页面。 */
   visual?: { compareId: string; changed: number; added: number; pages: string[] };
 }
@@ -78,7 +82,7 @@ export interface DesignPolishMeta {
 export type DesignPolishChecker = (root: string, changed: readonly string[], meta?: DesignPolishMeta) => Promise<DesignPolishResult>;
 
 export const MAX_POLISH_ROUTES = 3;
-/** 单次检查的截图总上限（与 L2 评审的 12 张口径一致）。 */
+/** 单次检查的截图总上限（每批 12 张，L2 实际送审最多 8 张）。 */
 export const MAX_POLISH_SHOTS = 12;
 export const MAX_POLISH_PROBLEMS = 8;
 export const POLISH_RECORD_FILE = ".design-polish/record.json";
@@ -86,8 +90,10 @@ export const POLISH_RECORD_FILE = ".design-polish/record.json";
 export const BLOCKING_KINDS: readonly DesignPolishBlockingKind[] = ["script-error", "console-error", "image-broken", "h-scroll", "text-clipped", "text-overlap", "state-blank"];
 export const isBlockingKind = (k: string): k is DesignPolishBlockingKind => (BLOCKING_KINDS as readonly string[]).includes(k);
 
+/** 非界面文件：测试 / 构建 / 服务脚本、Node 服务模块、纯翻译词典、service worker 与设计资产不算界面文件。 */
+const isNonUiPolishPath = (path: string): boolean => /(?:^|\/)(?:\.design|scripts|test|tests|__tests__|node_modules|dist|build|coverage|data)\//.test(path) || /^apps\/homebrew\/src\//.test(path) || /\.(?:test|spec)\.[cm]?[jt]s$/.test(path) || /(?:^|\/)(?:build|serve|vite\.config|vitest\.config|webpack\.config|rollup\.config)\.[cm]?js$/.test(path) || /(?:^|\/)(?:sw|register-sw)\.js$/.test(path) || /(?:^|\/)i18n(?:-[a-z][a-z0-9_-]*)?\.[cm]?js$/.test(path);
 /** 打磨看的界面文件：棘轮看的那批，再加主界面的 HTML 入口。 */
-export const isPolishUiFile = (path: string): boolean => path !== "apps/android/scripts/package-release.mjs" && (isDesignUiFile(path) || /^apps\/web\/public\/[^/]+\.html$/.test(path) || /^apps\/(?!web\/)[^/]+\/(?!.*(?:^|\/)(?:test|tests|node_modules|dist|data)\/).+\.(?:css|js|mjs|html)$/.test(path));
+export const isPolishUiFile = (path: string): boolean => path !== "apps/android/scripts/package-release.mjs" && !isNonUiPolishPath(path) && (isDesignUiFile(path) || /^apps\/web\/public\/[^/]+\.html$/.test(path) || /^apps\/(?!web\/)[^/]+\/.+\.(?:css|js|mjs|html)$/.test(path));
 
 /**
  * 路由清单辅助 API。保留嵌套页面、不回退首页；逐文件记账必须使用完整目标计划，不能用此截断结果。
@@ -105,13 +111,14 @@ export function designPolishFingerprint(entries: ReadonlyArray<{ path: string; b
 
 const KIND_LABEL: Record<DesignPolishKind, string> = {
   "script-error": "页面脚本报错", "console-error": "控制台报错", "image-broken": "图片加载失败", "h-scroll": "手机出现横向滚动",
-  "text-clipped": "文字被裁切", "text-overlap": "文字互相重叠", "state-blank": "整页空白", "tap-target": "可点区域偏小", "small-font": "字号偏小", "double-back": "重复的返回控件", "stuck-loading": "出错后仍在加载"
+  "text-clipped": "文字被裁切", "text-overlap": "文字互相重叠", "state-blank": "整页空白", "tap-target": "可点区域偏小", "small-font": "字号偏小", "double-back": "重复的返回控件", "stuck-loading": "出错后仍在加载",
+  "safe-area": "操作落入安全区", "layout-shift": "数据返回后操作移位", contrast: "颜色对比不足", interaction: "操作未达到预期"
 };
 export const designPolishKindLabel = (k: DesignPolishKind): string => KIND_LABEL[k] ?? k;
 
 const VIEWPORT_LABEL: Record<DesignPolishViewport, string> = { phone: "手机", pc: "PC" };
 const THEME_LABEL: Record<DesignPolishTheme, string> = { light: "浅色", dark: "夜间" };
-const STATE_LABEL: Record<DesignPolishState, string> = { initial: "首屏", scrolled: "滚到底", loading: "加载中", empty: "空数据", error: "接口出错" };
+const STATE_LABEL: Record<DesignPolishState, string> = { initial: "首屏", scrolled: "滚到底", loading: "加载中", empty: "空数据", error: "接口出错", narrow: "320 窄屏", "overlay-open": "打开弹层", input: "输入", return: "返回", expand: "展开", submit: "提交", switch: "切换" };
 
 /** 反馈给模型的问题清单：同一类问题在同一页同一元素只留一条（合并出现的组合），最多 MAX_POLISH_PROBLEMS 条。 */
 export function designPolishProblemLines(problems: readonly DesignPolishProblem[]): string[] {
@@ -162,7 +169,7 @@ export const DESIGN_POLISH_FIX = [
 ].join("\n");
 
 /** 检查台账里的一条记录（P2 部署门禁按 路径 + 内容哈希 查）。格式与 scripts/design-polish-gate.mjs 的读取方一致。 */
-export interface DesignPolishLedgerEntry { v: 1; coverageVersion?: number; targets?: Array<{ appId: string; route: string }>; path: string; blob: string; status: "passed" | "failed" | "skipped"; at: string; source: "turn-end"; session?: string; summary?: string }
+export interface DesignPolishLedgerEntry { v: 1; scope?: "sample" | "full"; incomplete?: boolean; coverageVersion?: number; targets?: Array<{ appId: string; route: string }>; path: string; blob: string; status: "passed" | "failed" | "skipped"; at: string; source: "turn-end"; session?: string; summary?: string }
 
 /** 台账同一（路径 + 内容哈希）以最新一条为准。但「没检查成」不构成新证据：预算不够、预览起不来、浏览器被回收时，
  *  不能把这份内容**已经**通过过的记录降级成未检查，否则一个文件（如全局样式表要 53 个页面）永远通不过。失败记录照常覆盖。 */
@@ -179,7 +186,7 @@ export function designPolishLedgerEntries(opts: { files: ReadonlyArray<{ path: s
     const covered = result.fileResults?.find(r => r.path === f.path);
     const status = covered?.status ?? (result.status === "failed" ? "failed" : "skipped");
     const note = covered?.reason ?? summary ?? (covered ? undefined : "缺少逐文件页面覆盖记录");
-    return { v: 1, coverageVersion: 2, targets: covered?.targets ?? [], path: f.path, blob: f.blob, status, at, source: "turn-end", ...(session ? { session } : {}), ...(note ? { summary: note.slice(0, 200) } : {}) };
+    return { v: 1, coverageVersion: 2, ...(covered?.scope ? { scope: covered.scope } : {}), ...(covered?.incomplete ? { incomplete: true } : {}), targets: covered?.targets ?? [], path: f.path, blob: f.blob, status, at, source: "turn-end", ...(session ? { session } : {}), ...(note ? { summary: note.slice(0, 200) } : {}) };
   });
 }
 
@@ -191,7 +198,7 @@ export const POLISH_BACKGROUND_MINUTES = 10;
 export function polishUnchecked(result: Pick<DesignPolishResult, "fileResults">, filter: (reason: string | undefined) => boolean = () => true): { files: string[]; routes: number } {
   const files: string[] = []; const routes = new Set<string>();
   for (const f of result.fileResults ?? []) {
-    if (f.status !== "skipped" || !filter(f.reason)) continue;
+    if (!(f.status === "passed" && f.incomplete) && !(f.status === "skipped" && filter(f.reason))) continue;
     files.push(f.path);
     for (const t of f.targets) routes.add(`${t.appId}:${t.route}`);
   }

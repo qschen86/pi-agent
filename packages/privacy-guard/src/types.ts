@@ -144,9 +144,9 @@ export interface TurnPrivacyStats {
   scope: "full-proxy" | "app-io";
   engine: "node-l1" | "node-l1+presidio";
   profile: PrivacyProfile;
-  /** full-proxy 模式下经过宿主机本地代理的实际 LLM 请求数 */
+  /** 经本地代理处理非空文本且上游成功接收的模型请求数 */
   proxyRequests?: number;
-  /** full-proxy 模式下本轮完成了真实模型调用，但 0 次请求经过本机代理（代理旁路/未生效） */
+  /** 预期走代理却回退到 app-io，或已有模型用量却未确认代理请求 */
   bypassed?: boolean;
   /** 代理未生效时的简短排查说明 */
   bypassReason?: string;

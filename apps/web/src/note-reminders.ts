@@ -11,7 +11,12 @@ import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { Note, NoteRemind, NoteStore } from "./notes.js";
 import { noteCalendarEvents, noteEventTitle } from "./calendar.js";
-import { beijingDayStartMs, beijingParts } from "./platform-time.js";
+import { zoneDayStartMs, zoneParts } from "./platform-time.js";
+import { scheduleTimeZone } from "./schedule-time-zone.js";
+
+// 提醒按实例「日程时区」算全天零点与「今天 / 明天」（默认北京时间）。
+const beijingDayStartMs = (day: string) => zoneDayStartMs(day, scheduleTimeZone());
+const beijingParts = (value: number) => zoneParts(value, scheduleTimeZone());
 import { NOTE_REMIND_MAX_MINUTES, noteRemindOffsetLabel } from "./note-reminder.js";
 
 const DAY_MS = 86_400_000;

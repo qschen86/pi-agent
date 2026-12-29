@@ -9,7 +9,7 @@ const runner = /\b(?:node|tsx|ts-node|python[\d.]*|bash|sh|zsh|deno|bun)\b([^\n;
 const regression = /(?:^|\/)(?:test|tests|__tests__|e2e)\/|\.(?:test|spec)\.[cm]?[jt]sx?$/i;
 // 平台自有的、会在回合结束由平台自己运行的截图脚本（docs/requirements/v4.26-design-auto-polish，用户 2026-12-05 确认放行）。
 // 只认相对工作区根的精确路径；新增条目要同步进 scripts/design-changelog.mjs 的监控范围，让改动留痕。
-export const PLATFORM_CAPTURE_ALLOW = ['scripts/design-polish.mjs'];
+export const PLATFORM_CAPTURE_ALLOW = ['scripts/design-polish.mjs', 'scripts/ui-evidence.mjs'];
 const regressionCommand = /^\s*(?:(?:npm|pnpm|yarn)\s+(?:run\s+)?test(?::[\w-]+)?|(?:npx\s+)?(?:vitest|playwright\s+test))\b[^;&|`\n]*$/;
 export function screenshotViolation(name, input, cwd=process.cwd()) {
   if (/^(?:platform_browser|mcp__platform_browser__browser|platform_browser\.browser)$/.test(name)) return;

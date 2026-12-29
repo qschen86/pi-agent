@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { PrivacyGuardEngine } from "@pi-agent/privacy-guard";
 import { invokeStructured, privacyGuardedPort, schemaValidator, type ModelCall, type ModelInvocationPort, type RoleModelConfig } from "../src/index.js";
 
@@ -13,6 +13,14 @@ const cfg: RoleModelConfig = {
 };
 
 describe("privacyGuardedPort", () => {
+  it("uses the strict profile for subscription instructions and posts", async () => {
+    const engine = new PrivacyGuardEngine({ config: { enabled: true, defaultProfile: "balanced" } });
+    const spy = vi.spyOn(engine, "anonymize");
+    const port = privacyGuardedPort({ complete: async () => ({ text: "[]", durationMs: 1 }) }, engine);
+    await port.complete({ ...cfg, role: "browserSubscription" }, { system: "校验条件", prompt: "示例帖子" });
+    expect(spy).toHaveBeenCalledWith("示例帖子", expect.objectContaining({ profile: "strict", channel: "model_input" }));
+  });
+
   it("anonymizes model input before upstream call and transparently restores structured JSON output", async () => {
     const engine = new PrivacyGuardEngine({
       config: {

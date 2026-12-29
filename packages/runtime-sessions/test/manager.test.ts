@@ -3,7 +3,7 @@ import {LINK_READ_INSTRUCTIONS} from "../src/public-link-reader.js";
 import {PROCESS_CLEANUP_INSTRUCTIONS} from "../src/platform-injection.js";
 import { PRESENTATION_POLICY } from "../src/presentation-policy.js";
 import { LOCALE_INSTRUCTIONS_EN } from "../src/locale-instructions.js";
-import { LINK_READ_INSTRUCTIONS_EN, PRESENTATION_POLICY_EN, PROCESS_CLEANUP_INSTRUCTIONS_EN } from "../src/platform-prompts-en.js";
+import { PLATFORM_UI_INDEX_ZH, PLATFORM_UI_INDEX_EN, LINK_READ_INSTRUCTIONS_EN, PRESENTATION_POLICY_EN, PROCESS_CLEANUP_INSTRUCTIONS_EN, UI_EVIDENCE_INSTRUCTIONS_EN, UI_EVIDENCE_INSTRUCTIONS_ZH } from "../src/platform-prompts-en.js";
 import { SCREENSHOT_INSTRUCTIONS_EN } from "../../pi-runtime/src/screenshot-policy.mjs";
 import { userVisiblePrompt } from "../src/platform-skills.js";
 import { execFileSync } from "node:child_process";
@@ -15,32 +15,33 @@ import { RuntimeSessionManager } from "../src/manager.js";
 import { addSessionWorktree } from "../src/worktree.js";
 import { ANTIGRAVITY_IDENTITY_SOURCE, ANTIGRAVITY_IDENTITY_FINGERPRINT } from "../src/antigravity.js";
 import type { RuntimeKind } from "../src/types.js";
-import { ev, FakeDriver, tick, until } from "./fake-driver.js";
+import { ev, FakeDriver, tick, until, realTick } from "./fake-driver.js";
 
 let dir: string;
 let ws: string;
 let codex: FakeDriver;
-let claude: FakeDriver;
+let secondary: FakeDriver;
 let mgr: RuntimeSessionManager;
 
 function make(opts: { approvalTtlMs?: number; authAutoVerifyDelayMs?: number; authAutoVerifyRetryMs?: number; binaryWatchMs?: number; skipRecovery?: boolean; upgradeCheck?: ConstructorParameters<typeof RuntimeSessionManager>[0]["upgradeCheck"]; addSessionWorktree?: ConstructorParameters<typeof RuntimeSessionManager>[0]["addSessionWorktree"] } = {}): RuntimeSessionManager {
   // 升级自检默认关：本文件里大量用例会改版本号，不该顺带真跑冒烟（自检另有 upgrade-check.test.ts）
-  return new RuntimeSessionManager({ dataDir: join(dir, "data"), drivers: { codex, "claude-code": claude }, skipRecovery: true, upgradeCheck: { kinds: [] }, ...opts });
+  return new RuntimeSessionManager({ dataDir: join(dir, "data"), drivers: { codex, "pi": secondary }, skipRecovery: true, upgradeCheck: { kinds: [] }, ...opts });
 }
 
 beforeEach(async () => {
+  vi.useFakeTimers();
   dir = mkdtempSync(join(tmpdir(), "rt-mgr-"));
   ws = join(dir, "work", "proj");
   mkdirSync(ws, { recursive: true });
   codex = new FakeDriver("codex");
-  claude = new FakeDriver("claude-code");
-  claude.stableAccountId = undefined;
+  secondary = new FakeDriver("pi");
+  secondary.stableAccountId = undefined;
   mgr = make();
   mgr.updateSettings({ workspaceRoots: [join(dir, "work")] }, "test");
   await mgr.probe("codex");
-  await mgr.probe("claude-code");
+  await mgr.probe("pi");
 });
-afterEach(async () => { mgr.shutdown(); await tick(30); rmSync(dir, { recursive: true, force: true }); });
+afterEach(async () => { mgr.shutdown(); await tick(30); rmSync(dir, { recursive: true, force: true }); vi.useRealTimers(); });
 
 let keyN = 0;
 const key = () => `key-${Date.now()}-${keyN++}`;
@@ -48,7 +49,7 @@ async function create(kind: RuntimeKind = "codex", prompt = "你好", extra: Rec
   const p = mgr.profile(kind)!;
   return mgr.create({ idempotencyKey: key(), runtimeKind: kind, workspace: ws, prompt, confirmedProfileVersion: p.checkedAt, ...extra }, "test");
 }
-const driver = (k: RuntimeKind) => k === "codex" ? codex : claude;
+const driver = (k: RuntimeKind) => k === "codex" ? codex : secondary;
 
 it("indexes user messages and compact deployment landmarks beyond the transcript window, excluding subagents", async () => {
   const { session } = await create("codex", "首条提问");
@@ -72,7 +73,8 @@ it("indexes user messages and compact deployment landmarks beyond the transcript
   outcomes.forEach(([, expected], i) => expect(index.items.find(e => e.key === `nav-outcome-${i}`)?.summary).toBe(expected));
   expect(index.items.some(e => e.key === "nav-subagent")).toBe(false);
   expect(index.items.every(e => e.summary.length <= 120 && !e.summary.includes("\n"))).toBe(true);
-  expect(index.items.every(e => Object.keys(e).sort().join(",") === (e.type === "deployment" ? "key,seq,summary,type" : "key,seq,summary"))).toBe(true);
+  expect(index.items.every(e => Object.keys(e).sort().join(",") === (e.type === "deployment" ? "key,seq,summary,type" : "displayTurnNo,key,seq,summary"))).toBe(true);
+  expect(index.items.filter(e => !e.type).every(e => e.displayTurnNo === 1)).toBe(true);
   expect(index.firstSeq).toBeLessThan(index.lastSeq!);
   expect(index.items[0]!.seq).toBeLessThan((await mgr.messages(session.platformSessionId, { limit: 100 })).firstSeq!);
   await expect(mgr.messageIndex("unknown-session")).rejects.toMatchObject({ code: "RT_NOT_FOUND" });
@@ -188,8 +190,8 @@ describe("automatic account quota refresh", () => {
 });
 
 it("directory reads each profile and approval snapshot once regardless of session count", async () => {
-  await create(); await create("claude-code");
-  await until(() => codex.turns.length === 1 && claude.turns.length === 1);
+  await create(); await create("pi");
+  await until(() => codex.turns.length === 1 && secondary.turns.length === 1);
   const profiles = vi.spyOn(mgr.store, "profiles");
   const approvals = vi.spyOn(mgr.store, "allApprovals");
   try {
@@ -386,13 +388,13 @@ describe("流式事件、去重与用量（V28-06/13）", () => {
   });
 
   it("单请求 delta 按 requestId 去重；没有用量显示 unknown 而不是 0；子 Agent 单列", async () => {
-    const { session } = await create("claude-code");
-    await until(() => claude.turns.length === 1);
-    const t = claude.turns[0]!;
+    const { session } = await create("pi");
+    await until(() => secondary.turns.length === 1);
+    const t = secondary.turns[0]!;
     const pid = session.platformSessionId;
     expect(mgr.sessionView(pid).usage.coverage).toBe("unknown");
     expect(mgr.sessionView(pid).usage.totals.input).toBeUndefined();
-    const d = (id: string, input: number, sub?: string) => ({ usageScope: "request" as const, counterMode: "delta" as const, raw: {}, input, output: 5, cachedInput: 100, requestId: id, semantics: "c", sourceRef: `claude:message:${id}`, sampledAt: new Date().toISOString(), reliability: "complete" as const, model: "claude-x", ...(sub ? { subagent: sub } : {}) });
+    const d = (id: string, input: number, sub?: string) => ({ usageScope: "request" as const, counterMode: "delta" as const, raw: {}, input, output: 5, cachedInput: 100, requestId: id, semantics: "c", sourceRef: `secondary:message:${id}`, sampledAt: new Date().toISOString(), reliability: "complete" as const, model: "secondary-x", ...(sub ? { subagent: sub } : {}) });
     t.sink.usage(d("m1", 10));
     t.sink.usage(d("m1", 10)); // 同一请求重复上报
     t.sink.usage(d("m2", 20));
@@ -406,42 +408,33 @@ describe("流式事件、去重与用量（V28-06/13）", () => {
 });
 
 describe("审批（V28-07）", () => {
-  it("runtime-scoped session decisions return to the runtime without granting other pending requests", async () => {
-    const a=await create(); await until(()=>codex.turns.length===1);
-    const sink=codex.turns[0].sink;
-    const req={nativeRequestId:"native-permission",kind:"permissions" as const,title:"Pi 工具授权",action:"read /skills/a",scope:"workspace",source:"Pi runtime",params:{path:"/skills/a"},requiresExplicitApproval:true,runtimeSessionScope:"本会话内相同动作与范围"};
-    const selected=sink.approval(req);
-    const other=sink.approval({...req,nativeRequestId:"other"});
-    const pending=mgr.pendingApprovals().find(p=>p.nativeRequestId==="native-permission")!;
-    expect(pending.runtimeSessionScope).toBe(req.runtimeSessionScope);
-    mgr.decideApproval(a.session.platformSessionId,pending.approvalId,{approve:true,scope:"session",paramsDigest:pending.paramsDigest,turnNo:1},"owner");
-    await expect(selected).resolves.toMatchObject({approve:true,scope:"session"});
-    expect(mgr.sessionView(a.session.platformSessionId).session.approvalGrant).toBeUndefined();
-    const remaining=mgr.pendingApprovals().find(p=>p.nativeRequestId==="other")!;
-    expect(remaining.state).toBe("pending");
-    mgr.decideApproval(a.session.platformSessionId,remaining.approvalId,{approve:false,paramsDigest:remaining.paramsDigest,turnNo:1},"owner");
-    await expect(other).resolves.toMatchObject({approve:false});
-  });
-
-  it("explicit permission expansion neither inherits nor creates session grants", async () => {
+  it("runtime-scoped and explicit permission requests both support session-wide grant and auto-approve pending and later requests", async () => {
     const a = await create(); await until(() => codex.turns.length === 1);
+    const sid = a.session.platformSessionId;
     const sink = codex.turns[0].sink;
-    const req = (id: string, explicit = false) => ({ nativeRequestId: id, kind: "permissions" as const, title: "expand", action: id, scope: "worktree", source: "Pi", params: { id }, requiresExplicitApproval: explicit });
-    const expansion = sink.approval(req("expand-pending", true));
-    const ordinary = sink.approval(req("ordinary"));
-    const grant = mgr.pendingApprovals().find(x => x.nativeRequestId === "ordinary")!;
-    mgr.decideApproval(a.session.platformSessionId, grant.approvalId, { approve: true, paramsDigest: grant.paramsDigest, turnNo: 1, scope: "session" }, "owner");
-    await expect(ordinary).resolves.toMatchObject({ approve: true });
-    const pending = mgr.pendingApprovals().find(x => x.nativeRequestId === "expand-pending")!;
-    expect(pending).toMatchObject({ requiresExplicitApproval: true });
-    expect(() => mgr.decideApproval(a.session.platformSessionId, pending.approvalId, { approve: true, paramsDigest: pending.paramsDigest, turnNo: 1, scope: "session" }, "owner")).toThrow(/单次|single/);
-    mgr.decideApproval(a.session.platformSessionId, pending.approvalId, { approve: true, paramsDigest: pending.paramsDigest, turnNo: 1 }, "owner");
+    const communityReq = { nativeRequestId: "native-permission", kind: "permissions" as const, title: "Pi 工具授权", action: "read /skills/a", scope: "workspace", source: "Pi runtime", params: { path: "/skills/a" }, requiresExplicitApproval: true, runtimeSessionScope: "本会话内相同动作与范围" };
+    const expandReq = { nativeRequestId: "expand-pending", kind: "permissions" as const, title: "expand", action: "git commit", scope: "worktree", source: "Pi", params: { id: "expand-pending" }, requiresExplicitApproval: true };
+    const selected = sink.approval(communityReq);
+    const expansion = sink.approval(expandReq);
+    const pending = mgr.pendingApprovals().find(p => p.nativeRequestId === "native-permission")!;
+    expect(pending.requiresExplicitApproval).toBeUndefined();
+    expect(pending.runtimeSessionScope).toBeUndefined();
+    mgr.decideApproval(sid, pending.approvalId, { approve: true, scope: "session", paramsDigest: pending.paramsDigest, turnNo: 1 }, "owner");
+    await expect(selected).resolves.toMatchObject({ approve: true });
     await expect(expansion).resolves.toMatchObject({ approve: true });
-    const later = sink.approval(req("expand-later", true));
-    const last = mgr.pendingApprovals().find(x => x.nativeRequestId === "expand-later")!;
+    expect(mgr.sessionView(sid).session.approvalGrant).toMatchObject({ grantedBy: "owner", approvalId: pending.approvalId });
+    expect(mgr.pendingApprovals().filter(p => p.platformSessionId === sid)).toHaveLength(0);
+    // Subsequent explicit/scoped approvals in the same session auto-approve with audit trail
+    await expect(sink.approval({ ...expandReq, nativeRequestId: "expand-later" })).resolves.toMatchObject({ approve: true });
+    expect(mgr.store.allApprovals().find(x => x.nativeRequestId === "expand-later")).toMatchObject({ state: "approved", decidedBy: "session-grant" });
+    // Revoking restores human approval for explicit requests
+    mgr.revokeApprovalGrant(sid, "owner");
+    expect(mgr.sessionView(sid).session.approvalGrant).toBeUndefined();
+    const afterRevoke = sink.approval({ ...expandReq, nativeRequestId: "expand-after-revoke" });
+    const last = mgr.pendingApprovals().find(x => x.nativeRequestId === "expand-after-revoke")!;
     expect(last.state).toBe("pending");
-    mgr.decideApproval(a.session.platformSessionId, last.approvalId, { approve: false, paramsDigest: last.paramsDigest, turnNo: 1 }, "owner");
-    await expect(later).resolves.toMatchObject({ approve: false });
+    mgr.decideApproval(sid, last.approvalId, { approve: false, paramsDigest: last.paramsDigest, turnNo: 1 }, "owner");
+    await expect(afterRevoke).resolves.toMatchObject({ approve: false });
   });
   it("提问：必须逐次回答，不受本会话全部批准影响；答案经校验，只能选给出的选项或在允许时自填；跳过按拒绝", async () => {
     const a = await create(); await until(() => codex.turns.length === 1);
@@ -469,7 +462,10 @@ describe("审批（V28-07）", () => {
     expect(() => decide({ answers: { q1: ["dayjs"], q2: ["时区", "自己的功能"] } })).toThrow(/还没有回答/);
     expect(() => decide({ answers: { q1: ["dayjs"], q2: ["时区"], q3: ["x"], extra: ["y"] } })).toThrow(/不存在的问题/);
     expect(mgr.store.approval(ap.approvalId)!.state).toBe("pending");
+    const beforeAnswer = (await choiceEntry())!.lastUserMessageAt;
+    await tick(5);
     decide({ answers: { q1: ["luxon"], q2: ["时区", "自己的功能"], q3: ["hunter2"] } });
+    expect(Date.parse((await choiceEntry())!.lastUserMessageAt!)).toBeGreaterThan(Date.parse(beforeAnswer!));
     await expect(asked).resolves.toMatchObject({ approve: true, answers: { q1: ["luxon"], q2: ["时区", "自己的功能"], q3: ["hunter2"] } });
     expect((await choiceEntry())?.waitingChoice).toBeUndefined();
     const line = mgr.store.events(sid).find(e => e.approvalId === ap.approvalId && e.status === "approved")!;
@@ -562,15 +558,20 @@ describe("审批（V28-07）", () => {
     } finally { vi.useRealTimers(); }
   });
 
-  it("过期按拒绝；runtime 撤回 → 失效；本轮结束 → 失效", async () => {
+  it("旧审批时限不再生效；runtime 撤回 → 失效；本轮结束 → 失效", async () => {
     mgr.shutdown();
     mgr = make({ approvalTtlMs: 40 });
     const { session } = await create();
     await until(() => codex.turns.length === 1);
     const t = codex.turns[0]!;
     const p = t.sink.approval({ nativeRequestId: "r", kind: "command", title: "x", action: "x", scope: "", source: "s", params: 1 });
+    await vi.advanceTimersByTimeAsync(100);
+    const pending = mgr.store.allApprovals()[0]!;
+    expect(pending.state).toBe("pending");
+    expect(pending.expiresAt).toBeUndefined();
+    mgr.decideApproval(session.platformSessionId, pending.approvalId, { approve: false, turnNo: 1, paramsDigest: pending.paramsDigest }, "test");
     await expect(p).resolves.toMatchObject({ approve: false });
-    expect(mgr.store.allApprovals()[0]!.state).toBe("expired");
+    expect(mgr.store.allApprovals()[0]!.state).toBe("denied");
     const ac = new AbortController();
     const p2 = t.sink.approval({ nativeRequestId: "r2", kind: "command", title: "x", action: "x", scope: "", source: "s", params: 2 }, ac.signal);
     ac.abort();
@@ -597,8 +598,8 @@ describe("并发、排队与停止（V28-08）", () => {
     expect(mgr.store.operation(c.session.creationOperationId)!.state).toBe("queued");
     expect(mgr.queuePosition(c.session.platformSessionId)).toBe(1);
     // Claude 的 profile 不受 Codex 满额影响
-    await create("claude-code");
-    await until(() => claude.turns.length === 1);
+    await create("pi");
+    await until(() => secondary.turns.length === 1);
     const r = await mgr.interrupt(a.session.platformSessionId, "t");
     expect(r.noop).toBe(false);
     expect(mgr.store.binding(a.session.platformSessionId)!.status).toBe("stopping");
@@ -939,10 +940,23 @@ describe("外部写入冲突（V28-24）", () => {
     const d = await mgr.directory({ source: "chat", includeHistory: false });
     expect(d.entries.map((e) => e.id)).toEqual([a.session.platformSessionId, b.session.platformSessionId]);
     expect(d.entries[0]!.lastTurnEndedAt).toBe(endedA);
+    expect(Date.parse(d.entries[0]!.lastUserMessageAt!)).toBeGreaterThan(Date.parse(endedA));
     expect(d.entries[1]!.lastTurnEndedAt).toBe(endedB);
     await mgr.sendTurn(b.session.platformSessionId, { idempotencyKey: key(), prompt: "继续 B", expectedRevision: mgr.store.binding(b.session.platformSessionId)!.bindingRevision }, "t");
     await until(() => codex.turns.length === 4);
     expect((await mgr.directory({ source: "chat", includeHistory: false })).entries.map(e => e.id)).toEqual([b.session.platformSessionId, a.session.platformSessionId]);
+    await tick(5);
+    const id = a.session.platformSessionId;
+    const message = { messageId: key(), prompt: "追加" };
+    mgr.enqueueMessage(id, message, "t");
+    const first = async () => (await mgr.directory({ source: "chat", includeHistory: false, limit: 1 })).entries[0]!;
+    expect((await first()).id).toBe(id);
+    const sent = (await first()).lastUserMessageAt;
+    expect(sent).toBe(mgr.store.binding(id)!.outbox![0]!.createdAt);
+    await tick(5);
+    mgr.enqueueMessage(id, message, "t");
+    expect((await first()).lastUserMessageAt).toBe(sent);
+    mgr.removeQueuedMessage(id, message.messageId, "t");
     await tick(5);
     codex.turns[2]!.finish({ status: "completed" });
     await until(() => mgr.store.binding(a.session.platformSessionId)!.status === "idle");
@@ -1005,7 +1019,7 @@ describe("重启核对（方案 A，V28-04/09）", () => {
     const codex2 = new FakeDriver("codex");
     codex2.reads = codex.reads;
     const startsBefore = codex.startCalls;
-    const again = new RuntimeSessionManager({ dataDir: join(dir, "data"), drivers: { codex: codex2, "claude-code": claude } });
+    const again = new RuntimeSessionManager({ dataDir: join(dir, "data"), drivers: { codex: codex2, "pi": secondary } });
     await again.recovered;
     const ba = again.store.binding(a.session.platformSessionId)!;
     expect(ba.status).toBe("unknown");
@@ -1026,27 +1040,6 @@ describe("重启核对（方案 A，V28-04/09）", () => {
     expect(again.store.binding(a.session.platformSessionId)!.turns.at(-1)!.status).toBe("queued");
     again.shutdown();
   });
-
-  it("Claude 预分配 ID：重启时核对首条消息是否送达，未送达标 failed，无法核对标 unknown", async () => {
-    // 让派发卡在启动前：不调用 nativeSession 就"崩溃"
-    claude.startTurn = () => new Promise(() => {});
-    const a = await create("claude-code");
-    const b = await create("claude-code");
-    await until(() => mgr.store.operation(a.session.creationOperationId)!.state === "dispatching" && mgr.store.operation(b.session.creationOperationId)!.state === "dispatching");
-    const preA = mgr.store.operation(a.session.creationOperationId)!.presetNativeId!;
-    const preB = mgr.store.operation(b.session.creationOperationId)!.presetNativeId!;
-    expect(preA).toMatch(/^[0-9a-f-]{36}$/);
-    const claude2 = new FakeDriver("claude-code");
-    claude2.delivered.set(`${preA}|${mgr.store.binding(a.session.platformSessionId)!.turns[0]!.clientMessageId}`, false);
-    claude2.delivered.set(`${preB}|${mgr.store.binding(b.session.platformSessionId)!.turns[0]!.clientMessageId}`, undefined);
-    const again = new RuntimeSessionManager({ dataDir: join(dir, "data"), drivers: { codex, "claude-code": claude2 } });
-    await again.recovered;
-    expect(again.store.binding(a.session.platformSessionId)!.status).toBe("failed");
-    expect(again.store.binding(a.session.platformSessionId)!.nativeSessionId).toBeUndefined();
-    const bb = again.store.binding(b.session.platformSessionId)!;
-    expect(bb.turns[0]!.status).toBe("unknown");
-    again.shutdown();
-  });
 });
 
 describe("历史只读、授权与合并（V28-10/11/18）", () => {
@@ -1064,7 +1057,7 @@ describe("历史只读、授权与合并（V28-10/11/18）", () => {
     codex.reads.set("h-2", { events: [ev("codex:item:x", "旧回答", { source: "history" })], usage: [], status: "unknown", coverage: "complete", notes: [] });
     let d = await mgr.directory();
     expect(d.entries.filter((e) => e.sourceMode === "external-discovered")).toHaveLength(0);
-    mgr.updateSettings({ history: { codex: { enabled: true, roots: [join(dir, "work")] }, "claude-code": { enabled: false, roots: [] } } }, "t");
+    mgr.updateSettings({ history: { codex: { enabled: true, roots: [join(dir, "work")] }, "pi": { enabled: false, roots: [] } } }, "t");
     d = await mgr.directory();
     const disc = d.entries.filter((e) => e.sourceMode === "external-discovered");
     expect(disc.map((e) => e.nativeSessionId)).toEqual(["h-2"]);
@@ -1081,7 +1074,7 @@ describe("历史只读、授权与合并（V28-10/11/18）", () => {
     await expect(mgr.interrupt(h2.id, "t")).rejects.toMatchObject({ code: "RT_READ_ONLY" });
     expect(codex.startCalls).toBe(1); // 查看历史不 resume、不调用模型
     // 撤销：停止读取，旧 ID 失效
-    mgr.updateSettings({ history: { codex: { enabled: false, roots: [] }, "claude-code": { enabled: false, roots: [] } } }, "t");
+    mgr.updateSettings({ history: { codex: { enabled: false, roots: [] }, "pi": { enabled: false, roots: [] } } }, "t");
     await expect(mgr.messages(h2.id, {})).rejects.toMatchObject({ code: "RT_NOT_FOUND" });
     d = await mgr.directory();
     expect(d.entries.filter((e) => e.sourceMode === "external-discovered")).toHaveLength(0);
@@ -1154,49 +1147,49 @@ describe("身份分区（V28-11）", () => {
     expect(c1.derivation).toBe("stable-account-id");
     await mgr.probe("codex");
     expect(mgr.profile("codex")!.identity!.identityScopeId).toBe(c1.identityScopeId);
-    const k1 = mgr.profile("claude-code")!.identity!;
+    const k1 = mgr.profile("pi")!.identity!;
     expect(k1.derivation).toBe("persistent-partition");
     expect(k1.accountKnown).toBe(false);
-    await mgr.probe("claude-code");
-    expect(mgr.profile("claude-code")!.identity!.identityScopeId).toBe(k1.identityScopeId);
-    claude.identityFingerprint = "other-account";
-    await mgr.probe("claude-code");
-    expect(mgr.profile("claude-code")!.identity!.identityScopeId).not.toBe(k1.identityScopeId);
+    await mgr.probe("pi");
+    expect(mgr.profile("pi")!.identity!.identityScopeId).toBe(k1.identityScopeId);
+    secondary.identityFingerprint = "other-account";
+    await mgr.probe("pi");
+    expect(mgr.profile("pi")!.identity!.identityScopeId).not.toBe(k1.identityScopeId);
   });
 
   it("failed and logged-out probes preserve the account partition; recovery resumes existing sessions", async () => {
-    const original = mgr.profile("claude-code")!.identity!;
-    const partition = mgr.store.identityPartitions()[mgr.profileId("claude-code")];
-    const { session } = await create("claude-code");
-    await until(() => claude.turns.length === 1);
-    claude.turns[0]!.finish({ status: "completed" });
+    const original = mgr.profile("pi")!.identity!;
+    const partition = mgr.store.identityPartitions()[mgr.profileId("pi")];
+    const { session } = await create("pi");
+    await until(() => secondary.turns.length === 1);
+    secondary.turns[0]!.finish({ status: "completed" });
     await until(() => mgr.store.binding(session.platformSessionId)!.status === "idle");
-    await mgr.refreshRateLimit("claude-code");
+    await mgr.refreshRateLimit("pi");
     const quota = mgr.store.rateLimits()[original.identityScopeId];
-    const fingerprint = claude.identityFingerprint;
+    const fingerprint = secondary.identityFingerprint;
     for (const state of ["needs-login", "error"] as const) {
-      claude.probeState = state;
-      claude.identityFingerprint = "firstParty|||none";
-      expect((await mgr.probe("claude-code")).identity).toEqual(original);
-      expect(mgr.store.identityPartitions()[mgr.profileId("claude-code")]).toEqual(partition);
+      secondary.probeState = state;
+      secondary.identityFingerprint = "firstParty|||none";
+      expect((await mgr.probe("pi")).identity).toEqual(original);
+      expect(mgr.store.identityPartitions()[mgr.profileId("pi")]).toEqual(partition);
       expect(mgr.store.rateLimits()[original.identityScopeId]).toEqual(quota);
-      await expect(create("claude-code")).rejects.toMatchObject({ code: "RT_PROFILE" });
+      await expect(create("pi")).rejects.toMatchObject({ code: "RT_PROFILE" });
       await expect(mgr.sendTurn(session.platformSessionId, { idempotencyKey: key(), prompt: "blocked", expectedRevision: mgr.store.binding(session.platformSessionId)!.bindingRevision }, "test")).rejects.toMatchObject({ code: "RT_PROFILE" });
     }
-    claude.probeState = "executable";
-    claude.identityFingerprint = fingerprint;
-    expect((await mgr.probe("claude-code")).identity).toEqual(original);
+    secondary.probeState = "executable";
+    secondary.identityFingerprint = fingerprint;
+    expect((await mgr.probe("pi")).identity).toEqual(original);
     await mgr.sendTurn(session.platformSessionId, { idempotencyKey: key(), prompt: "resume", expectedRevision: mgr.store.binding(session.platformSessionId)!.bindingRevision }, "test");
-    await until(() => claude.turns.length === 2);
-    expect(claude.turns[1]!.args.nativeSessionId).toBe(claude.turns[0]!.nativeId);
-    claude.turns[1]!.finish({ status: "completed" });
+    await until(() => secondary.turns.length === 2);
+    expect(secondary.turns[1]!.args.nativeSessionId).toBe(secondary.turns[0]!.nativeId);
+    secondary.turns[1]!.finish({ status: "completed" });
   });
 
   it("an unauthenticated first probe allocates no partition or quota", async () => {
-    const fresh = new RuntimeSessionManager({ dataDir: join(dir, "fresh"), drivers: { "claude-code": claude }, skipRecovery: true });
+    const fresh = new RuntimeSessionManager({ dataDir: join(dir, "fresh"), drivers: { "pi": secondary }, skipRecovery: true });
     try {
-      claude.probeState = "needs-login";
-      const p = await fresh.probe("claude-code");
+      secondary.probeState = "needs-login";
+      const p = await fresh.probe("pi");
       expect(p.identity).toBeUndefined();
       expect(fresh.store.identityPartitions()).toEqual({});
       expect(fresh.store.rateLimits()).toEqual({});
@@ -1204,19 +1197,19 @@ describe("身份分区（V28-11）", () => {
   });
 
   it("账号切换后续聊被拒绝（不串账号）", async () => {
-    const { session } = await create("claude-code");
-    await until(() => claude.turns.length === 1);
-    claude.turns[0]!.finish({ status: "completed" });
+    const { session } = await create("pi");
+    await until(() => secondary.turns.length === 1);
+    secondary.turns[0]!.finish({ status: "completed" });
     await until(() => mgr.store.binding(session.platformSessionId)!.status === "idle");
-    claude.identityFingerprint = "someone-else";
-    await mgr.probe("claude-code");
+    secondary.identityFingerprint = "someone-else";
+    await mgr.probe("pi");
     await expect(mgr.sendTurn(session.platformSessionId, { idempotencyKey: key(), prompt: "x", expectedRevision: mgr.store.binding(session.platformSessionId)!.bindingRevision }, "t")).rejects.toMatchObject({ code: "RT_IDENTITY" });
   });
 });
 
 describe("规模（V28-16 的数据层部分）", () => {
   it("1000 会话目录分页与单会话 20000 事件读取在预算内", async () => {
-    const kinds: RuntimeKind[] = ["codex", "claude-code"];
+    const kinds: RuntimeKind[] = ["codex", "pi"];
     for (let i = 0; i < 1000; i++) {
       const k = kinds[i % 2]!;
       mgr.store.putBinding({
@@ -1275,31 +1268,15 @@ describe("回补顺序与认证失败（V28-06/09/15）", () => {
     again.shutdown();
   });
 
-  it("an ordinary probe automatically clears a prior Claude failure after live authentication", async () => {
-    const { session } = await create("claude-code");
-    await until(() => claude.turns.length === 1);
-    claude.turns[0]!.finish({ status: "failed", reason: "Failed to authenticate. API Error: 403 Request not allowed" });
-    await until(() => mgr.profile("claude-code")!.state === "needs-login");
-    const probe = await claude.probe();
-    vi.spyOn(claude, "probe").mockResolvedValue({ ...probe, authVerified: true });
-    const recovered = await mgr.probe("claude-code");
-    expect(recovered.state).toBe("executable");
-    expect(recovered.lastAuthFailure).toBeUndefined();
-    mgr.shutdown(); mgr = make();
-    expect(mgr.profile("claude-code")!.state).toBe("executable");
-    expect(mgr.profile("claude-code")!.lastAuthFailure).toBeUndefined();
-    expect(mgr.store.binding(session.platformSessionId)!.turns.at(-1)!.status).toBe("failed");
-  });
-
   it("a successful probe cannot erase an auth failure recorded while that probe was in flight", async () => {
-    await create("claude-code");
-    await until(() => claude.turns.length === 1);
-    const probe = await claude.probe();
+    await create("pi");
+    await until(() => secondary.turns.length === 1);
+    const probe = await secondary.probe();
     let resolve!: (p: typeof probe) => void;
-    vi.spyOn(claude, "probe").mockImplementation(() => new Promise(r => { resolve = r; }));
-    const pending = mgr.probe("claude-code", { reloggedIn: true });
-    claude.turns[0]!.finish({ status: "failed", reason: "Failed to authenticate. API Error: 403 Request not allowed" });
-    await until(() => mgr.profile("claude-code")!.state === "needs-login");
+    vi.spyOn(secondary, "probe").mockImplementation(() => new Promise(r => { resolve = r; }));
+    const pending = mgr.probe("pi", { reloggedIn: true });
+    secondary.turns[0]!.finish({ status: "failed", reason: "Failed to authenticate. API Error: 403 Request not allowed" });
+    await until(() => mgr.profile("pi")!.state === "needs-login");
     resolve({ ...probe, authVerified: true });
     const result = await pending;
     expect(result.state).toBe("needs-login");
@@ -1357,121 +1334,11 @@ describe("回补顺序与认证失败（V28-06/09/15）", () => {
       expect(spy).toHaveBeenCalledTimes(1);
     });
   });
-
-  it("a real-call auth failure schedules one online re-verification that clears the failure once login is valid again", async () => {
-    mgr.shutdown(); mgr = make({ authAutoVerifyDelayMs: 20 });
-    await create("claude-code");
-    await until(() => claude.turns.length === 1);
-    const probe = await claude.probe();
-    const spy = vi.spyOn(claude, "probe").mockResolvedValue({ ...probe, authVerified: true });
-    claude.turns[0]!.finish({ status: "failed", reason: "Failed to authenticate: OAuth session expired and could not be refreshed", code: "authentication_failed" });
-    await until(() => spy.mock.calls.length === 1);
-    await until(() => !mgr.profile("claude-code")!.lastAuthFailure);
-    expect(mgr.profile("claude-code")!.state).toBe("executable");
-    expect(spy).toHaveBeenCalledTimes(1);
-    const audits = readFileSync(join(mgr.store.dir, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
-    expect(audits.some((a) => a.type === "auth-recovered" && a.auto === true)).toBe(true);
-  });
-
-  it("a failed automatic re-verification keeps needs-login and records why, without downgrading to an error", async () => {
-    mgr.shutdown(); mgr = make({ authAutoVerifyDelayMs: 20 });
-    await create("claude-code");
-    await until(() => claude.turns.length === 1);
-    const probe = await claude.probe();
-    const spy = vi.spyOn(claude, "probe").mockResolvedValue({ ...probe, state: "needs-login", stateReason: "在线认证未通过" });
-    claude.turns[0]!.finish({ status: "failed", reason: "Failed to authenticate: OAuth session expired and could not be refreshed", code: "authentication_failed" });
-    await until(() => spy.mock.calls.length === 1);
-    await until(() => (mgr.profile("claude-code")!.stateReason ?? "").includes("自动复核"));
-    const p = mgr.profile("claude-code")!;
-    expect(p.state).toBe("needs-login");
-    expect(p.lastAuthFailure?.message).toContain("OAuth session expired");
-    expect(p.stateReason).toContain("OAuth session expired");
-    // 首次失败后不立刻高频重试（后续走低频间隔，默认 2 分钟）
-    await tick(80);
-    expect(spy).toHaveBeenCalledTimes(1);
-  });
-
-  it("retries online re-verification at low frequency until recovered, then stops polling", async () => {
-    mgr.shutdown(); mgr = make({ authAutoVerifyDelayMs: 15, authAutoVerifyRetryMs: 25 });
-    await create("claude-code");
-    await until(() => claude.turns.length === 1);
-    const probe = await claude.probe();
-    let calls = 0;
-    const spy = vi.spyOn(claude, "probe").mockImplementation(async () => {
-      calls += 1;
-      if (calls === 1) throw new Error("proxy down");
-      if (calls === 2) return { ...probe, state: "needs-login", stateReason: "在线认证未通过" };
-      return { ...probe, authVerified: true };
-    });
-    claude.turns[0]!.finish({ status: "failed", reason: "Failed to authenticate. API Error: 403 Request not allowed" });
-    await until(() => spy.mock.calls.length === 3);
-    await until(() => mgr.profile("claude-code")!.state === "executable" && !mgr.profile("claude-code")!.lastAuthFailure);
-    await tick(90);
-    expect(spy).toHaveBeenCalledTimes(3);
-    const audits = readFileSync(join(mgr.store.dir, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
-    expect(audits.some((a) => a.type === "auth-auto-verify-failed")).toBe(true);
-    expect(audits.some((a) => a.type === "auth-recovered" && a.auto === true)).toBe(true);
-  });
-
-  it("manual probe recovery cancels pending low-frequency auto-verification", async () => {
-    mgr.shutdown(); mgr = make({ authAutoVerifyDelayMs: 15, authAutoVerifyRetryMs: 60 });
-    await create("claude-code");
-    await until(() => claude.turns.length === 1);
-    const probe = await claude.probe();
-    let recovered = false;
-    const spy = vi.spyOn(claude, "probe").mockImplementation(async () => (
-      recovered ? { ...probe, authVerified: true } : { ...probe, state: "needs-login", stateReason: "在线认证未通过" }
-    ));
-    claude.turns[0]!.finish({ status: "failed", reason: "Failed to authenticate. API Error: 403 Request not allowed" });
-    await until(() => spy.mock.calls.length === 1);
-    await until(() => (mgr.profile("claude-code")!.stateReason ?? "").includes("自动复核"));
-    recovered = true;
-    await mgr.probe("claude-code", { reloggedIn: true });
-    expect(mgr.profile("claude-code")!.state).toBe("executable");
-    expect(spy).toHaveBeenCalledTimes(2);
-    await tick(120);
-    expect(spy).toHaveBeenCalledTimes(2);
-  });
-
-  it("resumes low-frequency auto-verification after restart when persisted profile is needs-login", async () => {
-    await create("claude-code");
-    await until(() => claude.turns.length === 1);
-    claude.turns[0]!.finish({ status: "failed", reason: "Failed to authenticate. API Error: 403 Request not allowed" });
-    await until(() => mgr.profile("claude-code")!.state === "needs-login");
-    const probe = await claude.probe();
-    mgr.shutdown();
-
-    let calls = 0;
-    const spy = vi.spyOn(claude, "probe").mockImplementation(async () => {
-      calls += 1;
-      return calls === 1 ? { ...probe, state: "needs-login", stateReason: "在线认证未通过" } : { ...probe, authVerified: true };
-    });
-    mgr = make({ skipRecovery: false, authAutoVerifyDelayMs: 5_000, authAutoVerifyRetryMs: 25 });
-    await mgr.recovered;
-    await until(() => mgr.profile("claude-code")!.state === "executable" && !mgr.profile("claude-code")!.lastAuthFailure);
-    expect(spy).toHaveBeenCalledTimes(2);
-    await tick(90);
-    expect(spy).toHaveBeenCalledTimes(2);
-  });
-
-  it("cached identity cannot clear a Claude auth failure, even after manual confirmation", async () => {
-    const { session } = await create("claude-code");
-    await until(() => claude.turns.length === 1);
-    claude.turns[0]!.finish({ status: "failed", reason: "Failed to authenticate. API Error: 401 OAuth access token has expired." });
-    await until(() => mgr.profile("claude-code")!.state === "needs-login");
-    expect(mgr.profile("claude-code")!.lastAuthFailure!.platformSessionId).toBe(session.platformSessionId);
-    await expect(mgr.create({ idempotencyKey: key(), runtimeKind: "claude-code", workspace: ws, prompt: "x", confirmedProfileVersion: mgr.profile("claude-code")!.checkedAt }, "t")).rejects.toMatchObject({ code: "RT_PROFILE" });
-    await mgr.probe("claude-code");
-    expect(mgr.profile("claude-code")!.state).toBe("needs-login");
-    await mgr.probe("claude-code", { reloggedIn: true });
-    expect(mgr.profile("claude-code")!.state).toBe("needs-login");
-    expect(mgr.profile("claude-code")!.lastAuthFailure).toBeDefined();
-  });
 });
 
 describe("只读历史的直接打开", () => {
   it("服务重启后直接打开历史会话地址：在授权范围内重新列出后可读", async () => {
-    mgr.updateSettings({ history: { codex: { enabled: true, roots: [join(dir, "work")] }, "claude-code": { enabled: false, roots: [] } } }, "t");
+    mgr.updateSettings({ history: { codex: { enabled: true, roots: [join(dir, "work")] }, "pi": { enabled: false, roots: [] } } }, "t");
     codex.history = [{ nativeSessionId: "h-9", title: "历史", workspace: ws, sourceLabel: "fake", status: "unknown", updatedAt: "2026-01-01T00:00:00Z" }];
     codex.reads.set("h-9", { events: [ev("codex:item:z", "旧内容", { source: "history" })], usage: [], status: "unknown", coverage: "complete", notes: [] });
     const id = (await mgr.directory()).entries.find((e) => e.nativeSessionId === "h-9")!.id;
@@ -1509,33 +1376,33 @@ describe("推理强度", () => {
 
 describe("推理强度：实际模型与目录 ID 不同", () => {
   it("Claude 式别名：按请求的目录 ID 找到可选强度，续聊可以调整（此前选择器不显示、提交也被拒）", async () => {
-    claude.effectiveModelOverride = "full-model-1-20261001";
-    const { session } = await create("claude-code", "x", { model: "m-1", effort: "low" });
-    await until(() => claude.turns.length === 1);
+    secondary.effectiveModelOverride = "full-model-1-20261001";
+    const { session } = await create("pi", "x", { model: "m-1", effort: "low" });
+    await until(() => secondary.turns.length === 1);
     await until(() => mgr.store.binding(session.platformSessionId)!.effectiveModel === "full-model-1-20261001");
     expect(mgr.sessionView(session.platformSessionId).effortOptions).toEqual({ efforts: ["low", "medium", "high"], defaultEffort: "low" });
-    claude.turns[0]!.finish({ status: "completed" });
+    secondary.turns[0]!.finish({ status: "completed" });
     await until(() => mgr.store.binding(session.platformSessionId)!.status === "idle");
     await mgr.sendTurn(session.platformSessionId, { idempotencyKey: key(), prompt: "再想深一点", expectedRevision: mgr.store.binding(session.platformSessionId)!.bindingRevision, effort: "high" }, "t");
-    await until(() => claude.turns.length === 2);
-    expect(claude.turns[1]!.args.effort).toBe("high");
-    claude.turns[1]!.finish({ status: "completed" });
+    await until(() => secondary.turns.length === 2);
+    expect(secondary.turns[1]!.args.effort).toBe("high");
+    secondary.turns[1]!.finish({ status: "completed" });
     await until(() => mgr.store.binding(session.platformSessionId)!.status === "idle");
     // 不在该模型可选范围内的强度照样拒绝
     await expect(mgr.sendTurn(session.platformSessionId, { idempotencyKey: key(), prompt: "x", expectedRevision: mgr.store.binding(session.platformSessionId)!.bindingRevision, effort: "ultra" }, "t")).rejects.toMatchObject({ code: "RT_INPUT" });
   });
   it("没指定模型（runtime 默认）且实际模型不在目录里：按默认模型给强度；指定了不支持强度的模型则不给", async () => {
-    claude.effectiveModelOverride = "full-default-model";
-    const a = await create("claude-code", "x");
-    await until(() => claude.turns.length === 1);
+    secondary.effectiveModelOverride = "full-default-model";
+    const a = await create("pi", "x");
+    await until(() => secondary.turns.length === 1);
     await until(() => mgr.store.binding(a.session.platformSessionId)!.effectiveModel === "full-default-model");
     expect(mgr.sessionView(a.session.platformSessionId).effortOptions?.efforts).toEqual(["low", "medium", "high"]);
-    claude.turns[0]!.finish({ status: "completed" });
-    const b = await create("claude-code", "y", { model: "m-2" });
-    await until(() => claude.turns.length === 2);
+    secondary.turns[0]!.finish({ status: "completed" });
+    const b = await create("pi", "y", { model: "m-2" });
+    await until(() => secondary.turns.length === 2);
     await until(() => mgr.store.binding(b.session.platformSessionId)!.effectiveModel === "full-default-model");
     expect(mgr.sessionView(b.session.platformSessionId).effortOptions).toBeUndefined();
-    claude.turns[1]!.finish({ status: "completed" });
+    secondary.turns[1]!.finish({ status: "completed" });
   });
 });
 
@@ -1560,7 +1427,7 @@ describe("重启核对：停在运行中但没有进行中的一轮", () => {
     await until(() => mgr.store.binding(session.platformSessionId)!.status === "idle");
     mgr.store.updateBinding(session.platformSessionId, (x) => { x.status = "running"; });
     mgr.shutdown();
-    const again = new RuntimeSessionManager({ dataDir: join(dir, "data"), drivers: { codex, "claude-code": claude } });
+    const again = new RuntimeSessionManager({ dataDir: join(dir, "data"), drivers: { codex, "pi": secondary } });
     await again.recovered;
     const b = again.store.binding(session.platformSessionId)!;
     expect(b.status).toBe("idle");
@@ -1606,7 +1473,7 @@ describe("额度不足（V28-15）", () => {
       x.turns[0]!.statusReason = "You’ve hit your usage limit.";
     });
     mgr.shutdown();
-    const again = new RuntimeSessionManager({ dataDir: join(dir, "data"), drivers: { codex, "claude-code": claude } });
+    const again = new RuntimeSessionManager({ dataDir: join(dir, "data"), drivers: { codex, "pi": secondary } });
     await again.recovered;
     try {
       const b = again.store.binding(session.platformSessionId)!;
@@ -1640,26 +1507,6 @@ describe("用量汇总与终端续聊命令（P1）", () => {
     expect(u.unattributed).toEqual([]);
   });
 
-  it("Claude 按请求时间分日；Codex 只有累计值单列；命令按工作目录与验证过的路径生成", async () => {
-    const a = await create("claude-code");
-    const c = await create("codex");
-    await until(() => claude.turns.length === 1 && codex.turns.length === 1);
-    const now = new Date().toISOString();
-    claude.turns[0]!.sink.usage({ usageScope: "request", counterMode: "delta", raw: {}, input: 10, cachedInput: 100, cacheCreation: 5, output: 7, requestId: "m1", semantics: "c", sourceRef: "m1", sampledAt: now, occurredAt: now, reliability: "complete" });
-    claude.turns[0]!.sink.usage({ usageScope: "request", counterMode: "delta", raw: {}, input: 10, output: 7, requestId: "m1", semantics: "c", sourceRef: "m1", sampledAt: now, occurredAt: now, reliability: "complete" });
-    codex.turns[0]!.sink.usage({ usageScope: "session", counterMode: "cumulative", raw: {}, input: 900, output: 100, total: 1000, semantics: "x", sourceRef: "codex:thread/tokenUsage/updated", sampledAt: now, reliability: "complete" });
-    const u = mgr.usageSummary({ days: 14, timeZone: "UTC" });
-    expect(u.days).toHaveLength(1);
-    expect(u.days[0]!.byRuntime["claude-code"]).toEqual({ input: 10, output: 7, requests: 1 });
-    expect(u.days[0]!.byRuntime["codex"]).toBeUndefined();
-    expect(u.unattributed).toEqual([{ runtimeKind: "codex", sessions: 1, total: 1000, input: 900, output: 100 }]);
-    const { resumeCommand } = await import("../src/manager.js");
-    expect(resumeCommand("codex", "t-1", "/a b/it's", "/Apps/codex")).toBe(`cd '/a b/it'\\''s' && '/Apps/codex' resume t-1`);
-    expect(resumeCommand("claude-code", "s-1", "/w")).toBe(`cd '/w' && claude --resume s-1`);
-    expect(mgr.sessionView(a.session.platformSessionId).resumeCommand).toContain("claude --resume");
-    expect(mgr.sessionView(c.session.platformSessionId).resumeCommand).toMatch(/resume native-/);
-  });
-
   it("Codex 续聊把已持久化的请求数基数带给驱动", async () => {
     const { session } = await create("codex");
     await until(() => codex.turns.length === 1);
@@ -1680,11 +1527,11 @@ describe("历史创建方授权", () => {
       { nativeSessionId: "d-1", title: "桌面", workspace: ws, originator: "Codex Desktop", sourceLabel: "f", status: "unknown", updatedAt: "2026-01-01T00:00:00Z" },
       { nativeSessionId: "c-1", title: "其他", workspace: ws, originator: "codex_cli_rs", sourceLabel: "f", status: "unknown", updatedAt: "2026-01-02T00:00:00Z" }
     ];
-    mgr.updateSettings({ history: { codex: { enabled: true, roots: [join(dir, "work")] }, "claude-code": { enabled: false, roots: [] } } }, "t");
+    mgr.updateSettings({ history: { codex: { enabled: true, roots: [join(dir, "work")] }, "pi": { enabled: false, roots: [] } } }, "t");
     let d = await mgr.directory();
     const other = d.entries.find((e) => e.nativeSessionId === "c-1")!;
     expect(d.entries.filter((e) => e.sourceMode === "external-discovered")).toHaveLength(2);
-    mgr.updateSettings({ history: { codex: { enabled: true, roots: [join(dir, "work")], originators: ["Codex Desktop"] }, "claude-code": { enabled: false, roots: [] } } }, "t");
+    mgr.updateSettings({ history: { codex: { enabled: true, roots: [join(dir, "work")], originators: ["Codex Desktop"] }, "pi": { enabled: false, roots: [] } } }, "t");
     await expect(mgr.messages(other.id, {})).rejects.toMatchObject({ code: "RT_NOT_FOUND" });
     d = await mgr.directory();
     expect(codex.lastOriginators).toEqual(["Codex Desktop"]);
@@ -1699,7 +1546,7 @@ describe("V3.0 角色指令注入（V30-23/28 的 D 层）", () => {
   it("新建与续聊都经驱动的角色通道注入同一份角色正文；绑定只存哈希与证据层级", async () => {
     const a = await create("codex", "开始调研", { role, projectRef: "prj-1" });
     await until(() => codex.turns.length === 1);
-    expect(codex.turns[0]!.args.roleInstructions).toBe([role.instructions, SCREENSHOT_INSTRUCTIONS, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS].join("\n\n"));
+    expect(codex.turns[0]!.args.roleInstructions).toBe([role.instructions, SCREENSHOT_INSTRUCTIONS, PLATFORM_UI_INDEX_ZH, UI_EVIDENCE_INSTRUCTIONS_ZH, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS].join("\n\n"));
     expect(codex.turns[0]!.args.platformBrowser?.socketPath).toBeTruthy();
     // 角色不混进用户消息
     expect(codex.turns[0]!.args.prompt).toBe("开始调研");
@@ -1712,19 +1559,8 @@ describe("V3.0 角色指令注入（V30-23/28 的 D 层）", () => {
     expect(JSON.stringify(b)).not.toContain("只负责调研");
     await mgr.sendTurn(b.platformSessionId, { idempotencyKey: key(), prompt: "继续", expectedRevision: b.bindingRevision }, "t");
     await until(() => codex.turns.length === 2);
-    expect(codex.turns[1]!.args.roleInstructions).toBe([role.instructions, SCREENSHOT_INSTRUCTIONS, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS].join("\n\n"));
+    expect(codex.turns[1]!.args.roleInstructions).toBe([role.instructions, SCREENSHOT_INSTRUCTIONS, PLATFORM_UI_INDEX_ZH, UI_EVIDENCE_INSTRUCTIONS_ZH, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS].join("\n\n"));
     expect(codex.turns[1]!.args.nativeSessionId).toBe(codex.turns[0]!.nativeId);
-  });
-
-  it("Claude 绑定记 systemPrompt.append；两种 runtime 的两个角色会话互不串线", async () => {
-    const other = { definitionRef: "ppt-designer@1.0.0", templateVersion: "1", instructions: "你是演示稿设计者。" };
-    await create("codex", "调研", { role });
-    const c = await create("claude-code", "做演示稿", { role: other });
-    await until(() => codex.turns.length === 1 && claude.turns.length === 1);
-    expect(claude.turns[0]!.args.roleInstructions).toBe([other.instructions, SCREENSHOT_INSTRUCTIONS, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS].join("\n\n"));
-    expect(codex.turns[0]!.args.roleInstructions).toBe([role.instructions, SCREENSHOT_INSTRUCTIONS, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS].join("\n\n"));
-    expect(claude.turns[0]!.args.platformBrowser?.socketPath).toBeTruthy();
-    expect(mgr.store.binding(c.session.platformSessionId)!.role!.injection).toBe("claude.systemPrompt.append");
   });
 
   it("重启后续聊仍注入原角色；角色正文丢失则不以无角色身份发送", async () => {
@@ -1733,12 +1569,12 @@ describe("V3.0 角色指令注入（V30-23/28 的 D 层）", () => {
     codex.turns[0]!.finish({ status: "completed" });
     await until(() => mgr.store.binding(a.session.platformSessionId)!.status === "idle");
     const codex2 = new FakeDriver("codex");
-    const again = new RuntimeSessionManager({ dataDir: join(dir, "data"), drivers: { codex: codex2, "claude-code": claude }, skipRecovery: true });
+    const again = new RuntimeSessionManager({ dataDir: join(dir, "data"), drivers: { codex: codex2, "pi": secondary }, skipRecovery: true });
     await again.probe("codex");
     const pid = a.session.platformSessionId;
     await again.sendTurn(pid, { idempotencyKey: key(), prompt: "继续", expectedRevision: again.store.binding(pid)!.bindingRevision }, "t");
     await until(() => codex2.turns.length === 1);
-    expect(codex2.turns[0]!.args.roleInstructions).toBe([role.instructions, SCREENSHOT_INSTRUCTIONS, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS].join("\n\n"));
+    expect(codex2.turns[0]!.args.roleInstructions).toBe([role.instructions, SCREENSHOT_INSTRUCTIONS, PLATFORM_UI_INDEX_ZH, UI_EVIDENCE_INSTRUCTIONS_ZH, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS].join("\n\n"));
     codex2.turns[0]!.finish({ status: "completed" });
     await until(() => again.store.binding(pid)!.status === "idle");
     rmSync(join(dir, "data", "runtime", "roles", `${pid}.txt`));
@@ -1759,11 +1595,11 @@ describe("V3.0 角色指令注入（V30-23/28 的 D 层）", () => {
 
 
 describe("会话级权限与自动标题", () => {
-  it.each(["codex", "claude-code"] as const)("%s 运行中修改只影响下一轮，重载后仍传入驱动", async kind => {
+  it.each(["codex", "pi"] as const)("%s 运行中修改只影响下一轮，重载后仍传入驱动", async kind => {
     const { session } = await create(kind);
     const d = driver(kind), id = session.platformSessionId;
     await until(() => d.turns.length === 1);
-    const mode = kind === "codex" ? "read-only" : "plan";
+    const mode = kind === "codex" ? "read-only" : "pi-read-only";
     const before = d.turns[0]!.args.permissionMode;
     mgr.store.updateBinding(id, b => { b.approvalGrant = { grantedBy: "test", at: new Date().toISOString(), approvalId: "original-grant" }; });
     mgr.updatePermissionMode(id, mode, mgr.store.binding(id)!.bindingRevision, "test");
@@ -1844,8 +1680,8 @@ describe("会话级权限与自动标题", () => {
 
   it("拒绝未知权限和跨运行时权限，不派发调用", async () => {
     await expect(create("codex", "x", { permissionMode: "bypassPermissions" })).rejects.toMatchObject({ code: "RT_INPUT" });
-    await expect(create("claude-code", "x", { permissionMode: "auto-review" })).rejects.toMatchObject({ code: "RT_INPUT" });
-    expect(codex.startCalls + claude.startCalls).toBe(0);
+    await expect(create("pi", "x", { permissionMode: "auto-review" })).rejects.toMatchObject({ code: "RT_INPUT" });
+    expect(codex.startCalls + secondary.startCalls).toBe(0);
   });
 
   it("原生标题回报更新列表，补读标题不会改变操作版本", async () => {
@@ -1867,14 +1703,14 @@ describe("逐运行时目录和权限", () => {
     expect(mgr.workspaceRoots("codex")).toEqual([join(dir, "work")]);
     mgr.updateSettings({ workspaceRootsByRuntime: { codex: [] } }, "test");
     await expect(create("codex")).rejects.toMatchObject({ code: "RT_WORKSPACE" });
-    expect(mgr.workspaceRoots("claude-code")).toEqual([join(dir, "work")]);
+    expect(mgr.workspaceRoots("pi")).toEqual([join(dir, "work")]);
     expect(codex.startCalls).toBe(0);
   });
   it("独立根保留其他运行时设置并拒绝 symlink 逃逸", async () => {
     const other = join(dir, "other"); mkdirSync(other);
-    mgr.updateSettings({ workspaceRootsByRuntime: { "claude-code": [] } }, "test");
+    mgr.updateSettings({ workspaceRootsByRuntime: { "pi": [] } }, "test");
     mgr.updateSettings({ workspaceRootsByRuntime: { codex: [other] } }, "test");
-    expect(mgr.workspaceRoots("claude-code")).toEqual([]);
+    expect(mgr.workspaceRoots("pi")).toEqual([]);
     symlinkSync(ws, join(other, "link"));
     await expect(create("codex", "hi", { workspace: join(other, "link") })).rejects.toMatchObject({ code: "RT_WORKSPACE" });
     await expect(create("codex", "hi", { workspace: ws })).rejects.toMatchObject({ code: "RT_WORKSPACE" });
@@ -1882,7 +1718,7 @@ describe("逐运行时目录和权限", () => {
   it("Pi 默认原生工具权限；其他运行时权限、非法模型与 effort 均不派发", async () => {
     mgr.shutdown();
     const pi = new FakeDriver("pi");
-    mgr = new RuntimeSessionManager({ dataDir: join(dir, "data"), drivers: { codex, "claude-code": claude, pi }, skipRecovery: true });
+    mgr = new RuntimeSessionManager({ dataDir: join(dir, "data"), drivers: { codex, pi }, skipRecovery: true });
     await mgr.probe("pi");
     for (const permissionMode of ["ask", "auto-review", "default"]) {
       await expect(create("pi", "hello", { permissionMode })).rejects.toMatchObject({ code: "RT_INPUT" });
@@ -1924,7 +1760,7 @@ it("dispatches a public link fallback to Antigravity at the normal chat entry", 
   const turn = antigravity.turns[0]!;
   expect(turn.args.prompt).toBe(prompt);
   // 普通会话还会带平台表达规范（生成式消息 V1.1）
-  expect(turn.args.roleInstructions).toBe([SCREENSHOT_INSTRUCTIONS, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS, PRESENTATION_POLICY].join("\n\n"));
+  expect(turn.args.roleInstructions).toBe([SCREENSHOT_INSTRUCTIONS, PLATFORM_UI_INDEX_ZH, UI_EVIDENCE_INSTRUCTIONS_ZH, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS, PRESENTATION_POLICY].join("\n\n"));
   expect(turn.args.platformBrowser?.socketPath).toBeTruthy();
   turn.finish({ status: "completed" });
 });
@@ -1938,7 +1774,7 @@ it("V3.1 Pi preserves driver role eligibility, injects role on create and native
   const role = { definitionRef: "requirements-clarifier@1.0.0", templateVersion: "1", instructions: "只澄清需求" };
   const { session } = await create("pi", "澄清目标", { role });
   await until(() => pi.turns.length === 1);
-  expect(pi.turns[0].args.roleInstructions).toBe([role.instructions, SCREENSHOT_INSTRUCTIONS, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS].join("\n\n"));
+  expect(pi.turns[0].args.roleInstructions).toBe([role.instructions, SCREENSHOT_INSTRUCTIONS, PLATFORM_UI_INDEX_ZH, UI_EVIDENCE_INSTRUCTIONS_ZH, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS].join("\n\n"));
   expect(pi.turns[0]!.args.platformBrowser?.socketPath).toBeTruthy();
   expect(mgr.store.binding(session.platformSessionId)!.role!.injection).toBe("pi.appendSystemPrompt");
   pi.turns[0].finish({ status: "completed" });
@@ -1946,7 +1782,7 @@ it("V3.1 Pi preserves driver role eligibility, injects role on create and native
   const b = mgr.store.binding(session.platformSessionId)!;
   await mgr.sendTurn(session.platformSessionId, { idempotencyKey: key(), prompt: "继续澄清", expectedRevision: b.bindingRevision }, "t");
   await until(() => pi.turns.length === 2);
-  expect(pi.turns[1].args.roleInstructions).toBe([role.instructions, SCREENSHOT_INSTRUCTIONS, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS].join("\n\n"));
+  expect(pi.turns[1].args.roleInstructions).toBe([role.instructions, SCREENSHOT_INSTRUCTIONS, PLATFORM_UI_INDEX_ZH, UI_EVIDENCE_INSTRUCTIONS_ZH, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS].join("\n\n"));
   expect(pi.turns[1].args.nativeSessionId).toBe(pi.turns[0].nativeId);
   pi.turns[1].finish({ status: "completed" });
 });
@@ -2017,11 +1853,11 @@ it("holds a project's total capacity across native runtimes and lets another pro
  mgr.updateSettings({maxRunningPerProfile:8},"owner");
  mgr.setProjectAdmissionSource(projectId=>({concurrency:2,totalConcurrency:2,revision:1,sourceRef:`host-project:${projectId}:1`}));
  await create("codex","first",{projectRef:"project-one",admissionClass:"coordinator"});
- await create("claude-code","second",{projectRef:"project-one",admissionClass:"stage"});
- await until(()=>codex.turns.length===1&&claude.turns.length===1);
+ await create("pi","second",{projectRef:"project-one",admissionClass:"stage"});
+ await until(()=>codex.turns.length===1&&secondary.turns.length===1);
  await create("codex","waiting",{projectRef:"project-one",admissionClass:"evaluation"});await tick(150);expect(codex.turns).toHaveLength(1);
  await create("codex","independent",{projectRef:"project-two"});await until(()=>codex.turns.length===2);
- claude.turns[0].finish({status:"unknown",reason:"lost terminal"});await tick(150);expect(codex.turns).toHaveLength(2);
+ secondary.turns[0].finish({status:"unknown",reason:"lost terminal"});await tick(150);expect(codex.turns).toHaveLength(2);
  codex.turns[0].finish({status:"completed"});await until(()=>codex.turns.length===3);expect(codex.turns[2].args.prompt).toBe("waiting");
 });
 
@@ -2041,7 +1877,7 @@ it("cancels an undispatched evaluator without blocking queued business and never
  const cancelled=await create("codex","cancel-evaluation",{admissionClass:"evaluation"});
  await create("codex","business");await mgr.interrupt(cancelled.session.platformSessionId,"owner");
  codex.turns[0].finish({status:"completed"});await until(()=>codex.turns.length===2);expect(codex.turns[1].args.prompt).toBe("business");
- codex.turns[1].finish({status:"completed"});await tick(150);mgr.shutdown();mgr=new RuntimeSessionManager({dataDir:join(dir,"data"),drivers:{codex,"claude-code":claude}});
+ codex.turns[1].finish({status:"completed"});await tick(150);mgr.shutdown();mgr=new RuntimeSessionManager({dataDir:join(dir,"data"),drivers:{codex,"pi":secondary}});
  await mgr.recovered;await tick(150);expect(codex.turns).toHaveLength(2);
 });
 
@@ -2091,11 +1927,11 @@ describe("多运行时对话目录：用途、归档", () => {
     await until(() => codex.turns.length === 1);
     await create("codex", "项目阶段", { projectRef: "prj-1" });
     await until(() => codex.turns.length === 2);
-    const p = mgr.profile("claude-code")!;
-    await mgr.create({ idempotencyKey: key(), runtimeKind: "claude-code", workspace: probeWs, prompt: "探针", confirmedProfileVersion: p.checkedAt }, "test");
-    await until(() => claude.turns.length === 1);
+    const p = mgr.profile("pi")!;
+    await mgr.create({ idempotencyKey: key(), runtimeKind: "pi", workspace: probeWs, prompt: "探针", confirmedProfileVersion: p.checkedAt }, "test");
+    await until(() => secondary.turns.length === 1);
     codex.history = [{ nativeSessionId: "h-1", title: "外部历史", workspace: ws, sourceLabel: "fake", status: "unknown", updatedAt: "2026-01-02T00:00:00Z" }];
-    mgr.updateSettings({ history: { codex: { enabled: true, roots: [join(dir, "work")] }, "claude-code": { enabled: false, roots: [] } } }, "t");
+    mgr.updateSettings({ history: { codex: { enabled: true, roots: [join(dir, "work")] }, "pi": { enabled: false, roots: [] } } }, "t");
     const extra = [{ id: "s-1", runtimeKind: "pi" as const, sourceMode: "pi-task" as const, executionMode: "contract-governed" as const, title: "合约任务", status: "running", accountKnown: true, href: "#/s/s-1" }];
 
     const all = await mgr.directory({}, extra);
@@ -2123,7 +1959,7 @@ describe("多运行时对话目录：用途、归档", () => {
     expect(d.entries[0]).toMatchObject({ id: chat.session.platformSessionId });
     expect(d.entries[0]!.archived).toBeUndefined();
     expect(d.entries[0]!.archivedAt).toBeUndefined();
-    for (const t of [...codex.turns, ...claude.turns]) t.finish({ status: "completed" });
+    for (const t of [...codex.turns, ...secondary.turns]) t.finish({ status: "completed" });
   });
 });
 
@@ -2192,38 +2028,38 @@ describe("用户消息走实时流", () => {
 });
 
 describe("对比组：一次发起多个会话", () => {
-  const versions = () => ({ codex: mgr.profile("codex")!.checkedAt, "claude-code": mgr.profile("claude-code")!.checkedAt });
+  const versions = () => ({ codex: mgr.profile("codex")!.checkedAt, "pi": mgr.profile("pi")!.checkedAt });
   const compare = (lanes: Array<Record<string, unknown>>, extra: Record<string, unknown> = {}) =>
     mgr.createComparison({ idempotencyKey: "cmp-key-0001", workspace: ws, prompt: "比较一下这个方案。细节如下", lanes: lanes as never, confirmedProfileVersions: versions(), ...extra }, "t");
 
   it("整组创建：每条通道是带 comparisonRef 的普通会话，权限固定只读；重放同一键不重复创建", async () => {
-    const { group, replayed } = await compare([{ runtimeKind: "codex" }, { runtimeKind: "codex", model: "m-2" }, { runtimeKind: "claude-code", model: "m-1", effort: "high" }]);
+    const { group, replayed } = await compare([{ runtimeKind: "codex" }, { runtimeKind: "codex", model: "m-2" }, { runtimeKind: "pi", model: "m-1", effort: "high" }]);
     expect(replayed).toBe(false);
     expect(group.lanes).toHaveLength(3);
     expect(group.title).toBe("比较一下这个方案");
     expect(group.lanes.every((l) => l.platformSessionId && !l.error)).toBe(true);
     const bindings = group.lanes.map((l) => mgr.store.binding(l.platformSessionId!)!);
     expect(bindings.map((b) => b.comparisonRef)).toEqual([1, 2, 3].map((laneNo) => ({ groupId: group.groupId, laneNo })));
-    expect(bindings.map((b) => b.permissionMode)).toEqual(["read-only", "read-only", "plan"]);
+    expect(bindings.map((b) => b.permissionMode)).toEqual(["read-only", "read-only", "pi-read-only"]);
     expect(bindings[2]!.requestedEffort).toBe("high");
-    await until(() => codex.turns.length === 2 && claude.turns.length === 1);
+    await until(() => codex.turns.length === 2 && secondary.turns.length === 1);
     expect(codex.turns.map((t) => t.args.permissionMode)).toEqual(["read-only", "read-only"]);
     expect(codex.turns.map((t) => t.args.prompt)).toEqual(["比较一下这个方案。细节如下", "比较一下这个方案。细节如下"]);
-    const again = await compare([{ runtimeKind: "codex" }, { runtimeKind: "codex", model: "m-2" }, { runtimeKind: "claude-code" }]);
+    const again = await compare([{ runtimeKind: "codex" }, { runtimeKind: "codex", model: "m-2" }, { runtimeKind: "pi" }]);
     expect(again.replayed).toBe(true);
     expect(again.group.groupId).toBe(group.groupId);
     await tick(20);
-    expect(codex.startCalls + claude.startCalls).toBe(3);
-    await expect(compare([{ runtimeKind: "codex" }, { runtimeKind: "claude-code" }], { prompt: "另一件事" })).rejects.toMatchObject({ code: "RT_CONFLICT" });
-    for (const t of [...codex.turns, ...claude.turns]) t.finish({ status: "completed" });
+    expect(codex.startCalls + secondary.startCalls).toBe(3);
+    await expect(compare([{ runtimeKind: "codex" }, { runtimeKind: "pi" }], { prompt: "另一件事" })).rejects.toMatchObject({ code: "RT_CONFLICT" });
+    for (const t of [...codex.turns, ...secondary.turns]) t.finish({ status: "completed" });
   });
 
   it("任何一条预检不过就整组拒绝，不建一半；通道数与权限受限", async () => {
-    await expect(compare([{ runtimeKind: "codex" }, { runtimeKind: "claude-code", model: "nope" }])).rejects.toMatchObject({ code: "RT_INPUT", message: expect.stringContaining("通道 2") });
+    await expect(compare([{ runtimeKind: "codex" }, { runtimeKind: "pi", model: "nope" }])).rejects.toMatchObject({ code: "RT_INPUT", message: expect.stringContaining("通道 2") });
     await expect(compare([{ runtimeKind: "codex" }])).rejects.toMatchObject({ code: "RT_INPUT" });
     await expect(compare(Array.from({ length: 5 }, () => ({ runtimeKind: "codex" })))).rejects.toMatchObject({ code: "RT_INPUT" });
-    await expect(compare([{ runtimeKind: "codex", permissionMode: "ask" }, { runtimeKind: "claude-code" }])).rejects.toMatchObject({ code: "RT_INPUT", message: expect.stringContaining("只读") });
-    await expect(compare([{ runtimeKind: "codex" }, { runtimeKind: "claude-code" }], { confirmedProfileVersions: { codex: mgr.profile("codex")!.checkedAt } })).rejects.toMatchObject({ code: "RT_PROFILE_CHANGED" });
+    await expect(compare([{ runtimeKind: "codex", permissionMode: "ask" }, { runtimeKind: "pi" }])).rejects.toMatchObject({ code: "RT_INPUT", message: expect.stringContaining("只读") });
+    await expect(compare([{ runtimeKind: "codex" }, { runtimeKind: "pi" }], { confirmedProfileVersions: { codex: mgr.profile("codex")!.checkedAt } })).rejects.toMatchObject({ code: "RT_PROFILE_CHANGED" });
     expect(mgr.store.allBindings()).toHaveLength(0);
     expect(mgr.store.allComparisons()).toHaveLength(0);
   });
@@ -2241,9 +2077,9 @@ describe("对比组：一次发起多个会话", () => {
   });
 
   it("对比视图：最终回复取最新一轮最后一条主 Agent 消息；指标、失败通道互不影响；结论与归档", async () => {
-    const { group } = await compare([{ runtimeKind: "codex" }, { runtimeKind: "claude-code" }]);
-    await until(() => codex.turns.length === 1 && claude.turns.length === 1);
-    const [a, b] = [codex.turns[0]!, claude.turns[0]!];
+    const { group } = await compare([{ runtimeKind: "codex" }, { runtimeKind: "pi" }]);
+    await until(() => codex.turns.length === 1 && secondary.turns.length === 1);
+    const [a, b] = [codex.turns[0]!, secondary.turns[0]!];
     a.sink.event(ev("a:1", "我先看看文件"));
     a.sink.event({ key: "a:t1", kind: "tool", tool: { name: "命令", input: "ls", status: "completed", exitCode: 0 }, source: "stream", parserVersion: "f", availability: "recorded" });
     a.sink.event({ key: "a:t2", kind: "tool", tool: { name: "命令", input: "cat x", status: "failed", exitCode: 1 }, source: "stream", parserVersion: "f", availability: "recorded" });
@@ -2322,6 +2158,21 @@ describe("单聊归档删除 worktree", () => {
     await until(() => mgr.store.binding(pid)!.status === "idle" && !mgr.store.binding(pid)!.turns.at(-1)?.completionPending);
     expect(codex.turns).toHaveLength(2);
   });
+  it("越界写入：未登记的 git worktree（如线上数据目录）变化不算；自己 worktree 写验收图不算", async () => {
+    const session = await setup(), pid = session.platformSessionId, wt = session.worktree!;
+    const boundaryAudit = () => readFileSync(join(mgr.store.dir, "audit.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((e) => e.type === "boundary-write");
+    const liveData = join(dir, "position-guard-refresh");
+    sh(ws, "worktree", "add", "--detach", "-q", liveData, "HEAD");
+    await mgr.sendTurn(pid, { idempotencyKey: key(), prompt: "改一下", expectedRevision: mgr.store.binding(pid)!.bindingRevision }, "test");
+    await until(() => codex.turns.length === 2);
+    mkdirSync(join(wt.path, ".acceptance"), { recursive: true });
+    writeFileSync(join(wt.path, ".acceptance", "shot.png"), "png\n");
+    writeFileSync(join(wt.path, "a.txt"), "own worktree\n");
+    writeFileSync(join(liveData, "a.txt"), "live service refresh\n");
+    codex.turns[1]!.finish({ status: "completed" });
+    await until(() => mgr.store.binding(pid)!.status === "idle" && !mgr.store.binding(pid)!.turns.at(-1)?.completionPending);
+    expect(boundaryAudit()).toEqual([]);
+  });
   it("运行或排队中的会话不能归档删除，清理期间不能恢复或删除记录", async () => {
     const session = await setup(), wt = session.worktree!;
     mgr.store.updateBinding(session.platformSessionId, b => { b.turns[0]!.status = "queued"; });
@@ -2373,7 +2224,7 @@ describe("新建 worktree 会话：先返回、后台检出、重试不重复检
     initRepo();
     const release = await gatedManager();
     const started = create("codex", "改代码", { worktree: true });
-    const out = await Promise.race([started, tick(500).then(() => "still-waiting" as const)]);
+    const out = await Promise.race([started, realTick(500).then(() => "still-waiting" as const)]);
     expect(out).not.toBe("still-waiting");
     const { session } = out as Awaited<typeof started>;
     const pid = session.platformSessionId;
@@ -2419,16 +2270,16 @@ describe("对比组 P1：git worktree 隔离、代码改动与采用", () => {
     writeFileSync(join(repo, "src", "a.txt"), "one\ntwo\n");
     sh(repo, "add", "-A"); sh(repo, "commit", "-q", "-m", "init");
   });
-  const versions = () => ({ codex: mgr.profile("codex")!.checkedAt, "claude-code": mgr.profile("claude-code")!.checkedAt });
+  const versions = () => ({ codex: mgr.profile("codex")!.checkedAt, "pi": mgr.profile("pi")!.checkedAt });
   const compareWt = (extra: Record<string, unknown> = {}) => mgr.createComparison({
     idempotencyKey: `wt-${keyN++}-abcdef`, workspace: join(repo, "src"), prompt: "改一下 a.txt", isolation: "worktree",
-    lanes: [{ runtimeKind: "codex", permissionMode: "ask" }, { runtimeKind: "claude-code", permissionMode: "acceptEdits" }] as never,
+    lanes: [{ runtimeKind: "codex", permissionMode: "ask" }, { runtimeKind: "pi", permissionMode: "pi-ask" }] as never,
     confirmedProfileVersions: versions(), ...extra
   } as never, "t");
 
   it("每条通道一个从同一 commit 切出的 worktree；通道互相看不到对方的写入，原目录在采用前不变", async () => {
     writeFileSync(join(repo, "dirty.txt"), "未提交\n"); // 原仓库的未提交改动不带进 worktree
-    const info = await mgr.comparisonWorkspaceInfo(join(repo, "src"), ["codex", "claude-code"]);
+    const info = await mgr.comparisonWorkspaceInfo(join(repo, "src"), ["codex", "pi"]);
     expect(info.git).toMatchObject({ repoRoot: realpathSync(repo), subdir: "src", dirty: 1, worktreeAllowed: true, branch: "main" });
     const { group } = await compareWt({ confirmedBaseCommit: info.git!.head });
     expect(group.isolation).toBe("worktree");
@@ -2436,8 +2287,8 @@ describe("对比组 P1：git worktree 隔离、代码改动与采用", () => {
     const [l1, l2] = group.lanes.map((l) => l.worktree!);
     expect(l1!.workspace).toBe(join(realpathSync(repo), ".pi-compare", group.groupId, "L1", "src"));
     expect(group.lanes.map((l) => mgr.store.binding(l.platformSessionId!)!.workspace)).toEqual([l1!.workspace, l2!.workspace]);
-    expect(group.lanes.map((l) => l.permissionMode)).toEqual(["ask", "acceptEdits"]);
-    await until(() => codex.turns.length === 1 && claude.turns.length === 1);
+    expect(group.lanes.map((l) => l.permissionMode)).toEqual(["ask", "pi-ask"]);
+    await until(() => codex.turns.length === 1 && secondary.turns.length === 1);
     expect(codex.turns[0]!.args.workspace).toBe(l1!.workspace);
     expect(existsSync(join(l1!.path, "dirty.txt"))).toBe(false);
     // 通道各自写：L1 新增文件，L2 改已跟踪文件
@@ -2455,7 +2306,7 @@ describe("对比组 P1：git worktree 隔离、代码改动与采用", () => {
     expect(d2.patch).toContain("+TWO");
     // 采用：运行中拒绝；查看后改动又变了拒绝；成功后只采用一次
     await expect(mgr.adoptComparisonLane(group.groupId, 2, d2.patchHash, "t")).rejects.toMatchObject({ code: "RT_BUSY" });
-    for (const t of [...codex.turns, ...claude.turns]) t.finish({ status: "completed" });
+    for (const t of [...codex.turns, ...secondary.turns]) t.finish({ status: "completed" });
     await until(() => mgr.comparisonView(group.groupId).settled);
     await expect(mgr.adoptComparisonLane(group.groupId, 2, d1.patchHash, "t")).rejects.toMatchObject({ code: "RT_CONFLICT" });
     expect(readFileSync(join(repo, "src", "a.txt"), "utf8")).toBe("one\ntwo\n");
@@ -2474,7 +2325,7 @@ describe("对比组 P1：git worktree 隔离、代码改动与采用", () => {
 
   it("通道把 worktree 的 .git 改指向自造的 gitdir：宿主读改动时不执行其中的配置，仍按主仓库登记的 gitdir 读", async () => {
     const { group } = await compareWt();
-    await until(() => codex.turns.length === 1 && claude.turns.length === 1);
+    await until(() => codex.turns.length === 1 && secondary.turns.length === 1);
     const l1 = group.lanes[0]!.worktree!;
     writeFileSync(join(l1.path, "src", "a.txt"), "one\nTWO\n");
     // 通道在自己的 worktree 里造一个仓库，配置 fsmonitor 去执行命令，再把 .git 文件指过去
@@ -2485,7 +2336,7 @@ describe("对比组 P1：git worktree 隔离、代码改动与采用", () => {
     sh(evil, "config", "core.fsmonitor", `touch ${marker}; false`);
     sh(evil, "config", "core.worktree", l1.path);
     writeFileSync(join(l1.path, ".git"), `gitdir: ${join(evil, ".git")}\n`);
-    for (const t of [...codex.turns, ...claude.turns]) t.finish({ status: "completed" });
+    for (const t of [...codex.turns, ...secondary.turns]) t.finish({ status: "completed" });
     await until(() => mgr.comparisonView(group.groupId).settled);
     const d = await mgr.comparisonLaneDiff(group.groupId, 1);
     expect(existsSync(marker)).toBe(false);
@@ -2494,19 +2345,19 @@ describe("对比组 P1：git worktree 隔离、代码改动与采用", () => {
   });
 
   it("非 git 目录不能用 worktree；越出工作区的权限被拒；HEAD 变了要求重新确认；删除整组清理 worktree", async () => {
-    await expect(mgr.createComparison({ idempotencyKey: "wt-nogit-abcdef", workspace: ws, prompt: "x", isolation: "worktree", lanes: [{ runtimeKind: "codex" }, { runtimeKind: "claude-code" }], confirmedProfileVersions: versions() }, "t")).rejects.toMatchObject({ code: "RT_INPUT" });
+    await expect(mgr.createComparison({ idempotencyKey: "wt-nogit-abcdef", workspace: ws, prompt: "x", isolation: "worktree", lanes: [{ runtimeKind: "codex" }, { runtimeKind: "pi" }], confirmedProfileVersions: versions() }, "t")).rejects.toMatchObject({ code: "RT_INPUT" });
     expect((await mgr.comparisonWorkspaceInfo(ws, ["codex"])).git).toBeUndefined();
-    await expect(compareWt({ lanes: [{ runtimeKind: "codex", permissionMode: "full-access" }, { runtimeKind: "claude-code" }] })).rejects.toMatchObject({ code: "RT_INPUT" });
-    await expect(compareWt({ lanes: [{ runtimeKind: "codex" }, { runtimeKind: "claude-code", permissionMode: "bypassPermissions" }] })).rejects.toMatchObject({ code: "RT_INPUT" });
+    await expect(compareWt({ lanes: [{ runtimeKind: "codex", permissionMode: "full-access" }, { runtimeKind: "pi" }] })).rejects.toMatchObject({ code: "RT_INPUT" });
+    await expect(compareWt({ lanes: [{ runtimeKind: "codex" }, { runtimeKind: "pi", permissionMode: "bypassPermissions" }] })).rejects.toMatchObject({ code: "RT_INPUT" });
     await expect(compareWt({ confirmedBaseCommit: "0".repeat(40) })).rejects.toMatchObject({ code: "RT_PROFILE_CHANGED" });
     expect(mgr.store.allComparisons()).toHaveLength(0);
     expect(existsSync(join(repo, ".pi-compare"))).toBe(false);
     // 只读对比仍拒绝写权限
     await expect(compareWt({ isolation: "read-only" })).rejects.toMatchObject({ code: "RT_INPUT" });
     const { group } = await compareWt();
-    await until(() => codex.turns.length === 1 && claude.turns.length === 1);
+    await until(() => codex.turns.length === 1 && secondary.turns.length === 1);
     await expect(mgr.deleteComparison(group.groupId, "t")).rejects.toMatchObject({ code: "RT_BUSY" });
-    for (const t of [...codex.turns, ...claude.turns]) t.finish({ status: "completed" });
+    for (const t of [...codex.turns, ...secondary.turns]) t.finish({ status: "completed" });
     await until(() => mgr.comparisonView(group.groupId).settled);
     await mgr.deleteComparison(group.groupId, "t");
     expect(mgr.store.comparison(group.groupId)).toBeUndefined();
@@ -2554,7 +2405,7 @@ it('indexes session pictures outside the current history page without scanning u
 it('persists and forwards a Pi browser ID and binds create idempotency to it', async () => {
   mgr.shutdown(); const pi = new FakeDriver('pi');
   const probe=pi.probe.bind(pi); pi.probe=async()=>({...await probe(),browserProfiles:[{id:'isolated',label:'临时隔离',persistent:false},{id:'work',label:'工作浏览器',persistent:true}]});
-  mgr=new RuntimeSessionManager({dataDir:join(dir,'data'),drivers:{codex,'claude-code':claude,pi},skipRecovery:true});
+  mgr=new RuntimeSessionManager({dataDir:join(dir,'data'),drivers:{codex,pi},skipRecovery:true});
   await mgr.probe('pi');
   const req={idempotencyKey:key(),runtimeKind:'pi' as const,workspace:ws,prompt:'hello',browserProfileId:'work',confirmedProfileVersion:mgr.profile('pi')!.checkedAt};
   const {session}=await mgr.create(req,'test');
@@ -2564,7 +2415,7 @@ it('persists and forwards a Pi browser ID and binds create idempotency to it', a
   await expect(create('codex','hello',{browserProfileId:'work'})).rejects.toMatchObject({code:'RT_INPUT'});
   await expect(create('pi','hello',{browserProfileId:'missing'})).rejects.toMatchObject({code:'RT_INPUT'});
   pi.turns[0]!.finish({status:'completed'});await until(()=>mgr.store.binding(session.platformSessionId)!.status==='idle');
-  mgr.shutdown();mgr=new RuntimeSessionManager({dataDir:join(dir,'data'),drivers:{codex,'claude-code':claude,pi},skipRecovery:true});
+  mgr.shutdown();mgr=new RuntimeSessionManager({dataDir:join(dir,'data'),drivers:{codex,pi},skipRecovery:true});
   const saved=mgr.store.binding(session.platformSessionId)!;expect(saved.browserProfileId).toBe('work');
   await mgr.sendTurn(saved.platformSessionId,{idempotencyKey:key(),prompt:'continue',expectedRevision:saved.bindingRevision},'test');
   await until(()=>pi.turns.length===2);expect(pi.turns[1]!.args.browserProfileId).toBe('work');
@@ -2666,11 +2517,11 @@ describe("平台表达规范（生成式消息 V1.1 WP1）", () => {
     return d.turns[n]!;
   };
 
-  it.each(["codex", "claude-code"] as const)("%s 普通会话每轮在系统提示里带规范；设置关掉后下一轮起不再带", async (kind) => {
+  it.each(["codex", "pi"] as const)("%s 普通会话每轮在系统提示里带规范；设置关掉后下一轮起不再带", async (kind) => {
     const { session } = await create(kind, "讲讲消息流架构");
     const pid = session.platformSessionId, d = driver(kind);
     await until(() => d.turns.length === 1);
-    expect(d.turns[0]!.args.roleInstructions).toBe([SCREENSHOT_INSTRUCTIONS, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS, PRESENTATION_POLICY].join("\n\n"));
+    expect(d.turns[0]!.args.roleInstructions).toBe([SCREENSHOT_INSTRUCTIONS, PLATFORM_UI_INDEX_ZH, UI_EVIDENCE_INSTRUCTIONS_ZH, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS, PRESENTATION_POLICY].join("\n\n"));
     expect(d.turns[0]!.args.prompt).toBe("讲讲消息流架构");
     expect(mgr.store.binding(pid)!.presentationPolicy).toBe(true);
     expect((await finishAndSend(kind, pid, 1)).args.roleInstructions).toContain(PRESENTATION_POLICY);
@@ -2688,9 +2539,9 @@ describe("平台表达规范（生成式消息 V1.1 WP1）", () => {
     mgr.updateSettings({ presentationPolicyByRuntime: { codex: undefined } }, "test");
     expect((await finishAndSend("codex", pid, 1)).args.roleInstructions).not.toContain("【平台表达规范】");
     // 关掉的只是这个 runtime
-    const other = await create("claude-code", "另一个 runtime");
-    await until(() => claude.turns.length === 1);
-    expect(claude.turns[0]!.args.roleInstructions).toContain(PRESENTATION_POLICY);
+    const other = await create("pi", "另一个 runtime");
+    await until(() => secondary.turns.length === 1);
+    expect(secondary.turns[0]!.args.roleInstructions).toContain(PRESENTATION_POLICY);
     expect(mgr.store.binding(other.session.platformSessionId)!.presentationPolicy).toBe(true);
   });
 
@@ -2734,10 +2585,10 @@ describe("会话语言（多语言 v4.36）", () => {
     expect(codex.turns[0]!.args.prompt).toBe("hello");
     expect((await finishAndSend(en.session.platformSessionId, 1)).args.roleInstructions).toContain(LOCALE_INSTRUCTIONS_EN);
 
-    const zh = await create("claude-code", "你好");
-    await until(() => claude.turns.length === 1);
+    const zh = await create("pi", "你好");
+    await until(() => secondary.turns.length === 1);
     expect(mgr.store.binding(zh.session.platformSessionId)!.locale).toBeUndefined();
-    expect(claude.turns[0]!.args.roleInstructions).not.toContain("[heji · ");
+    expect(secondary.turns[0]!.args.roleInstructions).not.toContain("[heji · ");
   });
 
   it("切回中文界面发消息后不再带英文说明；角色会话不注入", async () => {
@@ -2749,20 +2600,21 @@ describe("会话语言（多语言 v4.36）", () => {
     expect((await finishAndSend(pid, 1, "中文")).args.roleInstructions).not.toContain("[heji · ");
 
     const role = { definitionRef: "locale-check@1.0.0", templateVersion: "1", instructions: "role" };
-    await create("claude-code", "x", { role, locale: "en" });
-    await until(() => claude.turns.length === 1);
-    expect(claude.turns[0]!.args.roleInstructions).not.toContain("[heji · ");
+    await create("pi", "x", { role, locale: "en" });
+    await until(() => secondary.turns.length === 1);
+    expect(secondary.turns[0]!.args.roleInstructions).not.toContain(LOCALE_INSTRUCTIONS_EN);
   });
 
   it("英文会话的固定平台提示块整段换成英文版（不夹中文）；中文会话仍是中文版", async () => {
     const en = await create("codex", "hello", { locale: "en" });
     await until(() => codex.turns.length === 1);
     const roleText = codex.turns[0]!.args.roleInstructions!;
-    expect(roleText).toBe([SCREENSHOT_INSTRUCTIONS_EN, LINK_READ_INSTRUCTIONS_EN, PROCESS_CLEANUP_INSTRUCTIONS_EN, PRESENTATION_POLICY_EN, LOCALE_INSTRUCTIONS_EN].join("\n\n"));
+    expect(roleText).toBe([SCREENSHOT_INSTRUCTIONS_EN, PLATFORM_UI_INDEX_EN, UI_EVIDENCE_INSTRUCTIONS_EN, LINK_READ_INSTRUCTIONS_EN, PROCESS_CLEANUP_INSTRUCTIONS_EN, PRESENTATION_POLICY_EN, LOCALE_INSTRUCTIONS_EN].join("\n\n"));
     expect(roleText).not.toMatch(/[\u3400-\u9fff]/);
+    expect(roleText).toContain("retry screenshots");
     // 切回中文界面后下一轮换回中文版
     mgr.setSessionLocale(en.session.platformSessionId, "zh-CN");
-    expect((await finishAndSend(en.session.platformSessionId, 1, "中文")).args.roleInstructions).toBe([SCREENSHOT_INSTRUCTIONS, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS, PRESENTATION_POLICY].join("\n\n"));
+    expect((await finishAndSend(en.session.platformSessionId, 1, "中文")).args.roleInstructions).toBe([SCREENSHOT_INSTRUCTIONS, PLATFORM_UI_INDEX_ZH, UI_EVIDENCE_INSTRUCTIONS_ZH, LINK_READ_INSTRUCTIONS, PROCESS_CLEANUP_INSTRUCTIONS, PRESENTATION_POLICY].join("\n\n"));
   });
 
   it("不支持系统提示追加的 runtime：英文会话首轮前言是英文运行规范，展示层仍只显示用户原文", async () => {
@@ -2789,4 +2641,45 @@ describe("会话语言（多语言 v4.36）", () => {
     expect(codex.turns[0]!.args.prompt).toContain(LOCALE_INSTRUCTIONS_EN);
     expect((await finishAndSend(session.platformSessionId, 1)).args.prompt).toContain(LOCALE_INSTRUCTIONS_EN);
   });
+});
+
+it("automatic access grants ls without a prompt but retains approval for secrets and outside writes", async () => {
+  const {session} = await create();
+  await until(() => codex.turns.length === 1);
+  const sink = codex.turns[0]!.sink;
+  const req = (id: string, toolName: string, input: Record<string, unknown>) => ({nativeRequestId:id,kind:"tool" as const,title:"operation",action:toolName,scope:"",source:"test",params:{toolName,input}});
+  await expect(sink.approval(req("read-ls", "execute", {CommandLine:"ls -la"}))).resolves.toMatchObject({approve:true});
+  expect(mgr.pendingApprovals()).toHaveLength(0);
+  for (const [id, name, input] of [["secret", "Read", {path:".env"}], ["outside", "Write", {path:"/outside/file"}]] as const) {
+    const pending = sink.approval(req(id,name,input));
+    const approval = mgr.pendingApprovals().find(a => a.nativeRequestId === id)!;
+    expect(approval).toBeDefined();
+    mgr.decideApproval(session.platformSessionId, approval.approvalId, {approve:false,paramsDigest:approval.paramsDigest,turnNo:1}, "test");
+    await expect(pending).resolves.toMatchObject({approve:false});
+  }
+});
+
+it("共享目录 AI 的标准 git worktree add 也经过平台精简检出，归档触发定向回收", async () => {
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: ws, encoding: "utf8" });
+  git("init", "-qb", "main"); git("config", "user.name", "Test"); git("config", "user.email", "test@example.test");
+  mkdirSync(join(ws, "docs/requirements"), { recursive: true });
+  writeFileSync(join(ws, "docs/requirements/history.png"), "old");
+  writeFileSync(join(ws, "package.json"), '{"name":"pi-agent"}');
+  git("add", "."); git("commit", "-qm", "base");
+  const reclaim = vi.fn(async () => true);
+  mgr.setArchiveReclaimer(reclaim);
+  const { session } = await create("codex", "修改项目");
+  await until(() => codex.turns.length === 1);
+  const turn = codex.turns[0]!, id = session.platformSessionId;
+  const env = { ...process.env, ...turn.args.env };
+  const path = join(ws, ".pi-worktrees", id);
+  execFileSync("git", ["-C", ws, "worktree", "add", "-q", "-b", "pi/" + id, path, "HEAD"], { env });
+  expect(existsSync(join(path, "docs/requirements/history.png"))).toBe(false);
+  expect(existsSync(join(path, "package.json"))).toBe(true);
+  expect(turn.args.roleInstructions).toContain("session-worktree.mjs");
+  expect(execFileSync("git", ["-C", ws, "rev-parse", "HEAD"], { env, encoding: "utf8" })).toBe(git("rev-parse", "HEAD"));
+  turn.finish({ status: "completed" });
+  await until(() => mgr.store.binding(id)?.status === "idle");
+  await mgr.archive(id, true, "test");
+  expect(reclaim).toHaveBeenCalledWith(id);
 });

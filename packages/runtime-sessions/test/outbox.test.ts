@@ -33,6 +33,9 @@ function finish(n: number, status: "completed" | "failed" = "completed") {
   t.finish({ status });
 }
 
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
+
 describe("outbox (排队消息)", () => {
   it("sends a new reservation that becomes due during durable session publication", async () => {
     const now = Date.now(), publish = mgr.store.createSessionOperation.bind(mgr.store);
@@ -97,7 +100,7 @@ describe("outbox (排队消息)", () => {
     expect(mgr.activity().active).toHaveLength(0); // 未来预约不阻止空闲部署
     expect((await mgr.create(input as any, "local")).replayed).toBe(true);
     expect(binding(id).outbox).toHaveLength(1);
-    await expect(mgr.create({ ...input, scheduledFor: new Date(Date.now() + 60000).toISOString() } as any, "local")).rejects.toMatchObject({ code: "RT_CONFLICT" });
+    await expect(mgr.create({ ...input, scheduledFor: new Date(Date.now() + 61000).toISOString() } as any, "local")).rejects.toMatchObject({ code: "RT_CONFLICT" });
     mgr.editQueuedMessage(id, binding(id).outbox![0]!.messageId, { prompt: "预约首条", scheduledFor: new Date(Date.now() + 500).toISOString() }, "local");
     mgr.shutdown();
     mgr = new RuntimeSessionManager({ dataDir: join(dir, "data"), drivers: { codex: driver } });
@@ -267,7 +270,10 @@ describe("插话（运行中把排队消息送进本轮）", () => {
     const [a, b] = [mid(), mid()];
     mgr.enqueueMessage(id, { messageId: a, prompt: "A" }, "local");
     mgr.enqueueMessage(id, { messageId: b, prompt: "B" }, "local");
+    const queued = binding(id).lastUserMessageAt;
+    await tick(5);
     await mgr.steerQueuedMessage(id, b, "local");
+    expect(Date.parse(binding(id).lastUserMessageAt!)).toBeGreaterThan(Date.parse(queued!));
     const steerId = driver.turns[0]!.steers[0]!.clientMessageId;
     expect(steerId).toMatch(/^[0-9a-f-]{36}$/);
     expect(driver.turns[0]!.steers).toEqual([{ clientMessageId: steerId, prompt: "B" }]);

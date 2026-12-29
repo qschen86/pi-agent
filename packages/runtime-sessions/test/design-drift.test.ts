@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DESIGN_CHECK_UNAVAILABLE, DESIGN_CONTEXT_MARK, DESIGN_UI_INTENT, designContextBlock, designDriftProblemLines, designReminderBlock, hasDesignSystem, isDesignUiFile, MAX_DESIGN_PROBLEMS, type DesignDriftProblem, type DesignDriftMeta } from "../src/design-drift.js";
 import { ENFORCEMENT_PROMPT_MARK } from "../src/memory-enforcement.js";
 import { prependPlatformPreamble, userVisiblePrompt, USER_MESSAGE_MARK } from "../src/platform-skills.js";
@@ -12,6 +12,9 @@ import type { CapabilityName } from "../src/types.js";
 import type { ProbeOutcome } from "../src/driver.js";
 
 const problem = (file: string, key = "color|#123", lines = [3]): DesignDriftProblem => ({ file, rule: "color-literal", key, lines, hint: "改用 var(--…) 语义色" });
+
+beforeEach(() => { vi.useFakeTimers(); });
+afterEach(() => { vi.useRealTimers(); });
 
 describe("design drift: pure helpers", () => {
   it("only stylesheets and public JS of the main app, and sub-app main stylesheets, count as UI files", () => {

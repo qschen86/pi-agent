@@ -118,6 +118,16 @@ export async function checkPreviewFiles(scope:FileScope,rawRefs:readonly string[
  const refs=rawRefs.slice(0,PREVIEW_CHECK_MAX).map(raw=>{try{const v=JSON.parse(raw);return typeof v?.path==='string'?{path:v.path as string,hints:Array.isArray(v.hints)?(v.hints as unknown[]).filter((h):h is string=>typeof h==='string'):[]}:null;}catch{return null;}});
  return {files:await Promise.all(refs.map(async(ref,i)=>ref?{path:ref.path,...await checkPreviewFile(scope,ref.path,ref.hints)}:{path:'',ok:false as const,reason:`第 ${i+1} 条引用格式无效`}))};
 }
+/** 定位 + 授权同 checkPreviewFile；能读到时顺带返回文件开头 headBytes 字节（轮次目录取文档标题用），读不到返回 null */
+export async function previewFileHead(scope:FileScope,input:string,hints:readonly string[]=[],headBytes=0):Promise<{path:string;size:number;mtimeMs:number;head:Buffer}|null>{
+ try{
+  const {path,info}=await resolvePreviewTarget(scope,input,hints);
+  if(headBytes<=0)return {path,size:info.size,mtimeMs:info.mtimeMs,head:Buffer.alloc(0)};
+  const fd=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW);
+  try{const head=Buffer.alloc(Math.min(info.size,headBytes));const {bytesRead}=await fd.read(head,0,head.length,0);return {path,size:info.size,mtimeMs:info.mtimeMs,head:head.subarray(0,bytesRead)};}
+  finally{await fd.close();}
+ }catch{return null;}
+}
 export async function readPreviewFile(scope:FileScope,input:string,hints:readonly string[]=[]){
  const {target,path,info}=await resolvePreviewTarget(scope,input,hints);
  const fd=await open(path,constants.O_RDONLY|constants.O_NOFOLLOW).catch(()=>fail('文件不存在或没有读取权限',404,'RT_NOT_FOUND'));

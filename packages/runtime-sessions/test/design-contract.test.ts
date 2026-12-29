@@ -14,7 +14,7 @@ const REGISTRY = {
   policyVersion: "v1",
   targets: [
     { appId: "heji-web", name: "主应用", workspace: "apps/web", primaryCss: "apps/web/public/styles.css", adapterId: "heji-web", mode: "enforced", tier: "core" },
-    { appId: "policy-book", name: "家庭保单", workspace: "apps/policy-book", primaryCss: "apps/policy-book/styles.css", adapterId: "static-site", mode: "enforced", tier: "optional" },
+    { appId: "sample-book", name: "示例手册", workspace: "apps/sample-book", primaryCss: "apps/sample-book/styles.css", adapterId: "static-site", mode: "enforced", tier: "optional" },
     // 不在 apps/ 路径下的普通前端工程：用 generic-web adapter 识别
     { appId: "family-recipe", name: "家庭食谱本", workspace: "projects/family-recipe", adapterId: "generic-web", mode: "advisory" },
     { appId: "experiment", name: "实验应用", workspace: "labs/experiment", adapterId: "generic-web", mode: "off" },
@@ -88,7 +88,7 @@ describe("design contract: 应用注册表与 adapter", () => {
     expect(isRegisteredUiFile(web, "public/index.html", "drift")).toBe(false);
     expect(isRegisteredUiFile(web, "public/index.html", "polish")).toBe(true);
 
-    const book = registry.apps.find((a) => a.appId === "policy-book")!;
+    const book = registry.apps.find((a) => a.appId === "sample-book")!;
     expect(isRegisteredUiFile(book, "styles.css")).toBe(true);
     expect(isRegisteredUiFile(book, "js/app.js", "polish")).toBe(true);
     expect(isRegisteredUiFile(book, "js/app.js", "drift")).toBe(false);
@@ -119,14 +119,14 @@ describe("design contract: 应用注册表与 adapter", () => {
     registryOf();
     const set = collectDesignChanges(root, [
       "apps/web/public/styles.css", "apps/web/public/notes-shared.js",
-      "apps/policy-book/styles.css",
+      "apps/sample-book/styles.css",
       "docs/design/README.md",
     ]);
     expect(set.registered).toBe(true);
-    expect(set.apps.map((a) => a.appId)).toEqual(["heji-web", "policy-book"]);
+    expect(set.apps.map((a) => a.appId)).toEqual(["heji-web", "sample-book"]);
     expect(set.apps[0]!.files).toEqual(["apps/web/public/notes-shared.js", "apps/web/public/styles.css"]);
-    expect(set.apps[1]!.files).toEqual(["apps/policy-book/styles.css"]);
-    expect(set.uiFiles).toEqual(["apps/policy-book/styles.css", "apps/web/public/notes-shared.js", "apps/web/public/styles.css"]);
+    expect(set.apps[1]!.files).toEqual(["apps/sample-book/styles.css"]);
+    expect(set.uiFiles).toEqual(["apps/sample-book/styles.css", "apps/web/public/notes-shared.js", "apps/web/public/styles.css"]);
     expect(set.ambiguous).toEqual([]);
   });
 
@@ -157,13 +157,13 @@ describe("design contract: 应用注册表与 adapter", () => {
     registryOf();
     const modes = designModesFileOf(join(root, "data/ui-refinement/design-revisions"));
     mkdirSync(dirname(modes), { recursive: true });
-    writeFileSync(modes, JSON.stringify({ apps: { "policy-book": { mode: "off" }, "heji-web": { mode: "advisory" } } }));
+    writeFileSync(modes, JSON.stringify({ apps: { "sample-book": { mode: "off" }, "heji-web": { mode: "advisory" } } }));
     try {
       setDesignModeOverridesFile(modes);
       expect([...readDesignModeOverrides()]).toEqual([]);
       expect(readDesignRegistry(root)!.apps.every((a) => a.mode === "enforced")).toBe(true);
-      const set = collectDesignChanges(root, ["labs/experiment/src/main.css", "apps/policy-book/styles.css", "apps/web/public/styles.css"]);
-      expect(set.apps.map((g) => g.appId).sort()).toEqual(["experiment", "heji-web", "policy-book"]);
+      const set = collectDesignChanges(root, ["labs/experiment/src/main.css", "apps/sample-book/styles.css", "apps/web/public/styles.css"]);
+      expect(set.apps.map((g) => g.appId).sort()).toEqual(["experiment", "heji-web", "sample-book"]);
       expect(set.off).toEqual([]);
     } finally { setDesignModeOverridesFile(undefined); }
   });
@@ -173,7 +173,7 @@ describe("design contract: 应用注册表与 adapter", () => {
     expect(set.registered).toBe(false);
     expect(set.apps).toEqual([]);
     expect(set.uiFiles).toEqual(["apps/web/public/styles.css"]);
-    expect(collectDesignChanges(root, ["apps/policy-book/js/game.js"], "polish", { legacy: isPolishUiFile }).uiFiles).toEqual(["apps/policy-book/js/game.js"]);
+    expect(collectDesignChanges(root, ["apps/sample-book/js/game.js"], "polish", { legacy: isPolishUiFile }).uiFiles).toEqual(["apps/sample-book/js/game.js"]);
   });
 
   it("治理开关：旧 off 登记也启用检查；无注册表保持兼容", () => {

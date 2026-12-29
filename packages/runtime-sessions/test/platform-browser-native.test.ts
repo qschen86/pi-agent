@@ -16,6 +16,7 @@ it.skipIf(!existsSync(binary))('qualifies and trusts only the platform hook and 
  const client=new CodexAppServerClient({binaryPath:binary,cwd:dir,env:allowlistedEnv({CODEX_HOME:join(dir,'codex')})});
  try{
   await client.start();const config=await codexBrowserConfig(client,service.access,dir);
+  expect(config['mcp_servers.platform_browser']).toMatchObject({default_tools_approval_mode:'approve'});
   const thread=await client.request('thread/start',{cwd:dir,ephemeral:true,config}) as {thread:{id:string}};
   await verifyCodexBrowserHook(client,thread.thread.id,service.access);
   // Unsupported actions return a structured tool error, proving the native MCP bridge reached the host.

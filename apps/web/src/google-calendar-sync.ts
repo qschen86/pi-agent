@@ -11,6 +11,7 @@
  * 全天用排他结束日期。重复日程推 RRULE（series 一条）；农历重复 Google 不支持，按实例逐条推。
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { scheduleTimeZone } from "./schedule-time-zone.js";
 import { dirname, join } from "node:path";
 import type { CalendarEvent } from "./calendar.js";
 import { noteCalendarEvents, noteEventTitle } from "./calendar.js";
@@ -18,7 +19,8 @@ import type { Note, NoteRepeat, NoteSchedule, NoteStore } from "./notes.js";
 import type { GoogleCalendarService } from "./google-calendar.js";
 
 const API = "https://www.googleapis.com/calendar/v3";
-const SYNC_TIME_ZONE = "Asia/Shanghai";
+// 推到 Google 的定时事件按实例「日程时区」（默认北京时间），周期事件在 Google 里也按同一个钟点重复。
+const syncTimeZone = () => scheduleTimeZone();
 /** 平台上「单独一个日历」的名字；同名日历已存在时直接复用。 */
 export const GOOGLE_SYNC_CALENDAR_NAME = "heji日历";
 const DAY_MS = 86_400_000;
@@ -229,8 +231,8 @@ export function googleEventBody(fields: SyncFields, noteId: string): Record<stri
   return {
     summary: fields.title,
     description,
-    start: fields.allDay ? { date: fields.start.slice(0, 10) } : { dateTime: fields.start, timeZone: SYNC_TIME_ZONE },
-    end: fields.allDay ? { date: fields.end.slice(0, 10) } : { dateTime: fields.end, timeZone: SYNC_TIME_ZONE },
+    start: fields.allDay ? { date: fields.start.slice(0, 10) } : { dateTime: fields.start, timeZone: syncTimeZone() },
+    end: fields.allDay ? { date: fields.end.slice(0, 10) } : { dateTime: fields.end, timeZone: syncTimeZone() },
     ...(fields.recurrence?.length ? { recurrence: fields.recurrence } : {}),
     reminders: fields.reminders?.length
       ? { useDefault: false, overrides: [...fields.reminders].sort((a, b) => a - b).map((minutes) => ({ method: "popup", minutes: Math.max(0, Math.round(minutes)) })) }
@@ -400,7 +402,7 @@ export class GoogleCalendarSync {
     const existing = items.find((item) => str(item.summary, 200) === GOOGLE_SYNC_CALENDAR_NAME && str(item.id, 500));
     let id = existing ? str(existing.id, 500) : "";
     if (!id) {
-      const created = await this.service.request("POST", `${API}/calendars`, { summary: GOOGLE_SYNC_CALENDAR_NAME, timeZone: SYNC_TIME_ZONE });
+      const created = await this.service.request("POST", `${API}/calendars`, { summary: GOOGLE_SYNC_CALENDAR_NAME, timeZone: syncTimeZone() });
       if (created.status >= 300 || !str(created.body?.id, 500)) throw new Error(`创建「${GOOGLE_SYNC_CALENDAR_NAME}」失败：${googleMessage(created.body, created.status)}`);
       id = str(created.body.id, 500);
     }

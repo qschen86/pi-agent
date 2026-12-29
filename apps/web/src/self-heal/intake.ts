@@ -58,12 +58,14 @@ export interface IntakeItem {
   coveredBy?: string;
   /** 允许自动开修复会话，但修完提交后必须等人类确认才部署（不走改动核对自动上线） */
   requireDeployConfirm?: boolean;
-  /** 只出提议、交人审核：不判收益、不分类（经验升级提议走这条，Agent 不能自己改门禁）。只有把握高的文档类提议会自动开会话起草，见 promoteTo */
+  /** 经验升级提议走专门的评审流程，不判收益、不分类。 */
   proposalOnly?: boolean;
-  /** 经验升级提议要升级成什么；文档类（doc）低风险可回退，把握高时自动开会话起草，提交后仍等人确认部署 */
+  /** 经验升级的目标。高把握的文档和测试可自动修复，提交后再核对范围。 */
   promoteTo?: PromoteTarget;
   /** 单次损耗档由来源直接给定（规则型来源，如每晚全部测试连红）：不再花钱让模型判 */
   presetLoss?: { lossTier: 0 | 1 | 2 | 3; reason: string };
+  /** 规则上就该交人决定（效果观察自动修满次数仍没达到预期）：不判收益、不开会话，直接等你决定，值是给人看的原因 */
+  askHuman?: string;
 }
 
 export interface IntakeSink {
@@ -78,6 +80,13 @@ export interface IntakeQueue extends IntakeSink {
   onSubmit(listener: (items: IntakeItem[]) => void): void;
 }
 
+/** 同键重投时沿用最新内容，成员和部署限制只能增加。 */
+export function mergeIntake(prev: IntakeItem | undefined, item: IntakeItem): IntakeItem {
+  if (!prev) return item;
+  const members = [...new Set([...(prev.members ?? []), ...(item.members ?? [])])];
+  return { ...item, ...(members.length ? { members } : {}), ...(prev.requireDeployConfirm ? { requireDeployConfirm: true } : {}) };
+}
+
 /** 内存队列：只在一轮夜检内有效，夜检结束后清空。 */
 export function createIntakeQueue(): IntakeQueue {
   const buffer = new Map<string, IntakeItem>();
@@ -89,12 +98,7 @@ export function createIntakeQueue(): IntakeQueue {
       for (const l of listeners) { try { l(batch); } catch { /* 记账失败不能影响投递本身 */ } }
       for (const item of batch) {
         const key = id(item);
-        const prev = buffer.get(key);
-        if (!prev) { buffer.set(key, item); continue; }
-        // 簇键候选：同一个键只留一条，但成员（原始指纹）要并起来，否则成员会丢；
-        // 其他来源沿用原语义（同一个键后到覆盖）。
-        const members = [...new Set([...(prev.members ?? []), ...(item.members ?? [])])];
-        buffer.set(key, members.length ? { ...item, members } : item);
+        buffer.set(key, mergeIntake(buffer.get(key), item));
       }
     },
     drain() {
@@ -129,8 +133,10 @@ export function statsItem(fingerprint: string, a: Assessment, rule?: string): In
   };
 }
 
-/** 经验升级提议 → 自愈候选：交人审核（proposalOnly），批准后开会话也要人确认部署；把握高的文档类由自愈自动开会话起草。 */
+/** 经验升级提议 → 自愈候选。人为批准修复的提议还要单独确认部署。 */
 export function promoteItem(fingerprint: string, a: Assessment): IntakeItem {
+  // 已有自治约定：高把握的文档和测试提议按实际改动核对，人工接手时再单独确认部署。
+  const auto = a.verdict === "do" && a.confidence === "high" && (a.promoteTo === "doc" || a.promoteTo === "test");
   const target = a.promoteTo ? PROMOTE_LABEL[a.promoteTo] : "硬约束";
   const guard = "只新增或收紧：没有放宽、跳过、隔离、豁免或删除任何已有的门禁、测试、规则和基线";
   const acceptance = a.acceptance.some((x) => /放宽|跳过|删除/.test(x)) ? a.acceptance : [...a.acceptance, guard];
@@ -145,10 +151,9 @@ export function promoteItem(fingerprint: string, a: Assessment): IntakeItem {
       `反复出现的根因（假设）：${a.rootCause}`, `代价：${a.impact}`,
       ...(a.proposal.length ? [`升级方案：${a.proposal.join("；")}`] : []),
       ...(a.benefit ? [`收益：${a.benefit}`] : []), `成本：${a.cost}`, ...(a.risk ? [`误伤风险：${a.risk}`] : []),
-      a.promoteTo === "doc" && a.confidence === "high"
-        ? "这是文档类经验升级提议：只改文档、可回退，平台会自动开会话起草；提交后要你确认才部署"
-        : "这是经验升级提议：只交你审核，不会自动修改；批准后开的修复会话也要你确认才部署"
+      auto ? "按经验升级规则处理，提交后按实际改动核对部署范围"
+        : "这条经验升级提议修完后还需要你单独确认部署"
     ],
-    proposalOnly: true, requireDeployConfirm: true, ...(a.promoteTo ? { promoteTo: a.promoteTo } : {})
+    proposalOnly: true, ...(!auto ? { requireDeployConfirm: true } : {}), ...(a.promoteTo ? { promoteTo: a.promoteTo } : {})
   };
 }

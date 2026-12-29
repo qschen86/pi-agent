@@ -1,5 +1,5 @@
 import type {ApprovalLevel} from '@pi-agent/domain';
-export type Provider='github'|'cloudflare'|'google'|'aliyun';
+export type Provider='github'|'cloudflare'|'google'|'aliyun'|'bing';
 export type Risk='read'|'write'|'destructive';
 /** How a service is connected. These are labels on a service, not separate product concepts. */
 export type ServiceMode='cli'|'mcp'|'api';
@@ -16,7 +16,7 @@ export interface ServiceModeSpec {kind:ServiceMode;label:string;available:boolea
 /** A service (GitHub, Cloudflare, Gmail…) plus the ways it can be authorized. */
 export interface Service {id:Provider;name:string;description:string;modes:ServiceModeSpec[]}
 export interface Connector {id:Provider;name:string;installed:boolean;transport:CapabilityTransport}
-export type ResourceKind='repo'|'zone'|'account'|'calendar'|'mailbox'|'region'|'ecs'|'swas'|'domain';
+export type ResourceKind='repo'|'zone'|'account'|'calendar'|'mailbox'|'region'|'ecs'|'swas'|'domain'|'site';
 export interface Capability {id:string;provider:Provider;title:string;risk:Risk;resourceKind:ResourceKind;inputSchema:Record<string,unknown>;timeoutMs:number;transport:CapabilityTransport;
  /** 只有列出的驱动能执行这项能力；缺省表示该服务的所有驱动都能执行。 */
  drivers?:DriverId[];
@@ -28,7 +28,7 @@ export interface Capability {id:string;provider:Provider;title:string;risk:Risk;
  */
 export type ConnectionStatus='pending'|'verifying'|'connected'|'needs_reauth'|'refreshing'|'disconnected';
 /** 真正干活的连接实现（REST / 导入型 CLI / 委托型 CLI / 平台 OAuth），是连接内部的技术细节，不是一级对象。 */
-export type DriverId='manual-token'|'gh-rest'|'cf-rest'|'gwscli'|'aliyun-cli'|'google-oauth';
+export type DriverId='manual-token'|'gh-rest'|'cf-rest'|'gwscli'|'aliyun-cli'|'google-oauth'|'bing-key';
 /**
  * Google 的 scope 分级：只读、产草稿、发信。受限 scope（gmail.*）在公开发行前需要 Google 审核，
  * 自用则把账号加进 OAuth 客户端测试用户即可。授权时只申请用户明确选择的那几级。
@@ -56,6 +56,10 @@ export interface Connection {
  /** pending 的原因（候选待确认 / 存量冲突），只用于设置页说明。 */
  pendingReason?:string;
  pendingSince?:string;
+ /** 需要重新授权 / 过期 / 断开等状态的原因（不含凭据），用于设置页与错误说明。 */
+ statusReason?:string;
+ /** 最近一次状态变化时间，便于设置页展示与排查。 */
+ statusChangedAt?:string;
  /** 平台 OAuth 连接实际拿到的 scope；能力白名单不能超过它（分级授权）。 */
  oauthScopes?:GoogleScope[];
 };
@@ -77,11 +81,13 @@ export type ConnectionView=Omit<Connection,'credentialRef'|'cliTokenRef'>&{expir
 /** Exact canonical IDs only, no implicit wildcards. */
 export interface Grant {id:string;subject:string;connectionId:string;capabilities:string[];resources:string[];approval:ApprovalLevel;expiresAt?:string;revokedAt?:string}
 export interface Binding {id:string;appId:string;connectionId:string;grantId:string}
-export interface Execution {id:string;sessionId:string;turnId:string;connectionId:string;capabilityId:string;resource:string;/** `unknown` = 写操作已发出但没拿到结果（超时/中断），不能当成失败重试。 */state:'denied'|'pending'|'running'|'succeeded'|'failed'|'unknown';createdAt:string}
+export interface Execution {id:string;sessionId:string;turnId:string;connectionId:string;capabilityId:string;resource:string;/** `unknown` = 写操作已发出但没拿到结果（超时/中断），不能当成失败重试。 */state:'denied'|'pending'|'running'|'succeeded'|'failed'|'unknown';createdAt:string;/** 失败时的真实错误码（如 AUTH_FAILED / CONNECTION_NEEDS_REAUTH）。 */error?:string;/** 失败时的可读原因（已脱敏，不含凭据）。 */errorDetail?:string}
 export interface ApprovalRequest {id:string;executionId:string;digest:string;state:'pending'|'approved'|'denied'|'expired';createdAt:string}
-export interface AuditRecord {id:string;at:string;event:string;actor:string;connectionId?:string;capabilityId?:string;resource?:string;executionId?:string;outcome:string}
+export interface AuditRecord {id:string;at:string;event:string;actor:string;connectionId?:string;capabilityId?:string;resource?:string;executionId?:string;outcome:string;/** 结构化失败原因（invoke / connection.needs_reauth 等）。 */code?:string;detail?:string}
 /** This object is created by the host, never deserialized from model arguments. */
-export interface ExecutionContext {sessionId:string;turnId:string;signal?:AbortSignal;approve?:(request:{id:string;title:string;action:string;scope:string;params:unknown},signal?:AbortSignal)=>Promise<boolean>}
+export interface LocalSessionAction { operation: "create" | "update" | "delete"; label: string }
+export interface CapabilityNotice {key:string;text:string;level?:'info'|'warn'|'error';code?:string;executionId?:string}
+export interface ExecutionContext {/** Host-only chat exception: all connected external read-only capabilities; never external writes. */externalReadOnly?:{active:()=>boolean};/** Legacy host-only chat exception: scoped mailbox reads; never external writes. */mailboxReadOnly?:{active:()=>boolean};localData?:import("./local-data.js").LocalAccess;sessionId:string;turnId:string;signal?:AbortSignal;/** 宿主把执行结果/失败原因同步到会话流的通道（异步迟到结果也必须可见）。 */notify?:(notice:CapabilityNotice)=>void;approve?:(request:{id:string;title:string;action:string;scope:string;params:unknown;localSession?:LocalSessionAction},signal?:AbortSignal)=>Promise<boolean>}
 export class GatewayError extends Error {constructor(readonly code:string,message=code){super(message);}}
 export function isExpired(connection:{expiresAt?:string},now=Date.now()):boolean{return !!connection.expiresAt&&Date.parse(connection.expiresAt)<=now;}
 export function text(value:unknown,max=200):string{if(typeof value!=='string'||!value.trim()||value.length>max||/[\x00-\x1f]/.test(value))throw new GatewayError('INVALID_INPUT');return value.trim();}
@@ -92,6 +98,8 @@ const RESOURCE_PATTERNS:Record<Provider,RegExp>={
  // Calendar IDs may contain @ # + . % and a group suffix; mailbox is the single delegated user.
  aliyun:/^(region:[a-z][a-z0-9]*(?:-[a-z0-9]+)+|(ecs|swas):[a-z][a-z0-9]*(?:-[a-z0-9]+)+:[A-Za-z0-9][A-Za-z0-9-]{0,99}|domain:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/,
  google:/^(calendar:(primary|[A-Za-z0-9._%+#@-]{1,200})|mailbox:me)$/,
+ // Bing 站点只记域名：Bing 里登记的原始地址（带不带 https / 斜杠）由驱动调用时按域名查回。
+ bing:/^site:(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/,
 };
 export function resourceId(provider:Provider,value:unknown):string{
  const raw=text(value);const pattern=RESOURCE_PATTERNS[provider];

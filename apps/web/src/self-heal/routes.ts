@@ -18,6 +18,9 @@
  * - POST /api/self-heal/migrate-debug           一次性：旧「平台 / debug」待办 → 结论，然后删掉那些待办（先备份 JSON）
  * - GET  /api/self-heal/daily-reports           自愈日报（最近 30 份，最新在前）+ 今天的预算用量
  * - GET/PUT /api/self-heal/budget               每日预算：模型调用费、修复会话数、订阅额度给你留多少
+ * - GET  /api/self-heal/watches                 效果观察：全部观察（带当前进度）+ 可观察的指标清单
+ * - POST /api/self-heal/watches                 登记一条效果观察（迭代上线后，scripts/self-heal-watch.mjs add）
+ * - POST /api/self-heal/watches/:id/close       手动关闭一条观察（{ reason? }）
  * 登录、Host、Origin 校验沿用控制台已有中间件。
  */
 import type { Context, Hono } from "hono";
@@ -29,7 +32,9 @@ import { boardById, boardOfTask, isBoardId } from "./boards.js";
 import type { IntakeItem, IntakeSource } from "./intake.js";
 import { UI_RULING_REASON_LABEL, type TaskRef, type UiRulingReason } from "./store.js";
 import { SELF_HEAL_LAYERS, layerById, layerOfTask } from "./layers.js";
+import { MAX_CLEANUP_ITEMS } from "./disk-cleanup.js";
 import { SelfHealError } from "./service.js";
+import { WatchInputError, type WatchSpec } from "./effect-watch.js";
 
 /** 部署前界面检查里会阻断的问题类型；只有这些能判「不用修」（提示类本来就不拦）。 */
 const POLISH_RULING_KINDS = new Set<string>(BLOCKING_KINDS);
@@ -141,6 +146,44 @@ export function mountSelfHealRoutes(app: Hono, diagnostics: ServerDiagnostics | 
     const snap = await s.runHostGuardCheck("manual");
     return snap ? c.json({ ok: true, hostGuard: snap }) : c.json({ error: "主机与硬盘守护没有接上", code: "SELF_HEAL_HOST_GUARD_OFF" }, 404);
   });
+  app.post("/api/self-heal/host-guard/cleanup/scan", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const plan = await service()?.scanDiskCleanup();
+    return plan ? c.json(plan) : off(c);
+  });
+  app.post("/api/self-heal/host-guard/cleanup/apply", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const s = service(); if (!s) return off(c);
+    const { ids, confirm } = await body(c);
+    if (confirm !== true || !Array.isArray(ids) || !ids.length || ids.length > MAX_CLEANUP_ITEMS
+        || ids.some(id => typeof id !== "string") || new Set(ids).size !== ids.length) {
+      return c.json({ error: "请勾选并确认要清理的项目" }, 400);
+    }
+    const result = await s.applyDiskCleanup(ids);
+    return result ? c.json(result) : c.json({ error: "清单已失效或主机正忙，请重新扫描" }, 409);
+  });
+  app.get("/api/self-heal/watches", (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const s = service(); if (!s) return off(c);
+    const v = s.watchViews();
+    return v ? c.json(v) : c.json({ error: "效果观察没有接上", code: "SELF_HEAL_WATCH_OFF" }, 404);
+  });
+  app.post("/api/self-heal/watches", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const s = service(); if (!s) return off(c);
+    try { return c.json({ ok: true, watch: s.addWatch(await body(c) as unknown as WatchSpec) }, 201); }
+    catch (e) {
+      if (e instanceof WatchInputError) return c.json({ error: e.message, code: "SELF_HEAL_WATCH_INPUT" }, 400);
+      return fail(c, e);
+    }
+  });
+  app.post("/api/self-heal/watches/:id/close", async (c) => {
+    c.header("Cache-Control", "private, no-store");
+    const s = service(); if (!s) return off(c);
+    const b = await body(c);
+    try { return c.json({ ok: true, watch: s.closeWatch(c.req.param("id"), typeof b["reason"] === "string" ? b["reason"] : "") }); }
+    catch (e) { return fail(c, e); }
+  });
   app.get("/api/self-heal/metrics", (c) => {
     c.header("Cache-Control", "private, no-store");
     const s = service(); if (!s) return off(c);
@@ -235,6 +278,7 @@ export function mountSelfHealRoutes(app: Hono, diagnostics: ServerDiagnostics | 
       at: new Date().toISOString(), taskId,
       item: {
         board, source: "task" as IntakeSource, key, title, verdict, confidence, reason: reason || title,
+        ...(b["requireDeployConfirm"] === true ? { requireDeployConfirm: true } : {}),
         ...(impact ? { impact } : {}),
         plan: {
           title, rootCause: text("rootCause", 500) || "定时任务报告失败，根因待分析", impact: text("impactText", 500),
@@ -360,13 +404,13 @@ export function mountSelfHealRoutes(app: Hono, diagnostics: ServerDiagnostics | 
     c.header("Cache-Control", "private, no-store");
     const s = service(); if (!s) return off(c);
     const b = await body(c);
-    if (b["decision"] !== "reject") return c.json({ error: "批量只支持不修复（decision: reject）", code: "SELF_HEAL_DECISION_INPUT" }, 400);
+    if (b["decision"] !== "reject" && b["decision"] !== "approve") return c.json({ error: "decision 只能是 approve 或 reject", code: "SELF_HEAL_DECISION_INPUT" }, 400);
     const ids = b["ids"];
     if (!Array.isArray(ids) || !ids.length || ids.length > 200 || !ids.every((x) => typeof x === "string" && x)) return c.json({ error: "ids 要给 1 到 200 条结论编号", code: "SELF_HEAL_DECISION_INPUT" }, 400);
     const reason = b["reason"];
     if (reason !== undefined && !(typeof reason === "string" && reason in UI_RULING_REASON_LABEL)) return c.json({ error: "reason 不合法", code: "SELF_HEAL_DECISION_INPUT" }, 400);
     const note = typeof b["note"] === "string" ? b["note"] : undefined;
-    try { return c.json(await s.rejectMany(ids as string[], { ...(reason ? { reason: reason as UiRulingReason } : {}), ...(note ? { note } : {}) })); }
+    try { return c.json(await (b["decision"] === "approve" ? s.approveMany(ids as string[]) : s.rejectMany(ids as string[], { ...(reason ? { reason: reason as UiRulingReason } : {}), ...(note ? { note } : {}) }))); }
     catch (e) { return fail(c, e); }
   });
   app.post("/api/self-heal/findings/:id/deploy", async (c) => {

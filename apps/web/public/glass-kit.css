@@ -1,0 +1,275 @@
+[data-glass-level] {
+  position: relative;
+  isolation: isolate;
+  --glass-spring: 0.46s cubic-bezier(0.3, 1.35, 0.5, 1);
+  --glass-milk: color-mix(in srgb, var(--surface) 74%, transparent);
+}
+[data-glass-level] :where([data-glass-tabs], [data-glass-group], [data-glass-orb]) button,
+[data-glass-level] button[data-glass-action] {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: none;
+  border: 0;
+  border-radius: var(--r-pill);
+  padding: 0;
+  min-height: var(--touch);
+  min-width: var(--touch);
+  font: inherit;
+  color: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: transform var(--glass-spring);
+}
+[data-glass-level] button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+[data-glass-level] [hidden] {
+  display: none !important;
+}
+[data-glass-level] [data-glass-tabs] {
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(var(--glass-count), 1fr);
+  gap: 0;
+  border: 0;
+  padding: 0;
+  flex-wrap: nowrap;
+}
+[data-glass-tabs] button {
+  position: relative;
+  z-index: var(--z-content);
+}
+[data-glass-action] > *,
+[data-glass-tabs] i {
+  pointer-events: none;
+}
+[data-glass-level] [data-lg-lens] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  position: relative;
+  isolation: isolate;
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  box-shadow: var(--shadow-1);
+  transition:
+    transform var(--glass-spring),
+    background 0.24s;
+}
+[data-glass-level] .glass-overlay {
+  display: none;
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: calc(-1 * var(--z-content));
+}
+[data-glass-level="1"] [data-lg-lens] {
+  background: var(--glass-milk);
+  backdrop-filter: saturate(138%) blur(18px);
+  -webkit-backdrop-filter: saturate(138%) blur(18px);
+  box-shadow: var(--glass-bubble-ring), var(--shadow-1);
+}
+[data-glass-level="2"] [data-lg-lens] {
+  background: none;
+  box-shadow: none;
+}
+[data-glass-level="2"] .glass-overlay {
+  display: block;
+}
+[data-glass-level="2"] [data-lg-lens]:after {
+  content: "";
+  position: absolute;
+  inset: 2px;
+  z-index: calc(-1 * var(--z-content));
+  border-radius: inherit;
+  background: radial-gradient(
+    ellipse 66% 68%,
+    color-mix(in srgb, var(--surface) 49%, transparent) 42%,
+    transparent 82%
+  );
+  pointer-events: none;
+}
+[data-glass-level] [data-glass-tabs] button[aria-pressed="true"] {
+  color: var(--text);
+  font-weight: 680;
+}
+[data-glass-level] [data-glass-tabs] i {
+  position: absolute;
+  top: 2px;
+  left: 0;
+  height: 40px;
+  width: calc(100% / var(--glass-count));
+  transform: translateX(calc(var(--glass-index) * 100%));
+  transition: var(--glass-bubble-move);
+}
+[data-glass-level] [data-glass-group] {
+  height: 52px;
+  padding: 0 6px;
+  justify-content: space-around;
+}
+[data-glass-level] [data-glass-group]:active {
+  transform: scale(1.04, 0.96);
+}
+[data-glass-level] [data-glass-group] button {
+  width: 48px;
+}
+[data-glass-level] [data-glass-group] button:nth-child(2) {
+  width: 62px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 630;
+  font-size: var(--fs-base);
+  border-radius: 0;
+  border-inline: 1px solid var(--border);
+}
+[data-glass-level] [data-glass-action] {
+  --action-width: 164px;
+  width: var(--action-width);
+  gap: 6px;
+  position: relative;
+  font-weight: 600;
+  font-size: var(--fs-h2);
+}
+[data-glass-level] [data-glass-action] span {
+  height: 52px;
+  width: calc(var(--action-width) - 58px);
+  transition: width var(--glass-spring);
+}
+[data-glass-level] [data-glass-action] i {
+  height: 52px;
+  width: 52px;
+  color: var(--text);
+}
+[data-glass-level] [data-glass-action][aria-busy="true"] span {
+  width: 100%;
+}
+[data-glass-level] [data-glass-action][aria-busy="true"] i {
+  position: absolute;
+  right: 0;
+  transform: translateX(-12px) scale(0.1);
+  opacity: 0;
+  transition:
+    transform 0.38s,
+    opacity 0.38s;
+}
+[data-glass-level] [data-glass-orb] {
+  position: absolute;
+  right: 5%;
+  bottom: 6vh;
+  width: 62px;
+  height: 62px;
+  transition: width var(--glass-spring);
+  touch-action: none;
+  justify-content: flex-start;
+  z-index: var(--z-nav);
+}
+[data-glass-level] [data-glass-orb].open {
+  width: min(354px, 92%);
+  padding-inline-end: 6px;
+  background: var(--surface);
+  touch-action: auto;
+}
+[data-glass-level] [data-glass-orb] input {
+  width: 0;
+  flex: 1;
+  border: none;
+  box-shadow: none;
+  background: none;
+  color: var(--text);
+  font-size: var(--fs-h2);
+  padding: 0 8px;
+  user-select: text;
+}
+[data-glass-level] [data-glass-orb] button[type="button"] {
+  width: 62px;
+  height: 62px;
+  flex: none;
+  touch-action: none;
+  cursor: grab;
+}
+[data-glass-level] [data-glass-orb] button[type="button"] i {
+  display: block;
+  width: 50px;
+  height: 50px;
+  border-radius: var(--r-pill);
+  background: var(--heji-orb-core);
+  box-shadow: var(--heji-orb-shadow);
+  transition: transform var(--glass-spring);
+}
+[data-glass-level]:where(:not([data-glass-level="0"])) [data-glass-orb] button[type="button"] i {
+  animation: glass-breathe 2.3s ease-in-out 2;
+}
+[data-glass-level] [data-glass-orb] button[type="button"]:active i {
+  transform: scale(1.09, 0.85);
+}
+[data-glass-level] [data-glass-orb].working button[type="button"] i {
+  animation: glass-spin 0.85s linear 2;
+}
+@keyframes glass-breathe {
+  50% {
+    scale: 0.935;
+    rotate: 24deg;
+  }
+}
+@keyframes glass-spin {
+  to {
+    rotate: 360deg;
+  }
+}
+@media (max-width: 680px) {
+  [data-glass-level] [data-glass-orb] {
+    bottom: clamp(118px, 18vh, 172px);
+  }
+  [data-glass-level] [data-glass-group] button {
+    width: 44px;
+  }
+  [data-glass-level] [data-glass-group] button:nth-child(2) {
+    width: 54px;
+  }
+  [data-glass-level] [data-glass-action] {
+    --action-width: 150px;
+  }
+}
+[data-glass-level] [data-glass-orb].open:after {
+  display: none;
+}
+[data-glass-level="0"] [data-glass-orb] button[type="button"] i {
+  background: var(--accent);
+  box-shadow: none;
+}
+[data-glass-level="0"] [data-glass-orb] button[type="button"] i:before {
+  content: "";
+  display: block;
+  margin: 14px auto;
+  width: 20px;
+  height: 20px;
+  border: 2px solid var(--surface);
+  border-radius: var(--r-pill);
+}
+[data-glass-level="0"] [data-glass-orb] button[type="button"] i {
+  display: flow-root;
+}
+[data-glass-level] [data-glass-orb].done button[type="button"] i {
+  animation: glass-ripple 0.7s ease-out;
+}
+@keyframes glass-ripple {
+  from {
+    box-shadow: 0 0 0 0 var(--heji-cyan);
+  }
+  to {
+    box-shadow: 0 0 0 30px transparent;
+  }
+}
+[data-glass-level] [data-glass-orb].open input:focus-visible {
+  outline: 0;
+  border-bottom: 2px solid var(--accent);
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-glass-level] :is(button, i, [data-lg-lens]) {
+    transition: none !important;
+    animation: none !important;
+  }
+}

@@ -117,12 +117,26 @@ export function ev(key: string, text: string, extra: Partial<DriverEvent> = {}):
   return { key, kind: "message", role: "assistant", text, source: "stream", parserVersion: "fake", availability: "recorded", ...extra };
 }
 
-export const tick = (ms = 0) => new Promise((r) => setTimeout(r, ms));
+const realSetTimeout = globalThis.setTimeout.bind(globalThis);
+const realHrtime = process.hrtime.bigint.bind(process.hrtime);
+type FakeClock = { tickAsync(ms: number): Promise<void> };
+const fakeClock = () => (globalThis.setTimeout as unknown as { clock?: FakeClock }).clock;
+export const realTick = (ms = 0) => new Promise<void>((r) => realSetTimeout(r, ms));
+export const tick = (ms = 0) => {
+  const clock = fakeClock();
+  if (clock) return clock.tickAsync(ms).then(() => new Promise<void>((r) => realSetTimeout(r, 1)));
+  return realTick(ms);
+};
 
 export async function until(fn: () => boolean, ms = 3000): Promise<void> {
   const start = Date.now();
+  const fake = Boolean(fakeClock());
+  const realStart = Number(realHrtime() / 1000000n);
+  const step = fake ? 100 : 5;
   while (!fn()) {
-    if (Date.now() - start > ms) throw new Error("等待超时");
-    await tick(5);
+    const elapsed = fake ? Number(realHrtime() / 1000000n) - realStart : Date.now() - start;
+    if (elapsed > ms) throw new Error("等待超时");
+    if (fake) { await fakeClock()!.tickAsync(step); await realTick(5); }
+    else await tick(step);
   }
 }

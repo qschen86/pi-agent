@@ -1,28 +1,53 @@
 import { execFile } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { basename, dirname, join, relative } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { designPolishFingerprint, designPolishLedgerEntries, keepPassedEntries, isPolishUiFile, POLISH_RECORD_FILE, MAX_POLISH_ROUTES, type DesignPolishChecker, type DesignPolishProblem, type DesignPolishResult } from "@pi-agent/runtime-sessions";
 
 import { applyPolishRulings, planPolishTargets, fileCoverage, GLOBAL_SAMPLE_ROUTES, type PolishRulingLike, type PolishTarget, type TargetResult } from "../../../scripts/design-polish-targets.mjs";
+import { activeRevisionOf, grantView, readGrants } from "./design-grants.js";
 
 const execFileAsync = promisify(execFile);
 const HOST_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
 const PAGE_PROBE = "skills/platform/ui-design-refinement/scripts/lib/page-probe.mjs";
 const MAX_RECORDED = 50;
 /** 检查器规则版本：判定口径一变就升，旧证据会被发布门禁标成 stale-checker。 */
-const CHECKER_VERSION = "1.1.0";   // 1.1.0：加了加载中 / 空数据 / 接口出错三种状态
+const CHECKER_VERSION = "1.2.0";   // 实际拦截接口、窄屏与关键操作路径。
 /** 后台补查（v4.30 P0-d）：回合内预算不够的文件转到后台分批查完。每批几页、单批上限、总时长上限。 */
 export const BACKGROUND_MAX_ROUTES = 60;
+/** 轮转最多保留后台可查的全部条件。每页两种设备、两个主题、五个状态。 */
+const MAX_SHOT_HISTORY = BACKGROUND_MAX_ROUTES * 2 * 2 * 5;
 export const BACKGROUND_BATCH_ROUTES = 5;
 const BACKGROUND_BATCH_TIMEOUT_MS = 150_000;
 export const BACKGROUND_DEADLINE_MS = 10 * 60_000;
 /** 剩余时间不够跑完一批时不再开新批，剩下的页面如实记成没查。 */
 const BACKGROUND_MIN_BATCH_MS = 30_000;
 
+type FrameRequest = { appId: string; route: string; viewport: string; theme: string; state: string };
+interface ShotPlan { previousShots?: string[]; approvedFrames?: FrameRequest[] }
+
+/** 授权只调整既有目标的截图优先级，不增加路由、状态或可访问的文件。 */
+function approvedShotRequests(store: string | undefined, session: string | undefined, targets: PolishTarget[]): FrameRequest[] {
+  if (!store || !session) return [];
+  const requests: FrameRequest[] = [];
+  for (const g of readGrants(store)) {
+    if (g.sessionId !== session || g.status !== "active" || !g.frames?.length) continue;
+    try {
+      if (!grantView(g, activeRevisionOf(store, g.appId)).valid) continue;
+      for (const { route, viewport, theme, state, file, digest } of g.frames) {
+        if (!route || !file || !digest || !["phone", "pc"].includes(viewport) || !["initial", "scrolled", "loading", "empty", "error"].includes(state)) continue;
+        const target = targets.find(t => t.appId === g.appId && t.route === route);
+        if (!target || !(target.themes ?? ["light", "dark"]).includes(theme) || (target.initialOnly && state !== "initial")) continue;
+        requests.push({ appId: target.appId, route: target.route, viewport, theme, state });
+      }
+    } catch { /* 损坏的授权记录不能让应用页检查停掉 */ }
+  }
+  return requests;
+}
+
 interface PolishRunner {
-  runPolish(opts: { root: string; routes: string[]; targets: PolishTarget[]; timeoutMs?: number; hostRoot?: string }): Promise<{ status: "ok" | "skipped"; reason?: string; problems: DesignPolishProblem[]; advisories: DesignPolishProblem[]; shots: string[]; durationMs: number; coverage?: TargetResult[] }>;
+  runPolish(opts: ShotPlan & { root: string; routes: string[]; targets: PolishTarget[]; timeoutMs?: number; hostRoot?: string }): Promise<{ status: "ok" | "skipped"; reason?: string; problems: DesignPolishProblem[]; advisories: DesignPolishProblem[]; shots: string[]; plannedShots?: string[]; durationMs: number; coverage?: TargetResult[] }>;
 }
 interface PageProbe { enumerateRoutes(dir: string): string[] }
 type PolishRun = Awaited<ReturnType<PolishRunner["runPolish"]>>;
@@ -31,7 +56,7 @@ type PolishRun = Awaited<ReturnType<PolishRunner["runPolish"]>>;
  * 后台分批：每批 BACKGROUND_BATCH_ROUTES 页各起一次预览和浏览器，单批失败不连累其他批；
  * 总时长到了就停，没跑的页面记成 skipped（原因写清楚），不当作通过。
  */
-export async function runPolishInBatches(runner: PolishRunner, opts: { root: string; routes: string[]; targets: PolishTarget[]; hostRoot?: string; deadlineMs?: number; batchRoutes?: number; batchTimeoutMs?: number; now?: () => number }): Promise<PolishRun & { batches: number }> {
+export async function runPolishInBatches(runner: PolishRunner, opts: ShotPlan & { root: string; routes: string[]; targets: PolishTarget[]; hostRoot?: string; deadlineMs?: number; batchRoutes?: number; batchTimeoutMs?: number; now?: () => number }): Promise<PolishRun & { batches: number }> {
   const now = opts.now ?? Date.now;
   const t0 = now(), deadlineAt = t0 + (opts.deadlineMs ?? BACKGROUND_DEADLINE_MS);
   const size = Math.max(1, opts.batchRoutes ?? BACKGROUND_BATCH_ROUTES);
@@ -46,9 +71,11 @@ export async function runPolishInBatches(runner: PolishRunner, opts: { root: str
     }
     out.batches++;
     let r: PolishRun;
-    try { r = await runner.runPolish({ root: opts.root, routes: opts.routes, targets: chunk, timeoutMs: Math.min(opts.batchTimeoutMs ?? BACKGROUND_BATCH_TIMEOUT_MS, left), ...(opts.hostRoot ? { hostRoot: opts.hostRoot } : {}) }); }
+    const approvedFrames = opts.approvedFrames?.filter(f => chunk.some(t => t.appId === f.appId && t.route === f.route));
+    try { r = await runner.runPolish({ root: opts.root, routes: opts.routes, targets: chunk, ...(opts.previousShots ? { previousShots: opts.previousShots } : {}), ...(approvedFrames?.length ? { approvedFrames } : {}), timeoutMs: Math.min(opts.batchTimeoutMs ?? BACKGROUND_BATCH_TIMEOUT_MS, left), ...(opts.hostRoot ? { hostRoot: opts.hostRoot } : {}) }); }
     catch (e) { r = { status: "skipped", reason: String((e as Error)?.message ?? e), problems: [], advisories: [], shots: [], durationMs: 0 }; }
     out.problems.push(...r.problems); out.advisories.push(...r.advisories); out.shots.push(...r.shots);
+    if (r.plannedShots) (out.plannedShots ??= []).push(...r.plannedShots);
     const seen = new Set((r.coverage ?? []).map((c) => `${c.appId}:${c.route}`));
     out.coverage!.push(...(r.coverage ?? []), ...chunk.filter((t) => !seen.has(`${t.appId}:${t.route}`)).map((t) => ({ ...t, status: "skipped" as const, reason: r.reason ?? "这一批检查没跑完" })));
   }
@@ -102,6 +129,8 @@ export interface PolishEvidenceOptions {
   rulings?: () => readonly PolishRulingLike[];
   /** 本轮按裁定放行了哪些先例（累计命中次数用）。 */
   onRulingHits?: (ids: string[]) => void;
+  /** 同会话确认稿对照。只用本轮采集的同条件画面，缺图单独报数。 */
+  fidelity?: (o: import("./design-fidelity.js").FidelityInput) => Promise<string | undefined>;
   /** 视觉基准比对：检查通过后把首屏截图和人确认过的基准比，返回变了几张（只提醒不阻断）；出错当没比。 */
   baselines?: (o: { shots: readonly string[]; routes: readonly string[]; root: string; session?: string; turnNo?: number }) => Promise<DesignPolishResult["visual"]>;
 }
@@ -125,9 +154,18 @@ export async function createDesignPolishChecker(hostRoot = HOST_ROOT, timeoutMs 
     const blobs: Array<{ path: string; blob: string }> = [];
     for (const path of changed) { try { blobs.push({ path, blob: (await git(root, ["hash-object", "--", path])).trim() }); } catch { /* 删除 */ } }
     const routes = plan.targets.map(t => t.appId === "heji-web" ? t.route : `${t.appId}:${t.route}`);
+    // 从旧到新记录各条件最后一次分配预算的次序。仅使用文件名调度，绝不据此读取路径或判通过。
+    let previousShots: string[] = [];
+    try {
+      const record = JSON.parse(readFileSync(join(root, POLISH_RECORD_FILE), "utf8"));
+      const history = Array.isArray(record.shotRotation) ? record.shotRotation : record.shots;
+      if (Array.isArray(history)) previousShots = history.slice(-MAX_SHOT_HISTORY).filter((s: unknown): s is string => typeof s === "string").map((s: string) => basename(s));
+    } catch { /* 首次运行 */ }
+    const approvedFrames = approvedShotRequests(options.designRevisionsRoot, meta?.platformSessionId, plan.targets);
+    const runnerOptions = { root, routes, targets: plan.targets, previousShots, approvedFrames, hostRoot };
     const ran = !plan.targets.length ? null
-      : background ? await runPolishInBatches(runner, { root, routes, targets: plan.targets, hostRoot, ...(options.backgroundDeadlineMs ? { deadlineMs: options.backgroundDeadlineMs } : {}) })
-      : await runner.runPolish({ root, routes, targets: plan.targets, timeoutMs, hostRoot });
+      : background ? await runPolishInBatches(runner, { ...runnerOptions, ...(options.backgroundDeadlineMs ? { deadlineMs: options.backgroundDeadlineMs } : {}) })
+      : await runner.runPolish({ ...runnerOptions, timeoutMs });
     let rulings: readonly PolishRulingLike[] = [];
     try { rulings = options.rulings?.() ?? []; } catch { /* 读不到先例：照常按问题判 */ }
     const run = applyPolishRulings(ran ?? { status: "skipped" as const, reason: "无法完整覆盖改动页面", problems: [] as DesignPolishProblem[], advisories: [] as DesignPolishProblem[], shots: [] as string[], durationMs: 0, coverage: [] as TargetResult[] }, rulings);
@@ -139,11 +177,18 @@ export async function createDesignPolishChecker(hostRoot = HOST_ROOT, timeoutMs 
     }
     const files = await uiFilesVsMain(root);
     const status: DesignPolishResult["status"] = fileResults.some(f => f.status === "failed") ? "failed" : fileResults.some(f => f.status !== "passed") ? "skipped" : "passed";
+    const journeys = (run.coverage ?? []).flatMap(c => (c.journeys ?? []).map(j => ({ appId: c.appId, route: c.route, ...j })));
     const result: DesignPolishResult = {
-      status, routes, fileResults, problems: run.problems, advisories: run.advisories, ...(run.ruled.length ? { ruled: run.ruled } : {}), shots: run.shots.map((s) => relative(root, s)),
+      status, routes, fileResults, ...(journeys.length ? { journeys } : {}), problems: run.problems, advisories: run.advisories, ...(run.ruled.length ? { ruled: run.ruled } : {}), shots: run.shots.map((s) => relative(root, s)),
       ...(status === "skipped" ? { reason: fileResults.filter(f => f.status === "skipped").map(f => `${f.path}：${f.reason}`).join("；") } : {}), durationMs: run.durationMs,
       ...(files ? { files: files.map((f) => f.path), fingerprint: designPolishFingerprint(files) } : {})
     };
+    if (options.fidelity && meta?.platformSessionId) {
+      try {
+        const summary = await options.fidelity({ shots: run.shots, routes, root, session: meta.platformSessionId, ...(meta.turnNo ? { turnNo: meta.turnNo } : {}) });
+        if (summary) result.fidelity = summary;
+      } catch { result.fidelity = "确认稿对照没有完成"; }
+    }
     // P2 部署门禁的台账：本轮改过的界面文件，按当前内容哈希各记一条（通过 / 失败 / 没检查）；写不进去不影响检查结果
     if (ledgerFile) {
       try {
@@ -183,7 +228,10 @@ export async function createDesignPolishChecker(hostRoot = HOST_ROOT, timeoutMs 
     try {
       const file = join(root, POLISH_RECORD_FILE);
       mkdirSync(dirname(file), { recursive: true });
-      writeFileSync(file, JSON.stringify({ version: 1, at: new Date().toISOString(), ...result, ...(evidence ? { evidence } : {}), problems: result.problems.slice(0, MAX_RECORDED), advisories: result.advisories.slice(0, MAX_RECORDED) }, null, 2));
+      // 不可复现的状态也要让出下一批名额；只有实拍路径才进入 result.shots。
+      const scheduled = new Set((ran?.plannedShots ?? run.shots).map(s => basename(s)));
+      const shotRotation = [...previousShots.filter(s => !scheduled.has(s)), ...scheduled].slice(-MAX_SHOT_HISTORY);
+      writeFileSync(file, JSON.stringify({ version: 1, at: new Date().toISOString(), ...result, shotRotation, ...(evidence ? { evidence } : {}), problems: result.problems.slice(0, MAX_RECORDED), advisories: result.advisories.slice(0, MAX_RECORDED) }, null, 2));
     } catch { /* 记录写不进去不影响检查结果 */ }
     if (evidence) result.evidence = evidence;
     // 视觉基准：只在前台检查通过时比（没过的会被续发去修，画面还会变；后台补查只补证据）。

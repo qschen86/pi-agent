@@ -84,7 +84,10 @@ function sessionCachesClear(storageAlreadyInvalidated = false) {
   if (typeof noteOperationsInvalidate === 'function') noteOperationsInvalidate();
   if (typeof sessionSyncInvalidate === 'function') sessionSyncInvalidate();
   if (!storageAlreadyInvalidated && typeof sessionPersistenceInvalidate === 'function') void sessionPersistenceInvalidate();
-  if (ui.rt) { ui.rt.diskDisplay = null; ui.rt.diskAuthorized = false; }
+  if (ui.rt) {
+    ui.rt.diskDisplay = null; ui.rt.diskAuthorized = false; ui.rt.badgeDirectory = null;
+    if (ui.rt.dirFromLocal) { ui.rt.dir = null; ui.rt.dirFromLocal = false; }
+  }
   if (ui.room) { ui.room.diskDisplay = null; ui.room.diskAuthorized = false; }
   sessionSnapshots.cache.clear(); sessionSnapshots.bytes = 0; invalidateReads();
   if (ui.rt) { rtStop(); ui.rt.gen++; ui.rt.view = null; ui.rt.events = []; ui.rt.messagesFor = null; ui.rt.statusConfirmed = false; }
@@ -126,7 +129,11 @@ function sessionReadingCapture(box, atBottom) {
   const rows = [...box.querySelectorAll('[data-room-seq], [data-ev-seq]')];
   const top = box.getBoundingClientRect().top;
   const row = rows.find(x => x.getBoundingClientRect().bottom > top);
-  return { atBottom, top: box.scrollTop, seq: row ? Number(row.dataset.roomSeq || row.dataset.evSeq) : null, offset: row ? row.getBoundingClientRect().top - top : 0 };
+  return { atBottom, top: box.scrollTop, seq: row ? Number(row.dataset.roomSeq || row.dataset.evSeq) : null, offset: row ? row.getBoundingClientRect().top - top - sessionReadingInset(box) : 0 };
+}
+// 锚点始终相对展开时的消息区上沿保存，收放、换页恢复和图片加载共用同一个坐标系。
+function sessionReadingInset(box) {
+  return box.closest?.('.rt-center')?.readingInset || 0;
 }
 function sessionScrollTo(box, target) {
   if (!box) return false;
@@ -147,7 +154,7 @@ function sessionReadingRestore(box, reading) {
   const rows = [...box.querySelectorAll('[data-room-seq], [data-ev-seq]')];
   const row = rows.find(x => Number(x.dataset.roomSeq || x.dataset.evSeq) === reading.seq) || rows.find(x => Number(x.dataset.roomSeq || x.dataset.evSeq) > reading.seq);
   if (row) {
-    const delta = row.getBoundingClientRect().top - box.getBoundingClientRect().top - (reading.offset || 0);
+    const delta = row.getBoundingClientRect().top - box.getBoundingClientRect().top - sessionReadingInset(box) - (reading.offset || 0);
     if (Math.abs(delta) >= 1) sessionScrollTo(box, box.scrollTop + delta);
   } else {
     sessionScrollTo(box, reading.top || 0);
@@ -170,6 +177,75 @@ function sessionReadingWatch(box, reading) {
   });
   for (const row of box.children) if (!row.classList.contains('session-pull')) observer.observe(row);
   requestAnimationFrame(() => { if (box.isConnected) sessionReadingRestore(box, anchor); });
+}
+
+// 单聊和群聊的软刷新都可能替换消息区或两栏。监听挂在当前详情容器，切换会话自然释放。
+function sessionReadingBars(center) {
+  const keys = ['--rt-read-head', '--rt-read-composer', '--rt-read-top', '--rt-read-bottom'];
+  // 翻页会重建整个详情。只在同一个消息窗口内沿用，不把收起状态写进会话缓存。
+  const previous = document.querySelector('.rt-center.rt-reading');
+  if (previous) {
+    const box = center.querySelector('.rt-transcript');
+    const state = box.classList.contains('room-timeline') ? ui.room : ui.rt;
+    if ((!state.atBottom || state.trimmedTail) && box.dataset.keepScroll === previous.querySelector('.rt-transcript')?.dataset.keepScroll) {
+      center.readingInset = previous.readingInset;
+      for (const key of keys) center.style.setProperty(key, previous.style.getPropertyValue(key));
+      center.classList.add('rt-reading');
+    }
+  }
+  let start = null, lastIntent = 0;
+  const show = () => {
+    start = null;
+    center.readingInset = 0;
+    center.classList.remove('rt-reading');
+    for (const key of keys) center.style.removeProperty(key);
+  };
+  center.showReadingBars = show;
+  const typing = () => document.activeElement?.matches('input, textarea, select') || document.activeElement?.isContentEditable ||
+    document.documentElement.classList.contains('kb-open') || (typeof composing !== 'undefined' && composing);
+  const intent = ev => {
+    const box = ev.target.closest('.rt-transcript');
+    if (!box || !document.body.classList.contains('rt-phone-detail') || center.classList.contains('rt-reading')) return;
+    if (typing() || (ev.touches ? ev.touches.length !== 1 : !ev.deltaY || ev.ctrlKey)) { start = null; return; }
+    const now = performance.now();
+    if (start === null || now - lastIntent > 300) start = box.scrollTop;
+    lastIntent = now;
+  };
+  center.addEventListener('touchmove', intent, { passive: true });
+  center.addEventListener('wheel', intent, { passive: true });
+  center.addEventListener('scroll', ev => {
+    const box = ev.target;
+    if (!box.matches('.rt-transcript') || !document.body.classList.contains('rt-phone-detail')) return;
+    const state = box.classList.contains('room-timeline') ? ui.room : ui.rt;
+    const gap = box.scrollHeight - box.clientHeight - box.scrollTop;
+    const hidden = center.classList.contains('rt-reading');
+    if (!state.trimmedTail && gap <= 1) { if (hidden) show(); return; }
+    // 只响应真实的纵向滚动，忽略恢复定位、自动跟随、下拉回弹和手指微动。
+    if (hidden || start === null || performance.now() - lastIntent > 300 ||
+        Math.abs(Math.max(0, box.scrollTop) - start) < 10 || typing() || box.rtNavigating) return;
+    const head = center.querySelector(':scope > .rt-head-phone');
+    const composer = center.querySelector(':scope > .rt-composer:not([hidden])');
+    if (!head || center.querySelector('.rt-head .open, .rt-composer :popover-open')) return;
+    const headHeight = head.getBoundingClientRect().height;
+    const composerHeight = composer?.getBoundingClientRect().height || 0;
+    const top = headHeight - parseFloat(getComputedStyle(head).paddingTop);
+    const bottom = composer ? composerHeight - parseFloat(getComputedStyle(composer).paddingBottom) : 0;
+    start = null;
+    center.readingInset = top;
+    center.style.setProperty('--rt-read-head', headHeight + 'px');
+    center.style.setProperty('--rt-read-composer', composerHeight + 'px');
+    center.style.setProperty('--rt-read-top', top + 'px');
+    center.style.setProperty('--rt-read-bottom', bottom + 'px');
+    center.classList.add('rt-reading');
+  }, { capture: true, passive: true });
+  center.addEventListener('click', ev => {
+    start = null;
+    if (center.classList.contains('rt-reading') && ev.target.matches('.rt-center, .rt-tx-wrap, .rt-transcript, .rt-row, .room-row, .room-body, .room-meta-line') &&
+        !ev.defaultPrevented && !window.getSelection()?.toString()) show();
+  });
+  center.addEventListener('keydown', ev => {
+    if (center.classList.contains('rt-reading') && (ev.key === 'Escape' || ev.key === 'Tab')) show();
+  });
 }
 /**
  * 消息区的下拉加载：列表已经滚到顶端、手指继续往下拖时提示「松开加载更早的消息」，

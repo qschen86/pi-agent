@@ -2,7 +2,7 @@ import type { Hono,Context } from 'hono';
 import { bodyLimit } from 'hono/body-limit';
 import type { RuntimeSessionManager,ProjectedEvent } from '@pi-agent/runtime-sessions';
 import { NativeNotifications,type NativePushConfig } from './native-notifications.js';
-import { isSelfHealSession } from './session-push-policy.js';
+import { deploymentNotices, isSelfHealSession } from './session-push-policy.js';
 export const NATIVE_SESSION_TTL_MS = 30 * 60_000;
 export function mountNativeNotificationRoutes(app:Hono,options:{config?:NativePushConfig;runtime:RuntimeSessionManager;owner:(c:Context)=>string|undefined;authorized:(owner:string)=>boolean;canRead:()=>boolean;shutdown?:AbortSignal}):NativeNotifications|undefined {
  const runtime=options.runtime;
@@ -31,7 +31,8 @@ export function mountNativeNotificationRoutes(app:Hono,options:{config?:NativePu
  if(!push)return;
  const collectSession=(id:string)=>{
   if(!readable(id))return;const b=runtime.store.binding(id)!;
-  for(const turn of b.turns.slice(-20))if(!turn.completionPending&&!turn.continuedBy&&(turn.status==='completed'||turn.status==='failed')&&turn.endedAt){const at=Date.parse(turn.endedAt);push.enqueue({eventId:`turn:${id}:${turn.turnNo}:${turn.status}`,sessionId:id,kind:turn.status,at,expiresAt:at+NATIVE_SESSION_TTL_MS});}
+  for(const result of deploymentNotices(b))push.enqueue({eventId:result.id,sessionId:id,kind:result.kind,at:result.at,expiresAt:result.at+NATIVE_SESSION_TTL_MS});
+  for(const turn of b.turns.slice(-20))if(!turn.suppressNotification&&!turn.completionPending&&!turn.continuedBy&&(turn.status==='completed'||turn.status==='failed')&&turn.endedAt){const at=Date.parse(turn.endedAt);push.enqueue({eventId:`turn:${id}:${turn.turnNo}:${turn.status}`,sessionId:id,kind:turn.status,at,expiresAt:at+NATIVE_SESSION_TTL_MS});}
   for(const a of runtime.pendingApprovals().filter(a=>a.platformSessionId===id)){
    const at=Date.parse(a.createdAt);push.enqueue({eventId:`approval:${a.approvalId}`,sessionId:id,kind:'approval',at,expiresAt:Math.min(a.expiresAt?Date.parse(a.expiresAt):Infinity,at+NATIVE_SESSION_TTL_MS)});
   }

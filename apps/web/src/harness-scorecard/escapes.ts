@@ -8,7 +8,7 @@
  */
 import { createHash } from "node:crypto";
 import { invokeStructured, type ModelInvocationPort, type RoleModelConfig } from "@pi-agent/model-port";
-import { deepSeekCostUsd } from "../deepseek-usage.js";
+import { invocationCostUsd } from "../deepseek-usage.js";
 import type { SessionDigest } from "../memory/public/pipeline/types.js";
 
 export type HarnessId = "design" | "dev" | "memory" | "security";
@@ -112,6 +112,10 @@ export function groundEscape(item: RawItem, c: EscapeCandidate, detectedAt: stri
   if (!isHarness(item.harness)) return null;
   const problem = clip(String(item.problem ?? ""), PROBLEM_MAX);
   if (!problem) return null;
+  // 安全类纠正本身可能包含敏感原文，保留去重用的事件标识，不保存模型摘要或引文。
+  if (item.harness === "security") {
+    return { id: c.id, at: c.at, session: "", harness: "security", problem: "", quote: "", source: "correction", detectedAt };
+  }
   const q = typeof item.quote === "string" ? item.quote.trim() : "";
   const quote = q && norm(c.text).includes(norm(q)) ? clip(q, QUOTE_MAX) : clip(c.text.replace(/\s+/g, " "), QUOTE_MAX);
   return { id: c.id, at: c.at, session: c.session, harness: item.harness, problem, quote, source: "correction", detectedAt, ...(model ? { model } : {}) };
@@ -148,8 +152,7 @@ export async function classifyEscapes(opts: { port: ModelInvocationPort; candida
     const items = [...local].map(([id, c]) => ({ id, text: clipMiddle(c.text), ...(c.assistant ? { assistant: clipMiddle(c.assistant, ASSISTANT_MAX) } : {}) }));
     const r = await invokeStructured<{ items: RawItem[] }>(opts.port, ESCAPE_CONFIG, { system: SYSTEM, prompt: JSON.stringify({ items }) },
       (v) => validateEscapeOutput(v, new Set(local.keys())), opts.now);
-    const u = r.usage ?? { input: 0, output: 0, cacheRead: 0 };
-    costUsd += deepSeekCostUsd(ESCAPE_CONFIG.model, u, opts.now());
+    costUsd += invocationCostUsd(r, ESCAPE_CONFIG.model, opts.now());
     if (!r.ok || !r.value) return { records, processed, costUsd, stoppedForBudget: false, error: (r.attempts ?? []).map((a) => a.error).filter(Boolean).join("; ").slice(0, 300) || "模型调用失败" };
     const model = r.attempts?.at(-1)?.model, at = opts.now().toISOString();
     for (const item of r.value.items) {

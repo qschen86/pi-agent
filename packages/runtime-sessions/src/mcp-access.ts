@@ -13,6 +13,7 @@ import {chmodSync, writeFileSync} from 'node:fs';
 import {createHash} from 'node:crypto';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {CAPABILITY_MCP_TOOL_NAMES} from '@pi-agent/capability-gateway';
 import type {CapabilityAccess} from './capability-access.js';
 
 /** 服务名保持 `capability_gateway`：它决定模型看到的工具名与缓存指纹，改名等于换一套提示词。 */
@@ -45,9 +46,20 @@ export function claudeCapabilityMcp(access: CapabilityAccess): Record<string, {c
   return {[CAPABILITY_MCP_SERVER]: {command, args}};
 }
 
+// 只免去三个入口的原生确认。invoke 的读写分类、授权和撤销仍由宿主网关处理。
+const codexGatewayPolicy = {enabled_tools: CAPABILITY_MCP_TOOL_NAMES, default_tools_approval_mode: 'approve'};
+
+export function isCodexGatewayConfirmation(server: unknown, meta: unknown): boolean {
+  if (server !== CAPABILITY_MCP_SERVER || !meta || typeof meta !== 'object') return false;
+  const request = meta as Record<string, unknown>;
+  return request['codex_approval_kind'] === 'mcp_tool_call' && CAPABILITY_MCP_TOOL_NAMES.some(name => request['tool_name'] === name);
+}
+
 export function codexCapabilityMcp(access: CapabilityAccess): Record<string, unknown> {
   const {command, args} = capabilityStdioServer(access);
-  return {[`mcp_servers.${CAPABILITY_MCP_SERVER}`]: {command, args, startup_timeout_sec: 15, tool_timeout_sec: 900}};
+  // Only guards one transport call. Human waits return a pending receipt
+  // before this limit and stay with the host until the decision.
+  return {[`mcp_servers.${CAPABILITY_MCP_SERVER}`]: {command, args, startup_timeout_sec: 15, tool_timeout_sec: 15 * 60, ...codexGatewayPolicy}};
 }
 
 /**
@@ -92,7 +104,7 @@ export function claudeCapabilityHttpMcp(access: CapabilityAccess): Record<string
 
 export function codexCapabilityHttpMcp(access: CapabilityAccess): Record<string, unknown> {
   if (!access.http) return {};
-  return {[`mcp_servers.${CAPABILITY_MCP_SERVER}`]: {url: access.http.url, http_headers: {Authorization: `Bearer ${access.http.token}`}}};
+  return {[`mcp_servers.${CAPABILITY_MCP_SERVER}`]: {url: access.http.url, http_headers: {Authorization: `Bearer ${access.http.token}`}, ...codexGatewayPolicy}};
 }
 
 export function antigravityCapabilityHttpMcp(access: CapabilityAccess): {name: string; type: string; url: string; headers: {name: string; value: string}[]} | undefined {

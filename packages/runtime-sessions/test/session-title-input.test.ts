@@ -78,7 +78,7 @@ describe("title input references", () => {
   });
 
   it("leaves a message without references untouched so the prompt stays identical", () => {
-    const text = "你做个持仓小应用\n\n标的用腾讯";
+    const text = "你做个天气小应用\n\n显示一周趋势";
     const parts = titleInputParts(text);
     expect(parts.references).toEqual([]);
     expect(renderTitleInput(parts)).toBe(text);

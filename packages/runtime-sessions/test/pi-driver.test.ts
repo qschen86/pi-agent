@@ -1,9 +1,11 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, appendFileSync } from "node:fs";
+import { checkDriverStop } from "./driver-contract.js";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, appendFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import * as boundaryModule from "../../pi-runtime/src/pi-boundary.js";
+import * as connectionModule from "../../pi-runtime/src/connection.js";
 import { PiCommandExecutor } from "../src/pi-command-executor.js";
 import { PiDriver } from "../src/pi.js";
 import { PiRpcClient, type PiClientOptions } from "../src/pi-client.js";
@@ -80,6 +82,30 @@ it("classifies readiness timeout as undispatched after stopping the Pi process",
   await expect(t.driver.startTurn(t.args,t.sink)).rejects.toMatchObject({stage:"create",notExecuted:true});
   expect(stopped).toHaveBeenCalled();
   expect(t.endpoints.some(c=>c.calls.some(call=>call.type==="prompt"))).toBe(false);
+});
+it.each([
+  { missing: "仅代理", ready: { capabilityGateway: 1, platformBrowser: 1 }, error: { name: "ProxyHandshakeError" } },
+  { missing: "代理和平台浏览器", ready: { capabilityGateway: 1 }, error: { name: "ProxyHandshakeError" } },
+  { missing: "代理、网关和平台浏览器", ready: {}, error: { name: "ProxyHandshakeError" } },
+  { missing: "仅网关", ready: { privacyProxy: 1, platformBrowser: 1 }, error: { message: expect.stringContaining("外部能力网关") } },
+  { missing: "仅平台浏览器", ready: { privacyProxy: 1, capabilityGateway: 1 }, error: { message: expect.stringContaining("平台浏览器") } }
+])("独立 Pi 运行时握手未确认 $missing，正确归因且不发出输入", async ({ ready, error }) => {
+  const t = setup();
+  const prepare = connectionModule.prepareRuntimeConnection;
+  vi.spyOn(connectionModule, "prepareRuntimeConnection").mockImplementation(async opts => ({
+    ...await prepare(opts), supervised: true
+  }));
+  vi.spyOn(NativeEndpoint.prototype, "start").mockImplementation(async function (this: NativeEndpoint) {
+    this.emit("event", { type: "runtime_ready", version: 1, sessionId: this.sessionId,
+      workspace: realpathSync(t.args.workspace), sessionDirectory: this.cfg.env.TMPDIR, fingerprint: "fixture", ...ready });
+  });
+  const privacyProxy = { baseUrl: "https://mock.invalid", placeholderApiKey: "fixture", protocol: "openai" as const };
+  const platformBrowser = { socketPath: join(t.dir, "browser.sock"), bridgePath: "fixture", hookPath: "fixture" };
+  const capabilityGateway = { socketPath: join(t.dir, "gateway.sock"), bridgePath: "fixture" };
+  await expect(t.driver.startTurn({ ...t.args, privacyProxy, platformBrowser, capabilityGateway }, t.sink)).rejects.toMatchObject({
+    ...error, notExecuted: true
+  });
+  expect(t.endpoints.flatMap(e => e.calls).some(call => call.type === "prompt")).toBe(false);
 });
 const dirs: string[] = [], drivers: PiDriver[] = [];
 afterEach(() => { vi.restoreAllMocks(); drivers.splice(0).forEach((d) => d.shutdown()); dirs.splice(0).forEach((d) => rmSync(d, { recursive: true, force: true })); });
@@ -241,7 +267,7 @@ it("abort invalidates pending UI approval even if an old decision arrives afterw
   t.sink.approval = async (_req, signal) => new Promise((resolve) => { decide = resolve; signal?.addEventListener("abort", () => resolve({ approve: true, reason: "late decision" })); });
   const h = await t.driver.startTurn(t.args, t.sink); const c = t.endpoints.at(-1)!;
   c.emit("event", { type: "extension_ui_request", id: "a1", method: "confirm", title: "Pi · write", message: JSON.stringify({ toolName: "write", toolCallId: "t1", input: { path: "x", content: "hi" } }) });
-  await tick(); await h.interrupt(); decide?.({ approve: true, reason: "stale" }); await tick();
+  await tick(); await checkDriverStop(t.driver.kind, h); decide?.({ approve: true, reason: "stale" }); await tick();
   expect(c.replies).not.toContainEqual(expect.objectContaining({ confirmed: true }));
   expect((await h.done).status).toBe("interrupted");
 });
@@ -515,4 +541,12 @@ it("aborted compaction keeps the row but reports aborted instead of claiming a n
   expect(last.text).toBe("上下文压缩已中止");
   expect(last.compaction).toMatchObject({ phase: "end", reason: "overflow", aborted: true, error: "summarizer timeout" });
   expect(last.compaction).not.toHaveProperty("summary");
+});
+it("passes the platform session id and preview env to the Pi runtime process", async () => {
+  const t = setup();
+  const h = await t.driver.startTurn({ ...t.args, platformSessionId: "ps-pi-1", env: { PI_PREVIEW_URL: "http://127.0.0.1:9999/preview" } }, t.sink);
+  const c = t.endpoints.at(-1)!;
+  expect(c.cfg.env["PI_AGENT_RUNTIME_SESSION_ID"]).toBe("ps-pi-1");
+  expect(c.cfg.env["PI_PREVIEW_URL"]).toBe("http://127.0.0.1:9999/preview");
+  await h.interrupt();
 });

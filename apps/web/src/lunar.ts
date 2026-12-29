@@ -10,7 +10,8 @@
  * - 每月（freq=monthly）：只有 lunar.days，每个农历月（含闰月）都算，interval 数的是农历月数。
  * 当月没有这一天（小月没有三十）顺延到当月最后一天；闰月规则的年份没有那个闰月就跳过。
  */
-import { beijingDateKey } from "./platform-time.js";
+import { zoneDateKey } from "./platform-time.js";
+import { scheduleTimeZone } from "./schedule-time-zone.js";
 
 export interface LunarRule {
   /** 1–12；每年规则必填，每月规则不能有 */
@@ -173,7 +174,7 @@ export function alignLunarStart<T extends { start?: string; end?: string; allDay
   if (!repeat?.lunar) return schedule;
   const anchor = schedule.start ?? schedule.end;
   if (!anchor) return schedule;
-  const anchorDay = schedule.allDay ? anchor : beijingDateKey(anchor);
+  const anchorDay = schedule.allDay ? anchor : zoneDateKey(anchor, scheduleTimeZone());
   if (!anchorDay) return schedule;
   const target = firstLunarOccurrence(repeat, notBefore && notBefore > anchorDay ? notBefore : anchorDay);
   if (target === LUNAR_NEVER) return schedule;

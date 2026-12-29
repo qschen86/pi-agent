@@ -23,6 +23,8 @@ export const probeLabel = (id: string): string => PROBE_CATALOG.find((p) => p.id
 /** 取证上下文：会话级取证项（如 deploy-request）按需读取，老的全局读取器忽略即可。 */
 export interface ProbeContext {
   sessionId: string;
+  /** 原生会话 ID：旧版本部署请求 / 历史可能把它当作会话标识写入 */
+  nativeSessionId?: string;
   turnNo: number;
   since: number;
   workspace?: string;

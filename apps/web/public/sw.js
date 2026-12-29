@@ -264,6 +264,11 @@ self.addEventListener("message", event => {
 });
 // Serial delivery prevents two simultaneous pushes racing the ID check.
 let delivery = Promise.resolve();
+function isNotificationTarget(url) {
+  if (url.origin !== self.location.origin || url.pathname !== "/") return false;
+  if (url.hash === "#/settings/enhancement/mail-digest") return url.href === self.location.origin + "/" + url.hash;
+  return /^#\/(?:rt(?:\/[A-Za-z0-9_-]+)?|notes(?:\/widget\/\d{4}-\d{2}-\d{2}(?:\/[A-Za-z0-9_-]+)?)?|open-source-release\/site\/traffic)$/.test(url.hash);
+}
 async function showPush(event) {
   let data;
   try { data = event.data.json(); } catch { return; }
@@ -271,7 +276,7 @@ async function showPush(event) {
   const settings = await notificationStore("readonly", store => store.get("settings"));
   if (!settings?.enabled || settings.mode !== "push" || settings.binding !== data.binding) return;
   const url = new URL(data.url, self.location.origin);
-  if (url.origin !== self.location.origin || url.pathname !== "/" || !/^#\/(?:rt(?:\/[A-Za-z0-9_-]+)?|notes(?:\/widget\/\d{4}-\d{2}-\d{2}(?:\/[A-Za-z0-9_-]+)?)?)$/.test(url.hash)) return;
+  if (!isNotificationTarget(url)) return;
   const key = `seen:${data.binding}:${data.id}`;
   if (await notificationStore("readonly", store => store.get(key))) return;
   await self.registration.showNotification(data.title.slice(0, 120), {
@@ -337,7 +342,7 @@ self.addEventListener("notificationclick", event => {
   const data = event.notification.data;
   let url;
   try { url = new URL(data?.url, self.location.origin); } catch { return; }
-  if (url.origin !== self.location.origin || url.pathname !== "/" || !/^#\/(?:rt(?:\/[A-Za-z0-9_-]+)?|notes(?:\/widget\/\d{4}-\d{2}-\d{2}(?:\/[A-Za-z0-9_-]+)?)?)$/.test(url.hash)) return;
+  if (!isNotificationTarget(url)) return;
   if (url.hash.startsWith("#/rt/")) url.searchParams.set("notification-session", url.hash.slice("#/rt/".length));
   event.notification.close();
   // PC：主域名上收到的推送，点击后改到备用域名打开（跨源，不能复用当前窗口，直接开新窗口）。

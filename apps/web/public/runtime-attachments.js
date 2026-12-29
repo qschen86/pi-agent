@@ -40,12 +40,13 @@ let rtImageDrafts = {};
 try { rtImageDrafts = JSON.parse(localStorage.getItem(RT_IMAGE_STORAGE) || "{}"); } catch { /* private mode */ }
 // Older versions persisted source references even when the corresponding message was omitted.
 for (const d of Object.values(rtImageDrafts)) {
-  if (d && !d.text && !d.images?.length && !d.pending) { delete d.noteRef; delete d.recommendationRef; }
+  if (d && !d.text && !d.images?.length && !d.pending) { delete d.noteRef; delete d.recommendationRef; delete d.elementRemodel; }
 }
 function rtStoredImageDrafts() {
   return Object.fromEntries(Object.entries(rtImageDrafts).map(([k, v]) => {
     const stored = { ...v };
-    if (!v.images.length && !v.pending) { stored.text = ""; delete stored.noteRef; delete stored.recommendationRef; }
+    delete stored.pageRef;
+    if (!v.images.length && !v.pending) { stored.text = ""; delete stored.noteRef; delete stored.recommendationRef; delete stored.elementRemodel; }
     return [k, stored];
   }));
 }
@@ -55,7 +56,7 @@ function rtImageDraft(key) {
 }
 function rtSaveImageDraft(key, text) {
   const d = rtImageDraft(key); if (text !== undefined) d.text = text;
-  if (!d.text.trim() && !d.images.length && !d.pending) { delete d.noteRef; delete d.recommendationRef; }
+  if (!d.text.trim() && !d.images.length && !d.pending) { delete d.noteRef; delete d.recommendationRef; delete d.elementRemodel; delete d.workspaceTask; }
   try { localStorage.setItem(RT_IMAGE_STORAGE, JSON.stringify(rtStoredImageDrafts())); } catch { /* in-memory fallback */ }
   // 会话列表里的「草稿」标签跟着输入 / 发图 / 移除图片即时变化
   if (typeof rtSyncDraftBadge === "function") rtSyncDraftBadge(key);
@@ -142,7 +143,14 @@ function rtImageError(key, kind, model) {
   }
   return "";
 }
-function rtRefreshImages() { if (ui.view === "rt") rtRenderSoft(); else renderMain(); }
+function rtRefreshImages(key) {
+  const dialog = typeof document !== "undefined" ? document.querySelector?.("dialog.rt-session-orb[open]") : null;
+  if (dialog) dialog.refreshOrb();
+  // 新建草稿的上传可能早于浮层打开或晚于浮层收起，不能重绘来源页面。
+  else if (key === "new" && ui.view !== "rt-new") return;
+  else if (ui.view === "rt") rtRenderSoft();
+  else renderMain();
+}
 /* Phone uplinks through the public proxies are slow, so shrink before sending: a long side the
    vision models never read only costs uplink, and vendor JPEG layouts (vivo trailers) can fail
    strict server decoding although the phone renders them. The browser decodes leniently, so
@@ -255,7 +263,7 @@ async function rtImageReuse(key, sha256, uploadId, name) {
   } catch { return null; }
 }
 let rtImageRefreshTimer;
-function rtRefreshImagesSoon() { if (rtImageRefreshTimer) return; rtImageRefreshTimer = setTimeout(() => { rtImageRefreshTimer = undefined; rtRefreshImages(); }, 120); }
+function rtRefreshImagesSoon(key) { if (rtImageRefreshTimer) return; rtImageRefreshTimer = setTimeout(() => { rtImageRefreshTimer = undefined; rtRefreshImages(key); }, 120); }
 const rtSleep = ms => new Promise(res => setTimeout(res, ms));
 async function rtUploadImage(key, item, file, { isCurrent = () => true, signal } = rtImageIntakes.get(item.localId) || {}) {
   if (!isCurrent()) return;
@@ -263,7 +271,7 @@ async function rtUploadImage(key, item, file, { isCurrent = () => true, signal }
   const isFile = item.kind === "file" || classified?.kind === "file";
   item.state = "uploading"; item.error = ""; item.progress = 0; item.phase = isFile ? "upload" : "encoding";
   if (isFile) { item.kind = "file"; if (classified?.mime) item.mimeType = classified.mime; }
-  rtSaveImageDraft(key); rtRefreshImages();
+  rtSaveImageDraft(key); rtRefreshImages(key);
   const uploadId = item.uploadId || ("upload-" + (globalThis.crypto?.randomUUID?.() ?? [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, "0")).join("")));
   item.uploadId = uploadId;
   const started = Date.now(); let phase = "request", status, currentId = uploadId;
@@ -284,7 +292,7 @@ async function rtUploadImage(key, item, file, { isCurrent = () => true, signal }
       phase = "request"; status = undefined;
       rtImageDiag("request_started", { uploadId: id, mime: contentType, bytes: body.size, attempt });
       try {
-        const result = await rtImagePost(url, headers, body, p => { if (isCurrent()) { item.progress = p; rtRefreshImagesSoon(); } }, signal);
+        const result = await rtImagePost(url, headers, body, p => { if (isCurrent()) { item.progress = p; rtRefreshImagesSoon(key); } }, signal);
         status = result.status; phase = "response_parse";
         rtImageDiag("response_received", { uploadId: id, status, durationMs: Date.now() - started });
         phase = "server_result";
@@ -310,12 +318,12 @@ async function rtUploadImage(key, item, file, { isCurrent = () => true, signal }
     if (hit) {
       Object.assign(item, hit, { state: "ready", phase: undefined, progress: undefined }); delete item.reused; rtImageFiles.delete(item.localId);
       rtImageDiag("ready", { uploadId, durationMs: Date.now() - started });
-      rtSaveImageDraft(key); rtRefreshImages(); return;
+      rtSaveImageDraft(key); rtRefreshImages(key); return;
     }
     const re = await encoding;
     if (!isCurrent()) return;
     if (re) { body = re.blob; name = re.name; reencoded = true; }
-    item.phase = "upload"; rtRefreshImagesSoon();
+    item.phase = "upload"; rtRefreshImagesSoon(key);
     const explicitMime = isFile ? (classified?.mime || item.mimeType || body.type || "application/octet-stream") : undefined;
     let { ok, status: code, meta } = await post(body, name, reencoded ? uploadId + "-re" : uploadId, explicitMime);
     if (!isFile && !ok && code === 400 && !reencoded && /损坏|解码|不完整/.test(meta.error || "")) {
@@ -330,7 +338,7 @@ async function rtUploadImage(key, item, file, { isCurrent = () => true, signal }
     Object.assign(item, meta, { state: "ready", phase: undefined, progress: undefined }); rtImageFiles.delete(item.localId);
     rtImageDiag("ready", { uploadId: currentId, durationMs: Date.now() - started });
   } catch (e) { if (!isCurrent()) return; item.state = "failed"; item.phase = undefined; item.error = e.name === "TypeError" && (phase === "request" || phase === "retry") ? _t("网络中断或上传超时，请重试") : e.message; rtImageDiag("failed", { uploadId: currentId, phase, status, errorName: e.name, durationMs: Date.now() - started }); }
-  rtSaveImageDraft(key); rtRefreshImages();
+  rtSaveImageDraft(key); rtRefreshImages(key);
 }
 /** 手机上行是瓶颈，但串行上传让多图总时长成倍增长；服务端为 2 个并发预留，这里对齐。 */
 async function rtRunLimited(items, limit, run) {
@@ -362,14 +370,14 @@ async function rtAddImages(key, files, intake = {}) {
       i.state = "failed";
       i.error = String(file.type || "").startsWith("image/") ? _t("仅支持 PNG、JPEG、静态 WebP，单图最大 10 MiB") : _t("不支持的文件格式（支持图片及 PDF/PPT/Word/Excel/TXT/MD/CSV/JSON）");
       rtImageDiag("client_rejected", { ...fields, reason: "format" });
-      rtSaveImageDraft(key); rtRefreshImages(); continue;
+      rtSaveImageDraft(key); rtRefreshImages(key); continue;
     }
     const maxBytes = isFile ? RT_FILE_SINGLE_BYTES : RT_IMAGE_SINGLE_BYTES;
     if (!file.size || file.size > maxBytes) {
       i.state = "failed";
       i.error = !file.size ? _t("文件内容为空") : isFile ? _t("单个文件不能超过 30 MiB") : _t("仅支持 PNG、JPEG、静态 WebP，单图最大 10 MiB");
       rtImageDiag("client_rejected", { ...fields, reason: "size" });
-      rtSaveImageDraft(key); rtRefreshImages(); continue;
+      rtSaveImageDraft(key); rtRefreshImages(key); continue;
     }
     queue.push({ i, file });
   }
@@ -383,7 +391,7 @@ function rtRemoveIntakeImages(key) {
   for (const image of draft.images) if (image.intakeId) rtForgetImage(image.localId);
   draft.images = draft.images.filter(image => !image.intakeId);
   rtSaveImageDraft(key);
-  if (ui.view === 'rt-new' || ui.view === 'rt') rtRefreshImages();
+  if (key === 'new' || ui.view === 'rt-new' || ui.view === 'rt') rtRefreshImages(key);
 }
 /** 待办图片本来就在服务端：直接按 id 建附件，手机既不下载也不上传。
  *  返回没能这样附上的图片，由调用方退回「下载再上传」。 */
@@ -397,7 +405,7 @@ async function rtAddNoteImages(key, images) {
     d.images.push(i); rtImageFiles.set(i.localId, { noteImage: image.id });
     jobs.push({ i, image });
   }
-  rtSaveImageDraft(key); rtRefreshImages();
+  rtSaveImageDraft(key); rtRefreshImages(key);
   await rtRunLimited(jobs, 2, async ({ i, image }) => {
     const started = Date.now();
     try {
@@ -411,7 +419,7 @@ async function rtAddNoteImages(key, images) {
       rtImageDiag("from_note_failed", { uploadId: i.uploadId, errorName: e?.name, durationMs: Date.now() - started });
     } finally { rtImageFiles.delete(i.localId); }
   });
-  rtSaveImageDraft(key); rtRefreshImages();
+  rtSaveImageDraft(key); rtRefreshImages(key);
   return rest;
 }
 function rtImagePaste(key, ev) {
@@ -492,9 +500,11 @@ function rtAttachmentHistory(images, session) {
       );
     }
     const imgIndex = Math.max(0, onlyImages.indexOf(i));
-    return h("button", { type: "button", class: "rt-attachment-card", onclick: ev => rtPreviewAttachments(onlyImages, imgIndex, session, ev.currentTarget), "aria-label": _t("查看图片 {originalName}", { originalName: i.originalName }) },
+    const card = h("button", { type: "button", class: "rt-attachment-card", onclick: ev => rtPreviewAttachments(onlyImages, imgIndex, session, ev.currentTarget), "aria-label": _t("查看图片 {originalName}", { originalName: i.originalName }) },
       h("img", { src: rtAttachmentUrl(i, session, true), alt: i.originalName, loading: "lazy", onerror: ev => { ev.target.hidden = true; ev.target.parentElement.append(h("span", {}, _t("图片缺失或无权读取"))); } }),
       h("span", { class: "rt-attachment-name" }, i.originalName));
+    // 会话图片查看器打开时直接带上页面上的附件图
+    return session && typeof rtGalleryMark === "function" ? rtGalleryMark(card, rtAttachmentZoomItem(i, session)) : card;
   }));
 }
 /**
@@ -613,12 +623,12 @@ function rtAttachmentComposer(key, kind, model, disabled = false) {
             ? h("button", { type: "button", class: "rt-file-thumb", onclick: () => rtOpenFileAttachment(i, null), "aria-label": _t("打开文件 {originalName}", { originalName: i.originalName }) }, h("span", { class: "rt-file-badge" }, label))
             : h("span", { class: "rt-file-badge" }, label))
           : (i.state === "ready"
-            ? h("button", { type: "button", class: "rt-image-thumb", onclick: () => rtPreviewAttachments(readyImages, Math.max(0, readyImages.indexOf(i)), null), "aria-label": _t("预览图片 {originalName}", { originalName: i.originalName }) }, h("img", { src: rtAttachmentUrl(i, null, true), alt: i.originalName, onerror: () => { if (i.state === "ready") { i.state = "expired"; i.error = _t("图片已过期或无权读取，请重新添加"); rtSaveImageDraft(key); rtRefreshImages(); } } }))
+            ? h("button", { type: "button", class: "rt-image-thumb", onclick: () => rtPreviewAttachments(readyImages, Math.max(0, readyImages.indexOf(i)), null), "aria-label": _t("预览图片 {originalName}", { originalName: i.originalName }) }, h("img", { src: rtAttachmentUrl(i, null, true), alt: i.originalName, onerror: () => { if (i.state === "ready") { i.state = "expired"; i.error = _t("图片已过期或无权读取，请重新添加"); rtSaveImageDraft(key); rtRefreshImages(key); } } }))
             : null),
         h("span", { class: "rt-attachment-name" }, i.originalName),
         h("span", { class: "small" }, i.state === "uploading" ? rtUploadLabel(i) : i.state === "ready" ? rtFormatAttachmentSize(i.byteSize) : i.error || _t("上传失败")),
         i.state === "failed" && rtImageFiles.has(i.localId) ? h("button", { type: "button", class: "btn small", disabled, onclick: () => void rtUploadImage(key, i, rtImageFiles.get(i.localId)) }, _t("重试上传")) : null,
-        h("button", { type: "button", class: "btn small rt-attachment-remove", disabled, "aria-label": _t("移除{v1} {originalName}", { v1: isFile ? _t("文件") : _t("图片"), originalName: i.originalName }), onclick: () => { d.images = d.images.filter(x => x !== i); rtForgetImage(i.localId); ui.rt.sendKey = null; rtSaveImageDraft(key); rtRefreshImages(); } }, _t("移除")));
+        h("button", { type: "button", class: "btn small rt-attachment-remove", disabled, "aria-label": _t("移除{v1} {originalName}", { v1: isFile ? _t("文件") : _t("图片"), originalName: i.originalName }), onclick: () => { d.images = d.images.filter(x => x !== i); rtForgetImage(i.localId); ui.rt.sendKey = null; rtSaveImageDraft(key); rtRefreshImages(key); } }, _t("移除")));
     })),
     d.images.length ? h("p", { class: "small warn", role: "status" }, rtImageError(key, kind, model)) : null);
   return { node, addButton: h("span", { class: `rt-attachment-tools${rtClipboardSlotWanted() ? " has-slot" : ""}` }, addButton, rtClipboardShortcut(key, disabled)) };
@@ -631,6 +641,8 @@ function rtAttachmentComposer(key, kind, model, disabled = false) {
  * 键盘聚焦加号按 ArrowUp 同样直接打开系统文件选择界面。
  */
 function rtHoldForCamera(button, hold) {
+  // 按住期间可能关掉了浮层、切换了草稿，或刚好达到附件上限。
+  const canOpen = () => button.isConnected && !button.disabled && !button.closest("[inert]") && button.dataset.draftKey === hold.key;
   const clearTimer = () => { if (hold.timer) { clearTimeout(hold.timer); hold.timer = 0; } };
   const detachWindow = () => {
     window.removeEventListener("pointermove", onMove, true);
@@ -677,7 +689,7 @@ function rtHoldForCamera(button, hold) {
       cancel();
       hold.suppressClick = true;
       setTimeout(() => { hold.suppressClick = false; }, 0);
-      if (trigger) rtOpenFilePicker(key);
+      if (trigger && canOpen()) rtOpenFilePicker(key);
       return;
     }
     cancel();
@@ -695,6 +707,7 @@ function rtHoldForCamera(button, hold) {
     window.addEventListener("pointerup", onUp, true);
     window.addEventListener("pointercancel", onCancel, true);
     hold.timer = setTimeout(() => {
+      if (!canOpen()) return cancel();
       hold.timer = 0; hold.camera = true; hold.mode = "idle";
       detachWindow();
       button.classList.remove("rt-attachment-add-holding");
@@ -723,10 +736,17 @@ function rtHoldForCamera(button, hold) {
  */
 function rtAdoptAttachmentTools(oldRoot, newRoot) {
   const oldTools = oldRoot.querySelector(".rt-attachment-tools"), newTools = newRoot.querySelector(".rt-attachment-tools");
-  if (!oldTools || !newTools || oldTools.children.length !== newTools.children.length) return null;
+  const focused = oldTools?.contains(document.activeElement) ? document.activeElement : null;
+  if (!rtSyncAttachmentTools(oldTools, newTools)) return null;
+  newTools.replaceWith(oldTools);
+  return focused;
+}
+
+// 浮层在原位更新，避免移动节点打断焦点和正在进行的加号手势。
+function rtSyncAttachmentTools(oldTools, newTools) {
+  if (!oldTools || !newTools || oldTools.children.length !== newTools.children.length) return false;
   const pairs = [[oldTools, newTools], ...[...newTools.children].map((n, i) => [oldTools.children[i], n])];
-  if (pairs.some(([o, n]) => o.tagName !== n.tagName)) return null;
-  const focused = oldTools.contains(document.activeElement) ? document.activeElement : null;
+  if (pairs.some(([o, n]) => o.tagName !== n.tagName)) return false;
   for (const [o, n] of pairs) {
     for (const a of [...o.attributes]) if (!n.hasAttribute(a.name)) o.removeAttribute(a.name);
     for (const a of n.attributes) {
@@ -738,10 +758,9 @@ function rtAdoptAttachmentTools(oldRoot, newRoot) {
       }
       if (o.getAttribute(a.name) !== a.value) o.setAttribute(a.name, a.value);
     }
-    if (o.innerHTML !== n.innerHTML) o.replaceChildren(...n.childNodes);
+    if (o !== oldTools && o.innerHTML !== n.innerHTML) o.replaceChildren(...n.childNodes);
   }
-  newTools.replaceWith(oldTools);
-  return focused;
+  return true;
 }
 
 let rtClipboardPreviewFile, rtClipboardPreviewUrl = '';

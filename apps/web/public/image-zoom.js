@@ -9,6 +9,8 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
  *   openImageZoom("https://…/a.png", "a.png")
  *   openImageZoom([{ src, name }, …], 2)   // 从第 3 张开始，可左右切换
  *   openImageZoom([{ src, name, original }])  // src 是压缩图，栏上多一个「原图」按钮切到 original
+ *   openImageZoom([{ src, thumb }])  // thumb：页面上已经显示过的缩略图，清晰图到之前先用它垫着（秒开、滑过去不空白）
+ *   openImageZoom(items, i, { loadItems, itemKey })  // 先用页面上已有的图打开，后台补齐整套图；按 itemKey 合并，正在看的那张不跳走
  *
  * 带 original 的条目：压缩图用 fetch 取（读响应头 X-Image-Compressed / X-Image-Original-Bytes），
  * 文件名旁标「已压缩 · WEBP 94 KB · 原图 1.2 MB」——文件名仍是原名（.png），单看名字分不出压没压缩。
@@ -21,6 +23,8 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
   /** 左右各预加载几张；更远的释放掉（blob: 和解码缓存），长图集也不会越翻越占内存 */
   const PRELOAD_SPAN = 3;
   const PRELOAD_PARALLEL = 3;
+  /** 图片读不到：画框 + 斜线 */
+  const BROKEN_ICON = "M6 3h12a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3ZM3 17l5-5 4 4 3-3 6 6M4 20 20 4M8 7h.01";
 
   function close(reason = "close") {
     if (!active) return;
@@ -29,6 +33,7 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     document.removeEventListener("keydown", a.onKey, true);
     if (a.onHashChange) window.removeEventListener("hashchange", a.onHashChange);
     a.resizeObserver.disconnect();
+    a.busyObserver?.disconnect();
     a.overlay.remove();
     document.body.classList.remove("image-zoom-open");
     for (const it of a.items || []) if (it.blobUrl) URL.revokeObjectURL(it.blobUrl);
@@ -68,6 +73,9 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     counter.className = "image-zoom-counter";
     const level = document.createElement("span");
     level.className = "image-zoom-level";
+    /* 会话 / 消息里的看图（产物库预览之外）：全黑沉浸，顶栏只留关闭 · 页码 · 更多，底部缩略图条 */
+    const immersive = !options.artifactMode;
+    if (immersive) overlay.classList.add("is-immersive");
 
     const mkButton = (label, text, onClick, extraClass) => {
       const btn = document.createElement("button");
@@ -117,7 +125,7 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     function paintGesture() {
       img.style.transform = `translate(${slideX}px, ${dismissY}px) scale(${Math.max(.75, 1 - dismissY / Math.max(1, stage.clientHeight) * .3)})`;
       placeNeighbors();
-      if (!options.artifactMode) overlay.style.backgroundColor = `color-mix(in srgb, var(--media-scrim) ${(100 * (1 - Math.min(.8, dismissY / Math.max(1, stage.clientHeight)))).toFixed(1)}%, transparent)`; // 下拉关闭时遮罩随距离变淡
+      if (!options.artifactMode) overlay.style.backgroundColor = `color-mix(in srgb, var(--shadow-ink) ${(100 * (1 - Math.min(.8, dismissY / Math.max(1, stage.clientHeight)))).toFixed(1)}%, transparent)`; // 下拉关闭时遮罩随距离变淡
     }
     /** 要走 fetch 取压缩图的条目，blob: 没好之前给 null——不让 <img> 再并行下一遍同一张 */
     const needsFetch = (item) => item.original && item.original !== item.src && !item.showingOriginal;
@@ -128,7 +136,7 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
         const item = items[current + side];
         el.hidden = !item;
         if (!item) continue;
-        const url = displayUrl(item);
+        const url = displayUrl(item) || item.thumb;
         if (!url) { el.removeAttribute("src"); el.classList.add("pending"); }
         else if (el.getAttribute("src") !== url) { el.src = url; markPending(el); }
       }
@@ -185,6 +193,7 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     /** 文件名旁的标记：压缩版显示格式与大小、原图大小；看原图时显示原图大小 */
     function renderBadge(item) {
       const info = item.info;
+      originalSize.textContent = info?.originalBytes ? fmtBytes(info.originalBytes) : "";
       if (!info) { badge.hidden = true; return; }
       badge.hidden = false;
       const compressed = info.compressed && !item.showingOriginal;
@@ -218,19 +227,34 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
       return item.pending;
     }
     /** source：请求的地址（压缩图 / 原图）；shown：实际给 img 的地址（压缩图是 blob:） */
-    function setSource(source, shown = source) { img.dataset.source = source; img.src = shown; }
+    function setSource(source, shown = source) { img.dataset.source = source; img.src = shown; delete img.dataset.thumb; }
+    /** 同一张图换成清晰版：正垫着缩略图时不藏起来（新图解码完之前浏览器继续显示缩略图） */
+    function upgrade(shown) {
+      const fromThumb = img.dataset.thumb === "1" && img.complete && img.naturalWidth;
+      setSource(items[current].src, shown);
+      if (!fromThumb) markPending(img);
+    }
     /* 默认看压缩图（公网更快）；需要看清细节时切原图，缩放位置不变 */
     const originalBtn = mkButton(_t("查看原图"), _t("原图"), () => {
+      menu?.hidePopover?.();
       const item = items[current];
       if (!item.original || item.showingOriginal) return;
       item.showingOriginal = true;
       originalBtn.hidden = true;
       stage.classList.add("loading");
-      img.dataset.source = item.original;
-      img.src = item.original;
+      setSource(item.original);
       renderBadge(item);
     });
     originalBtn.classList.add("image-zoom-original");
+    const originalSize = document.createElement("em");
+    if (immersive) {
+      originalBtn.className = "image-zoom-menu-item image-zoom-original";
+      originalBtn.removeAttribute("title");
+      originalBtn.textContent = "";
+      actionIcon(originalBtn, "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5");
+      const label = document.createElement("span"); label.textContent = _t("查看原图");
+      originalBtn.append(label, originalSize);
+    }
     const nextBtn = mkButton(_t("下一张"), "›", () => go(1), "image-zoom-nav next");
 
     /* 预加载：先下一张、再上一张、再往外，最多 PRELOAD_PARALLEL 路并行；
@@ -255,6 +279,7 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
           item.warming = false; preloadBusy--;
           if (active?.overlay !== overlay) return;
           refreshNeighbors();
+          if (immersive) renderStrip();
           pumpPreload();
         });
       }
@@ -271,14 +296,16 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
       });
       pumpPreload();
     }
-    /** 当前这张优先占带宽：它加载完（或最多等 1 秒）再预加载两边 */
+    /** 紧挨着的左右两张马上开始取（滑过去就是清晰图）；更远的等当前这张加载完（或最多等 1 秒）再取 */
     function schedulePreload(i) {
       preloadQueue = [];
       clearTimeout(preloadTimer);
       if (items.length < 2) return;
+      preloadQueue = [items[i + 1], items[i - 1]].filter(Boolean);
+      pumpPreload();
       const run = () => { if (preloadAfterMain !== run || !overlay.isConnected) return; preloadAfterMain = null; clearTimeout(preloadTimer); preloadAround(i); };
       preloadAfterMain = run;
-      if (img.complete && img.naturalWidth) run();
+      if (img.complete && img.naturalWidth && img.dataset.thumb !== "1") run();
       else preloadTimer = setTimeout(run, 1000);
     }
 
@@ -300,14 +327,19 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
       img.hidden = false;
       img.alt = item.name || _t("图片");
       renderBadge(item);
-      const switched = img.dataset.item !== String(i) || !img.getAttribute("src");
-      img.dataset.item = String(i);
+      const switched = img.shownItem !== item || !img.getAttribute("src");
+      img.shownItem = item;
       mountCollect(item);
       const token = ++loadToken;
       const job = item.showingOriginal ? null : fetchItem(item);
       if (job) {
         if (item.blobUrl) { setSource(item.src, item.blobUrl); if (switched) markPending(img); }
-        else {
+        else if (item.thumb) {
+          // 压缩图还在 fetch：先显示页面上已有的缩略图垫着，清晰图到了再换
+          setSource(item.src, item.thumb);
+          img.dataset.thumb = "1";
+          if (switched) markPending(img);
+        } else {
           // 压缩图还在 fetch：等 blob:，不让 <img> 再并行下载一遍
           img.dataset.source = item.src;
           img.removeAttribute("src");
@@ -318,8 +350,9 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
           renderBadge(item);
           // 服务端发回的就是原图（已经够小或不能压缩）：「原图」按钮没有意义
           if (!item.info.compressed) originalBtn.hidden = true;
-          if (img.getAttribute("src") !== item.blobUrl) { setSource(item.src, item.blobUrl || item.src); markPending(img); }
-        }, () => { if (token === loadToken) { setSource(item.src); markPending(img); } });
+          if (immersive) renderStrip();
+          if (img.getAttribute("src") !== item.blobUrl) upgrade(item.blobUrl || item.src);
+        }, () => { if (token === loadToken) upgrade(item.src); });
       } else {
         setSource(item.showingOriginal ? item.original : item.src);
         if (switched) markPending(img);
@@ -334,19 +367,19 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     const collectHost = document.createElement("div");
     collectHost.className = "image-zoom-collect-host";
     if (options.artifactMode) { overlay.classList.add("is-artifact-preview"); footer.prepend(collectHost); }
-    else overlay.append(collectHost);
+    else if (!immersive) overlay.append(collectHost);
     /** 控件贴着页面右下角，但要落在图片导航栏上方；导航栏高度会随「定位 / 回到进入处」两行变化。 */
     function placeCollect() {
       const node = collectHost.firstElementChild;
       if (!node) return;
-      if (!options.artifactMode) node.style.bottom = `${(footer.hidden ? 0 : footer.offsetHeight) + 12}px`;
+      if (!options.artifactMode && !immersive) node.style.bottom = `${(footer.hidden ? 0 : footer.offsetHeight) + 12}px`;
     }
     function mountCollect(item) {
       collectHost.replaceChildren();
       if (!options.tagControl) return;
       const node = options.tagControl(item, { capture: () => window.piArtifactCollect?.captureImageElement?.(img) });
       if (!node) return;
-      node.classList.add("is-overlay");
+      node.classList.add(immersive ? "is-menu" : "is-overlay");
       collectHost.append(node);
       placeCollect();
     }
@@ -382,7 +415,56 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     actions.className = "image-zoom-location-actions";
     actions.append(locate, back);
     actions.hidden = !options.onLocate;
-    footer.append(rail, actions, navigationStatus, retry);
+    /* 沉浸模式：底部缩略图条（当前白框、进入处下面一个小点），可点可横向滑；定位消息收进「⋯」 */
+    const strip = document.createElement("div");
+    strip.className = "image-zoom-strip";
+    strip.setAttribute("role", "group");
+    strip.setAttribute("aria-label", _t("会话里的图片"));
+    /* 格子里的小图：页面上已有的缩略图直接复用；会话图片取 size=mini（长边 240 的小 WebP）；
+       没有小图版本的（外链、普通图集）只给当前附近几张填图（和预加载同一批，不额外下载），走到附近再填 */
+    const miniOf = (it) => it.thumb || (/[?&]size=view\b/.test(it.src) ? it.src.replace(/([?&]size=)view\b/, "$1mini") : "");
+    const fillThumb = (btn, item, i) => {
+      if (btn.dataset.filled || btn.classList.contains("broken")) return;
+      // 附近的图用预加载已经取到的同一份（压缩图是 blob:），不另起请求；还没取到就等预加载完再填
+      const url = miniOf(item) || (Math.abs(i - current) <= PRELOAD_SPAN ? displayUrl(item) : "");
+      if (!url) return;
+      btn.dataset.filled = "1";
+      const pic = document.createElement("img");
+      pic.alt = ""; pic.loading = "lazy"; pic.decoding = "async"; pic.draggable = false;
+      pic.addEventListener("error", () => { btn.classList.add("broken"); pic.remove(); actionIcon(btn, BROKEN_ICON); }, { once: true });
+      pic.src = url;
+      btn.append(pic);
+    };
+    let stripSignature = "";
+    function renderStrip() {
+      strip.hidden = items.length < 2;
+      const signature = items.map(it => it.id || it.src).join("\n");
+      if (signature !== stripSignature) {
+        stripSignature = signature;
+        strip.replaceChildren(...items.map((item, i) => {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "image-zoom-thumb";
+          btn.setAttribute("aria-label", _t("第 {v1} 张：{v2}", { v1: i + 1, v2: item.name || _t("图片") }));
+          btn.addEventListener("click", () => { if (!settling && i !== current) show(i); });
+          return btn;
+        }));
+      }
+      [...strip.children].forEach((btn, i) => {
+        fillThumb(btn, items[i], i);
+        btn.classList.toggle("current", i === current);
+        btn.classList.toggle("entry", i === entry && items.length > 1);
+        if (i === current) btn.setAttribute("aria-current", "true"); else btn.removeAttribute("aria-current");
+      });
+      const cur = strip.children[current];
+      if (cur && strip.clientWidth) strip.scrollTo({ left: cur.offsetLeft - (strip.clientWidth - cur.offsetWidth) / 2, behavior: reducedMotion ? "auto" : "smooth" });
+    }
+    strip.addEventListener("keydown", ev => {
+      if (ev.key !== "Home" && ev.key !== "End") return;
+      ev.preventDefault(); if (!settling) { show(ev.key === "Home" ? 0 : items.length - 1); strip.children[current]?.focus({ preventScroll: true }); }
+    });
+    if (immersive) footer.append(strip, navigationStatus, retry);
+    else footer.append(rail, actions, navigationStatus, retry);
     if (options.artifactMode) {
       // 产物只有单行底部操作区；多图导航浮在画布内，来源定位收进顶部详情。
       actions.hidden = true;
@@ -390,6 +472,11 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     }
     let railSignature = "", railPointer = null;
     function renderNavigation() {
+      if (immersive) {
+        renderStrip();
+        footer.hidden = strip.hidden && !navigationStatus.textContent && retry.hidden;
+        return;
+      }
       footer.hidden = !options.onLocate && !options.tagControl && items.length < 2;
       if (options.artifactMode) rail.hidden = items.length < 2;
       rail.setAttribute("aria-valuemax", String(items.length));
@@ -444,23 +531,35 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
       if (!options.loadItems || indexLoading) return;
       indexLoading = true; retry.hidden = true;
       navigationStatus.textContent = _t("正在收集会话图片…");
+      navigationStatus.classList.toggle("is-quiet", immersive);
       try {
         const result = await options.loadItems();
         while (active?.overlay === overlay && (settling || pointers.size || railPointer !== null)) await new Promise(requestAnimationFrame);
         if (active?.overlay !== overlay) return;
-        if (!result?.items?.length) throw new Error(_t("图片目录为空"));
-        // The initial image keeps its decoded source, zoom, and pending original-image request.
-        const fresh = normalize(result.items, result.index);
-        const initial = items[current], saved = { ...state };
-        Object.assign(initial, fresh.items[fresh.index]);
-        fresh.items[fresh.index] = initial;
-        items = fresh.items; entry = fresh.index; active.items = items;
-        show(entry); Object.assign(state, saved); apply();
+        if (!result?.items?.length && !items.length) throw new Error(_t("图片目录为空"));
+        /* 和已经打开的图合并：同一张图保留原对象（已解码的图、缩放、正在取的原图都不丢），
+           目录里没有、但页面上看得到的图（刚生成的、外链图）按消息顺序留在原位；正在看的那张不跳走。 */
+        const keyOf = options.itemKey || ((it) => it.original || it.src);
+        const known = new Map(items.map((it) => [keyOf(it), it]));
+        const merged = normalize(result.items, 0).items.map((it) => {
+          const old = known.get(keyOf(it));
+          if (!old) return it;
+          known.delete(keyOf(it));
+          return Object.assign(old, { ...it, src: old.src, original: old.original, thumb: old.thumb || it.thumb });
+        });
+        for (const old of known.values()) {
+          const at = merged.findIndex((it) => Number(it.seq) > Number(old.seq));
+          merged.splice(at < 0 ? merged.length : at, 0, old);
+        }
+        const viewing = items[current], entered = items[entry], saved = { ...state };
+        items = merged; active.items = items;
+        entry = Math.max(0, items.indexOf(entered));
+        show(Math.max(0, items.indexOf(viewing))); Object.assign(state, saved); apply();
         navigationStatus.textContent = "";
       } catch {
         if (active?.overlay !== overlay) return;
-        navigationStatus.textContent = _t("会话图片目录加载失败"); retry.hidden = false;
-      } finally { indexLoading = false; }
+        navigationStatus.textContent = _t("会话图片目录加载失败"); navigationStatus.classList.remove("is-quiet"); retry.hidden = false;
+      } finally { indexLoading = false; if (active?.overlay === overlay) renderNavigation(); }
     }
 
     function go(delta) {
@@ -482,6 +581,8 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     let drag = null, pinch = null, moved = false, downOnStage = false;
     const beginDrag = (x, y) => ({ x, y, tx: state.tx, ty: state.ty, axis: "", started: performance.now(), pinched: false });
     stage.addEventListener("pointerdown", (ev) => {
+      // 原生 popover 会在 pointerup 轻关闭；必须在 pointerdown 记住本次只用于收菜单。
+      if (menu?.matches(":popover-open")) { downOnStage = false; return; }
       if (ev.target.closest("button, input, [role='slider']")) { downOnStage = false; return; }
       if (settling || (ev.pointerType === "mouse" && ev.button !== 0)) return;
       try { stage.setPointerCapture(ev.pointerId); } catch { /* synthetic events */ }
@@ -545,7 +646,7 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
             const delta = dx < 0 ? 1 : -1;
             if (items[current + delta]) settle(-delta * stride(), 0, () => show(current + delta));
             else settle();
-          } else settle();
+          } else if (drag.axis) settle(); /* 没拖动就不回弹：回弹期间会吞掉紧接着的双击放大 */
         }
         drag = null;
       } else if (pointers.size === 1) {
@@ -559,12 +660,25 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
 
     /* 双击切换适应 / 2×；单击空白处关闭（拖动过就不算点击） */
     stage.addEventListener("dblclick", (ev) => {
+      clearTimeout(tapTimer);
       if (ev.target.closest("button, input, [role='slider']")) return;
       if (state.scale > 1.01) return reset();
       const { cx, cy } = centerOf(ev.clientX, ev.clientY);
       zoomTo(2, cx, cy);
     });
-    stage.addEventListener("click", (ev) => { if (downOnStage && ev.target === stage && !moved) close(); });
+    /* 沉浸模式单击图片：上下栏一起隐藏 / 出现（等一下，双击放大时不切）；产物预览仍是点空白处关闭 */
+    let tapTimer = 0;
+    overlay.addEventListener("pointerdown", (ev) => {
+      // 操作控件时取消上一下图片点击的延迟隐藏，避免刚点开菜单胶囊就消失。
+      if (ev.target.closest("button, input, a, [role='slider']") || menu?.matches(":popover-open")) clearTimeout(tapTimer);
+    }, true);
+    stage.addEventListener("click", (ev) => {
+      if (!downOnStage || moved) return;
+      if (!immersive) { if (ev.target === stage) close(); return; }
+      clearTimeout(tapTimer);
+      if (ev.detail > 1 || (ev.target !== stage && ev.target !== img)) return;
+      tapTimer = setTimeout(() => overlay.classList.toggle("chrome-off"), 260);
+    });
 
     const bar = document.createElement("div");
     bar.className = "image-zoom-bar";
@@ -579,6 +693,66 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
       originalBtn,
       mkButton(_t("关闭"), "×", close, "image-zoom-close")
     );
+    /* 「⋯」更多：这张图的文件名与大小、查看原图、加入产物、定位到这条消息、下载 */
+    let menu = null;
+    if (immersive) {
+      bar.replaceChildren();
+      const closeBtn = mkButton(_t("关闭"), "", close, "image-zoom-icon image-zoom-close");
+      actionIcon(closeBtn, "M6 6l12 12M18 6 6 18");
+      const count = document.createElement("div");
+      count.className = "image-zoom-count";
+      const spin = document.createElement("i");
+      spin.className = "image-zoom-spin";
+      spin.setAttribute("role", "img");
+      spin.setAttribute("aria-label", _t("清晰图加载中"));
+      count.append(counter, spin);
+      const more = mkButton(_t("更多操作"), "", () => {}, "image-zoom-icon image-zoom-more");
+      actionIcon(more, "M5 12h.01M12 12h.01M19 12h.01");
+      more.setAttribute("aria-expanded", "false");
+      menu = document.createElement("div");
+      menu.className = "image-zoom-menu";
+      menu.id = `image-zoom-menu-${Date.now().toString(36)}`;
+      menu.setAttribute("popover", "auto");
+      menu.setAttribute("aria-label", _t("这张图"));
+      more.setAttribute("popovertarget", menu.id);
+      const head = document.createElement("div");
+      head.className = "image-zoom-menu-head";
+      head.append(title, badge);
+      const menuRow = (label, icon, onClick) => {
+        const row = mkButton(label, "", () => { menu.hidePopover(); onClick(); }, "image-zoom-menu-item");
+        row.removeAttribute("title");
+        actionIcon(row, icon);
+        const text = document.createElement("span"); text.textContent = label; row.append(text);
+        return row;
+      };
+      const locateRow = menuRow(options.locateLabel || _t("定位到这条消息"), "M4 5h16v11H9l-5 4zM8 9.5h8M8 12.5h5", () => locate.click());
+      locateRow.hidden = !options.onLocate;
+      const download = document.createElement("a");
+      download.className = "image-zoom-menu-item";
+      actionIcon(download, "M12 4v11M7 10l5 5 5-5M5 20h14");
+      const downloadText = document.createElement("span"); downloadText.textContent = _t("下载"); download.append(downloadText);
+      download.addEventListener("click", () => menu.hidePopover());
+      menu.append(head, originalBtn, collectHost, locateRow, download);
+      menu.addEventListener("toggle", (ev) => {
+        const open = ev.newState === "open";
+        more.setAttribute("aria-expanded", String(open));
+        if (!open) return;
+        const item = items[current];
+        download.href = item.original || item.src;
+        download.setAttribute("download", item.name || "");
+        renderBadge(item);
+      });
+      const actions = document.createElement("div");
+      actions.className = "rt-head-pill image-zoom-actions";
+      actions.setAttribute("role", "group");
+      actions.setAttribute("aria-label", _t("图片操作"));
+      more.classList.add("rt-icon-link");
+      closeBtn.classList.add("rt-icon-link");
+      actions.append(more, closeBtn);
+      bar.append(count, actions, menu);
+      prevBtn.textContent = ""; actionIcon(prevBtn, "M15 5l-7 7 7 7");
+      nextBtn.textContent = ""; actionIcon(nextBtn, "M9 5l7 7-7 7");
+    }
     if (options.artifactMode) {
       const header = document.createElement("header");
       header.className = "image-zoom-header";
@@ -629,18 +803,31 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     (dialogHost || document.body).append(overlay);
     document.body.classList.add("image-zoom-open");
 
-    img.addEventListener("load", () => { stage.classList.remove("loading"); preloadAfterMain?.(); });
+    img.addEventListener("load", () => { stage.classList.remove("loading"); if (img.dataset.thumb !== "1") preloadAfterMain?.(); });
     img.addEventListener("error", () => {
+      // 垫着的缩略图读不到不算失败：等清晰图
+      if (img.dataset.thumb === "1") { delete img.dataset.thumb; img.removeAttribute("src"); img.classList.add("pending"); return; }
       preloadAfterMain?.();
       stage.classList.remove("loading");
       stage.classList.add("error");
       img.hidden = true;
       overlay.classList.add("has-image-error");
-      if (options.artifactMode) {
+      if (immersive) {
         errorNote.replaceChildren();
         const icon = document.createElement("span");
         icon.className = "image-zoom-error-icon"; icon.setAttribute("aria-hidden", "true");
-        actionIcon(icon, "M6 3h12a3 3 0 0 1 3 3v12a3 3 0 0 1-3 3H6a3 3 0 0 1-3-3V6a3 3 0 0 1 3-3ZM3 17l5-5 4 4 3-3 6 6M4 20 20 4M8 7h.01");
+        actionIcon(icon, BROKEN_ICON);
+        const heading = document.createElement("strong");
+        heading.textContent = _t("这张图已经读不到了");
+        const copy = document.createElement("p");
+        copy.textContent = items.length > 1 ? _t("文件可能被移动或删除。左右滑可以继续看其他图。") : _t("文件可能被移动或删除。");
+        errorNote.append(icon, heading, copy);
+        if (options.onLocate) errorNote.append(mkButton(_t("去原消息看看"), _t("去原消息看看"), () => locate.click(), "image-zoom-recover"));
+      } else if (options.artifactMode) {
+        errorNote.replaceChildren();
+        const icon = document.createElement("span");
+        icon.className = "image-zoom-error-icon"; icon.setAttribute("aria-hidden", "true");
+        actionIcon(icon, BROKEN_ICON);
         const heading = document.createElement("strong");
         const message = items[current]?.error || _t("图片暂时无法读取，请稍后重试。");
         heading.textContent = message.includes("已失效") /* i18n-ok: 服务端报错原文 */ ? _t("图片已失效") : _t("图片暂不可用");
@@ -654,6 +841,11 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     const onKey = (ev) => {
       // 详情或标签弹层优先处理键盘；承载图片查看器的外层弹层不拦截。
       if ([...document.querySelectorAll("dialog[open]")].some(dialog => !dialog.contains(overlay))) return;
+      // 「⋯」菜单打开时：Esc 只关菜单，方向键留给菜单
+      if (menu?.matches(":popover-open")) {
+        if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); menu.hidePopover(); overlay.querySelector(".image-zoom-more")?.focus(); }
+        return;
+      }
       if (ev.key === "Escape") { ev.preventDefault(); ev.stopPropagation(); close(); return; }
       if (ev.key === "ArrowLeft") { ev.preventDefault(); go(-1); return; }
       if (ev.key === "ArrowRight") { ev.preventDefault(); go(1); return; }
@@ -665,7 +857,7 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
 
     show(index);
     // 加载失败时给一句可读提示
-    const errorNote = document.createElement(options.artifactMode ? "div" : "p");
+    const errorNote = document.createElement(immersive || options.artifactMode ? "div" : "p");
     errorNote.className = "image-zoom-error";
     errorNote.textContent = _t("图片加载失败或无权读取");
     stage.append(errorNote);
@@ -675,6 +867,12 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     loadingNote.textContent = _t("正在加载…");
     stage.append(loadingNote);
 
+    // 页码旁的小圈：当前这张还在加载、或正垫着缩略图等清晰图时转
+    const syncBusy = () => overlay.classList.toggle("is-busy", !stage.classList.contains("error") && (stage.classList.contains("loading") || img.dataset.thumb === "1"));
+    const busyObserver = new MutationObserver(syncBusy);
+    busyObserver.observe(stage, { attributes: true, attributeFilter: ["class"] });
+    busyObserver.observe(img, { attributes: true, attributeFilter: ["data-thumb"] });
+    syncBusy();
     const resizeObserver = new ResizeObserver(() => {
       renderNavigation();
       if (!settling) placeNeighbors();
@@ -682,7 +880,7 @@ var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => 
     resizeObserver.observe(stage);
     const onHashChange = options.closeOnNavigate ? () => close("navigation") : null;
     if (onHashChange) window.addEventListener("hashchange", onHashChange);
-    active = { overlay, onKey, items, resizeObserver, onClose: options.onClose, onHashChange };
+    active = { overlay, onKey, items, resizeObserver, busyObserver, onClose: options.onClose, onHashChange };
     void loadGallery();
     overlay.querySelector(".image-zoom-close")?.focus();
   }

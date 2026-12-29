@@ -1,10 +1,14 @@
+// 多语言（v4.36）：正式页面由 i18n.js 提供；单独加载本文件时（测试）退回中文与北京时间。
+var _t = window._t || ((s, p) => (p ? String(s).replace(/\{(\w+)\}/g, (m, k) => (k in p ? p[k] : m)) : String(s)));
+var _tzone = () => (window.i18n ? window.i18n.timeZone() : "Asia/Shanghai");
+var _tlang = () => (window.i18n ? window.i18n.intl() : "zh-CN");
 /* ------------------------------ 待办记录：大备忘录 ------------------------------ */
 // 一级导航进入后就是一张按时间顺序的备忘录：每次记下一个「小想法」，
 // 新的排在最上面，按日期分组。内容存在控制台数据目录（notes.json），
 // 换浏览器、换设备打开同一个控制台都能看到。
 // 除了文字，还可以粘贴图片或从相册/文件里选图；每条记录可以标记完成。
 
-const NOTE_WEEKDAY = ["日", "一", "二", "三", "四", "五", "六"];
+const NOTE_WEEKDAY = ["日", "一", "二", "三", "四", "五", "六"]; // i18n-ok: 中文日历字，英文走 NOTE_WEEKDAY_EN / NOTE_MONTH_EN
 const NOTE_IMAGE_ACCEPT = "image/png,image/jpeg,image/webp";
 const NOTE_IMAGE_KINDS = ["image/png", "image/jpeg", "image/webp"];
 const NOTE_MAX_IMAGES = 9;
@@ -28,13 +32,13 @@ const noteDoneVersion = new Map();
 /** 分组用的日期标题：今天／昨天用相对说法，其余给完整日期（一律北京时间） */
 function noteDayHeading(iso) {
   const d = noteValid(iso);
-  if (!d) return iso || "时间未知";
+  if (!d) return iso || _t("时间未知");
   const parts = noteBeijingParts(d);
   const todayKey = noteBeijingDateKey(new Date());
   const dateKey = noteBeijingDateKey(d);
-  const day = `${parts.month} 月 ${parts.day} 日 · 周${NOTE_WEEKDAY[parts.weekday]}`;
-  const relative = dateKey === todayKey ? "今天" : dateKey === noteDateKeyShift(todayKey, -1) ? "昨天" : "";
-  return relative ? [h("strong", {}, relative), day] : `${parts.year} 年 ${day}`;
+  const day = `${noteMonthDayText(parts.month, parts.day)} · ${noteWeekdayText(parts.weekday)}`;
+  const relative = dateKey === todayKey ? _t("今天") : dateKey === noteDateKeyShift(todayKey, -1) ? _t("昨天") : "";
+  return relative ? [h("strong", {}, relative), day] : noteEn() ? `${noteMonthDayText(parts.month, parts.day)}, ${parts.year} · ${noteWeekdayText(parts.weekday)}` : `${parts.year} 年 ${day}`; // i18n-ok: 中文日期格式
 }
 
 /** 只显示时分；完整时刻放在 title 里（北京时间） */
@@ -57,7 +61,7 @@ function noteImportImage({ intakeId, file, source }) {
   const items = ui.notesImages || (ui.notesImages = []);
   if (items.some(item => item.intakeId === intakeId)) return true;
   if (ui.notesBusy || !file || !file.size || !NOTE_IMAGE_KINDS.includes(file.type) || file.size > NOTE_IMAGE_MAX_BYTES || items.length >= NOTE_MAX_IMAGES) return false;
-  items.push({ intakeId, source, file, name: file.name || "截图.png", state: "local", error: "", preview: URL.createObjectURL(file) });
+  items.push({ intakeId, source, file, name: file.name || _t("截图.png"), state: "local", error: "", preview: URL.createObjectURL(file) });
   ui.notesDraftRevision = (ui.notesDraftRevision || 0) + 1;
   ui.notesComposerOpen = true;
   noteRenderCurrent();
@@ -77,7 +81,7 @@ async function noteUploadIntake(intakeId) {
       await noteUploadOne(item, item.file);
       return epoch === noteOperationEpoch && item.state === 'ready';
     } catch (error) {
-      if (epoch === noteOperationEpoch) { item.state = 'failed'; item.error = error.message || '图片上传失败，请保存时重试'; noteRenderCurrent(); }
+      if (epoch === noteOperationEpoch) { item.state = 'failed'; item.error = error.message || _t('图片上传失败，请保存时重试'); noteRenderCurrent(); }
       return false;
     } finally { item.uploadFlight = null; }
   })();
@@ -129,7 +133,7 @@ async function noteUploadOne(item, file) {
   item.state = "uploading"; item.error = "";
   noteRenderCurrent();
   try {
-    let body = file, name = file.name || "粘贴图片";
+    let body = file, name = file.name || _t("粘贴图片");
     // 同对话附件：不管大小都先转成 WebP，避免同一批图片格式不一。
     // 同时按原文件哈希问一下「这张传过没有」：命中就直接用，不再传字节。
     const encoding = file.type !== "image/webp" ? noteReencodeImage(file) : Promise.resolve(null);
@@ -153,7 +157,7 @@ async function noteUploadOne(item, file) {
     try { meta = await res.json(); } catch { meta = {}; }
     if (!res.ok) {
       if (res.status === 401) { if (typeof sessionCachesClear === "function") sessionCachesClear(); window.sessionNotifications?.noteAuthFailure?.("note-upload"); }
-      throw new Error(meta.error || `上传失败（${res.status}）`);
+      throw new Error(meta.error || _t("上传失败（{status}）", { status: res.status }));
     }
     if (epoch !== noteOperationEpoch) return;
     if (item.preview?.startsWith("blob:")) URL.revokeObjectURL(item.preview);
@@ -161,7 +165,7 @@ async function noteUploadOne(item, file) {
     if (meta && meta.name) item.name = meta.name;
   } catch (e) {
     if (epoch !== noteOperationEpoch) return;
-    item.state = "failed"; item.error = e.message || "上传失败";
+    item.state = "failed"; item.error = e.message || _t("上传失败");
   }
   noteRenderCurrent();
 }
@@ -210,7 +214,7 @@ async function noteReencodeImage(file) {
     const w = Math.max(1, Math.round(bmp.width * scale)), hgt = Math.max(1, Math.round(bmp.height * scale));
     const encoded = await noteEncodeImage(bmp, w, hgt);
     if (!encoded) return null;
-    const name = (file.name || "图片").replace(/\.[a-zA-Z0-9]{1,12}$/, "") + (encoded.type === "image/webp" ? ".webp" : ".jpg");
+    const name = (file.name || _t("图片")).replace(/\.[a-zA-Z0-9]{1,12}$/, "") + (encoded.type === "image/webp" ? ".webp" : ".jpg");
     return { blob: encoded.blob, name, type: encoded.type, width: w, height: hgt };
   } catch { return null; } finally { bmp?.close?.(); }
 }
@@ -221,12 +225,12 @@ function noteAddFiles(items, files) {
   let added = 0;
   for (const file of list) {
     if (!file) continue;
-    if (!NOTE_IMAGE_KINDS.includes(file.type)) { announce("只支持 PNG、JPEG、WebP 图片"); continue; }
-    if (file.size > NOTE_IMAGE_MAX_BYTES) { announce("单张图片不能超过 10 MiB"); continue; }
-    if (items.length + added >= NOTE_MAX_IMAGES) { announce(`一条记录最多 ${NOTE_MAX_IMAGES} 张图片`); break; }
+    if (!NOTE_IMAGE_KINDS.includes(file.type)) { announce(_t("只支持 PNG、JPEG、WebP 图片")); continue; }
+    if (file.size > NOTE_IMAGE_MAX_BYTES) { announce(_t("单张图片不能超过 10 MiB")); continue; }
+    if (items.length + added >= NOTE_MAX_IMAGES) { announce(_t("一条记录最多 {NOTE_MAX_IMAGES} 张图片", { NOTE_MAX_IMAGES })); break; }
     const item = {
       localId: `ni-${items.length}-${Date.now()}-${added}`,
-      name: file.name || "粘贴图片", preview: "", state: "uploading", error: "", image: null
+      name: file.name || _t("粘贴图片"), preview: "", state: "uploading", error: "", image: null
     };
     items.push(item);
     added++;
@@ -256,7 +260,7 @@ function notePaste(items, ev, documents) {
   if (text.trim().length > NOTE_DOCUMENT_MIN_CHARS) {
     ev.preventDefault();
     if (docs.length >= NOTE_MAX_DOCUMENTS) {
-      announce(`一条记录最多 ${NOTE_MAX_DOCUMENTS} 份文档附件，这次按原文粘贴`);
+      announce(_t("一条记录最多 {NOTE_MAX_DOCUMENTS} 份文档附件，这次按原文粘贴", { NOTE_MAX_DOCUMENTS }));
       if (text && el && typeof el.setRangeText === "function") {
         const start = el.selectionStart ?? el.value.length, end = el.selectionEnd ?? start;
         el.setRangeText(text, start, end, "end");
@@ -289,12 +293,12 @@ function noteDraftDocumentIds(items) { return (items || []).filter((i) => i.stat
 function noteDocumentSummary(text) {
   const flat = String(text || "").replace(/\s+/g, " ").trim();
   const clipped = flat.length > NOTE_DOCUMENT_SUMMARY_CHARS ? `${flat.slice(0, NOTE_DOCUMENT_SUMMARY_CHARS)}…` : flat;
-  return `${clipped}\n（完整内容见文档附件）`;
+  return _t("{clipped}\n（完整内容见文档附件）", { clipped });
 }
 
 /** 附件名取首行：列表里能认出这是哪段内容 */
 function noteDocumentName(text) {
-  const first = String(text || "").split("\n").map((line) => line.trim()).find(Boolean) || "粘贴的文本";
+  const first = String(text || "").split("\n").map((line) => line.trim()).find(Boolean) || _t("粘贴的文本");
   const flat = first.replace(/\s+/g, " ");
   return flat.length > NOTE_DOCUMENT_NAME_CHARS ? `${flat.slice(0, NOTE_DOCUMENT_NAME_CHARS)}…` : flat;
 }
@@ -317,12 +321,12 @@ async function noteAttachDocument(text, el, docs) {
     item.name = document.name;
     item.text = "";
     item.state = "ready";
-    announce("内容较长，已转成文档附件");
+    announce(_t("内容较长，已转成文档附件"));
   } catch (e) {
     if (epoch !== noteOperationEpoch) return;
     item.state = "failed";
-    item.error = e.message || "文档附件保存失败";
-    announce(`文档附件没存上：${item.error}`);
+    item.error = e.message || _t("文档附件保存失败");
+    announce(_t("文档附件没存上：{error}", { error: item.error }));
   } finally {
     if (epoch === noteOperationEpoch) noteRenderCurrent();
   }
@@ -362,13 +366,13 @@ function noteSessionLinks(sessions, relationItem) {
   const list = Array.isArray(sessions) ? sessions.filter((s) => s && s.platformSessionId) : [];
   if (!list.length && !relationItem) return null;
   // 不再写「关联会话」标签：每个标签前的会话图标本身就说明这是会话而不是普通标签
-  return h("div", { class: "note-sessions", role: "group", "aria-label": list.length > 1 ? `关联 ${list.length} 个会话` : "关联会话" },
+  return h("div", { class: "note-sessions", role: "group", "aria-label": list.length > 1 ? _t("关联 {length} 个会话", { length: list.length }) : _t("关联会话") },
     h("ul", { class: "note-sessions-list" }, relationItem, list.map((s) =>
       h("li", { class: "note-session-item" },
-        h("a", { class: "note-session-link", href: s.href || `#/rt/${encodeURIComponent(s.platformSessionId)}`, title: `查看会话：${s.title || s.platformSessionId}` },
+        h("a", { class: "note-session-link", href: s.href || `#/rt/${encodeURIComponent(s.platformSessionId)}`, title: _t("查看会话：{v1}", { v1: s.title || s.platformSessionId }) },
           noteSessionIcon(),
           h("span", { class: "note-session-title" }, s.title || s.platformSessionId),
-          s.archived ? h("span", { class: "note-session-tag small muted" }, "已归档") : null)))));
+          s.archived ? h("span", { class: "note-session-tag small muted" }, _t("已归档")) : null)))));
 }
 
 /**
@@ -380,13 +384,13 @@ function noteDiagnosticLine(note) {
   if (!d || !d.findingId) return null;
   const ignored = d.status === "ignored";
   const bundle = (d.bundleIds || []).at(-1);
-  return h("div", { class: "note-diagnostic small", role: "group", "aria-label": "故障诊断状态" },
-    h("span", { class: "note-diagnostic-label" }, `故障诊断 · ${d.label}${ignored && d.ignoredUntil ? `（到 ${noteStamp(d.ignoredUntil)}）` : ""}`),
-    bundle ? h("a", { class: "note-diagnostic-link", href: `/api/diagnostics/bundles/${encodeURIComponent(bundle)}`, target: "_blank", rel: "noopener", title: "查看出错时打包的前后端记录（JSON）" }, "证据包") : null,
-    d.status === "observing" && d.verification ? h("span", { class: "note-diagnostic-repair", title: d.verification.detail || "" }, `观察 ${d.verification.days}/${d.verification.observeDays} 天 · 使用 ${d.verification.attempts}/${d.verification.minAttempts} 次${d.verification.recurrences ? ` · 复发 ${d.verification.recurrences}` : ""}`) : null,
-    d.repair ? h("span", { class: "note-diagnostic-repair" }, `修复会话结论：${{ recommend_fix: "需要修复", collect_more: "证据不足", no_action: "不需要处理" }[d.repair.disposition] || d.repair.disposition}${d.repair.agreesWithTriage === false ? "（与 AI 分诊不同）" : ""}`) : null,
-    d.repairSessions ? h("button", { type: "button", class: "btn small", disabled: ui.notesBusy === note.id, title: "读取修复会话写在工作目录 .diagnostics/ 里的报告（每轮结束也会自动导入）", onclick: () => void noteDiagnosticImport(note) }, "导入修复报告") : null,
-    h("button", { type: "button", class: "btn small", disabled: ui.notesBusy === note.id, title: ignored ? "恢复：同一问题再出现时重新推荐" : "30 天内同一问题不再推荐（明显恶化时例外）", onclick: () => void noteDiagnosticIgnore(note, !ignored) }, ignored ? "取消忽略" : "忽略 30 天"));
+  return h("div", { class: "note-diagnostic small", role: "group", "aria-label": _t("故障诊断状态") },
+    h("span", { class: "note-diagnostic-label" }, _t("故障诊断 · {label}{v2}", { label: d.label, v2: ignored && d.ignoredUntil ? _t("（到 {v1}）", { v1: noteStamp(d.ignoredUntil) }) : "" })),
+    bundle ? h("a", { class: "note-diagnostic-link", href: `/api/diagnostics/bundles/${encodeURIComponent(bundle)}`, target: "_blank", rel: "noopener", title: _t("查看出错时打包的前后端记录（JSON）") }, _t("证据包")) : null,
+    d.status === "observing" && d.verification ? h("span", { class: "note-diagnostic-repair", title: d.verification.detail || "" }, _t("观察 {days}/{observeDays} 天 · 使用 {attempts}/{minAttempts} 次{v5}", { days: d.verification.days, observeDays: d.verification.observeDays, attempts: d.verification.attempts, minAttempts: d.verification.minAttempts, v5: d.verification.recurrences ? _t(" · 复发 {recurrences}", { recurrences: d.verification.recurrences }) : "" })) : null,
+    d.repair ? h("span", { class: "note-diagnostic-repair" }, _t("修复会话结论：{v1}{v2}", { v1: { recommend_fix: _t("需要修复"), collect_more: _t("证据不足"), no_action: _t("不需要处理") }[d.repair.disposition] || d.repair.disposition, v2: d.repair.agreesWithTriage === false ? _t("（与 AI 分诊不同）") : "" })) : null,
+    d.repairSessions ? h("button", { type: "button", class: "btn small", disabled: ui.notesBusy === note.id, title: _t("读取修复会话写在工作目录 .diagnostics/ 里的报告（每轮结束也会自动导入）"), onclick: () => void noteDiagnosticImport(note) }, _t("导入修复报告")) : null,
+    h("button", { type: "button", class: "btn small", disabled: ui.notesBusy === note.id, title: ignored ? _t("恢复：同一问题再出现时重新推荐") : _t("30 天内同一问题不再推荐（明显恶化时例外）"), onclick: () => void noteDiagnosticIgnore(note, !ignored) }, ignored ? _t("取消忽略") : _t("忽略 30 天")));
 }
 async function noteDiagnosticImport(note) {
   if (ui.notesBusy) return;
@@ -395,8 +399,8 @@ async function noteDiagnosticImport(note) {
     await api(`/api/diagnostics/findings/${encodeURIComponent(note.diagnostic.findingId)}/import`, { method: "POST", body: "{}" });
     const fresh = await api(`/api/notes/${encodeURIComponent(note.id)}`);
     ui.notes = (ui.notes || []).map((n) => n.id === note.id ? { ...n, diagnostic: fresh.diagnostic } : n);
-    announce("已导入修复报告");
-  } catch (e) { announce(e.issues?.length ? `报告没通过校验：${e.issues.slice(0, 2).join("；")}` : e.message); }
+    announce(_t("已导入修复报告"));
+  } catch (e) { announce(e.issues?.length ? _t("报告没通过校验：{v1}", { v1: e.issues.slice(0, 2).join("；") }) : e.message); }
   finally { ui.notesBusy = ""; noteRenderCurrent(); }
 }
 async function noteDiagnosticIgnore(note, ignore) {
@@ -406,55 +410,55 @@ async function noteDiagnosticIgnore(note, ignore) {
     await api(`/api/diagnostics/findings/${encodeURIComponent(note.diagnostic.findingId)}/ignore`, { method: "POST", body: JSON.stringify(ignore ? { days: 30 } : { undo: true }) });
     const fresh = await api(`/api/notes/${encodeURIComponent(note.id)}`);
     ui.notes = (ui.notes || []).map((n) => n.id === note.id ? { ...n, diagnostic: fresh.diagnostic } : n);
-    announce(ignore ? "已忽略 30 天：期间同一问题不再推荐" : "已取消忽略");
-  } catch (e) { announce(`操作失败：${e.message}`); }
+    announce(ignore ? _t("已忽略 30 天：期间同一问题不再推荐") : _t("已取消忽略"));
+  } catch (e) { announce(_t("操作失败：{message}", { message: e.message })); }
   finally { ui.notesBusy = ""; noteRenderCurrent(); }
 }
 
 /** 草稿 / 编辑里的图片：上传状态、大小与移除按钮 */
 function noteDraftStatus(item) {
-  if (item.state === "local") return "待保存 · 图片尚未上传";
-  if (item.state === "uploading") return "上传中…";
+  if (item.state === "local") return _t("待保存 · 图片尚未上传");
+  if (item.state === "uploading") return _t("上传中…");
   if (item.state === "ready" && item.image) return noteFileSize(item.image.byteSize);
-  return item.error || "上传失败";
+  return item.error || _t("上传失败");
 }
 
 function noteImageDraftStrip(items, disabled, remove) {
   return h("div", { class: `notes-images${items.length ? "" : " empty"}` }, items.map((item) =>
     h("div", { class: "note-draft-image" },
-      h("button", { type: "button", class: "note-draft-thumb", "aria-label": `预览图片 ${item.name}`, title: "点击可放大查看", onclick: () => notePreviewDraft(items, item) },
+      h("button", { type: "button", class: "note-draft-thumb", "aria-label": _t("预览图片 {name}", { name: item.name }), title: _t("点击可放大查看"), onclick: () => notePreviewDraft(items, item) },
         item.state === "ready" && item.image
           ? h("img", { src: noteImageUrl(item.image, true), alt: item.name })
-          : item.preview ? h("img", { src: item.preview, alt: item.name }) : h("span", { class: "note-draft-placeholder", "aria-hidden": "true" }, "图")),
+          : item.preview ? h("img", { src: item.preview, alt: item.name }) : h("span", { class: "note-draft-placeholder", "aria-hidden": "true" }, _t("图"))),
       h("span", { class: "note-draft-name", title: item.name }, item.name),
       h("span", { class: `small${item.state === "failed" ? " warn" : " muted"}`, role: item.state === "failed" ? "alert" : null }, noteDraftStatus(item)),
-      h("button", { type: "button", class: "btn small", disabled, "aria-label": `移除图片 ${item.name}`, onclick: () => remove(item) }, item.intakeId ? "取消此次导入" : "移除"))));
+      h("button", { type: "button", class: "btn small", disabled, "aria-label": _t("移除图片 {name}", { name: item.name }), onclick: () => remove(item) }, item.intakeId ? _t("取消此次导入") : _t("移除")))));
 }
 
 /** 草稿里的文档附件：卡片显示名字与字数，点开看全文；上传中 / 失败都有明确状态。 */
 function noteDocumentDraftStrip(items, disabled, remove) {
   return h("div", { class: `notes-documents${items.length ? "" : " empty"}` }, items.map((item) =>
     h("div", { class: "note-draft-document" },
-      h("button", { type: "button", class: "note-document-open", "aria-label": `预览文档附件 ${item.name}`, onclick: (ev) => notePreviewDocument(item.document, { text: item.text, name: item.name, chars: noteDocumentChars(item) }, ev.currentTarget) },
+      h("button", { type: "button", class: "note-document-open", "aria-label": _t("预览文档附件 {name}", { name: item.name }), onclick: (ev) => notePreviewDocument(item.document, { text: item.text, name: item.name, chars: noteDocumentChars(item) }, ev.currentTarget) },
         h("span", { class: "note-document-icon", "aria-hidden": "true" }, "📄"),
         h("span", { class: "note-document-title" },
           h("span", { class: "note-draft-name", title: item.name }, item.name),
-          h("span", { class: `small${item.state === "failed" ? " warn" : " muted"}`, role: item.state === "failed" ? "alert" : null }, item.state === "uploading" ? "文档附件保存中…" : item.state === "failed" ? (item.error || "文档附件保存失败") : `Markdown · ${noteDocumentChars(item)} 字`))),
-      h("button", { type: "button", class: "btn small", disabled, "aria-label": `移除文档附件 ${item.name}`, onclick: () => remove(item) }, "移除"))));
+          h("span", { class: `small${item.state === "failed" ? " warn" : " muted"}`, role: item.state === "failed" ? "alert" : null }, item.state === "uploading" ? _t("文档附件保存中…") : item.state === "failed" ? (item.error || _t("文档附件保存失败")) : _t("Markdown · {v1} 字", { v1: noteDocumentChars(item) })))),
+      h("button", { type: "button", class: "btn small", disabled, "aria-label": _t("移除文档附件 {name}", { name: item.name }), onclick: () => remove(item) }, _t("移除")))));
 }
 
 function noteImagePicker(items, disabled) {
   const input = h("input", {
-    type: "file", accept: NOTE_IMAGE_ACCEPT, multiple: true, hidden: true, "aria-label": "添加图片",
+    type: "file", accept: NOTE_IMAGE_ACCEPT, multiple: true, hidden: true, "aria-label": _t("添加图片"),
     onchange: (ev) => { noteAddFiles(items, Array.from(ev.target.files || [])); ev.target.value = ""; }
   });
   return {
     input,
     button: h("button", {
       type: "button", class: "btn small notes-image-add", disabled: disabled || items.length >= NOTE_MAX_IMAGES,
-      title: items.length >= NOTE_MAX_IMAGES ? `最多 ${NOTE_MAX_IMAGES} 张图片` : "添加图片，或直接把图片粘贴进输入框",
+      title: items.length >= NOTE_MAX_IMAGES ? _t("最多 {NOTE_MAX_IMAGES} 张图片", { NOTE_MAX_IMAGES }) : _t("添加图片，或直接把图片粘贴进输入框"),
       onclick: () => input.click()
-    }, "＋ 图片")
+    }, _t("＋ 图片"))
   };
 }
 
@@ -472,7 +476,7 @@ function noteOperationsInvalidate() {
   ui.noteIterations = null; ui.noteIterationSummary = null; ui.notesClassificationId = null; ui.notesCalendar = null;
   // Agent 卡片的数据也随访问状态作废：重新进入时按新的权限重读，不把上一个人的会话 / 用量留在页面上。
   ui.notesAgentToday = null; ui.notesTodayWho = "human";
-  if (ui.view === 'notes') document.getElementById('main')?.replaceChildren(h('p', {class: 'field-error', role: 'alert'}, '访问状态已变化，请重新读取'));
+  if (ui.view === 'notes') document.getElementById('main')?.replaceChildren(h('p', {class: 'field-error', role: 'alert'}, _t('访问状态已变化，请重新读取')));
 }
 function noteRenderCurrent() {
   if (ui.view !== 'notes') return;
@@ -514,7 +518,7 @@ function notePatchComposer() {
   const button = form.querySelector('#notes-save-btn');
   if (button) {
     const docsBusy = docs.some(item => item.state === 'uploading'), docsFailed = docs.some(item => item.state === 'failed');
-    button.textContent = busy ? '保存中…' : '记下';
+    button.textContent = busy ? _t('保存中…') : _t('记下');
     button.disabled = busy || noteDraftBusy(items) || noteDraftBlocked(items) || docsBusy || docsFailed || (!String(ui.notesDraft || '').trim() && !noteDraftHasImage(items) && !noteDraftHasDocument(docs));
   }
   const strip = form.querySelector('.notes-images');
@@ -538,7 +542,7 @@ function noteRelationsHref(ref) { return '#/notes/relations/' + encodeURICompone
 function noteClearRelationDraft() { ui.notesRelationDraft = null; }
 function noteOpenRelatedComposer(sourceRefs) {
   if (ui.notesBusy) return;
-  if (noteComposerHasContent()) { ui.notesError = '已有草稿，请先保存或放弃，再从此条目创建'; noteRenderCurrent(); return; }
+  if (noteComposerHasContent()) { ui.notesError = _t('已有草稿，请先保存或放弃，再从此条目创建'); noteRenderCurrent(); return; }
   ui.notesRelationDraft = { sourceRefs: structuredClone(sourceRefs), idempotencyKey: noteRelationRequestKey() };
   ui.notesError = ''; ui.notesComposerOpen = true;
   if (ui.view !== 'notes') { ui.notesFocusInput = true; location.hash = '#/notes'; return; }
@@ -546,18 +550,18 @@ function noteOpenRelatedComposer(sourceRefs) {
 }
 function noteAbandonRelatedDraft() {
   if (ui.notesBusy) return;
-  if (noteComposerHasContent() && !confirm('放弃本次关联创建的草稿？')) return;
+  if (noteComposerHasContent() && !confirm(_t('放弃本次关联创建的草稿？'))) return;
   for (const item of ui.notesImages || []) noteReleaseLocalImage(item);
   ui.notesDraft = ''; delete ui.notesDraftKind; ui.notesImages = []; ui.notesDocuments = []; noteClearRelationDraft(); ui.notesComposerOpen = false; noteCloseSheet(); noteRenderCurrent();
 }
 /** 「新增子关联」：直接打开普通新建表单，只带来源；类型（笔记/待办/日程）与分类跟普通新建一样，保存后由 AI 判断。 */
 function noteRelatedMenu(ref, disabled, beforeAction) {
-  return h('button',{type:'button',class:'btn small note-related-add',disabled,onclick:()=>{beforeAction?.();noteOpenRelatedComposer([ref]);}},'新增子关联');
+  return h('button',{type:'button',class:'btn small note-related-add',disabled,onclick:()=>{beforeAction?.();noteOpenRelatedComposer([ref]);}},_t('新增子关联'));
 }
 /** 「更多」里的「新增子关联」：直接打开带来源的新建表单，类型交给 AI。 */
 function noteChildRelationMenu(note, busy) {
-  return h("button", { type: "button", role: "menuitem", class: "btn small", disabled: busy || !!note.relationError, title: note.relationError || "从这条记录继续新建，并记住来源",
-    onclick: () => { ui.notesMore = null; noteOpenRelatedComposer([{ kind: "note", noteId: note.id }]); } }, "新增子关联");
+  return h("button", { type: "button", role: "menuitem", class: "btn small", disabled: busy || !!note.relationError, title: note.relationError || _t("从这条记录继续新建，并记住来源"),
+    onclick: () => { ui.notesMore = null; noteOpenRelatedComposer([{ kind: "note", noteId: note.id }]); } }, _t("新增子关联"));
 }
 function noteRelationIcon() {
   const ns = "http://www.w3.org/2000/svg", svg = document.createElementNS(ns, "svg");
@@ -570,19 +574,19 @@ function noteRelationIcon() {
 function noteRelationBadge(note) {
   const count = Number(note.relationCount) || 0;
   if (!count && !note.relationError) return null;
-  const label = note.relationError ? "关联不可用" : `关联 ${count}${note.relationVerificationPending ? " · 待核验" : ""}`;
+  const label = note.relationError ? _t("关联不可用") : _t("关联 {count}{v2}", { count, v2: note.relationVerificationPending ? _t(" · 待核验") : "" });
   return h("li", { class: "note-session-item" },
-    h("a", { class: "note-session-link note-relation-link", href: noteRelationsHref({ kind: "note", noteId: note.id }), title: note.relationError || "查看知识图谱与演进过程" }, noteRelationIcon(), h("span", { class: "note-session-title" }, label)));
+    h("a", { class: "note-session-link note-relation-link", href: noteRelationsHref({ kind: "note", noteId: note.id }), title: note.relationError || _t("查看知识图谱与演进过程") }, noteRelationIcon(), h("span", { class: "note-session-title" }, label)));
 }
 function noteRelationActions(ref, count, error, beforeAction, pending) {
-  return h('span',{class:'note-relation-actions'},h('a',{class:'btn small note-relation-count',href:noteRelationsHref(ref),title:error || '查看知识图谱与演进过程',onclick:()=>beforeAction?.()},error?'关联不可用':`关联 ${Number(count)||0}${pending?' · 待核验':''}`),noteRelatedMenu(ref,!!error,beforeAction));
+  return h('span',{class:'note-relation-actions'},h('a',{class:'btn small note-relation-count',href:noteRelationsHref(ref),title:error || _t('查看知识图谱与演进过程'),onclick:()=>beforeAction?.()},error?_t('关联不可用'):_t("关联 {v1}{v2}", { v1: Number(count)||0, v2: pending?_t(' · 待核验'):'' })),noteRelatedMenu(ref,!!error,beforeAction));
 }
 function noteRelationComposerFields() {
   const d=ui.notesRelationDraft;if(!d)return null;
   const busy=!!ui.notesBusy;
   return h('div',{class:'notes-relation-fields'},
-    h('div',{class:'note-source-list'},d.sourceRefs.length?d.sourceRefs.map((ref,i)=>h('span',{class:'note-source-chip'},h('a',{href:noteRelationsHref(ref)},'来源：'+((ui.notes||[]).find(n=>ref.kind==='note'&&n.id===ref.noteId)?.text?.split('\n')[0]?.slice(0,60)||'来源条目')),h('button',{type:'button',class:'btn small',disabled:busy,'aria-label':'移除来源',onclick:()=>{d.sourceRefs.splice(i,1);notePatchComposer();}},'×'))):h('span',{class:'muted small'},'将创建独立条目')),
-    h('button',{type:'button',class:'btn small',disabled:busy,onclick:noteAbandonRelatedDraft},'放弃本次关联创建'));
+    h('div',{class:'note-source-list'},d.sourceRefs.length?d.sourceRefs.map((ref,i)=>h('span',{class:'note-source-chip'},h('a',{href:noteRelationsHref(ref)},_t('来源：')+((ui.notes||[]).find(n=>ref.kind==='note'&&n.id===ref.noteId)?.text?.split('\n')[0]?.slice(0,60)||_t('来源条目'))),h('button',{type:'button',class:'btn small',disabled:busy,'aria-label':_t('移除来源'),onclick:()=>{d.sourceRefs.splice(i,1);notePatchComposer();}},'×'))):h('span',{class:'muted small'},_t('将创建独立条目'))),
+    h('button',{type:'button',class:'btn small',disabled:busy,onclick:noteAbandonRelatedDraft},_t('放弃本次关联创建')));
 }
 function noteRelationCreatePayload(snapshot) {
  // 不指定类型和日程：与普通新建一致，由 AI 分类（服务端对未指定类型的新条目排队分类）
@@ -612,7 +616,7 @@ async function noteCreate(text) {
     for (const item of submittedItems) if (item.file && item.state !== 'ready') {
       await noteUploadOne(item, item.file);
       if (epoch !== noteOperationEpoch) return;
-      if (item.state !== 'ready') throw new Error(item.error || '图片上传失败，请重试');
+      if (item.state !== 'ready') throw new Error(item.error || _t('图片上传失败，请重试'));
     }
     images = noteDraftReadyIds(submittedItems);
     documents = noteDraftDocumentIds(submittedDocs);
@@ -666,7 +670,7 @@ async function noteCreate(text) {
 
 /** 平台统一北京时间：AI 换算「明天下午 3 点」这类相对时间用，不跟随浏览器时区。 */
 function noteTimeZone() {
-  return typeof NOTE_PLATFORM_TIME_ZONE === "string" ? NOTE_PLATFORM_TIME_ZONE : "Asia/Shanghai";
+  return typeof noteZone === "function" ? noteZone() : "Asia/Shanghai";
 }
 
 /** 本地替换一条记录（保留关联会话），并同步刚记下那条的跟踪副本。 */
@@ -800,12 +804,12 @@ async function noteSetPinned(targets, pinned, message) {
 
 function noteTogglePin(note) {
   const next = !note.pinned;
-  return noteSetPinned([note], next, next ? "已置顶：会排在今日推荐最前面" : "已取消置顶");
+  return noteSetPinned([note], next, next ? _t("已置顶：会排在今日推荐最前面") : _t("已取消置顶"));
 }
 
 /** 今日卡片上的图钉直接取消置顶：置顶推荐可能由多条来源合成，一并取消这些来源的置顶。 */
 function noteUnpinToday(targets) {
-  return noteSetPinned(targets, false, "已取消置顶");
+  return noteSetPinned(targets, false, _t("已取消置顶"));
 }
 
 let noteKindFollowFlight = null;
@@ -880,29 +884,29 @@ function noteKindResultRow(note, latest, showRef) {
   const rowAttrs = latest ? { id: "notes-kind-result" } : { "data-note-id": note.id };
   const busy = ui.notesBusy === note.id;
   const kind = noteDisplayKind(note);
-  const dismiss = h("button", { type: "button", class: "notes-kind-result-close", "aria-label": "关闭归类提示", title: "关闭", onclick: () => { noteUntrackCreated(note.id); noteSyncKindResult(); } }, "×");
+  const dismiss = h("button", { type: "button", class: "notes-kind-result-close", "aria-label": _t("关闭归类提示"), title: _t("关闭"), onclick: () => { noteUntrackCreated(note.id); noteSyncKindResult(); } }, "×");
   if (note.kindPending) {
     return h("div", { ...rowAttrs, class: "notes-kind-result pending", role: "status" },
-      h("span", { class: "notes-kind-spinner", "aria-hidden": "true" }), h("span", { class: "notes-kind-result-text" }, showRef ? h("span", { class: "notes-kind-result-ref" }, `「${noteKindResultRef(note)}」`) : null, showRef ? "AI 正在判断类型…" : "已记下，AI 正在判断是笔记、待办还是日程…"), dismiss);
+      h("span", { class: "notes-kind-spinner", "aria-hidden": "true" }), h("span", { class: "notes-kind-result-text" }, showRef ? h("span", { class: "notes-kind-result-ref" }, `「${noteKindResultRef(note)}」`) : null, showRef ? _t("AI 正在判断类型…") : _t("已记下，AI 正在判断是笔记、待办还是日程…")), dismiss);
   }
   const label = NOTE_KIND_LABEL[kind];
   const actions = [];
-  if (kind === "event") actions.push(h("button", { type: "button", class: "notes-kind-result-action", disabled: busy, "data-key": "notes-kind-result-calendar", onclick: () => noteOpenNoteInCalendar(note) }, "在日历中查看"));
-  if (kind !== "note") actions.push(h("button", { type: "button", class: "notes-kind-result-action", disabled: busy, onclick: () => void noteChangeKind(note, { kind: "note" }) }, "改为笔记"));
-  if (kind !== "todo") actions.push(h("button", { type: "button", class: "notes-kind-result-action", disabled: busy, onclick: () => void noteChangeKind(note, { kind: "todo" }) }, kind === "event" ? "改为待办（去掉时间）" : "改为待办"));
-  const by = note.kindSource === "user" ? "已改为" : note.kindSource === "ai" ? "AI 已归入" : "已按";
+  if (kind === "event") actions.push(h("button", { type: "button", class: "notes-kind-result-action", disabled: busy, "data-key": "notes-kind-result-calendar", onclick: () => noteOpenNoteInCalendar(note) }, _t("在日历中查看")));
+  if (kind !== "note") actions.push(h("button", { type: "button", class: "notes-kind-result-action", disabled: busy, onclick: () => void noteChangeKind(note, { kind: "note" }) }, _t("改为笔记")));
+  if (kind !== "todo") actions.push(h("button", { type: "button", class: "notes-kind-result-action", disabled: busy, onclick: () => void noteChangeKind(note, { kind: "todo" }) }, kind === "event" ? _t("改为待办（去掉时间）") : _t("改为待办")));
+  const by = note.kindSource === "user" ? _t("已改为") : note.kindSource === "ai" ? _t("AI 已归入") : _t("已按");
   return h("div", { ...rowAttrs, class: `notes-kind-result kind-${kind}`, role: "status", "data-kind": kind },
     h("span", { class: "notes-kind-result-text" },
       // 一次连记几条时，用正文开头区分每行说的是哪一条
       showRef ? h("span", { class: "notes-kind-result-ref" }, `「${noteKindResultRef(note)}」`) : null,
-      `${by}「${label}」`, kind === "event" ? h("span", { class: "muted" }, ` · ${noteScheduleLabel(note.schedule)}`) : null,
-      !note.kindSource ? h("span", { class: "muted" }, "保存（AI 未能判断）") : null),
+      _t("{by}「{label}」", { by, label }), kind === "event" ? h("span", { class: "muted" }, ` · ${noteScheduleLabel(note.schedule)}`) : null,
+      !note.kindSource ? h("span", { class: "muted" }, _t("保存（AI 未能判断）")) : null),
     h("span", { class: "notes-kind-result-actions" }, ...actions), dismiss);
 }
 
 function noteKindResultRef(note) {
   const first = String(note.text || "").split("\n")[0].trim();
-  return first.length > 12 ? first.slice(0, 12) + "…" : first || "图片记录";
+  return first.length > 12 ? first.slice(0, 12) + "…" : first || _t("图片记录");
 }
 
 function noteSyncKindResult() {
@@ -916,7 +920,7 @@ function noteSyncKindResult() {
  * 才在行内标一个「判断中…」，让这条记录的状态不至于凭空消失。
  */
 function noteKindPendingBadge(note) {
-  return note.kindPending ? h("span", { class: "note-kind-chip pending", title: "AI 正在判断类型" }, "判断中…") : null;
+  return note.kindPending ? h("span", { class: "note-kind-chip pending", title: _t("AI 正在判断类型") }, _t("判断中…")) : null;
 }
 
 /* ------------------------------ 今天卡片：日程 + 推荐 ------------------------------ */
@@ -934,11 +938,11 @@ function noteUpcomingDay(event) {
   if (!key) return "";
   const todayKey = noteDateKey(new Date());
   const diff = Math.round((Date.parse(`${key}T00:00:00Z`) - Date.parse(`${todayKey}T00:00:00Z`)) / 86400000);
-  if (diff <= 0) return "今天";
-  if (diff === 1) return "明天";
-  if (diff === 2) return "后天";
-  const parts = noteBeijingParts(`${key}T00:00:00+08:00`);
-  return `${parts.month} 月 ${parts.day} 日`;
+  if (diff <= 0) return _t("今天");
+  if (diff === 1) return _t("明天");
+  if (diff === 2 && !noteEn()) return "后天"; // i18n-ok: 英文没有「后天」的习惯说法，直接写日期
+  const [, month, day] = key.split("-").map(Number);
+  return noteMonthDayText(month, day);
 }
 
 // 日程行只看未来 48 小时（含正在进行的）的前 3 个；更远的去日历看。
@@ -970,9 +974,9 @@ function notePinIcon(className = "notes-rec-pin") {
 /** 今日推荐里的置顶标记：替换序号；传 onUnpin 时就是可直接点击取消置顶的图钉按钮。 */
 function notePinnedBadge({ onUnpin, pending = false } = {}) {
   const className = `note-iteration-priority notes-rec-badge pinned${pending ? " is-busy" : ""}`;
-  const content = [notePinIcon(), h("span", { class: "sr-only" }, "置顶")];
-  if (!onUnpin) return h("span", { class: className, "data-pinned": "true", title: "置顶", "aria-label": "置顶" }, ...content);
-  const label = pending ? "取消置顶中" : "取消置顶";
+  const content = [notePinIcon(), h("span", { class: "sr-only" }, _t("置顶"))];
+  if (!onUnpin) return h("span", { class: className, "data-pinned": "true", title: _t("置顶"), "aria-label": _t("置顶") }, ...content);
+  const label = pending ? _t("取消置顶中") : _t("取消置顶");
   return h("button", {
     type: "button", class: `${className} pinned-toggle`, disabled: !!ui.notesBusy || pending,
     "data-pinned": "true", title: label, "aria-label": label, "aria-busy": pending ? "true" : null,
@@ -1013,16 +1017,16 @@ function noteTaskPinnedAt(task, pinnedNotes) {
 /** 置顶的笔记 / 待办直接混在推荐列表里：标题只是文字（不可点），和处理推荐一样走右侧「处理」弹窗。 */
 function notePinnedNoteRow(note) {
   const kind = noteDisplayKind(note);
-  const text = String(note.text || "").trim() || "（图片记录）";
+  const text = String(note.text || "").trim() || _t("（图片记录）");
   return h("li", { class: "notes-rec-item notes-rec-pinned-note", "data-note-id": note.id, "data-pinned": "true" },
     notePinnedBadge({ onUnpin: () => void noteUnpinToday([note]), pending: notePinPendingState(note.id) === "unpinning" }),
-    h("span", { class: "notes-rec-title", title: `置顶的${NOTE_KIND_LABEL[kind]}：${text}` },
+    h("span", { class: "notes-rec-title", title: _t("置顶的{v1}：{text}", { v1: NOTE_KIND_LABEL[kind], text }) },
       h("span", { class: "notes-rec-title-text" }, text)),
     h("button", {
       type: "button", class: "btn small notes-rec-more", "data-key": `notes-rec-more-${note.id}`,
-      disabled: !!ui.notesBusy, "aria-haspopup": "dialog", "aria-label": `处理置顶的${NOTE_KIND_LABEL[kind]}：${text}`, title: "处理这条置顶记录：取消置顶或发起对话",
+      disabled: !!ui.notesBusy, "aria-haspopup": "dialog", "aria-label": _t("处理置顶的{v1}：{text}", { v1: NOTE_KIND_LABEL[kind], text }), title: _t("处理这条置顶记录：取消置顶或发起对话"),
       onclick: () => noteOpenPinnedPop(note)
-    }, "处理"));
+    }, _t("处理")));
 }
 
 /* 刚发起会话的推荐：新快照回来之前先留在列表里显示「刷新中…」。
@@ -1076,24 +1080,24 @@ function noteTaskRecRow(task, index, pinned, pinnedNotes = []) {
     // 标题只是文字：不再能点开，完整需求走右侧「处理」弹窗（标题的 title 提示仍保留）
     h("span", {
       class: "notes-rec-title",
-      title: `${pinned ? "置顶 · " : ""}${task.title}\n${task.noteIds.length > 1 ? `${task.noteIds.length} 条待办` : "单条待办"}${task.rank?.reasons?.length ? ` · ${task.rank.reasons.join(" · ")}` : ""}`
+      title: `${pinned ? _t("置顶 · ") : ""}${task.title}\n${task.noteIds.length > 1 ? _t("{length} 条待办", { length: task.noteIds.length }) : _t("单条待办")}${task.rank?.reasons?.length ? ` · ${task.rank.reasons.join(" · ")}` : ""}`
     }, h("span", { class: "notes-rec-title-text" }, task.title)),
     refreshing
-      ? h("span", { class: "notes-rec-refreshing", role: "status" }, noteActionSpinner(), "刷新中…")
+      ? h("span", { class: "notes-rec-refreshing", role: "status" }, noteActionSpinner(), _t("刷新中…"))
       : h("button", {
         type: "button", class: "btn small notes-rec-more", "data-key": `notes-rec-more-${task.id}`,
         disabled: !!ui.noteIterationBusy || !!task.launch, "aria-busy": ownBusy ? "true" : null,
-        "aria-haspopup": "dialog", "aria-label": `处理推荐任务：${task.title}`, title: "处理这条推荐：忽略或发起迭代对话",
+        "aria-haspopup": "dialog", "aria-label": _t("处理推荐任务：{title}", { title: task.title }), title: _t("处理这条推荐：忽略或发起迭代对话"),
         onclick: () => noteOpenRecPop(task)
-      }, ownBusy ? noteActionSpinner() : "处理"));
+      }, ownBusy ? noteActionSpinner() : _t("处理")));
 }
 
 /** 已经不在摘要里的发起任务：仍占一行显示「刷新中…」，等推荐快照刷新完再移走。 */
 function noteTaskLaunchRefreshingRow(entry) {
   return h("li", { class: "notes-rec-item notes-rec-launching", "data-iteration-id": entry.id, "data-refreshing": "true", "aria-busy": "true" },
     noteRecBadge(entry, 0, !!entry.pinned),
-    h("span", { class: "notes-rec-title", title: `${entry.title}（正在刷新推荐）` }, h("span", { class: "notes-rec-title-text" }, entry.title)),
-    h("span", { class: "notes-rec-refreshing", role: "status" }, noteActionSpinner(), "刷新中…"));
+    h("span", { class: "notes-rec-title", title: _t("{title}（正在刷新推荐）", { title: entry.title }) }, h("span", { class: "notes-rec-title-text" }, entry.title)),
+    h("span", { class: "notes-rec-refreshing", role: "status" }, noteActionSpinner(), _t("刷新中…")));
 }
 
 /** 处理弹窗：把标题、目标、需求、来源待办一起摊开，底部再放「忽略 / 发起迭代对话」。 */
@@ -1122,7 +1126,7 @@ function noteOpenRecPopShell({ title, badge, body, actions, focus }) {
       h("header", { class: "notes-rec-pop-head" },
         badge || null,
         h("h2", { id: titleId }, title),
-        h("button", { type: "button", class: "btn small", "data-key": "notes-rec-pop-close", "aria-label": "关闭", title: "关闭", onclick: () => noteCloseRecPop() }, "关闭")),
+        h("button", { type: "button", class: "btn small", "data-key": "notes-rec-pop-close", "aria-label": _t("关闭"), title: _t("关闭"), onclick: () => noteCloseRecPop() }, _t("关闭"))),
       ...(body || []).filter(Boolean)),
     h("footer", { class: "notes-rec-pop-actions" }, ...(actions || []).filter(Boolean)));
   // 点遮罩 / 按 Esc 关闭：Esc 走 cancel，点外面走 click 命中 dialog 自身。
@@ -1143,36 +1147,36 @@ function noteOpenRecPop(task) {
   // 单条待办的目标与「需求」常常是同一句：弹窗里不重复摆两遍。
   const scope = (task.scope || []).filter(v => { const text = String(v ?? "").trim(); return text && text !== goal; });
   const sources = (task.sources || []).map(n => {
-    const text = String(n.text || "").trim() || "图片需求";
+    const text = String(n.text || "").trim() || _t("图片需求");
     const images = n.images?.length || 0;
-    return images ? `${text}（${images} 张图片）` : text;
+    return images ? _t("{text}（{images} 张图片）", { text, images }) : text;
   });
-  const meta = [task.rank?.priority ? `优先推荐 ${task.rank.priority}` : null,
-    task.noteIds.length > 1 ? `${task.noteIds.length} 条待办` : "单条待办",
+  const meta = [task.rank?.priority ? _t("优先推荐 {priority}", { priority: task.rank.priority }) : null,
+    task.noteIds.length > 1 ? _t("{length} 条待办", { length: task.noteIds.length }) : _t("单条待办"),
     ...(task.rank?.reasons || [])].filter(Boolean).join(" · ");
   const more = []
-    .concat(task.order?.length ? [`分期：${task.order.join("；")}`] : [])
-    .concat(task.acceptance?.length ? [`验收：${task.acceptance.join("；")}`] : []);
+    .concat(task.order?.length ? [_t("分期：{v1}", { v1: task.order.join("；") })] : [])
+    .concat(task.acceptance?.length ? [_t("验收：{v1}", { v1: task.acceptance.join("；") })] : []);
   const ignore = () => {
     noteCloseRecPop({ restoreFocus: false });
-    void noteIterationAct(`/api/note-iterations/${encodeURIComponent(task.id)}/ignore`, { revision: task.revision }, { taskId: task.id, label: "忽略", success: "已忽略，后面的推荐已前移" });
+    void noteIterationAct(`/api/note-iterations/${encodeURIComponent(task.id)}/ignore`, { revision: task.revision }, { taskId: task.id, label: _t("忽略"), success: _t("已忽略，后面的推荐已前移") });
   };
   const launch = () => { noteCloseRecPop({ restoreFocus: false }); void noteStartIteration(task); };
-  const launchButton = h("button", { type: "button", class: "btn primary notes-rec-pop-launch", "data-key": "notes-rec-pop-launch", disabled: busy || pending, onclick: launch }, "发起迭代对话");
+  const launchButton = h("button", { type: "button", class: "btn primary notes-rec-pop-launch", "data-key": "notes-rec-pop-launch", disabled: busy || pending, onclick: launch }, _t("发起迭代对话"));
   noteOpenRecPopShell({
     title: task.title,
     badge: noteRecBadge(task, 0, !!task.pinned),
     body: [
       h("p", { class: "muted small notes-rec-pop-meta" }, meta),
       goal ? h("p", { class: "notes-rec-pop-goal" }, goal) : null,
-      task.noteIds.length > 1 && task.mergeReason ? h("p", { class: "muted small notes-rec-pop-meta" }, `合并理由：${task.mergeReason}`) : null,
-      noteRecPopSection("需求", scope),
-      noteRecPopSection("来源待办", sources),
-      more.length ? h("details", { class: "notes-rec-pop-more" }, h("summary", {}, "交付与验收"), h("ul", {}, more.map(v => h("li", {}, v)))) : null
+      task.noteIds.length > 1 && task.mergeReason ? h("p", { class: "muted small notes-rec-pop-meta" }, _t("合并理由：{mergeReason}", { mergeReason: task.mergeReason })) : null,
+      noteRecPopSection(_t("需求"), scope),
+      noteRecPopSection(_t("来源待办"), sources),
+      more.length ? h("details", { class: "notes-rec-pop-more" }, h("summary", {}, _t("交付与验收")), h("ul", {}, more.map(v => h("li", {}, v)))) : null
     ],
     actions: [
-      h("button", { type: "button", class: "notes-rec-pop-link", "data-key": "notes-rec-pop-full", onclick: () => { const id = task.id; noteCloseRecPop({ restoreFocus: false }); noteOpenRecommendation(id); } }, "查看完整需求 ›"),
-      h("button", { type: "button", class: "btn small notes-rec-pop-ignore", "data-key": "notes-rec-pop-ignore", disabled: busy || pending, title: "忽略这份推荐，后面的推荐前移；行为会用于每天 03:00 的排序校准", onclick: ignore }, "忽略"),
+      h("button", { type: "button", class: "notes-rec-pop-link", "data-key": "notes-rec-pop-full", onclick: () => { const id = task.id; noteCloseRecPop({ restoreFocus: false }); noteOpenRecommendation(id); } }, _t("查看完整需求 ›")),
+      h("button", { type: "button", class: "btn small notes-rec-pop-ignore", "data-key": "notes-rec-pop-ignore", disabled: busy || pending, title: _t("忽略这份推荐，后面的推荐前移；行为会用于每天 03:00 的排序校准"), onclick: ignore }, _t("忽略")),
       launchButton
     ],
     focus: launchButton
@@ -1185,29 +1189,29 @@ function noteOpenPinnedPop(note) {
   const text = String(note.text || "").trim();
   const unpinning = notePinPendingState(note.id) === "unpinning";
   const images = (note.images || []).length;
-  const meta = ["置顶", NOTE_KIND_LABEL[kind], note.schedule ? noteScheduleLabel(note.schedule) : "", note.createdAt ? `记于 ${noteStamp(note.createdAt)}` : ""].filter(Boolean).join(" · ");
+  const meta = [_t("置顶"), NOTE_KIND_LABEL[kind], note.schedule ? noteScheduleLabel(note.schedule) : "", note.createdAt ? _t("记于 {v1}", { v1: noteStamp(note.createdAt) }) : ""].filter(Boolean).join(" · ");
   // 标题取第一行（与列表行一致），正文只在多行时补一份，不把同一句话摆两遍。
   const lines = text.split("\n");
   const lead = lines.length > 1 ? text : "";
   const talkButton = h("button", {
     type: "button", class: "btn primary notes-rec-pop-launch", "data-key": "notes-rec-pop-launch", disabled: !!ui.notesBusy,
-    title: "把这条记录引用到新建会话", onclick: () => { noteCloseRecPop({ restoreFocus: false }); noteStartConversation(note); }
-  }, "发起对话");
+    title: _t("把这条记录引用到新建会话"), onclick: () => { noteCloseRecPop({ restoreFocus: false }); noteStartConversation(note); }
+  }, _t("发起对话"));
   noteOpenRecPopShell({
-    title: lines[0] || "（图片记录）",
+    title: lines[0] || _t("（图片记录）"),
     badge: notePinnedBadge({}),
     body: [
       h("p", { class: "muted small notes-rec-pop-meta" }, meta),
       lead ? h("p", { class: "notes-rec-pop-goal" }, lead) : null,
-      images ? h("p", { class: "muted small notes-rec-pop-meta" }, `附带 ${images} 张图片`) : null
+      images ? h("p", { class: "muted small notes-rec-pop-meta" }, _t("附带 {images} 张图片", { images })) : null
     ],
     actions: [
-      h("button", { type: "button", class: "notes-rec-pop-link", "data-key": "notes-rec-pop-record", onclick: () => { noteCloseRecPop({ restoreFocus: false }); noteOpenNoteRecords(note.id, kind); } }, "查看记录 ›"),
+      h("button", { type: "button", class: "notes-rec-pop-link", "data-key": "notes-rec-pop-record", onclick: () => { noteCloseRecPop({ restoreFocus: false }); noteOpenNoteRecords(note.id, kind); } }, _t("查看记录 ›")),
       h("button", {
         type: "button", class: "btn small notes-rec-pop-ignore", "data-key": "notes-rec-pop-unpin",
         disabled: !!ui.notesBusy || unpinning, "aria-busy": unpinning ? "true" : null,
-        title: "取消置顶：不再排在今日推荐最前面", onclick: () => { noteCloseRecPop({ restoreFocus: false }); void noteUnpinToday([note]); }
-      }, unpinning ? "取消置顶中…" : "取消置顶"),
+        title: _t("取消置顶：不再排在今日推荐最前面"), onclick: () => { noteCloseRecPop({ restoreFocus: false }); void noteUnpinToday([note]); }
+      }, unpinning ? _t("取消置顶中…") : _t("取消置顶")),
       talkButton
     ],
     focus: talkButton
@@ -1221,26 +1225,26 @@ function noteCountdown(event, now = Date.now()) {
   if (event.allDay) {
     const key = noteDateKey(event.start), todayKey = noteDateKey(new Date(now));
     const days = Math.round((Date.parse(`${key}T00:00:00Z`) - Date.parse(`${todayKey}T00:00:00Z`)) / 86400000);
-    return days <= 0 ? "今天" : `${days} 天后`;
+    return days <= 0 ? _t("今天") : _t("{days} 天后", { days });
   }
   const diff = start.getTime() - now;
-  if (diff <= 0) return "进行中";
+  if (diff <= 0) return _t("进行中");
   const minutes = Math.ceil(diff / 60000);
-  if (minutes < 60) return `${minutes} 分钟后`;
+  if (minutes < 60) return _t("{minutes} 分钟后", { minutes });
   const hours = Math.floor(minutes / 60), rest = minutes % 60;
-  if (hours < 24) return rest ? `${hours} 小时 ${rest} 分后` : `${hours} 小时后`;
-  return `${Math.floor(hours / 24)} 天后`;
+  if (hours < 24) return rest ? _t("{hours} 小时 {rest} 分后", { hours, rest }) : _t("{hours} 小时后", { hours });
+  return _t("{v1} 天后", { v1: Math.floor(hours / 24) });
 }
 
 function noteUpcomingRow(event, scope = "human") {
   const day = noteUpcomingDay(event), time = noteCalendarEventTime(event), countdown = noteCountdown(event);
-  const calendarName = scope === "agent" ? "Agent 日历" : "日历";
+  const calendarName = scope === "agent" ? _t("Agent 日历") : _t("日历");
   const reminding = noteEventReminding(event);
-  const remindText = reminding ? `，${noteReminderWhenLabel(reminding.at)} 提醒（${reminding.label}）` : "";
+  const remindText = reminding ? _t("，{v1} 提醒（{label}）", { v1: noteReminderWhenLabel(reminding.at), label: reminding.label }) : "";
   return h("li", { class: "notes-upcoming-item" },
     h("button", {
-      type: "button", class: `notes-upcoming-card${countdown === "进行中" ? " ongoing" : ""}${reminding ? " reminding" : ""}`, "data-note-id": event.noteId || "",
-      "aria-label": `${event.title}，${day} ${time}${countdown ? `，${countdown}` : ""}${remindText}，在${calendarName}中查看`, title: `${day} ${time}${remindText} · 在${calendarName}中查看`,
+      type: "button", class: `notes-upcoming-card${countdown === _t("进行中") ? " ongoing" : ""}${reminding ? " reminding" : ""}`, "data-note-id": event.noteId || "",
+      "aria-label": _t("{title}，{day} {time}{v4}{remindText}，在{calendarName}中查看", { title: event.title, day, time, v4: countdown ? `${_t("，")}${countdown}` : "", remindText, calendarName }), title: _t("{day} {time}{remindText} · 在{calendarName}中查看", { day, time, remindText, calendarName }),
       onclick: () => noteOpenEventInCalendar(event, { scope })
     },
       h("span", { class: "notes-upcoming-when" },
@@ -1266,54 +1270,36 @@ function noteUpcomingSection() {
   const soon = [...localSoon, ...external].sort((a, b) => startMs(a) - startMs(b) || String(a.title).localeCompare(String(b.title)));
   const shown = soon.slice(0, NOTE_TODAY_EVENT_LIMIT);
   const rest = Math.max(0, Math.max(st.total || 0, (st.events || []).length) - localSoon.length) + (soon.length - shown.length);
-  return h("section", { id: "notes-upcoming", class: "notes-today-row notes-upcoming", "aria-label": "最近日程" },
+  return h("section", { id: "notes-upcoming", class: "notes-today-row notes-upcoming", "aria-label": _t("最近日程") },
     h("div", { class: "notes-today-row-head" },
       h("div", { class: "notes-today-row-heading" },
         h("button", {
           type: "button", class: "notes-today-cal", "data-key": "notes-today-calendar",
-          "aria-label": "日历", title: "打开日历", "aria-haspopup": "dialog",
+          "aria-label": _t("日历"), title: _t("打开日历"), "aria-haspopup": "dialog",
           onclick: () => noteOpenCalendarFor("human")
         }, noteTodayHeadingIcon("calendar")),
-        h("h3", { class: "notes-today-row-title" }, "日程")),
+        h("h3", { class: "notes-today-row-title" }, _t("日程"))),
       // 「更多」常驻：48 小时内没有日程、或刚好都在前三张里时也要有进日历的入口，不随数量时有时无。
       h("button", {
         type: "button", class: "notes-upcoming-more notes-module-more", "data-key": "notes-upcoming-more",
-        "aria-haspopup": "dialog", title: "打开日历，查看全部日程",
-        "aria-label": rest > 0 ? `更多日程（另有 ${rest} 个），打开日历` : "更多日程，打开日历",
+        "aria-haspopup": "dialog", title: _t("打开日历，查看全部日程"),
+        "aria-label": rest > 0 ? _t("更多日程（另有 {rest} 个），打开日历", { rest }) : _t("更多日程，打开日历"),
         onclick: () => noteOpenCalendarFor("human")
-      }, rest > 0 ? `更多 ${rest} 个 ›` : "更多 ›")),
+      }, rest > 0 ? _t("更多 {rest} 个 ›", { rest }) : _t("更多 ›"))),
     shown.length
       ? h("ol", { class: "notes-upcoming-list" }, shown.map(noteUpcomingRow))
       : h("span", { class: "muted small notes-today-empty" },
-        !st.loaded && !st.error ? "正在读取日程…"
-          : st.error ? `日程读取失败：${st.error}`
-          : "未来 48 小时没有日程"),
+        !st.loaded && !st.error ? _t("正在读取日程…")
+          : st.error ? _t("日程读取失败：{error}", { error: st.error })
+          : _t("未来 48 小时没有日程")),
     notePendingScheduleList());
 }
 
 /* ------------------------- 待定日程：已判定为日程、只差一个起算日期 ------------------------- */
 
-const NOTE_PENDING_REPEAT_UNIT = { daily: "天", weekly: "周", monthly: "个月", yearly: "年" };
-
-/** 「每 90 天」这种周期说法；没给周期只说明还差日期。 */
-function notePendingRepeatText(pending) {
-  const repeat = pending && pending.repeat;
-  if (!repeat) return "";
-  if (repeat.lunar) return repeat.freq === "yearly" ? "每年（农历）" : "每月（农历）";
-  const interval = repeat.interval || 1;
-  const unit = NOTE_PENDING_REPEAT_UNIT[repeat.freq] || "天";
-  return interval === 1 ? `每${unit}` : `每 ${interval} ${unit}`;
-}
-
-/** 这条待定日程在等什么（一句话）。 */
-function notePendingText(pending) {
-  if (pending && pending.hint) return pending.hint;
-  const every = notePendingRepeatText(pending);
-  return every ? `${every}一次，还差第一次的日期` : "日程还差一个起算日期";
-}
 
 function notePendingTitle(entry) {
-  return String(entry?.text || "").split("\n").find((line) => line.trim())?.slice(0, 80) || "（图片记录）";
+  return String(entry?.text || "").split("\n").find((line) => line.trim())?.slice(0, 80) || _t("（图片记录）");
 }
 
 /** 今日卡片「日程」模块底下的一行：待定日程不占日历，但也不能看不见。 */
@@ -1322,22 +1308,22 @@ function notePendingScheduleList() {
   if (!pending.length) return null;
   return h("div", { class: "notes-pending-block" },
     h("div", { class: "notes-pending-head" },
-      h("span", { class: "notes-pending-title" }, "待定时间"),
+      h("span", { class: "notes-pending-title" }, _t("待定时间")),
       h("span", { class: "notes-pending-count muted small" }, String(pending.length)),
       h("button", {
         type: "button", class: "notes-pending-all", "data-key": "notes-pending-all",
-        title: "逐条补一个起算日期", "aria-label": `补日期（${pending.length} 条待定日程）`,
+        title: _t("逐条补一个起算日期"), "aria-label": _t("补日期（{length} 条待定日程）", { length: pending.length }),
         onclick: () => void noteOpenPendingSchedule()
-      }, "补日期")),
-    h("ul", { class: "notes-pending-list", "aria-label": "待定时间的日程" }, pending.map((entry) =>
+      }, _t("补日期"))),
+    h("ul", { class: "notes-pending-list", "aria-label": _t("待定时间的日程") }, pending.map((entry) =>
       h("li", { class: "notes-pending-item" },
         h("button", {
           type: "button", class: "notes-pending-card", "data-note-id": entry.id, "data-pending-note": entry.id,
-          "aria-label": `${notePendingTitle(entry)}，${notePendingText(entry.pending)}，补日期`,
+          "aria-label": _t("{v1}，{v2}，补日期", { v1: notePendingTitle(entry), v2: notePendingText(entry.pending) }),
           title: notePendingText(entry.pending),
           onclick: () => void noteOpenPendingSchedule(entry.id)
         },
-          h("span", { class: "notes-pending-when", "aria-hidden": "true" }, "待定"),
+          h("span", { class: "notes-pending-when", "aria-hidden": "true" }, _t("待定")),
           h("span", { class: "notes-pending-note" }, notePendingTitle(entry)),
           h("span", { class: "notes-pending-hint" }, notePendingText(entry.pending)))))));
 }
@@ -1349,15 +1335,15 @@ function notePendingScheduleList() {
 function notePendingScheduleDialog(focusId) {
   const pending = noteUpcomingState().pending || [];
   if (!pending.length) return;
-  const heading = h("h2", { id: "notes-pending-title" }, focusId ? "补一个起算日期" : "待定时间的日程");
+  const heading = h("h2", { id: "notes-pending-title" }, focusId ? _t("补一个起算日期") : _t("待定时间的日程"));
   const status = h("p", { class: "notes-pending-status muted small", role: "status", hidden: true });
   const rows = new Map();
   const body = h("div", { class: "notes-pending-dialog-body" }, pending.map((entry) => {
     const suggested = entry.pending?.suggest || "";
     const input = h("input", {
-      type: "date", class: "notes-pending-date", value: suggested, "aria-label": `${notePendingTitle(entry)} 的起算日期`
+      type: "date", class: "notes-pending-date", value: suggested, "aria-label": _t("{v1} 的起算日期", { v1: notePendingTitle(entry) })
     });
-    const submit = h("button", { type: "button", class: "btn small primary notes-pending-submit" }, "设为日程");
+    const submit = h("button", { type: "button", class: "btn small primary notes-pending-submit" }, _t("设为日程"));
     const error = h("p", { class: "field-error small", role: "alert", hidden: true });
     const row = h("div", { class: "notes-pending-row", "data-pending-row": entry.id },
       h("p", { class: "notes-pending-row-text" }, notePendingTitle(entry)),
@@ -1368,19 +1354,19 @@ function notePendingScheduleDialog(focusId) {
     const apply = async () => {
       const start = String(input.value || "").trim();
       error.hidden = true;
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(start)) { error.textContent = "请选一个日期"; error.hidden = false; return; }
-      submit.disabled = true; input.disabled = true; submit.textContent = "保存中…";
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(start)) { error.textContent = _t("请选一个日期"); error.hidden = false; return; }
+      submit.disabled = true; input.disabled = true; submit.textContent = _t("保存中…");
       try {
         await api(`/api/notes/${encodeURIComponent(entry.id)}/schedule`, { method: "POST", body: JSON.stringify({ start }) });
       } catch (e) {
-        submit.disabled = false; input.disabled = false; submit.textContent = "设为日程";
-        error.textContent = e?.message || "保存失败，请稍后重试"; error.hidden = false;
+        submit.disabled = false; input.disabled = false; submit.textContent = _t("设为日程");
+        error.textContent = e?.message || _t("保存失败，请稍后重试"); error.hidden = false;
         return;
       }
       row.remove();
       rows.delete(entry.id);
       status.hidden = false;
-      status.textContent = `已设为日程：${notePendingTitle(entry)}`;
+      status.textContent = _t("已设为日程：{v1}", { v1: notePendingTitle(entry) });
       void noteRefreshPendingSurfaces();
       if (!rows.size) { close(); noteAnnouncePendingAdded(entry); }
     };
@@ -1389,7 +1375,7 @@ function notePendingScheduleDialog(focusId) {
     rows.set(entry.id, row);
     return row;
   }));
-  const closeButton = h("button", { type: "button", class: "btn notes-pending-close", "data-key": "notes-pending-close" }, "关闭");
+  const closeButton = h("button", { type: "button", class: "btn notes-pending-close", "data-key": "notes-pending-close" }, _t("关闭"));
   const dialog = h("dialog", { class: "notes-pending-dialog", "aria-labelledby": "notes-pending-title", closedby: "any" },
     h("div", { class: "notes-pending-dialog-head" }, heading), status, body,
     h("div", { class: "notes-pending-dialog-actions" }, closeButton));
@@ -1424,7 +1410,7 @@ async function noteRefreshPendingSurfaces() {
 
 /** 补完最后一条：把结果说清楚（关掉弹窗后不再有可见反馈）。 */
 function noteAnnouncePendingAdded(entry) {
-  noteAnswer(`${notePendingTitle(entry)} 已设为日程`);
+  noteAnswer(_t("{v1} 已设为日程", { v1: notePendingTitle(entry) }));
 }
 
 /** 轻量状态提示（不抢焦点）：屏幕阅读器与可见提示共用一句话。 */
@@ -1447,7 +1433,7 @@ function noteAnswer(message) {
 // 人的日历不含 Agent 日程，Agent 卡片的「更多」进入只看 Agent 的日历。
 
 const NOTE_AGENT_ACTIVE_STATUS = new Set(["creating", "running", "waiting-input", "stopping"]);
-const NOTE_AGENT_RUNTIME_ORDER = ["pi", "claude-code", "codex", "antigravity", "qodercn"];
+const NOTE_AGENT_RUNTIME_ORDER = ["pi", "codex", "antigravity", "qodercn"];
 const NOTE_RUNTIME_LABEL = { pi: "Pi", codex: "Codex", "claude-code": "Claude", antigravity: "Antigravity", qodercn: "QoderCN" };
 const NOTE_AGENT_READ_TIMEOUT_MS = 8000;
 
@@ -1463,7 +1449,7 @@ function noteRuntimeLabel(kind) {
 
 /** 统计行里的短名：Pi / Claude / Codex，放得下分项；未知来源写「未知」。 */
 function noteRuntimeShort(kind) {
-  if (!kind || kind === "unknown") return "未知";
+  if (!kind || kind === "unknown") return _t("未知");
   return NOTE_RUNTIME_LABEL[kind] || noteRuntimeLabel(kind);
 }
 
@@ -1478,8 +1464,10 @@ function noteAgentTodayState() {
 /** token 数量压缩：亿 / 万，不足一万直接给原数（避免出现「0.0 万」）。 */
 function noteCompactToken(n) {
   const v = Math.max(0, Math.round(Number(n) || 0));
-  if (v >= 100_000_000) return `${(v / 100_000_000).toFixed(1).replace(/\.0$/, "")} 亿`;
-  if (v >= 10_000) return `${(v / 10_000).toFixed(1).replace(/\.0$/, "")} 万`;
+  // 英文用 K / M / B（万、亿是中文计数单位，不能逐字翻译）
+  if (noteEn()) return v < 10_000 ? v.toLocaleString("en") : new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(v);
+  if (v >= 100_000_000) return _t("{v1} 亿", { v1: (v / 100_000_000).toFixed(1).replace(/\.0$/, "") });
+  if (v >= 10_000) return _t("{v1} 万", { v1: (v / 10_000).toFixed(1).replace(/\.0$/, "") });
   return v.toLocaleString("zh-CN");
 }
 
@@ -1544,9 +1532,9 @@ function noteAgentBreakdownItem(tone, label, value) {
 /** 会话分项：新建 / 在途 / 已归档，各带一个语义色圆点。 */
 function noteAgentSessionBreakdown(stats) {
   return [
-    noteAgentBreakdownItem("new", "新建", stats.new),
-    noteAgentBreakdownItem("active", "在途", stats.active),
-    noteAgentBreakdownItem("archived", "已归档", stats.archived)
+    noteAgentBreakdownItem("new", _t("新建"), stats.new),
+    noteAgentBreakdownItem("active", _t("在途"), stats.active),
+    noteAgentBreakdownItem("archived", _t("已归档"), stats.archived)
   ];
 }
 
@@ -1573,7 +1561,7 @@ function noteAgentRetryButton() {
       st.loaded = false; noteReplaceTodayBody();
       void noteLoadAgentToday({ force: true });
     }
-  }, "重试");
+  }, _t("重试"));
 }
 
 function noteAgentStat({ id, label, value, rows, href }) {
@@ -1584,7 +1572,7 @@ function noteAgentStat({ id, label, value, rows, href }) {
   ];
   return h("div", { class: "notes-agent-stat", "data-stat": id },
     href
-      ? h("a", { class: "notes-agent-stat-head is-link", href, "data-key": `notes-stat-link-${id}`, "aria-label": `${label} ${value}，在统计应用查看趋势` }, ...headBody)
+      ? h("a", { class: "notes-agent-stat-head is-link", href, "data-key": `notes-stat-link-${id}`, "aria-label": _t("{label} {value}，在统计应用查看趋势", { label, value }) }, ...headBody)
       : h("div", { class: "notes-agent-stat-head" }, ...headBody),
     // 子项：一行一个分项；错误行带就地重试。
     h("div", { class: "notes-agent-stat-rows" },
@@ -1603,45 +1591,45 @@ function noteAgentStatsSection() {
     ? noteAgentRuntimeBreakdown(Object.fromEntries(usage.runtimes.map((r) => [r.kind, r.input + r.output])), noteCompactToken)
     : null;
   const deployBreakdown = deploys ? noteAgentRuntimeBreakdown(deploys.runtimes) : null;
-  return h("section", { id: "notes-agent-stats", class: "notes-today-row notes-agent-stats", "aria-label": "今日概览" },
+  return h("section", { id: "notes-agent-stats", class: "notes-today-row notes-agent-stats", "aria-label": _t("今日概览") },
     h("div", { class: "notes-today-row-head" },
       h("div", { class: "notes-today-row-heading" },
         noteTodayHeadingIcon("overview"),
-        h("h3", { class: "notes-today-row-title" }, "今日概览")),
+        h("h3", { class: "notes-today-row-title" }, _t("今日概览"))),
       h("button", {
         type: "button", class: "notes-module-more", "data-key": "notes-agent-refresh", disabled: !!st.loading,
-        title: "重新读取今日会话、token 和部署", onclick: () => void noteLoadAgentToday({ force: true })
-      }, st.loading ? "刷新中…" : "刷新")),
+        title: _t("重新读取今日会话、token 和部署"), onclick: () => void noteLoadAgentToday({ force: true })
+      }, st.loading ? _t("刷新中…") : _t("刷新"))),
     h("div", { class: "notes-agent-stat-list" },
       noteAgentStat({
-        id: "sessions", label: "当日会话数",
+        id: "sessions", label: _t("当日会话数"),
         value: sessions ? String(sessions.total) : "—",
         rows: [
           sessions
             ? noteAgentBreakdownRow(noteAgentSessionBreakdown(sessions))
-            : st.sessionsError ? [`会话读取失败：${st.sessionsError}`, noteAgentRetryButton()] : "正在读取会话…",
-          sessions ? (sessionBreakdown?.length ? noteAgentBreakdownRow(sessionBreakdown) : "今天还没有会话活动") : null
+            : st.sessionsError ? [_t("会话读取失败：{sessionsError}", { sessionsError: st.sessionsError }), noteAgentRetryButton()] : _t("正在读取会话…"),
+          sessions ? (sessionBreakdown?.length ? noteAgentBreakdownRow(sessionBreakdown) : _t("今天还没有会话活动")) : null
         ]
       }),
       noteAgentStat({
-        id: "tokens", label: "当日消耗 token",
+        id: "tokens", label: _t("当日消耗 token"),
         value: tokens === null ? "—" : noteCompactToken(tokens),
         rows: [
           usage
-            ? (usageBreakdown?.length ? noteAgentBreakdownRow(usageBreakdown) : "今天还没有 runtime 用量")
-            : st.usageError ? [`token 读取失败：${st.usageError}`, noteAgentRetryButton()] : "正在读取用量…",
+            ? (usageBreakdown?.length ? noteAgentBreakdownRow(usageBreakdown) : _t("今天还没有 runtime 用量"))
+            : st.usageError ? [_t("token 读取失败：{usageError}", { usageError: st.usageError }), noteAgentRetryButton()] : _t("正在读取用量…"),
           ...(st.usage?.unattributed || []).map((r) =>
             h("span", { class: "notes-agent-unattributed" },
-              `${noteRuntimeShort(r.runtimeKind)} ${noteCompactToken(r.total ?? ((r.input || 0) + (r.output || 0)))}（累计，无法分日）`))
+              _t("{v1} {v2}（累计，无法分日）", { v1: noteRuntimeShort(r.runtimeKind), v2: noteCompactToken(r.total ?? ((r.input || 0) + (r.output || 0))) })))
         ]
       }),
       noteAgentStat({
-        id: "deploys", label: "部署次数",
+        id: "deploys", label: _t("部署次数"),
         value: deploys ? String(deploys.total) : "—",
         rows: [
           deploys
-            ? (deployBreakdown?.length ? noteAgentBreakdownRow(deployBreakdown) : "今天还没有部署")
-            : st.deploysError ? [`部署读取失败：${st.deploysError}`, noteAgentRetryButton()] : "正在读取部署…"
+            ? (deployBreakdown?.length ? noteAgentBreakdownRow(deployBreakdown) : _t("今天还没有部署"))
+            : st.deploysError ? [_t("部署读取失败：{deploysError}", { deploysError: st.deploysError }), noteAgentRetryButton()] : _t("正在读取部署…")
         ]
       })));
 }
@@ -1666,27 +1654,27 @@ function noteAgentScheduleSection() {
   const shown = events.slice(0, NOTE_TODAY_EVENT_LIMIT);
   const rest = events.length - shown.length;
   const loading = !st.loaded && !st.eventsError;
-  return h("section", { id: "notes-agent-schedule", class: "notes-today-row notes-upcoming notes-agent-schedule", "aria-label": "Agent 日程" },
+  return h("section", { id: "notes-agent-schedule", class: "notes-today-row notes-upcoming notes-agent-schedule", "aria-label": _t("Agent 日程") },
     h("div", { class: "notes-today-row-head" },
       h("div", { class: "notes-today-row-heading" },
         h("button", {
           type: "button", class: "notes-today-cal", "data-key": "notes-agent-calendar",
-          "aria-label": "Agent 日历", title: "打开 Agent 日历", "aria-haspopup": "dialog",
+          "aria-label": _t("Agent 日历"), title: _t("打开 Agent 日历"), "aria-haspopup": "dialog",
           onclick: () => noteOpenCalendarFor("agent")
         }, noteTodayHeadingIcon("calendar")),
-        h("h3", { class: "notes-today-row-title" }, "Agent 日程")),
+        h("h3", { class: "notes-today-row-title" }, _t("Agent 日程"))),
       h("button", {
         type: "button", class: "notes-upcoming-more notes-module-more", "data-key": "notes-agent-schedule-more",
-        "aria-haspopup": "dialog", title: "打开 Agent 日历，查看全部定时任务",
-        "aria-label": rest > 0 ? `更多 Agent 日程（另有 ${rest} 个），打开 Agent 日历` : "更多 Agent 日程，打开 Agent 日历",
+        "aria-haspopup": "dialog", title: _t("打开 Agent 日历，查看全部定时任务"),
+        "aria-label": rest > 0 ? _t("更多 Agent 日程（另有 {rest} 个），打开 Agent 日历", { rest }) : _t("更多 Agent 日程，打开 Agent 日历"),
         onclick: () => noteOpenCalendarFor("agent")
-      }, rest > 0 ? `更多 ${rest} 个 ›` : "更多 ›")),
+      }, rest > 0 ? _t("更多 {rest} 个 ›", { rest }) : _t("更多 ›"))),
     shown.length
       ? h("ol", { class: "notes-upcoming-list" }, shown.map((event) => noteUpcomingRow(event, "agent")))
       : h("span", { class: "muted small notes-today-empty", role: "status" },
-        st.eventsError ? `Agent 日程读取失败：${st.eventsError}`
-          : loading ? "正在读取 Agent 日程…"
-            : "未来 48 小时没有 Agent 日程",
+        st.eventsError ? _t("Agent 日程读取失败：{eventsError}", { eventsError: st.eventsError })
+          : loading ? _t("正在读取 Agent 日程…")
+            : _t("未来 48 小时没有 Agent 日程"),
         st.eventsError ? noteAgentRetryButton() : null));
 }
 
@@ -1712,13 +1700,13 @@ function noteLoadAgentToday({ force = true } = {}) {
     read(`/api/platform/deployments?limit=1&tz=${encodeURIComponent(NOTE_PLATFORM_TIME_ZONE)}`),
     read(`/api/calendar/agent?${new URLSearchParams({ from, to }).toString()}`)
   ]).then(([dir, usage, deploys, calendar]) => {
-    if (dir.error) st.sessionsError = dir.error.message || "读取失败";
+    if (dir.error) st.sessionsError = dir.error.message || _t("读取失败");
     else { st.sessions = Array.isArray(dir.value?.entries) ? dir.value.entries : []; st.sessionsError = ""; }
-    if (usage.error) st.usageError = usage.error.message || "读取失败";
+    if (usage.error) st.usageError = usage.error.message || _t("读取失败");
     else { st.usage = usage.value || null; st.usageError = ""; }
-    if (deploys.error) st.deploysError = deploys.error.message || "读取失败";
+    if (deploys.error) st.deploysError = deploys.error.message || _t("读取失败");
     else { st.deploys = deploys.value || null; st.deploysError = ""; }
-    if (calendar.error) st.eventsError = calendar.error.message || "读取失败";
+    if (calendar.error) st.eventsError = calendar.error.message || _t("读取失败");
     else {
       st.events = Array.isArray(calendar.value?.agent) ? calendar.value.agent : [];
       st.tasks = Number(calendar.value?.tasks) || 0;
@@ -1786,7 +1774,7 @@ function noteLoadTodaySummary() {
         const data = typeof retryTransientRead === "function"
           ? await retryTransientRead(read, noteTodayMounted, NOTE_SUMMARY_RETRY_WAITS)
           : await read();
-        if (!data || !Array.isArray(data.tasks) || !data.counts) throw new Error("推荐任务响应格式无效，请重试");
+        if (!data || !Array.isArray(data.tasks) || !data.counts) throw new Error(_t("推荐任务响应格式无效，请重试"));
         if (epoch !== noteIterationsEpoch && attempt === 0) continue;
         ui.noteIterationSummary = data; ui.noteIterationSummaryError = "";
         break;
@@ -1831,7 +1819,7 @@ function noteTodayRecChildren() {
   }, label);
   // 模块右上角：「更多」，与日程模块的「更多」同一位置、同一弱化样式；可发起条数已由右侧（N）体现，不再重复计数
   const head = (extra, label) => h("div", { class: "notes-today-col-head" },
-    h("h3", { class: "notes-today-col-title" }, noteTodayHeadingIcon("sparkle"), "推荐任务"),
+    h("h3", { class: "notes-today-col-title" }, noteTodayHeadingIcon("sparkle"), _t("推荐任务")),
     h("div", { class: "notes-today-col-meta" }, extra || null, toggle(label)));
   // 刚发起会话的推荐：数据里可能已经把它摘掉了，仍先占一行显示「刷新中…」，不要凭空消失。
   const launchRows = () => Object.values(noteLaunchRefreshingMap());
@@ -1841,12 +1829,12 @@ function noteTodayRecChildren() {
     const retry = () => { ui.noteIterationSummaryError = ""; ui.noteIterationsError = ""; noteReplaceTodayRecs(); void noteLoadTodaySummary(); };
     const pinned = noteTodayPinnedNotes({});
     const pending = launchRows();
-    return [head(null, pinned.length ? `更多（${pinned.length}） ›` : "更多 ›"),
+    return [head(null, pinned.length ? _t("更多（{length}） ›", { length: pinned.length }) : _t("更多 ›")),
       ...(pinned.length ? [h("ol", { class: "notes-rec-list" }, pinned.map(notePinnedNoteRow))] : []),
       ...(pending.length ? [h("ol", { class: "notes-rec-list" }, pending.map(noteTaskLaunchRefreshingRow))] : []),
       h("p", { class: "muted small notes-today-empty", role: "status" },
-        error || "正在读取推荐任务…",
-        error ? h("button", { type: "button", class: "notes-today-retry", "data-key": "notes-today-recs-retry", onclick: retry }, "重试") : null)];
+        error || _t("正在读取推荐任务…"),
+        error ? h("button", { type: "button", class: "notes-today-retry", "data-key": "notes-today-recs-retry", onclick: retry }, _t("重试")) : null)];
   }
   const counts = data.counts || {};
   const pinnedNotes = noteTodayPinnedNotes(data);
@@ -1875,13 +1863,13 @@ function noteTodayRecChildren() {
   const hint = rows.length < NOTE_TODAY_REC_LIMIT
     ? noteTodayUnrankedHint({ unranked, assessing: counts.assessing, blocked: counts.blocked, belowFloor: counts.belowFloor, aggregate: data.aggregate })
     : null;
-  if (data.enabled === false && !rows.length) return [head(null, "更多 ›"), h("p", { class: "muted small notes-today-empty" }, "自动推荐未启用。")];
+  if (data.enabled === false && !rows.length) return [head(null, _t("更多 ›")), h("p", { class: "muted small notes-today-empty" }, _t("自动推荐未启用。"))];
   return [
-    head(null, `更多${total ? `（${total}）` : ""} ›`),
+    head(null, _t("更多{v1} ›", { v1: total ? `（${total}）` : "" })),
     rows.length
       // 一行一条：序号（置顶行换成图钉）+ 标题 + 忽略 + 发起；标题是文字按钮，点开看完整需求 / 定位记录。
       ? h("ol", { class: "notes-rec-list" }, rows)
-      : h("p", { class: "muted small notes-today-empty" }, data.enabled === false ? "自动推荐未启用。" : decisions ? `暂无可直接发起的推荐，${decisions} 个等你决策。` : "暂时没有可发起的推荐。"),
+      : h("p", { class: "muted small notes-today-empty" }, data.enabled === false ? _t("自动推荐未启用。") : decisions ? _t("暂无可直接发起的推荐，{decisions} 个等你决策。", { decisions }) : _t("暂时没有可发起的推荐。")),
     hint
   ];
 }
@@ -1895,28 +1883,28 @@ function noteTodayRecChildren() {
 function noteTodayUnrankedHint({ unranked, assessing, blocked, belowFloor, aggregate }) {
   const cls = "muted small notes-today-empty notes-today-unranked";
   if (aggregate?.state === "failed") {
-    const message = aggregate.error || (unranked > 0 ? `推荐整理失败，${unranked} 条待评估暂时无法进入优先推荐。` : "推荐整理失败，暂时无法生成新的推荐。");
+    const message = aggregate.error || (unranked > 0 ? _t("推荐整理失败，{unranked} 条待评估暂时无法进入优先推荐。", { unranked }) : _t("推荐整理失败，暂时无法生成新的推荐。"));
     return h("p", { class: cls, role: "status" }, message, noteTodayRetryAnalysisButton());
   }
   if (blocked > 0) {
     return h("p", { class: cls, role: "status" },
-      `另有 ${blocked} 条评估没跑完，重试后可进入优先推荐。`, noteTodayRetryAnalysisButton());
+      _t("另有 {blocked} 条评估没跑完，重试后可进入优先推荐。", { blocked }), noteTodayRetryAnalysisButton());
   }
   // 旧版摘要没有拆分计数：退回原句，不报错。
   if (typeof assessing !== "number") {
-    return unranked > 0 ? h("p", { class: cls, role: "status" }, `另有 ${unranked} 条待评估，补齐投入产出后进入优先推荐`) : null;
+    return unranked > 0 ? h("p", { class: cls, role: "status" }, _t("另有 {unranked} 条待评估，补齐投入产出后进入优先推荐", { unranked })) : null;
   }
   const parts = [];
-  if (assessing > 0) parts.push(`${assessing} 条评估中`);
-  if (belowFloor > 0) parts.push(`${belowFloor} 条未过价值底线，不会进入优先推荐`);
+  if (assessing > 0) parts.push(_t("{assessing} 条评估中", { assessing }));
+  if (belowFloor > 0) parts.push(_t("{belowFloor} 条未过价值底线，不会进入优先推荐", { belowFloor }));
   if (!parts.length) return null;
-  return h("p", { class: cls, role: "status" }, `另有 ${unranked} 条待评估：${parts.join("，")}`);
+  return h("p", { class: cls, role: "status" }, _t("另有 {unranked} 条待评估：{v2}", { unranked, v2: parts.join(_t("，")) }));
 }
 
 function noteTodayRetryAnalysisButton() {
   const busy = !!ui.noteTodayRetryBusy;
   return h("button", { type: "button", class: "notes-today-retry", "data-key": "notes-today-recs-retry-analysis", disabled: busy, "aria-busy": busy ? "true" : null,
-    onclick: () => void noteTodayRetryAnalysis() }, busy ? "重试中…" : "重试");
+    onclick: () => void noteTodayRetryAnalysis() }, busy ? _t("重试中…") : _t("重试"));
 }
 
 /** 卡片就地重试失败的分析 / 整理：只重发任务并刷新摘要，不拉整份推荐快照。 */
@@ -1965,9 +1953,9 @@ function noteTodaySwitchButton(who, label, ariaLabel) {
 }
 
 function noteTodaySwitch() {
-  return h("div", { class: "notes-today-switch", role: "tablist", "aria-label": "今天卡片", onkeydown: noteTodaySwitchKeys },
-    noteTodaySwitchButton("human", "人", "人的今天卡片"),
-    noteTodaySwitchButton("agent", "Agent", "Agent 的今天卡片"));
+  return h("div", { class: "notes-today-switch", role: "tablist", "aria-label": _t("今天卡片"), onkeydown: noteTodaySwitchKeys },
+    noteTodaySwitchButton("human", _t("人"), _t("人的今天卡片")),
+    noteTodaySwitchButton("agent", "Agent", _t("Agent 的今天卡片")));
 }
 
 /** 分段按钮上的左右键 / Home / End：和滑动手势一样在两张卡片之间切。 */
@@ -2022,7 +2010,7 @@ function noteOverviewRetryButton() {
   return h("button", {
     type: "button", class: "notes-today-retry", "data-key": "notes-overview-retry",
     onclick: () => void noteLoadTodayOverview({ force: true })
-  }, "重试");
+  }, _t("重试"));
 }
 
 function noteTodayOverviewSection() {
@@ -2032,46 +2020,46 @@ function noteTodayOverviewSection() {
     ? NOTE_AGENT_RUNTIME_ORDER.map((kind) => noteAgentBreakdownItem(kind, noteRuntimeShort(kind), noteOverviewUsd(cost.runtimes?.[kind]?.usd)))
     : null;
   const sessionItems = sessions ? noteAgentRuntimeBreakdown(sessions.runtimes) : null;
-  return h("section", { id: "notes-today-overview", class: "notes-today-row notes-agent-stats notes-today-overview", "aria-label": "今日数据" },
+  return h("section", { id: "notes-today-overview", class: "notes-today-row notes-agent-stats notes-today-overview", "aria-label": _t("今日数据") },
     h("div", { class: "notes-today-row-head" },
       h("div", { class: "notes-today-row-heading" },
         noteTodayHeadingIcon("overview"),
-        h("h3", { class: "notes-today-row-title" }, "今日数据")),
+        h("h3", { class: "notes-today-row-title" }, _t("今日数据"))),
       h("button", {
         type: "button", class: "notes-module-more", "data-key": "notes-overview-refresh", disabled: !!st.loading,
-        title: "重新读取今日消耗、部署和会话", onclick: () => void noteLoadTodayOverview({ force: true })
-      }, st.loading ? "刷新中…" : "刷新")),
+        title: _t("重新读取今日消耗、部署和会话"), onclick: () => void noteLoadTodayOverview({ force: true })
+      }, st.loading ? _t("刷新中…") : _t("刷新"))),
     h("div", { class: "notes-agent-stat-list" },
       noteAgentStat({
-        id: "cost", label: "消耗 (美元)", href: "#/stats/cost?m=usd&focus=trend",
+        id: "cost", label: _t("消耗 (美元)"), href: "#/stats/cost?m=usd&focus=trend",
         value: cost ? noteOverviewUsd(cost.total) : "—",
         rows: [
-          cost ? noteAgentBreakdownRow(costItems) : st.costError ? [`消耗读取失败：${st.costError}`, noteOverviewRetryButton()] : "正在读取消耗…",
-          cost?.partial ? "部分费用暂缺（汇率或单价不可用），合计偏低" : null
+          cost ? noteAgentBreakdownRow(costItems) : st.costError ? [_t("消耗读取失败：{costError}", { costError: st.costError }), noteOverviewRetryButton()] : _t("正在读取消耗…"),
+          cost?.partial ? _t("部分费用暂缺（汇率或单价不可用），合计偏低") : null
         ]
       }),
       noteAgentStat({
-        id: "deploys", label: "部署次数", href: "#/stats/deploys?m=deploys&focus=trend",
+        id: "deploys", label: _t("部署次数"), href: "#/stats/deploys?m=deploys&focus=trend",
         value: deploys ? String(deploys.total) : "—",
         rows: [
           deploys
             ? (deploys.total
               ? noteAgentBreakdownRow([
-                noteAgentBreakdownItem("ok", "成功", deploys.ok),
-                noteAgentBreakdownItem("failed", "失败", deploys.failed),
-                noteAgentBreakdownItem("rate", "失败率", `${deploys.rate}%`)
+                noteAgentBreakdownItem("ok", _t("成功"), deploys.ok),
+                noteAgentBreakdownItem("failed", _t("失败"), deploys.failed),
+                noteAgentBreakdownItem("rate", _t("失败率"), `${deploys.rate}%`)
               ])
-              : "今天还没有部署")
-            : st.deploysError ? [`部署读取失败：${st.deploysError}`, noteOverviewRetryButton()] : "正在读取部署…"
+              : _t("今天还没有部署"))
+            : st.deploysError ? [_t("部署读取失败：{deploysError}", { deploysError: st.deploysError }), noteOverviewRetryButton()] : _t("正在读取部署…")
         ]
       }),
       noteAgentStat({
-        id: "sessions", label: "活跃会话", href: "#/stats/sessions?focus=trend",
+        id: "sessions", label: _t("活跃会话"), href: "#/stats/sessions?focus=trend",
         value: sessions ? String(sessions.total) : "—",
         rows: [
           sessions
-            ? (sessionItems?.length ? noteAgentBreakdownRow(sessionItems) : "今天还没有会话活动")
-            : st.sessionsError ? [`会话读取失败：${st.sessionsError}`, noteOverviewRetryButton()] : "正在读取会话…"
+            ? (sessionItems?.length ? noteAgentBreakdownRow(sessionItems) : _t("今天还没有会话活动"))
+            : st.sessionsError ? [_t("会话读取失败：{sessionsError}", { sessionsError: st.sessionsError }), noteOverviewRetryButton()] : _t("正在读取会话…")
         ]
       })));
 }
@@ -2097,11 +2085,11 @@ function noteLoadTodayOverview({ force = true } = {}) {
     // 已归档的也带上：今天有过事件、又被归档的会话照样算。
     read("/api/session-directory?source=chat&archived=include&limit=200")
   ]).then(([cost, deploys, dir]) => {
-    if (cost.error) st.costError = cost.error.message || "读取失败";
+    if (cost.error) st.costError = cost.error.message || _t("读取失败");
     else { st.cost = cost.value || null; st.costError = ""; }
-    if (deploys.error) st.deploysError = deploys.error.message || "读取失败";
+    if (deploys.error) st.deploysError = deploys.error.message || _t("读取失败");
     else { st.deploys = deploys.value || null; st.deploysError = ""; }
-    if (dir.error) st.sessionsError = dir.error.message || "读取失败";
+    if (dir.error) st.sessionsError = dir.error.message || _t("读取失败");
     else { st.sessions = Array.isArray(dir.value?.entries) ? dir.value.entries : []; st.sessionsError = ""; }
     st.loaded = true;
     st.at = Date.now();
@@ -2124,7 +2112,7 @@ function noteRefreshOverviewIfStale() {
 
 function noteTodayBodyChildren() {
   if (noteTodayWho() === "agent") return noteAgentTodayChildren();
-  return [noteUpcomingSection(), h("section", { id: "notes-today-recs", class: "notes-today-col", "aria-label": "今日推荐" }, ...noteTodayRecChildren()), noteTodayOverviewSection()];
+  return [noteUpcomingSection(), h("section", { id: "notes-today-recs", class: "notes-today-col", "aria-label": _t("今日推荐") }, ...noteTodayRecChildren()), noteTodayOverviewSection()];
 }
 
 function noteTodayMounted() { return !!document.getElementById("notes-today"); }
@@ -2132,10 +2120,10 @@ function noteTodayMounted() { return !!document.getElementById("notes-today"); }
 function noteTodaySection() {
   const today = noteBeijingParts(new Date());
   const who = noteTodayWho();
-  return h("section", { id: "notes-today", class: "notes-today", "aria-label": "今天" },
+  return h("section", { id: "notes-today", class: "notes-today", "aria-label": _t("今天") },
     h("div", { class: "notes-today-head" },
-      h("h2", { class: "notes-section-title" }, "今天"),
-      h("span", { class: "muted notes-today-date" }, `${today.month} 月 ${today.day} 日 · 周${NOTE_WEEKDAY[today.weekday]}`),
+      h("h2", { class: "notes-section-title" }, _t("今天")),
+      h("span", { class: "muted notes-today-date" }, `${noteMonthDayText(today.month, today.day)} · ${noteWeekdayText(today.weekday)}`),
       noteTodaySwitch()),
     h("div", { id: "notes-today-body", class: `notes-today-body${who === "agent" ? " agent" : ""}`, role: "tabpanel", "aria-labelledby": `notes-today-tab-${who}` },
       ...noteTodayBodyChildren().filter(Boolean)));
@@ -2361,7 +2349,7 @@ function noteLoadUpcoming() {
       const external = await externalTask;
       if (external) st.external = external;
     } catch (e) {
-      st.error = e?.message || "读取失败";
+      st.error = e?.message || _t("读取失败");
     } finally {
       st.loading = false;
       if (noteUpcomingFlight === flight) noteUpcomingFlight = null;
@@ -2388,11 +2376,11 @@ function noteListTitle() {
     ? (current === "event" ? noteCalendarListEvents().length : noteCalendarVisibleEvents(calendar, noteCalendarEventsOf(calendar.data)).length)
     : undefined };
   return h("div", { id: "notes-list-title", class: "notes-list-head" },
-    h("div", { class: "notes-kind-tabs notes-quick-tabs", role: "radiogroup", "aria-label": "类型筛选", onkeydown: noteKindTabKeys },
+    h("div", { class: "notes-kind-tabs notes-quick-tabs", role: "radiogroup", "aria-label": _t("类型筛选"), onkeydown: noteKindTabKeys },
       NOTE_KIND_FILTERS.map(({ key, label }) => h("button", {
         type: "button", role: "radio", class: `notes-kind-tab rt-quick-tab${current === key ? " active" : ""}`,
         "aria-checked": current === key ? "true" : "false", "data-kind-filter": key,
-        title: counts && typeof counts[key] === "number" ? `${label}：${counts[key]} 条` : null,
+        title: counts && typeof counts[key] === "number" ? _t("{label}：{v2} 条", { label, v2: counts[key] }) : null,
         "aria-label": label,
         onclick: () => noteSetKindFilter(key)
       }, (() => {
@@ -2538,7 +2526,7 @@ function noteDoneEnsureTicker() {
     for (const id of noteDoneDeadline.keys()) {
       const remaining = noteDoneRemaining(id);
       const btn = document.querySelector(`.note-entry[data-note-id="${CSS.escape(id)}"] button[aria-label="取消完成"]`);
-      if (btn && remaining != null) btn.textContent = `取消完成 ${remaining}s`;
+      if (btn && remaining != null) btn.textContent = _t("取消完成 {remaining}s", { remaining });
     }
   }, 1000);
 }
@@ -2613,9 +2601,9 @@ function noteComposer() {
   const picker = noteImagePicker(items, busy);
   const area = h("textarea", {
     class: "notes-input", "data-key": "notes-input", rows: "4",
-    placeholder: "记笔记、待办或日程……AI 会自动归类，带时间的会进日程（可粘贴图片，长文本会存成 Markdown 文档附件，⌘ / Ctrl + Enter 保存）",
+    placeholder: _t("记笔记、待办或日程……AI 会自动归类，带时间的会进日程（可粘贴图片，长文本会存成 Markdown 文档附件，⌘ / Ctrl + Enter 保存）"),
     value: ui.notesDraft || "",
-    "aria-label": "记下一条笔记、待办或日程",
+    "aria-label": _t("记下一条笔记、待办或日程"),
     oncompositionstart: () => { ui.notesDraftRevision = (ui.notesDraftRevision || 0) + 1; },
     oninput: (e) => {
       ui.notesDraft = e.target.value;
@@ -2647,8 +2635,8 @@ function noteComposer() {
     noteDocumentDraftStrip(docs, busy, removeDoc),
     h("div", { class: "notes-composer-actions" },
       h("div", { class: "notes-composer-tools" }, picker.button,
-        h("span", { class: "muted small notes-hint" }, "可粘贴图片，或从相册选择")),
-      h("button", { id: "notes-save-btn", class: "btn primary", type: "submit", disabled: !canSave }, busy ? "保存中…" : "记下")));
+        h("span", { class: "muted small notes-hint" }, _t("可粘贴图片，或从相册选择"))),
+      h("button", { id: "notes-save-btn", class: "btn primary", type: "submit", disabled: !canSave }, busy ? _t("保存中…") : _t("记下"))));
 }
 
 /** 输入区有内容（文字/图片）或正在保存时一律保持展开，免得收起后看不到草稿。 */
@@ -2680,8 +2668,8 @@ function noteBackTopButton() {
     id: "notes-back-top",
     class: "notes-back-top",
     hidden: true,
-    "aria-label": "回到顶部",
-    title: "回到顶部",
+    "aria-label": _t("回到顶部"),
+    title: _t("回到顶部"),
     onclick: noteScrollToTop
   });
   btn.innerHTML = NOTE_BACK_TOP_ICON;
@@ -2696,8 +2684,8 @@ function noteBackTopButton() {
  */
 function noteNewEntry() {
   const open = (ev) => { ev.preventDefault(); noteOpenComposer(); };
-  const label = "记笔记、待办或日程";
-  const fab = h("button", { type: "button", id: "notes-new-fab", class: "btn primary notes-new-fab", "aria-label": label, title: `${label}（按住上滑新建会话）`, draggable: "false",
+  const label = _t("记笔记、待办或日程");
+  const fab = h("button", { type: "button", id: "notes-new-fab", class: "btn primary notes-new-fab", "aria-label": label, title: _t("{label}（按住上滑新建会话）", { label }), draggable: "false",
     onclick: (ev) => {
       if (fab.__suppressClick) { fab.__suppressClick = false; ev.preventDefault(); return; }
       open(ev);
@@ -2705,12 +2693,12 @@ function noteNewEntry() {
     // 长按时不要弹出浏览器自带的菜单
     oncontextmenu: (ev) => ev.preventDefault()
   }, h("span", { "aria-hidden": "true" }, "＋"));
-  const hint = h("span", { class: "notes-new-hint", "aria-hidden": "true" }, "上滑新建会话");
+  const hint = h("span", { class: "notes-new-hint", "aria-hidden": "true" }, _t("上滑新建会话"));
   fab.append(hint);
   noteInstallFabSwipeUp(fab, hint);
   return [
     h("button", { type: "button", id: "notes-new-btn", class: "btn primary notes-new-btn", "aria-label": label, title: label, onclick: open },
-      h("span", { class: "notes-new-plus", "aria-hidden": "true" }, "＋"), h("span", { class: "notes-new-text" }, "记笔记 / 待办 / 日程")),
+      h("span", { class: "notes-new-plus", "aria-hidden": "true" }, "＋"), h("span", { class: "notes-new-text" }, _t("记笔记 / 待办 / 日程"))),
     fab
   ];
 }
@@ -2737,9 +2725,9 @@ function noteInstallFabSwipeUp(fab, hint) {
     const dy = ev.clientY - startY, dx = Math.abs(ev.clientX - startX);
     if (dx > NOTE_FAB_DRIFT_X) { cleanup(); return; }
     if (dy <= -NOTE_FAB_SWIPE_UP) {
-      if (!armed) { armed = true; hint.textContent = "松开新建会话"; fab.classList.add("notes-new-armed"); }
+      if (!armed) { armed = true; hint.textContent = _t("松开新建会话"); fab.classList.add("notes-new-armed"); }
     } else if (armed) {
-      armed = false; hint.textContent = "上滑新建会话"; fab.classList.remove("notes-new-armed");
+      armed = false; hint.textContent = _t("上滑新建会话"); fab.classList.remove("notes-new-armed");
     }
   };
   const onUp = (ev) => {
@@ -2750,11 +2738,7 @@ function noteInstallFabSwipeUp(fab, hint) {
     buzz([10, 30, 10]);
     if (ev.cancelable) ev.preventDefault();
     noteCloseSheet();
-    const href = typeof rtNewModeHref === "function" ? rtNewModeHref() : "#/rt/new";
-    // 待办页上滑新建会话：不是会话列表的入口，提交后要问用户去哪
-    if (typeof rtMarkNewEntry === "function") rtMarkNewEntry("notes");
-    // 改地址即可：hashchange 会走路由进入新建页
-    if (location.hash !== href) location.hash = href; else if (typeof route === "function") route();
+    rtOpenSessionOrb({ button: fab, entry: "notes" });
   };
   fab.addEventListener("pointerdown", (ev) => {
     if (ev.pointerType === "mouse" && ev.button !== 0) return;
@@ -2763,7 +2747,7 @@ function noteInstallFabSwipeUp(fab, hint) {
     window.addEventListener("pointermove", onMove, true);
     window.addEventListener("pointerup", onUp, true);
     window.addEventListener("pointercancel", cleanup, true);
-    holdTimer = setTimeout(() => { holdTimer = null; holding = true; hint.textContent = "上滑新建会话"; fab.classList.add("notes-new-holding"); }, NOTE_FAB_HOLD_MS);
+    holdTimer = setTimeout(() => { holdTimer = null; holding = true; hint.textContent = _t("上滑新建会话"); fab.classList.add("notes-new-holding"); }, NOTE_FAB_HOLD_MS);
     buzzTimer = setTimeout(() => { buzzTimer = null; fab.__preBuzzed = true; buzz(NOTE_FAB_HOLD_BUZZ); }, NOTE_FAB_HOLD_MS - NOTE_FAB_BUZZ_LEAD_MS);
   });
 }
@@ -2819,11 +2803,11 @@ function noteOpenSheet(form, focus) {
     if (focus) form.querySelector(".notes-input")?.focus({ preventScroll: true });
     return;
   }
-  const dialog = h("dialog", { class: "notes-sheet", "aria-label": "新建笔记、待办或日程", "data-key": "notes-sheet" },
+  const dialog = h("dialog", { class: "notes-sheet", "aria-label": _t("新建笔记、待办或日程"), "data-key": "notes-sheet" },
     h("div", { class: "notes-sheet-panel" },
       h("header", { class: "notes-sheet-head" },
-        h("strong", {}, "记下一条笔记 / 待办 / 日程"),
-        h("button", { type: "button", class: "btn small", "data-key": "notes-sheet-close", onclick: () => noteDismissSheet() }, "关闭")),
+        h("strong", {}, _t("记下一条笔记 / 待办 / 日程")),
+        h("button", { type: "button", class: "btn small", "data-key": "notes-sheet-close", onclick: () => noteDismissSheet() }, _t("关闭"))),
       h("div", { class: "notes-sheet-body" },
         h("p", { id: "notes-sheet-error", class: "field-error", role: "alert", hidden: true }))));
   dialog.addEventListener("cancel", (e) => { e.preventDefault(); noteDismissSheet(); });
@@ -2960,8 +2944,8 @@ function noteBeginEdit(note, focus) {
 function notePinConfirm(note, card) {
   return new Promise((resolve) => {
     const label = NOTE_KIND_LABEL[noteDisplayKind(note)], pinned = !!note.pinned;
-    const title = pinned ? `取消置顶这条${label}？` : `置顶这条${label}？`;
-    const detailText = pinned ? "取消后会回到普通推荐顺序，仍可在「更多」里重新置顶。" : "置顶后会排在今日推荐最前面，方便随时继续。";
+    const title = pinned ? _t("取消置顶这条{label}？", { label }) : _t("置顶这条{label}？", { label });
+    const detailText = pinned ? _t("取消后会回到普通推荐顺序，仍可在「更多」里重新置顶。") : _t("置顶后会排在今日推荐最前面，方便随时继续。");
     let settled = false, working = false;
     const settle = (ok) => {
       if (settled) return;
@@ -2978,33 +2962,33 @@ function notePinConfirm(note, card) {
         working = true;
         ok.disabled = true; cancel.disabled = true;
         ok.setAttribute("aria-busy", "true");
-        ok.textContent = pinned ? "取消置顶中" : "置顶中";
-        const success = await noteSetPinned([note], !pinned, pinned ? "已取消置顶" : "已置顶：会排在今日推荐最前面");
+        ok.textContent = pinned ? _t("取消置顶中") : _t("置顶中");
+        const success = await noteSetPinned([note], !pinned, pinned ? _t("已取消置顶") : _t("已置顶：会排在今日推荐最前面"));
         if (settled) return;
         if (!success) {
           working = false; ok.disabled = false; cancel.disabled = false;
-          ok.removeAttribute("aria-busy"); ok.textContent = pinned ? "取消置顶" : "置顶";
-          detail.textContent = ui.notesError || "操作失败，请稍后重试。";
+          ok.removeAttribute("aria-busy"); ok.textContent = pinned ? _t("取消置顶") : _t("置顶");
+          detail.textContent = ui.notesError || _t("操作失败，请稍后重试。");
           return;
         }
         ok.removeAttribute("aria-busy");
-        ok.textContent = "已完成";
+        ok.textContent = _t("已完成");
         // 让「已完成」停留一下再关闭，用户能看见这次操作真正落到了页面上。
         await new Promise((done) => setTimeout(done, 450));
         settle(true);
       }
-    }, pinned ? "取消置顶" : "置顶");
-    const cancel = h("button", { type: "button", class: "btn notes-pin-confirm-cancel", "data-key": "notes-pin-confirm-cancel", onclick: () => { if (!working) settle(false); } }, "取消");
+    }, pinned ? _t("取消置顶") : _t("置顶"));
+    const cancel = h("button", { type: "button", class: "btn notes-pin-confirm-cancel", "data-key": "notes-pin-confirm-cancel", onclick: () => { if (!working) settle(false); } }, _t("取消"));
     // 长按这条卡片本来就是菜单：顺手给一个「改造」，圈出卡片哪里要改
     const remodel = h("button", {
       type: "button", class: "btn notes-pin-confirm-remodel", "data-key": "notes-pin-confirm-remodel",
       onclick: () => {
         if (working || settled) return;
         settle(false);
-        if (typeof window.piElementRemodel?.start !== "function") { if (typeof announce === "function") announce("改造还没就绪，请稍后再试"); return; }
-        window.piElementRemodel.start(card, { label: NOTE_KIND_LABEL[noteDisplayKind(note)] || "待办" });
+        if (typeof window.piElementRemodel?.start !== "function") { if (typeof announce === "function") announce(_t("改造还没就绪，请稍后再试")); return; }
+        window.piElementRemodel.start(card, { label: NOTE_KIND_LABEL[noteDisplayKind(note)] || _t("待办") });
       }
-    }, "改造");
+    }, _t("改造/提问"));
     const dialog = h("dialog", { class: `notes-pin-confirm${pinned ? " is-unpin" : ""}`, "aria-labelledby": "notes-pin-confirm-title", "aria-describedby": "notes-pin-confirm-detail" },
       h("div", { class: "notes-pin-confirm-body" },
         h("div", { class: "notes-pin-confirm-icon", "aria-hidden": "true" }, notePinIcon("notes-pin-confirm-pin")),
@@ -3098,39 +3082,18 @@ function noteEditDocuments() {
   return { remove: (item) => { const arr = ui.notesEdit.documents || []; const idx = arr.indexOf(item); if (idx >= 0) arr.splice(idx, 1); renderMain(); } };
 }
 
-/** 「引用到新会话」的首条消息：标注记下的时间，正文用 markdown 引用块。 */
-function noteConversationPrompt(note) {
-  const raw = String(note.text || "");
-  const quote = raw ? raw.split("\n").map((line) => (line ? `> ${line}` : ">")).join("\n") : "> （无正文）";
-  const parts = [`引用待办记录（记于 ${noteStamp(note.createdAt)}）：`, "", quote];
-  if (note.schedule) parts.push("", `日程：${noteScheduleLabel(note.schedule)}`);
-  // 待定日程也要跟着走：引到会话里时对方知道这是「还差一个起算日期」的日程。
-  if (note.schedulePending) parts.push("", `日程（待定时间）：${notePendingText(note.schedulePending)}`);
-  if ((note.images || []).length) parts.push("", "（这条记录附带的图片见附件）");
-  if ((note.documents || []).length) parts.push("", `（这条记录附带的 Markdown 文档：${note.documents.map((d) => `${d.name}（${d.chars} 字）`).join("、")}）`);
-  return parts.join("\n");
-}
-
-/** 「发起对话」：把这条记录引用进新建会话的首条消息；带图就一并复制成新会话附件。
- *  同时把记录 id 交给会话，创建后能在会话详情里显示这条待办并直接标记完成。 */
-function noteStartConversation(note) {
-  if (typeof rtStartNewSession !== "function") { announce("请到「对话」页新建会话"); return; }
-  rtStartNewSession(noteConversationPrompt(note), { noteId: note.id });
-  void noteCopyImages(note.images || []);
-}
-
 /* ------------------------------ 状态筛选 ------------------------------ */
 // 待办按完成状态筛，日程没有完成概念、按有没有过当前时间筛：只筛当前列表，不发新请求；改状态后局部刷新。
 const NOTE_STATUS_FILTERS = {
   todo: [
-    { key: "all", label: "全部" },
-    { key: "todo", label: "未完成" },
-    { key: "done", label: "已完成" }
+    { key: "all", label: _t("全部") },
+    { key: "todo", label: _t("未完成") },
+    { key: "done", label: _t("已完成") }
   ],
   event: [
-    { key: "all", label: "全部" },
-    { key: "todo", label: "未完成" },
-    { key: "done", label: "已完成" }
+    { key: "all", label: _t("全部") },
+    { key: "todo", label: _t("未完成") },
+    { key: "done", label: _t("已完成") }
   ]
 };
 const noteStatusFilters = (kind = noteKindFilter()) => NOTE_STATUS_FILTERS[kind === "event" ? "event" : "todo"];
@@ -3145,10 +3108,10 @@ function noteScheduleExpired(note, now = Date.now()) {
     return end !== null && now >= end;
   }
   const DAY = 24 * 60 * 60 * 1000;
-  // 全天日程存 YYYY-MM-DD（北京时间）：end 当天仍在日程内，到次日零点才过期。
+  // 全天日程存 YYYY-MM-DD：end 当天仍在日程内，到（显示时区的）次日零点才过期。
   const dayStart = (value) => {
     const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value || "");
-    return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) - NOTE_BEIJING_OFFSET_MS : NaN;
+    return m ? noteZoneWallMs(+m[1], +m[2], +m[3]) : NaN;
   };
   if (schedule.allDay) {
     const days = [schedule.start, schedule.end, ...(schedule.repeats || [])].map(dayStart).filter(Number.isFinite);
@@ -3171,9 +3134,9 @@ function noteStatusDone(note, kind = noteDisplayKind(note)) {
 
 // 关联对话：全部 / 有关联对话 / 无关联对话；同样只筛当前列表，不发新请求。
 const NOTE_LINK_FILTERS = [
-  { key: "all", label: "全部" },
-  { key: "linked", label: "有关联对话" },
-  { key: "unlinked", label: "无关联对话" }
+  { key: "all", label: _t("全部") },
+  { key: "linked", label: _t("有关联对话") },
+  { key: "unlinked", label: _t("无关联对话") }
 ];
 
 // 大类（v3.17）：笔记 = 想法记录，待办 = 要做的事，日程 = 有时间的待办。
@@ -3181,9 +3144,9 @@ const NOTE_LINK_FILTERS = [
 // 大类只有这三类，没有混排的「全部」：每条记录只属于一个大类，从别处打开某条记录时切到它自己的大类。
 // 与首页快捷入口保持同一空间顺序，默认筛选仍为待办。
 const NOTE_KIND_FILTERS = [
-  { key: "event", label: "日程" },
-  { key: "todo", label: "待办" },
-  { key: "note", label: "笔记" }
+  { key: "event", label: _t("日程") },
+  { key: "todo", label: _t("待办") },
+  { key: "note", label: _t("笔记") }
 ];
 // 每个大类各自有哪些筛选项；没列出的就是没有（笔记没有完成状态，所以不显示、也不按它筛）。
 const NOTE_KIND_DIMENSIONS = {
@@ -3192,7 +3155,7 @@ const NOTE_KIND_DIMENSIONS = {
   event: ["category"]
 };
 const noteKindHasDimension = (dimKey, kind = noteKindFilter()) => (NOTE_KIND_DIMENSIONS[kind] || NOTE_KIND_DIMENSIONS.todo).includes(dimKey);
-const NOTE_KIND_LABEL = { note: "笔记", todo: "待办", event: "日程" };
+const NOTE_KIND_LABEL = { note: _t("笔记"), todo: _t("待办"), event: _t("日程") };
 
 function noteKindFilter() {
   return NOTE_KIND_FILTERS.some((o) => o.key === ui.notesKindFilter) ? ui.notesKindFilter : "todo";
@@ -3269,13 +3232,14 @@ function noteSearchQuery() { return typeof ui.notesSearch === "string" ? ui.note
 
 /** 记录里可被搜索的各段文字，带上来源，供匹配与「命中于」提示共用。 */
 function noteSearchFields(note) {
-  const fields = [{ kind: "text", label: "正文", text: note?.text || "" }];
+  const fields = [{ kind: "text", label: _t("正文"), text: note?.text || "" }];
   for (const row of noteClassificationRows(note)) {
-    for (const name of [row.primary, row.secondary]) if (typeof name === "string" && name) fields.push({ kind: "category", label: "分类", text: name });
+    for (const name of [row.primary, row.secondary]) if (typeof name === "string" && name) fields.push({ kind: "category", label: _t("分类"), text: name });
   }
-  for (const image of note?.images || []) if (image?.name) fields.push({ kind: "image", label: "图片", text: image.name });
-  for (const document of note?.documents || []) if (document?.name) fields.push({ kind: "document", label: "文档", text: document.name });
-  for (const session of note?.sessions || []) if (session?.title) fields.push({ kind: "session", label: "会话", text: session.title });
+  for (const image of note?.images || []) if (image?.name) fields.push({ kind: "image", label: _t("图片"), text: image.name });
+  for (const document of note?.documents || []) if (document?.name) fields.push({ kind: "document", label: _t("文档"), text: document.name });
+  for (const session of note?.sessions || []) if (session?.title) fields.push({ kind: "session", label: _t("会话"), text: session.title });
+  for (const title of Object.values(note?.linkTitles || {})) if (typeof title === "string" && title) fields.push({ kind: "link", label: _t("链接"), text: title });
   return fields;
 }
 
@@ -3322,15 +3286,45 @@ function noteHighlight(text, terms = noteSearchTerms()) {
   return out;
 }
 
+// h() 只建 HTML 元素：图标按图钉的做法用 innerHTML 写进真正的 SVG（NOTE_LINK_ICON 在 notes-shared.js）。
+function noteLinkIcon() {
+  const wrap = h("span", { class: "note-link-icon", "aria-hidden": "true" });
+  wrap.innerHTML = NOTE_LINK_ICON;
+  return wrap;
+}
+
+/**
+ * 正文里的一个网址：抓到标题显示「链接图标 + 标题」，没抓到显示短链接；完整网址在悬停 / 长按时看。
+ * 点了在新窗口打开（安卓 App 由外壳交给系统浏览器），卡片的折叠点击会跳过链接。
+ */
+function noteLinkNode(url, title, terms) {
+  const label = title || noteShortUrl(url);
+  // 搜索词只命中隐藏的网址时，整段标题标成命中，免得看不出这条为什么被搜到。
+  const labelHit = terms.some((t) => noteSearchNormalize(label).includes(t));
+  const urlHit = !labelHit && terms.some((t) => noteSearchNormalize(url).includes(t));
+  const text = urlHit ? h("mark", { class: "note-search-hit" }, label) : terms.length ? noteHighlight(label, terms) : label;
+  return h("a", {
+    class: `note-link${title ? "" : " is-plain"}`, href: url, target: "_blank", rel: "noopener noreferrer", title: url
+  }, title ? noteLinkIcon() : null, h("span", { class: "note-link-title" }, text));
+}
+
+/** 卡片正文：网址换成链接，其余文字原样（搜索时标出命中）；正文本身不改。 */
+function noteRichText(note, terms = noteSearchQuery() ? noteSearchTerms() : []) {
+  return noteLinkSegments(note?.text, note?.linkTitles).map((seg) => seg.url
+    ? noteLinkNode(seg.url, seg.titled ? seg.label : "", terms)
+    : terms.length ? noteHighlight(seg.text, terms) : seg.text);
+}
+
 /** 正文没有命中、是靠分类 / 图片名 / 会话标题命中的，要在记录下面说明命中在哪里。 */
 function noteSearchOtherHits(note, terms = noteSearchTerms()) {
   if (!terms.length) return null;
-  const [textField, ...others] = noteSearchFields(note);
+  // 链接标题就显示在正文里（命中处已标出），不再在下面重复说明。
+  const [textField, ...others] = noteSearchFields(note).filter((f) => f.kind !== "link");
   const textHit = terms.some((t) => noteSearchNormalize(textField.text).includes(t));
   const hits = others.filter((f) => terms.some((t) => noteSearchNormalize(f.text).includes(t)));
   if (!hits.length) return null;
   return h("p", { class: "note-search-hint muted small" },
-    textHit ? "另外命中：" : "命中于：",
+    textHit ? _t("另外命中：") : _t("命中于："),
     hits.map((f, i) => [i ? "；" : "", `${f.label}「`, noteHighlight(f.text, terms), "」"]));
 }
 
@@ -3386,7 +3380,7 @@ function noteQueryKey() {
 
 function noteCategoryPathLabel(id) {
   const categories = ui.noteTaxonomy?.categories || [];
-  if (id === "pending") return "待分类";
+  if (id === "pending") return _t("待分类");
   const selected = categories.find((c) => c.id === id);
   if (!selected) return "";
   const parent = selected.parentId && categories.find((c) => c.id === selected.parentId);
@@ -3633,17 +3627,17 @@ function noteSetCategoryFilter(value, { keepOpen = false } = {}) {
 
 // 三个筛选维度用同一套下拉交互：收起时只显示当前取值，点开再选；分类维度展开分类目录。
 const NOTE_FILTER_DIMENSIONS = [
-  { key: "status", label: "完成状态", menuLabel: "完成状态筛选", options: NOTE_STATUS_FILTERS.todo },
-  { key: "link", label: "关联对话", menuLabel: "关联对话筛选", options: NOTE_LINK_FILTERS },
-  { key: "category", label: "分类", menuLabel: "分类筛选" }
+  { key: "status", label: _t("完成状态"), menuLabel: _t("完成状态筛选"), options: NOTE_STATUS_FILTERS.todo },
+  { key: "link", label: _t("关联对话"), menuLabel: _t("关联对话筛选"), options: NOTE_LINK_FILTERS },
+  { key: "category", label: _t("分类"), menuLabel: _t("分类筛选") }
 ];
 const noteFilterDimension = (key) => NOTE_FILTER_DIMENSIONS.find((d) => d.key === key);
 
 /** 分类筛选项收起时显示的当前取值：多个分类之间用「｜」分隔。 */
 function noteCategoryFilterLabel() {
   const keys = noteCategoryFilterKeys();
-  if (!keys.length) return "全部分类";
-  return keys.map(noteCategoryPathLabel).filter(Boolean).join("｜") || "全部分类";
+  if (!keys.length) return _t("全部分类");
+  return keys.map(noteCategoryPathLabel).filter(Boolean).join("｜") || _t("全部分类");
 }
 
 function noteFilterDimensionOptions(dim, kind = noteKindFilter()) {
@@ -3771,7 +3765,7 @@ function noteFilterAppliedCount(kind = noteKindFilter()) {
 }
 
 function noteFilterToggleLabel(count = noteFilterAppliedCount()) {
-  return count ? `筛选，已筛选 ${count} 项` : "筛选";
+  return count ? _t("筛选，已筛选 {count} 项", { count }) : _t("筛选");
 }
 
 function noteToggleFilters(force, { focus = false } = {}) {
@@ -3844,8 +3838,8 @@ function noteResetFilters() {
 function noteCalendarSourceFilters() {
   const st = noteCalendarState();
   return h("div", { class: "notes-filter-dropdown notes-calendar-sources", "data-filter-dim": "calendarSource",
-    role: "listbox", "aria-multiselectable": "true", "aria-label": "日历来源筛选" },
-    h("span", { class: "notes-filter-caption", "aria-hidden": "true" }, "日历来源"),
+    role: "listbox", "aria-multiselectable": "true", "aria-label": _t("日历来源筛选") },
+    h("span", { class: "notes-filter-caption", "aria-hidden": "true" }, _t("日历来源")),
     noteCalendarSources(st, noteCalendarEventsOf(st.data)).map(source => {
       const selected = !noteCalendarSourceHidden(st, source.key);
       return h("button", {
@@ -3874,7 +3868,7 @@ function noteFilterBar() {
         ? { all: cc.all?.[""] ?? 0, todo: cc.todo?.[""] ?? 0, done: cc.done?.[""] ?? 0 }
         : client;
   if (noteKindFilter() === "event" && !ui.notesCalendarRecord) counts = { all: noteCalendarListEvents("all").length, todo: noteCalendarListEvents("todo").length, done: noteCalendarListEvents("done").length };
-  return h("div", { class: `notes-filters${noteCalendarInlineOpen() ? " notes-calendar-filters" : ""}`, id: "notes-filters", "aria-label": "待办筛选", hidden: !noteFiltersOpen() },
+  return h("div", { class: `notes-filters${noteCalendarInlineOpen() ? " notes-calendar-filters" : ""}`, id: "notes-filters", "aria-label": _t("待办筛选"), hidden: !noteFiltersOpen() },
     ui.notesFilterMenu === "category" ? h("div", { class: "notes-filter-backdrop", "aria-hidden": "true", onclick: () => { ui.notesFilterMenu = null; noteRefreshList(); } }) : null,
     // 筛选栏只留筛选本身：结果条数已在页头大类 tab 上，行末不再放孤零零的数字。
     h("div", { class: "notes-filter-row" },
@@ -3882,8 +3876,8 @@ function noteFilterBar() {
         noteCalendarInlineOpen() ? noteCalendarSourceFilters() : null,
         NOTE_FILTER_DIMENSIONS.filter((dim) => noteKindHasDimension(dim.key)).map((dim) => noteFilterDropdown(dim, counts)))),
     h("div", { class: "notes-filter-tools" },
-      h("button", { type: "button", class: "notes-filter-tool notes-filter-reset", onclick: noteResetFilters }, "重置"),
-      h("button", { type: "button", class: "notes-filter-tool notes-filter-close", onclick: () => noteToggleFilters(false, { focus: true }) }, "收起")),
+      h("button", { type: "button", class: "notes-filter-tool notes-filter-reset", onclick: noteResetFilters }, _t("重置")),
+      h("button", { type: "button", class: "notes-filter-tool notes-filter-close", onclick: () => noteToggleFilters(false, { focus: true }) }, _t("收起"))),
     ui.notesFilterMenu === "category" ? noteCategoryDirectory() : null);
 }
 
@@ -3900,19 +3894,19 @@ function noteListChildren() {
     const link = noteLinkFilter();
     const kind = noteKindFilter();
     if (terms.length && !ui.pageLoading) return [noteSearchEmpty(), noteLoadFooter()].filter(Boolean);
-    const text = ui.pageLoading ? "正在读取记录…"
-      : kind === "note" && filter !== "done" && !noteCategoryFilterKeys().length && link === "all" ? "还没有笔记。随手记下的想法会被 AI 归到这里。"
-      : kind === "event" && filter !== "done" && !noteCategoryFilterKeys().length && link === "all" ? "还没有日程。写下带时间的事，例如「明天下午 3 点开会」。"
-      : noteCategoryFilterKeys().length ? "当前分类下没有符合此状态的记录。"
-      : link === "linked" ? "没有有关联对话的记录。"
-      : link === "unlinked" ? "没有无关联对话的记录。"
-      : filter === "done" && kind === "event" ? "还没有已过期的日程。"
-      : filter === "done" ? "还没有已完成的记录。"
-      : filter === "todo" ? "没有未完成的记录，都做完了。"
-      : "还没有记录，在上面写下第一条想法吧。";
+    const text = ui.pageLoading ? _t("正在读取记录…")
+      : kind === "note" && filter !== "done" && !noteCategoryFilterKeys().length && link === "all" ? _t("还没有笔记。随手记下的想法会被 AI 归到这里。")
+      : kind === "event" && filter !== "done" && !noteCategoryFilterKeys().length && link === "all" ? _t("还没有日程。写下带时间的事，例如「明天下午 3 点开会」。")
+      : noteCategoryFilterKeys().length ? _t("当前分类下没有符合此状态的记录。")
+      : link === "linked" ? _t("没有有关联对话的记录。")
+      : link === "unlinked" ? _t("没有无关联对话的记录。")
+      : filter === "done" && kind === "event" ? _t("还没有已过期的日程。")
+      : filter === "done" ? _t("还没有已完成的记录。")
+      : filter === "todo" ? _t("没有未完成的记录，都做完了。")
+      : _t("还没有记录，在上面写下第一条想法吧。");
     return [h("p", { class: "notes-empty muted", role: "status" }, text), noteLoadFooter()].filter(Boolean);
   }
-  const back = noteKindFilter() === "event" && ui.notesCalendarRecord ? h("button", { type: "button", class: "btn small", onclick: () => { ui.notesCalendarRecord = null; noteRefreshList(); } }, "‹ 返回日程列表") : null;
+  const back = noteKindFilter() === "event" && ui.notesCalendarRecord ? h("button", { type: "button", class: "btn small", onclick: () => { ui.notesCalendarRecord = null; noteRefreshList(); } }, _t("‹ 返回日程列表")) : null;
   const groups = [];
   for (const note of notes) {
     const date = noteValid(note.createdAt);
@@ -4036,7 +4030,7 @@ function noteReadRetry(path, isCurrent) {
  * 分类管理页里分类就是主内容，仍沿用页内错误条，但同样记下来源，读取成功后自动清掉。
  */
 function noteReadFailed(e) {
-  const message = e?.message || "读取失败，请重试";
+  const message = e?.message || _t("读取失败，请重试");
   if (ui.notesManagement) { ui.notesError = message; ui.noteReadErrorMsg = message; return; }
   ui.noteReadError = message;
 }
@@ -4047,7 +4041,7 @@ function noteReadRecovered() {
 }
 function noteReadNoticeChildren() {
   if (!ui.noteReadError) return [];
-  return [`${ui.noteReadError}，内容可能不是最新 `, h("button", { type: "button", class: "btn small", onclick: () => void noteRetryReads() }, "重试")];
+  return [_t("{noteReadError}，内容可能不是最新 ", { noteReadError: ui.noteReadError }), h("button", { type: "button", class: "btn small", onclick: () => void noteRetryReads() }, _t("重试"))];
 }
 function noteSyncReadNotice() {
   const box = document.getElementById("notes-read-notice");
@@ -4272,9 +4266,9 @@ function noteLoadFooter() {
   // 换筛选时保留的旧页可能包含当前筛选不显示的记录：按当前筛选计已加载条数。
   const loaded = (Array.isArray(ui.notes) ? ui.notes : []).filter((n) => noteMatchesFilter(n) && noteMatchesLinkFilter(n) && noteCategoryMatches(n)).length;
   if (ui.notesHasMore) return h("div", { id: "notes-sentinel", class: "notes-more", role: "status" },
-    h("span", { class: "muted small" }, ui.notesLoadingMore ? "正在加载更早的记录…" : `已加载 ${loaded} / ${ui.notesTotal} 条`),
-    h("button", { type: "button", class: "btn small", disabled: !!ui.notesLoadingMore, onclick: () => void noteLoadMore() }, ui.notesLoadingMore ? "加载中…" : "加载更早的记录"));
-  return loaded > NOTE_PAGE_SIZE ? h("p", { class: "muted small notes-more", role: "status" }, `已加载全部 ${ui.notesTotal} 条`) : null;
+    h("span", { class: "muted small" }, ui.notesLoadingMore ? _t("正在加载更早的记录…") : _t("已加载 {loaded} / {notesTotal} 条", { loaded, notesTotal: ui.notesTotal })),
+    h("button", { type: "button", class: "btn small", disabled: !!ui.notesLoadingMore, onclick: () => void noteLoadMore() }, ui.notesLoadingMore ? _t("加载中…") : _t("加载更早的记录")));
+  return loaded > NOTE_PAGE_SIZE ? h("p", { class: "muted small notes-more", role: "status" }, _t("已加载全部 {notesTotal} 条", { notesTotal: ui.notesTotal })) : null;
 }
 
 /** 切换类型时列表的滑入方向：往右边的类型切（笔记 → 待办）为 1，往左边切为 -1。 */
@@ -4953,7 +4947,7 @@ function noteEntryToggle(entry) {
   const toggle = entry.querySelector(".note-expand-toggle");
   if (toggle) {
     toggle.setAttribute("aria-expanded", expanded ? "true" : "false");
-    toggle.textContent = expanded ? "收起" : "展开全文";
+    toggle.textContent = expanded ? _t("收起") : _t("展开全文");
   }
 }
 
@@ -4973,7 +4967,7 @@ function noteSyncCollapse(root = document) {
     if (toggle) {
       toggle.hidden = !overflow;
       toggle.setAttribute("aria-expanded", overflow && expanded ? "true" : "false");
-      toggle.textContent = overflow && expanded ? "收起" : "展开全文";
+      toggle.textContent = overflow && expanded ? _t("收起") : _t("展开全文");
     }
   }
 }
@@ -4983,7 +4977,7 @@ function noteCollapseLater() {
 
 async function noteWritingAct(note, action) {
   if (ui.notesBusy) return false;
-  if (ui.notesEdit?.id === note.id) { ui.notesError = "请先保存或取消正在编辑的正文"; return false; }
+  if (ui.notesEdit?.id === note.id) { ui.notesError = _t("请先保存或取消正在编辑的正文"); return false; }
   const epoch = noteOperationEpoch;
   ui.notesBusy = note.id; ui.notesError = "";
   noteRefreshList();
@@ -5012,33 +5006,33 @@ function noteWritingPreview(note) {
     for (const button of buttons) button.disabled = true;
     const ok = await noteWritingAct(note, key);
     if (ok) close();
-    else { error.textContent = ui.notesError || "操作未完成，请重试"; error.hidden = false; }
+    else { error.textContent = ui.notesError || _t("操作未完成，请重试"); error.hidden = false; }
     for (const button of buttons) button.disabled = false;
   } }, label);
   const advice = !!(result.refinedText || result.suggestion);
   const section = (label, text) => h("section", {}, h("h3", {}, label), h("p", {}, text));
-  const dialog = h("dialog", { class: "notes-writing-dialog", "aria-label": "AI 整理结果", onclose: () => dialog.remove() },
-    h("h2", {}, "AI 整理结果"),
-    h("p", { class: "muted small" }, "基础格式化已应用；精炼和补充建议由你决定。"),
-    section("原文", result.originalText), section("当前正文", result.formattedText),
-    result.refinedText ? section("精炼表达", result.refinedText) : null,
-    result.suggestion ? section("补充建议", result.suggestion) : null,
+  const dialog = h("dialog", { class: "notes-writing-dialog", "aria-label": _t("AI 整理结果"), onclose: () => dialog.remove() },
+    h("h2", {}, _t("AI 整理结果")),
+    h("p", { class: "muted small" }, _t("基础格式化已应用；精炼和补充建议由你决定。")),
+    section(_t("原文"), result.originalText), section(_t("当前正文"), result.formattedText),
+    result.refinedText ? section(_t("精炼表达"), result.refinedText) : null,
+    result.suggestion ? section(_t("补充建议"), result.suggestion) : null,
     error,
     h("div", { class: "notes-writing-actions" },
-      advice ? action("替换正文", "replace") : null,
-      advice ? action("追加到末尾", "append") : null,
-      advice ? action("忽略建议", "ignore") : null,
-      result.originalText !== result.formattedText ? action("恢复原文", "restore") : null,
-      h("button", { type: "button", class: "btn small", onclick: close }, "关闭")));
+      advice ? action(_t("替换正文"), "replace") : null,
+      advice ? action(_t("追加到末尾"), "append") : null,
+      advice ? action(_t("忽略建议"), "ignore") : null,
+      result.originalText !== result.formattedText ? action(_t("恢复原文"), "restore") : null,
+      h("button", { type: "button", class: "btn small", onclick: close }, _t("关闭"))));
   document.body.append(dialog);
   dialog.showModal();
 }
 
 function noteWritingControl(note, busy) {
   if (!note.text || noteDisplayKind(note) === "event") return null;
-  if (note.writing?.state === "pending") return h("button", { type: "button", role: "menuitem", class: "btn small", disabled: true, "aria-busy": "true" }, "AI 整理中…");
-  if (note.writing?.state === "ready") return h("button", { type: "button", role: "menuitem", class: "btn small", disabled: busy, onclick: () => noteWritingPreview(note) }, "AI 整理结果");
-  return h("button", { type: "button", role: "menuitem", class: "btn small", disabled: busy, onclick: () => void noteWritingAct(note, "retry") }, note.writing?.state === "failed" ? "重试 AI 整理" : "AI 整理");
+  if (note.writing?.state === "pending") return h("button", { type: "button", role: "menuitem", class: "btn small", disabled: true, "aria-busy": "true" }, _t("AI 整理中…"));
+  if (note.writing?.state === "ready") return h("button", { type: "button", role: "menuitem", class: "btn small", disabled: busy, onclick: () => noteWritingPreview(note) }, _t("AI 整理结果"));
+  return h("button", { type: "button", role: "menuitem", class: "btn small", disabled: busy, onclick: () => void noteWritingAct(note, "retry") }, note.writing?.state === "failed" ? _t("重试 AI 整理") : _t("AI 整理"));
 }
 
 function noteEntry(note) {
@@ -5057,7 +5051,7 @@ function noteEntry(note) {
     const { remove: removeDoc } = noteEditDocuments();
     const area = h("textarea", {
       class: "notes-edit", "data-key": `note-edit-${note.id}`, rows: "4", value: ui.notesEdit.text,
-      "aria-label": "编辑这条记录",
+      "aria-label": _t("编辑这条记录"),
       oninput: (e) => { ui.notesEdit.text = e.target.value; noteEditAutosize(e.target); },
       onpaste: (e) => notePaste(items, e, docs),
       ondrop: (e) => noteDropImage(items, e),
@@ -5085,8 +5079,8 @@ function noteEntry(note) {
       noteCategoryEditor(note, busy),
       h("div", { class: "note-actions" },
         picker.button,
-        h("button", { class: "btn small primary", type: "button", disabled: !canSave, onclick: () => void noteSaveEdit(note.id) }, busy ? "保存中…" : "保存"),
-        h("button", { class: "btn small", type: "button", disabled: busy, onclick: () => { ui.notesEdit = null; renderMain(); } }, "取消")));
+        h("button", { class: "btn small primary", type: "button", disabled: !canSave, onclick: () => void noteSaveEdit(note.id) }, busy ? _t("保存中…") : _t("保存")),
+        h("button", { class: "btn small", type: "button", disabled: busy, onclick: () => { ui.notesEdit = null; renderMain(); } }, _t("取消"))));
   }
   const kind = noteDisplayKind(note);
   // 笔记是想法记录，没有完成状态；日程没有完成概念，只看有没有过当前时间。
@@ -5100,33 +5094,33 @@ function noteEntry(note) {
   const li = h("li", { "data-kind": kind, class: `note-entry kind-${kind}${done ? " done" : ""}${note.pinned ? " pinned" : ""}${moreOpen ? " more-open" : ""}${expanded ? " is-expanded" : ""}`, "data-note-id": note.id, ...(note.pinned ? { "data-pinned": "true" } : {}) });
   // 「更多」菜单：标记完成 / 取消完成，以及删除；操作区不再平铺一排按钮
   const more = h("div", { class: "note-more" },
-    h("button", { type: "button", class: "btn small", disabled: busy, "aria-haspopup": "menu", "aria-expanded": moreOpen ? "true" : "false", "aria-label": "更多操作", title: "更多操作", onclick: () => { ui.notesMore = moreOpen ? null : note.id; noteRefreshList(); if (ui.notesMore) noteFitMoreMenu(); } }, "更多"),
+    h("button", { type: "button", class: "btn small", disabled: busy, "aria-haspopup": "menu", "aria-expanded": moreOpen ? "true" : "false", "aria-label": _t("更多操作"), title: _t("更多操作"), onclick: () => { ui.notesMore = moreOpen ? null : note.id; noteRefreshList(); if (ui.notesMore) noteFitMoreMenu(); } }, _t("更多")),
     moreOpen ? h("div", { class: "note-more-menu", role: "menu" },
       noteWritingControl(note, busy),
-      kind !== "note" ? null : h("button", { type: "button", role: "menuitem", class: "btn small", disabled: busy, onclick: () => void noteChangeKind(note, { kind: "todo" }) }, "改为待办"),
-      kind === "note" ? null : h("button", { type: "button", role: "menuitem", class: "btn small", disabled: busy, onclick: () => void noteChangeKind(note, { kind: "note" }) }, "改为笔记"),
-      kind === "event" ? h("button", { type: "button", role: "menuitem", class: "btn small", disabled: busy, onclick: () => void noteChangeKind(note, { kind: "todo" }) }, "改为待办（去掉时间）") : null,
+      kind !== "note" ? null : h("button", { type: "button", role: "menuitem", class: "btn small", disabled: busy, onclick: () => void noteChangeKind(note, { kind: "todo" }) }, _t("改为待办")),
+      kind === "note" ? null : h("button", { type: "button", role: "menuitem", class: "btn small", disabled: busy, onclick: () => void noteChangeKind(note, { kind: "note" }) }, _t("改为笔记")),
+      kind === "event" ? h("button", { type: "button", role: "menuitem", class: "btn small", disabled: busy, onclick: () => void noteChangeKind(note, { kind: "todo" }) }, _t("改为待办（去掉时间）")) : null,
       noteChildRelationMenu(note, busy),
-      h("button", { type: "button", role: "menuitem", class: "btn small", disabled: busy || !!note.kindPending, title: "让 AI 重新判断是笔记、待办还是日程", onclick: () => void noteChangeKind(note, { reclassifyKind: true }) }, "AI 重新判断类型"),
-      kind === "todo" ? h("button", { type: "button", role: "menuitem", class: "btn small", disabled: busy, "aria-label": done ? "取消完成" : "标记完成", title: done ? (remaining != null ? `取消完成（${remaining} 秒后移出未完成）` : "取消完成") : "标记完成", onclick: () => noteToggleDone(note) }, done ? (remaining != null ? `取消完成 ${remaining}s` : "取消完成") : "标记完成") : null,
+      h("button", { type: "button", role: "menuitem", class: "btn small", disabled: busy || !!note.kindPending, title: _t("让 AI 重新判断是笔记、待办还是日程"), onclick: () => void noteChangeKind(note, { reclassifyKind: true }) }, _t("AI 重新判断类型")),
+      kind === "todo" ? h("button", { type: "button", role: "menuitem", class: "btn small", disabled: busy, "aria-label": done ? _t("取消完成") : _t("标记完成"), title: done ? (remaining != null ? _t("取消完成（{remaining} 秒后移出未完成）", { remaining }) : _t("取消完成")) : _t("标记完成"), onclick: () => noteToggleDone(note) }, done ? (remaining != null ? _t("取消完成 {remaining}s", { remaining }) : _t("取消完成")) : _t("标记完成")) : null,
       // PC / 手机都从「更多」提供显式入口；手机也可以长按卡片。
       h("button", {
         type: "button", role: "menuitem", class: "btn small", disabled: busy || pinPendingBusy,
         "data-key": `note-pin-menu-${note.id}`, "aria-busy": pinPendingBusy ? "true" : null,
-        "aria-label": pinPendingBusy ? (pinPending === "pinning" ? "置顶中" : "取消置顶中") : note.pinned ? "取消置顶" : "置顶",
-        title: pinPendingBusy ? "正在刷新置顶状态…" : note.pinned ? "取消置顶（不再排在今日推荐最前面）" : "置顶（排在今日推荐最前面）",
+        "aria-label": pinPendingBusy ? (pinPending === "pinning" ? _t("置顶中") : _t("取消置顶中")) : note.pinned ? _t("取消置顶") : _t("置顶"),
+        title: pinPendingBusy ? _t("正在刷新置顶状态…") : note.pinned ? _t("取消置顶（不再排在今日推荐最前面）") : _t("置顶（排在今日推荐最前面）"),
         onclick: () => void noteTogglePin(note)
-      }, pinPendingBusy ? (pinPending === "pinning" ? "置顶中" : "取消置顶中") : note.pinned ? "取消置顶" : "置顶"),
-      h("button", { type: "button", role: "menuitem", class: "btn small danger", disabled: busy, "aria-label": "删除这条待办", onclick: () => void noteRemove(note.id) }, busy ? "删除中…" : "删除")) : null);
+      }, pinPendingBusy ? (pinPending === "pinning" ? _t("置顶中") : _t("取消置顶中")) : note.pinned ? _t("取消置顶") : _t("置顶")),
+      h("button", { type: "button", role: "menuitem", class: "btn small danger", disabled: busy, "aria-label": _t("删除这条待办"), onclick: () => void noteRemove(note.id) }, busy ? _t("删除中…") : _t("删除"))) : null);
   const dblClick = noteDoubleClickEditEnabled();
   // 置顶后的钉子放在卡片左上角、第一行文字前面：点它直接取消置顶；取消过程中保持转动直到所有刷新完成。
   const unpinning = note.pinned && pinPending === "unpinning";
   const pinAction = note.pinned ? h("button", {
     type: "button", class: `note-pin-action${unpinning ? " is-busy" : ""}`, disabled: busy || unpinning,
-    "data-key": `note-pin-action-${note.id}`, "aria-label": unpinning ? "取消置顶中" : "取消置顶", title: unpinning ? "正在取消置顶…" : "取消置顶",
+    "data-key": `note-pin-action-${note.id}`, "aria-label": unpinning ? _t("取消置顶中") : _t("取消置顶"), title: unpinning ? _t("正在取消置顶…") : _t("取消置顶"),
     "aria-busy": unpinning ? "true" : null,
     onclick: () => void noteTogglePin(note)
-  }, notePinIcon("note-pin-action-icon"), h("span", { class: "sr-only" }, unpinning ? "取消置顶中" : "取消置顶")) : null;
+  }, notePinIcon("note-pin-action-icon"), h("span", { class: "sr-only" }, unpinning ? _t("取消置顶中") : _t("取消置顶"))) : null;
   // 折叠只作用于正文（文字 / 搜索命中 / 图片）：分类、会话标签、日程、诊断状态和完成信息放在 .note-meta 里，始终可见。
   const body = h("div", {
     class: "note-body",
@@ -5150,7 +5144,7 @@ function noteEntry(note) {
     }
   },
     note.text
-      ? h("p", { class: "note-text", title: dblClick ? "双击编辑这条记录" : null }, pinAction, noteSearchQuery() ? noteHighlight(note.text) : note.text)
+      ? h("p", { class: "note-text", title: dblClick ? _t("双击编辑这条记录") : null }, pinAction, noteRichText(note))
       : pinAction,
     noteSearchOtherHits(note),
     noteImageStrip(images));
@@ -5160,38 +5154,38 @@ function noteEntry(note) {
   const meta = h("div", { class: "note-meta" },
     note.schedule ? h("button", {
       type: "button", class: "note-schedule-badge",
-      title: "在日历中查看这条日程", "aria-label": `在日历中查看日程：${noteScheduleLabel(note.schedule)}`,
+      title: _t("在日历中查看这条日程"), "aria-label": _t("在日历中查看日程：{v1}", { v1: noteScheduleLabel(note.schedule) }),
       onclick: () => noteOpenNoteInCalendar(note)
-    }, "日程 · " + noteScheduleLabel(note.schedule)) : null,
+    }, _t("日程 · ") + noteScheduleLabel(note.schedule)) : null,
     // 待定日程：同样是日程，只是还差一个起算日期；点一下就能补，不靠用户自己去日历里找。
     note.schedulePending ? h("button", {
       type: "button", class: "note-schedule-badge is-pending", "data-pending-note": note.id,
-      title: "补一个起算日期，这条日程就会进日历",
-      "aria-label": `待定日程：${notePendingText(note.schedulePending)}，补日期`,
+      title: _t("补一个起算日期，这条日程就会进日历"),
+      "aria-label": _t("待定日程：{v1}，补日期", { v1: notePendingText(note.schedulePending) }),
       onclick: (ev) => { ev.stopPropagation(); void noteOpenPendingSchedule(note.id); }
-    }, "日程 · 待定时间") : null,
+    }, _t("日程 · 待定时间")) : null,
     note.schedule?.remind
-      ? h("span", { class: "note-remind-badge", title: `到点前全端推送（${NOTE_REMIND_SCENE_TEXT[note.schedule.remind.scene] || "按场景推断"}）` }, noteRemindAlarm(), noteRemindSummary(note.schedule.remind.offsets) + "提醒")
+      ? h("span", { class: "note-remind-badge", title: _t("到点前全端推送（{v1}）", { v1: NOTE_REMIND_SCENE_TEXT[note.schedule.remind.scene] || _t("按场景推断") }) }, noteRemindAlarm(), noteRemindSummary(note.schedule.remind.offsets) + _t("提醒"))
       : null,
     category,
     noteSessionLinks(note.sessions, noteRelationBadge(note)),
     noteDiagnosticLine(note),
     done
-      ? h("span", { class: "note-done muted small" }, note.doneAt ? `已完成 · ${noteStamp(note.doneAt)}` : "已完成")
-      : expired ? h("span", { class: "note-done muted small" }, "已过期")
-      : note.updatedAt ? h("span", { class: "muted small" }, `已编辑 · ${noteStamp(note.updatedAt)}`) : null);
+      ? h("span", { class: "note-done muted small" }, note.doneAt ? _t("已完成 · {v1}", { v1: noteStamp(note.doneAt) }) : _t("已完成"))
+      : expired ? h("span", { class: "note-done muted small" }, _t("已过期"))
+      : note.updatedAt ? h("span", { class: "muted small" }, _t("已编辑 · {v1}", { v1: noteStamp(note.updatedAt) })) : null);
   const toggle = h("button", {
     type: "button", class: "note-expand-toggle", hidden: true,
     "aria-expanded": expanded ? "true" : "false",
     onclick: (ev) => { ev.stopPropagation(); noteEntryToggle(li); }
-  }, expanded ? "收起" : "展开全文");
+  }, expanded ? _t("收起") : _t("展开全文"));
   const row = h("div", { class: "note-entry-row" },
     h("div", { class: "note-main" }, body, toggle, documents, meta),
     h("div", { class: "note-actions" },
       noteKindPendingBadge(note),
       h("time", { class: "note-time", datetime: note.createdAt, title: noteStamp(note.createdAt) }, noteClock(note.createdAt)),
-      h("button", { class: "btn small", type: "button", disabled: busy, "aria-label": "用这条记录发起对话", title: "把这条记录引用到新建会话", onclick: () => noteStartConversation(note) }, "发起对话"),
-      h("button", { class: "btn small", type: "button", disabled: busy, "aria-label": "编辑这条记录", title: dblClick ? "也可以直接双击这条记录" : null, onclick: () => noteBeginEdit(note, false) }, "编辑"),
+      h("button", { class: "btn small", type: "button", disabled: busy, "aria-label": _t("用这条记录发起对话"), title: _t("把这条记录引用到新建会话"), onclick: () => noteStartConversation(note) }, _t("发起对话")),
+      h("button", { class: "btn small", type: "button", disabled: busy, "aria-label": _t("编辑这条记录"), title: dblClick ? _t("也可以直接双击这条记录") : null, onclick: () => noteBeginEdit(note, false) }, _t("编辑")),
       more));
   li.append(row);
   noteEntryDoubleClick(note, row);
@@ -5204,7 +5198,7 @@ function noteEntry(note) {
 // 平台日历由两部分组成：本地待办按开始/结束时间派生出的日程，以及只读拉取的 Google 日历事件。
 // 本地日程不单独存事件，改待办即改日程；Google 侧只读，不回写。
 
-const NOTE_CALENDAR_WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
+const NOTE_CALENDAR_WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"]; // i18n-ok: 中文日历字，英文走 NOTE_WEEKDAY_EN / NOTE_MONTH_EN
 
 /** 北京时间「今天」的日期容器（本地字段就是北京年月日，方便月历做日期加减）。 */
 function noteCalendarTodayDate() {
@@ -5233,7 +5227,7 @@ function noteMonthDate(key) {
 }
 
 function noteMonthLabel(date) {
-  return `${date.getFullYear()} 年 ${date.getMonth() + 1} 月`;
+  return noteEn() ? `${NOTE_MONTH_EN[date.getMonth()]} ${date.getFullYear()}` : `${date.getFullYear()} 年 ${date.getMonth() + 1} 月`; // i18n-ok: 中文日期格式
 }
 
 function noteCalendarWeekStart(date) {
@@ -5286,9 +5280,9 @@ function noteDateKey(value) {
   return noteBeijingDateKey(value);
 }
 
-/** 北京时间零点对应的绝对时刻；月历的日期容器用本地字段表示北京日期。 */
+/** 显示时区零点对应的绝对时刻；月历的日期容器用本地字段表示显示时区的日期。 */
 function noteCalendarBoundIso(d) {
-  return new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - NOTE_BEIJING_OFFSET_MS).toISOString();
+  return new Date(noteZoneWallMs(d.getFullYear(), d.getMonth() + 1, d.getDate())).toISOString();
 }
 
 function noteClockDate(d) {
@@ -5316,10 +5310,10 @@ function noteCalendarTimedSpan(event) {
   return first && last > first ? { first, last } : null;
 }
 
-/** 北京日期键对应的当天零点（绝对时刻，毫秒）。 */
+/** 显示时区日期键对应的当天零点（绝对时刻，毫秒）。 */
 function noteDayStartMs(key) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(key || "");
-  return m ? Date.UTC(+m[1], +m[2] - 1, +m[3]) - NOTE_BEIJING_OFFSET_MS : NaN;
+  return m ? noteZoneWallMs(+m[1], +m[2], +m[3]) : NaN;
 }
 
 /**
@@ -5407,28 +5401,28 @@ function noteCalendarSpanPlan(events, keys) {
  * - 跨天且按某一天看（日历当天列表）→ 首日「22:00 起」、中间日「全天」、末日「至 06:00」。
  */
 function noteCalendarEventTime(event, dayKey) {
-  if (event.allDay) return "全天";
+  if (event.allDay) return _t("全天");
   const s = noteCalendarDate(event.start), e = noteCalendarDate(event.end);
   if (!s) return "";
   if (!e) return noteClockDate(s);
   const span = noteCalendarTimedSpan(event);
   if (!span) return `${noteClockDate(s)}–${noteClockDate(e)}`;
   if (dayKey) {
-    if (dayKey === span.first) return `${noteClockDate(s)} 起`;
+    if (dayKey === span.first) return _t("{v1} 起", { v1: noteClockDate(s) });
     // 结束正好在零点：最后一天从头到尾都在，写「全天」比「至 00:00」准确
-    if (dayKey === span.last) return noteClockDate(e) === "00:00" ? "全天" : `至 ${noteClockDate(e)}`;
-    return "全天";
+    if (dayKey === span.last) return noteClockDate(e) === "00:00" ? _t("全天") : _t("至 {v1}", { v1: noteClockDate(e) });
+    return _t("全天");
   }
   const endKey = noteBeijingDateKey(e);
   const ep = noteBeijingParts(e);
-  const endDay = endKey === noteDateKeyShift(noteBeijingDateKey(s), 1) ? "次日" : `${ep.month} 月 ${ep.day} 日`;
+  const endDay = endKey === noteDateKeyShift(noteBeijingDateKey(s), 1) ? _t("次日") : noteMonthDayText(ep.month, ep.day);
   return `${noteClockDate(s)}–${endDay} ${noteClockDate(e)}`;
 }
 
 function noteCalendarEventDateLabel(event) {
   const p = noteBeijingParts(event.start);
   if (!p) return "";
-  return `${p.month} 月 ${p.day} 日 · 周${NOTE_WEEKDAY[p.weekday]}`;
+  return `${noteMonthDayText(p.month, p.day)} · ${noteWeekdayText(p.weekday)}`;
 }
 
 function noteCalendarEventsByDay(events) {
@@ -5456,36 +5450,36 @@ function noteCalendarEventsByDay(events) {
 
 function noteCalendarName(st, id, name) {
   const found = (st.calendars || []).find((c) => c.id === id);
-  return name || found?.summary || id || "Google 日历";
+  return name || found?.summary || id || _t("Google 日历");
 }
 
 /* 日历面板：宽屏是右侧常驻侧边栏，窄屏是从右侧滑入的日历视图。
    月历或收成一周，下面列出所选日期的日程，类似手机日历。
    顶部一行装下翻页、年月（点开跳月）、今天、收起 / 展开、返回待办；页脚右侧「更多」拉起底部浮层，
    里面放状态、刷新与日历来源设置；页脚来源可点，点了就隐藏 / 显示该来源的日程。 */
-const NOTE_CALENDAR_MONTHS = ["1 月", "2 月", "3 月", "4 月", "5 月", "6 月", "7 月", "8 月", "9 月", "10 月", "11 月", "12 月"];
+const NOTE_CALENDAR_MONTHS = ["1 月", "2 月", "3 月", "4 月", "5 月", "6 月", "7 月", "8 月", "9 月", "10 月", "11 月", "12 月"]; // i18n-ok: 中文日历字，英文走 NOTE_WEEKDAY_EN / NOTE_MONTH_EN
 
 // 国务院年度放假调休通知；只使用已核实的日期，不推算其他年份的调休。
 // 2026: https://www.beijing.gov.cn/fuwu/bmfw/sy/jrts/202511/t20251104_4258838.html
 // 2027: https://www.news.cn/politics/20261105/f90cd6ad4df94ab4833b141e52ccfc13/c.html
 const NOTE_CALENDAR_CN_HOLIDAYS = {
   2026: [
-    ["元旦", "01-01", "01-03", ["01-04"]],
-    ["春节", "02-15", "02-23", ["02-14", "02-28"]],
-    ["清明节", "04-04", "04-06", []],
-    ["劳动节", "05-01", "05-05", ["05-09"]],
-    ["端午节", "06-19", "06-21", []],
-    ["中秋节", "09-25", "09-27", []],
-    ["国庆节", "10-01", "10-07", ["09-20", "10-10"]]
+    ["元旦", "01-01", "01-03", ["01-04"]], // i18n-ok: 中国法定假日，英文下隐藏
+    ["春节", "02-15", "02-23", ["02-14", "02-28"]], // i18n-ok: 中国法定假日，英文下隐藏
+    ["清明节", "04-04", "04-06", []], // i18n-ok: 中国法定假日，英文下隐藏
+    ["劳动节", "05-01", "05-05", ["05-09"]], // i18n-ok: 中国法定假日，英文下隐藏
+    ["端午节", "06-19", "06-21", []], // i18n-ok: 中国法定假日，英文下隐藏
+    ["中秋节", "09-25", "09-27", []], // i18n-ok: 中国法定假日，英文下隐藏
+    ["国庆节", "10-01", "10-07", ["09-20", "10-10"]] // i18n-ok: 中国法定假日，英文下隐藏
   ],
   2027: [
-    ["元旦", "01-01", "01-03", []],
-    ["春节", "02-05", "02-13", ["01-31", "02-14"]],
-    ["清明节", "04-03", "04-05", []],
-    ["劳动节", "05-01", "05-05", ["05-08"]],
-    ["端午节", "06-09", "06-09", []],
-    ["中秋节", "09-15", "09-15", []],
-    ["国庆节", "10-01", "10-07", ["09-26", "10-09"]]
+    ["元旦", "01-01", "01-03", []], // i18n-ok: 中国法定假日，英文下隐藏
+    ["春节", "02-05", "02-13", ["01-31", "02-14"]], // i18n-ok: 中国法定假日，英文下隐藏
+    ["清明节", "04-03", "04-05", []], // i18n-ok: 中国法定假日，英文下隐藏
+    ["劳动节", "05-01", "05-05", ["05-08"]], // i18n-ok: 中国法定假日，英文下隐藏
+    ["端午节", "06-09", "06-09", []], // i18n-ok: 中国法定假日，英文下隐藏
+    ["中秋节", "09-15", "09-15", []], // i18n-ok: 中国法定假日，英文下隐藏
+    ["国庆节", "10-01", "10-07", ["09-26", "10-09"]] // i18n-ok: 中国法定假日，英文下隐藏
   ]
 };
 
@@ -5493,15 +5487,16 @@ function noteCalendarDayInfo(key) {
   const date = noteCalendarDate(key);
   const weekend = !!date && [0, 6].includes(date.getDay());
   const md = key.slice(5);
-  for (const [name, start, end, workdays] of NOTE_CALENDAR_CN_HOLIDAYS[key.slice(0, 4)] || []) {
-    if (workdays.includes(md)) return { weekend, name, kind: "workday", label: `${name}调休补班` };
-    if (md >= start && md <= end) return { weekend, name, kind: "holiday", label: `${name}假期，休息` };
+  // 英文界面不标中国法定假日与调休（中国本地化功能，v4.36 约定英文下隐藏）。
+  for (const [name, start, end, workdays] of noteEn() ? [] : NOTE_CALENDAR_CN_HOLIDAYS[key.slice(0, 4)] || []) {
+    if (workdays.includes(md)) return { weekend, name, kind: "workday", label: _t("{name}调休补班", { name }) };
+    if (md >= start && md <= end) return { weekend, name, kind: "holiday", label: _t("{name}假期，休息", { name }) };
   }
-  return { weekend, name: "", kind: "", label: weekend ? "周末" : "" };
+  return { weekend, name: "", kind: "", label: weekend ? _t("周末") : "" };
 }
 
 function noteCalendarDayMark(info) {
-  return info.kind ? h("span", { class: `notes-calendar-day-mark ${info.kind}`, "aria-hidden": "true" }, info.kind === "holiday" ? "休" : "班") : null;
+  return info.kind ? h("span", { class: `notes-calendar-day-mark ${info.kind}`, "aria-hidden": "true" }, info.kind === "holiday" ? _t("休") : _t("班")) : null;
 }
 
 function noteCalendarView(st) { return st.view === "week" ? "week" : "month"; }
@@ -5602,7 +5597,7 @@ function noteCalendarPeriodLabel(st) {
   const sel = noteCalendarSelected(st);
   if (noteCalendarView(st) === "week") {
     const start = noteCalendarWeekStart(sel), end = new Date(start); end.setDate(start.getDate() + 6);
-    return `${start.getMonth() + 1} 月 ${start.getDate()} 日 – ${end.getMonth() + 1} 月 ${end.getDate()} 日`;
+    return `${noteMonthDayText(start.getMonth() + 1, start.getDate())} – ${noteMonthDayText(end.getMonth() + 1, end.getDate())}`;
   }
   return noteMonthLabel(noteMonthDate(st.month));
 }
@@ -5640,7 +5635,7 @@ function noteCalendarCell(st, d, byDay, selected, monthDate, plan, column, hidde
   return h("button", {
     type: "button", role: "gridcell", "data-date": key, "aria-selected": String(isSelected), ...(hiddenRow ? { tabindex: "-1", "aria-hidden": "true" } : {}),
     class: `notes-calendar-day${info.weekend ? " weekend" : ""}${info.kind ? ` ${info.kind}` : ""}${outside ? " outside" : ""}${isToday ? " today" : ""}${isSelected ? " selected" : ""}`,
-    "aria-label": `${d.getMonth() + 1} 月 ${d.getDate()} 日${info.label ? `，${info.label}` : ""}${lunarFull ? `，农历${lunarFull}` : ""}${dayEvents.length ? `，${dayEvents.length} 个日程` : ""}`,
+    "aria-label": `${noteMonthDayText(d.getMonth() + 1, d.getDate())}${info.label ? `${_t("，")}${info.label}` : ""}${lunarFull ? _t("，农历{lunarFull}", { lunarFull }) : ""}${dayEvents.length ? _t("，{length} 个日程", { length: dayEvents.length }) : ""}`,
     onclick: () => noteCalendarSelect(d, { toggle: true })
   },
     h("span", { class: "notes-calendar-day-num" }, String(d.getDate())),
@@ -5677,9 +5672,9 @@ function noteCalendarGrid(st, events, selected) {
   const cells = rows.flatMap((row, index) => row.week.map((day, column) => noteCalendarCell(st, day, byDay, selected, monthDate, row.plan, column, view === "week" && index !== weekRow)));
   const body = h("div", { class: "notes-calendar-rows", role: "rowgroup" }, ...cells);
   body.style.setProperty("--cal-week-row", String(weekRow));
-  const grid = h("div", { class: `notes-calendar-grid ${view}`, role: "grid", "aria-label": `${noteCalendarPeriodLabel(st)}日历` },
+  const grid = h("div", { class: `notes-calendar-grid ${view}`, role: "grid", "aria-label": _t("{v1}日历", { v1: noteCalendarPeriodLabel(st) }) },
     h("div", { class: "notes-calendar-weekdays", role: "row" },
-      NOTE_CALENDAR_WEEKDAYS.map((label, index) => h("div", { class: `notes-calendar-weekday${index >= 5 ? " weekend" : ""}`, role: "columnheader" }, label))),
+      NOTE_CALENDAR_WEEKDAYS.map((label, index) => h("div", { class: `notes-calendar-weekday${index >= 5 ? " weekend" : ""}`, role: "columnheader" }, noteEn() ? NOTE_WEEKDAY_EN[(index + 1) % 7] : label))),
     h("div", { class: "notes-calendar-body" }, body));
   grid.style.setProperty("--cal-rows", String(rows.length));
   return grid;
@@ -5703,12 +5698,12 @@ function noteEventReminding(event, now = Date.now()) {
 function noteRemindSummary(offsets) {
   const list = [...new Set(offsets || [])].filter((m) => m > 0).sort((a, b) => b - a);
   if (!list.length) return "";
-  const part = (m) => m % 1440 === 0 ? `${m / 1440} 天` : m % 60 === 0 ? `${m / 60} 小时` : `${m} 分钟`;
-  if (list.every((m) => m % 1440 === 0)) return `提前 ${list.map((m) => m / 1440).join(" / ")} 天`;
-  return `提前 ${list.map(part).join("、")}`;
+  const part = (m) => m % 1440 === 0 ? _t("{v1} 天", { v1: m / 1440 }) : m % 60 === 0 ? _t("{v1} 小时", { v1: m / 60 }) : _t("{m} 分钟", { m });
+  if (list.every((m) => m % 1440 === 0)) return _t("提前 {v1} 天", { v1: list.map((m) => m / 1440).join(" / ") });
+  return _t("提前 {v1}", { v1: list.map(part).join(_t("、")) });
 }
 
-const NOTE_REMIND_SCENE_TEXT = { explicit: "按你说的", travel: "按机票 / 火车票场景", birthday: "按生日 / 纪念日场景", commute: "按上班回家场景" };
+const NOTE_REMIND_SCENE_TEXT = { explicit: _t("按你说的"), travel: _t("按机票 / 火车票场景"), birthday: _t("按生日 / 纪念日场景"), commute: _t("按上班回家场景") };
 
 /** 某次日程的提醒，按时间先后。 */
 function noteEventReminders(event) {
@@ -5730,7 +5725,7 @@ function noteCalendarSourceKind(event) {
 }
 
 function noteCalendarSourceLabelFor(st, event) {
-  if (event.source === "pi") return "本地";
+  if (event.source === "pi") return _t("本地");
   if (event.source === "agent") return "Agent";
   return noteCalendarName(st, event.calendarId, event.calendarName);
 }
@@ -5752,7 +5747,7 @@ function noteCalendarAgendaItem(st, event, dayKey) {
   const [start, end] = time.split("–");
   return h("button", {
     type: "button", class: `notes-calendar-agenda-item ${kind}${event.done ? " done" : ""}${noteCalendarEventDone(event) ? " completed" : ""}`, "data-event-id": event.id, "data-note-id": event.noteId || "",
-    "aria-label": `${event.title}，${time}，${noteCalendarSourceLabelFor(st, event)}`,
+    "aria-label": [event.title, time, noteCalendarSourceLabelFor(st, event)].join(_t("，")),
     onclick: () => event.source === "pi" ? noteOpenNoteById(event.noteId) : noteShowCalendarEvent(st, event)
   },
     h("span", { class: "notes-calendar-agenda-time" }, start,
@@ -5763,8 +5758,8 @@ function noteCalendarAgendaItem(st, event, dayKey) {
       h("span", { class: "notes-calendar-agenda-meta" },
         h("span", { class: "notes-calendar-agenda-source" }, noteCalendarSourceLabelFor(st, event)),
         noteEventReminders(event).find((r) => Date.parse(r.at) > Date.now())
-          ? h("span", { class: "notes-calendar-agenda-remind", title: `已设置提醒：${noteRemindSummary(event.remind?.offsets)}` },
-            noteRemindAlarm(), noteEventReminders(event).find((r) => Date.parse(r.at) > Date.now()).label + "提醒")
+          ? h("span", { class: "notes-calendar-agenda-remind", title: _t("已设置提醒：{v1}", { v1: noteRemindSummary(event.remind?.offsets) }) },
+            noteRemindAlarm(), noteEventReminders(event).find((r) => Date.parse(r.at) > Date.now()).label + _t("提醒"))
           : null)));
 }
 
@@ -5773,22 +5768,22 @@ function noteCalendarAgenda(st, events, selected) {
   const byDay = noteCalendarEventsByDay(events);
   const key = noteWallDateKey(selected);
   const list = byDay.get(key) || [];
-  return h("section", { class: "notes-calendar-agenda", "aria-label": "当天日程" },
+  return h("section", { class: "notes-calendar-agenda", "aria-label": _t("当天日程") },
     h("div", { class: "notes-calendar-agenda-head" },
-      h("h2", {}, `${selected.getMonth() + 1} 月 ${selected.getDate()} 日`),
-      h("span", { class: "notes-calendar-agenda-weekday" }, `周${NOTE_WEEKDAY[selected.getDay()]}`),
-      h("span", { class: "notes-calendar-agenda-count" }, `${list.length} 个日程`)),
+      h("h2", {}, noteMonthDayText(selected.getMonth() + 1, selected.getDate())),
+      h("span", { class: "notes-calendar-agenda-weekday" }, noteWeekdayText(selected.getDay())),
+      h("span", { class: "notes-calendar-agenda-count" }, _t("{length} 个日程", { length: list.length }))),
     list.length
       ? h("div", { class: "notes-calendar-agenda-list" }, list.map((event) => noteCalendarAgendaItem(st, event, key)))
       : h("p", { class: "notes-calendar-agenda-empty" },
-        noteCalendarReadScope(st) === "agent" ? "这一天没有 Agent 定时任务。" : "这一天没有日程。",
-        noteCalendarReadScope(st) === "agent" ? h("span", {}, "平台定时任务都挂在 Agent 日历下，只读。") : h("span", {}, "在待办里写下带时间的事，会自动出现在这里。")));
+        noteCalendarReadScope(st) === "agent" ? _t("这一天没有 Agent 定时任务。") : _t("这一天没有日程。"),
+        noteCalendarReadScope(st) === "agent" ? h("span", {}, _t("平台定时任务都挂在 Agent 日历下，只读。")) : h("span", {}, _t("在待办里写下带时间的事，会自动出现在这里。"))));
 }
 
 /** 页脚只放得下短名字：地址 / 邮箱一类的日历 ID 统一显示成「Google 日历」。 */
 function noteCalendarSourceLabel(st, id, name) {
   const label = noteCalendarName(st, id, name);
-  return /^https?:\/\//.test(label) || label.includes("@") ? "Google 日历" : label;
+  return /^https?:\/\//.test(label) || label.includes("@") ? _t("Google 日历") : label;
 }
 
 /** 一条日程属于哪个可筛选来源：本地 / Agent / 每个 Google 日历各自一个 key。 */
@@ -5842,7 +5837,7 @@ function noteCalendarSources(st, events) {
     ? noteCalendarGoogleSources(st, events.filter((event) => event.source === "google"))
     : st.googleSources?.month === st.month ? st.googleSources.sources : [];
   const sources = [
-    { key: "local", name: "本地", kind: "local" },
+    { key: "local", name: _t("本地"), kind: "local" },
     ...google,
     { key: "agent", name: "Agent", kind: "agent" }
   ];
@@ -5863,16 +5858,16 @@ function noteCalendarStatusParts(st) {
   const status = st.status || st.data?.googleStatus;
   const scope = noteCalendarReadScope(st);
   const agent = scope !== "human"
-    ? [st.agentTasks ? `Agent 定时任务 ${st.agentTasks} 个` : "Agent 定时任务", ...(st.agentWarnings || [])].filter(Boolean)
+    ? [st.agentTasks ? _t("Agent 定时任务 {agentTasks} 个", { agentTasks: st.agentTasks }) : _t("Agent 定时任务"), ...(st.agentWarnings || [])].filter(Boolean)
     : [];
-  if (!status) return [...agent, scope === "agent" ? "" : "正在读取 Google 日历状态…"].filter(Boolean);
+  if (!status) return [...agent, scope === "agent" ? "" : _t("正在读取 Google 日历状态…")].filter(Boolean);
   return [
     ...agent,
     ...(scope === "agent" ? [] : [
-      status.sharedUrls?.length ? `分享日历 ${status.sharedUrls.length} 个` : "未添加分享日历",
-      status.connected ? "私有日历已连接" : status.clientConfigured ? "私有日历未连接" : "",
-      status.clientConfigured && status.calendarIds?.length ? `私有日历 ${status.calendarIds.length} 个` : "",
-      status.lastSyncAt ? `上次同步 ${noteStamp(status.lastSyncAt)}` : ""
+      status.sharedUrls?.length ? _t("分享日历 {length} 个", { length: status.sharedUrls.length }) : _t("未添加分享日历"),
+      status.connected ? _t("私有日历已连接") : status.clientConfigured ? _t("私有日历未连接") : "",
+      status.clientConfigured && status.calendarIds?.length ? _t("私有日历 {length} 个", { length: status.calendarIds.length }) : "",
+      status.lastSyncAt ? _t("上次同步 {v1}", { v1: noteStamp(status.lastSyncAt) }) : ""
     ])
   ].filter(Boolean);
 }
@@ -5883,27 +5878,27 @@ function noteCalendarFooter(st, events) {
   const sources = noteCalendarSources(st, events);
   // 页脚只写「同步于 时:分」，完整日期放在「更多」里的状态说明；Agent 日历不读 Google，写只读。
   const sync = noteCalendarReadScope(st) === "agent"
-    ? "Agent 定时任务 · 只读"
-    : status ? (status.lastSyncAt ? `同步于 ${noteStamp(status.lastSyncAt).slice(11)}` : "尚未同步") : "正在读取…";
+    ? _t("Agent 定时任务 · 只读")
+    : status ? (status.lastSyncAt ? _t("同步于 {v1}", { v1: noteStamp(status.lastSyncAt).slice(11) }) : _t("尚未同步")) : _t("正在读取…");
   const sheetOpen = !!st.sheetOpen;
   return h("footer", { class: "notes-calendar-footer" },
-    h("div", { class: "notes-calendar-sources", role: "group", "aria-label": "日历来源筛选" },
+    h("div", { class: "notes-calendar-sources", role: "group", "aria-label": _t("日历来源筛选") },
       sources.map((source) => {
         const hidden = noteCalendarSourceHidden(st, source.key);
         return h("button", {
           type: "button", class: `notes-calendar-source ${source.kind}${hidden ? " off" : ""}`,
           "data-key": "calendar-source-filter", "data-source": source.key,
-          "aria-pressed": String(!hidden), title: hidden ? `显示${source.name}` : `隐藏${source.name}`,
-          "aria-label": `${source.name}，${hidden ? "已隐藏" : "已显示"}，点击${hidden ? "显示" : "隐藏"}对应日程`,
+          "aria-pressed": String(!hidden), title: hidden ? _t("显示{name}", { name: source.name }) : _t("隐藏{name}", { name: source.name }),
+          "aria-label": _t("{name}，{v2}，点击{v3}对应日程", { name: source.name, v2: hidden ? _t("已隐藏") : _t("已显示"), v3: hidden ? _t("显示") : _t("隐藏") }),
           onclick: () => noteCalendarToggleSource(source)
         }, h("i", { "aria-hidden": "true" }), h("span", { class: "notes-calendar-source-name" }, source.name));
       })),
     h("span", { class: "notes-calendar-sync" }, sync),
     h("button", {
       type: "button", class: `notes-calendar-footer-link${sheetOpen ? " open" : ""}`, "data-key": "calendar-footer-toggle",
-      "aria-label": sheetOpen ? "收起更多" : "展开更多", "aria-haspopup": "dialog", "aria-expanded": String(sheetOpen),
+      "aria-label": sheetOpen ? _t("收起更多") : _t("展开更多"), "aria-haspopup": "dialog", "aria-expanded": String(sheetOpen),
       onclick: () => { st.sheetOpen = !sheetOpen; st.pickerOpen = false; st.settingsOpen = false; noteReplaceCalendarPanel(); }
-    }, "更多", noteCalendarGlyph(sheetOpen ? "caret-up" : "caret")));
+    }, _t("更多"), noteCalendarGlyph(sheetOpen ? "caret-up" : "caret")));
 }
 
 /** 顶部一行：翻页 / 年月 / 今天 / 收起。手机日历视图靠左边缘右滑 / 系统返回退出，不再放「返回待办」按钮。 */
@@ -5911,25 +5906,27 @@ function noteCalendarTopbar(st) {
   const week = noteCalendarView(st) === "week";
   const showToday = noteCalendarTodayVisible(st);
   // 读取中：顶栏底边一条不占位的进度线 + 读屏文字，哪些来源还在读写在文字里。
-  const reading = [st.localLoading ? "本地日程" : "", st.agentLoading ? "Agent 定时任务" : "", st.googleLoading ? "Google 日历" : ""].filter(Boolean);
+  const reading = [st.localLoading ? _t("本地日程") : "", st.agentLoading ? _t("Agent 定时任务") : "", st.googleLoading ? _t("Google 日历") : ""].filter(Boolean);
   return h("header", { class: `notes-calendar-topbar${reading.length ? " loading" : ""}`, "aria-busy": String(reading.length > 0) },
-    reading.length ? h("span", { class: "notes-calendar-progress", "data-key": "calendar-loading", role: "status", title: `正在读取${reading.join("、")}…` }, h("span", { class: "sr-only" }, `正在读取${reading.join("、")}…`)) : null,
+    reading.length ? h("span", { class: "notes-calendar-progress", "data-key": "calendar-loading", role: "status", title: _t("正在读取{v1}…", { v1: reading.join(_t("、")) }) }, h("span", { class: "sr-only" }, _t("正在读取{v1}…", { v1: reading.join("、") }))) : null,
     h("div", { class: "notes-calendar-nav" },
-      h("button", { type: "button", class: "notes-calendar-icon", "data-key": "calendar-prev", "aria-label": week ? "上一周" : "上个月", onclick: () => noteCalendarShift(-1) }, noteCalendarGlyph("prev")),
+      h("button", { type: "button", class: "notes-calendar-icon", "data-key": "calendar-prev", "aria-label": week ? _t("上一周") : _t("上个月"), onclick: () => noteCalendarShift(-1) }, noteCalendarGlyph("prev")),
       h("button", {
-        type: "button", class: "notes-calendar-period", "data-key": "calendar-month", "aria-label": `${noteMonthLabel(noteMonthDate(st.month))}，选择月份`, "aria-haspopup": "dialog", "aria-expanded": String(!!st.pickerOpen),
+        type: "button", class: "notes-calendar-period", "data-key": "calendar-month", "aria-label": _t("{v1}，选择月份", { v1: noteMonthLabel(noteMonthDate(st.month)) }), "aria-haspopup": "dialog", "aria-expanded": String(!!st.pickerOpen),
         onclick: () => { st.pickerOpen = !st.pickerOpen; st.sheetOpen = false; st.settingsOpen = false; st.pickerYear = noteMonthDate(st.month).getFullYear(); noteReplaceCalendarPanel(); }
-      }, h("span", { class: "notes-calendar-period-year" }, `${noteMonthDate(st.month).getFullYear()} 年 `), h("span", {}, `${noteMonthDate(st.month).getMonth() + 1} 月`), noteCalendarGlyph("caret")),
-      h("button", { type: "button", class: "notes-calendar-icon", "data-key": "calendar-next", "aria-label": week ? "下一周" : "下个月", onclick: () => noteCalendarShift(1) }, noteCalendarGlyph("next"))),
+      }, ...(noteEn()
+        ? [h("span", {}, `${NOTE_MONTH_EN[noteMonthDate(st.month).getMonth()]} `), h("span", { class: "notes-calendar-period-year" }, String(noteMonthDate(st.month).getFullYear()))]
+        : [h("span", { class: "notes-calendar-period-year" }, _t("{v1} 年 ", { v1: noteMonthDate(st.month).getFullYear() })), h("span", {}, _t("{v1} 月", { v1: noteMonthDate(st.month).getMonth() + 1 }))]), noteCalendarGlyph("caret")),
+      h("button", { type: "button", class: "notes-calendar-icon", "data-key": "calendar-next", "aria-label": week ? _t("下一周") : _t("下个月"), onclick: () => noteCalendarShift(1) }, noteCalendarGlyph("next"))),
     h("div", { class: "notes-calendar-tools" },
       // 「今天」按需出现，但位置始终占着（visibility），出现 / 消失不挤动旁边的图标。
-      h("button", { type: "button", class: `notes-calendar-today${showToday ? "" : " is-idle"}`, "data-key": "calendar-today", tabindex: showToday ? null : "-1", "aria-hidden": showToday ? null : "true", onclick: noteCalendarToday }, "今天"),
+      h("button", { type: "button", class: `notes-calendar-today${showToday ? "" : " is-idle"}`, "data-key": "calendar-today", tabindex: showToday ? null : "-1", "aria-hidden": showToday ? null : "true", onclick: noteCalendarToday }, _t("今天")),
       h("button", {
-        type: "button", class: "notes-calendar-icon notes-calendar-toggle", "data-key": "calendar-toggle-week", "aria-label": week ? "展开月历" : "收起到本周",
-        "aria-pressed": String(week), title: week ? "展开月历" : "收起到本周",
+        type: "button", class: "notes-calendar-icon notes-calendar-toggle", "data-key": "calendar-toggle-week", "aria-label": week ? _t("展开月历") : _t("收起到本周"),
+        "aria-pressed": String(week), title: week ? _t("展开月历") : _t("收起到本周"),
         onclick: () => noteCalendarSetView(week ? "month" : "week")
       }, noteCalendarGlyph("caret")),
-      noteCalendarInlineOpen() ? h("button", { type: "button", class: "notes-calendar-icon", "data-key": "calendar-footer-toggle", "aria-label": "日历更多操作", "aria-haspopup": "dialog", "aria-expanded": String(!!st.sheetOpen),
+      noteCalendarInlineOpen() ? h("button", { type: "button", class: "notes-calendar-icon", "data-key": "calendar-footer-toggle", "aria-label": _t("日历更多操作"), "aria-haspopup": "dialog", "aria-expanded": String(!!st.sheetOpen),
         onclick: () => { st.sheetOpen = !st.sheetOpen; st.pickerOpen = false; noteReplaceCalendarPanel(); }
       }, "⋯") : null));
 }
@@ -5938,17 +5935,17 @@ function noteCalendarTopbar(st) {
 function noteCalendarSheet(st) {
   return h("div", { class: "notes-calendar-overlay" },
     h("div", { class: "notes-calendar-overlay-backdrop", "aria-hidden": "true", onclick: () => { st.sheetOpen = false; noteReplaceCalendarPanel(); } }),
-    h("div", { class: "notes-calendar-sheet", role: "dialog", "aria-label": "更多操作" },
+    h("div", { class: "notes-calendar-sheet", role: "dialog", "aria-label": _t("更多操作") },
       h("p", { class: "notes-calendar-menu-status notes-calendar-status", "data-key": "google-calendar-status", role: "status" }, noteCalendarStatusParts(st).join(" · ")),
       h("button", {
         type: "button", class: "notes-calendar-menu-item", "data-key": "calendar-refresh", disabled: st.loading,
         onclick: () => { st.sheetOpen = false; if (!st.loading) void noteLoadCalendar(true); }
-      }, st.loading ? "刷新中…" : "刷新日历"),
+      }, st.loading ? _t("刷新中…") : _t("刷新日历")),
       h("button", {
         type: "button", class: "notes-calendar-menu-item", "data-key": "calendar-menu-settings",
         onclick: () => { st.sheetOpen = false; st.settingsOpen = true; noteReplaceCalendarPanel(); void noteGoogleSyncReload().then(() => noteReplaceCalendarPanel()); }
-      }, "日历来源与设置"),
-      h("p", { class: "notes-calendar-sheet-hint" }, "在上方日历筛选中选择本地、Google 或 Agent 日程。")));
+      }, _t("日历来源与设置")),
+      h("p", { class: "notes-calendar-sheet-hint" }, _t("在上方日历筛选中选择本地、Google 或 Agent 日程。"))));
 }
 
 /** 点年月弹出月份选择：只负责跳月份，不改变月历的展开状态。 */
@@ -5957,19 +5954,19 @@ function noteCalendarPicker(st) {
   const close = () => { st.pickerOpen = false; noteReplaceCalendarPanel(); };
   return h("div", { class: "notes-calendar-overlay" },
     h("div", { class: "notes-calendar-overlay-backdrop", "aria-hidden": "true", onclick: close }),
-    h("div", { class: "notes-calendar-picker-pop", role: "dialog", "aria-label": "选择月份" },
+    h("div", { class: "notes-calendar-picker-pop", role: "dialog", "aria-label": _t("选择月份") },
       h("div", { class: "notes-calendar-picker-head" },
-        h("button", { type: "button", class: "notes-calendar-icon", "data-key": "calendar-picker-prev-year", "aria-label": "上一年", onclick: () => { st.pickerYear = year - 1; noteReplaceCalendarPanel(); } }, noteCalendarGlyph("prev")),
-        h("strong", {}, `${year} 年`),
+        h("button", { type: "button", class: "notes-calendar-icon", "data-key": "calendar-picker-prev-year", "aria-label": _t("上一年"), onclick: () => { st.pickerYear = year - 1; noteReplaceCalendarPanel(); } }, noteCalendarGlyph("prev")),
+        h("strong", {}, noteEn() ? String(year) : `${year} 年`), // i18n-ok: 中文年份格式
         h("button", { type: "button", class: "notes-calendar-icon", "data-key": "calendar-picker-next-year", "aria-label": "下一年", onclick: () => { st.pickerYear = year + 1; noteReplaceCalendarPanel(); } }, noteCalendarGlyph("next")),
-        h("button", { type: "button", class: "notes-calendar-icon", "data-key": "calendar-picker-close", "aria-label": "关闭", onclick: close }, "✕")),
+        h("button", { type: "button", class: "notes-calendar-icon", "data-key": "calendar-picker-close", "aria-label": _t("关闭"), onclick: close }, "✕")),
       h("div", { class: "notes-calendar-picker-months" },
         NOTE_CALENDAR_MONTHS.map((label, i) => h("button", {
           type: "button",
           class: `notes-calendar-picker-month${st.month === `${year}-${String(i + 1).padStart(2, "0")}` ? " active" : ""}`,
           "data-key": "calendar-pick-month", "data-month": String(i + 1),
           onclick: () => noteCalendarPickMonth(st, i)
-        }, label)))));
+        }, noteEn() ? NOTE_MONTH_EN[i] : label)))));
 }
 
 /** 日历设置改成独立一屏（从「更多 → 日历来源与设置」进入），不再和月历抢位置。 */
@@ -5983,47 +5980,47 @@ function noteGoogleSettings(st) {
   const busy = !!st.busy;
   const save = () => void noteGoogleSaveSettings();
   return h("section", { class: "notes-calendar-settings" },
-    h("h2", { class: "notes-calendar-settings-title" }, "日历设置（Google / iCloud）"),
-    h("p", { class: "muted small" }, "Agent 日历会读取 pi-agent 平台自己的定时任务（Web 进程内定时任务与 launchd 平台任务），只读展示，不在平台里修改或删除；每小时及更频繁的任务按天显示为全天。"),
-    h("p", { class: "muted small" }, "公开分享的 Google / iCloud 日历不需要 OAuth：把公开地址或 embed 链接贴进来即可。Google 私有日历也可以贴“秘密地址（iCal 格式）”，同样不需要 OAuth；如果拿不到秘密地址，再用下面的 OAuth。本地日程会同步到单独的「heji日历」，不写主日历；两边都改过时会列在下面让你选。"),
-    h("label", { class: "notes-calendar-ids" }, "日历地址：Google / iCloud 公开链接或秘密 iCal（每行一个）",
+    h("h2", { class: "notes-calendar-settings-title" }, _t("日历设置（Google / iCloud）")),
+    h("p", { class: "muted small" }, _t("Agent 日历会读取 pi-agent 平台自己的定时任务（Web 进程内定时任务与 launchd 平台任务），只读展示，不在平台里修改或删除；每小时及更频繁的任务按天显示为全天。")),
+    h("p", { class: "muted small" }, _t("公开分享的 Google / iCloud 日历不需要 OAuth：把公开地址或 embed 链接贴进来即可。Google 私有日历也可以贴“秘密地址（iCal 格式）”，同样不需要 OAuth；如果拿不到秘密地址，再用下面的 OAuth。本地日程会同步到单独的「heji日历」，不写主日历；两边都改过时会列在下面让你选。")),
+    h("label", { class: "notes-calendar-ids" }, _t("日历地址：Google / iCloud 公开链接或秘密 iCal（每行一个）"),
       h("textarea", { rows: "3", value: sharedUrls, placeholder: "https://calendar.google.com/calendar/embed?src=...\nhttps://p204-caldav.icloud.com.cn/published/2/...", "data-key": "google-shared-urls", oninput: (e) => { st.sharedUrlsDraft = e.target.value; } })),
-    h("p", { class: "muted small" }, "支持 Google embed / cid / 公开 ICS / 秘密 iCal，也支持 iCloud 已发布日历链接（/published/...）。保存后立即读取，不需要授权。"),
+    h("p", { class: "muted small" }, _t("支持 Google embed / cid / 公开 ICS / 秘密 iCal，也支持 iCloud 已发布日历链接（/published/...）。保存后立即读取，不需要授权。")),
     h("div", { class: "note-actions" },
-      h("button", { type: "button", class: "btn small primary", disabled: busy, "data-key": "google-save-shared", onclick: () => void noteGoogleSaveShared() }, busy === "shared" ? "保存中…" : "保存分享日历")),
-    h("h3", { class: "notes-calendar-subhead" }, "Google 私有日历（可选，需要 OAuth）"),
-    h("p", { class: "muted small" }, `OAuth 回调地址：${location.origin}/api/google-calendar/oauth/callback`),
+      h("button", { type: "button", class: "btn small primary", disabled: busy, "data-key": "google-save-shared", onclick: () => void noteGoogleSaveShared() }, busy === "shared" ? _t("保存中…") : _t("保存分享日历"))),
+    h("h3", { class: "notes-calendar-subhead" }, _t("Google 私有日历（可选，需要 OAuth）")),
+    h("p", { class: "muted small" }, _t("OAuth 回调地址：{origin}/api/google-calendar/oauth/callback", { origin: location.origin })),
     h("div", { class: "notes-calendar-settings-fields" },
       h("label", {}, "OAuth Client ID",
         h("input", { type: "text", value: st.clientIdDraft || "", autocomplete: "off", "data-key": "google-client-id", oninput: (e) => { st.clientIdDraft = e.target.value; } })),
       h("label", {}, "OAuth Client Secret",
-        h("input", { type: "password", value: st.clientSecretDraft || "", autocomplete: "off", placeholder: status.clientConfigured ? "已保存，留空则不修改" : "在 Google Cloud 创建 OAuth Client 后填入", "data-key": "google-client-secret", oninput: (e) => { st.clientSecretDraft = e.target.value; } }))),
+        h("input", { type: "password", value: st.clientSecretDraft || "", autocomplete: "off", placeholder: status.clientConfigured ? _t("已保存，留空则不修改") : _t("在 Google Cloud 创建 OAuth Client 后填入"), "data-key": "google-client-secret", oninput: (e) => { st.clientSecretDraft = e.target.value; } }))),
     h("div", { class: "note-actions" },
-      h("button", { type: "button", class: "btn small", disabled: busy, "data-key": "google-save-client", onclick: save }, busy === "settings" ? "保存中…" : "保存 OAuth 配置"),
-      status.clientConfigured ? h("button", { type: "button", class: "btn small primary", disabled: busy, "data-key": "google-connect", onclick: () => void noteGoogleConnect() }, status.connected ? "重新连接" : "连接 Google 日历") : null,
-      status.connected ? h("button", { type: "button", class: "btn small", disabled: busy, "data-key": "google-disconnect", onclick: () => void noteGoogleDisconnect() }, "断开连接") : null),
-    h("label", { class: "notes-calendar-ids" }, "Google 私有日历 ID（每行一个，需要 OAuth）",
+      h("button", { type: "button", class: "btn small", disabled: busy, "data-key": "google-save-client", onclick: save }, busy === "settings" ? _t("保存中…") : _t("保存 OAuth 配置")),
+      status.clientConfigured ? h("button", { type: "button", class: "btn small primary", disabled: busy, "data-key": "google-connect", onclick: () => void noteGoogleConnect() }, status.connected ? _t("重新连接") : _t("连接 Google 日历")) : null,
+      status.connected ? h("button", { type: "button", class: "btn small", disabled: busy, "data-key": "google-disconnect", onclick: () => void noteGoogleDisconnect() }, _t("断开连接")) : null),
+    h("label", { class: "notes-calendar-ids" }, _t("Google 私有日历 ID（每行一个，需要 OAuth）"),
       h("textarea", { rows: "3", value: ids, placeholder: "primary\nteam@group.calendar.google.com", "data-key": "google-calendar-ids", oninput: (e) => { st.calendarIdsDraft = e.target.value; } })),
-    h("p", { class: "muted small" }, "可以是 primary、日历 ID，或含 cid= 的 Google 日历链接。保存后刷新日历。"),
+    h("p", { class: "muted small" }, _t("可以是 primary、日历 ID，或含 cid= 的 Google 日历链接。保存后刷新日历。")),
     h("div", { class: "note-actions" },
-      h("button", { type: "button", class: "btn small", disabled: busy, "data-key": "google-save-calendars", onclick: () => void noteGoogleSaveCalendars() }, busy === "calendars" ? "保存中…" : "保存日历地址"),
-      status.connected ? h("button", { type: "button", class: "btn small", disabled: busy, "data-key": "google-load-calendars", onclick: () => void noteGoogleLoadCalendars() }, busy === "list" ? "读取中…" : "读取可选日历") : null),
+      h("button", { type: "button", class: "btn small", disabled: busy, "data-key": "google-save-calendars", onclick: () => void noteGoogleSaveCalendars() }, busy === "calendars" ? _t("保存中…") : _t("保存日历地址")),
+      status.connected ? h("button", { type: "button", class: "btn small", disabled: busy, "data-key": "google-load-calendars", onclick: () => void noteGoogleLoadCalendars() }, busy === "list" ? _t("读取中…") : _t("读取可选日历")) : null),
     st.calendarsError ? h("p", { class: "field-error small", role: "alert" }, st.calendarsError) : null,
     st.calendars?.length ? h("div", { class: "notes-calendar-picker" },
-      h("p", { class: "muted small" }, "勾选要显示的日历："),
+      h("p", { class: "muted small" }, _t("勾选要显示的日历：")),
       ...st.calendars.map((calendar) => h("label", { class: "notes-calendar-picker-item" },
         h("input", {
           type: "checkbox", checked: ids.split(/[\n,]+/).map((s) => s.trim()).includes(calendar.id),
           onchange: (e) => noteGoogleToggleCalendar(st, calendar.id, e.target.checked)
         }),
         h("span", {}, calendar.summary || calendar.id),
-        calendar.primary ? h("span", { class: "muted small" }, "（主日历）") : null))) : null,
-    h("h3", { class: "notes-calendar-subhead" }, `双向同步（Google「heji日历」）`),
-    h("p", { class: "muted small" }, "带时间的待办 / 日程默认同步到这个专用日历；Google 侧的改动会回写到本地；重复日程用 Google 的重复规则，农历重复按实例逐条推。两边都改过时不会自动选，下面列出来让你定。"),
+        calendar.primary ? h("span", { class: "muted small" }, _t("（主日历）")) : null))) : null,
+    h("h3", { class: "notes-calendar-subhead" }, _t("双向同步（Google「heji日历」）")),
+    h("p", { class: "muted small" }, _t("带时间的待办 / 日程默认同步到这个专用日历；Google 侧的改动会回写到本地；重复日程用 Google 的重复规则，农历重复按实例逐条推。两边都改过时不会自动选，下面列出来让你定。")),
     h("p", { class: "notes-calendar-menu-status notes-calendar-status", "data-key": "google-sync-status", role: "status" }, noteGoogleSyncLine(st)),
     h("div", { class: "note-actions" },
-      h("button", { type: "button", class: "btn small primary", disabled: busy || !st.sync?.available, "data-key": "google-sync-now", onclick: () => void noteGoogleSyncNow() }, busy === "sync" ? "同步中…" : "立即同步"),
-      st.sync ? h("button", { type: "button", class: "btn small", disabled: busy, "data-key": "google-sync-toggle", onclick: () => void noteGoogleSyncToggle() }, st.sync.enabled ? "关闭双向同步" : "开启双向同步") : null),
+      h("button", { type: "button", class: "btn small primary", disabled: busy || !st.sync?.available, "data-key": "google-sync-now", onclick: () => void noteGoogleSyncNow() }, busy === "sync" ? _t("同步中…") : _t("立即同步")),
+      st.sync ? h("button", { type: "button", class: "btn small", disabled: busy, "data-key": "google-sync-toggle", onclick: () => void noteGoogleSyncToggle() }, st.sync.enabled ? _t("关闭双向同步") : _t("开启双向同步")) : null),
     st.sync && !st.sync.available && st.sync.reason ? h("p", { class: "muted small", "data-key": "google-sync-reason" }, st.sync.reason) : null,
     noteGoogleSyncConflicts(st));
 }
@@ -6099,7 +6096,7 @@ async function noteLoadCalendarRecent(force = false) {
     if (noteCalendarInlineOpen()) noteReplaceCalendarRecent();
   }));
   if (st.token !== token) return;
-  st.errors = parts.flatMap((part, i) => part.status === "rejected" ? [`${["本地", "Google", "Agent"][i]}：${part.reason?.message || "读取失败"}`] : (st[`${["local", "google", "agent"][i]}Errors`] || []));
+  st.errors = parts.flatMap((part, i) => part.status === "rejected" ? [`${[_t("本地"), "Google", "Agent"][i]}：${part.reason?.message || _t("读取失败")}`] : (st[`${["local", "google", "agent"][i]}Errors`] || []));
   st.events = [...(st.local || []), ...(st.google || []), ...(st.agent || [])];
   st.loading = false; st.loaded = true; st.at = Date.now();
   if (noteCalendarInlineOpen()) noteReplaceCalendarRecent();
@@ -6123,16 +6120,16 @@ function noteReplaceCalendarRecent() {
 }
 function noteCalendarRecentSection(st) {
   const recent = noteCalendarRecentState(), events = noteCalendarRecentEvents(st), now = Date.now();
-  return h("section", { class: "notes-calendar-recent", "aria-label": "最近48h日程" },
-    h("div", { class: "notes-calendar-recent-head" }, h("h2", {}, "最近 48h"), h("span", { class: "muted small" }, "进行中与未来 48 小时")),
-    h("div", { class: "notes-calendar-recent-track", "data-key": "calendar-recent-track", tabindex: "0", role: "region", "aria-label": "横向滑动查看最近48h日程", "aria-busy": String(recent.loading) },
+  return h("section", { class: "notes-calendar-recent", "aria-label": _t("最近48h日程") },
+    h("div", { class: "notes-calendar-recent-head" }, h("h2", {}, _t("最近 48h")), h("span", { class: "muted small" }, _t("进行中与未来 48 小时"))),
+    h("div", { class: "notes-calendar-recent-track", "data-key": "calendar-recent-track", tabindex: "0", role: "region", "aria-label": _t("横向滑动查看最近48h日程"), "aria-busy": String(recent.loading) },
       events.length ? events.map(event => h("button", {
         type: "button", class: `notes-calendar-recent-card${noteEventReminding(event, now) ? " reminding" : ""}`, "data-event-id": event.id, "data-key": `calendar-recent:${noteCalendarSourceKey(event)}:${event.id}`,
         onclick: () => noteShowCalendarEvent(st, event)
       }, h("span", { class: "notes-calendar-recent-day" }, noteUpcomingDay(event)), h("strong", {}, event.title),
-      h("span", { class: "muted small" }, `${noteCalendarEventTime(event)} · ${noteCalendarSourceLabelFor(st, event)}${noteEventReminders(event).find((r) => Date.parse(r.at) > now) ? ` · ${noteReminderWhenLabel(noteEventReminders(event).find((r) => Date.parse(r.at) > now).at)} 提醒` : ""}`)))
-      : h("p", { class: "muted small" }, recent.loading || !recent.loaded ? "正在读取日程…" : recent.errors.length ? "日程读取失败，请重试。" : "未来 48 小时没有日程")),
-    recent.errors.length ? h("button", { type: "button", class: "notes-calendar-recent-retry", title: recent.errors.join("；"), onclick: () => void noteLoadCalendarRecent(true) }, "部分来源读取失败，重试") : null);
+      h("span", { class: "muted small" }, `${noteCalendarEventTime(event)} · ${noteCalendarSourceLabelFor(st, event)}${noteEventReminders(event).find((r) => Date.parse(r.at) > now) ? _t(" · {v1} 提醒", { v1: noteReminderWhenLabel(noteEventReminders(event).find((r) => Date.parse(r.at) > now).at) }) : ""}`)))
+      : h("p", { class: "muted small" }, recent.loading || !recent.loaded ? _t("正在读取日程…") : recent.errors.length ? _t("日程读取失败，请重试。") : _t("未来 48 小时没有日程"))),
+    recent.errors.length ? h("button", { type: "button", class: "notes-calendar-recent-retry", title: recent.errors.join("；"), onclick: () => void noteLoadCalendarRecent(true) }, _t("部分来源读取失败，重试")) : null);
 }
 
 function noteCalendarListEvents(status = noteFilter()) {
@@ -6155,12 +6152,12 @@ function noteCalendarListEvents(status = noteFilter()) {
 function noteCalendarDayHeading(day, today) {
   const date = noteCalendarDate(day);
   const info = noteCalendarDayInfo(day);
-  const label = `${Number(day.slice(5, 7))} 月 ${Number(day.slice(8))} 日`;
+  const label = noteMonthDayText(Number(day.slice(5, 7)), Number(day.slice(8)));
   return h("h3", { class: `notes-calendar-day-title${day === today ? " today" : ""}` },
-    day === today ? h("span", { class: "notes-calendar-day-tag" }, "今天") : null,
-    h("span", {}, label), h("span", { class: "notes-calendar-day-weekday" }, `周${NOTE_WEEKDAY[date.getDay()]}`),
-    noteLunarFullText(day) ? h("span", { class: "notes-calendar-day-lunar" }, `农历${noteLunarFullText(day)}`) : null,
-    info.kind ? h("span", { class: `notes-calendar-day-caption ${info.kind}` }, info.kind === "holiday" ? `${info.name} · 休` : `${info.name}调休 · 班`) : null);
+    day === today ? h("span", { class: "notes-calendar-day-tag" }, _t("今天")) : null,
+    h("span", {}, label), h("span", { class: "notes-calendar-day-weekday" }, noteWeekdayText(date.getDay())),
+    noteLunarFullText(day) ? h("span", { class: "notes-calendar-day-lunar" }, _t("农历{v1}", { v1: noteLunarFullText(day) })) : null,
+    info.kind ? h("span", { class: `notes-calendar-day-caption ${info.kind}` }, info.kind === "holiday" ? _t("{name} · 休", { name: info.name }) : _t("{name}调休 · 班", { name: info.name })) : null);
 }
 
 /** 日程列表：选了日期就只列那一天；没选日期则列出整个读取范围，按天分组，今天作锚点——
@@ -6171,14 +6168,14 @@ function noteCalendarListChildren() {
   const today = noteWallDateKey(noteCalendarTodayDate());
   // 日期筛选条件：右侧一个带 × 的小标签，点一下就取消；没有筛选时占位不显示，列表头高度不变。
   const chip = filter
-    ? h("button", { type: "button", class: "notes-calendar-date-chip", "data-key": "calendar-date-chip", "aria-label": `取消日期筛选：${Number(filter.slice(5, 7))} 月 ${Number(filter.slice(8))} 日`, title: "取消日期筛选", onclick: () => noteCalendarClearDate() },
-      h("span", {}, "清除日期"), noteCalendarGlyph("close"))
+    ? h("button", { type: "button", class: "notes-calendar-date-chip", "data-key": "calendar-date-chip", "aria-label": _t("取消日期筛选：{date}", { date: noteMonthDayText(Number(filter.slice(5, 7)), Number(filter.slice(8))) }), title: _t("取消日期筛选"), onclick: () => noteCalendarClearDate() },
+      h("span", {}, _t("清除日期")), noteCalendarGlyph("close"))
     : null;
-  const head = h("div", { class: "notes-calendar-list-head" }, filter ? noteCalendarDayHeading(filter, today) : h("h2", {}, "日程", h("span", { class: "muted small" }, ` ${events.length}`)),
+  const head = h("div", { class: "notes-calendar-list-head" }, filter ? noteCalendarDayHeading(filter, today) : h("h2", {}, _t("日程"), h("span", { class: "muted small" }, ` ${events.length}`)),
     h("div", { class: "notes-calendar-date-slot" }, chip));
   const window = noteCalendarRange(noteMonthDate(st.month));
   const todayInWindow = !filter && today >= noteWallDateKey(window.start) && today < noteWallDateKey(window.end);
-  if (!events.length && !todayInWindow) return [head, h("p", { class: "notes-empty muted", role: "status" }, st.loading ? "正在读取日程…" : st.error ? "日程读取失败，请在日历更多菜单中重试。" : filter ? "这一天没有符合筛选的日程。" : "当前月份没有符合筛选的日程。")];
+  if (!events.length && !todayInWindow) return [head, h("p", { class: "notes-empty muted", role: "status" }, st.loading ? _t("正在读取日程…") : st.error ? _t("日程读取失败，请在日历更多菜单中重试。") : filter ? _t("这一天没有符合筛选的日程。") : _t("当前月份没有符合筛选的日程。"))];
   const byDay = new Map();
   for (const event of events) {
     const range = noteCalendarEventRange(event);
@@ -6193,10 +6190,10 @@ function noteCalendarListChildren() {
   let pastMarked = false;
   for (const [day, items] of days) {
     const past = !filter && day < today;
-    if (past && !pastMarked) { pastMarked = true; sections.push(h("p", { class: "notes-calendar-past-label", role: "separator" }, "已结束")); }
+    if (past && !pastMarked) { pastMarked = true; sections.push(h("p", { class: "notes-calendar-past-label", role: "separator" }, _t("已结束"))); }
     sections.push(h("section", { class: `notes-calendar-list-day${past ? " past" : ""}${day === today && !filter ? " today" : ""}`, "data-list-date": day },
       filter ? null : noteCalendarDayHeading(day, today),
-      ...(items.length ? items.map(event => noteCalendarAgendaItem(st, event, day)) : [h("p", { class: "notes-calendar-day-empty muted small" }, "今天没有日程")])));
+      ...(items.length ? items.map(event => noteCalendarAgendaItem(st, event, day)) : [h("p", { class: "notes-calendar-day-empty muted small" }, _t("今天没有日程"))])));
   }
   // 末尾留出一屏的余量：未来的日程不多时，页面仍能滚到让「今天」贴着日历下沿。
   if (!filter) sections.push(h("div", { class: "notes-calendar-list-fill", "aria-hidden": "true" }));
@@ -6233,12 +6230,12 @@ function noteCalendarPendingStrip() {
   const pending = noteUpcomingState().pending || [];
   if (!pending.length) return null;
   return h("div", { class: "notes-calendar-pending", role: "status" },
-    h("span", { class: "notes-calendar-pending-text" }, `${pending.length} 条日程待补时间`),
+    h("span", { class: "notes-calendar-pending-text" }, _t("{length} 条日程待补时间", { length: pending.length })),
     h("button", {
       type: "button", class: "btn small notes-calendar-pending-action", "data-key": "calendar-pending",
-      "aria-label": `补日期（${pending.length} 条待定日程）`,
+      "aria-label": _t("补日期（{length} 条待定日程）", { length: pending.length }),
       onclick: () => void noteOpenPendingSchedule()
-    }, "补日期"));
+    }, _t("补日期")));
 }
 
 function noteCalendarPanelChildren() {
@@ -6249,28 +6246,28 @@ function noteCalendarPanelChildren() {
   const events = noteCalendarVisibleEvents(st, allEvents);
   const alerts = [];
   const year = st.month.slice(0, 4);
-  if (!NOTE_CALENDAR_CN_HOLIDAYS[year]) alerts.push(h("p", { class: "small muted notes-calendar-holiday-pending" }, `${year} 年放假调休安排待更新，当前仅标记周末`));
+  if (!NOTE_CALENDAR_CN_HOLIDAYS[year]) alerts.push(h("p", { class: "small muted notes-calendar-holiday-pending" }, _t("{year} 年放假调休安排待更新，当前仅标记周末", { year })));
   if (st.notice) alerts.push(h("p", { class: "notes-calendar-notice", role: "status" },
     st.notice,
-    h("button", { type: "button", class: "btn small", onclick: () => { st.notice = ""; noteReplaceCalendarPanel(); } }, "知道了")));
+    h("button", { type: "button", class: "btn small", onclick: () => { st.notice = ""; noteReplaceCalendarPanel(); } }, _t("知道了"))));
   if (st.error) alerts.push(h("p", { class: "error", role: "alert" }, st.error));
   if (st.googleError) alerts.push(h("p", { class: "error", role: "alert" }, st.googleError));
   if (st.sync?.conflicts) alerts.push(h("p", { class: "notes-calendar-notice", role: "status", "data-key": "calendar-conflict-notice" },
-    `${st.sync.conflicts} 条日程与 Google 冲突，需要选保留哪边`,
-    h("button", { type: "button", class: "btn small", "data-key": "calendar-open-conflicts", onclick: () => { st.settingsOpen = true; noteReplaceCalendarPanel(); } }, "去处理")));
+    _t("{conflicts} 条日程与 Google 冲突，需要选保留哪边", { conflicts: st.sync.conflicts }),
+    h("button", { type: "button", class: "btn small", "data-key": "calendar-open-conflicts", onclick: () => { st.settingsOpen = true; noteReplaceCalendarPanel(); } }, _t("去处理"))));
   if (data?.errors?.length) alerts.push(h("div", { class: "notes-calendar-errors" }, data.errors.map((error) => h("p", { class: "field-error small", role: "alert" }, error))));
   // 读取中的提示不再占一行（会把网格顶下去、读完又顶回来）：放在顶栏底边的细进度条里，见 noteCalendarTopbar。
   const alertBox = alerts.length ? h("div", { class: "notes-calendar-alerts" }, alerts) : null;
 
   const settingsView = st.settingsOpen
     ? h("div", { class: "notes-calendar-settings-view" },
-        h("button", { type: "button", class: "notes-calendar-back", "data-key": "calendar-settings-close", onclick: () => { st.settingsOpen = false; noteReplaceCalendarPanel(); } }, "‹ 返回日历"),
+        h("button", { type: "button", class: "notes-calendar-back", "data-key": "calendar-settings-close", onclick: () => { st.settingsOpen = false; noteReplaceCalendarPanel(); } }, _t("‹ 返回日历")),
         noteGoogleSettings(st))
     : null;
 
   return [
     noteCalendarTopbar(st),
-    h("div", { class: "notes-calendar-scroll", role: "region", "aria-label": "日历内容" },
+    h("div", { class: "notes-calendar-scroll", role: "region", "aria-label": _t("日历内容") },
       noteCalendarPendingStrip(),
       alertBox,
       settingsView || noteCalendarGrid(st, events, selected)),
@@ -6281,7 +6278,7 @@ function noteCalendarPanelChildren() {
 }
 
 function noteCalendarPanelShell() {
-  const panel = h("section", { id: "notes-calendar-panel", class: "notes-calendar-shell", "aria-label": "日历" }, noteCalendarPanelChildren());
+  const panel = h("section", { id: "notes-calendar-panel", class: "notes-calendar-shell", "aria-label": _t("日历") }, noteCalendarPanelChildren());
   panel.style.setProperty("--cal-p", String(noteCalendarProgress(noteCalendarView(noteCalendarState()))));
   return panel;
 }
@@ -6336,7 +6333,7 @@ async function noteLoadCalendar(force = false) {
   }).catch((e) => {
     if (st.token !== token) return;
     st.localLoading = false;
-    st.error = e.message || "本地日程读取失败";
+    st.error = e.message || _t("本地日程读取失败");
     apply({});
   }) : null;
   const agentTask = scope !== "human" ? api(agentUrl).then((data) => {
@@ -6350,7 +6347,7 @@ async function noteLoadCalendar(force = false) {
     // Agent 定时任务读不到：警告挂到「更多」里，不挡住其他内容打开。
     st.agentLoading = false;
     st.agentTasks = 0;
-    st.agentWarnings = [e?.message || "Agent 定时任务读取失败"];
+    st.agentWarnings = [e?.message || _t("Agent 定时任务读取失败")];
     apply({ agent: [] });
   }) : null;
   const googleTask = scope !== "agent" ? api(googleUrl).then((data) => {
@@ -6365,7 +6362,7 @@ async function noteLoadCalendar(force = false) {
   }).catch((e) => {
     if (st.token !== token) return;
     st.googleLoading = false;
-    st.googleError = e.message || "Google 日历读取失败";
+    st.googleError = e.message || _t("Google 日历读取失败");
     apply({});
   }) : null;
   await Promise.allSettled([localTask, agentTask, googleTask].filter(Boolean));
@@ -6453,34 +6450,34 @@ function noteOpenEventInCalendar(event, { scope = "human" } = {}) {
 function noteCalendarReminderDetail(event) {
   const list = noteEventReminders(event);
   const plan = event.remind;
-  if (!list.length) return h("p", { class: "notes-calendar-reminder-detail muted small" }, "提醒：不提醒。文字里没写提前多久，也不在上班回家 / 生日纪念 / 出行场景里。");
+  if (!list.length) return h("p", { class: "notes-calendar-reminder-detail muted small" }, _t("提醒：不提醒。文字里没写提前多久，也不在上班回家 / 生日纪念 / 出行场景里。"));
   const now = Date.now();
   const next = list.find((r) => Date.parse(r.at) > now);
-  const label = noteRemindSummary(plan?.offsets) || [...new Set(list.map((r) => r.label))].join("、");
+  const label = noteRemindSummary(plan?.offsets) || [...new Set(list.map((r) => r.label))].join(_t("、"));
   return h("p", { class: "notes-calendar-reminder-detail muted small" },
     h("span", { class: "notes-calendar-reminder-detail-icon" }, noteRemindAlarm()),
-    `提醒：${label}（${NOTE_REMIND_SCENE_TEXT[plan?.scene] || "按场景推断"}）`,
-    next ? ` · 最近一次 ${noteReminderWhenLabel(next.at)}` : " · 都已经提醒过了",
-    " · 日程到点前全端推送");
+    _t("提醒：{label}（{v2}）", { label, v2: NOTE_REMIND_SCENE_TEXT[plan?.scene] || _t("按场景推断") }),
+    next ? _t(" · 最近一次 {v1}", { v1: noteReminderWhenLabel(next.at) }) : _t(" · 都已经提醒过了"),
+    _t(" · 日程到点前全端推送"));
 }
 
 function noteShowCalendarEvent(st, event) {
   const dialog = h("dialog", { class: "notes-calendar-dialog", "aria-label": event.title },
     h("div", { class: "notes-calendar-dialog-head" },
       h("h2", {}, event.title),
-      h("button", { type: "button", class: "btn small", onclick: () => dialog.close() }, "关闭")),
+      h("button", { type: "button", class: "btn small", onclick: () => dialog.close() }, _t("关闭"))),
     h("p", { class: "muted small" }, `${noteCalendarSourceLabelFor(st, event)} · ${noteCalendarEventDateLabel(event)} ${noteCalendarEventTime(event)}`),
     event.source === "agent" ? h("div", { class: "notes-calendar-agent-meta" },
-      h("p", { class: "muted small" }, `应用：${event.agentApp || "-"} · 场景：${event.agentScene || "-"} · 任务：${event.agentName || event.title}`),
-      event.agentStatus === "paused" ? h("p", { class: "muted small" }, "状态：已暂停") : null,
-      event.agentStatus === "unknown" ? h("p", { class: "muted small" }, "状态：未在 launchd 中找到（按平台默认时间展示）") : null) : null,
-    event.location ? h("p", { class: "muted small" }, `地点：${event.location}`) : null,
+      h("p", { class: "muted small" }, _t("应用：{v1} · 场景：{v2} · 任务：{v3}", { v1: event.agentApp || "-", v2: event.agentScene || "-", v3: event.agentName || event.title })),
+      event.agentStatus === "paused" ? h("p", { class: "muted small" }, _t("状态：已暂停")) : null,
+      event.agentStatus === "unknown" ? h("p", { class: "muted small" }, _t("状态：未在 launchd 中找到（按平台默认时间展示）")) : null) : null,
+    event.location ? h("p", { class: "muted small" }, _t("地点：{location}", { location: event.location })) : null,
     event.source === "pi" ? noteCalendarReminderDetail(event) : null,
     event.description ? h("p", { class: "notes-calendar-dialog-desc" }, event.description) : null,
     h("div", { class: "note-actions" },
-      event.noteId || event.relationRef ? noteRelationActions(event.relationRef || {kind:"note",noteId:event.noteId},event.relationCount,undefined,()=>dialog.close()) : h("span", {class:"muted small"}, "此自动任务没有本地记录，暂不支持条目关联"),
-      event.noteId ? h("button", { type: "button", class: "btn small primary", onclick: () => { dialog.close(); noteOpenNoteById(event.noteId); } }, "打开记录") : null,
-      event.htmlLink ? h("a", { class: "btn small", href: event.htmlLink, target: "_blank", rel: "noopener" }, "在 Google 日历中打开") : null));
+      event.noteId || event.relationRef ? noteRelationActions(event.relationRef || {kind:"note",noteId:event.noteId},event.relationCount,undefined,()=>dialog.close()) : h("span", {class:"muted small"}, _t("此自动任务没有本地记录，暂不支持条目关联")),
+      event.noteId ? h("button", { type: "button", class: "btn small primary", onclick: () => { dialog.close(); noteOpenNoteById(event.noteId); } }, _t("打开记录")) : null,
+      event.htmlLink ? h("a", { class: "btn small", href: event.htmlLink, target: "_blank", rel: "noopener" }, _t("在 Google 日历中打开")) : null));
   document.body.append(dialog);
   dialog.addEventListener("close", () => dialog.remove());
   dialog.showModal();
@@ -6510,7 +6507,7 @@ function noteCalendarNoticeFromUrl() {
   if (!result) return;
   noteSetCalendarScope("human");
   const st = noteCalendarState();
-  st.notice = result === "connected" ? "Google 日历已连接。" : `Google 日历连接失败：${params.get("reason") || "未知原因"}`;
+  st.notice = result === "connected" ? _t("Google 日历已连接。") : _t("Google 日历连接失败：{v1}", { v1: params.get("reason") || _t("未知原因") });
   ui.notesTab = "calendar";
   ui.notesKindFilter = "event";
   st.month = noteMonthKey();
@@ -6527,7 +6524,7 @@ async function noteGoogleAction(path, body, key) {
     const result = await api(path, { method: "POST", body: JSON.stringify(body || {}) });
     return result;
   } catch (e) {
-    st.error = e.message || "操作失败";
+    st.error = e.message || _t("操作失败");
     return null;
   } finally {
     st.busy = "";
@@ -6549,7 +6546,7 @@ async function noteGoogleSaveShared() {
   if (status) {
     st.status = status;
     st.sharedUrlsDraft = (status.sharedUrls || []).join("\n");
-    st.notice = "分享日历已保存。";
+    st.notice = _t("分享日历已保存。");
     await noteLoadCalendar(true);
   }
 }
@@ -6565,9 +6562,9 @@ async function noteGoogleSaveSettings() {
     st.clientSecretDraft = "";
     if (status.clientId) st.clientIdDraft = status.clientId;
     st.calendarIdsDraft = (status.calendarIds || []).join("\n");
-    st.notice = "Google 私有日历设置已保存。";
+    st.notice = _t("Google 私有日历设置已保存。");
     if (!status.clientConfigured) {
-      st.error = "OAuth Client 未完整配置：请同时填写 Client ID 和 Client Secret。";
+      st.error = _t("OAuth Client 未完整配置：请同时填写 Client ID 和 Client Secret。");
       noteReplaceCalendarPanel();
       return;
     }
@@ -6581,7 +6578,7 @@ async function noteGoogleSaveCalendars() {
   if (status) {
     st.status = status;
     st.calendarIdsDraft = (status.calendarIds || []).join("\n");
-    st.notice = "日历地址已保存。";
+    st.notice = _t("日历地址已保存。");
     await noteLoadCalendar(true);
   }
 }
@@ -6596,10 +6593,10 @@ async function noteGoogleConnect() {
       method: "POST",
       body: JSON.stringify({ redirectUri: `${location.origin}/api/google-calendar/oauth/callback` })
     });
-    if (!result?.url) throw new Error("没有拿到 Google 授权地址");
+    if (!result?.url) throw new Error(_t("没有拿到 Google 授权地址"));
     location.assign(result.url);
   } catch (e) {
-    st.error = e.message || "无法开始 Google 授权";
+    st.error = e.message || _t("无法开始 Google 授权");
   } finally {
     st.busy = "";
     noteReplaceCalendarPanel();
@@ -6612,7 +6609,7 @@ async function noteGoogleDisconnect() {
   if (status) {
     st.status = status;
     st.calendars = null;
-    st.notice = "已断开 Google 日历；本地日程不受影响。";
+    st.notice = _t("已断开 Google 日历；本地日程不受影响。");
     st.data = null;
     await noteLoadCalendar(true);
   }
@@ -6627,7 +6624,7 @@ async function noteGoogleLoadCalendars() {
     const data = await api("/api/google-calendar/calendars");
     st.calendars = data?.calendars || [];
   } catch (e) {
-    st.calendarsError = e.message || "读取日历列表失败";
+    st.calendarsError = e.message || _t("读取日历列表失败");
   } finally {
     st.busy = "";
     noteReplaceCalendarPanel();
@@ -6638,12 +6635,12 @@ async function noteGoogleLoadCalendars() {
 
 function noteGoogleSyncLine(st) {
   const sync = st.sync;
-  if (!sync) return "正在读取同步状态…";
-  if (!sync.available) return sync.reason || "同步暂不可用";
+  if (!sync) return _t("正在读取同步状态…");
+  if (!sync.available) return sync.reason || _t("同步暂不可用");
   return [
-    `同步到「${sync.calendarName}」${sync.items} 条`,
-    sync.conflicts ? `${sync.conflicts} 条冲突待处理` : "无冲突",
-    sync.lastPushAt ? `上次同步 ${noteStamp(sync.lastPushAt)}` : "还没同步过"
+    _t("同步到「{calendarName}」{items} 条", { calendarName: sync.calendarName, items: sync.items }),
+    sync.conflicts ? _t("{conflicts} 条冲突待处理", { conflicts: sync.conflicts }) : _t("无冲突"),
+    sync.lastPushAt ? _t("上次同步 {v1}", { v1: noteStamp(sync.lastPushAt) }) : _t("还没同步过")
   ].join(" · ");
 }
 
@@ -6652,22 +6649,22 @@ function noteGoogleSyncConflicts(st) {
   const conflicts = st.syncConflicts || [];
   if (!conflicts.length) return null;
   return h("div", { class: "notes-calendar-conflicts", "data-key": "google-sync-conflicts" },
-    h("p", { class: "muted small" }, "这些日程两边都改过，选一边保留："),
+    h("p", { class: "muted small" }, _t("这些日程两边都改过，选一边保留：")),
     ...conflicts.map((conflict) => h("div", { class: "notes-calendar-conflict", "data-key": "google-conflict", "data-note": conflict.noteId },
-      h("p", { class: "notes-calendar-conflict-title" }, conflict.title || "日程",
-        h("span", { class: "muted small" }, conflict.reason === "remote-deleted" ? "（Google 侧已删除）" : "（两边都改过）")),
+      h("p", { class: "notes-calendar-conflict-title" }, conflict.title || _t("日程"),
+        h("span", { class: "muted small" }, conflict.reason === "remote-deleted" ? _t("（Google 侧已删除）") : _t("（两边都改过）"))),
       h("p", { class: "muted small notes-calendar-conflict-diff" }, conflict.reason === "remote-deleted"
-        ? "保留本地会在 Google 重新建一条；保留 Google 会删掉这条本地日程，笔记正文保留。"
-        : `本地：${noteGoogleSyncFieldText(conflict.local)}\nGoogle：${noteGoogleSyncFieldText(conflict.remote)}`),
+        ? _t("保留本地会在 Google 重新建一条；保留 Google 会删掉这条本地日程，笔记正文保留。")
+        : _t("本地：{v1}\nGoogle：{v2}", { v1: noteGoogleSyncFieldText(conflict.local), v2: noteGoogleSyncFieldText(conflict.remote) })),
       h("div", { class: "note-actions" },
-        h("button", { type: "button", class: "btn small primary", disabled: !!st.busy, "data-key": "google-conflict-local", onclick: () => void noteGoogleResolveConflict(conflict.noteId, "local") }, "保留本地"),
-        h("button", { type: "button", class: "btn small", disabled: !!st.busy, "data-key": "google-conflict-remote", onclick: () => void noteGoogleResolveConflict(conflict.noteId, "remote") }, conflict.reason === "remote-deleted" ? "删掉本地日程" : "保留 Google")))));
+        h("button", { type: "button", class: "btn small primary", disabled: !!st.busy, "data-key": "google-conflict-local", onclick: () => void noteGoogleResolveConflict(conflict.noteId, "local") }, _t("保留本地")),
+        h("button", { type: "button", class: "btn small", disabled: !!st.busy, "data-key": "google-conflict-remote", onclick: () => void noteGoogleResolveConflict(conflict.noteId, "remote") }, conflict.reason === "remote-deleted" ? _t("删掉本地日程") : _t("保留 Google"))))));
 }
 
 function noteGoogleSyncFieldText(fields) {
   if (!fields) return "—";
-  const when = fields.allDay ? `${fields.start} 全天` : `${noteStamp(fields.start)} – ${noteStamp(fields.end)}`;
-  return `${fields.title || "（无标题）"}｜${when}`;
+  const when = fields.allDay ? _t("{start} 全天", { start: fields.start }) : `${noteStamp(fields.start)} – ${noteStamp(fields.end)}`;
+  return `${fields.title || _t("（无标题）")}｜${when}`;
 }
 
 /** 拉一次同步状态；日历页与设置页都靠它，失败不影响日历本身。 */
@@ -6694,12 +6691,12 @@ async function noteGoogleSyncNow() {
     st.syncConflicts = data?.conflicts || [];
     const result = data?.result || {};
     st.notice = result.skipped
-      ? (result.errors?.[0] || "同步已跳过。")
-      : `同步完成：推送 ${result.created || 0} 新建 / ${result.updated || 0} 更新 / ${result.deleted || 0} 删除，拉取 ${result.pulled || 0} 条${result.conflicts ? `，${result.conflicts} 条冲突待处理` : ""}。${result.errors?.[0] || ""}`;
+      ? (result.errors?.[0] || _t("同步已跳过。"))
+      : _t("同步完成：推送 {v1} 新建 / {v2} 更新 / {v3} 删除，拉取 {v4} 条{v5}。{v6}", { v1: result.created || 0, v2: result.updated || 0, v3: result.deleted || 0, v4: result.pulled || 0, v5: result.conflicts ? _t("，{conflicts} 条冲突待处理", { conflicts: result.conflicts }) : "", v6: result.errors?.[0] || "" });
     st.data = null;
     await noteLoadCalendar(true);
   } catch (e) {
-    st.error = e.message || "同步失败";
+    st.error = e.message || _t("同步失败");
   } finally {
     st.busy = "";
     noteReplaceCalendarPanel();
@@ -6710,7 +6707,7 @@ async function noteGoogleSyncToggle() {
   const st = noteCalendarState();
   const status = await noteGoogleAction("/api/google-calendar/sync/settings", { enabled: !(st.sync?.enabled ?? true) }, "sync-toggle");
   if (status) {
-    st.notice = status.syncEnabled === false ? "双向同步已关闭：本地日程不再推送到 Google。" : "双向同步已开启。";
+    st.notice = status.syncEnabled === false ? _t("双向同步已关闭：本地日程不再推送到 Google。") : _t("双向同步已开启。");
     await noteGoogleSyncReload();
     noteReplaceCalendarPanel();
   }
@@ -6722,7 +6719,7 @@ async function noteGoogleResolveConflict(noteId, choice) {
   if (data) {
     st.sync = data.sync || st.sync;
     st.syncConflicts = data.conflicts || [];
-    st.notice = choice === "local" ? "已用本地内容覆盖 Google。" : "已用 Google 的内容覆盖本地。";
+    st.notice = choice === "local" ? _t("已用本地内容覆盖 Google。") : _t("已用 Google 的内容覆盖本地。");
     st.data = null;
     await noteLoadCalendar(true);
   }
@@ -6811,7 +6808,7 @@ function noteSearchBox() {
   const value = typeof ui.notesSearchDraft === "string" ? ui.notesSearchDraft : noteSearchQuery();
   const toggle = h("button", {
     type: "button", class: `notes-search-toggle${open ? " open" : ""}`, id: "notes-search-toggle",
-    "aria-label": open ? "收起搜索" : "搜索记录", title: open ? "收起搜索" : "搜索记录",
+    "aria-label": open ? _t("收起搜索") : _t("搜索记录"), title: open ? _t("收起搜索") : _t("搜索记录"),
     "aria-expanded": open ? "true" : "false", ...(open ? { "aria-controls": "notes-search-field" } : {}),
     onclick: noteToggleSearch
   });
@@ -6819,9 +6816,9 @@ function noteSearchBox() {
   if (!open) return h("div", { id: "notes-search", class: "notes-search collapsed", role: "search" }, toggle);
 
   const input = h("input", {
-    type: "search", class: "notes-search-input", id: "notes-search-input", title: "多个词用空格分开", "data-key": "notes-search",
-    placeholder: "搜索正文、分类、图片名或关联会话",
-    "aria-label": "搜索记录", autocomplete: "off", enterkeyhint: "search", maxlength: String(NOTE_SEARCH_MAX_LENGTH), value,
+    type: "search", class: "notes-search-input", id: "notes-search-input", title: _t("多个词用空格分开"), "data-key": "notes-search",
+    placeholder: _t("搜索正文、分类、图片名或关联会话"),
+    "aria-label": _t("搜索记录"), autocomplete: "off", enterkeyhint: "search", maxlength: String(NOTE_SEARCH_MAX_LENGTH), value,
     oninput: (e) => { if (e.isComposing) { ui.notesSearchDraft = e.target.value; return; } noteScheduleSearch(e.target.value, false); },
     oncompositionend: (e) => noteScheduleSearch(e.target.value, false),
     onkeydown: (e) => {
@@ -6838,9 +6835,9 @@ function noteSearchBox() {
     h("div", { class: "notes-search-field", id: "notes-search-field" },
       h("div", { class: "notes-search-box" }, input, noteSearchIcon()),
       h("button", {
-        type: "button", class: "notes-search-clear btn small", id: "notes-search-clear", "aria-label": "清除搜索", hidden: !value,
+        type: "button", class: "notes-search-clear btn small", id: "notes-search-clear", "aria-label": _t("清除搜索"), hidden: !value,
         onclick: () => { input.value = ""; noteScheduleSearch("", true); input.focus(); }
-      }, "清除")),
+      }, _t("清除"))),
     toggle);
 }
 
@@ -6848,9 +6845,9 @@ function noteSearchBox() {
 function noteSearchSummary() {
   const query = noteSearchQuery();
   if (!query) return "";
-  if (ui.pageLoading) return `正在搜索「${query}」…`;
+  if (ui.pageLoading) return _t("正在搜索「{query}」…", { query });
   const n = noteFilteredCount();
-  return n ? `找到 ${n} 条包含「${query}」的记录${noteSearchScopeNarrowed() ? "（仅限当前筛选范围）" : ""}` : `没有找到包含「${query}」的记录`;
+  return n ? _t("找到 {n} 条包含「{query}」的记录{v3}", { n, query, v3: noteSearchScopeNarrowed() ? _t("（仅限当前筛选范围）") : "" }) : _t("没有找到包含「{query}」的记录", { query });
 }
 
 function noteSearchScopeNarrowed() {
@@ -6865,8 +6862,8 @@ function noteSyncSearch() {
   const toggle = document.getElementById("notes-search-toggle");
   if (toggle) {
     toggle.setAttribute("aria-expanded", open ? "true" : "false");
-    toggle.setAttribute("aria-label", open ? "收起搜索" : "搜索记录");
-    toggle.title = open ? "收起搜索" : "搜索记录";
+    toggle.setAttribute("aria-label", open ? _t("收起搜索") : _t("搜索记录"));
+    toggle.title = open ? _t("收起搜索") : _t("搜索记录");
   }
   const input = document.getElementById("notes-search-input");
   const clear = document.getElementById("notes-search-clear");
@@ -6880,9 +6877,9 @@ function noteSearchEmpty() {
   const query = noteSearchQuery();
   const narrowed = noteSearchScopeNarrowed();
   return h("div", { class: "notes-empty notes-search-empty muted", role: "status" },
-    h("p", {}, `没有找到包含「${query}」的记录。`),
-    h("p", { class: "small" }, narrowed ? "当前还有完成状态 / 关联对话 / 分类筛选，可能把命中的记录排除了。" : "换个关键词试试，或切到上方其它大类再搜。"),
-    narrowed ? h("button", { type: "button", class: "btn small", onclick: () => noteSearchWidenScope() }, "清空其它筛选再搜索") : null);
+    h("p", {}, _t("没有找到包含「{query}」的记录。", { query })),
+    h("p", { class: "small" }, narrowed ? _t("当前还有完成状态 / 关联对话 / 分类筛选，可能把命中的记录排除了。") : _t("换个关键词试试，或切到上方其它大类再搜。")),
+    narrowed ? h("button", { type: "button", class: "btn small", onclick: () => noteSearchWidenScope() }, _t("清空其它筛选再搜索")) : null);
 }
 
 /** 清掉完成状态 / 关联对话 / 分类筛选后重新搜；大类不变，搜索不会跨大类。 */
@@ -6903,10 +6900,10 @@ function renderNotes() {
   const pageComposer = noteComposerPhone() && ui.notesSheetOpen ? null : noteComposer();
   const records = h("div", { class: "notes-column" },
     h("header", { class: "notes-head" },
-      h("div", {}, h("h1", {}, "笔记 · 待办 · 日程"))),
+      h("div", {}, h("h1", {}, _t("笔记 · 待办 · 日程")))),
     h("div", { id: "notes-error", class: "error", role: "alert", hidden: !ui.notesError }, ui.notesError || ""),
     h("div", { id: "notes-read-notice", class: "muted small notes-read-notice", role: "status", hidden: !ui.noteReadError }, ...noteReadNoticeChildren()),
-    h("section", { id: "notes-records-panel", class: "notes-records-panel", "aria-label": "记录" },
+    h("section", { id: "notes-records-panel", class: "notes-records-panel", "aria-label": _t("记录") },
       // 大类复用会话列表快捷入口的图标与分隔样式；搜索紧邻大类标签，新建保留原入口。
       // 标题行 + 筛选行放进同一个固顶容器：列表往下滚时它们停在页面顶部。
       // 输入区在头部上面：新建不属于某个大类，展开时向上撑开、把「今天」卡片顶上去，标签行和新建按钮留在原处。
@@ -6991,10 +6988,10 @@ async function noteLoadCategories() {
   finally { noteCategoryLoading = false; }
 }
 
-const NOTE_DIFFICULTY = { low: "低", medium: "中", high: "高", unknown: "待评估" };
-const NOTE_ITERATION_STATUS = { ready: "待启动", decision: "待决策", started: "已发起", done: "已完成", ignored: "已忽略", invalid: "已失效" };
-const NOTE_VALUE = { high: "高", medium: "中", low: "低", unknown: "待评估" };
-const NOTE_REMOVAL = { done: "已完成", deleted: "已删除", edited: "已编辑，重新判断归属", session: "已单独发起会话", excluded: "改判为非开发", detached: "人工移出" };
+const NOTE_DIFFICULTY = { low: _t("低"), medium: _t("中"), high: _t("高"), unknown: _t("待评估") };
+const NOTE_ITERATION_STATUS = { ready: _t("待启动"), decision: _t("待决策"), started: _t("已发起"), done: _t("已完成"), ignored: _t("已忽略"), invalid: _t("已失效") };
+const NOTE_VALUE = { high: _t("高"), medium: _t("中"), low: _t("低"), unknown: _t("待评估") };
+const NOTE_REMOVAL = { done: _t("已完成"), deleted: _t("已删除"), edited: _t("已编辑，重新判断归属"), session: _t("已单独发起会话"), excluded: _t("改判为非开发"), detached: _t("人工移出") };
 /** 推荐任务排序：可发起的按推荐分（价值 ÷ 难度、等待时长、一次处理条数）在前，其余保持服务端顺序。 */
 function noteIterationOrder(tasks) {
   const score = t => t.rank && t.status === 'ready' && t.launchable !== false && !t.deferred ? t.rank.score : -Infinity;
@@ -7143,7 +7140,7 @@ function noteSyncSheet() {
 // 「今天」卡片的推荐任务用模态抽屉展示；日历已改为宽屏侧边栏 / 窄屏滑入视图（见 noteSyncCalendarView）。
 // 推荐面板仍是 #notes-recommended-panel，局部刷新按 id 找它。
 let noteDrawer = null;
-const NOTE_DRAWER_TITLES = { recommended: "推荐任务" };
+const NOTE_DRAWER_TITLES = { recommended: _t("推荐任务") };
 
 function noteSyncDrawer() {
   // 日历不再走模态抽屉：宽屏固定在右侧，窄屏由 noteSyncCalendarView 负责滑入。
@@ -7156,14 +7153,14 @@ function noteSyncDrawer() {
 function noteOpenDrawer(kind) {
   noteCloseDrawer({ keepState: true, restoreFocus: false });
   const trigger = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
-  const close = h("button", { type: "button", class: "btn small", "data-key": "notes-drawer-close", "aria-label": "关闭", onclick: () => noteDismissDrawer() }, "关闭");
+  const close = h("button", { type: "button", class: "btn small", "data-key": "notes-drawer-close", "aria-label": _t("关闭"), onclick: () => noteDismissDrawer() }, _t("关闭"));
   const dialog = h("dialog", { class: "resource-drawer notes-drawer", "aria-label": NOTE_DRAWER_TITLES[kind], "data-drawer": kind },
     h("div", { class: "resource-drawer-panel" },
       h("header", { class: "resource-drawer-head" },
         h("div", { class: "resource-drawer-title" }, h("strong", {}, NOTE_DRAWER_TITLES[kind])),
         h("div", { class: "resource-drawer-tools" }, close)),
       h("div", { class: "resource-drawer-body" },
-        h("section", { id: "notes-recommended-panel", "aria-label": "推荐任务" }, noteRecommendedChildren()))));
+        h("section", { id: "notes-recommended-panel", "aria-label": _t("推荐任务") }, noteRecommendedChildren()))));
   dialog.addEventListener("cancel", (e) => {
     e.preventDefault();
     noteDismissDrawer();
@@ -7238,7 +7235,7 @@ async function noteLoadIterations() {
       ? await retryTransientRead(read, () => epoch === noteIterationsEpoch && ui.view === 'notes', NOTE_ITERATIONS_RETRY_WAITS)
       : await read();
     if (epoch !== noteIterationsEpoch || ui.noteIterationBusy) return;
-    if (!data || !Array.isArray(data.tasks) || !Array.isArray(data.analyses) || !data.aggregate) throw new Error('推荐任务响应格式无效，请重试');
+    if (!data || !Array.isArray(data.tasks) || !Array.isArray(data.analyses) || !data.aggregate) throw new Error(_t('推荐任务响应格式无效，请重试'));
     // 重读总是从第 0 条起、条数取已加载的数量，所以逐条判定（只跟第一页）和列表都是齐的。
     const changed = JSON.stringify(data) !== JSON.stringify(ui.noteIterations);
     ui.noteIterations = data; ui.noteIterationsError = '';
@@ -7258,12 +7255,12 @@ async function noteLoadMoreIterations() {
   try {
     const next = await api(`/api/note-iterations?${noteIterationsQuery(data.tasks.length, NOTE_ITERATIONS_PAGE, data.page.status)}`);
     if (epoch !== noteIterationsEpoch || ui.noteIterations !== data) return;
-    if (!next || !Array.isArray(next.tasks) || !next.page) throw new Error('推荐任务响应格式无效，请重试');
+    if (!next || !Array.isArray(next.tasks) || !next.page) throw new Error(_t('推荐任务响应格式无效，请重试'));
     const seen = new Set(data.tasks.map(t => t.id));
     data.tasks = [...data.tasks, ...next.tasks.filter(t => !seen.has(t.id))];
     data.page = next.page; data.counts = next.counts;
   } catch (e) {
-    if (epoch === noteIterationsEpoch) ui.noteIterationsMoreError = e.message || '读取失败';
+    if (epoch === noteIterationsEpoch) ui.noteIterationsMoreError = e.message || _t('读取失败');
   }
   finally { noteIterationsMoreBusy = false; noteRefreshRecommended(); }
 }
@@ -7308,13 +7305,13 @@ function noteActionSpinner() {
   return h('span', { class: 'note-action-spinner', 'aria-hidden': 'true' });
 }
 function noteActionBusyText(label) {
-  return `正在${label || '处理'}…`;
+  return _t("正在{v1}…", { v1: label || _t('处理') });
 }
 async function noteIterationAct(path, body, { taskId = '', label = '', success = '' } = {}) {
   if (ui.noteIterationBusy) return;
   ui.noteIterationBusy = true;
   ui.noteIterationBusyTask = taskId;
-  ui.noteIterationBusyLabel = label || '处理';
+  ui.noteIterationBusyLabel = label || _t('处理');
   ui.noteIterationsNotice = '';
   // 点击后立刻重绘：请求期间按钮保持禁用并显示 loading，不再等接口回来才变化。
   noteRefreshRecommended();
@@ -7332,7 +7329,7 @@ async function noteIterationAct(path, body, { taskId = '', label = '', success =
   } catch (e) {
     ui.noteIterationsError = e.message;
     // 错误提示在面板顶部可能不在视野内；用全局提示明确告诉用户操作失败了。
-    if (typeof announce === 'function') announce(e.message || '操作失败，请重试');
+    if (typeof announce === 'function') announce(e.message || _t('操作失败，请重试'));
   }
   finally {
     ui.noteIterationBusy = false;
@@ -7345,7 +7342,7 @@ async function noteIterationAct(path, body, { taskId = '', label = '', success =
 function noteRecommendedChildren() {
   noteScheduleRoiExposure();
   const data = ui.noteIterations;
-  if (!data || !Array.isArray(data.tasks)) return [h('p', { class: 'muted', role: 'status' }, ui.noteIterationsError || '正在读取推荐任务…'), h('button', { class: 'btn small', onclick: () => void noteLoadIterations() }, '刷新')];
+  if (!data || !Array.isArray(data.tasks)) return [h('p', { class: 'muted', role: 'status' }, ui.noteIterationsError || _t('正在读取推荐任务…')), h('button', { class: 'btn small', onclick: () => void noteLoadIterations() }, _t('刷新'))];
   const filter = ui.noteIterationFilter || 'ready';
   // 分页形态：服务端已按状态筛好、排好序，只带一页；counts 是各状态的总数。没有 page 的整份快照（旧形态）仍在本地筛。
   const paged = !!data.page;
@@ -7368,76 +7365,76 @@ function noteRecommendedChildren() {
   const allTotal = count('all');
   const list = (title, values) => values?.length ? h('section', {}, h('strong', {}, title), h('ul', {}, values.map(v => h('li', {}, v)))) : null;
   return [
-    h('p', { class: 'muted small', role: 'status' }, data.enabled ? `开发判定 ${data.analyses.filter(a => a.state === 'ready').length}/${data.analyses.length} · ${processing ? '推荐更新中' : data.aggregate.state === 'failed' ? '推荐生成失败，可重试' : '推荐已更新'}` : '自动推荐未启用'),
-    !data.effectiveFeedback && feedbackTotal ? h('p', { class: 'muted small', 'data-key': 'note-iteration-quality', title: '采纳：从推荐发起会话或直接标记完成；忽略：不想现在做，后续推荐前移并用于校准排序；拆开／移出：人类认为合并不合适' }, `近 ${quality.days} 天反馈：采纳 ${quality.adopted} · 忽略 ${quality.ignored || 0} · 拆开 ${quality.split} · 移出 ${quality.detached} · 合并准确率 ${mergeTotal ? Math.round(quality.adopted / mergeTotal * 100) : 0}%`) : null,
-    !data.roiRanking && data.ranking ? h('p', { class: 'muted small', 'data-key': 'note-iteration-ranking', title: 'AI 只负责逐条打标和语义聚合；排序、优先推荐由本机算法计算。每天北京时间 03:00 根据忽略、启动、完成记录小幅校准权重。' }, `排序算法 v${data.ranking.version} · ${data.ranking.source === 'learned' ? `已按行为校准${data.ranking.updatedAt ? `（${noteStamp(data.ranking.updatedAt)}）` : ''}` : '默认权重'} · 每天北京时间 03:00 校准${data.ranking.lastError ? ' · 上次校准失败，沿用原权重' : ''}`) : null,
-    h('label', { class: 'muted small' }, '推荐范围 ', h('select', { 'aria-label': '推荐范围', 'data-key': 'note-roi-scope', value: ui.noteIterationScope || 'window', style: 'min-height:44px;max-width:100%', onchange: e => { noteIterationsEpoch++; noteIterationsToken = null; ui.noteIterationScope = e.target.value; ui.noteIterationFilter = 'ready'; ui.noteIterationsMoreError = ''; noteRefreshRecommended(); void noteLoadIterations(); } },
-      [['window', '优先推荐（最多 10 项）'], ['backup', '备选任务'], ['assessment', '待评估 / 未过价值底线']].map(([value, text]) => h('option', { value, selected: value === (ui.noteIterationScope || 'window') }, text)))),
-    data.recommendationWindow ? h('p', { class: 'muted small' }, `当前优先推荐 ${data.recommendationWindow.entries.length}/10 · 价值达到中等才入选，按价值与预计投入排序`) : null,
-    data.effectiveFeedback ? h('p', { class: 'muted small' }, `近 30 天有效曝光 ${data.effectiveFeedback.exposed} 项 · 人工完成 ${data.effectiveFeedback.humanCompleted || 0} · 忽略 ${data.effectiveFeedback.ignored || 0} · 新结果 ${data.effectiveFeedback.fresh} 项；样本不足时不校准`) : null,
-    data.roiRanking ? h('p', { class: 'muted small' }, `投入产出算法 v${data.roiRanking.version} · 每天 03:00 检查有效反馈${data.roiRanking.lastError ? ' · 上次校准失败，沿用原权重' : ''}`) : null,
+    h('p', { class: 'muted small', role: 'status' }, data.enabled ? _t("开发判定 {length}/{v2} · {v3}", { length: data.analyses.filter(a => a.state === 'ready').length, v2: data.analyses.length, v3: processing ? _t('推荐更新中') : data.aggregate.state === 'failed' ? _t('推荐生成失败，可重试') : _t('推荐已更新') }) : _t('自动推荐未启用')),
+    !data.effectiveFeedback && feedbackTotal ? h('p', { class: 'muted small', 'data-key': 'note-iteration-quality', title: _t('采纳：从推荐发起会话或直接标记完成；忽略：不想现在做，后续推荐前移并用于校准排序；拆开／移出：人类认为合并不合适') }, _t("近 {days} 天反馈：采纳 {adopted} · 忽略 {v3} · 拆开 {split} · 移出 {detached} · 合并准确率 {v6}%", { days: quality.days, adopted: quality.adopted, v3: quality.ignored || 0, split: quality.split, detached: quality.detached, v6: mergeTotal ? Math.round(quality.adopted / mergeTotal * 100) : 0 })) : null,
+    !data.roiRanking && data.ranking ? h('p', { class: 'muted small', 'data-key': 'note-iteration-ranking', title: _t('AI 只负责逐条打标和语义聚合；排序、优先推荐由本机算法计算。每天北京时间 03:00 根据忽略、启动、完成记录小幅校准权重。') }, _t("排序算法 v{version} · {v2} · 每天北京时间 03:00 校准{v3}", { version: data.ranking.version, v2: data.ranking.source === 'learned' ? _t("已按行为校准{v1}", { v1: data.ranking.updatedAt ? `（${noteStamp(data.ranking.updatedAt)}）` : '' }) : _t('默认权重'), v3: data.ranking.lastError ? _t(' · 上次校准失败，沿用原权重') : '' })) : null,
+    h('label', { class: 'muted small' }, _t('推荐范围 '), h('select', { 'aria-label': _t('推荐范围'), 'data-key': 'note-roi-scope', value: ui.noteIterationScope || 'window', style: 'min-height:44px;max-width:100%', onchange: e => { noteIterationsEpoch++; noteIterationsToken = null; ui.noteIterationScope = e.target.value; ui.noteIterationFilter = 'ready'; ui.noteIterationsMoreError = ''; noteRefreshRecommended(); void noteLoadIterations(); } },
+      [['window', _t('优先推荐（最多 10 项）')], ['backup', _t('备选任务')], ['assessment', _t('待评估 / 未过价值底线')]].map(([value, text]) => h('option', { value, selected: value === (ui.noteIterationScope || 'window') }, text)))),
+    data.recommendationWindow ? h('p', { class: 'muted small' }, _t("当前优先推荐 {length}/10 · 价值达到中等才入选，按价值与预计投入排序", { length: data.recommendationWindow.entries.length })) : null,
+    data.effectiveFeedback ? h('p', { class: 'muted small' }, _t("近 30 天有效曝光 {exposed} 项 · 人工完成 {v2} · 忽略 {v3} · 新结果 {fresh} 项；样本不足时不校准", { exposed: data.effectiveFeedback.exposed, v2: data.effectiveFeedback.humanCompleted || 0, v3: data.effectiveFeedback.ignored || 0, fresh: data.effectiveFeedback.fresh })) : null,
+    data.roiRanking ? h('p', { class: 'muted small' }, _t("投入产出算法 v{version} · 每天 03:00 检查有效反馈{v2}", { version: data.roiRanking.version, v2: data.roiRanking.lastError ? _t(' · 上次校准失败，沿用原权重') : '' })) : null,
     noteIterationFilters(filter, count, allTotal),
     ui.noteIterationsNotice ? h('p', { class: 'note-iteration-notice', role: 'status' }, ui.noteIterationsNotice) : null,
     ui.noteIterationsError || data.aggregate.error ? h('p', { class: 'error', role: 'alert' }, ui.noteIterationsError || data.aggregate.error) : null,
     ui.noteIterationBusy && !ui.noteIterationBusyTask ? h('p', { class: 'note-action-busy muted small', role: 'status' }, noteActionSpinner(), noteActionBusyText(ui.noteIterationBusyLabel)) : null,
     h('div', { class: 'note-actions' },
-      data.aggregate.state === 'failed' || (data.counts?.blocked || 0) > 0 || data.analyses.some(a => a.state === 'failed' || (a.state === 'ready' && a.value?.kind === 'development' && !a.value?.assessment)) ? h('button', { class: 'btn small', disabled: !!ui.noteIterationBusy, 'aria-busy': ui.noteIterationBusy && !ui.noteIterationBusyTask && ui.noteIterationBusyLabel === '重试分析' ? 'true' : null, onclick: () => void noteIterationAct('/api/note-iterations/retry', undefined, { label: '重试分析', success: '已重新发起失败分析' }) }, ui.noteIterationBusy && !ui.noteIterationBusyTask && ui.noteIterationBusyLabel === '重试分析' ? [noteActionSpinner(), '重试分析中…'] : '重试失败分析') : null,
-      data.enabled && ((counts.ready || 0) + (counts.decision || 0)) > 0 ? h('button', { class: 'btn small', disabled: !!ui.noteIterationBusy, 'aria-busy': ui.noteIterationBusy && !ui.noteIterationBusyTask ? 'true' : null, title: '放弃全部未发起的推荐，按当前待办重新整理；已发起、已完成的不受影响', onclick: () => { if (confirm('放弃全部未发起的推荐，按当前待办重新整理？已发起和已完成的推荐不受影响。')) void noteIterationAct('/api/note-iterations/regroup', undefined, { label: '重新整理', success: '已重新整理推荐任务' }); } }, ui.noteIterationBusy && !ui.noteIterationBusyTask ? [noteActionSpinner(), '重新整理中…'] : '重新整理全部') : null),
+      data.aggregate.state === 'failed' || (data.counts?.blocked || 0) > 0 || data.analyses.some(a => a.state === 'failed' || (a.state === 'ready' && a.value?.kind === 'development' && !a.value?.assessment)) ? h('button', { class: 'btn small', disabled: !!ui.noteIterationBusy, 'aria-busy': ui.noteIterationBusy && !ui.noteIterationBusyTask && ui.noteIterationBusyLabel === '重试分析' ? 'true' : null, onclick: () => void noteIterationAct('/api/note-iterations/retry', undefined, { label: _t('重试分析'), success: _t('已重新发起失败分析') }) }, ui.noteIterationBusy && !ui.noteIterationBusyTask && ui.noteIterationBusyLabel === '重试分析' ? [noteActionSpinner(), _t('重试分析中…')] : _t('重试失败分析')) : null,
+      data.enabled && ((counts.ready || 0) + (counts.decision || 0)) > 0 ? h('button', { class: 'btn small', disabled: !!ui.noteIterationBusy, 'aria-busy': ui.noteIterationBusy && !ui.noteIterationBusyTask ? 'true' : null, title: _t('放弃全部未发起的推荐，按当前待办重新整理；已发起、已完成的不受影响'), onclick: () => { if (confirm(_t('放弃全部未发起的推荐，按当前待办重新整理？已发起和已完成的推荐不受影响。'))) void noteIterationAct('/api/note-iterations/regroup', undefined, { label: _t('重新整理'), success: _t('已重新整理推荐任务') }); } }, ui.noteIterationBusy && !ui.noteIterationBusyTask ? [noteActionSpinner(), _t('重新整理中…')] : _t('重新整理全部')) : null),
     ...tasks.map(t => {
       const section = (ui.noteIterationSection ||= {})[t.id];
       const input = (ui.noteIterationDecisions ||= {})[t.id] || '';
       const decision = (action, text, label, success) => void noteIterationAct(`/api/note-iterations/${encodeURIComponent(t.id)}/decision`, { revision: t.revision, action, text }, { taskId: t.id, label, success });
       const current = t.status === 'ready' || t.status === 'decision';
       const multi = t.noteIds.length > 1;
-      const facts = current && t.rank ? t.rank.reasons.join(' · ') : `难度 ${NOTE_DIFFICULTY[t.difficulty]}`;
+      const facts = current && t.rank ? t.rank.reasons.join(' · ') : _t("难度 {v1}", { v1: NOTE_DIFFICULTY[t.difficulty] });
       const ownBusy = !!ui.noteIterationBusy && ui.noteIterationBusyTask === t.id;
       return h('article', { class: 'note-iteration-card', 'data-iteration-id': t.id, 'aria-busy': ownBusy ? 'true' : null },
-        h('h2', {}, t.rank?.priority ? h('span', { class: 'note-iteration-priority', 'data-key': `iteration-priority-${t.id}` }, `优先推荐 ${t.rank.priority}`) : null, t.title), h('p', {}, t.goal),
-        h('p', { class: 'muted small' }, `${multi ? `${t.noteIds.length} 条待办` : '单条待办'} · ${facts} · ${NOTE_ITERATION_STATUS[t.status]}${t.status === 'done' && t.completedAt ? ` · ${noteStamp(t.completedAt)}` : ''}${t.deferred ? ' · 已暂缓' : ''}`),
-        t.assessment ? h('p', { class: 'muted small' }, `产出价值：${({ high: '高', medium: '中', low: '低', unknown: '待判断' })[t.assessment.value]} · ${t.assessment.valueBasis}；预计投入 ${t.assessment.effortHours.min}–${t.assessment.effortHours.max} 小时 · ${t.assessment.effortBasis}${t.assessment.confidence === 'low' ? ' · 置信度低，暂不入选' : ''}`) : data.recommendationWindow && current ? h('p', { class: 'muted small' }, '投入产出评估中，尚未进入优先推荐；仍可手动发起') : null,
-        t.assessmentState === 'below-floor' ? h('p', { class: 'muted small' }, '未达到中等价值底线，保留原待办') : null,
+        h('h2', {}, t.rank?.priority ? h('span', { class: 'note-iteration-priority', 'data-key': `iteration-priority-${t.id}` }, _t("优先推荐 {priority}", { priority: t.rank.priority })) : null, t.title), h('p', {}, t.goal),
+        h('p', { class: 'muted small' }, `${multi ? _t("{length} 条待办", { length: t.noteIds.length }) : _t('单条待办')} · ${facts} · ${NOTE_ITERATION_STATUS[t.status]}${t.status === 'done' && t.completedAt ? ` · ${noteStamp(t.completedAt)}` : ''}${t.deferred ? _t(' · 已暂缓') : ''}`),
+        t.assessment ? h('p', { class: 'muted small' }, _t("产出价值：{v1} · {valueBasis}；预计投入 {min}–{max} 小时 · {effortBasis}{v6}", { v1: ({ high: _t('高'), medium: _t('中'), low: _t('低'), unknown: _t('待判断') })[t.assessment.value], valueBasis: t.assessment.valueBasis, min: t.assessment.effortHours.min, max: t.assessment.effortHours.max, effortBasis: t.assessment.effortBasis, v6: t.assessment.confidence === 'low' ? _t(' · 置信度低，暂不入选') : '' })) : data.recommendationWindow && current ? h('p', { class: 'muted small' }, _t('投入产出评估中，尚未进入优先推荐；仍可手动发起')) : null,
+        t.assessmentState === 'below-floor' ? h('p', { class: 'muted small' }, _t('未达到中等价值底线，保留原待办')) : null,
         ownBusy ? h('p', { class: 'note-action-busy muted small', role: 'status' }, noteActionSpinner(), noteActionBusyText(ui.noteIterationBusyLabel)) : null,
-        current && t.stale ? h('p', { class: 'muted small', role: 'status' }, '来源有变化，正在按当前来源更新，更新后可发起') : null,
-        h('div', { class: 'note-iteration-tabs inpage-tabs', role: 'tablist', 'aria-label': `${t.title}详情` },
-          [['requirement', '迭代需求'], ['sources', `关联待办（${t.noteIds.length}）`], ['revision', '修订']].map(([key, label], index) => h('button', {
+        current && t.stale ? h('p', { class: 'muted small', role: 'status' }, _t('来源有变化，正在按当前来源更新，更新后可发起')) : null,
+        h('div', { class: 'note-iteration-tabs inpage-tabs', role: 'tablist', 'aria-label': _t("{title}详情", { title: t.title }) },
+          [['requirement', _t('迭代需求')], ['sources', _t("关联待办（{length}）", { length: t.noteIds.length })], ['revision', _t('修订')]].map(([key, label], index) => h('button', {
             type: 'button', role: 'tab', id: `iteration-tab-${t.id}-${key}`, class: `note-iteration-tab${section === key ? ' active' : ''}`,
             'data-key': `iteration-tab-${t.id}-${key}`, 'aria-selected': String(section === key), 'aria-expanded': String(section === key),
             'aria-controls': `iteration-panel-${t.id}-${key}`, tabindex: section === key || !section && index === 0 ? 0 : -1,
             onclick: () => noteToggleIterationSection(t.id, key), onkeydown: e => noteIterationSectionKey(e, t.id, key)
           }, label))),
         h('section', { class: 'note-iteration-panel', role: 'tabpanel', id: `iteration-panel-${t.id}-requirement`, 'aria-labelledby': `iteration-tab-${t.id}-requirement`, hidden: section !== 'requirement' },
-          list(multi ? '合并需求' : '需求', t.scope), list('分期交付与依赖', t.order), list('验收条件', t.acceptance), list('明确边界', t.excluded), list('开工前需确认', t.questions),
-          h('p', { class: 'muted small' }, '可以分期交付；需求冲突由人类决策；需求改动须先找人类确认。'),
-          ...t.conflicts.map((c, i) => h('section', { class: 'note-iteration-conflict' }, h('strong', {}, `需决策 ${i + 1}：${c.question}`), list('原文依据', c.evidence), h('p', { class: 'muted small' }, `涉及 ${c.noteIds.join('、')}`), ...c.options.map(option => h('button', { class: 'btn small', disabled: !current || ui.noteIterationBusy, onclick: () => { ui.noteIterationDecisions[t.id] = `${input ? input + '\n' : ''}${c.question}：${option}`; noteRefreshRecommended(); } }, option)))),
-          current && t.status === 'decision' ? h('div', {}, h('textarea', { rows: 3, 'aria-label': '人工决定或补充约束', 'data-key': `iteration-decision-${t.id}`, value: input, oninput: e => { ui.noteIterationDecisions[t.id] = e.target.value; } }), h('button', { class: 'btn small', disabled: ui.noteIterationBusy, onclick: () => decision('resolve', ui.noteIterationDecisions[t.id], '提交决定', '已提交决定，正在重新生成') }, ui.noteIterationBusy ? [noteActionSpinner(), '提交中…'] : '提交决定并重新生成'), t.noteIds.length > 1 ? h('button', { class: 'btn small', disabled: ui.noteIterationBusy, onclick: () => decision('split', undefined, '拆分', '已拆成独立迭代') }, ui.noteIterationBusy ? [noteActionSpinner(), '拆分中…'] : '拆成独立迭代') : null) : null),
+          list(multi ? _t('合并需求') : _t('需求'), t.scope), list(_t('分期交付与依赖'), t.order), list(_t('验收条件'), t.acceptance), list(_t('明确边界'), t.excluded), list(_t('开工前需确认'), t.questions),
+          h('p', { class: 'muted small' }, _t('可以分期交付；需求冲突由人类决策；需求改动须先找人类确认。')),
+          ...t.conflicts.map((c, i) => h('section', { class: 'note-iteration-conflict' }, h('strong', {}, _t("需决策 {v1}：{question}", { v1: i + 1, question: c.question })), list(_t('原文依据'), c.evidence), h('p', { class: 'muted small' }, _t("涉及 {v1}", { v1: c.noteIds.join('、') })), ...c.options.map(option => h('button', { class: 'btn small', disabled: !current || ui.noteIterationBusy, onclick: () => { ui.noteIterationDecisions[t.id] = `${input ? input + '\n' : ''}${c.question}：${option}`; noteRefreshRecommended(); } }, option)))),
+          current && t.status === 'decision' ? h('div', {}, h('textarea', { rows: 3, 'aria-label': _t('人工决定或补充约束'), 'data-key': `iteration-decision-${t.id}`, value: input, oninput: e => { ui.noteIterationDecisions[t.id] = e.target.value; } }), h('button', { class: 'btn small', disabled: ui.noteIterationBusy, onclick: () => decision('resolve', ui.noteIterationDecisions[t.id], _t('提交决定'), _t('已提交决定，正在重新生成')) }, ui.noteIterationBusy ? [noteActionSpinner(), _t('提交中…')] : _t('提交决定并重新生成')), t.noteIds.length > 1 ? h('button', { class: 'btn small', disabled: ui.noteIterationBusy, onclick: () => decision('split', undefined, _t('拆分'), _t('已拆成独立迭代')) }, ui.noteIterationBusy ? [noteActionSpinner(), _t('拆分中…')] : _t('拆成独立迭代')) : null) : null),
         h('section', { class: 'note-iteration-panel', role: 'tabpanel', id: `iteration-panel-${t.id}-sources`, 'aria-labelledby': `iteration-tab-${t.id}-sources`, hidden: section !== 'sources' },
-          ...t.sources.map(n => { const a = t.analyses?.[n.id] || data.analyses.find(a => a.noteId === n.id)?.value; return h('div', { class: 'note-iteration-source' }, h('p', {}, n.text || '图片需求'), noteImageStrip(n.images || []), a ? h('p', { class: 'muted small' }, `开发 · 价值 ${NOTE_VALUE[a.value || 'unknown']} · 难度 ${NOTE_DIFFICULTY[a.difficulty]} · ${a.reason} · ${a.basis}`) : null,
+          ...t.sources.map(n => { const a = t.analyses?.[n.id] || data.analyses.find(a => a.noteId === n.id)?.value; return h('div', { class: 'note-iteration-source' }, h('p', {}, n.text || _t('图片需求')), noteImageStrip(n.images || []), a ? h('p', { class: 'muted small' }, _t("开发 · 价值 {v1} · 难度 {v2} · {reason} · {basis}", { v1: NOTE_VALUE[a.value || 'unknown'], v2: NOTE_DIFFICULTY[a.difficulty], reason: a.reason, basis: a.basis })) : null,
             h('div', { class: 'note-actions' },
-              h('button', { class: 'btn small', onclick: () => noteOpenNoteRecords(n.id, noteDisplayKind(n)) }, '查看待办'),
-              current && multi ? h('button', { class: 'btn small', disabled: !!ui.noteIterationBusy || !!t.launch, title: '这条不该和其余待办放在一起：移出后单独推荐，并记为合并反馈', onclick: () => void noteIterationAct(`/api/note-iterations/${encodeURIComponent(t.id)}/decision`, { revision: t.revision, action: 'detach', noteId: n.id }, { taskId: t.id, label: '移出', success: '已移出这组' }) }, '移出这组') : null)); }),
-          list('已移出的来源', (t.removed || []).map(r => `${r.text || '图片需求'}（${NOTE_REMOVAL[r.reason] || r.reason}）`))),
+              h('button', { class: 'btn small', onclick: () => noteOpenNoteRecords(n.id, noteDisplayKind(n)) }, _t('查看待办')),
+              current && multi ? h('button', { class: 'btn small', disabled: !!ui.noteIterationBusy || !!t.launch, title: _t('这条不该和其余待办放在一起：移出后单独推荐，并记为合并反馈'), onclick: () => void noteIterationAct(`/api/note-iterations/${encodeURIComponent(t.id)}/decision`, { revision: t.revision, action: 'detach', noteId: n.id }, { taskId: t.id, label: _t('移出'), success: _t('已移出这组') }) }, _t('移出这组')) : null)); }),
+          list(_t('已移出的来源'), (t.removed || []).map(r => `${r.text || _t('图片需求')}（${NOTE_REMOVAL[r.reason] || r.reason}）`))),
         h('section', { class: 'note-iteration-panel', role: 'tabpanel', id: `iteration-panel-${t.id}-revision`, 'aria-labelledby': `iteration-tab-${t.id}-revision`, hidden: section !== 'revision' },
-          h('p', {}, `当前修订 ${t.revision}`), h('p', { class: 'muted small' }, `生成于 ${noteStamp(t.generatedAt)}`),
-          multi ? h('p', { class: 'muted small' }, `合并理由：${t.mergeReason}`) : null),
+          h('p', {}, _t("当前修订 {revision}", { revision: t.revision })), h('p', { class: 'muted small' }, _t("生成于 {v1}", { v1: noteStamp(t.generatedAt) })),
+          multi ? h('p', { class: 'muted small' }, _t("合并理由：{mergeReason}", { mergeReason: t.mergeReason })) : null),
         noteIterationActions(t, current, decision));
     }),
-    loadingFilter ? h('p', { class: 'muted', role: 'status' }, ui.noteIterationsError ? '读取失败，请重试。' : '正在读取推荐任务…', ui.noteIterationsError ? h('button', { type: 'button', class: 'btn small', onclick: () => { ui.noteIterationsError = ''; noteRefreshRecommended(); void noteLoadIterations(); } }, '重试') : null) : null,
-    !tasks.length && !loadingFilter ? h('p', { class: 'muted' }, '当前筛选下没有推荐任务。') : null,
+    loadingFilter ? h('p', { class: 'muted', role: 'status' }, ui.noteIterationsError ? _t('读取失败，请重试。') : _t('正在读取推荐任务…'), ui.noteIterationsError ? h('button', { type: 'button', class: 'btn small', onclick: () => { ui.noteIterationsError = ''; noteRefreshRecommended(); void noteLoadIterations(); } }, _t('重试')) : null) : null,
+    !tasks.length && !loadingFilter ? h('p', { class: 'muted' }, _t('当前筛选下没有推荐任务。')) : null,
     paged && !loadingFilter && data.page.hasMore ? h('div', { class: 'note-actions' },
       h('button', { type: 'button', class: 'btn small', 'data-key': 'note-iterations-more', disabled: noteIterationsMoreBusy, 'aria-busy': noteIterationsMoreBusy ? 'true' : null, onclick: () => void noteLoadMoreIterations() },
-        noteIterationsMoreBusy ? [noteActionSpinner(), '加载中…'] : `加载更多（还有 ${Math.max(0, data.page.total - data.tasks.length)} 个）`),
-      ui.noteIterationsMoreError ? h('span', { class: 'error small', role: 'alert' }, `读取失败：${ui.noteIterationsMoreError}`) : null) : null,
-    h('details', {}, h('summary', {}, '逐条开发判定（可纠正）'), ...data.analyses.map(a => h('div', { class: 'note-iteration-source' },
-      h('p', {}, a.text || (ui.notes || []).find(n => n.id === a.noteId)?.text || '图片待办'),
-      h('p', { class: 'muted small' }, a.value ? `${({ development: '开发', other: '非开发', uncertain: '待判断' })[a.value.kind]} · ${a.value.reason} · 价值 ${NOTE_VALUE[a.value.value || 'unknown']} · 难度 ${NOTE_DIFFICULTY[a.value.difficulty]} · ${a.value.basis}${a.value.product ? ` · ${a.value.product}` : ''}${a.manual ? ' · 人工判定' : ''}` : a.error || ({ pending: '等待分析', running: '分析中', failed: '分析失败' })[a.state]),
-      list('信息缺口', a.value?.questions),
-      ...[['development', '开发'], ['other', '非开发'], ['uncertain', '待判断']].map(([kind, label]) => h('button', { class: 'btn small', disabled: ui.noteIterationBusy, onclick: () => void noteIterationAct(`/api/notes/${encodeURIComponent(a.noteId)}/development`, { inputHash: a.hash, kind }, { label: `改为${label}`, success: `已改为${label}` }) }, `改为${label}`)))))
+        noteIterationsMoreBusy ? [noteActionSpinner(), _t('加载中…')] : _t("加载更多（还有 {v1} 个）", { v1: Math.max(0, data.page.total - data.tasks.length) })),
+      ui.noteIterationsMoreError ? h('span', { class: 'error small', role: 'alert' }, _t("读取失败：{noteIterationsMoreError}", { noteIterationsMoreError: ui.noteIterationsMoreError })) : null) : null,
+    h('details', {}, h('summary', {}, _t('逐条开发判定（可纠正）')), ...data.analyses.map(a => h('div', { class: 'note-iteration-source' },
+      h('p', {}, a.text || (ui.notes || []).find(n => n.id === a.noteId)?.text || _t('图片待办')),
+      h('p', { class: 'muted small' }, a.value ? _t("{v1} · {reason} · 价值 {v3} · 难度 {v4} · {basis}{v6}{v7}", { v1: ({ development: _t('开发'), other: _t('非开发'), uncertain: _t('待判断') })[a.value.kind], reason: a.value.reason, v3: NOTE_VALUE[a.value.value || 'unknown'], v4: NOTE_DIFFICULTY[a.value.difficulty], basis: a.value.basis, v6: a.value.product ? ` · ${a.value.product}` : '', v7: a.manual ? _t(' · 人工判定') : '' }) : a.error || ({ pending: _t('等待分析'), running: _t('分析中'), failed: _t('分析失败') })[a.state]),
+      list(_t('信息缺口'), a.value?.questions),
+      ...[['development', _t('开发')], ['other', _t('非开发')], ['uncertain', _t('待判断')]].map(([kind, label]) => h('button', { class: 'btn small', disabled: ui.noteIterationBusy, onclick: () => void noteIterationAct(`/api/notes/${encodeURIComponent(a.noteId)}/development`, { inputHash: a.hash, kind }, { label: _t("改为{label}", { label }), success: _t("已改为{label}", { label }) }) }, _t("改为{label}", { label }))))))
   ].filter(Boolean);
 }
 function noteIterationFilters(filter, count, total) {
-  const options = [['ready', '待启动'], ['decision', '待决策'], ['started', '已发起'], ['done', '已完成'], ['ignored', '已忽略'], ['all', '全部']];
+  const options = [['ready', _t('待启动')], ['decision', _t('待决策')], ['started', _t('已发起')], ['done', _t('已完成')], ['ignored', _t('已忽略')], ['all', _t('全部')]];
   const open = !!ui.noteIterationFilterOpen;
-  const label = options.find(([value]) => value === filter)?.[1] || '全部';
+  const label = options.find(([value]) => value === filter)?.[1] || _t('全部');
   const close = () => {
     ui.noteIterationFilterOpen = false;
     noteRefreshRecommended();
@@ -7445,8 +7442,8 @@ function noteIterationFilters(filter, count, total) {
   };
   return h('div', { class: `note-iteration-filters${open ? ' open' : ''}`, onkeydown: e => { if (e.key === 'Escape' && open) { e.preventDefault(); close(); } } },
     h('button', { id: 'note-iteration-filter-toggle', type: 'button', class: 'note-iteration-filter-toggle', 'data-key': 'note-iteration-filter-toggle', 'aria-expanded': String(open), 'aria-controls': 'note-iteration-filter-options', onclick: () => { ui.noteIterationFilterOpen = !open; noteRefreshRecommended(); } },
-      h('span', { class: 'muted' }, '状态筛选'), h('span', { class: 'note-iteration-filter-current' }, `${label} · ${filter === 'all' ? total : count(filter)}`), h('span', { 'aria-hidden': 'true' }, open ? '▴' : '▾')),
-    h('div', { id: 'note-iteration-filter-options', class: 'note-iteration-filter-options', role: 'group', 'aria-label': '推荐任务筛选' }, options.map(([value, text]) => h('button', {
+      h('span', { class: 'muted' }, _t('状态筛选')), h('span', { class: 'note-iteration-filter-current' }, `${label} · ${filter === 'all' ? total : count(filter)}`), h('span', { 'aria-hidden': 'true' }, open ? '▴' : '▾')),
+    h('div', { id: 'note-iteration-filter-options', class: 'note-iteration-filter-options', role: 'group', 'aria-label': _t('推荐任务筛选') }, options.map(([value, text]) => h('button', {
       type: 'button', class: `btn small${filter === value ? ' primary' : ''}`, 'data-key': `note-iteration-filter-${value}`, 'aria-pressed': String(filter === value),
       onclick: () => { ui.noteIterationFilter = value; ui.noteIterationsMoreError = ''; if (window.matchMedia('(max-width: 760px)').matches) close(); else noteRefreshRecommended(); void noteLoadIterations(); }
     }, h('span', {}, text), h('span', { class: 'note-iteration-filter-count' }, String(value === 'all' ? total : count(value)))))));
@@ -7460,32 +7457,32 @@ function dataRoiEnabled() { return !!ui.noteIterations?.recommendationWindow; }
 function noteIterationActions(t, current, decision) {
   const busy = !!ui.noteIterationBusy, pending = !!t.launch;
   const ownBusy = busy && ui.noteIterationBusyTask === t.id;
-  const busyLabel = ownBusy ? (ui.noteIterationBusyLabel || '处理') : '';
+  const busyLabel = ownBusy ? (ui.noteIterationBusyLabel || _t('处理')) : '';
   // 操作期间菜单保持展开：被点的那项就地换成 spinner，其他操作同时禁用，避免看起来没点上。
   const act = (path, body, label, success) => { void noteIterationAct(`/api/note-iterations/${encodeURIComponent(t.id)}/${path}`, body, { taskId: t.id, label, success }); };
   const menuItem = (label, busyKey, onclick, title) => {
     const active = ownBusy && busyLabel === busyKey;
-    return h('button', { type: 'button', role: 'menuitem', class: 'btn small', disabled: busy || pending, title, 'aria-busy': active ? 'true' : null, onclick }, active ? [noteActionSpinner(), `${busyKey}中…`] : label);
+    return h('button', { type: 'button', role: 'menuitem', class: 'btn small', disabled: busy || pending, title, 'aria-busy': active ? 'true' : null, onclick }, active ? [noteActionSpinner(), _t("{busyKey}中…", { busyKey })] : label);
   };
   const items = [
-    current ? menuItem(t.deferred ? '恢复推荐' : '暂缓', t.deferred ? '恢复推荐' : '暂缓', () => decision(t.deferred ? 'resume' : 'defer', undefined, t.deferred ? '恢复推荐' : '暂缓', t.deferred ? '已恢复推荐' : '已暂缓推荐')) : null,
-    (current || t.status === 'started') && !t.released ? menuItem('标记完成', '标记完成', () => act('done', { done: true }, '标记完成', '已标记完成'), '把这个推荐任务的全部来源待办标记完成') : null,
-    t.status === 'done' ? menuItem('取消完成', '取消完成', () => act('done', { done: false }, '取消完成', '已取消完成'), '把这个推荐任务的来源待办恢复为未完成') : null,
-    t.status === 'started' && t.sessionArchived && !t.released ? menuItem('重新推荐', '重新推荐', () => act('recommend-again', {}, '重新推荐', '已重新推荐'), '让来源待办重新参与推荐') : null,
-    ...((current && dataRoiEnabled()) ? [['value', '收益不足'], ['effort', '投入过高'], ['irrelevant', '不相关'], ['other', '其他']].map(([reason, label]) => menuItem(`忽略：${label}`, '忽略', () => act('ignore', { revision: t.revision, reason }, '忽略', '已忽略，后面的推荐已前移'))) : []),
-    current && t.noteIds.length > 1 ? menuItem('拆开（合并不合适）', '拆开', () => decision('split', undefined, '拆开', '已拆开并移出合并推荐'), '这几条不该合在一起：拆开后分别推荐，并记为合并反馈') : null
+    current ? menuItem(t.deferred ? _t('恢复推荐') : _t('暂缓'), t.deferred ? _t('恢复推荐') : _t('暂缓'), () => decision(t.deferred ? 'resume' : 'defer', undefined, t.deferred ? _t('恢复推荐') : _t('暂缓'), t.deferred ? _t('已恢复推荐') : _t('已暂缓推荐'))) : null,
+    (current || t.status === 'started') && !t.released ? menuItem(_t('标记完成'), _t('标记完成'), () => act('done', { done: true }, _t('标记完成'), _t('已标记完成')), _t('把这个推荐任务的全部来源待办标记完成')) : null,
+    t.status === 'done' ? menuItem(_t('取消完成'), _t('取消完成'), () => act('done', { done: false }, _t('取消完成'), _t('已取消完成')), _t('把这个推荐任务的来源待办恢复为未完成')) : null,
+    t.status === 'started' && t.sessionArchived && !t.released ? menuItem(_t('重新推荐'), _t('重新推荐'), () => act('recommend-again', {}, _t('重新推荐'), _t('已重新推荐')), _t('让来源待办重新参与推荐')) : null,
+    ...((current && dataRoiEnabled()) ? [['value', _t('收益不足')], ['effort', _t('投入过高')], ['irrelevant', _t('不相关')], ['other', _t('其他')]].map(([reason, label]) => menuItem(_t("忽略：{label}", { label }), _t('忽略'), () => act('ignore', { revision: t.revision, reason }, _t('忽略'), _t('已忽略，后面的推荐已前移')))) : []),
+    current && t.noteIds.length > 1 ? menuItem(_t('拆开（合并不合适）'), _t('拆开'), () => decision('split', undefined, _t('拆开'), _t('已拆开并移出合并推荐')), _t('这几条不该合在一起：拆开后分别推荐，并记为合并反馈')) : null
   ].filter(Boolean);
   const open = ui.noteIterationMore === t.id;
   const ignoreActive = ownBusy && busyLabel === '忽略';
   return h('div', { class: 'note-actions' },
-    current ? h('button', { type: 'button', class: 'btn small note-iteration-ignore', disabled: busy || pending, 'aria-busy': ignoreActive ? 'true' : null, title: '忽略这份推荐；后面的推荐前移，并记入每天 03:00 的排序校准', onclick: () => act('ignore', { revision: t.revision }, '忽略', '已忽略，后面的推荐已前移') }, ignoreActive ? [noteActionSpinner(), '忽略中…'] : '忽略') : null,
-    t.status === 'ready' ? h('button', { class: 'btn primary', disabled: t.launchable === false || !!t.deferred || busy || pending, onclick: () => void noteStartIteration(t) }, '发起迭代对话') : null,
-    t.status === 'decision' ? h('span', { class: 'muted small' }, '先处理需求中的决策项，再发起迭代') : null,
-    t.sessionId ? h('a', { class: 'btn small', href: `#/rt/${encodeURIComponent(t.sessionId)}` }, t.sessionArchived ? '查看会话（已归档）' : '查看会话') : null,
+    current ? h('button', { type: 'button', class: 'btn small note-iteration-ignore', disabled: busy || pending, 'aria-busy': ignoreActive ? 'true' : null, title: _t('忽略这份推荐；后面的推荐前移，并记入每天 03:00 的排序校准'), onclick: () => act('ignore', { revision: t.revision }, _t('忽略'), _t('已忽略，后面的推荐已前移')) }, ignoreActive ? [noteActionSpinner(), _t('忽略中…')] : _t('忽略')) : null,
+    t.status === 'ready' ? h('button', { class: 'btn primary', disabled: t.launchable === false || !!t.deferred || busy || pending, onclick: () => void noteStartIteration(t) }, _t('发起迭代对话')) : null,
+    t.status === 'decision' ? h('span', { class: 'muted small' }, _t('先处理需求中的决策项，再发起迭代')) : null,
+    t.sessionId ? h('a', { class: 'btn small', href: `#/rt/${encodeURIComponent(t.sessionId)}` }, t.sessionArchived ? _t('查看会话（已归档）') : _t('查看会话')) : null,
     items.length ? h('div', { class: 'note-more' },
-      h('button', { type: 'button', class: 'btn small', disabled: busy, 'aria-busy': ownBusy ? 'true' : null, 'aria-haspopup': 'menu', 'aria-expanded': String(open), 'aria-label': '更多操作', onclick: () => { ui.noteIterationMore = open ? null : t.id; noteRefreshRecommended(); } }, '更多'),
+      h('button', { type: 'button', class: 'btn small', disabled: busy, 'aria-busy': ownBusy ? 'true' : null, 'aria-haspopup': 'menu', 'aria-expanded': String(open), 'aria-label': _t('更多操作'), onclick: () => { ui.noteIterationMore = open ? null : t.id; noteRefreshRecommended(); } }, _t('更多')),
       open ? h('div', { class: 'note-more-menu', role: 'menu' }, ...items) : null) : null,
-    pending ? h('p', { class: 'muted small' }, '创建结果待核对，请在新建会话页使用原请求重试') : null);
+    pending ? h('p', { class: 'muted small' }, _t('创建结果待核对，请在新建会话页使用原请求重试')) : null);
 }
 /** 推荐任务在列表里已经带完整来源；这里只做一次去重，不要在点击后再读一遍。 */
 function noteIterationSourceImages(t) {
@@ -7494,32 +7491,37 @@ function noteIterationSourceImages(t) {
 /** 老快照没有 requirement 时的兜底：结构与服务端 requirement(t) 一致，服务端仍以自算正文为准。 */
 function noteIterationPrompt(t) {
   if (t.requirement) return t.requirement;
-  return [t.title, t.scope?.length ? `需求：\n${t.scope.map(x => `- ${x}`).join('\n')}` : '',
-    t.order?.length ? `分期交付与依赖：\n${t.order.map(x => `- ${x}`).join('\n')}` : '',
-    t.acceptance?.length ? `验收条件：\n${t.acceptance.map(x => `- ${x}`).join('\n')}` : ''].filter(Boolean).join('\n\n');
+  return [t.title, t.scope?.length ? _t("需求：\n{v1}", { v1: t.scope.map(x => `- ${x}`).join('\n') }) : '',
+    t.order?.length ? _t("分期交付与依赖：\n{v1}", { v1: t.order.map(x => `- ${x}`).join('\n') }) : '',
+    t.acceptance?.length ? _t("验收条件：\n{v1}", { v1: t.acceptance.map(x => `- ${x}`).join('\n') }) : ''].filter(Boolean).join('\n\n');
 }
 /** 先打开新建页，图片在后台附上（服务端已有，按 id 直接建附件；不行再取回上传），不挡跳转。 */
 async function noteAttachIterationImages(images, prep) {
+  // 关闭后仍给原草稿补图，换了来源则丢弃迟到的结果。
+  const draft = rtImageDraft('new');
+  const current = () => prep === ui.rt.noteLaunch && rtImageDraft('new') === draft;
   try {
     // 图片本来就在服务端：先按 id 直接附上，只有没附上的才下载再上传
     const rest = typeof rtAddNoteImages === 'function' ? await rtAddNoteImages('new', images) : images;
     const files = await Promise.all(rest.map(async image => {
       const res = await fetch(noteImageUrl(image), { credentials: 'same-origin' });
-      if (!res.ok) throw new Error('来源图片无法读取，请刷新需求');
+      if (!res.ok) throw new Error(_t('来源图片无法读取，请刷新需求'));
       return new File([await res.blob()], image.name, { type: image.mimeType });
     }));
-    if (prep !== ui.rt.noteLaunch || location.hash !== '#/rt/new') return;
+    if (!current()) return;
     if (files.length) await rtAddImages('new', files);
   } catch (e) {
-    if (prep !== ui.rt.noteLaunch || location.hash !== '#/rt/new') return;
-    ui.rt.formError = `来源图片未能附上：${e.message}`;
+    if (!current()) return;
+    ui.rt.formError = _t("来源图片未能附上：{message}", { message: e.message });
     announce(ui.rt.formError);
   } finally {
     if (prep === ui.rt.noteLaunch) {
       ui.rt.noteLaunch = null;
       if (ui.rt.busy === 'note-images') ui.rt.busy = '';
       ui.noteIterationBusy = false;
-      if (ui.view === 'rt-new') renderMain();
+      const orb = rtSessionOrb();
+      if (orb) orb.refreshOrb();
+      else if (ui.view === 'rt-new') renderMain();
     }
   }
 }
@@ -7529,22 +7531,24 @@ async function noteAttachIterationImages(images, prep) {
  */
 function noteStartIteration(t) {
   if (ui.noteIterationBusy) return;
-  if (typeof rtStartNewSession !== 'function') { announce('请到「对话」页新建会话'); return; }
+  if (typeof rtStartNewSession !== 'function') { announce(_t('请到「对话」页新建会话')); return; }
   // 记住这条推荐的样子：会话创建成功时待办页可能已重读过摘要，它已不在数据里，
   // 那时仍要能把它画成「刷新中…」而不是凭空消失。
   const launchTasks = (ui.noteIterationLaunchTasks ||= {});
   launchTasks[t.id] = { id: t.id, title: t.title, rank: t.rank, pinned: !!t.pinned };
   for (const id of Object.keys(launchTasks).slice(0, Math.max(0, Object.keys(launchTasks).length - 10))) delete launchTasks[id];
   const images = noteIterationSourceImages(t);
-  if (images.length > 8) { ui.noteIterationsError = '来源超过 8 张图片，请拆分迭代后发起，图片不会被静默遗漏'; noteRefreshRecommended(); return; }
+  if (images.length > 8) { ui.noteIterationsError = _t('来源超过 8 张图片，请拆分迭代后发起，图片不会被静默遗漏'); noteRefreshRecommended(); return; }
   // 取图 / 上传期间禁用发送，避免首条消息在附件还没挂上时就提交。
   const prep = images.length ? (ui.rt.noteLaunch = { taskId: t.id, title: t.title, count: images.length }) : null;
-  ui.rt.newEnter = true;
   if (prep) {
     ui.noteIterationBusy = true;
     ui.rt.busy = 'note-images';
   }
-  rtStartNewSession(noteIterationPrompt(t), { recommendationId: t.id, revision: t.revision });
+  if (rtStartNewSession(noteIterationPrompt(t), { recommendationId: t.id, revision: t.revision }) === false) {
+    if (prep) { ui.rt.noteLaunch = null; ui.noteIterationBusy = false; ui.rt.busy = ''; }
+    return;
+  }
   if (prep) void noteAttachIterationImages(images, prep);
 }
 /** 多选分类之间是「任意命中」：选中一级会带上其所有二级，选中多个分类时取并集。 */
@@ -7573,8 +7577,8 @@ const NOTE_CATEGORY_PENCIL = '✎';
 function noteCategoryColumnTitle(level, scope, action) {
   return h('h2', {
     class: `category-browser-column-title category-browser-column-title-${level}`,
-    ...(level === 'secondary' && scope ? { title: `${scope} 下的二级分类` } : {})
-  }, h('span', { class: 'category-browser-column-title-text' }, level === 'secondary' ? '二级分类' : '一级分类'), action || null);
+    ...(level === 'secondary' && scope ? { title: _t("{scope} 下的二级分类", { scope }) } : {})
+  }, h('span', { class: 'category-browser-column-title-text' }, level === 'secondary' ? _t('二级分类') : _t('一级分类')), action || null);
 }
 /**
  * 编辑态里的排序草稿：拖动只改这份草稿（order = 期望的全局顺序，parents = 二级的期望父级），点「保存」才写库。
@@ -7684,7 +7688,7 @@ async function noteCategoryBrowseRun(steps, notice) {
     let snapshot = null;
     for (const step of steps) {
       snapshot = await api(step.path, { method: 'POST', body: JSON.stringify({ ...step.body, version: ui.noteTaxonomy?.version }) });
-      if (!snapshot || !Array.isArray(snapshot.categories)) throw new Error('分类目录响应格式无效，请重试');
+      if (!snapshot || !Array.isArray(snapshot.categories)) throw new Error(_t('分类目录响应格式无效，请重试'));
       noteApplyTaxonomy(snapshot);
       step.applied?.(snapshot);
     }
@@ -7724,13 +7728,13 @@ function noteUnbindDeleted(removed) {
   }
 }
 function noteCategoryBrowseAction(id, body) {
-  const notices = { move: '分类已调整。', merge: '已合并，关联待办已同步。', delete: null, update: '分类名称已更新。' };
+  const notices = { move: _t('分类已调整。'), merge: _t('已合并，关联待办已同步。'), delete: null, update: _t('分类名称已更新。') };
   const all = ui.noteTaxonomy?.categories || [];
   const removed = body.action === 'delete' ? new Set([id, ...all.filter(c => c.parentId === id).map(c => c.id)]) : null;
   return noteCategoryBrowseRun([{ path: `/api/note-categories/${encodeURIComponent(id)}`, body, ...(removed ? { applied: () => noteUnbindDeleted(removed) } : {}) }], snapshot =>
     body.action === 'delete'
-      ? (snapshot?.unbound ? `已删除，${snapshot.unbound} 条待办已解绑，等待重新打标。` : '已删除。')
-      : notices[body.action] || '分类已更新。');
+      ? (snapshot?.unbound ? _t("已删除，{unbound} 条待办已解绑，等待重新打标。", { unbound: snapshot.unbound }) : _t('已删除。'))
+      : notices[body.action] || _t('分类已更新。'));
 }
 /** 编辑态新增分类：一级只要名字，二级挂在当前一级下；同名直接提示，不静默复用。 */
 async function noteCategoryAdd(level, parentId, name) {
@@ -7738,12 +7742,12 @@ async function noteCategoryAdd(level, parentId, name) {
   const scope = noteScopeOfKind(noteBrowseKind());
   const categories = noteScopedCategories(scope);
   const text = String(name || '').trim();
-  if (!text) { state.error = '分类名称不能为空'; return noteRefreshCategoryDirectory(); }
+  if (!text) { state.error = _t('分类名称不能为空'); return noteRefreshCategoryDirectory(); }
   if (categories.some(c => (level === 'primary' ? !c.parentId : c.parentId === parentId) && c.name === text)) {
-    state.error = `同级已有「${text}」`; return noteRefreshCategoryDirectory();
+    state.error = _t("同级已有「{text}」", { text }); return noteRefreshCategoryDirectory();
   }
   const body = level === 'primary' ? { primary: text, scope } : { primaryId: parentId, secondary: text, scope };
-  await noteCategoryBrowseRun([{ path: '/api/note-categories', body }], () => `已新增「${text}」。`);
+  await noteCategoryBrowseRun([{ path: '/api/note-categories', body }], () => _t("已新增「{text}」。", { text }));
   // 新增的一级直接选中，右列马上可以往里加二级。
   if (level === 'primary' && !state.error) {
     const created = noteScopedCategories(scope).find(c => !c.parentId && c.name === text);
@@ -7755,9 +7759,9 @@ function noteCategoryConfirmDelete(category) {
   const categories = ui.noteTaxonomy?.categories || [];
   const kids = category.parentId ? 0 : categories.filter(c => c.parentId === category.id).length;
   const usage = ui.noteTaxonomy?.categoryUsage?.[category.id] || 0;
-  const lines = [`删除分类「${category.name}」${kids ? `及其下 ${kids} 个二级分类` : ''}？`];
-  lines.push(usage ? `关联的 ${usage} 条待办会解绑，回到待打标，之后自动重新打标。` : '没有关联的待办。');
-  lines.push('此操作不可撤销。');
+  const lines = [_t("删除分类「{name}」{v2}？", { name: category.name, v2: kids ? _t("及其下 {kids} 个二级分类", { kids }) : '' })];
+  lines.push(usage ? _t("关联的 {usage} 条待办会解绑，回到待打标，之后自动重新打标。", { usage }) : _t('没有关联的待办。'));
+  lines.push(_t('此操作不可撤销。'));
   if (!window.confirm(lines.join('\n'))) return;
   void noteCategoryBrowseAction(category.id, { action: 'delete' });
 }
@@ -7766,14 +7770,14 @@ function noteCategoryMergeSelected() {
   const state = noteCategoryBrowserState();
   const categories = ui.noteTaxonomy?.categories || [];
   const picked = state.mergeIds.map(id => categories.find(c => c.id === id)).filter(Boolean);
-  if (picked.length < 2) { state.error = '至少勾选 2 个同级分类'; return noteRefreshCategoryDirectory(); }
+  if (picked.length < 2) { state.error = _t('至少勾选 2 个同级分类'); return noteRefreshCategoryDirectory(); }
   const target = picked.find(c => c.id === state.mergeTarget) || picked[0];
   const sources = picked.filter(c => c.id !== target.id);
   const label = c => c.parentId ? `${categories.find(x => x.id === c.parentId)?.name || ''} / ${c.name}` : c.name;
-  if (!window.confirm(`把 ${sources.map(c => `「${label(c)}」`).join('、')} 合并到「${label(target)}」？\n关联待办会一起迁入，分类筛选和统计同步更新；此操作不可撤销。`)) return;
+  if (!window.confirm(_t("把 {v1} 合并到「{v2}」？\n关联待办会一起迁入，分类筛选和统计同步更新；此操作不可撤销。", { v1: sources.map(c => `「${label(c)}」`).join('、'), v2: label(target) }))) return;
   return noteCategoryBrowseRun(
     sources.map(source => ({ path: `/api/note-categories/${encodeURIComponent(source.id)}`, body: { action: 'merge', targetId: target.id } })),
-    () => `已合并 ${picked.length} 个分类到「${target.name}」。`);
+    () => _t("已合并 {length} 个分类到「{name}」。", { length: picked.length, name: target.name }));
 }
 function noteCategoryDirectory() {
   const state = noteCategoryBrowserState();
@@ -7802,7 +7806,7 @@ function noteCategoryDirectory() {
 
   const directory = h('div', {
     class: `notes-category-directory notes-category-browser${state.editing ? ' is-editing' : ''}`, id: 'notes-category-directory',
-    role: 'group', 'aria-label': '分类筛选',
+    role: 'group', 'aria-label': _t('分类筛选'),
     oncontextmenu: e => { if (drag) e.preventDefault(); }
   });
 
@@ -7975,7 +7979,7 @@ function noteCategoryDirectory() {
     if (state.editingId === category.id) {
       const input = h('input', {
         type: 'text', value: state.editDraft, maxlength: '60', disabled: state.busy,
-        'aria-label': level === 'primary' ? '一级分类名称' : '二级分类名称',
+        'aria-label': level === 'primary' ? _t('一级分类名称') : _t('二级分类名称'),
         'data-category-focus': `category-browser-${category.id}`,
         oninput: e => { state.editDraft = e.target.value; },
         onkeydown: e => { if (e.key === 'Escape') { e.preventDefault(); state.editingId = null; state.editDraft = ''; state.error = ''; noteRefreshCategoryDirectory(); } }
@@ -7985,13 +7989,13 @@ function noteCategoryDirectory() {
         onsubmit: e => {
           e.preventDefault();
           const name = input.value.trim();
-          if (!name) { state.error = '分类名称不能为空'; noteRefreshCategoryDirectory(); return; }
+          if (!name) { state.error = _t('分类名称不能为空'); noteRefreshCategoryDirectory(); return; }
           void noteCategoryBrowseAction(category.id, { action: 'update', name });
         }
       }, input,
         h('div', { class: 'category-browser-edit-actions' },
-          h('button', { type: 'submit', class: 'btn small primary', disabled: state.busy }, '保存'),
-          h('button', { type: 'button', class: 'btn small', disabled: state.busy, onclick: () => { state.editingId = null; state.editDraft = ''; state.error = ''; noteRefreshCategoryDirectory(); } }, '取消')));
+          h('button', { type: 'submit', class: 'btn small primary', disabled: state.busy }, _t('保存')),
+          h('button', { type: 'button', class: 'btn small', disabled: state.busy, onclick: () => { state.editingId = null; state.editDraft = ''; state.error = ''; noteRefreshCategoryDirectory(); } }, _t('取消'))));
     }
     const active = isSelected(category.id);
     const merging = state.editing && state.merge;
@@ -8000,24 +8004,24 @@ function noteCategoryDirectory() {
       class: `category-browser-row${active ? ' active' : ''}${picked ? ' merge-picked' : ''}${state.editing && level === 'primary' && category.id === state.primaryId ? ' shown' : ''}`,
       'data-category-row-id': category.id,
       'data-category-level': level,
-      ...(merging ? { title: '勾选后一起合并' } : state.editing ? { title: level === 'primary' ? '点击查看二级分类' : '点击名称修改' } : {})
+      ...(merging ? { title: _t('勾选后一起合并') } : state.editing ? { title: level === 'primary' ? _t('点击查看二级分类') : _t('点击名称修改') } : {})
     },
       // 合并模式：勾选框；编辑态：小抓手（按住或直接拖就能调顺序）；常规浏览态不提供拖动，避免误拖。
       merging ? h('input', {
         type: 'checkbox', class: 'category-browser-check', checked: picked, disabled: state.busy,
-        'aria-label': `选择 ${category.name}`,
+        'aria-label': _t("选择 {name}", { name: category.name }),
         onclick: ev => ev.stopPropagation(),
         onchange: () => toggleMerge(category, level)
       }) : !state.editing ? null : h('span', {
         class: 'category-browser-handle', 'aria-hidden': 'true', 'data-category-handle': category.id,
-        title: '按住拖动排序',
+        title: _t('按住拖动排序'),
         onclick: ev => { ev.stopPropagation(); },
         onpointerdown: ev => { ev.stopPropagation(); startPress(ev, row, category, level, true); }
       }, '⋮⋮'),
       h('button', {
         type: 'button', class: 'category-browser-name',
-        'aria-label': merging ? (level === 'primary' ? `查看二级分类：${category.name}` : `合并选择：${category.name}`)
-          : state.editing ? (level === 'primary' ? `查看二级分类：${category.name}` : category.name)
+        'aria-label': merging ? (level === 'primary' ? _t("查看二级分类：{name}", { name: category.name }) : _t("合并选择：{name}", { name: category.name }))
+          : state.editing ? (level === 'primary' ? _t("查看二级分类：{name}", { name: category.name }) : category.name)
           : `${category.name} ${count(category.id)}`,
         'aria-pressed': String(active)
       },
@@ -8025,12 +8029,12 @@ function noteCategoryDirectory() {
       // 编辑态：✎ 改名、🗑 删除并排放在名字后面；点它们都不触发整行的点击。
       state.editing && !merging ? h('button', {
         type: 'button', class: 'category-browser-pencil', disabled: state.busy,
-        'aria-label': `编辑分类：${category.name}`, title: '改名',
+        'aria-label': _t("编辑分类：{name}", { name: category.name }), title: _t('改名'),
         onclick: ev => { ev.stopPropagation(); startEdit(category.id); }
       }, NOTE_CATEGORY_PENCIL) : null,
       state.editing && !merging ? h('button', {
         type: 'button', class: 'category-browser-delete', disabled: state.busy,
-        'aria-label': `删除分类：${category.name}`, title: '删除分类',
+        'aria-label': _t("删除分类：{name}", { name: category.name }), title: _t('删除分类'),
         onclick: ev => { ev.stopPropagation(); noteCategoryConfirmDelete(category); }
       }, '🗑') : null,
       h('span', { class: 'category-browser-count' }, String(count(category.id))));
@@ -8093,19 +8097,19 @@ function noteCategoryDirectory() {
   // 编辑态：新增入口在列标题栏右侧（与顶部按钮同款）；点开后输入框出现在该列列表顶部。
   const addButton = (level, parentId) => {
     if (!state.editing || state.merge) return null;
-    const label = level === 'primary' ? '新增一级分类' : '新增二级分类';
+    const label = level === 'primary' ? _t('新增一级分类') : _t('新增二级分类');
     return h('button', {
       type: 'button', class: `category-browser-edit-toggle category-browser-title-add${isAdding(level, parentId) ? ' active' : ''}`,
       'aria-label': label, 'aria-expanded': String(isAdding(level, parentId)), title: label, disabled: state.busy,
       onclick: () => { if (isAdding(level, parentId)) closeAdd(); else startAdd(level, parentId); }
-    }, '＋ 新增');
+    }, _t('＋ 新增'));
   };
   const addForm = (level, parentId) => {
     if (!state.editing || state.merge) return null;
     if (isAdding(level, parentId)) {
       const input = h('input', {
         type: 'text', value: state.addDraft, maxlength: '60', disabled: state.busy,
-        'aria-label': level === 'primary' ? '新增一级分类名称' : '新增二级分类名称',
+        'aria-label': level === 'primary' ? _t('新增一级分类名称') : _t('新增二级分类名称'),
         'data-category-focus': 'category-browser-add',
         oninput: e => { state.addDraft = e.target.value; },
         onkeydown: e => { if (e.key === 'Escape') { e.preventDefault(); closeAdd(); } }
@@ -8115,8 +8119,8 @@ function noteCategoryDirectory() {
         onsubmit: e => { e.preventDefault(); void noteCategoryAdd(level, parentId, input.value); }
       }, input,
         h('div', { class: 'category-browser-edit-actions' },
-          h('button', { type: 'submit', class: 'btn small primary', disabled: state.busy }, '添加'),
-          h('button', { type: 'button', class: 'btn small', disabled: state.busy, onclick: closeAdd }, '取消')));
+          h('button', { type: 'submit', class: 'btn small primary', disabled: state.busy }, _t('添加')),
+          h('button', { type: 'button', class: 'btn small', disabled: state.busy, onclick: closeAdd }, _t('取消'))));
     }
     return null;
   };
@@ -8126,38 +8130,38 @@ function noteCategoryDirectory() {
     const label = c => c.parentId ? `${categories.find(x => x.id === c.parentId)?.name || ''} / ${c.name}` : c.name;
     const target = picked.find(c => c.id === state.mergeTarget) || picked[0];
     const select = picked.length >= 2 ? h('select', {
-      'aria-label': '合并后保留',
+      'aria-label': _t('合并后保留'),
       onchange: e => { state.mergeTarget = e.target.value; }
     }, picked.map(c => h('option', { value: c.id }, label(c)))) : null;
     if (select && target) select.value = target.id;
-    return h('div', { class: 'category-browser-merge-bar', role: 'region', 'aria-label': '合并操作' },
-      h('span', { class: 'muted small' }, picked.length < 2 ? `已选 ${picked.length} 个，至少勾选 2 个同级分类` : `已选 ${picked.length} 个，合并后保留：`),
+    return h('div', { class: 'category-browser-merge-bar', role: 'region', 'aria-label': _t('合并操作') },
+      h('span', { class: 'muted small' }, picked.length < 2 ? _t("已选 {length} 个，至少勾选 2 个同级分类", { length: picked.length }) : _t("已选 {length} 个，合并后保留：", { length: picked.length })),
       select,
       h('div', { class: 'category-browser-edit-actions' },
-        h('button', { type: 'button', class: 'btn small primary', disabled: state.busy || picked.length < 2, onclick: () => void noteCategoryMergeSelected() }, '合并'),
-        h('button', { type: 'button', class: 'btn small', disabled: state.busy, onclick: () => { state.merge = false; state.mergeIds = []; state.mergeTarget = ''; state.error = ''; noteRefreshCategoryDirectory(); } }, '取消')));
+        h('button', { type: 'button', class: 'btn small primary', disabled: state.busy || picked.length < 2, onclick: () => void noteCategoryMergeSelected() }, _t('合并')),
+        h('button', { type: 'button', class: 'btn small', disabled: state.busy, onclick: () => { state.merge = false; state.mergeIds = []; state.mergeTarget = ''; state.error = ''; noteRefreshCategoryDirectory(); } }, _t('取消'))));
   };
 
   const resetEditing = () => { state.editingId = null; state.editDraft = ''; state.merge = false; state.mergeIds = []; state.mergeTarget = ''; state.adding = null; state.addDraft = ''; state.error = ''; state.notice = ''; };
   directory.append(...[
     h('header', { class: 'category-browser-head' },
       h('div', { class: 'category-browser-heading' },
-        h('strong', {}, kindLabel ? `分类 · ${kindLabel}` : '分类'),
+        h('strong', {}, kindLabel ? _t("分类 · {kindLabel}", { kindLabel }) : _t('分类')),
         h('span', { class: 'muted small' }, state.editing
-          ? (state.merge ? '勾选要合并的同级分类，选好保留哪一个再提交'
-            : dirty ? '顺序已调整：点「保存」生效，「取消」放弃'
-            : '点一级看二级，✎ 改名，🗑 删除，拖抓手调顺序')
-          : '点一级选整个分类，点二级筛选；点「编辑」整理分类（分类跟着上方类型 tab 走）')),
+          ? (state.merge ? _t('勾选要合并的同级分类，选好保留哪一个再提交')
+            : dirty ? _t('顺序已调整：点「保存」生效，「取消」放弃')
+            : _t('点一级看二级，✎ 改名，🗑 删除，拖抓手调顺序'))
+          : _t('点一级选整个分类，点二级筛选；点「编辑」整理分类（分类跟着上方类型 tab 走）'))),
       h('div', { class: 'category-browser-head-actions' },
         state.editing ? h('button', {
           type: 'button', class: `category-browser-edit-toggle${state.merge ? ' active' : ''}`,
           'aria-pressed': String(state.merge), disabled: state.busy,
           onclick: () => { const on = !state.merge; resetEditing(); state.merge = on; noteRefreshCategoryDirectory(); }
-        }, '合并') : null,
+        }, _t('合并')) : null,
         state.editing && dirty ? h('button', {
           type: 'button', class: 'category-browser-edit-toggle', disabled: state.busy,
           onclick: () => { resetEditing(); state.draft = null; state.editing = false; noteRefreshCategoryDirectory(); }
-        }, '取消') : null,
+        }, _t('取消')) : null,
         h('button', {
           type: 'button', class: `category-browser-edit-toggle${state.editing ? ' active' : ''}`,
           'aria-pressed': String(state.editing), disabled: state.busy,
@@ -8165,34 +8169,34 @@ function noteCategoryDirectory() {
             if (!state.editing) { resetEditing(); state.draft = null; state.editing = true; noteRefreshCategoryDirectory(); return; }
             if (!dirty) { resetEditing(); state.draft = null; state.editing = false; noteRefreshCategoryDirectory(); return; }
             // 保存排序：逐步提交（每步带最新版本），成功后退出编辑态；失败就留在编辑态显示原因，草稿作废、回到服务端顺序。
-            await noteCategoryBrowseRun(draftSteps, () => '排序已保存。');
+            await noteCategoryBrowseRun(draftSteps, () => _t('排序已保存。'));
             state.draft = null;
             if (!state.error) state.editing = false;
             noteRefreshCategoryDirectory();
           }
-        }, state.editing ? (dirty ? '保存' : '完成') : '编辑'))),
+        }, state.editing ? (dirty ? _t('保存') : _t('完成')) : _t('编辑')))),
     noteKindFilter() === "todo" ? h("div", { class: "notes-debug-filter" },
       h("button", { type: "button", role: "switch", class: `notes-filter${ui.notesShowDebug ? " active" : ""}`,
-        "aria-label": "显示 debug", "aria-checked": String(!!ui.notesShowDebug),
-        onclick: () => noteSetShowDebug(!ui.notesShowDebug) }, "显示 debug"),
-      h("span", { class: "muted small" }, ui.notesShowDebug ? "已显示 debug" : "已隐藏 debug")) : null,
+        "aria-label": _t("显示 debug"), "aria-checked": String(!!ui.notesShowDebug),
+        onclick: () => noteSetShowDebug(!ui.notesShowDebug) }, _t("显示 debug")),
+      h("span", { class: "muted small" }, ui.notesShowDebug ? _t("已显示 debug") : _t("已隐藏 debug"))) : null,
     state.error ? h('p', { class: 'category-browser-feedback error', role: 'alert' }, state.error) : null,
     state.notice ? h('p', { class: 'category-browser-feedback success', role: 'status' }, state.notice) : null,
     h('div', { class: 'category-browser-columns' },
-      h('section', { class: 'category-browser-column', 'data-category-column': 'primary', 'aria-label': '一级分类' },
+      h('section', { class: 'category-browser-column', 'data-category-column': 'primary', 'aria-label': _t('一级分类') },
         noteCategoryColumnTitle('primary', undefined, addButton('primary', '')),
         addForm('primary', ''),
-        pinnedRow('全部分类', ''),
-        counts.pending ? pinnedRow('待分类', 'pending') : null,
+        pinnedRow(_t('全部分类'), ''),
+        counts.pending ? pinnedRow(_t('待分类'), 'pending') : null,
         ...primaries.map(c => rowFor(c, 'primary')),
-        !primaries.length && !state.editing ? h('p', { class: 'muted small category-browser-empty' }, '分类将在记录自动打标后出现在这里。') : null),
-      h('section', { class: 'category-browser-column', 'data-category-column': 'secondary', 'aria-label': '二级分类' },
+        !primaries.length && !state.editing ? h('p', { class: 'muted small category-browser-empty' }, _t('分类将在记录自动打标后出现在这里。')) : null),
+      h('section', { class: 'category-browser-column', 'data-category-column': 'secondary', 'aria-label': _t('二级分类') },
         noteCategoryColumnTitle('secondary', selected?.name, selected ? addButton('secondary', selected.id) : null),
         selected ? addForm('secondary', selected.id) : null,
-        selected ? pinnedRow('全部二级', selected.id, { keepOpen: true, primaryId: selected.id }) : null,
+        selected ? pinnedRow(_t('全部二级'), selected.id, { keepOpen: true, primaryId: selected.id }) : null,
         ...children.map(c => rowFor(c, 'secondary')),
-        selected && !children.length && !state.editing ? h('p', { class: 'muted small category-browser-empty' }, '这个一级分类下还没有二级分类。') : null,
-        !selected ? h('p', { class: 'muted small category-browser-empty' }, '先选一个一级分类。') : null)),
+        selected && !children.length && !state.editing ? h('p', { class: 'muted small category-browser-empty' }, _t('这个一级分类下还没有二级分类。')) : null,
+        !selected ? h('p', { class: 'muted small category-browser-empty' }, _t('先选一个一级分类。')) : null)),
     state.editing && state.merge ? mergeBar() : null,
   ].filter(Boolean));
 
@@ -8206,8 +8210,8 @@ function noteCategoryDirectory() {
 function noteCategoryControls() {
   const taxonomy = ui.noteTaxonomy || { categories: [] };
   if (taxonomy.enabled !== false) return null;
-  return h('section', { id: 'notes-category-controls', class: 'notes-category-controls', 'aria-label': '待办分类' },
-    h('p', { class: 'muted small' }, '自动分类未启用'));
+  return h('section', { id: 'notes-category-controls', class: 'notes-category-controls', 'aria-label': _t('待办分类') },
+    h('p', { class: 'muted small' }, _t('自动分类未启用')));
 }
 function noteApplyTaxonomy(taxonomy) {
   ui.noteTaxonomy = taxonomy;
@@ -8273,7 +8277,7 @@ async function noteManagementApplyResult(result) {
 }
 function noteManagementFeedback() {
   if (ui.notesCategoryManageError) return h('div', { class: 'category-feedback error', role: 'alert' }, ui.notesCategoryManageError,
-    h('p', { class: 'small' }, '目录已更新时，请重新选择分类后再提交。'));
+    h('p', { class: 'small' }, _t('目录已更新时，请重新选择分类后再提交。')));
   if (ui.notesCategoryManageSuccess) return h('p', { class: 'category-feedback success', role: 'status' }, ui.notesCategoryManageSuccess);
   return null;
 }
@@ -8312,7 +8316,7 @@ async function noteManagementSaveEdit(category) {
   const state = noteManagementState();
   const name = state.editName.trim();
   if (!name) {
-    state.editError = '分类名称必须为 1–60 字的单行文字';
+    state.editError = _t('分类名称必须为 1–60 字的单行文字');
     noteManagementRefresh();
     requestAnimationFrame(() => document.getElementById('category-inline-name')?.focus({ preventScroll: true }));
     return;
@@ -8324,10 +8328,10 @@ async function noteManagementSaveEdit(category) {
   try {
     const taxonomy = await noteManagementApplyResult(await api(`/api/note-categories/${encodeURIComponent(category.id)}`, { method: 'POST', body: JSON.stringify({ action: 'update', name, version: ui.noteTaxonomy?.version }) }));
     state.editingId = ''; state.editName = '';
-    ui.notesCategoryManageSuccess = `已更新「${name}」，分类路径已同步。`;
+    ui.notesCategoryManageSuccess = _t("已更新「{name}」，分类路径已同步。", { name });
     invalidateReads(key => key === '/api/notes' || key.startsWith('/api/notes?') || key === '/api/note-categories');
     try { noteMergePage(await api(noteListPath())); }
-    catch { ui.notesError = '分类已更新，待办列表暂未刷新。返回待办后可重新读取。'; }
+    catch { ui.notesError = _t('分类已更新，待办列表暂未刷新。返回待办后可重新读取。'); }
   } catch (e) {
     state.editError = e.message;
     try { noteApplyTaxonomy(await api('/api/note-categories')); } catch {}
@@ -8376,13 +8380,13 @@ async function noteManagementAddSubmit() {
   const state = noteManagementState();
   const name = state.addName.trim();
   if (!name) {
-    state.addError = state.addLevel === 'primary' ? '请填写一级分类名称' : '请填写二级分类名称';
+    state.addError = state.addLevel === 'primary' ? _t('请填写一级分类名称') : _t('请填写二级分类名称');
     noteManagementRefresh();
     requestAnimationFrame(() => document.getElementById('category-add-name')?.focus({ preventScroll: true }));
     return;
   }
   if (state.addLevel === 'secondary' && !state.addPrimaryId) {
-    state.addError = '请选择所属一级分类';
+    state.addError = _t('请选择所属一级分类');
     noteManagementRefresh();
     return;
   }
@@ -8399,10 +8403,10 @@ async function noteManagementAddSubmit() {
     if (created?.parentId) state.expanded[created.parentId] = true;
     else if (created) state.expanded[created.id] = true;
     state.addOpen = false; state.addName = ''; state.addError = '';
-    ui.notesCategoryManageSuccess = created ? `已新增「${noteManagementPath(created, categories)}」。` : '已新增分类。';
+    ui.notesCategoryManageSuccess = created ? _t("已新增「{v1}」。", { v1: noteManagementPath(created, categories) }) : _t('已新增分类。');
     invalidateReads(key => key === '/api/notes' || key.startsWith('/api/notes?') || key === '/api/note-categories');
     try { noteMergePage(await api(noteListPath())); }
-    catch { ui.notesError = '分类已更新，待办列表暂未刷新。返回待办后可重新读取。'; }
+    catch { ui.notesError = _t('分类已更新，待办列表暂未刷新。返回待办后可重新读取。'); }
   } catch (e) {
     state.addError = e.message;
     try { noteApplyTaxonomy(await api('/api/note-categories')); } catch {}
@@ -8437,7 +8441,7 @@ function noteManagementToggleMergeSelection(category) {
   if (state.mergeSelection.length === 1) {
     const first = categories.find(c => c.id === state.mergeSelection[0]);
     if (first && noteManagementLevel(first) !== noteManagementLevel(category)) {
-      state.mergeError = '只能合并同一级分类';
+      state.mergeError = _t('只能合并同一级分类');
       noteManagementRefresh();
       return;
     }
@@ -8468,10 +8472,10 @@ async function noteManagementConfirmMerge() {
     if (target.parentId) state.expanded[target.parentId] = true;
     else state.expanded[target.id] = true;
     state.mergeMode = false; state.mergeSelection = []; state.mergeError = '';
-    ui.notesCategoryManageSuccess = `已合并「${name}」，关联待办已同步。`;
+    ui.notesCategoryManageSuccess = _t("已合并「{name}」，关联待办已同步。", { name });
     invalidateReads(key => key === '/api/notes' || key.startsWith('/api/notes?') || key === '/api/note-categories');
     try { noteMergePage(await api(noteListPath())); }
-    catch { ui.notesError = '分类已更新，待办列表暂未刷新。返回待办后可重新读取。'; }
+    catch { ui.notesError = _t('分类已更新，待办列表暂未刷新。返回待办后可重新读取。'); }
   } catch (e) {
     state.mergeError = e.message;
     try { noteApplyTaxonomy(await api('/api/note-categories')); } catch {}
@@ -8489,35 +8493,35 @@ function noteManagementNode(category, categories, state, child = false) {
   const incompatible = !!first && noteManagementLevel(first) !== noteManagementLevel(category);
   const select = state.mergeMode ? h('input', {
     type: 'checkbox', class: 'category-select', checked, disabled: busy || (state.mergeSelection.length >= 2 && !checked) || incompatible,
-    'aria-label': `选择 ${path}`,
+    'aria-label': _t("选择 {path}", { path }),
     onchange: () => noteManagementToggleMergeSelection(category)
   }) : null;
   const children = categories.filter(c => c.parentId === category.id);
   const expanded = noteManagementExpanded(state, category.id);
   const disclosure = !child && children.length ? h('button', {
-    type: 'button', class: 'category-expand', 'aria-label': `${expanded ? '折叠' : '展开'} ${category.name}`,
+    type: 'button', class: 'category-expand', 'aria-label': `${expanded ? _t('折叠') : _t('展开')} ${category.name}`,
     'aria-expanded': String(expanded), onclick: () => noteManagementToggleExpand(category.id)
   }, expanded ? '▾' : '▸') : h('span', { class: 'category-expand-spacer', 'aria-hidden': 'true' });
   const name = editing ? h('span', { class: 'category-inline-edit' },
     h('input', {
       id: 'category-inline-name', class: 'category-inline-input', value: state.editName, maxlength: '60', required: true,
-      'aria-label': '分类名称', 'data-key': 'category-inline-name', disabled: busy,
+      'aria-label': _t('分类名称'), 'data-key': 'category-inline-name', disabled: busy,
       oninput: e => { state.editName = e.target.value; },
       onkeydown: e => {
         if (e.key === 'Enter') { e.preventDefault(); void noteManagementSaveEdit(category); }
         if (e.key === 'Escape') { e.preventDefault(); noteManagementCancelEdit(); }
       }
     }),
-    h('button', { type: 'button', class: 'btn small primary', disabled: busy, onclick: () => void noteManagementSaveEdit(category) }, busy ? '保存中…' : '保存修改'),
-    h('button', { type: 'button', class: 'btn small', disabled: busy, onclick: noteManagementCancelEdit }, '取消')
+    h('button', { type: 'button', class: 'btn small primary', disabled: busy, onclick: () => void noteManagementSaveEdit(category) }, busy ? _t('保存中…') : _t('保存修改')),
+    h('button', { type: 'button', class: 'btn small', disabled: busy, onclick: noteManagementCancelEdit }, _t('取消'))
   ) : h('button', {
-    type: 'button', class: 'category-node-name', 'aria-label': category.name, title: `${path}（点击修改名称）`,
+    type: 'button', class: 'category-node-name', 'aria-label': category.name, title: _t("{path}（点击修改名称）", { path }),
     disabled: busy, onclick: () => noteManagementStartEdit(category)
   }, category.name);
   const count = ui.noteTaxonomy?.categoryUsage?.[category.id] ?? 0;
   return h('li', { class: `category-node${child ? ' child' : ''}${editing ? ' editing' : ''}`, 'data-category-id': category.id, 'aria-label': path },
-    h('div', { class: 'category-node-row' }, select, disclosure, name, h('span', { class: 'category-node-count', title: `关联 ${count} 条待办` }, String(count)),
-      editing ? null : h('button', { type: 'button', class: 'btn small category-edit-button', disabled: busy, onclick: () => noteManagementStartEdit(category) }, '修改')),
+    h('div', { class: 'category-node-row' }, select, disclosure, name, h('span', { class: 'category-node-count', title: _t("关联 {count} 条待办", { count }) }, String(count)),
+      editing ? null : h('button', { type: 'button', class: 'btn small category-edit-button', disabled: busy, onclick: () => noteManagementStartEdit(category) }, _t('修改'))),
     editing && state.editError ? h('p', { class: 'category-inline-error', role: 'alert' }, state.editError) : null);
 }
 function noteManagementTree(categories, state) {
@@ -8531,21 +8535,21 @@ function noteManagementTree(categories, state) {
       h('ul', { class: 'category-group-list' }, noteManagementNode(parent, categories, state)),
       shown.length ? h('ul', { class: 'category-children' }, shown.map(c => noteManagementNode(c, categories, state, true))) : null);
   }).filter(Boolean);
-  return h('ul', { class: 'category-tree', 'aria-label': '分类目录' }, groups.length ? groups : h('li', { class: 'category-tree-empty muted' }, categories.length ? '没有匹配的分类。' : '还没有分类，点击「新增」建立第一个分类。'));
+  return h('ul', { class: 'category-tree', 'aria-label': _t('分类目录') }, groups.length ? groups : h('li', { class: 'category-tree-empty muted' }, categories.length ? _t('没有匹配的分类。') : _t('还没有分类，点击「新增」建立第一个分类。')));
 }
 function noteManagementMergeBar(categories, state) {
   const selected = state.mergeSelection.map(id => categories.find(c => c.id === id)).filter(Boolean);
   const [source, target] = selected;
   const ready = selected.length === 2 && source && target && noteManagementLevel(source) === noteManagementLevel(target);
-  const text = selected.length === 0 ? '勾选两个同级分类开始合并'
-    : selected.length === 1 ? `已选「${noteManagementPath(selected[0], categories)}」，再勾选一个同级分类`
-      : ready ? `保留「${noteManagementPath(target, categories)}」，合并「${noteManagementPath(source, categories)}」` : '只能合并同一级分类';
-  return h('section', { class: 'category-merge-bar', role: 'region', 'aria-label': '合并操作' },
-    h('div', { class: 'category-merge-copy' }, h('strong', {}, '合并分类'), h('span', { class: 'muted small' }, text)),
+  const text = selected.length === 0 ? _t('勾选两个同级分类开始合并')
+    : selected.length === 1 ? _t("已选「{v1}」，再勾选一个同级分类", { v1: noteManagementPath(selected[0], categories) })
+      : ready ? _t("保留「{v1}」，合并「{v2}」", { v1: noteManagementPath(target, categories), v2: noteManagementPath(source, categories) }) : _t('只能合并同一级分类');
+  return h('section', { class: 'category-merge-bar', role: 'region', 'aria-label': _t('合并操作') },
+    h('div', { class: 'category-merge-copy' }, h('strong', {}, _t('合并分类')), h('span', { class: 'muted small' }, text)),
     state.mergeError ? h('p', { class: 'category-inline-error', role: 'alert' }, state.mergeError) : null,
     h('div', { class: 'category-merge-actions' },
-      ready ? h('button', { type: 'button', class: 'btn small', 'aria-label': '交换保留目标', onclick: noteManagementSwapMergeSelection }, '交换保留目标') : null,
-      h('button', { type: 'button', class: 'btn primary small', 'aria-label': '确认合并', disabled: !ready || !!ui.notesClassificationBusy, onclick: () => void noteManagementConfirmMerge() }, ui.notesClassificationBusy ? '正在合并…' : '确认合并')));
+      ready ? h('button', { type: 'button', class: 'btn small', 'aria-label': _t('交换保留目标'), onclick: noteManagementSwapMergeSelection }, _t('交换保留目标')) : null,
+      h('button', { type: 'button', class: 'btn primary small', 'aria-label': _t('确认合并'), disabled: !ready || !!ui.notesClassificationBusy, onclick: () => void noteManagementConfirmMerge() }, ui.notesClassificationBusy ? _t('正在合并…') : _t('确认合并'))));
 }
 function noteManagementAddDialog(categories, state) {
   if (!state.addOpen) return null;
@@ -8554,42 +8558,42 @@ function noteManagementAddDialog(categories, state) {
   const secondary = state.addLevel === 'secondary';
   const close = () => noteManagementCloseAdd();
   const fields = secondary ? [
-    h('label', { for: 'category-add-parent', class: 'category-field-label' }, '所属一级分类'),
+    h('label', { for: 'category-add-parent', class: 'category-field-label' }, _t('所属一级分类')),
     h('select', {
-      id: 'category-add-parent', class: 'category-modal-select', 'aria-label': '所属一级分类', 'data-key': 'category-add-parent', disabled: busy,
+      id: 'category-add-parent', class: 'category-modal-select', 'aria-label': _t('所属一级分类'), 'data-key': 'category-add-parent', disabled: busy,
       onchange: e => { state.addPrimaryId = e.target.value; }
     }, primaries.map(p => h('option', { value: p.id, selected: p.id === state.addPrimaryId }, p.name))),
-    h('label', { for: 'category-add-name', class: 'category-field-label' }, '二级分类名称'),
+    h('label', { for: 'category-add-name', class: 'category-field-label' }, _t('二级分类名称')),
     h('input', {
-      id: 'category-add-name', class: 'category-modal-input', value: state.addName, maxlength: '60', 'aria-label': '二级分类名称',
-      'data-key': 'category-add-name', placeholder: '例如：清洁', autocomplete: 'off', disabled: busy,
+      id: 'category-add-name', class: 'category-modal-input', value: state.addName, maxlength: '60', 'aria-label': _t('二级分类名称'),
+      'data-key': 'category-add-name', placeholder: _t('例如：清洁'), autocomplete: 'off', disabled: busy,
       oninput: e => { state.addName = e.target.value; },
       onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); void noteManagementAddSubmit(); } }
     })
   ] : [
-    h('label', { for: 'category-add-name', class: 'category-field-label' }, '一级分类名称'),
+    h('label', { for: 'category-add-name', class: 'category-field-label' }, _t('一级分类名称')),
     h('input', {
-      id: 'category-add-name', class: 'category-modal-input', value: state.addName, maxlength: '60', 'aria-label': '一级分类名称',
-      'data-key': 'category-add-name', placeholder: '例如：家庭', autocomplete: 'off', disabled: busy,
+      id: 'category-add-name', class: 'category-modal-input', value: state.addName, maxlength: '60', 'aria-label': _t('一级分类名称'),
+      'data-key': 'category-add-name', placeholder: _t('例如：家庭'), autocomplete: 'off', disabled: busy,
       oninput: e => { state.addName = e.target.value; },
       onkeydown: e => { if (e.key === 'Enter') { e.preventDefault(); void noteManagementAddSubmit(); } }
     })
   ];
   return h('div', { class: 'category-modal-backdrop', onclick: close },
     h('div', {
-      class: 'category-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': '新增分类',
+      class: 'category-modal', role: 'dialog', 'aria-modal': 'true', 'aria-label': _t('新增分类'),
       onclick: e => e.stopPropagation(),
       onkeydown: e => { if (e.key === 'Escape') { e.preventDefault(); close(); } }
     },
-      h('div', { class: 'category-modal-head' }, h('h2', {}, '新增分类'), h('button', { type: 'button', class: 'category-modal-close', 'aria-label': '关闭新增窗口', disabled: busy, onclick: close }, '×')),
-      h('div', { class: 'category-level-switch inpage-tabs', role: 'group', 'aria-label': '新增级别' },
-        h('button', { type: 'button', class: secondary ? '' : 'active', 'aria-pressed': String(!secondary), disabled: busy, onclick: () => noteManagementSetAddLevel('primary') }, '一级分类'),
-        h('button', { type: 'button', class: secondary ? 'active' : '', 'aria-pressed': String(secondary), disabled: busy || !primaries.length, onclick: () => noteManagementSetAddLevel('secondary') }, '二级分类')),
+      h('div', { class: 'category-modal-head' }, h('h2', {}, _t('新增分类')), h('button', { type: 'button', class: 'category-modal-close', 'aria-label': _t('关闭新增窗口'), disabled: busy, onclick: close }, '×')),
+      h('div', { class: 'category-level-switch inpage-tabs', role: 'group', 'aria-label': _t('新增级别') },
+        h('button', { type: 'button', class: secondary ? '' : 'active', 'aria-pressed': String(!secondary), disabled: busy, onclick: () => noteManagementSetAddLevel('primary') }, _t('一级分类')),
+        h('button', { type: 'button', class: secondary ? 'active' : '', 'aria-pressed': String(secondary), disabled: busy || !primaries.length, onclick: () => noteManagementSetAddLevel('secondary') }, _t('二级分类'))),
       fields,
       state.addError ? h('p', { class: 'category-inline-error', role: 'alert' }, state.addError) : null,
       h('div', { class: 'category-modal-actions' },
-        h('button', { type: 'button', class: 'btn', disabled: busy, onclick: close }, '取消'),
-        h('button', { type: 'button', class: 'btn primary', disabled: busy, onclick: () => void noteManagementAddSubmit() }, busy ? '正在新增…' : '确认'))));
+        h('button', { type: 'button', class: 'btn', disabled: busy, onclick: close }, _t('取消')),
+        h('button', { type: 'button', class: 'btn primary', disabled: busy, onclick: () => void noteManagementAddSubmit() }, busy ? _t('正在新增…') : _t('确认')))));
 }
 /** 所有分类都在树上：一级可展开/折叠，行内改名，合并模式勾选两个同级分类。 */
 function renderNoteCategoryManagement() {
@@ -8599,16 +8603,16 @@ function renderNoteCategoryManagement() {
   state.mergeSelection = state.mergeSelection.filter(id => categories.some(c => c.id === id));
   if (state.mergeSelection.length > 2) state.mergeSelection = state.mergeSelection.slice(0, 2);
   const primaries = categories.filter(c => !c.parentId);
-  return h('section', { class: 'notes category-management', 'aria-label': '分类管理' },
-    h('a', { class: 'category-back', href: '#/notes' }, '← 返回待办'),
-    h('header', { class: 'category-page-head' }, h('p', { class: 'category-eyebrow' }, '待办 / 分类'), h('h1', {}, '分类管理'),
-      h('p', { class: 'muted' }, '展开或折叠分类，点分类名称直接改名；需要归档重复分类时进入合并模式。')),
-    ui.pageLoading && !ui.noteTaxonomy ? h('p', { role: 'status', class: 'muted' }, '正在读取分类…') : null,
+  return h('section', { class: 'notes category-management', 'aria-label': _t('分类管理') },
+    window.piRouter?.miniAppHome ? null : h('a', { class: 'category-back', href: '#/notes' }, _t('← 返回待办')),
+    h('header', { class: 'category-page-head' }, h('p', { class: 'category-eyebrow' }, _t('待办 / 分类')), h('h1', {}, _t('分类管理')),
+      h('p', { class: 'muted' }, _t('展开或折叠分类，点分类名称直接改名；需要归档重复分类时进入合并模式。'))),
+    ui.pageLoading && !ui.noteTaxonomy ? h('p', { role: 'status', class: 'muted' }, _t('正在读取分类…')) : null,
     ui.notesError ? h('div', { class: 'error', role: 'alert' }, ui.notesError,
-      h('button', { type: 'button', class: 'btn small', onclick: () => void noteLoadCategories() }, '重新读取')) : null,
+      h('button', { type: 'button', class: 'btn small', onclick: () => void noteLoadCategories() }, _t('重新读取'))) : null,
     // 与 #/notes 的类型切换是同一个分段控件：同一顺序（NOTE_KIND_FILTERS）、同一套类名和选中气泡。
     // 外层是尺寸容器：窄屏时和 #/notes 一样按容器宽度隐藏图标（同一条 @container 规则）。
-    h('div', { class: 'category-manager-scope-wrap' }, h('div', { class: 'category-manager-scope notes-kind-tabs notes-quick-tabs', role: 'group', 'aria-label': '分类所属大类' },
+    h('div', { class: 'category-manager-scope-wrap' }, h('div', { class: 'category-manager-scope notes-kind-tabs notes-quick-tabs', role: 'group', 'aria-label': _t('分类所属大类') },
       NOTE_KIND_FILTERS.map(({ key: value, label }) => {
         const active = noteManagementScope() === value;
         const icon = h('span', { class: 'rt-quick-icon', 'aria-hidden': 'true' });
@@ -8619,31 +8623,31 @@ function renderNoteCategoryManagement() {
           onclick: () => { state.scope = value; state.mergeMode = false; state.mergeSelection = []; state.addOpen = false; state.editingId = ''; noteManagementRefresh(); }
         }, icon, h('span', { class: 'rt-quick-label' }, label));
       }))),
-    h('div', { class: 'category-overview' }, h('span', {}, `${primaries.length} 个一级分类`), h('span', {}, `${categories.filter(c => c.parentId).length} 个二级分类`)),
+    h('div', { class: 'category-overview' }, h('span', {}, _t("{length} 个一级分类", { length: primaries.length })), h('span', {}, _t("{length} 个二级分类", { length: categories.filter(c => c.parentId).length }))),
     noteManagementFeedback(),
     h('div', { class: 'category-manager' },
       h('div', { class: 'category-manager-toolbar' },
         h('input', {
-          type: 'search', class: 'category-search', 'aria-label': '搜索分类', placeholder: '搜索一级或二级分类',
+          type: 'search', class: 'category-search', 'aria-label': _t('搜索分类'), placeholder: _t('搜索一级或二级分类'),
           value: state.query, 'data-key': 'category-management-search', autocomplete: 'off',
           oninput: e => { state.query = e.target.value; noteManagementRefresh(); }
         }),
         h('div', { class: 'category-toolbar-actions' },
-          h('button', { type: 'button', class: 'btn small', onclick: () => noteManagementExpandAll(true) }, '全部展开'),
-          h('button', { type: 'button', class: 'btn small', onclick: () => noteManagementExpandAll(false) }, '全部折叠'),
+          h('button', { type: 'button', class: 'btn small', onclick: () => noteManagementExpandAll(true) }, _t('全部展开')),
+          h('button', { type: 'button', class: 'btn small', onclick: () => noteManagementExpandAll(false) }, _t('全部折叠')),
           h('button', {
             type: 'button', class: `btn small category-merge-toggle${state.mergeMode ? ' primary' : ''}`,
-            'aria-pressed': String(state.mergeMode), 'aria-label': state.mergeMode ? '退出合并' : '合并',
+            'aria-pressed': String(state.mergeMode), 'aria-label': state.mergeMode ? _t('退出合并') : _t('合并'),
             disabled: !!ui.notesClassificationBusy, onclick: noteManagementToggleMerge
-          }, state.mergeMode ? '退出合并' : '合并')),
+          }, state.mergeMode ? _t('退出合并') : _t('合并'))),
         // 主操作单独一格：手机上和搜索框同一行靠右，与次级按钮分开，避免误触。
-        h('button', { type: 'button', class: 'btn primary small category-add-button', 'aria-label': '新增', disabled: !!ui.notesClassificationBusy, onclick: noteManagementOpenAdd }, '＋ 新增')),
-      state.mergeMode ? h('p', { class: 'category-merge-hint muted small' }, '合并模式：勾选两个同级分类；后勾选的分类会被保留，可以用「交换保留目标」调整。') : null,
+        h('button', { type: 'button', class: 'btn primary small category-add-button', 'aria-label': _t('新增'), disabled: !!ui.notesClassificationBusy, onclick: noteManagementOpenAdd }, _t('＋ 新增'))),
+      state.mergeMode ? h('p', { class: 'category-merge-hint muted small' }, _t('合并模式：勾选两个同级分类；后勾选的分类会被保留，可以用「交换保留目标」调整。')) : null,
       noteManagementTree(categories, state),
       state.mergeMode ? noteManagementMergeBar(categories, state) : null),
     noteManagementAddDialog(categories, state));
 }
-const NOTE_CATEGORY_STALE = '分类目录已变更';
+const NOTE_CATEGORY_STALE = _t('分类目录已变更');
 /** 提交分类动作；目录版本过期时（多为同路径建议整组确认刚建出目录）重拉目录后自动重试一次。 */
 async function noteClassificationPost(note, body) {
   const send = (payload) => api(`/api/notes/${encodeURIComponent(note.id)}/classification`, { method: 'POST', body: JSON.stringify({ ...payload, inputHash: note.classification?.inputHash, categoryVersion: ui.noteTaxonomy?.version }) });
@@ -8701,14 +8705,14 @@ async function noteClassificationAction(note, body) {
       noteApplyTaxonomy(value); if (ui.view === 'notes') noteRefreshList();
     }).catch(() => {
       if (epoch !== noteOperationEpoch) return;
-      ui.notesError = '分类已保存，分类目录更新失败，请重新读取';
+      ui.notesError = _t('分类已保存，分类目录更新失败，请重新读取');
       if (ui.view === 'notes') noteRefreshList();
     });
   } catch (e) { if (epoch === noteOperationEpoch) ui.notesError = e.message; }
   finally { if (epoch === noteOperationEpoch) { ui.notesClassificationBusy = false; ui.notesClassificationId = null; if (ui.view === 'notes') noteRefreshList(); } }
 }
 function noteClassificationFailureLabel(note) {
-  return note.classification?.error?.startsWith('建议已拒绝') ? '分类建议已拒绝' : '打标失败';
+  return note.classification?.error?.startsWith('建议已拒绝') ? _t('分类建议已拒绝') : _t('打标失败');
 }
 /** 卡片内就地处理分类：建议直接给出确认按钮；没有建议时显示待确认，交给人类填写。 */
 function noteCategoryBadge(note) {
@@ -8743,12 +8747,12 @@ function noteCategoryBadge(note) {
       index ? h('span', { class: 'note-category-sep', 'aria-hidden': 'true' }, '｜') : null,
       h('button', { type: 'button', class: 'note-category-path', onclick: () => noteSelectCategory(row.categoryId, note.id) }, `${row.primary} / ${row.secondary}`)
     ])),
-    c.state !== 'classified' ? h('span', { class: 'muted small note-category-pending' }, c.state === 'failed' ? noteClassificationFailureLabel(note) : '待确认') : null,
-    suggestionPaths.length ? h('span', { class: 'note-category-suggestion small' }, `推荐：${suggestionPaths.join('｜')}`) : null,
-    suggestions.length ? h('button', { type: 'button', class: 'btn small primary', disabled: busy, 'aria-label': `确认推荐分类：${suggestionPaths.join('｜')}`, onclick: confirm }, confirming ? '确认中…' : '确认') : null,
-    canQuick ? h('button', { type: 'button', class: 'btn small note-category-quick-toggle', disabled: busy, 'aria-expanded': quickOpen ? 'true' : 'false', 'aria-label': '快速修改这条待办的分类', title: '确认前先换成已有分类，不用打开编辑', onclick: toggleQuick }, '修改') : null,
-    c.state !== 'classified' && !suggestions.length ? h('button', { type: 'button', class: 'btn small', disabled: busy, 'aria-label': '填写这条待办的分类', onclick: editCategory }, '填写分类') : null,
-    c.state === 'failed' ? h('button', { type: 'button', class: 'btn small', disabled: busy, onclick: () => void noteClassificationAction(note, { action: 'retry' }) }, '重试分类') : null,
+    c.state !== 'classified' ? h('span', { class: 'muted small note-category-pending' }, c.state === 'failed' ? noteClassificationFailureLabel(note) : _t('待确认')) : null,
+    suggestionPaths.length ? h('span', { class: 'note-category-suggestion small' }, _t("推荐：{v1}", { v1: suggestionPaths.join('｜') })) : null,
+    suggestions.length ? h('button', { type: 'button', class: 'btn small primary', disabled: busy, 'aria-label': _t("确认推荐分类：{v1}", { v1: suggestionPaths.join('｜') }), onclick: confirm }, confirming ? _t('确认中…') : _t('确认')) : null,
+    canQuick ? h('button', { type: 'button', class: 'btn small note-category-quick-toggle', disabled: busy, 'aria-expanded': quickOpen ? 'true' : 'false', 'aria-label': _t('快速修改这条待办的分类'), title: _t('确认前先换成已有分类，不用打开编辑'), onclick: toggleQuick }, _t('修改')) : null,
+    c.state !== 'classified' && !suggestions.length ? h('button', { type: 'button', class: 'btn small', disabled: busy, 'aria-label': _t('填写这条待办的分类'), onclick: editCategory }, _t('填写分类')) : null,
+    c.state === 'failed' ? h('button', { type: 'button', class: 'btn small', disabled: busy, onclick: () => void noteClassificationAction(note, { action: 'retry' }) }, _t('重试分类')) : null,
     quickOpen ? noteCategoryQuick(note, busy, editCategory) : null);
 }
 /** 卡片内的「修改」：就地挑一个已有二级分类，选中即生效；新建分类仍走编辑态。 */
@@ -8759,7 +8763,7 @@ function noteCategoryQuick(note, busy, editCategory) {
   const currentIds = new Set(noteClassificationRows(note).map(row => row.categoryId));
   const leaves = categories.filter(c => c.parentId).map(c => ({ id: c.id, path: `${primaries.get(c.parentId) || ''} / ${c.name}` }));
   let query = '';
-  const list = h('div', { class: 'note-category-quick-list', role: 'listbox', 'aria-label': '已有分类' });
+  const list = h('div', { class: 'note-category-quick-list', role: 'listbox', 'aria-label': _t('已有分类') });
   const apply = (categoryId) => {
     if (busy) return;
     ui.notesQuickCategory = null;
@@ -8770,22 +8774,22 @@ function noteCategoryQuick(note, busy, editCategory) {
     const matched = leaves.filter(c => !q || c.path.toLowerCase().includes(q));
     list.replaceChildren(...(matched.length ? matched.map(c => h('button', {
       type: 'button', role: 'option', class: `notes-category-link category-option${currentIds.has(c.id) ? ' selected' : ''}`,
-      'aria-selected': String(currentIds.has(c.id)), 'aria-label': `改为 ${c.path}`, disabled: busy, onclick: () => apply(c.id)
+      'aria-selected': String(currentIds.has(c.id)), 'aria-label': _t("改为 {path}", { path: c.path }), disabled: busy, onclick: () => apply(c.id)
     }, h('span', {}, c.path), currentIds.has(c.id) ? h('span', { class: 'category-check', 'aria-hidden': 'true' }, piMark('check')) : null))
-      : [h('p', { class: 'muted small category-empty' }, '没有匹配的分类，可在编辑里新建')]));
+      : [h('p', { class: 'muted small category-empty' }, _t('没有匹配的分类，可在编辑里新建'))]));
   };
   render();
   return h('div', { class: 'note-category-quick' },
     h('div', { class: 'note-category-quick-head' },
-      h('span', { class: 'muted small' }, '换个已有分类，点一下即生效'),
-      h('button', { type: 'button', class: 'btn small', disabled: busy, onclick: () => { ui.notesQuickCategory = null; noteRefreshList(); } }, '取消')),
+      h('span', { class: 'muted small' }, _t('换个已有分类，点一下即生效')),
+      h('button', { type: 'button', class: 'btn small', disabled: busy, onclick: () => { ui.notesQuickCategory = null; noteRefreshList(); } }, _t('取消'))),
     h('input', {
-      type: 'search', class: 'category-search', 'aria-label': '搜索要改成的分类', placeholder: '搜索一级或二级分类', disabled: busy,
+      type: 'search', class: 'category-search', 'aria-label': _t('搜索要改成的分类'), placeholder: _t('搜索一级或二级分类'), disabled: busy,
       oninput: (e) => { query = e.target.value; render(); },
       onkeydown: (e) => { if (e.key === 'Escape') { e.preventDefault(); ui.notesQuickCategory = null; noteRefreshList(); } }
     }),
     list,
-    h('button', { type: 'button', class: 'notes-category-link category-create-open', disabled: busy, onclick: editCategory }, '＋ 新建分类（打开编辑）'));
+    h('button', { type: 'button', class: 'notes-category-link category-create-open', disabled: busy, onclick: editCategory }, _t('＋ 新建分类（打开编辑）')));
 }
 /** 一条待办最多挂几个分类（与服务端 NOTE_MAX_CATEGORIES 一致）。 */
 const NOTE_MAX_CATEGORIES = 4;
@@ -8845,19 +8849,19 @@ function noteCategoryEditor(note, busy) {
 
   const chip = (label, onRemove, extra = '') => h('span', { class: `note-category-chip${extra}` },
     h('span', { class: 'note-category-chip-label' }, label),
-    h('button', { type: 'button', class: 'note-category-chip-remove', 'aria-label': `移除分类：${label}`, title: '移除', disabled: busy, onclick: onRemove }, '×'));
-  const emptyLabel = edit.reclassify || Array.isArray(edit.categoryIds) ? '保存后重新打标' : '保存后自动打标';
-  const tags = h('div', { class: 'note-category-tags', role: 'group', 'aria-label': '这条待办的分类' },
+    h('button', { type: 'button', class: 'note-category-chip-remove', 'aria-label': _t("移除分类：{label}", { label }), title: _t('移除'), disabled: busy, onclick: onRemove }, '×'));
+  const emptyLabel = edit.reclassify || Array.isArray(edit.categoryIds) ? _t('保存后重新打标') : _t('保存后自动打标');
+  const tags = h('div', { class: 'note-category-tags', role: 'group', 'aria-label': _t('这条待办的分类') },
     ...ids.map(id => chip(pathOf(id), () => { setIds(ids.filter(x => x !== id)); edit.categoryFocus = 'add'; rerender(); })),
-    draftPath ? chip(`新建：${draftPath}`, () => { delete edit.newCategory; if (!Array.isArray(edit.categoryIds)) setIds([...ids]); edit.categoryFocus = 'add'; rerender(); }, ' new') : null,
+    draftPath ? chip(_t("新建：{draftPath}", { draftPath }), () => { delete edit.newCategory; if (!Array.isArray(edit.categoryIds)) setIds([...ids]); edit.categoryFocus = 'add'; rerender(); }, ' new') : null,
     !ids.length && !draftPath ? h('span', { class: 'note-category-empty' }, emptyLabel) : null,
     h('button', {
       type: 'button', class: 'note-category-add', 'data-category-focus': 'add', 'aria-expanded': String(!!picker), disabled: busy,
       onclick: () => { if (edit.categoryPicker) closePicker(); else { openPicker(); rerender(); } }
-    }, '＋ 添加分类'));
+    }, _t('＋ 添加分类')));
 
   return h('div', { class: 'note-category-editor', 'data-note-id': note.id },
-    h('span', { class: 'muted small note-category-editor-label' }, '分类'),
+    h('span', { class: 'muted small note-category-editor-label' }, _t('分类')),
     tags,
     picker ? noteCategoryPicker(picker, { busy, byId, primaries, childrenOf, rerender, closePicker,
       confirm: () => {
@@ -8875,7 +8879,7 @@ function noteCategoryPicker(picker, { busy, byId, primaries, childrenOf, rerende
   const toggle = (c) => {
     picker.notice = '';
     if (picker.ids.includes(c.id)) picker.ids = picker.ids.filter(id => id !== c.id);
-    else if (total() >= NOTE_MAX_CATEGORIES) picker.notice = `一条待办最多 ${NOTE_MAX_CATEGORIES} 个分类，先取消一个再选`;
+    else if (total() >= NOTE_MAX_CATEGORIES) picker.notice = _t("一条待办最多 {NOTE_MAX_CATEGORIES} 个分类，先取消一个再选", { NOTE_MAX_CATEGORIES });
     else picker.ids = [...picker.ids, c.id];
     picker.focus = `pick-${c.id}`;
     rerender();
@@ -8893,13 +8897,13 @@ function noteCategoryPicker(picker, { busy, byId, primaries, childrenOf, rerende
     const secondary = (form.secondary || '').trim();
     const valid = value => value.length > 0 && value.length <= 60 && !/[\r\n\x00-\x1f]/.test(value);
     if (!valid(primary) || !valid(secondary)) {
-      picker.createError = parentRow ? '请填写 1–60 字的二级分类名称' : '一级和二级分类都需要填写 1–60 字的单行名称';
+      picker.createError = parentRow ? _t('请填写 1–60 字的二级分类名称') : _t('一级和二级分类都需要填写 1–60 字的单行名称');
       rerender();
       return;
     }
     // 一次只能新建一条路径：再建一次会替换之前那条，不额外占名额。
     if (!picker.newCategory && total() >= NOTE_MAX_CATEGORIES) {
-      picker.createError = `一条待办最多 ${NOTE_MAX_CATEGORIES} 个分类，先取消一个再新建`;
+      picker.createError = _t("一条待办最多 {NOTE_MAX_CATEGORIES} 个分类，先取消一个再新建", { NOTE_MAX_CATEGORIES });
       rerender();
       return;
     }
@@ -8912,27 +8916,27 @@ function noteCategoryPicker(picker, { busy, byId, primaries, childrenOf, rerende
     if (!form) return null;
     const parentRow = form.parentId ? byId(form.parentId) : null;
     if (form.parentId && !parentRow) return null;
-    const first = h('input', { type: 'text', maxlength: '60', value: (parentRow ? form.secondary : form.primary) || '', 'aria-label': parentRow ? '二级分类名称' : '一级分类名称', disabled: busy, oninput: e => { if (parentRow) form.secondary = e.target.value; else form.primary = e.target.value; } });
+    const first = h('input', { type: 'text', maxlength: '60', value: (parentRow ? form.secondary : form.primary) || '', 'aria-label': parentRow ? _t('二级分类名称') : _t('一级分类名称'), disabled: busy, oninput: e => { if (parentRow) form.secondary = e.target.value; else form.primary = e.target.value; } });
     requestAnimationFrame(() => { if (first.isConnected && !first.value && document.activeElement?.tagName !== 'INPUT') first.focus({ preventScroll: true }); });
     return h('form', { class: 'category-create-form', onsubmit: e => { e.preventDefault(); submitCreate(); } },
-      parentRow ? h('p', { class: 'category-create-path' }, `在「${parentRow.name}」下新建二级分类`) : null,
+      parentRow ? h('p', { class: 'category-create-path' }, _t("在「{name}」下新建二级分类", { name: parentRow.name })) : null,
       parentRow
-        ? h('label', { class: 'category-create-field' }, h('span', {}, '二级分类名称'), first)
-        : h('label', { class: 'category-create-field' }, h('span', {}, '一级分类名称'), first),
-      parentRow ? null : h('label', { class: 'category-create-field' }, h('span', {}, '二级分类名称'),
-        h('input', { type: 'text', maxlength: '60', value: form.secondary || '', 'aria-label': '二级分类名称', disabled: busy, oninput: e => { form.secondary = e.target.value; } })),
+        ? h('label', { class: 'category-create-field' }, h('span', {}, _t('二级分类名称')), first)
+        : h('label', { class: 'category-create-field' }, h('span', {}, _t('一级分类名称')), first),
+      parentRow ? null : h('label', { class: 'category-create-field' }, h('span', {}, _t('二级分类名称')),
+        h('input', { type: 'text', maxlength: '60', value: form.secondary || '', 'aria-label': _t('二级分类名称'), disabled: busy, oninput: e => { form.secondary = e.target.value; } })),
       picker.createError ? h('p', { class: 'error', role: 'alert' }, picker.createError) : null,
-      h('p', { class: 'category-helper' }, '同名分类会直接复用，不会重复建立；保存待办后生效。'),
+      h('p', { class: 'category-helper' }, _t('同名分类会直接复用，不会重复建立；保存待办后生效。')),
       h('div', { class: 'category-create-actions' },
-        h('button', { type: 'submit', class: 'btn small primary', disabled: busy }, '创建并选择'),
-        h('button', { type: 'button', class: 'btn small', disabled: busy, onclick: () => { picker.create = null; picker.createError = ''; rerender(); } }, '取消')));
+        h('button', { type: 'submit', class: 'btn small primary', disabled: busy }, _t('创建并选择')),
+        h('button', { type: 'button', class: 'btn small', disabled: busy, onclick: () => { picker.create = null; picker.createError = ''; rerender(); } }, _t('取消'))));
   };
   const primaryRow = (p) => {
     const active = p.id === picker.primaryId;
     const n = pickedUnder(p.id);
     return h('div', { class: `category-browser-row${active ? ' active' : ''}` },
       h('button', {
-        type: 'button', class: 'category-browser-name', 'aria-pressed': String(active), 'aria-label': n ? `${p.name}（已选 ${n}）` : p.name, disabled: busy,
+        type: 'button', class: 'category-browser-name', 'aria-pressed': String(active), 'aria-label': n ? _t("{name}（已选 {n}）", { name: p.name, n }) : p.name, disabled: busy,
         'data-category-focus': `primary-${p.id}`,
         onclick: () => { picker.primaryId = p.id; picker.notice = ''; picker.focus = `primary-${p.id}`; rerender(); }
       }, h('span', { class: 'category-browser-label' }, p.name)),
@@ -8950,35 +8954,35 @@ function noteCategoryPicker(picker, { busy, byId, primaries, childrenOf, rerende
   const newPath = picker.newCategory ? `${picker.newCategory.primary} / ${picker.newCategory.secondary}` : '';
   const n = total();
   const node = h('div', {
-    class: 'notes-category-directory note-category-picker', role: 'group', 'aria-label': '添加分类',
+    class: 'notes-category-directory note-category-picker', role: 'group', 'aria-label': _t('添加分类'),
     onkeydown: e => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); closePicker(); } }
   },
     h('header', { class: 'category-browser-head' },
       h('div', { class: 'category-browser-heading' },
-        h('strong', {}, '添加分类'),
-        h('span', { class: 'muted small' }, `点一级看二级，二级可多选（最多 ${NOTE_MAX_CATEGORIES} 个），确认后加到这条待办`))),
+        h('strong', {}, _t('添加分类')),
+        h('span', { class: 'muted small' }, _t("点一级看二级，二级可多选（最多 {NOTE_MAX_CATEGORIES} 个），确认后加到这条待办", { NOTE_MAX_CATEGORIES })))),
     picker.notice ? h('p', { class: 'category-browser-feedback error', role: 'alert' }, picker.notice) : null,
     h('div', { class: 'category-browser-columns' },
-      h('section', { class: 'category-browser-column', 'data-category-column': 'primary', 'aria-label': '一级分类' },
+      h('section', { class: 'category-browser-column', 'data-category-column': 'primary', 'aria-label': _t('一级分类') },
         noteCategoryColumnTitle('primary'),
         ...primaries.map(primaryRow),
-        !primaries.length ? h('p', { class: 'muted small category-browser-empty' }, '还没有分类，可以新建一个。') : null,
-        picker.create && !picker.create.parentId ? null : createButton('', '＋ 新建一级分类')),
-      h('section', { class: 'category-browser-column', 'data-category-column': 'secondary', 'aria-label': '二级分类' },
+        !primaries.length ? h('p', { class: 'muted small category-browser-empty' }, _t('还没有分类，可以新建一个。')) : null,
+        picker.create && !picker.create.parentId ? null : createButton('', _t('＋ 新建一级分类'))),
+      h('section', { class: 'category-browser-column', 'data-category-column': 'secondary', 'aria-label': _t('二级分类') },
         noteCategoryColumnTitle('secondary', selected?.name),
         ...children.map(childRow),
-        selected && !children.length ? h('p', { class: 'muted small category-browser-empty' }, '这个一级分类下还没有二级分类。') : null,
-        !selected ? h('p', { class: 'muted small category-browser-empty' }, '先选一个一级分类。') : null,
-        selected && picker.create?.parentId !== selected.id ? createButton(selected.id, '＋ 新建二级分类') : null)),
+        selected && !children.length ? h('p', { class: 'muted small category-browser-empty' }, _t('这个一级分类下还没有二级分类。')) : null,
+        !selected ? h('p', { class: 'muted small category-browser-empty' }, _t('先选一个一级分类。')) : null,
+        selected && picker.create?.parentId !== selected.id ? createButton(selected.id, _t('＋ 新建二级分类')) : null)),
     createForm(),
     newPath ? h('div', { class: 'category-draft-new' },
-      h('span', {}, `将新建：${newPath}`),
-      h('button', { type: 'button', class: 'category-draft-cancel', disabled: busy, onclick: () => { picker.newCategory = null; picker.notice = ''; rerender(); } }, '取消新建')) : null,
+      h('span', {}, _t("将新建：{newPath}", { newPath })),
+      h('button', { type: 'button', class: 'category-draft-cancel', disabled: busy, onclick: () => { picker.newCategory = null; picker.notice = ''; rerender(); } }, _t('取消新建'))) : null,
     h('div', { class: 'note-category-picker-foot' },
-      h('span', { class: 'muted small' }, n ? `已选 ${n} 个分类` : '未选分类，保存后自动打标'),
+      h('span', { class: 'muted small' }, n ? _t("已选 {n} 个分类", { n }) : _t('未选分类，保存后自动打标')),
       h('div', { class: 'note-category-picker-actions' },
-        h('button', { type: 'button', class: 'btn small', disabled: busy, onclick: closePicker }, '取消'),
-        h('button', { type: 'button', class: 'btn small primary', disabled: busy, onclick: confirm }, '确认'))));
+        h('button', { type: 'button', class: 'btn small', disabled: busy, onclick: closePicker }, _t('取消')),
+        h('button', { type: 'button', class: 'btn small primary', disabled: busy, onclick: confirm }, _t('确认')))));
   const focus = picker.focus;
   if (focus) {
     delete picker.focus;

@@ -1,5 +1,6 @@
 import { copyFileSync, existsSync, readFileSync, realpathSync, renameSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { SCHEDULED_FILES } from "../../../scripts/control-versions.mjs";
 
 /**
  * 定时任务脚本的控制目录副本跟着部署同步。
@@ -10,8 +11,10 @@ import { join } from "node:path";
  * 这里只同步「已经装过」的脚本（副本存在才更新，没装过的不替你装），且只在本槽位就是当前生效槽位时执行
  * （候选槽位预热时不动线上）。launchd 的调度（plist）不在这里改，要改仍走对应的 install 脚本。
  * 控制器脚本（deploy-gui.sh、gui-service.mjs 等）有独立的安装流程，不在这个列表里。
+ * 列表里的脚本只能依赖 Node 自带模块或同在列表里的脚本：副本是单文件复制过去的。
+ * deploy-review.mjs：12-06 已改成「投自愈、不再建复盘会话」，但副本停在 11-26，每周一仍开会话建待办。
  */
-export const SYNCED_CONTROL_SCRIPTS = ["nightly-regression.mjs"] as const;
+export const SYNCED_CONTROL_SCRIPTS = SCHEDULED_FILES;
 
 export interface ControlSyncResult { synced: string[]; skipped?: "not-current" | "no-scripts-dir"; }
 

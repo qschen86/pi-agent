@@ -12,6 +12,9 @@ import type { FingerprintStat } from "./store.js";
 export const GATE_FLAKY_MIN_7D = 3;
 export const GATE_FLAKY_WINDOW_DAYS = 7;
 const DAY_MS = 86_400_000;
+/** 已红清单（线上本来就红、带红放行的测试）超过这么久仍没修好就提示（与 scripts/gate-differential-policy.mjs 的 RED_LIST_OVERDUE_MS 一致，有测试锁住）。 */
+export const RED_LIST_OVERDUE_MS = 3 * DAY_MS;
+export interface RedListEntry { file: string; since: number; live?: string; owner?: string; tests?: string[]; overdue: boolean }
 
 export interface QuarantineEntry { file: string; since: string; expiresAt: string; count?: number }
 export interface QuarantineRelease { file: string; at: string; reason: string; suspectedRegression?: boolean }
@@ -21,6 +24,18 @@ export interface QuarantineView {
 }
 
 const testGatesDir = (guiRoot: string) => join(guiRoot, "test-gates");
+
+/** 已红清单：<guiRoot>/test-gates/baseline-red-waived.json（门禁写，这里只读）。 */
+export function readRedList(guiRoot: string, now = Date.now()): RedListEntry[] {
+  try {
+    const raw = JSON.parse(readFileSync(join(testGatesDir(guiRoot), "baseline-red-waived.json"), "utf8")) as Record<string, { since?: number; live?: string; owner?: string; tests?: string[] }>;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return [];
+    return Object.entries(raw).filter(([, v]) => Number.isFinite(v?.since)).map(([file, v]) => ({
+      file, since: v.since as number, ...(v.live ? { live: v.live } : {}), ...(v.owner ? { owner: v.owner } : {}),
+      ...(Array.isArray(v.tests) ? { tests: v.tests } : {}), overdue: now - (v.since as number) >= RED_LIST_OVERDUE_MS
+    })).sort((a, b) => a.since - b.since);
+  } catch { return []; }
+}
 
 export function readQuarantine(guiRoot: string, now = Date.now()): QuarantineView {
   try {
@@ -65,8 +80,8 @@ export function composeFlakyTodo(i: FlakyTodoInput): { text: string; analysis: {
   const entry = i.quarantine.entries.find((e) => e.file === file);
   const title = `自动检查不稳定：${label}`.slice(0, 40);
   const status = entry
-    ? `已自动暂时隔离：它照常运行、结果照常记录，但红了不再拦住上线；到北京时间 ${beijingStamp(Date.parse(entry.expiresAt))} 到期，到期后恢复拦截，仍不稳定会再次被隔离。`
-    : "还没有被隔离（只隔离浏览器类检查，且同时最多隔离 12 个）。它红了会先自动重跑一次；等待超时这类负载噪声则只记一笔、直接放行。";
+    ? `已自动暂时隔离，仍会运行和记录结果。严格夜检和修改该测试时都要通过，到北京时间 ${beijingStamp(Date.parse(entry.expiresAt))} 到期，稳定后可提前解除。`
+    : "还没有被隔离。只隔离浏览器类检查，严格夜检恢复后同时已有 3 个隔离项就不再新增。";
   const why = [i.kinds.timeout ? `等待超时 ${i.kinds.timeout} 次` : "", i.kinds.assertion ? `断言没过 ${i.kinds.assertion} 次` : "", i.kinds.unknown ? `原因未记录 ${i.kinds.unknown} 次` : ""].filter(Boolean).join("，");
   const lines = [
     `[错误统计 · 门禁自动检查不稳定] ${title}`,

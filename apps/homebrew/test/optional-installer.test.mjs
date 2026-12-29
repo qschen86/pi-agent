@@ -5,7 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { installOptionalRuntime, componentBinary, isComponentInstalled } from '../src/optional-installer.mjs';
-for(const runtime of ['codex','claude-code']) test(`${runtime}: pinned installation is staged, skips scripts, preserves credentials and reuses verified component`,async t=>{
+for(const runtime of ['codex']) test(`${runtime}: pinned installation is staged, skips scripts, preserves credentials and reuses verified component`,async t=>{
  const root=mkdtempSync(join(tmpdir(),'optional-install-')); t.after(()=>rmSync(root,{recursive:true,force:true}));
  mkdirSync(join(root,'credentials'));writeFileSync(join(root,'credentials/keep'),'original');
  const npmCli=join(root,'npm-cli.js');writeFileSync(npmCli,'fixture');let installs=0;

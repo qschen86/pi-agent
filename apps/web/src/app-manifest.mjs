@@ -28,13 +28,13 @@ export const APPS = [
   // ───────── 基础 ─────────
   {
     id: 'runtime-sessions', name: '会话与运行时', tier: 'core',
-    api: ['runtime-sessions', 'runtime-profiles', 'runtime-comparisons', 'runtime', 'runtime-settings', 'runtime-auth', 'runtime-attachments',
+    api: ['runtime-sessions', 'runtime-profiles', 'runtime-comparisons', 'runtime', 'runtime-settings', 'background-models', 'runtime-auth', 'runtime-attachments',
       'runtime-attachment-diagnostics', 'runtime-submissions', 'runtime-scheduled-messages', 'runtime-usage', 'session-directory',
       'session-sync', 'stream', 'pick-folder', 'image-intake', 'launch-timing', 'client-events', 'host', 'runtime-updates'],
     pages: [],
     views: ['rt'],
-    routeModules: ['rt-list', 'rt-transcript', 'rt-detail', 'rt-compare', 'rt-new', 'runtimes'],
-    assets: ['runtime.js', 'runtime-attachments.js', 'runtime-chat.js', 'runtime-compare.js', 'runtime-compare-page.js', 'runtime-detail.js',
+    routeModules: ['a2ui-renderer', 'rt-list', 'rt-transcript', 'rt-detail', 'rt-compare', 'rt-new', 'runtimes'],
+    assets: ['a2ui-renderer.js', 'runtime.js', 'runtime-attachments.js', 'runtime-chat.js', 'runtime-compare.js', 'runtime-compare-page.js', 'runtime-detail.js',
       'runtime-directory.js', 'runtime-new.js', 'runtime-settings.js', 'runtime-transcript.js', 'rt-desk.js', 'rt-desk.css', 'host-stats.js', 'session-drawer.js'],
     sources: [], data: ['runtime/', 'session-sync/', 'runtime-updates/', 'provider-calls.jsonl'],
     softRequires: ['notes'] // rt-list 在带了笔记的构建里嵌「今日待办」卡片与上滑进待办；没带时自动省略（index.html 里是 data-route-soft-dependencies）
@@ -65,17 +65,17 @@ export const APPS = [
     id: 'shell', name: '设置、导航与缓存（PWA）', tier: 'core',
     api: ['navigation', 'apps', 'platform', 'platform-skills', 'privacy', 'web-release', 'design-harness', 'security-harness', 'development-harness'], pages: ['/share-target'], views: [],
     routeModules: ['settings', 'design-harness', 'security-harness', 'dev-harness', 'memory-harness', 'version-share', 'share-image-renderer'],
-    assets: ['app.js', 'app-swipe.js', 'phone-subpage.js', 'app-back.js', 'router-stack.js', 'route-loader.js', 'navigation.js', 'nav-settings.js', 'nav-mode.js', 'settings.js', 'app-icons.js', 'pwa.js', 'sw.js', 'theme.js', 'i18n.js', 'i18n-en.js',
-      'splash.js', 'splash.css', 'toast.js', 'keyboard.js', 'orientation.js', 'overlay-history.js', 'tab-history.js', 'seg-indicator.js', 'telemetry.js',
+    assets: ['app.js', 'app-swipe.js', 'phone-subpage.js', 'phone-orb-position.js', 'app-back.js', 'router-stack.js', 'route-loader.js', 'navigation.js', 'desktop-orb.js', 'mobile-lens.generated.js', 'nav-settings.js', 'nav-mode.js', 'settings.js', 'app-icons.js', 'pwa.js', 'sw.js', 'theme.js', 'i18n.js', 'i18n-en.js',
+      'splash.js', 'splash.css', 'toast.js', 'keyboard.js', 'orientation.js', 'overlay-history.js', 'tab-history.js', 'seg-indicator.js', 'liquid-glass.js', 'glass-kit.js', 'glass-kit.css', 'glass-lab.js', 'glass-lab.css', 'glass-lab.html', 'telemetry.js',
       'local-first.js', 'session-persistence.js', 'session-sync.js', 'version-share.js', 'share-image-renderer.js', 'element-remodel.js', 'styles.css',
       'design-harness.js', 'design-harness.css', 'security-harness.js', 'security-harness.css', 'dev-harness.js', 'dev-harness.css', 'memory-harness.js', 'memory-harness.css'],
     sources: ['design-harness', 'security-harness'], data: ['navigation.json', 'app-switches.json', 'platform-skills.json', 'privacy-config.json', 'privacy-vault/', 'runtime-billing.json', 'fx-rates.json', 'ui-refinement/']
   },
   {
     id: 'resources', name: '外部资源与用量', tier: 'core',
-    api: ['resources', 'stats', 'capabilities'], pages: [], views: ['resources'], routeModules: ['resources', 'stats'],
+    api: ['resources', 'stats', 'capabilities', 'mail-digest'], pages: [], views: ['resources'], routeModules: ['resources', 'stats'],
     assets: ['resources.js', 'stats.js'], sources: ['capability-*'],
-    data: ['capability-gateway/', 'resource-balances.json', 'bandwagon.json', 'web-research-provider.json', 'deepseek-usage.jsonl', 'deepseek-usage.jsonl.legacy-imported'],
+    data: ['capability-gateway/', 'mail-digest.json', 'mail-imports.json', 'resource-balances.json', 'bandwagon.json', 'web-research-provider.json', 'deepseek-usage.jsonl', 'deepseek-usage.jsonl.legacy-imported'],
     dataReads: ['runtime-sessions:runtime', 'notes:note-categories.json', 'notes:note-iterations.json', 'shell:runtime-billing.json', 'shell:fx-rates.json']
   },
   {
@@ -121,12 +121,13 @@ export const APPS = [
   },
   {
     id: 'calendar', name: '日程', tier: 'optional', // 界面嵌在笔记里，随「笔记、待办与日程」开关一起开关，不单独出现在设置里
-    api: ['calendar', 'google-calendar'], pages: [], views: [], routeModules: [], assets: [], sources: [],
-    data: ['google-calendar.json'], requires: ['notes']
+    // schedule-time-zone：实例「日程时区」（v4.36），待办 / 日程的周期、全天、提醒与「今天」按它算
+    api: ['calendar', 'google-calendar', 'schedule-time-zone'], pages: [], views: [], routeModules: [], assets: [], sources: [],
+    data: ['google-calendar.json', 'schedule-time-zone.json'], requires: ['notes']
   },
   {
     id: 'games', name: '单词侦探', tier: 'optional', switchable: true,
-    description: '三年级英语句子侦探社：找出句子里的主语、动词、宾语，再把陈述句变疑问句。关闭后产物里不再列出，已有进度保留。',
+    description: '基础英语句子侦探社：找出句子里的主语、动词、宾语，再把陈述句变疑问句。关闭后产物里不再列出，已有进度保留。',
     artifacts: ['word-detective'],
     api: [], pages: ['/games'], views: [], routeModules: [], assets: [],
     sources: [], data: [] // 进度存在浏览器本地，全部私有
@@ -139,7 +140,7 @@ export const APPS = [
     sources: ['challenge-*'], data: ['challenge/']
   },
   {
-    id: 'wrong-book', name: '错题本', tier: 'optional', switchable: true,
+    id: 'wrong-book', name: '练习册', tier: 'optional', switchable: true,
     description: '拍照录入错题、每周出题验题、讲解动画。关闭后产物里不再列出，每周自动出题也会停止，已有题目保留。',
     artifacts: ['wrong-book'],
     api: ['wrong-book'], pages: [], views: [], routeModules: [], assets: [],
@@ -149,6 +150,13 @@ export const APPS = [
     id: 'ring-toss', name: '夜市套圈摊', tier: 'optional', switchable: true,
     description: '自选圈数与奖品的真实物理套圈小游戏，支持原生与网页震动触感。关闭后产物里不再列出，已有奖品清单保留。',
     artifacts: ['ring-toss'],
+    api: [], pages: [], views: [], routeModules: [], assets: [],
+    sources: [], data: []
+  },
+  {
+    id: 'blue-claw', name: '蓝蓝抓娃娃', tier: 'optional', switchable: true,
+    description: '用摇杆抓取娃娃。玩家和收藏保存在当前浏览器，关闭后保留。',
+    artifacts: ['blue-claw'],
     api: [], pages: [], views: [], routeModules: [], assets: [],
     sources: [], data: []
   },
@@ -202,7 +210,7 @@ export const dataName = entry => entry.replace(/\/+$/, '');
 export const isDataDir = entry => entry.endsWith('/');
 
 const escape = text => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const glob = text => text.split('*').map(escape).join('[^/\\\\]*');
+const glob = text => text.split('/').map(part => part.split('*').map(escape).join('[^/\\\\]*')).join('[/\\\\]');
 const alt = items => items.map(escape).join('|');
 const never = /(?!)/;
 

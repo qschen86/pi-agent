@@ -298,7 +298,7 @@ export class RuntimeUpdatesService {
       if (!pending.length) blocked.push("已经是最新稳定版");
       else if (pending.length <= AUTO_UPGRADE_THRESHOLD) blocked.push(`落后 ${pending.length} 个版本，没超过 ${AUTO_UPGRADE_THRESHOLD} 个`);
       const analysis = this.store.state.analyses[kind];
-      const fresh = analysis && analysis.installed === installed && analysis.latest === latest && analysis.notesHash === releaseNotesInput(pending).hash;
+      const fresh = analysis && analysis.installed === installed && analysis.latest === latest && analysis.notesHash === releaseNotesInput(pending, kind).hash;
       if (pending.length && !fresh) blocked.push(this.analyzing.has(kind) ? "还在分析，分析完才有结论" : "这一批版本还没有分析报告");
       else if (analysis) {
         if (analysis.value.verdict !== "upgrade") blocked.push(`分析结论是「${{ wait: "建议观望", skip: "暂不升级" }[analysis.value.verdict] ?? analysis.value.verdict}」`);
@@ -335,7 +335,7 @@ export class RuntimeUpdatesService {
         pendingCount: pending.length, pending: pending.slice(0, OVERVIEW_RELEASES).map((r) => releaseView(r, false, OVERVIEW_NOTES)),
         history: history.map((r) => releaseView(r, true, OVERVIEW_NOTES)),
         highlights: { features: features.slice(0, 12), breaking: breaking.slice(0, 8) },
-        analysis: analysisRec ? { ...analysisRec, stale: !(installed === analysisRec.installed && latest === analysisRec.latest && releaseNotesInput(pending).hash === analysisRec.notesHash) } : null,
+        analysis: analysisRec ? { ...analysisRec, stale: !(installed === analysisRec.installed && latest === analysisRec.latest && releaseNotesInput(pending, kind).hash === analysisRec.notesHash) } : null,
         analyzing: this.analyzing.has(kind),
         analysisError: rec?.analysisError ?? null,
         autoUpgrade: this.autoUpgradeView(kind),
@@ -363,7 +363,7 @@ export class RuntimeUpdatesService {
   startAnalyze(kind: UpdateKind, trigger: AnalysisTrigger = "manual", force = false): { ok: true; started: true; cached: false } | { ok: true; started: false; cached: true; analysis: AnalysisRecord } | { ok: false; code: string; error: string } {
     const { installed, latest, pending } = this.pendingOf(kind);
     if (!installed || !latest || !pending.length) return { ok: false, code: "NO_UPDATE", error: "这个 runtime 目前没有可分析的新稳定版" };
-    const notes = releaseNotesInput(pending);
+    const notes = releaseNotesInput(pending, kind);
     const cached = this.store.state.analyses[kind];
     if (!force && cached && cached.installed === installed && cached.latest === latest && cached.notesHash === notes.hash) return { ok: true, started: false, cached: true, analysis: cached };
     if (this.analyzing.has(kind)) return { ok: false, code: "ANALYZING", error: "正在分析，稍等一下" };
@@ -379,7 +379,7 @@ export class RuntimeUpdatesService {
       const { installed, latest, pending } = this.pendingOf(kind);
       if (!installed || !latest || !pending.length) continue;
       const cached = this.store.state.analyses[kind];
-      if (cached && cached.installed === installed && cached.latest === latest && cached.notesHash === releaseNotesInput(pending).hash) continue;
+      if (cached && cached.installed === installed && cached.latest === latest && cached.notesHash === releaseNotesInput(pending, kind).hash) continue;
       this.autoChain = this.autoChain.then(() => this.runAnalyzeJob(kind, "auto")).catch(() => undefined);
     }
   }
@@ -392,7 +392,10 @@ export class RuntimeUpdatesService {
     const job = (async () => {
       const { installed, latest, pending } = this.pendingOf(kind);
       if (!installed || !latest || !pending.length) return;
-      const notes = releaseNotesInput(pending);
+      const notes = releaseNotesInput(pending, kind);
+      // 排队期间可能已有手动分析或另一批自动分析完成。
+      const cached = this.store.state.analyses[kind];
+      if (trigger === "auto" && cached?.installed === installed && cached.latest === latest && cached.notesHash === notes.hash) return;
       const rec = (this.store.state.runtimes[kind] ??= { releases: [] });
       this.analyzing.add(kind);
       try {
@@ -411,11 +414,10 @@ export class RuntimeUpdatesService {
         this.maybeScheduleAutoUpgrade(kind);
       } finally {
         this.analyzing.delete(kind);
-        this.jobs.delete(kind);
       }
     })();
     this.jobs.set(kind, job);
-    await job;
+    try { await job; } finally { this.jobs.delete(kind); }
   }
 
   /** 等人 / 测试用：后台分析与自动升级的任务都跑完。 */
@@ -433,7 +435,7 @@ export class RuntimeUpdatesService {
     const { installed, latest, pending } = this.pendingOf(kind);
     if (!installed || !latest || !pending.length || pending.length <= AUTO_UPGRADE_THRESHOLD) return false;
     const analysis = state.analyses[kind];
-    if (!analysis || analysis.installed !== installed || analysis.latest !== latest || analysis.notesHash !== releaseNotesInput(pending).hash) return false;
+    if (!analysis || analysis.installed !== installed || analysis.latest !== latest || analysis.notesHash !== releaseNotesInput(pending, kind).hash) return false;
     if (analysis.value.verdict !== "upgrade") return false;
     if (analysis.value.risks.some((r) => r.severity === "high")) return false;
     if (!analysis.value.benefits.some((b) => b.relevance === "high")) return false;

@@ -1,14 +1,14 @@
 // 公开版空桩：该应用不在公开版里（见 apps/web/src/app-manifest.mjs）。
-export const MAX_PHONES_PER_CONTACT = undefined;
-export class CommunicationsError {}
-export function invalid(){return undefined}
-export function object(){return undefined}
-export function exact(){return undefined}
-export function str(){return undefined}
-export function integer(){return undefined}
-export function dateKey(){return undefined}
-export function instant(){return undefined}
-export function normalizeNumber(){return undefined}
-export function parseSnapshotMeta(){return undefined}
-export function rowKey(){return undefined}
-export function parseRows(){return undefined}
+export class CommunicationsError { constructor(..._args: unknown[]){}  }
+export function invalid():undefined{}
+export function object():undefined{}
+export function exact():undefined{}
+export function str():undefined{}
+export function integer():undefined{}
+export function dateKey():undefined{}
+export function instant():undefined{}
+export function normalizeNumber():undefined{}
+export function parseSnapshotMeta():undefined{}
+export function rowKey():undefined{}
+export function parseRows():undefined{}
+export const MAX_PHONES_PER_CONTACT=undefined;

@@ -40,13 +40,14 @@ export class RuntimeMemoryPort implements MemoryPort {
   const args=['--memory-facts-audit','--memory-session-id',sessionId,...(query.before?['--memory-facts-before',query.before]:[]),...(query.decision?['--memory-facts-result',query.decision]:[]),...(query.from?['--memory-facts-from',query.from]:[]),...(query.to?['--memory-facts-to',query.to]:[]),...(query.limit?['--memory-facts-limit',String(query.limit)]:[])];
   const page=await invoke(args);try{validateFactAuditPage(page,{...query,project:scope.project,includeGlobal:true,sessionId});}catch{throw new MemoryError('invalid-output');}return page;
  }
- async browse(workspace:string,project:string|null=null):Promise<{projects:string[];snapshots:MemorySnapshot[]}> {
+ /** provenance=false：不带写入来源（库大到带来源超过 pi-runtime 的 10 MB 快照上限时，记忆对齐退一步只读内容） */
+ async browse(workspace:string,project:string|null=null,opts:{provenance?:boolean}={}):Promise<{projects:string[];snapshots:MemorySnapshot[]}> {
   const {invoke,description}=await this.ready(workspace);
   if((description.memory as {browsePort?:number}).browsePort!==1)throw new MemoryError('invalid-output');
   const catalog=await invoke(['--memory-projects']) as {version:number;projects:string[]};
   if(catalog?.version!==1 || !Array.isArray(catalog.projects) || catalog.projects.length>500 || catalog.projects.some(p=>typeof p!=='string'||!p||/[\\/\0]/.test(p)||['.','..'].includes(p)))throw new MemoryError('invalid-output');
   const scope=project===null?'global':'project';
-  const snapshot=await invoke(['--memory-snapshot',...(description.memory?.writeProvenance===1?['--memory-provenance']:[]),'--memory-snapshot-scope',scope,...(project===null?[]:['--memory-project',project])]) as MemorySnapshot;
+  const snapshot=await invoke(['--memory-snapshot',...(description.memory?.writeProvenance===1&&opts.provenance!==false?['--memory-provenance']:[]),'--memory-snapshot-scope',scope,...(project===null?[]:['--memory-project',project])]) as MemorySnapshot;
   try{validateMemorySnapshot(snapshot);if(snapshot.scope!==scope || snapshot.project!==project)throw new Error();}catch{throw new MemoryError('invalid-output');}
   return {projects:catalog.projects,snapshots:[snapshot]};
  }

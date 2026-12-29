@@ -4,7 +4,7 @@
  * 原来的做法：脚本每晚投一条「全部测试失败」，去重键带日期，于是每晚都是「第 1 次」，
  * 收益永远算不过门槛，同一个测试文件连红两周也没人修。
  *
- * 现在：服务端直接读每晚的结果文件（`<仓库>/artifacts/test-gates/nightly/<日期>-<提交>/result.json`），
+ * 现在：服务端直接读每晚的结果文件（`<guiRoot>/test-gates/nightly/<日期>-<提交>-<尝试>/result.json`），
  * 按**测试文件**数「到最近一晚为止连红了几晚」，连红 ≥ NIGHTLY_MIN_STREAK 晚才出候选，
  * 去重键是 `nightly-test|<文件>`（不带日期），次数 = 连红晚数。不用改控制目录里的脚本副本。
  */
@@ -41,14 +41,16 @@ export function readNightlyNights(dir: string, limit = 21): NightlyNight[] {
   if (!dir || !existsSync(dir)) return [];
   const byDate = new Map<string, NightlyNight>();
   for (const name of readdirSync(dir)) {
-    const m = /^(\d{4}-\d{2}-\d{2})-([0-9a-f]{7,40})$/.exec(name);
+    const m = /^(\d{4}-\d{2}-\d{2})-([0-9a-f]{7,40}|unknown)(?:-\d{13}-[A-Za-z0-9]{6})?$/.exec(name);
     if (!m) continue;
     let raw: Record<string, unknown>;
     try { raw = JSON.parse(readFileSync(join(dir, name, "result.json"), "utf8")) as Record<string, unknown>; } catch { continue; }
-    const failing = Array.isArray(raw["failing"]) ? raw["failing"].filter((x): x is string => typeof x === "string" && !!x.trim()) : [];
+    // 执行环境、证据或类型检查异常不生成测试文件缺陷。兼容没有分类的旧结果。
+    const fileFailure = !raw["failureKind"] || raw["failureKind"] === "test";
+    const failing = fileFailure && Array.isArray(raw["failing"]) ? raw["failing"].filter((x): x is string => typeof x === "string" && !!x.trim()) : [];
     const ok = raw["ok"] === true;
     const night: NightlyNight = {
-      date: m[1]!, sha: m[2]!, ok,
+      date: m[1]!, ...(m[2] === "unknown" ? {} : { sha: m[2]! }), ok,
       ...(typeof raw["finishedAt"] === "string" ? { finishedAt: raw["finishedAt"] } : {}),
       // 通过了，或者失败且说得出哪些用例红：才算「有文件级结果」
       known: ok || failing.length > 0,
